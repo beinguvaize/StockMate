@@ -4,7 +4,8 @@ use std::sync::OnceLock;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
+use typst::layout::Abs;
+use typst::text::{Font, FontBook, FontInstance, FontVariations};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
@@ -32,6 +33,8 @@ struct Fixed {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
+    /// The same fonts, to measure letters with.
+    faces: Vec<FontInstance>,
 }
 
 /// Read once in a run of the app.
@@ -39,13 +42,22 @@ fn fixed() -> &'static Fixed {
     static FIXED: OnceLock<Fixed> = OnceLock::new();
     FIXED.get_or_init(|| {
         let fonts: Vec<Font> = FONTS.iter().flat_map(|b| Font::iter(Bytes::new(*b))).collect();
-        Fixed { library: LazyHash::new(Library::default()), book: LazyHash::new(FontBook::from_fonts(fonts.iter())), fonts }
+        let faces = fonts.iter().map(|f| f.clone().instantiate(f.info().variant, Abs::pt(10.0), &FontVariations::default())).collect();
+        Fixed { library: LazyHash::new(Library::default()), book: LazyHash::new(FontBook::from_fonts(fonts.iter())), fonts, faces }
     })
 }
 
 /// Can the app's fonts show this character?
 pub fn can_show(c: char) -> bool {
     c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}') || fixed().fonts.iter().any(|f| f.info().coverage.contains(c as u32))
+}
+
+/// How wide a letter is at most, in parts of the text's size: in the widest of the weights that
+/// may print it. The Noto fonts print only what the others do not have.
+pub fn width(c: char) -> f64 {
+    let widest = |of: &[FontInstance]| of.iter().filter_map(|f| f.x_advance(f.ttf().glyph_index(c)?.0)).map(|w| w.get()).reduce(f64::max);
+    let (latin, noto) = fixed().faces.split_at(9);
+    widest(latin).or_else(|| widest(noto)).unwrap_or(1.0)
 }
 
 fn id(name: &str) -> FileId {

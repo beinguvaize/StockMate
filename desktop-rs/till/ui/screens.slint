@@ -387,7 +387,7 @@ component Banner inherits Rectangle {
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
                 : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
-                : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
+                : @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }

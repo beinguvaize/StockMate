@@ -9,6 +9,7 @@ pub mod clock;
 pub mod estimate;
 pub mod method;
 pub mod money;
+pub mod purchase;
 pub mod receipt;
 pub mod returns;
 pub mod wide;

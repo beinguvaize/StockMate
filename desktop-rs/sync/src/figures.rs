@@ -8,11 +8,11 @@
 //! is not in the figure. The cost of such a bill is worked out by the server when it arrives, so
 //! there is no profit for it here.
 
-use crate::shop::{self, Arrival};
+use crate::shop::{self, Arrival, Look};
 use crate::shopcopy::FIRST_DAY;
 use crate::store::{SqlStore, StoreError};
 use bookledger_core::books::{self, Date, GstLine, Period, Pl};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Row};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub enum Figure<T> {
         left_out: i64,
         unsent: Unsent,
     },
-    /// These tables are not here to their end yet.
+    /// These tables are not here to their end yet, or are being read again.
     NotYet(Vec<&'static str>),
     /// This login is not given these tables.
     NotAllowed(Vec<&'static str>),
@@ -62,11 +62,11 @@ pub struct Day {
 
 /// Why there is no figure, on the way out of a reading.
 enum Stop {
-    Db(rusqlite::Error),
+    Db(StoreError),
     Unreadable(String),
 }
-impl From<rusqlite::Error> for Stop {
-    fn from(e: rusqlite::Error) -> Stop {
+impl From<StoreError> for Stop {
+    fn from(e: StoreError) -> Stop {
         Stop::Db(e)
     }
 }
@@ -82,56 +82,43 @@ fn end((y, m, d): Date) -> String {
 
 /// Profit and loss from one day to another, both included.
 pub fn pl(s: &SqlStore, from: Date, to: Date) -> Result<Figure<Pl>, StoreError> {
-    figure(s, &["business_profile", "sales", "sales_returns", "expenses"], from, to, |c| profit(c, from, to))
+    figure(s, from, to, |c| profit(c, from, to))
 }
 
 /// The Dashboard's figures for a day of the shop.
 pub fn day(s: &SqlStore, today: Date) -> Result<Figure<Day>, StoreError> {
-    figure(s, &["sales", "expenses", "purchases", "clients", "products", "inventory_balances"], today, today, |c| the_day(c, today))
+    figure(s, today, today, |c| the_day(c, today))
 }
 
-fn figure<T>(s: &SqlStore, tables: &[&'static str], from: Date, to: Date, work: impl FnOnce(&Connection) -> Result<T, Stop>) -> Result<Figure<T>, StoreError> {
-    // One moment for all of it: the copy goes on being written on another connection.
-    let c = s.conn().unchecked_transaction().map_err(other)?;
-    let (mut not_yet, mut hidden, mut as_of, mut missing) = (Vec::new(), Vec::new(), None::<String>, 0);
-    for (table, arrival) in shop::arrivals(s)? {
-        if !tables.contains(&table) {
-            continue;
+fn figure<T>(s: &SqlStore, from: Date, to: Date, work: impl FnOnce(&Look) -> Result<T, Stop>) -> Result<Figure<T>, StoreError> {
+    let seen = shop::look(s, |c| match work(c).and_then(|value| Ok((value, unsent(c, from, to)?))) {
+        Ok(done) => Ok(Ok(done)),
+        // said only if the tables are complete
+        Err(Stop::Unreadable(why)) => Ok(Err(why)),
+        Err(Stop::Db(e)) => Err(e),
+    })?;
+    let done = match seen.complete() {
+        Ok(done) => done,
+        Err(not) => {
+            let hidden: Vec<_> = not.iter().filter(|(_, a)| matches!(a, Arrival::NotAllowed { .. })).map(|t| t.0).collect();
+            return Ok(if hidden.is_empty() { Figure::NotYet(not.into_iter().map(|t| t.0).collect()) } else { Figure::NotAllowed(hidden) });
         }
-        match arrival {
-            Arrival::Here { as_of: at, left_out } => {
-                missing += left_out;
-                as_of = Some(as_of.map_or(at.clone(), |was| was.min(at)));
-            }
-            Arrival::NotAllowed => hidden.push(table),
-            _ => not_yet.push(table),
-        }
-    }
-    if !hidden.is_empty() {
-        return Ok(Figure::NotAllowed(hidden));
-    }
-    let Some(as_of) = as_of.filter(|_| not_yet.is_empty()) else { return Ok(Figure::NotYet(not_yet)) };
+    };
     if let Some(first_day) = s.setting(FIRST_DAY).filter(|first| text(from) < *first) {
         return Ok(Figure::TooOld { first_day });
     }
-    let done = work(&c).and_then(|value| Ok((value, unsent(&c, from, to)?)));
-    match done {
-        Ok((value, unsent)) => Ok(Figure::Ready { value, as_of, left_out: missing, unsent }),
-        Err(Stop::Unreadable(why)) => Ok(Figure::Unreadable(why)),
-        Err(Stop::Db(e)) => Err(other(e)),
-    }
+    Ok(match done.value {
+        Ok((value, unsent)) => Figure::Ready { value, as_of: done.as_of.unwrap_or_default(), left_out: done.left_out, unsent },
+        Err(why) => Figure::Unreadable(why),
+    })
 }
 
-fn other(e: rusqlite::Error) -> StoreError {
-    StoreError::Db(e.to_string())
-}
-
-fn rows<T>(c: &Connection, sql: &str, p: impl rusqlite::Params, f: impl FnMut(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>, Stop> {
-    Ok(c.prepare_cached(sql)?.query_map(p, f)?.collect::<Result<_, _>>()?)
+fn rows<T>(c: &Look, sql: &str, p: impl rusqlite::Params, f: impl FnMut(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>, Stop> {
+    Ok(c.rows(sql, p, f)?)
 }
 
 /// Saved dates that begin with no day. The server's P&L fails on one of them, whatever the range.
-fn no_day(c: &Connection, table: &str) -> Result<(), Stop> {
+fn no_day(c: &Look, table: &str) -> Result<(), Stop> {
     let bad = rows(c, &format!("SELECT id FROM shop_{table} WHERE deleted_at IS NULL AND \"date\" NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' LIMIT 1"), [], |r| r.get::<_, String>(0))?;
     bad.first().map_or(Ok(()), |id| Err(Stop::Unreadable(format!("{table} {id}: the date"))))
 }
@@ -143,7 +130,7 @@ fn day_of(f: fn(&str) -> Option<Date>, table: &str, id: &str, date: &str) -> Res
 /// The lines of the documents in a range: value, GST rate (percent) and two more columns.
 type Lines = HashMap<String, Vec<(i64, u32, i64, i64)>>;
 
-fn lines(c: &Connection, docs: &str, of: &str, more: &str, from: &str, to: &str) -> Result<Lines, Stop> {
+fn lines(c: &Look, docs: &str, of: &str, more: &str, from: &str, to: &str) -> Result<Lines, Stop> {
     let line = if docs == "sales" { "sale_items" } else { "sales_return_items" };
     let sql = format!(
         "SELECT l.{of}, COALESCE(l.line_total, 0), COALESCE(l.tax_rate, 0), {more} FROM shop_{docs} d JOIN shop_{line} l ON l.{of} = d.id
@@ -157,7 +144,7 @@ fn lines(c: &Connection, docs: &str, of: &str, more: &str, from: &str, to: &str)
     Ok(out)
 }
 
-fn profit(c: &Connection, first: Date, last: Date) -> Result<Pl, Stop> {
+fn profit(c: &Look, first: Date, last: Date) -> Result<Pl, Stop> {
     let (from, to) = (text(first), end(last));
     let mode = rows(c, "SELECT tax_mode FROM shop_business_profile LIMIT 1", [], |r| r.get::<_, Option<String>>(0))?.pop().flatten();
     let mode = books::tax_mode(mode.as_deref());
@@ -219,7 +206,7 @@ fn in_books(r: &Row, at: usize) -> rusqlite::Result<bool> {
     Ok(books::counts(t(0)?.as_deref(), t(1)?.as_deref(), t(2)?.as_deref()))
 }
 
-fn the_day(c: &Connection, today: Date) -> Result<Day, Stop> {
+fn the_day(c: &Look, today: Date) -> Result<Day, Stop> {
     // A time with a zone can be written with the day before or after.
     let noon = crate::clock::Stamp::civil(today.0, today.1, today.2, 12, 0, 0).unix;
     let near = |days: i64| { let d = crate::clock::Stamp::from_unix(noon + days * 86_400, 0); text((d.year, d.month, d.day)) };
@@ -259,7 +246,7 @@ fn paise(micro: i128) -> i64 {
 
 /// This PC's own bills of these days that the copy does not have as they are now. A bill has the
 /// same id here and there. One that the server refused is among them: its money was taken.
-fn unsent(c: &Connection, from: Date, to: Date) -> Result<Unsent, Stop> {
+fn unsent(c: &Look, from: Date, to: Date) -> Result<Unsent, Stop> {
     let mut u = Unsent::default();
     let on = |unix: i64, offset: i64| { let s = crate::clock::Stamp::from_unix(unix, offset); (from..=to).contains(&(s.year, s.month, s.day)) };
     // a day more on both sides, for any time zone

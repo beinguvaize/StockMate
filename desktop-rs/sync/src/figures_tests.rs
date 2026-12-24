@@ -1,6 +1,6 @@
 use super::*;
 use crate::clock::Stamp;
-use crate::shop::{columns, save_mark, save_page, table, Mark, TABLES};
+use crate::shop::{columns, layout, save_mark, save_page, table, Mark, Mixed, TABLES};
 use crate::store::{Method, Shift, TillStore};
 use serde_json::{json, Value};
 
@@ -23,12 +23,15 @@ impl Shop {
         let _ = std::fs::remove_dir_all(&dir);
         let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
         let mut t = Shop { s, dir };
-        TABLES.iter().for_each(|x| save_mark(&mut t.s, x.name, &Shop::here("2026-12-24T10:00:00+00:00")).unwrap());
+        for x in TABLES {
+            let m = t.here(x.name, "2026-12-24T10:00:00+00:00");
+            save_mark(&mut t.s, x.name, &m).unwrap();
+        }
         t
     }
 
-    fn here(since: &str) -> Mark {
-        Mark { since: Some(since.into()), ..Mark::default() }
+    fn here(&self, name: &str, since: &str) -> Mark {
+        Mark { since: Some(since.into()), layout: layout(&self.s, table(name).unwrap()).unwrap(), ..Mark::default() }
     }
 
     fn full(&self, table: &str, row: Value) -> Value {
@@ -53,7 +56,8 @@ impl Shop {
                 self.full(of.name, l)
             })
             .collect();
-        save_page(&mut self.s, t, &[row], &lines, &Shop::here("2026-12-24T10:00:00+00:00")).unwrap();
+        let m = self.here(t.name, "2026-12-24T10:00:00+00:00");
+        save_page(&mut self.s, t, &[row], &lines, &[], &m).unwrap();
     }
 
     fn pl(&self) -> Pl {
@@ -124,10 +128,13 @@ fn no_figure_from_half_a_table() {
     let (from, to) = ((2026, 12, 1), (2026, 12, 31));
     save_mark(&mut t.s, "sales", &Mark { cursor: Some(("x".into(), "y".into())), ..Mark::default() }).unwrap();
     assert_eq!(pl(&t.s, from, to).unwrap(), Figure::NotYet(vec!["sales"]));
-    save_mark(&mut t.s, "sales", &Mark { denied: true, ..Shop::here("2026-12-24T10:00:00+00:00") }).unwrap();
+    let here = t.here("sales", "2026-12-24T09:00:00+00:00");
+    save_mark(&mut t.s, "sales", &Mark { mixed: Mixed::Reading, ..here.clone() }).unwrap();
+    assert_eq!(pl(&t.s, from, to).unwrap(), Figure::NotYet(vec!["sales"]), "being read again");
+    save_mark(&mut t.s, "sales", &Mark { denied: true, ..here.clone() }).unwrap();
     assert_eq!(pl(&t.s, from, to).unwrap(), Figure::NotAllowed(vec!["sales"]));
     assert_eq!(day(&t.s, TODAY).unwrap(), Figure::NotAllowed(vec!["sales"]));
-    save_mark(&mut t.s, "sales", &Shop::here("2026-12-24T09:00:00+00:00")).unwrap();
+    save_mark(&mut t.s, "sales", &here).unwrap();
     assert!(matches!(pl(&t.s, from, to).unwrap(), Figure::Ready { as_of, .. } if as_of.contains("T09")), "the oldest of its tables");
     t.s.set_setting(FIRST_DAY, "2025-03-31").unwrap();
     assert_eq!(pl(&t.s, (2025, 3, 1), to).unwrap(), Figure::TooOld { first_day: "2025-03-31".into() });
@@ -178,7 +185,8 @@ fn a_year_is_quick() {
     for k in (0..n).step_by(1000) {
         let docs: Vec<Value> = (k..k + 1000).map(|i| { let mut r = sale.clone(); r["id"] = json!(format!("s{i}")); r["date"] = json!(format!("2026-{:02}-{:02}", 4 + i % 9, 1 + i % 28)); r }).collect();
         let lines: Vec<Value> = (0..4000).map(|i| { let mut l = line.clone(); l["id"] = json!(format!("l{}", k * 4 + i)); l["sale_id"] = docs[i / 4]["id"].clone(); l["line_no"] = json!(i % 4); l }).collect();
-        save_page(&mut t.s, table("sales").unwrap(), &docs, &lines, &Shop::here("2026-12-24T10:00:00+00:00")).unwrap();
+        let m = t.here("sales", "2026-12-24T10:00:00+00:00");
+        save_page(&mut t.s, table("sales").unwrap(), &docs, &lines, &[], &m).unwrap();
     }
     for (what, from) in [("a year", (2026, 4, 1)), ("a month", (2026, 12, 1))] {
         let began = std::time::Instant::now();

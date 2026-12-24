@@ -175,7 +175,8 @@ pub struct OfflineClock {
     pub last_sync_unix: Option<i64>,
     /// 7 or 30, by plan. Local setting for now; default 30.
     pub plan_days: i64,
-    /// Latest bill time this PC has seen (never goes down).
+    /// Latest bill time this PC has seen. Goes down only to the server's time, at a contact
+    /// (`SqlStore::server_time_is`).
     pub high_water_unix: i64,
 }
 
@@ -613,7 +614,9 @@ CREATE TABLE drawer_opens (
 );
 "#,
     ),
-    (4, include_str!("shop.sql")),
+    // Was the copy of the shop, before any till was given out with it: see version 5.
+    (4, "-- nothing"),
+    (5, include_str!("shop.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -1033,6 +1036,19 @@ impl SqlStore {
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
         self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, value]).map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The server has just said what time it is. No bill was made after that, so a "latest bill
+    /// time" from a clock that ran ahead ends here. Only ever lowers it, and never below the
+    /// server's time: a clock that is behind that still stops new bills.
+    pub fn server_time_is(&mut self, unix: i64) -> Result<(), StoreError> {
+        // looked at first: nearly always there is nothing to write
+        if self.setting_i64("clock_high_water_unix").is_some_and(|high| high > unix) {
+            self.conn
+                .execute("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2", params![unix.to_string(), unix])
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 
@@ -2265,5 +2281,22 @@ mod tests {
         assert_eq!(offset_of(&at()), 330);
         assert_eq!(offset_of(&Stamp::from_unix(1_797_046_345, 330)), 330);
         assert_eq!(offset_of(&Stamp::civil(2026, 1, 1, 0, 0, 240)), 240);
+    }
+
+    /// A till that has a data version never runs its SQL again: a change to it would reach new tills
+    /// only. So a version that is here stays as it is, and every change (a new column of the copy
+    /// too) is a new version, with its own line here.
+    #[test]
+    fn a_data_version_is_never_changed() {
+        use sha2::{Digest, Sha256};
+        let now: Vec<String> = MIGRATIONS.iter().map(|(v, sql)| {
+            let sql = sql.replace("\r\n", "\n"); // a checkout on Windows
+            format!("{v} {}", Sha256::digest(sql).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+        }).collect();
+        assert_eq!(
+            now,
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 0af9568fae3711f4"],
+            "make a new data version instead"
+        );
     }
 }
