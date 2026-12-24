@@ -25,9 +25,12 @@ String ean13CheckDigit(String body12) {
 bool isValidEan13(String v) =>
     RegExp(r'^\d{13}$').hasMatch(v) && ean13CheckDigit(v.substring(0, 12)) == v[12];
 
+/// Where new codes' digits come from; a test sets it.
+Random barcodeRandom = Random();
+
 /// A new in-store EAN-13 that none of [taken] already is.
 String makeInStoreBarcode(Set<String> taken, {Random? random}) {
-  final rnd = random ?? Random();
+  final rnd = random ?? barcodeRandom;
   String withCheck(String body) => body + ean13CheckDigit(body);
   for (var i = 0; i < 50; i++) {
     final body = StringBuffer(inStorePrefix);

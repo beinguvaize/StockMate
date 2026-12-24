@@ -4,6 +4,8 @@
 //    and 22 are what a weighing scale prints.
 //  - A scan on New sale finds a product by its barcode, then by its SKU.
 
+import 'dart:math';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -17,9 +19,11 @@ import 'package:mobile_app/core/database/database.dart' hide Tenant, Client;
 import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -62,7 +66,10 @@ void main() {
     }
   }
 
-  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows) async {
+  // [watchProducts] false: nothing else on screen has loaded the product list.
+  // [van]: product ids loaded on van 'V'.
+  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows,
+      {bool watchProducts = true, List<String> van = const []}) async {
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -83,6 +90,10 @@ void main() {
       tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
       posStoresProvider.overrideWith((ref) async => const []),
       topSellingQtyProvider.overrideWith((ref) async => const {}),
+      vanStockProvider.overrideWith((ref, id) => Stream.value([
+            for (final p in van)
+              VanStockItem(productId: p, productName: p, quantity: 5, sellingPrice: 40, locationId: 'L'),
+          ])),
     ]);
     addTearDown(() async {
       await t.pumpWidget(const SizedBox());
@@ -95,7 +106,7 @@ void main() {
       child: Consumer(builder: (context, ref, _) {
         ref.watch(tenantContextProvider);
         ref.watch(tenantProfileProvider);
-        ref.watch(productsProvider);
+        if (watchProducts) ref.watch(productsProvider);
         return MaterialApp(home: screen);
       }),
     ));
@@ -114,6 +125,22 @@ void main() {
         .toList();
     expect(codes, hasLength(1));
     expect(codes.single, startsWith('29'));
+  });
+
+  testWidgets('"Make one" passes over a code a product already has', (t) async {
+    final used = '290000000000${ean13CheckDigit('290000000000')}';
+    barcodeRandom = _Digits([...List.filled(10, 0), ...List.filled(10, 1)]);
+    addTearDown(() => barcodeRandom = Random());
+    await open(t, const AddProductScreen(), [row('P9', 'Salt', barcode: used)], watchProducts: false);
+    await t.ensureVisible(find.text('Make one'));
+    await t.tap(find.text('Make one'));
+    await pumps(t);
+    final codes = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .map((e) => e.controller.text)
+        .where((v) => v.length == 13)
+        .toList();
+    expect(codes, ['291111111111${ean13CheckDigit('291111111111')}']);
   });
 
   Future<void> scan(WidgetTester t, String code) async {
@@ -171,6 +198,21 @@ void main() {
     expectBothToChooseFrom();
   });
 
+  // A van lists only what it carries, so a shared code can show one product.
+  // It must not then look like the only one.
+  for (final (what, van, said) in [
+    ('one of two on the van', ['P1'], '2 products have this code. Only 1 is on your van.'),
+    ('neither on the van', ['P3'], '2 products have this code. None is on your van.'),
+    ('both on the van', ['P1', 'P2'], '2 products have this code. Choose one.'),
+  ]) {
+    testWidgets('van sale scan, $what: says how many share the code', (t) async {
+      await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), twins, van: van);
+      await scan(t, '8901234567894');
+      expect(find.text(said), findsOneWidget);
+      expect(find.textContaining('SKU: '), findsNothing);
+    });
+  }
+
   test('the code lookup is kept until the product list changes', () async {
     var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];
     final c = ProviderContainer(overrides: [productsProvider.overrideWith((ref) async => list)]);
@@ -186,4 +228,17 @@ void main() {
     expect(identical(c.read(productCodesProvider), first), isFalse);
     sub.close();
   });
+}
+
+/// A Random that hands out [digits] in turn.
+class _Digits implements Random {
+  _Digits(this.digits);
+  final List<int> digits;
+  var _i = 0;
+  @override
+  int nextInt(int max) => digits[_i++];
+  @override
+  bool nextBool() => false;
+  @override
+  double nextDouble() => 0;
 }
