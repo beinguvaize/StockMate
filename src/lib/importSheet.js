@@ -24,7 +24,7 @@
  * if the same code produces it that performs the write.
  */
 
-import { isOnePhone, phoneIn } from './clientPhone';
+import { isOnePhone, phoneIn, startsWithDate } from './clientPhone';
 import { isValidGstin } from './purchaseLineTax';
 
 /** Strip everything that varies between people writing the same header. */
@@ -208,7 +208,7 @@ const STD_SHAPE = /^\(?0\d{2,4}\)?[\s.-]*\d{3,4}[\s.-]?\d{3,4}$/;
 const contactPhone = (cell) => {
   const mobile = phoneIn(cell);
   if (mobile) return mobile;
-  return STD_SHAPE.test(cell) && cell.replace(/\D/g, '').length === 11 ? cell : '';
+  return STD_SHAPE.test(cell) && !startsWithDate(cell) && cell.replace(/\D/g, '').length === 11 ? cell : '';
 };
 
 /** Words written in front of a number: not a person, and nothing lost. */
@@ -274,7 +274,10 @@ export function planPhones(rows, raw, headers, mapping, fill = true, refused = n
     const cell = String(row.phone ?? '').trim();
     let phone = cell;
     if (checked) {
-      const column = personColumns.find((h) => !isNobody(String(raw[i]?.[h] ?? '').trim()));
+      const column = personColumns.find((h) => {
+        const value = String(raw[i]?.[h] ?? '').trim();
+        return !isNobody(value) && !FIRM.test(trimMarks(value));
+      });
       if (column) people.add(column);
       let person = column ? String(raw[i][column]).trim() : '';
       if (cell) {

@@ -71,3 +71,25 @@ describe('an STD number is one number, not a date and a time', () => {
     expect(planned(cell)).toBe(cell);
   });
 });
+
+describe('a date written without marks', () => {
+  it('is not kept as a number with an STD code', () => {
+    const rows = planPhones([{ phone: '06122026 930' }], [{ Contact: '06122026 930' }], ['Contact'], { Contact: 'phone' }).rows;
+    expect(rows[0].phone).toBe('');
+  });
+});
+
+describe('a firm in the Contact Person column', () => {
+  const planned = (person, cell) => planPhones(
+    [{ phone: cell }], [{ Contact: cell, 'Contact Person': person }],
+    ['Contact', 'Contact Person'], { Contact: 'phone' },
+  );
+  it.each(['M/s. Bala', 'M/S Bala Stores', 'Messrs Bala', '(M/s. Bala)'])('%j is not the contact person', (firm) => {
+    const { rows, people } = planned(firm, '9000000001');
+    expect(rows[0].contact).toBeUndefined();
+    expect(people).toEqual([]);
+  });
+  it('the name beside the number is used instead', () => {
+    expect(planned('M/s. Bala', 'Ravi 9000000001').rows[0].contact).toBe('Ravi');
+  });
+});

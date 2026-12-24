@@ -23,6 +23,22 @@ describe('a phone number guessed out of free text', () => {
     expect(phoneIn(cell)).toBe(number);
   });
 
+  // Country-code numbers whose third and fourth digits are 19 or 20.
+  it.each([
+    '+91-98-20123456', '91-98-20123456', '+91-98-2012-3456', '+91.98.2012.3456',
+    '+91 98 1912 3456', '0-98-20123456', '098-2012-3456', '91-70-19123456',
+  ])('reads %j, which is not a date', (cell) => {
+    expect(phoneIn(cell)).toBe(cell);
+  });
+
+  // A date with an amount or a time behind it.
+  it.each([
+    '09-12-26 45000', '9-12-26 500.00', '9.12.26 12500', '09-12-26 10.300', '09 12 2026 930',
+    '09 - 12 - 2026 930', '09-12 2026 930', '06122026 930', '09/12/2026 930', 'dt 9-12-2026 930',
+  ])('refuses the date %j', (cell) => {
+    expect(phoneIn(cell)).toBe('');
+  });
+
   it('leaves a number typed into the Phone field as it is', () => {
     expect(clientPhone({ phone: '0484-234 5678', contact: '9000000001' })).toBe('0484-234 5678');
   });
