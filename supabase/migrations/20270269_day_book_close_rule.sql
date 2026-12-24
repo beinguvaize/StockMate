@@ -1,0 +1,190 @@
+-- ============================================================================
+-- A closed day stays closed: one function saves the opening, the count, the close
+-- ============================================================================
+--
+-- (20270264, 20270266, 20270267 and 20270268 are not used here; the next free
+-- number after this one is 20270270 or later: ask before taking one.)
+--
+-- Closing a day had no rule in the database. The apps write public.day_book with a
+-- plain upsert, so a second close, opening or count wrote over a closed day, and the
+-- web posted the cash difference again. An app that reads the row first (PR 649)
+-- still loses to another device in the same second.
+--
+-- 1. save_day_book(...) is the one way to save an opening ('OPENING'), a cash count
+--    ('COUNT') or a close ('CLOSE'):
+--      - it locks the day's row (shop, date, drawer), so two devices take turns;
+--      - a closed day is refused: "This day is already closed. Nothing was changed."
+--        (hint DAY_CLOSED);
+--      - p_op_id is one id per thing the person pressed. The same id sent again
+--        writes nothing and answers with the day as it is now (duplicate = true);
+--      - a close with a count posts the difference to the cash account in the same
+--        transaction, once. The account is the one a cash sale goes to
+--        (post_sale_to_ledger). A close without a count posts nothing, as before.
+--    The closing balance is the app's own figure, as before; the difference is
+--    worked out here, from it and the count.
+-- 2. A trigger refuses any other change of a closed day by a signed-in app: an older
+--    app's upsert, or a delete. Closing an open day by an older app still works. It
+--    stands aside for a restore (app.restoring), and for the database's own
+--    functions and support, which do not run as a signed-in app.
+--
+-- There is no way to re-open a closed day today, in any app or function; this adds
+-- none. If one is wanted, it is a function of its own.
+--
+-- No row, column or existing function is changed.
+--
+-- Undo: supabase/tests/day_book_close_rule_undo.sql
+-- Test: supabase/tests/day_book_close_rule_local.sh
+-- ============================================================================
+
+SET LOCAL lock_timeout = '10s';
+
+CREATE OR REPLACE FUNCTION public.save_day_book(
+  p_tenant_id      uuid,
+  p_action         text,
+  p_date           date,
+  p_op_id          text,
+  p_location_id    uuid    DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
+  p_opening        numeric DEFAULT NULL,
+  p_closing        numeric DEFAULT NULL,
+  p_physical       numeric DEFAULT NULL,
+  p_total_sales    numeric DEFAULT NULL,
+  p_total_expenses numeric DEFAULT NULL,
+  p_note           text    DEFAULT NULL
+)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  c_all    constant uuid := '00000000-0000-0000-0000-000000000000';
+  v_loc    uuid := COALESCE(p_location_id, c_all);
+  v_date   text := to_char(p_date, 'YYYY-MM-DD');
+  v_txn    text := 'DCV-' || md5(p_tenant_id::text || ':' || p_op_id);
+  v_day    public.day_book;
+  v_diff   numeric;
+  v_acc    public.accounts;
+  v_acc_id text;
+BEGIN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied' USING ERRCODE = '42501';
+  END IF;
+  IF p_date IS NULL OR COALESCE(p_op_id, '') = '' OR p_action IS NULL OR p_action NOT IN ('OPENING', 'COUNT', 'CLOSE') THEN
+    RAISE EXCEPTION 'save_day_book needs a date, a request id and OPENING, COUNT or CLOSE' USING ERRCODE = '22023';
+  END IF;
+
+  -- The same request again: say what is there, write nothing. Asked before the
+  -- permission, so a person whose access was changed meanwhile still learns that
+  -- the first try was saved.
+  INSERT INTO public.processed_ops (fn, op_id, tenant_id)
+  VALUES ('save_day_book', p_tenant_id::text || ':' || p_op_id, p_tenant_id)
+  ON CONFLICT DO NOTHING;
+  IF NOT FOUND THEN
+    SELECT * INTO v_day FROM public.day_book
+     WHERE tenant_id = p_tenant_id AND date = v_date AND location_id = v_loc;
+    RETURN jsonb_build_object('duplicate', true, 'day', to_jsonb(v_day),
+      'difference_posted', (SELECT CASE direction WHEN 'IN' THEN amount ELSE -amount END
+                              FROM public.account_transactions WHERE id = v_txn AND tenant_id = p_tenant_id));
+  END IF;
+
+  IF NOT public.can_write_daybook() THEN
+    RAISE EXCEPTION 'You do not have permission to change the Day Book.' USING ERRCODE = '42501';
+  END IF;
+  IF v_loc <> c_all AND NOT EXISTS (
+       SELECT 1 FROM public.inventory_locations WHERE id = v_loc AND tenant_id = p_tenant_id) THEN
+    RAISE EXCEPTION 'This store is not one of this shop''s.' USING ERRCODE = '42501';
+  END IF;
+  IF (p_action = 'OPENING' AND p_opening IS NULL)
+     OR (p_action = 'COUNT' AND (p_physical IS NULL OR p_closing IS NULL))
+     OR (p_action = 'CLOSE' AND p_closing IS NULL)
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY[p_opening, p_closing, p_physical, p_total_sales, p_total_expenses]) a
+                 WHERE abs(a) >= 1e12) THEN   -- and NaN, which is above every number
+    RAISE EXCEPTION 'An amount is missing or is not a number. Nothing was saved.' USING ERRCODE = '22023';
+  END IF;
+
+  -- The day's row, made if it is not there, then locked. No key is named: the row
+  -- has two (its id, and shop + date + drawer), and two first saves at once can meet either.
+  INSERT INTO public.day_book (id, tenant_id, date, location_id)
+  VALUES (left('DB-' || v_date || '-' || left(v_loc::text, 8) || '-' || p_tenant_id::text, 60), p_tenant_id, v_date, v_loc)
+  ON CONFLICT DO NOTHING;
+  SELECT * INTO STRICT v_day FROM public.day_book
+   WHERE tenant_id = p_tenant_id AND date = v_date AND location_id = v_loc
+     FOR UPDATE;
+
+  IF v_day.deleted_at IS NOT NULL THEN   -- a removed day starts again
+    UPDATE public.day_book
+       SET deleted_at = NULL, is_closed = false, closed_at = NULL, closed_by = NULL, opening_balance = 0,
+           closing_balance = 0, total_sales = 0, total_expenses = 0, physical_cash = NULL, variance = NULL
+     WHERE id = v_day.id RETURNING * INTO v_day;
+  ELSIF v_day.is_closed THEN
+    RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
+  END IF;
+
+  IF p_action <> 'OPENING' THEN
+    v_diff := round(p_physical, 2) - round(p_closing, 2);   -- NULL when nothing was counted
+  END IF;
+
+  UPDATE public.day_book
+     SET opening_balance = COALESCE(round(p_opening, 2), opening_balance),
+         physical_cash   = CASE WHEN v_diff IS NULL THEN physical_cash ELSE round(p_physical, 2) END,
+         variance        = COALESCE(v_diff, variance),
+         closing_balance = CASE WHEN p_action = 'CLOSE' THEN round(p_closing, 2) ELSE closing_balance END,
+         total_sales     = CASE WHEN p_action = 'CLOSE' THEN COALESCE(round(p_total_sales, 2), total_sales) ELSE total_sales END,
+         total_expenses  = CASE WHEN p_action = 'CLOSE' THEN COALESCE(round(p_total_expenses, 2), total_expenses) ELSE total_expenses END,
+         is_closed       = CASE WHEN p_action = 'CLOSE' THEN true ELSE is_closed END,
+         closed_at       = CASE WHEN p_action = 'CLOSE' THEN now() ELSE closed_at END,
+         closed_by       = CASE WHEN p_action = 'CLOSE' THEN auth.uid() ELSE closed_by END
+   WHERE id = v_day.id RETURNING * INTO v_day;
+
+  IF p_action <> 'CLOSE' OR COALESCE(v_diff, 0) = 0 THEN
+    RETURN jsonb_build_object('duplicate', false, 'day', to_jsonb(v_day), 'difference_posted', NULL);
+  END IF;
+
+  -- The cash account, picked (and made, in a shop with none) as post_sale_to_ledger does.
+  SELECT * INTO v_acc FROM public.accounts
+   WHERE tenant_id = p_tenant_id AND deleted_at IS NULL AND type <> 'LOAN'
+   ORDER BY type = 'CASH' DESC, is_default DESC, created_at LIMIT 1;
+  v_acc_id := COALESCE(v_acc.linked_bank_account_id, v_acc.id);
+  IF v_acc_id IS NULL THEN
+    v_acc_id := 'ACC-' || upper(substr(md5(p_tenant_id::text || 'CASH'), 1, 10));
+    INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default)
+    VALUES (v_acc_id, p_tenant_id, 'Cash', 'CASH', 0,
+            NOT EXISTS (SELECT 1 FROM public.accounts WHERE tenant_id = p_tenant_id AND deleted_at IS NULL))
+    ON CONFLICT (id) DO NOTHING;
+    IF NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = v_acc_id AND tenant_id = p_tenant_id AND deleted_at IS NULL) THEN
+      RAISE EXCEPTION 'There is no cash account to post the cash difference to. Add one in Accounts, then close the day.';
+    END IF;
+  END IF;
+
+  INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note)
+  VALUES (v_txn, p_tenant_id, v_acc_id, p_date, CASE WHEN v_diff > 0 THEN 'IN' ELSE 'OUT' END, abs(v_diff), 'CASH',
+          'DAY_CLOSE_VARIANCE', v_day.id,
+          CASE WHEN btrim(COALESCE(p_note, '')) <> '' THEN 'Day close variance · ' || btrim(p_note)
+               ELSE 'Day close variance ' || v_date END);
+
+  RETURN jsonb_build_object('duplicate', false, 'day', to_jsonb(v_day), 'difference_posted', v_diff);
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text) TO authenticated, service_role;
+
+-- SECURITY INVOKER on purpose: current_user is the app's role only when the app
+-- writes the table itself, not when a SECURITY DEFINER function does.
+CREATE OR REPLACE FUNCTION public.tg_day_book_stays_closed()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF OLD.is_closed AND OLD.deleted_at IS NULL AND current_user IN ('authenticated', 'anon')
+     AND COALESCE(current_setting('app.restoring', true), '') <> 'on' THEN
+    RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
+  END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_day_book_stays_closed ON public.day_book;
+CREATE TRIGGER trg_day_book_stays_closed BEFORE UPDATE OR DELETE ON public.day_book
+  FOR EACH ROW EXECUTE FUNCTION public.tg_day_book_stays_closed();
