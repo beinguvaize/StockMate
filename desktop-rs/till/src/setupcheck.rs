@@ -329,7 +329,12 @@ mod kills {
                 (4, 8) if !tested.get() => {
                     r.d.s().invoke_pick("pf-choice".into(), 3);
                     r.d.s().invoke_pick("pf-field".into(), 4);
-                    r.d.typ(&b.join("paper").to_string_lossy());
+                    // killed after the printer was kept and before the step was: the folder is
+                    // filled in already, and typing goes on behind what is there
+                    let paper = b.join("paper").to_string_lossy().to_string();
+                    if r.d.h.till.borrow().pform.folder != paper {
+                        r.d.typ(&paper);
+                    }
                     r.d.key(SK::F5);
                     tested.set(true);
                 }
@@ -454,7 +459,9 @@ mod kills {
             drop(s);
             assert_eq!(run(None), "OVER", "round {round}, killed at {step}: {}", b.display());
             let s = open_till_store(&dir, &key_source(&dir), now + 60).unwrap();
-            assert!(s.print_settings().is_set() && Plan::load(&s).places.len() == 1, "round {round}");
+            let paper = crate::printer::Target::Folder(b.join("paper").to_string_lossy().to_string());
+            assert_eq!(s.print_settings().target, paper, "round {round}, killed at {step}");
+            assert_eq!(Plan::load(&s).places.len(), 1, "round {round}");
         }
         println!("{rounds} kills: {left:#?}");
         // a run that went well leaves nothing; one that did not keeps its folder
