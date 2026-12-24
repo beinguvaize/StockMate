@@ -142,6 +142,17 @@ describe('Invoice only switch', () => {
     expect(state.placeSale).toHaveBeenCalledTimes(1);
   });
 
+  it('a sales invoice is saved marked, with each price after its line discount', async () => {
+    state.invoices = [{ ...SOURCE, items: [{ ...SOURCE.items[0], discountPercent: 10 }] }];
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    const [sale] = state.placeSale.mock.calls[0];
+    // Without the mark a return of this bill gives back no GST; with a price
+    // before the discount it would give back more than was paid.
+    expect(sale.gstAfterDiscount).toBe(true);
+    expect(sale.items[0].price * (1 + sale.items[0].taxRate / 100) * sale.items[0].quantity).toBeCloseTo(sale.totalAmount, 0);
+  });
+
   it('a sale that may have saved: closing the message does not offer Save again', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));

@@ -28,7 +28,7 @@ import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
-import { documentGst, documentDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
+import { documentGst, documentDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine, documentSale } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
@@ -252,13 +252,15 @@ const CreateDocument = () => {
         // A Credit invoice with money received: the ledger trigger posts
         // nothing for CREDIT, so the money would land nowhere. Refuse it.
         if (creditInvoiceTakesMoney({ payMethod, paidNow })) return fail(CREDIT_INVOICE_PAID_MSG);
+        const bill = documentSale(lines, docTaxMode, billDiscount);
         if (!triedId.current) triedId.current = genId('SAL');
         res = await placeSale({
           id: triedId.current,
-          clientId: party.id, items: lineItems(), totalAmount: finalTotal,
+          clientId: party.id, items: bill.items, totalAmount: finalTotal,
           paymentMethod: payMethod,
           status: markPaid ? 'COMPLETED' : (paidNow > 0 ? 'PARTIAL' : 'PENDING'),
-          paidAmount: paidNow, date, discount: Number(billDiscount) || 0, note: notes || null,
+          paidAmount: paidNow, date, discount: bill.discount, note: notes || null,
+          gstAfterDiscount: bill.gstAfterDiscount,
         });
         // Not saved / could not confirm get the till's plain words.
         // The error itself (not only its words) goes on, so a gateway status
@@ -276,7 +278,7 @@ const CreateDocument = () => {
           // until that, the Invoices list shows it as waiting
           // (lib/waitingInvoice), with no number.
           await addWaitingInvoice({
-            saleId: res.id, clientId: party.id, items: lineItems(),
+            saleId: res.id, clientId: party.id, items: bill.items,
             totalAmount: finalTotal, paidAmount: paidNow, date,
           });
           addNotification('Sales invoice saved on this device. It gets its number when it syncs.', 'success');
