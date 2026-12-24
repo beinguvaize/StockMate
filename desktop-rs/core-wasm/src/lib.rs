@@ -1,7 +1,7 @@
 //! Browser binding for `bookledger-core`. JSON in and JSON out:
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
-//! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]) and `purchase_totals`
-//! (see [`purchase_totals_json`]). It only converts and calls the core; there is no
+//! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
+//! (see [`purchase_totals_json`]) and `loan_figures` (see [`loan_figures_json`]). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -40,6 +40,7 @@
 
 use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
+use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
@@ -51,6 +52,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 const MAX_LINES: usize = 2_000;
 const MAX_QTY_MILLI: i64 = 100_000_000; // 100,000 units
 const MAX_PRICE_E4: i64 = 100_000_000_000; // ₹1 crore a unit
+const MAX_MONTHS: u32 = 600;
 const MAX_PAISE: i64 = 10_000_000_000_000; // ₹1,000 crore
 /// Digits before the point in a `price` (₹1 crore a unit, as MAX_PRICE_E4) and a fee.
 const MAX_PRICE_INT_DIGITS: usize = 8;
@@ -153,6 +155,29 @@ struct PurchaseOut {
     lines: Vec<FiguresOut>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoanIn {
+    principal_paise: i64,
+    rate_pct: String,
+    months: u32,
+    emi_paise: Option<i64>,
+    #[serde(default)]
+    paid_paise: Vec<i64>,
+    asked_paise: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LoanOut {
+    emi: String,
+    outstanding: String,
+    interest_paid: String,
+    principal_paid: String,
+    amount: String,
+    interest: String,
+    principal: String,
+}
+
 #[derive(Serialize)]
 struct TotalsOut {
     subtotal: String,
@@ -212,6 +237,7 @@ enum Reply {
     Refund { ok: bool, refund: RefundOut },
     Estimate { ok: bool, estimate: EstimateOut },
     Purchase { ok: bool, purchase: PurchaseOut },
+    Loan { ok: bool, loan: LoanOut },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -466,6 +492,52 @@ pub fn purchase_totals_json(input: &str) -> String {
     write(&convert_purchase(input).unwrap_or_else(|e| e))
 }
 
+fn convert_loan(input: &str) -> Result<Reply, Reply> {
+    let l: LoanIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    let money = |v: &i64| (0..=MAX_PAISE).contains(v);
+    if l.paid_paise.len() > MAX_LINES || l.months > MAX_MONTHS {
+        return Err(err("BAD_INPUT", format!("more than {MAX_LINES} payments or {MAX_MONTHS} months")));
+    }
+    if !money(&l.principal_paise) || !l.paid_paise.iter().chain(&l.emi_paise).chain(&l.asked_paise).all(money) {
+        return Err(err("BAD_INPUT", "an amount is out of range"));
+    }
+    let rate_pct = Dec::parse(&l.rate_pct, 3).ok_or_else(|| err("BAD_INPUT", "rate_pct is not a plain decimal below 1000"))?;
+    let terms = Loan { principal: l.principal_paise, rate_pct, months: l.months, emi: l.emi_paise };
+    let f = loan(&terms, &l.paid_paise);
+    let p = next_payment(&terms, &f, l.asked_paise);
+    Ok(Reply::Loan {
+        ok: true,
+        loan: LoanOut {
+            emi: f.emi.to_string(),
+            outstanding: f.outstanding.to_string(),
+            interest_paid: f.interest_paid.to_string(),
+            principal_paid: f.principal_paid.to_string(),
+            amount: p.amount.to_string(),
+            interest: p.interest.to_string(),
+            principal: p.principal.to_string(),
+        },
+    })
+}
+
+/// A loan the shop repays (`bookledger_core::loan`). In:
+/// ```json
+/// { "principal_paise": 10000000, "rate_pct": "12.5", "months": 12, "emi_paise": 888500,
+///   "paid_paise": [888500], "asked_paise": 500000 }
+/// ```
+/// Without `emi_paise` the instalment is worked out; `paid_paise` is oldest first; without
+/// `asked_paise` the next payment is the instalment. Out, paise as strings:
+/// `{ "ok": true, "loan": { "emi", "outstanding", "interest_paid", "principal_paid",
+/// "amount", "interest", "principal" } }`; the last three are the next payment.
+pub fn loan_figures_json(input: &str) -> String {
+    write(&convert_loan(input).unwrap_or_else(|e| e))
+}
+
+/// `loan_figures(json) -> json`. See [`loan_figures_json`].
+#[wasm_bindgen]
+pub fn loan_figures(input: &str) -> String {
+    loan_figures_json(input)
+}
+
 /// `purchase_totals(json) -> json`. See [`purchase_totals_json`].
 #[wasm_bindgen]
 pub fn purchase_totals(input: &str) -> String {
@@ -554,6 +626,20 @@ mod tests {
             let out = estimate_totals_json(&format!(r#"{{"tax_mode":"{mode}","lines":[{big}],"charges":"99999999999.99"}}"#));
             assert!(out.starts_with(r#"{"ok":true"#) && !out.contains("9223372036854775807"), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_loan() {
+        assert_eq!(
+            loan_figures_json(r#"{"principal_paise":1000000,"rate_pct":"12","months":12,"paid_paise":[100000,5000],"asked_paise":20000}"#),
+            r#"{"ok":true,"loan":{"emi":"88800","outstanding":"914100","interest_paid":"19100","principal_paid":"85900","amount":"20000","interest":"9100","principal":"10900"}}"#
+        );
+        for bad in [r#""rate_pct":"-1","months":1"#, r#""rate_pct":"1000","months":1"#, r#""rate_pct":"1","months":601"#, r#""rate_pct":"1","months":1.5"#, r#""rate_pct":"1","months":1,"emi_paise":-1"#, r#""rate_pct":"1","months":1,"paid_paise":[-1]"#, r#""rate_pct":"1","months":1,"x":1"#] {
+            assert!(loan_figures_json(&format!(r#"{{"principal_paise":100,{bad}}}"#)).starts_with(r#"{"ok":false"#), "{bad}");
+        }
+        // Never paid, at the highest rate: no panic.
+        let never = vec!["0"; MAX_LINES].join(",");
+        assert!(loan_figures_json(&format!(r#"{{"principal_paise":{MAX_PAISE},"rate_pct":"999.999999999999999999","months":600,"paid_paise":[{never}]}}"#)).starts_with(r#"{"ok":true"#));
     }
 
     #[test]
