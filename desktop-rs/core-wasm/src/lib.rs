@@ -42,7 +42,7 @@ use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
-use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs, DEDUCTIONS};
+use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
@@ -189,30 +189,28 @@ struct LoanOut {
     principal: String,
 }
 
-/// `rates`, in this order: PF share, PF ceiling, ESI share, ESI limit, professional tax a year.
+/// Plain numbers and lists of numbers only: each other type here costs the browser bytes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PayRunIn {
-    rates: [i64; 5],
+    /// PF share, PF ceiling, ESI share, ESI limit, professional tax a year.
+    rates: Vec<i64>,
     lines: Vec<PersonIn>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersonIn {
-    /// Salary in paise, its days, the run's days, half days lost.
-    salary: Option<(i64, u32, u32, u32)>,
-    wages_e4: Option<Vec<i64>>,
-    /// 0 none, 1 up to the ceiling, 2 on all of the pay.
-    pf: u8,
-    esi: bool,
-    tax_months: Option<u32>,
-    #[serde(default)]
-    slabs: Vec<(Option<i64>, i64)>,
-    tds: i64,
-    paid_before: i64,
-    /// The four deductions, then a sum without parts.
-    taken_before: [i64; DEDUCTIONS + 1],
+    /// Salary in paise, the days it covers, the run's days, half days lost; or empty.
+    salary: Vec<i64>,
+    /// A day-rate person's days, when `salary` is empty.
+    wages_e4: Vec<i64>,
+    /// PF (0 none, 1 up to the ceiling, 2 on all of the pay), ESI (0 or 1), TDS.
+    takes: Vec<i64>,
+    /// Professional tax: the months it goes by, then pay up to and tax, in turn; or empty.
+    slabs: Vec<i64>,
+    /// Pay from earlier runs, then what they took: the four deductions and a sum without parts.
+    before: Vec<i64>,
     extras: i64,
 }
 
@@ -276,7 +274,7 @@ enum Reply {
     Estimate { ok: bool, estimate: EstimateOut },
     Purchase { ok: bool, purchase: PurchaseOut },
     Loan { ok: bool, loan: LoanOut },
-    PayRun { ok: bool, lines: Vec<[String; 7]> },
+    PayRun { ok: bool, lines: Vec<Vec<String>> },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -581,41 +579,45 @@ pub fn loan_figures_json(input: &str) -> String {
 
 fn convert_pay_run(input: &str) -> Result<Reply, Reply> {
     let run: PayRunIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    let money = |v: i64| (0..=MAX_WAGE).contains(&v);
-    let [pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap] = run.rates;
-    if run.lines.len() > MAX_LINES || !run.rates.iter().all(|v| money(*v)) || pf_e6.max(esi_e6) > 1_000_000 {
-        return Err(err("BAD_INPUT", "a rate is out of range, or too many lines"));
+    let bad = |what: &str| err("BAD_INPUT", what);
+    let money = |v: &[i64]| v.iter().all(|v| (0..=MAX_WAGE).contains(v));
+    let days = |v: i64| u32::try_from(v).ok().filter(|v| *v <= MAX_DAYS);
+    let rates = match run.rates[..] {
+        [pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap] if money(&run.rates) && pf_e6.max(esi_e6) <= 1_000_000 => Rates { pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap },
+        _ => return Err(bad("rates")),
+    };
+    if run.lines.len() > MAX_LINES {
+        return Err(bad("lines"));
     }
-    let rates = Rates { pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap };
     let mut lines = Vec::with_capacity(run.lines.len());
-    for (i, l) in run.lines.into_iter().enumerate() {
-        let bad = |what: &str| err("BAD_INPUT", format!("line {i}: {what}"));
-        let pay = match (l.salary, l.wages_e4) {
-            (Some((salary, cycle_days, period_days, lost_halves)), None)
-                if money(salary) && (1..=MAX_DAYS).contains(&cycle_days) && period_days <= MAX_DAYS && lost_halves <= 2 * MAX_DAYS =>
-            {
-                Pay::Salary { salary, cycle_days, period_days, lost_halves }
-            }
-            (None, Some(w)) if w.len() <= MAX_DAYS as usize && w.iter().all(|v| money(*v)) => Pay::Days(w),
-            _ => return Err(bad("give salary or wages_e4, in range")),
-        };
-        let pf = match l.pf {
-            0 => Pf::No,
-            1 => Pf::Capped,
-            2 => Pf::FullPay,
-            _ => return Err(bad("pf is 0, 1 or 2")),
-        };
-        let [a, b, c, d, taken_before_other] = l.taken_before;
-        if !money(l.tds) || !money(l.paid_before) || !l.taken_before.iter().all(|v| money(*v) && v % 100 == 0) || l.extras.abs() > MAX_WAGE {
-            return Err(bad("an amount is out of range"));
+    for l in run.lines {
+        if !money(&l.salary) || !money(&l.wages_e4) || l.wages_e4.len() > MAX_DAYS as usize || !money(&l.takes) || !money(&l.before) || !money(&l.slabs) || l.extras.abs() > MAX_WAGE {
+            return Err(bad("a number is out of range"));
         }
-        if l.slabs.iter().any(|(up_to, tax)| !money(up_to.unwrap_or(0)) || !money(*tax)) || l.tax_months.is_some_and(|m| !(1..=12).contains(&m)) {
-            return Err(bad("tax_months or slabs out of range"));
-        }
-        let tax = l.tax_months.map(|months| Slabs { months, rows: l.slabs });
-        let p = pay_line(&Person { pay, pf, esi: l.esi, tax, tds: l.tds, paid_before: l.paid_before, taken_before: [a, b, c, d], taken_before_other, extras: l.extras }, &rates);
+        let pay = match l.salary[..] {
+            [] => Pay::Days(l.wages_e4),
+            [salary, cycle, period, lost] if l.wages_e4.is_empty() && cycle > 0 => match (days(cycle), days(period), days(lost / 2)) {
+                (Some(cycle_days), Some(period_days), Some(_)) => Pay::Salary { salary, cycle_days, period_days, lost_halves: lost as u32 },
+                _ => return Err(bad("days")),
+            },
+            _ => return Err(bad("salary")),
+        };
+        let (pf, esi, tds) = match l.takes[..] {
+            [pf @ 0..=2, esi @ 0..=1, tds] => ([Pf::No, Pf::Capped, Pf::FullPay][pf as usize], esi == 1, tds),
+            _ => return Err(bad("takes")),
+        };
+        let tax = match l.slabs[..] {
+            [] => None,
+            [months @ 1..=12, ref rows @ ..] if rows.len() % 2 == 0 => Some(Slabs { months: months as u32, rows: rows.chunks(2).map(|r| (r[0], r[1])).collect() }),
+            _ => return Err(bad("slabs")),
+        };
+        let (paid_before, taken_before, taken_before_other) = match l.before[..] {
+            [paid, a, b, c, d, other] if [a, b, c, d, other].iter().all(|v| v % 100 == 0) => (paid, [a, b, c, d], other),
+            _ => return Err(bad("before")),
+        };
+        let p = pay_line(&Person { pay, pf, esi, tax, tds, paid_before, taken_before, taken_before_other, extras: l.extras }, &rates);
         let [pf, esi, tax, tds] = p.deductions;
-        lines.push([p.base, p.lost, pf, esi, tax, tds, p.net].map(|v| v.to_string()));
+        lines.push([p.base, p.lost, pf, esi, tax, tds, p.net].iter().map(|v| v.to_string()).collect());
     }
     Ok(Reply::PayRun { ok: true, lines })
 }
@@ -623,14 +625,13 @@ fn convert_pay_run(input: &str) -> Result<Reply, Reply> {
 /// A pay run (`bookledger_core::payroll`). Money in paise; shares in millionths. In:
 /// ```json
 /// { "rates": [120000, 1500000, 7500, 2100000, 250000],
-///   "lines": [ { "salary": [1500000, 30, 30, 1], "pf": 1, "esi": true, "tax_months": 6,
-///     "slabs": [[1199900, 0], [null, 12000]], "tds": 0, "paid_before": 0,
-///     "taken_before": [0, 0, 0, 0, 0], "extras": 0 } ] }
+///   "lines": [ { "salary": [1500000, 30, 30, 1], "wages_e4": [], "takes": [1, 1, 0],
+///     "slabs": [6, 1199900, 0, 100000000000, 12000], "before": [0, 0, 0, 0, 0, 0],
+///     "extras": 0 } ] }
 /// ```
-/// `rates`: PF share and ceiling, ESI share and limit, the most professional tax in a year.
-/// `salary`: the salary, the days it covers, the run's days, half days lost; a day-rate
-/// person has `wages_e4` instead, one number a day. Out, one row a person, paise as strings:
-/// `{ "ok": true, "lines": [[base, lost, pf, esi, tax, tds, net]] }`.
+/// What each list holds, in order, is on [`PayRunIn`] and [`PersonIn`]. Pay above the last
+/// slab has no tax: the caller gives the open top slab the largest number. Out, one row a
+/// person, paise as strings: `{ "ok": true, "lines": [[base, lost, pf, esi, tax, tds, net]] }`.
 pub fn pay_run_json(input: &str) -> String {
     write(&convert_pay_run(input).unwrap_or_else(|e| e))
 }
@@ -752,18 +753,25 @@ mod tests {
 
     #[test]
     fn a_pay_run() {
-        let ask = |rates: &str, rest: &str| pay_run_json(&format!(r#"{{"rates":[{rates}],"lines":[{{"pf":1,"esi":true,"tds":0,"paid_before":0,"taken_before":[0,0,0,0,0],"extras":0,{rest}}}]}}"#));
-        let made_up = "100000,1000000,10000,2000000,120000";
-        assert_eq!(ask(made_up, r#""salary":[1500000,30,30,1],"tax_months":6,"slabs":[[1000,0],[null,12000]]"#), r#"{"ok":true,"lines":[["1475000","25000","100000","14800","2000","0","1358200"]]}"#);
-        assert_eq!(ask(made_up, r#""wages_e4":[4000000,2000000]"#), r#"{"ok":true,"lines":[["60000","0","6000","600","0","0","53400"]]}"#);
-        for bad in [r#""x":1"#, r#""salary":[1,0,1,0]"#, r#""salary":[-1,1,1,0]"#, r#""salary":[1,1,1,0],"wages_e4":[1]"#, r#""wages_e4":[-1]"#, r#""wages_e4":[1],"tax_months":0"#, r#""wages_e4":[1.5]"#] {
-            assert!(ask(made_up, bad).starts_with(r#"{"ok":false"#), "{bad}");
+        let ask = |rates: &str, salary: &str, wages: &str, takes: &str, slabs: &str, before: &str| {
+            pay_run_json(&format!(r#"{{"rates":[{rates}],"lines":[{{"salary":[{salary}],"wages_e4":[{wages}],"takes":[{takes}],"slabs":[{slabs}],"before":[{before}],"extras":0}}]}}"#))
+        };
+        let (made_up, none) = ("100000,1000000,10000,2000000,120000", "0,0,0,0,0,0");
+        assert_eq!(ask(made_up, "1500000,30,30,1", "", "1,1,0", "6,1000,0,100000000000,12000", none), r#"{"ok":true,"lines":[["1475000","25000","100000","14800","2000","0","1358200"]]}"#);
+        assert_eq!(ask(made_up, "", "4000000,2000000", "1,1,0", "", none), r#"{"ok":true,"lines":[["60000","0","6000","600","0","0","53400"]]}"#);
+        for (salary, wages, takes, slabs, before) in [
+            ("1,0,1,0", "", "0,0,0", "", none), ("-1,1,1,0", "", "0,0,0", "", none), ("1,1,1", "", "0,0,0", "", none), ("1,1,1,0", "1", "0,0,0", "", none),
+            ("1,1,3661,0", "", "0,0,0", "", none), ("", "-1", "0,0,0", "", none), ("", "1.5", "0,0,0", "", none), ("", "1", "3,0,0", "", none),
+            ("", "1", "0,2,0", "", none), ("", "1", "0,0", "", none), ("", "1", "0,0,0", "0,1,1", none), ("", "1", "0,0,0", "1,1", none), ("", "1", "0,0,0", "", "0,50,0,0,0,0"), ("", "1", "0,0,0", "", "0"),
+        ] {
+            assert!(ask(made_up, salary, wages, takes, slabs, before).starts_with(r#"{"ok":false"#), "{salary} {wages} {takes} {slabs} {before}");
         }
-        assert!(ask("1000001,1,1,1,1", r#""wages_e4":[1]"#).starts_with(r#"{"ok":false"#));
+        for rates in ["1000001,1,1,1,1", "1,1,1,1", "1,1,1,1,-1"] {
+            assert!(ask(rates, "", "1", "0,0,0", "", none).starts_with(r#"{"ok":false"#), "{rates}");
+        }
         // The largest allowed: no panic.
         let big = MAX_WAGE;
-        let most = ask(&format!("1000000,{big},1000000,{big},{big}"), &format!(r#""salary":[{big},1,3660,0],"tax_months":12,"slabs":[[null,{big}]]"#));
-        assert!(most.starts_with(r#"{"ok":true"#), "{most}");
+        assert!(ask(&format!("1000000,{big},1000000,{big},{big}"), &format!("{big},1,3660,0"), "", &format!("2,1,{big}"), &format!("12,{big},{big}"), none).starts_with(r#"{"ok":true"#));
     }
 
     #[test]

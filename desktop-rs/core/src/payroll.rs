@@ -42,8 +42,8 @@ pub struct Rates {
 pub struct Slabs {
     /// Months of pay the slabs are read on.
     pub months: u32,
-    /// (pay up to and including, tax), lowest first; None: no upper end.
-    pub rows: Vec<(Option<i64>, i64)>,
+    /// (pay up to and including, tax), lowest first. An open top slab has the largest number.
+    pub rows: Vec<(i64, i64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -113,7 +113,7 @@ fn month_tax(pay: i64, s: &Slabs, year_cap: i64) -> i64 {
         return 0;
     }
     let read_on = pay as i128 * s.months as i128;
-    let charge = s.rows.iter().find(|(up_to, _)| up_to.is_none_or(|u| read_on <= u as i128)).map_or(0, |r| r.1);
+    let charge = s.rows.iter().find(|(up_to, _)| read_on <= *up_to as i128).map_or(0, |r| r.1);
     // The smaller of charge / months and cap / 12.
     let (charge, cap, months) = (charge as i128 * 12, year_cap as i128 * s.months as i128, s.months as i128);
     rupees(charge.min(cap), months * 12)
@@ -130,18 +130,26 @@ fn less_taken(lines: &mut [i64; DEDUCTIONS], before: &[i64; DEDUCTIONS], other: 
     if rest == 0 {
         return;
     }
-    let whole = |l: i64| (rest as i128 * l as i128, pool as i128 * RUPEE as i128);
-    let mut order: Vec<(i128, usize, i64)> = Vec::with_capacity(DEDUCTIONS);
-    for (i, l) in lines.iter().enumerate() {
-        let (n, d) = whole(*l);
-        order.push((-(n % d), i, (n / d) as i64 * RUPEE));
+    let d = pool as i128 * RUPEE as i128;
+    let share = lines.map(|l| rest as i128 * l as i128);
+    let mut odd = rest;
+    for (l, n) in lines.iter_mut().zip(&share) {
+        let take = (n / d) as i64 * RUPEE;
+        *l -= take;
+        odd -= take;
     }
-    let mut odd = rest - order.iter().map(|o| o.2).sum::<i64>();
-    order.sort_unstable();
-    for (_, i, take) in order {
-        let one = if odd > 0 && take < lines[i] { RUPEE } else { 0 };
-        odd -= one;
-        lines[i] -= take + one;
+    // The odd rupees, one each, to the largest fractions; on a tie the first.
+    let mut left = share.map(|n| n % d);
+    while odd > 0 {
+        let mut at = 0;
+        for i in 1..DEDUCTIONS {
+            if left[i] > left[at] {
+                at = i;
+            }
+        }
+        left[at] = -1;
+        lines[at] -= RUPEE;
+        odd -= RUPEE;
     }
 }
 
@@ -200,8 +208,8 @@ mod tests {
 
     #[test]
     fn deductions() {
-        let tax = |months, rows: &[(Option<i64>, i64)]| Some(Slabs { months, rows: rows.to_vec() });
-        let mut p = Person { pf: Pf::Capped, esi: true, tds: 99_60, tax: tax(6, &[(Some(90_000_00), 0), (None, 135_00)]), ..person(salary(15_001, 30, 30, 0)) };
+        let tax = |months, rows: &[(i64, i64)]| Some(Slabs { months, rows: rows.to_vec() });
+        let mut p = Person { pf: Pf::Capped, esi: true, tds: 99_60, tax: tax(6, &[(90_000_00, 0), (i64::MAX, 135_00)]), ..person(salary(15_001, 30, 30, 0)) };
         // PF on 10,000; ESI 150.01 up to 151; 135 / 6 = 22.50 up to 23; TDS 99.60
         assert_eq!(pay_line(&p, &R).deductions, [1_000_00, 151_00, 23_00, 100_00]);
         assert_eq!(pay_line(&p, &R).net, (15_001 - 1_274) * 100);
@@ -215,7 +223,7 @@ mod tests {
         p.pay = salary(20_001, 30, 30, 0);
         assert_eq!(pay_line(&p, &R).deductions[1], 0);
         // the yearly limit: 1,200 / 12
-        p.tax = tax(1, &[(None, 500_00)]);
+        p.tax = tax(1, &[(i64::MAX, 500_00)]);
         assert_eq!(pay_line(&p, &R).deductions[2], 100_00);
         // no pay: only the advised tax, and nothing below 0
         p.pay = salary(0, 30, 30, 0);
