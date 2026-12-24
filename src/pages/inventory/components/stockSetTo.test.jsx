@@ -108,3 +108,66 @@ describe('Adjust stock, Set to', () => {
     expect(text()).not.toContain('is now');
   });
 });
+
+/** Add or Remove `qty` with 50 on screen; the list reloads before the dialog answers, as on the page. */
+async function addOrRemove(kind, qty, { cost, queued = false, also = 0 } = {}) {
+  const { default: StockAdjustModal } = await import('./StockAdjustModal');
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(dom.container);
+  server.balances = [50];
+  const save = vi.fn(async (_id, delta) => {
+    if (queued) return { error: null, queued: true };
+    server.balances = [50 + delta - also];
+    root.render(show(server.balances[0]));
+    return { error: null };
+  });
+  const show = (current) => <StockAdjustModal product={{ id: 'p1', name: 'Rice', unit: 'kg' }} tenantId="t1" currentStock={current} onConfirm={save} onClose={() => {}} />;
+  await act(async () => { root.render(show(50)); });
+  await act(async () => { props(find((n) => n.nodeName === 'BUTTON' && n.getAttribute('role') === 'radio' && n.textContent.startsWith(kind))).onClick(); });
+  await act(async () => { props(find((n) => n.nodeName === 'INPUT' && n.getAttribute('id') === 'adj-qty')).onChange({ target: { value: String(qty) } }); });
+  await act(async () => { props(find((n) => n.nodeName === 'SELECT')).onChange({ target: { value: 'Physical stock count' } }); });
+  if (cost) await act(async () => { props(find((n) => n.nodeName === 'INPUT' && n.getAttribute('id') === 'adj-cost')).onChange({ target: { value: cost } }); });
+  await act(async () => { await props(button('Save adjustment')).onClick(); });
+  return save;
+}
+
+describe('Adjust stock, Add and Remove', () => {
+  it.each([
+    ['Add', 5, {}, [['p1', 5, 'Physical stock count', undefined, undefined]], 55],
+    ['Add', 5, { cost: '12.5' }, [['p1', 5, 'Physical stock count', undefined, 12.5]], 55],
+    ['Remove', 5, {}, [['p1', -5, 'Physical stock count', undefined, undefined]], 45],
+  ])('%s %i %o: sends what it sent before and says the server figure', async (kind, qty, opts, sent, after) => {
+    const save = await addOrRemove(kind, qty, opts);
+    expect(save.mock.calls).toEqual(sent);
+    expect(text()).toContain(`is now ${after} KG`);
+  });
+
+  it('shows what the server has when something else moved the stock', async () => {
+    await addOrRemove('Add', 5, { also: 2 });
+    expect(text()).toContain('is now 53 KG');
+  });
+
+  it('kept on this device: no figure', async () => {
+    await addOrRemove('Add', 5, { queued: true });
+    expect(text()).toContain('saved on this device');
+    expect(text()).not.toContain('is now');
+  });
+});
+
+describe('Set to the figure the server already has', () => {
+  it('sends nothing and says so', async () => {
+    server.balances = [30, 50];
+    const save = vi.fn(async () => ({ error: null }));
+    await setTo(80, save);
+    expect(save).not.toHaveBeenCalled();
+    expect(text()).toContain('Stock is already 80 KG, nothing was changed');
+    expect(text()).not.toContain('Stock updated');
+  });
+
+  it('a difference of float dust is none', async () => {
+    server.balances = [0.1, 0.2];
+    const save = vi.fn(async () => ({ error: null }));
+    await setTo(0.3, save);
+    expect(save).not.toHaveBeenCalled();
+  });
+});
