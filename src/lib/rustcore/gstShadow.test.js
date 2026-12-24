@@ -185,6 +185,29 @@ describe('GSTR-1: the Rust core against the report', () => {
     expect(n['gst-bills-rounded']).toBeGreaterThan(1000);
     expect(n.same + n['gst-bills-rounded']).toBe(3000);
   }, 120000);
+  it('a period total moved on the page by a paisa or a rupee is never named rounded', () => {
+    const r = rng(20270305); const n = { moved: 0, rounded: 0 };
+    for (const fine of [false, true]) {
+      for (let i = 0; i < 400; i += 1) {
+        const s = sales(r, { fine }); const mapped = toCoreGstr1(s.raw); const [g, t] = page1(s);
+        for (const by of [0.01, -0.01, 1, -1]) {
+          const k = pick(r, ['invoiceValue', 'taxable', 'igst', 'cgst', 'sgst']);
+          const c = compareGstr1(core, mapped, { ...g, totals: { ...g.totals, [k]: g.totals[k] + by } }, t);
+          n.moved += 1; if (c.cls === 'gst-bills-rounded') n.rounded += 1;
+        }
+      }
+    }
+    expect(n).toEqual({ moved: 3200, rounded: 0 });
+  }, 120000);
+  it('the server\'s own total far from its bills, or off with one bill, is not named rounded', () => {
+    const bill = (i) => ({ id: `S${i}`, b2b: true, inter: false, value: 1, taxable: 1, igst: 0, cgst: 0, sgst: 0, rates: [] });
+    const cls = (count, off) => {
+      const raw = { bills: Array.from({ length: count }, (_, i) => bill(i)), hsn: [], totals: { bills: count, value: count, taxable: count + off, igst: 0, cgst: 0, sgst: 0 } };
+      return compareGstr1(core, toCoreGstr1(raw), ...page1({ raw })).cls;
+    };
+    expect([cls(600, 0.22), cls(600, 0.49), cls(600, 0.5), cls(600, 1), cls(1, 0.01)])
+      .toEqual(['gst-bills-rounded', 'gst-bills-rounded', 'unexplained', 'unexplained', 'unexplained']);
+  });
   it('a bill missing from the total, or in the wrong table, is not explained away', () => {
     const r = rng(8); let s = sales(r); while (s.bills.length < 5 || !s.bills.some((b) => b.b2b)) s = sales(r);
     const mapped = toCoreGstr1(s.raw); const [g, t] = page1(s);

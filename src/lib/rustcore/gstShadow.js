@@ -127,7 +127,8 @@ export function toCoreGstr1(g) {
   const lists = [bills, rates, (g?.hsn || []).map((h) => given(h, VALUES))];
   if (lists.some(bad)) return { skip: 'amount' };
   if (lists.some((rows) => rows.length > MOST)) return { skip: 'too-many-rows' };
-  return { input: { lists } };
+  // The server's own period totals: not asked of the core, only to tell its rounding from a page's fault.
+  return { input: { lists }, totals: given(g?.totals, ['value', ...VALUES]) };
 }
 
 const SUMS = ['bills', 'value', ...VALUES];
@@ -154,9 +155,13 @@ export function compareGstr1(core, mapped, gstr1, totals) {
     ...l[6].map((v, n) => [`hsn:${n}`, v]),
     ...l.slice(7).flatMap((r, n) => named(`b2cs:${n}`, ['inter', 'rate', 'parts', ...VALUES], [r[0], ...r.slice(2)])),
   ];
-  // Each bill is at most half a paisa off what it was before rounding, and so is the total.
-  const room = (mapped.input?.lists[0].length + 1) / 2;
-  return compare(core.gstr1, mapped, web, rust, (fields, w, r) => fields.every((f) => f.startsWith('all:') && f !== 'all:bills' && Math.abs(w[f] - r[f]) <= room) && 'gst-bills-rounded');
+  // Each bill is at most half a paisa off what it was before rounding, and so is the total; one bill
+  // rounds as its total does. Never half a rupee, and only where the page shows the server's own totals.
+  const bills = mapped.input?.lists[0].length;
+  const room = bills > 1 ? Math.min((bills + 1) / 2, 49) : 0;
+  const rounded = (f, w, r) => f.startsWith('all:') && f !== 'all:bills' && Math.abs(w[f] - r[f]) <= room;
+  return compare(core.gstr1, mapped, web, rust, (fields, w, r) => SUMS.slice(1).every((k, n) => w[`all:${k}`] === mapped.totals[n])
+    && fields.every((f) => rounded(f, w, r)) && 'gst-bills-rounded');
 }
 
 function check(where, tenantId, map, compareWith, deps) {
