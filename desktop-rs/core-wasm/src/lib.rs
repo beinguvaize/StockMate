@@ -1,7 +1,9 @@
 //! Browser binding for `bookledger-core`. JSON in and JSON out:
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
 //! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
-//! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]) and `pay_run` (see [`pay_run_json`]). It only converts and calls the core; there is no
+//! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]), `pay_run` (see
+//! [`pay_run_json`]), `customer_statement`, `supplier_statement` and `receivable_ageing` (see
+//! [`customer_statement_json`] and the two after it). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -38,6 +40,7 @@
 //! and new, comes from `wide::wide_rule`, which gives `bill::server_rule`'s figures on
 //! the inputs stage 1 accepted (tested in the core).
 
+use bookledger_core::ageing::{ageing, overdue, Owed, Unpaid};
 use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
@@ -45,12 +48,15 @@ use bookledger_core::money::halves;
 use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
+use bookledger_core::statement::{customer, supplier, window, Dated, Invoice, Linked, Row, Sale, SupplierBill};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 /// Bounds that keep every intermediate inside i128 and every result inside i64.
 const MAX_LINES: usize = 2_000;
+/// Rows of one list of a statement, or of a shop's unpaid bills.
+const MAX_ROWS: usize = 20_000;
 const MAX_QTY_MILLI: i64 = 100_000_000; // 100,000 units
 const MAX_PRICE_E4: i64 = 100_000_000_000; // ₹1 crore a unit
 /// 1,000 pieces, or a pack to the gram, with GST of up to 40% taken out of the price.
@@ -178,6 +184,47 @@ struct LoanIn {
     asked_paise: Option<i64>,
 }
 
+/// Every row is a list of whole numbers: days as yyyymmdd, money in paise, yes as 1.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomerIn {
+    /// The first day on screen; 0 for all.
+    from: i64,
+    /// `[day, total, paid, on_receipts, credit, live, (day, amount)...]`
+    sales: Vec<Vec<i64>>,
+    /// `[day, total, paid, settled, live, sale]`, sale: its place in `sales`, or -1
+    invoices: Vec<Vec<i64>>,
+    /// `[day, amount]`, as the two below
+    returns: Vec<Vec<i64>>,
+    receipts: Vec<Vec<i64>>,
+    refunds: Vec<Vec<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupplierIn {
+    from: i64,
+    /// `[day, (total, paid)...]`
+    bills: Vec<Vec<i64>>,
+    /// `[day, amount, bill, handover]`
+    linked: Vec<Vec<i64>>,
+    /// `[day, amount]`, as the one below
+    returns: Vec<Vec<i64>>,
+    on_account: Vec<Vec<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgeingIn {
+    today: i64,
+    customers: i64,
+    /// `[day, customer, unpaid in 1/10,000 rupee]`
+    bills: Vec<Vec<i64>>,
+    /// Each customer's balance, for the overdue part of it; may be left out.
+    #[serde(default)]
+    owed: Vec<i64>,
+}
+
 #[derive(Serialize)]
 struct LoanOut {
     emi: String,
@@ -274,6 +321,8 @@ enum Reply {
     Estimate { ok: bool, estimate: EstimateOut },
     Purchase { ok: bool, purchase: PurchaseOut },
     Loan { ok: bool, loan: LoanOut },
+    Statement { ok: bool, rows: Vec<Vec<String>>, window: Vec<String> },
+    Ageing { ok: bool, customers: Vec<Vec<String>>, all: Vec<String> },
     PayRun { ok: bool, lines: Vec<Vec<String>> },
     Err { ok: bool, error: ErrorOut },
 }
@@ -648,6 +697,134 @@ pub fn loan_figures(input: &str) -> String {
     loan_figures_json(input)
 }
 
+fn texts(v: &[i64]) -> Vec<String> {
+    v.iter().map(|n| n.to_string()).collect()
+}
+
+fn is_day(d: i64) -> bool {
+    (10_000_101..=99_991_231).contains(&d) && (1..=12).contains(&(d / 100 % 100)) && (1..=31).contains(&(d % 100))
+}
+
+/// A list in bounds: not too many rows, each at least `len` long (exactly, unless pairs may
+/// follow), first a day, then numbers the core can add up.
+fn rows_ok(rows: &[Vec<i64>], len: usize, pairs: bool) -> Result<(), Reply> {
+    let long = |n: usize| n == len || pairs && n > len && n <= MAX_LINES && (n - len) % 2 == 0;
+    if rows.len() > MAX_ROWS || rows.iter().any(|r| !long(r.len()) || !is_day(r[0]) || r.iter().any(|v| v.abs() > MAX_PAISE)) {
+        return Err(err("BAD_INPUT", "a row is too long, too short or out of range, or there are too many"));
+    }
+    Ok(())
+}
+
+fn dated(rows: &[Vec<i64>]) -> Result<Vec<Dated>, Reply> {
+    rows_ok(rows, 2, false)?;
+    Ok(rows.iter().map(|r| (r[0], r[1])).collect())
+}
+
+fn pairs(v: &[i64]) -> Vec<Dated> {
+    v.chunks(2).map(|c| (c[0], c[1])).collect()
+}
+
+fn statement_reply(rows: &[Row], from: i64) -> Reply {
+    let w = window(rows, from);
+    Reply::Statement {
+        ok: true,
+        rows: rows.iter().map(|r| texts(&[r.day, r.debit, r.credit, r.paid_back, r.balance])).collect(),
+        window: texts(&[w.opening, w.closing, w.debit, w.credit, w.paid_back]),
+    }
+}
+
+fn convert_customer(input: &str) -> Result<Reply, Reply> {
+    let c: CustomerIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    rows_ok(&c.sales, 6, true)?;
+    rows_ok(&c.invoices, 6, false)?;
+    if !c.sales.iter().all(|s| s[6..].iter().step_by(2).all(|d| is_day(*d))) {
+        return Err(err("BAD_INPUT", "a payment's day is not a day"));
+    }
+    let sales: Vec<Sale> = c.sales.iter()
+        .map(|s| Sale { day: s[0], total: s[1], paid: s[2], on_receipts: s[3], credit: s[4] == 1, live: s[5] == 1, taken: pairs(&s[6..]) })
+        .collect();
+    let invoices: Vec<Invoice> = c.invoices.iter()
+        .map(|i| Invoice { day: i[0], total: i[1], paid: i[2], settled: i[3] == 1, live: i[4] == 1, sale: usize::try_from(i[5]).ok() })
+        .collect();
+    Ok(statement_reply(&customer(&sales, &invoices, &dated(&c.returns)?, &dated(&c.receipts)?, &dated(&c.refunds)?), c.from))
+}
+
+fn convert_supplier(input: &str) -> Result<Reply, Reply> {
+    let s: SupplierIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    rows_ok(&s.bills, 1, true)?;
+    rows_ok(&s.linked, 4, false)?;
+    if s.linked.iter().any(|p| !(0..s.bills.len() as i64).contains(&p[2])) {
+        return Err(err("BAD_INPUT", "a payment is on no bill"));
+    }
+    let bills: Vec<SupplierBill> = s.bills.iter().map(|b| SupplierBill { day: b[0], lines: pairs(&b[1..]) }).collect();
+    let linked: Vec<Linked> = s.linked.iter().map(|p| Linked { day: p[0], amount: p[1], bill: p[2] as usize, handover: p[3] }).collect();
+    Ok(statement_reply(&supplier(&bills, &linked, &dated(&s.returns)?, &dated(&s.on_account)?), s.from))
+}
+
+fn convert_ageing(input: &str) -> Result<Reply, Reply> {
+    let a: AgeingIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    rows_ok(&[vec![a.today]], 1, false)?;
+    rows_ok(&a.bills, 3, false)?;
+    if !(0..=MAX_ROWS as i64).contains(&a.customers) || a.bills.iter().any(|b| !(0..a.customers).contains(&b[1])) {
+        return Err(err("BAD_INPUT", "a bill is nobody's"));
+    }
+    if a.owed.len() > MAX_ROWS || a.owed.iter().any(|v| v.abs() > MAX_PAISE) {
+        return Err(err("BAD_INPUT", "a balance is out of range, or there are too many"));
+    }
+    let bills: Vec<Unpaid> = a.bills.iter().map(|b| Unpaid { day: b[0], who: b[1] as usize, unpaid_e4: b[2] }).collect();
+    let (each, all) = ageing(&bills, a.customers as usize, a.today);
+    let row = |o: &Owed, balance: i64| {
+        let [a, b, c, d, e, f] = o.groups;
+        texts(&[o.total, a, b, c, d, e, f, o.bills, o.oldest, overdue(o, balance)])
+    };
+    let customers = each.iter().enumerate().map(|(n, o)| row(o, a.owed.get(n).copied().unwrap_or(0))).collect();
+    Ok(Reply::Ageing { ok: true, customers, all: row(&all, 0) })
+}
+
+/// A customer's statement (`bookledger_core::statement`). In:
+/// ```json
+/// { "from": 20261101, "sales": [[20261103, 100000, 40000, 10000, 0, 1, 20261103, 30000]],
+///   "invoices": [[20261103, 100000, 40000, 0, 1, 0]], "returns": [[20261105, 5000]],
+///   "receipts": [[20261104, 10000]], "refunds": [] }
+/// ```
+/// What each row holds, in order, is on [`CustomerIn`]. Out, as strings: `{ "ok": true,
+/// "rows": [[day, debit, credit, paid_back, balance]], "window": [opening, closing, debit,
+/// credit, paid_back] }`.
+pub fn customer_statement_json(input: &str) -> String {
+    write(&convert_customer(input).unwrap_or_else(|e| e))
+}
+
+/// A supplier's statement. In: see [`SupplierIn`]. Out: as [`customer_statement_json`].
+pub fn supplier_statement_json(input: &str) -> String {
+    write(&convert_supplier(input).unwrap_or_else(|e| e))
+}
+
+/// How old the money owed is (`bookledger_core::ageing`). In: see [`AgeingIn`]. Out, as
+/// strings, a row a customer (or supplier) and one for all: `{ "ok": true, "customers":
+/// [[total, 0-30, 31-60, 61-90, 91-120, 121-150, over 150, bills, days of the oldest, overdue
+/// part of the balance]], "all": [..] }`. The overdue part is 0 without a balance, and in `all`.
+pub fn receivable_ageing_json(input: &str) -> String {
+    write(&convert_ageing(input).unwrap_or_else(|e| e))
+}
+
+/// `customer_statement(json) -> json`. See [`customer_statement_json`].
+#[wasm_bindgen]
+pub fn customer_statement(input: &str) -> String {
+    customer_statement_json(input)
+}
+
+/// `supplier_statement(json) -> json`. See [`supplier_statement_json`].
+#[wasm_bindgen]
+pub fn supplier_statement(input: &str) -> String {
+    supplier_statement_json(input)
+}
+
+/// `receivable_ageing(json) -> json`. See [`receivable_ageing_json`].
+#[wasm_bindgen]
+pub fn receivable_ageing(input: &str) -> String {
+    receivable_ageing_json(input)
+}
+
 /// `purchase_totals(json) -> json`. See [`purchase_totals_json`].
 #[wasm_bindgen]
 pub fn purchase_totals(input: &str) -> String {
@@ -862,5 +1039,23 @@ mod tests {
             let out = bill_totals_json(&format!(r#"{{"tax_mode":"{mode}","bill_discount_paise":{MAX_PAISE},"lines":[{lines}]}}"#));
             assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
         }
+    }
+
+    #[test]
+    fn statements_and_ageing() {
+        let ok = |sale: &str| customer_statement_json(&format!(r#"{{"from":20261104,"sales":[{sale}],"invoices":[[20261103,100000,40000,0,1,0]],"returns":[[20261105,5000]],"receipts":[[20261104,10000]],"refunds":[]}}"#));
+        assert_eq!(
+            ok("[20261103,100000,40000,10000,0,1,20261103,30000]"),
+            r#"{"ok":true,"rows":[["20261103","100000","0","0","100000"],["20261103","0","30000","0","70000"],["20261104","0","10000","0","60000"],["20261105","0","5000","0","55000"]],"window":["70000","55000","0","15000","0"]}"#
+        );
+        for bad in ["[20261103,1,1,0,0]", "[20261303,1,1,0,0,1]", "[20261103,10000000000001,1,0,0,1]", "[20261103,1,1,0,0,1,20261103]", "[20261103,1,1,0,0,1,5,1]"] {
+            assert!(ok(bad).contains("BAD_INPUT"), "{bad}");
+        }
+        let pay = |bill: i64| supplier_statement_json(&format!(r#"{{"from":0,"bills":[[20261101,1000,300]],"linked":[[20261102,200,{bill},1]],"returns":[],"on_account":[]}}"#));
+        assert_eq!(pay(0), r#"{"ok":true,"rows":[["20261101","1000","100","0","900"],["20261102","0","200","0","700"]],"window":["0","700","1000","300","0"]}"#);
+        assert!(pay(1).contains("BAD_INPUT") && pay(-1).contains("BAD_INPUT"));
+        let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[20261101,{who},10050]],"owed":[202]}}"#));
+        assert_eq!(old(0), r#"{"ok":true,"customers":[["101","0","101","0","0","0","0","1","53","202"]],"all":["101","0","101","0","0","0","0","1","53","0"]}"#);
+        assert!(old(1).contains("BAD_INPUT"));
     }
 }

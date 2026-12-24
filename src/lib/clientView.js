@@ -14,7 +14,7 @@
  * clientSummary and reminderText are new and read-only.
  */
 import { isCountableSale } from '../components/reports/reportUtils';
-import { clientAgingByBill, overdueAmount } from './overdue';
+import { clientAgingByBill, isLiveBill, overdueAmount } from './overdue';
 import { balanceState } from './balanceState';
 
 const DAY = 86400000;
@@ -56,8 +56,10 @@ export const initialsOf = (name) => {
 /**
  * Per-client money facts: unpaid bills (oldest first), payments (newest
  * first), the oldest unpaid bill's date and the last activity.
- * Moved from ClientWorkspace unchanged: sales are matched on `shopId`,
+ * Moved from ClientWorkspace: sales are matched on `shopId`,
  * receipts on `client_id`, and a bill is unpaid when total − paid > 0.01.
+ * A voided, deleted or failed bill is never unpaid, nor a last activity
+ * (isLiveBill).
  */
 export function clientFacts(clients = [], sales = [], clientPayments = [], now = Date.now()) {
   const byClient = {};
@@ -72,11 +74,11 @@ export function clientFacts(clients = [], sales = [], clientPayments = [], now =
     const total = num(s.totalAmount);
     const paid = num(s.paidAmount);
     const due = Math.max(0, total - paid);
-    if (due > 0.01) {
+    if (due > 0.01 && isLiveBill(s)) {
       f.unpaid.push({ id: s.id, date: s.date, createdAt: s.created_at || null, total, paid, due });
       if (!f.oldestUnpaid || String(s.date) < String(f.oldestUnpaid)) f.oldestUnpaid = s.date;
     }
-    if (!f.lastActivity || String(s.date) > String(f.lastActivity)) {
+    if (isLiveBill(s) && (!f.lastActivity || String(s.date) > String(f.lastActivity))) {
       f.lastActivity = s.date; f.lastActivityAt = s.created_at || null; f.lastKind = 'Sale';
     }
   });
