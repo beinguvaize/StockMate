@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -72,6 +74,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   /// when a day opens but typing is never overwritten by a refresh.
   String? _countFor;
 
+  /// The shop's day when this screen last chose a day: what "today" means
+  /// while it stays open, so midnight does not switch days mid-count.
+  String _today = todayIst();
+
   @override
   void initState() {
     super.initState();
@@ -88,7 +94,18 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   void _setDate(String iso) {
     _editingOpening = false;
     _openingController.clear();
-    ref.read(selectedDayBookDateProvider.notifier).state = iso;
+    _today = todayIst();
+    ref.read(selectedDayBookDateProvider.notifier).state =
+        iso == _today ? null : iso;
+  }
+
+  Future<void> _openHistory() async {
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const DayBookHistoryScreen()));
+    if (!mounted) return;
+    // Picking today's row there is picking "today".
+    final picked = ref.read(selectedDayBookDateProvider);
+    if (picked == todayIst()) _setDate(picked!);
   }
 
   Future<void> _pickDate(String current) async {
@@ -96,7 +113,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       context: context,
       initialDate: _parse(current),
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: pickerCap(_parse(current)),
+      currentDate: shopNow(),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -807,9 +825,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final selectedDate = ref.watch(selectedDayBookDateProvider);
+    final selectedDate = ref.watch(selectedDayBookDateProvider) ?? _today;
     final ledgerAsync = ref.watch(dayLedgerProvider(selectedDate));
-    final today = _iso(DateTime.now());
+    final today = todayIst();
     final isFuture = selectedDate.compareTo(today) > 0;
     final ledger = ledgerAsync.valueOrNull;
 
@@ -840,11 +858,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               title: 'Day Book',
               trailing: BlRoundButton(_clockIcon,
                   label: 'Day Book history',
-                  onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                            builder: (_) => const DayBookHistoryScreen()),
-                      )),
+                  onTap: _openHistory),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),

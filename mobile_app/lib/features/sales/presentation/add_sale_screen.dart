@@ -333,16 +333,51 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
     );
     if (result != null && mounted) {
-      final products = ref.read(productsProvider).asData?.value ?? [];
-      try {
-        final p = products.firstWhere((p) => p.sku == result);
-        _showProductDetail(p);
-      } catch (_) {
-        if (mounted) {
+      final hits = ref.read(productCodesProvider).find(result);
+      // A van sells what it carries: its own quantities, as the list shows
+      // them. Null until the van's stock has been read.
+      final stock = widget.isVanSale
+          ? ref.read(vanStockProvider(widget.vehicleId!)).valueOrNull
+          : null;
+      final onVan = {
+        for (final v in stock ?? const []) if (v.quantity > 0) v.productId: v.quantity,
+      };
+      if (hits.length == 1) {
+        final p = hits.single;
+        if (!widget.isVanSale) {
+          _showProductDetail(p);
+        } else if (onVan.containsKey(p.id)) {
+          _showProductDetail(p.copyWith(stock: onVan[p.id]!));
+        } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('SKU "$result" not found'), backgroundColor: AppColors.danger),
+            SnackBar(
+              content: Text(stock == null ? "Your van's stock has not loaded" : 'Not on your van'),
+              backgroundColor: AppColors.danger,
+            ),
           );
         }
+      } else if (hits.length > 1) {
+        // Never pick: the search box lists every product on the code.
+        _searchController.text = result;
+        setState(() => _selectedCategory = null);
+        // A van lists only what it carries: say how many share the code all
+        // the same, or one listed product looks like the only one.
+        var next = 'Choose one.';
+        if (widget.isVanSale) {
+          final listed = hits.where((p) => onVan.containsKey(p.id)).length;
+          if (listed == 0) {
+            next = 'None is on your van.';
+          } else if (listed < hits.length) {
+            next = 'Only $listed ${listed == 1 ? 'is' : 'are'} on your van.';
+          }
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${hits.length} products have this code. $next')),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No product with barcode or SKU "$result"'), backgroundColor: AppColors.danger),
+        );
       }
     }
   }
@@ -837,11 +872,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
             for (final p in displayProducts) if (p.category != null && p.category!.isNotEmpty) p.category!
           }];
 
+          // A whole code typed here finds its products as a scan would.
+          final onCode = _searchQuery.isEmpty
+              ? const <String>{}
+              : {for (final p in ref.watch(productCodesProvider).find(_searchQuery)) p.id};
           final filtered = displayProducts.where((p) {
             final matchCat = _selectedCategory == null || p.category == _selectedCategory;
             final matchQ = _searchQuery.isEmpty ||
                 p.name.toLowerCase().contains(_searchQuery) ||
-                (p.sku?.toLowerCase().contains(_searchQuery) ?? false);
+                (p.sku?.toLowerCase().contains(_searchQuery) ?? false) ||
+                onCode.contains(p.id);
             return matchCat && matchQ;
           }).toList();
 

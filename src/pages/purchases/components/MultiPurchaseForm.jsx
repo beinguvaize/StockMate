@@ -8,12 +8,14 @@ import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { todayISOInAppTZ } from '../../../lib/utils';
+import { buildCatalogIndex, findByCode } from '../../../lib/pos/catalog';
 import QuickCreateProductModal from './QuickCreateProductModal';
 import { lineUnitCost, priceChanges, priceKeepingMargin } from '../lib/priceChange';
 import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
   previewStockLine, billTotalLabel,
@@ -102,6 +104,22 @@ const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loadi
     </Dialog>
   );
 };
+
+const sharedCodeText = (n) => `${n} products have this code. Choose one.`;
+
+/** The products on one code, for the person to choose from. */
+const SharedCode = ({ hits, onChoose }) => (
+  <div className="mt-1.5 rounded-[10px] bg-well p-1.5">
+    <p role="status" className="px-1.5 pb-1 text-[12px] font-semibold text-ink-2">{sharedCodeText(hits.length)}</p>
+    {hits.map((p) => (
+      <button key={p.id} type="button" data-choice={p.id} onClick={() => onChoose(p.id)}
+        className="flex w-full items-baseline justify-between gap-2 rounded-pill px-1.5 py-1 text-left text-[12.5px] hover:bg-white">
+        <span className="min-w-0 truncate font-medium">{p.name}</span>
+        <span className="shrink-0 text-[11.5px] text-mute">₹{p.sellingPrice ?? 0} · Stock {p.stock ?? 0}</span>
+      </button>
+    ))}
+  </div>
+);
 
 // Searchable product combobox — plain <select> is unusable once the catalog
 // grows past a few dozen items (no way to filter by typing). The results list
@@ -219,7 +237,7 @@ const emptyLine = () => ({
   tax_rate:          '',    // GST %, prefilled from the product, editable
   taxTouched:        false, // once typed, a product change no longer overwrites it
   barcodeInput:      '',
-  barcodeStatus:     null, // null | 'found' | 'not_found'
+  barcodeStatus:     null, // null | 'found' | 'not_found' | 'several'
 });
 
 // taxEnabled: the database stores purchase tax (usePurchases.taxColumns).
@@ -250,15 +268,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const [quickCreate, setQuickCreate] = useState(null); // { lineKey, barcode }
   const [createLoading, setCreateLoading] = useState(false);
 
-  // Barcode → product lookup
-  const productByBarcode = useMemo(() => {
-    const map = new Map();
-    products.forEach(p => {
-      if (p.barcode) map.set(String(p.barcode).trim().toLowerCase(), p);
-      if (p.sku)     map.set(String(p.sku).trim().toLowerCase(), p);
-    });
-    return map;
-  }, [products]);
+  // The products a code means, by the till's rule: none, one or several.
+  const catalog = useMemo(() => buildCatalogIndex(products), [products]);
 
   // ── Line helpers ─────────────────────────────────────────────────────────────
   const patchLine = (key, patch) => setLines(prev => prev.map(l => l._key !== key ? l : { ...l, ...patch }));
@@ -302,8 +313,14 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const handleBarcodeSearch = (key, raw) => {
     const val = raw.trim();
     if (!val) { patchLine(key, { barcodeInput: '', barcodeStatus: null }); return; }
-    const found = productByBarcode.get(val.toLowerCase());
-    if (found) {
+    const hits = findByCode(catalog, val);
+    // Several products on one code: the person chooses, it never picks. One
+    // already chosen on this line stays (leaving the box looks the code up again).
+    const chosen = lines.find((l) => l._key === key)?.linked_product_id;
+    const found = hits.length > 1 ? hits.find((p) => p.id === chosen) : hits[0];
+    if (hits.length > 1 && !found) {
+      updateLine(key, { barcodeInput: val, barcodeStatus: 'several', linked_product_id: '' });
+    } else if (found) {
       updateLine(key, {
         barcodeInput:      val,
         barcodeStatus:     'found',
@@ -394,6 +411,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const asking = lines.findIndex((l) => l.barcodeStatus === 'several');
+    if (asking >= 0) { alert(`Line ${asking + 1}: ${sharedCodeText(findByCode(catalog, lines[asking].barcodeInput).length)}`); return; }
     const valid = validLines();
     if (!valid.length) return;
     if (roundOffMsg) return;
@@ -431,6 +450,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     saveState.start();
     let res;
     const built = billFor(valid);
+    shadowPurchase(business?.tenant_id, { lines: valid, gstOn, pricesIncludeGst, roundOff, serverReady }, built);
     try { res = await onSave({
       priceUpdates,
       header,
@@ -640,6 +660,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                             }}
                             onCreateNew={(name) => setQuickCreate({ lineKey: line._key, barcode: '', name })}
                           />
+                          {line.barcodeStatus === 'several' && (
+                            <SharedCode hits={findByCode(catalog, line.barcodeInput)}
+                              onChoose={(id) => updateLine(line._key, { linked_product_id: id, barcodeStatus: 'found' })} />
+                          )}
                           {(product || line.expiry_date || showExpiry) && (
                             <span className={sub}>
                               {product && <>Stock {product.stock ?? 0}{product.costPrice > 0 && ` · last ₹${product.costPrice}`}</>}

@@ -19,7 +19,7 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
     ),
   ]);
 
-const AuthContext = createContext();
+export const AuthContext = createContext();
 
 /**
  * Every sign-in (restored session or fresh login): tag the outbox with the

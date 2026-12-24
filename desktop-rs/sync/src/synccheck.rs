@@ -37,6 +37,7 @@ pub fn fast_knobs() -> Knobs {
         page: 50,
         auth_margin: Duration::from_millis(500),
         key_slow: Duration::from_millis(300),
+        shop_copy: true,
     }
 }
 
@@ -66,7 +67,7 @@ pub fn owed(s: &SqlStore) -> i64 {
     n + re
 }
 
-fn line(p: &crate::store::Product, qty: i64) -> Line {
+pub(crate) fn line(p: &crate::store::Product, qty: i64) -> Line {
     Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }
 }
 
@@ -279,6 +280,9 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     );
     // ---- another shop's login is refused for this file
     let other = test_spec(&dir, &m.url, fast_knobs());
+    // two more rounds of the shop's copy: the second began after the last change
+    let rounds = h.status().shop_rounds;
+    let round = wait(&h, Duration::from_secs(20), |s| s.shop_rounds >= rounds + 2);
     drop(h);
     std::thread::sleep(Duration::from_millis(100));
     let _ = std::fs::remove_file(dir.join("session.test"));
@@ -291,6 +295,8 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
             h2.stop();
         }
     }
+    let differ = copy_differences(&m, &s, &now);
+    check("the shop's copy holds the server's rows", round && differ.is_empty() && count(s.conn(), "SELECT COUNT(*) FROM shop_products") == 120, format!("{differ:?}"));
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -410,7 +416,8 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
             if matches!(st.phase, Phase::SignedOut | Phase::LinkRefused | Phase::Failed) {
                 return true;
             }
-            st.phase == Phase::Linked && owed(&s) == 0
+            // and the shop's copy went round once since this start
+            st.phase == Phase::Linked && owed(&s) == 0 && st.shop_rounds > 0
         });
         let st = h.status();
         let left = owed(&s);
@@ -477,6 +484,48 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
     }
 }
 
+/// The shop's copy on this PC against the server's rows, every column of every row.
+pub fn copy_differences(m: &Mock, s: &SqlStore, today: &crate::clock::Stamp) -> Vec<String> {
+    use crate::shop::{columns_of, to_sql, TABLES};
+    use rusqlite::types::Value as Sql;
+    use serde_json::Value;
+    let first = crate::shop::first_day(today);
+    let mut out = Vec::new();
+    let compare = |table: &str, rows: Vec<Value>| -> Result<(), String> {
+        let cols = columns_of(s.conn(), table).map_err(|e| e.to_string())?;
+        let mut want: Vec<Vec<Sql>> = Vec::new();
+        for r in &rows {
+            want.push(cols.iter().map(|c| to_sql(c, Some(r.get(&c.0).unwrap_or(&Value::Null)))).collect::<Result<_, _>>()?);
+        }
+        let names: Vec<String> = cols.iter().map(|c| format!("\"{}\"", c.0)).collect();
+        let mut have: Vec<Vec<Sql>> = s
+            .conn()
+            .prepare(&format!("SELECT {} FROM shop_{table}", names.join(",")))
+            .and_then(|mut q| q.query_map([], |r| (0..cols.len()).map(|i| r.get(i)).collect())?.collect())
+            .map_err(|e| e.to_string())?;
+        let id = cols.iter().position(|c| c.0 == "id").unwrap_or(0);
+        let key = |r: &Vec<Sql>| format!("{:?}", r[id]);
+        want.sort_by_key(key);
+        have.sort_by_key(key);
+        if want != have {
+            let (w, h): (Vec<String>, Vec<String>) = (want.iter().map(key).collect(), have.iter().map(key).collect());
+            let less = |a: &[String], b: &[String]| a.iter().filter(|x| !b.contains(x)).take(3).cloned().collect::<Vec<_>>();
+            return Err(format!("server {} rows, here {}; not here {:?}; too many {:?}", w.len(), h.len(), less(&w, &h), less(&h, &w)));
+        }
+        Ok(())
+    };
+    let mut say = |table: &str, r: Result<(), String>| out.extend(r.err().map(|e| format!("{table}: {e}")));
+    for t in TABLES {
+        let rows: Vec<Value> = m.with(|x| x.table_mut(t.name).clone()).into_iter().filter(|r| t.day.and_then(|d| r[d].as_str()).is_none_or(|d| d >= first.as_str())).collect();
+        if let Some(l) = &t.lines {
+            let lines = m.with(|x| x.table_mut(l.name).clone());
+            say(l.name, compare(l.name, lines.into_iter().filter(|x| rows.iter().any(|r| r["id"] == x[l.of])).collect()));
+        }
+        say(t.name, compare(t.name, rows));
+    }
+    out
+}
+
 fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap_or(-1)
 }
@@ -487,6 +536,9 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
     let mut rep = ChaosReport::default();
     let m = Mock::start(0x5EED_0F5E_ED00 ^ n as u64);
     m.seed_catalogue(150);
+    m.seed_shop(120);
+    // the run checks that a customer is sent before the first bill that names them: only new ones
+    m.with(|s| s.table_mut("clients").clear());
     // The shop's tax mode for the whole run (a bill keeps the mode it was rung up in).
     // INCLUSIVE by default: most shops, and the mode with weighed lines to round.
     let mode = std::env::var("TILL_CHAOS_TAX_MODE").ok().filter(|v| ["INCLUSIVE", "EXCLUSIVE", "NONE"].contains(&v.as_str())).unwrap_or_else(|| "INCLUSIVE".into());
@@ -529,6 +581,13 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         let _ = child.kill(); // SIGKILL / TerminateProcess
         let _ = child.wait();
         rep.runs += 1;
+        // the shop's other PCs and phones do things too: the copy has to follow
+        m.with(|s| {
+            let k = (seed >> 13) % 120;
+            s.put_bill(&format!("S{k:04}"), (seed >> 20) as usize % 6, i as u64 + 2);
+            s.delete_row("account_transactions", &format!("account_transactions-{:04}", (seed >> 25) % 120));
+            s.upsert("purchases", serde_json::json!({"id": format!("PUR-{i}"), "tenant_id": mock::TENANT, "date": "2026-12-02"}));
+        });
         if exited {
             rep.problems.push(format!("run {i}: the child stopped by itself (see its error output)"));
             break;
@@ -595,6 +654,9 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             if versions != 1 || bad != 0 || echoed != 0 || direct != 0 || s.setting(crate::keycopy::DONE_UNIX).is_none() {
                 rep.problems.push(format!("spare key copy: versions={versions} malformed={bad} echoed={echoed} direct_rpc={direct} recorded={:?}", s.setting(crate::keycopy::DONE_UNIX)));
             }
+            let differ = copy_differences(&m, &s, &now);
+            println!("sync-chaos: the shop's copy: {} rows of bills, {} tables differ", count(c, "SELECT COUNT(*) FROM shop_sale_items"), differ.len());
+            rep.problems.extend(differ.into_iter().map(|d| format!("the shop's copy: {d}")));
             let rep_text = status_report(&s, dir, &m.url, true, now.unix);
             if key_forms(dir).iter().any(|k| rep_text.contains(k.as_str()) || drain_text.contains(k.as_str())) {
                 rep.problems.push("the database key appears in --status or the till's output".into());

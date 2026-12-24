@@ -6,6 +6,7 @@
  */
 import { computeLineTax } from './taxLine';
 import { noNegZero } from './utils';
+import { roundPaisa } from './orderDiscount';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -25,8 +26,6 @@ export const formatINR = (amount) => {
  * Example: 575 -> "Rupees Five Hundred Seventy Five Only"
  */
 export const amountToWords = (amount) => {
-  if (amount === 0) return "Rupees Zero Only";
-
   const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
   const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
@@ -43,13 +42,16 @@ export const amountToWords = (amount) => {
     return str.trim();
   };
 
-  const parts = amount.toString().split('.');
-  const whole = parseInt(parts[0]);
-  const decimal = parts[1] ? parseInt(parts[1].substring(0, 2)) : 0;
+  // To the paisa first, as the figure beside the words is printed. Reading the
+  // digits of the number itself took 10.5 as five paise.
+  const totalPaise = Math.round(roundPaisa(Math.abs(Number(amount) || 0)) * 100);
+  const whole = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+  if (!totalPaise) return "Rupees Zero Only";
 
-  let result = `Rupees ${inWords(whole)}`;
-  if (decimal > 0) {
-    result += ` and ${inWords(decimal)} Paise`;
+  let result = `Rupees ${whole ? inWords(whole) : 'Zero'}`;
+  if (paise) {
+    result += ` and ${inWords(paise)} Paise`;
   }
   return `${result} Only`.replace(/\s+/g, ' ');
 };
@@ -172,7 +174,8 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 
   const totalTax = cgstTotal + sgstTotal + igstTotal;
   const rawGrandTotal = taxableAmount + totalTax;
-  const grandTotal = Math.round(rawGrandTotal);
+  // To a millionth first: 1424.4999999999998 is 1,424.50 and goes up.
+  const grandTotal = Math.round(Number(rawGrandTotal.toFixed(6)));
   const roundOff = grandTotal - rawGrandTotal;
 
   return {

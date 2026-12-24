@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCatalogIndex, resolveScan, resolvePlu } from './catalog.js';
+import { buildCatalogIndex, resolveScan, resolvePlu, findByCode, findByPlu } from './catalog.js';
 
 /**
  * What happens between the beep and the line appearing.
@@ -63,15 +63,18 @@ describe('resolving a scan', () => {
 });
 
 describe('duplicate codes', () => {
-  it('keeps the first product and reports the clash', () => {
-    // Two products sharing a barcode is a data problem to fix in inventory.
-    // Preferring the later one would make which product gets SOLD depend on
-    // catalogue ordering, which is the worst of the available behaviours.
+  // The list's order changes with each sync: "the first" would be another
+  // product from one customer to the next.
+  it('gives every product on the code, and never picks one', () => {
     const index = buildCatalogIndex([
       { id: 'FIRST', name: 'First', barcode: '777' },
-      { id: 'SECOND', name: 'Second', barcode: '777' },
+      { id: 'SECOND', name: 'Second', barcode: '0777' },
+      { id: 'S1', name: 'Sku', sku: 'AB 1' }, { id: 'S2', name: 'Sku too', sku: 'ab1' },
     ]);
-    expect(resolveScan(index, '777')?.id).toBe('FIRST');
+    expect(findByCode(index, '777').map((p) => p.id)).toEqual(['FIRST', 'SECOND']);
+    expect(findByCode(index, 'AB1').map((p) => p.id)).toEqual(['S1', 'S2']);
+    expect(findByPlu(index, 'ab1').map((p) => p.id)).toEqual(['S1', 'S2']);
+    expect([resolveScan(index, '777'), resolveScan(index, 'AB1'), resolvePlu(index, 'ab1')]).toEqual([null, null, null]);
     expect([...index.duplicateCodes]).toContain('777');
   });
 });

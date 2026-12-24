@@ -44,7 +44,7 @@ class _ExpensesReportScreenState extends ConsumerState<ExpensesReportScreen> {
               byDate[d] = (byDate[d] ?? 0) + amt(e);
             }
             final shares = reportTopShares(byCat);
-            final days = _range.end.difference(_range.start).inDays + 1;
+            final days = reportDays(_range);
             final list = [...expenses]..sort((a, b) =>
                 ((b['date'] as String?) ?? '')
                     .compareTo((a['date'] as String?) ?? ''));

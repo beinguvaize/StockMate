@@ -13,7 +13,7 @@
 //!   it. Bills first: it does not begin while a bill is being made, and stops between two
 //!   steps of the copy (1 MB), and between two old copies that it reads, while one is.
 
-use crate::backup::{self, BackupFail, Knobs, Outcome, Step};
+use crate::backup::{self, BackupFail, Knobs, Moment, Outcome, Step};
 use crate::clock::Stamp;
 use crate::secure::KeySource;
 use crate::store::{SqlStore, StoreError};
@@ -122,26 +122,45 @@ pub struct Done {
 /// By place. One that is chosen anew has no line, so a copy is due.
 type State = BTreeMap<String, Done>;
 
-fn read_state(dir: &Path) -> State {
+/// By place: until when no old copy is given up to make room. An older till ignores these lines.
+type Pauses = BTreeMap<String, i64>;
+
+/// Each try to make room may cost one old copy, and in vain if something else takes the room:
+/// one a day, also over restarts. The tries themselves go on, so a copy is made as soon as there
+/// is room.
+const PAUSE: i64 = 24 * 3600;
+
+/// A pause "too far ahead": the clock was set back. It does not count.
+fn paused(until: Option<&i64>, now: i64) -> bool {
+    until.is_some_and(|u| (1..=PAUSE).contains(&u.saturating_sub(now)))
+}
+
+fn read_state(dir: &Path) -> (State, Pauses) {
+    let (mut state, mut pauses) = (State::new(), Pauses::new());
     let text = std::fs::read(dir.join(STATE_FILE)).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
-        return State::new();
+        return (state, pauses);
     }
-    lines
-        .filter_map(|l| {
-            let [place, unix, what, file] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
-            Some((place.to_owned(), Done { unix: unix.parse().ok()?, file: file.to_owned(), unchanged: what == "unchanged" }))
-        })
-        .collect()
+    for l in lines {
+        match l.split(' ').collect::<Vec<_>>()[..] {
+            ["pause", place, until] => drop(until.parse().map(|u| pauses.insert(place.to_owned(), u))),
+            [place, unix, what, file] => drop(unix.parse().map(|unix| state.insert(place.to_owned(), Done { unix, file: file.to_owned(), unchanged: what == "unchanged" }))),
+            _ => {}
+        }
+    }
+    (state, pauses)
 }
 
-fn write_state(dir: &Path, state: &State) -> std::io::Result<()> {
+fn write_state(dir: &Path, state: &State, pauses: &Pauses) -> std::io::Result<()> {
     use std::io::Write;
     let mut text = format!("{HEADER}\n");
     for (place, d) in state {
         text += &format!("{place} {} {} {}\n", d.unix, if d.unchanged { "unchanged" } else { "made" }, d.file);
+    }
+    for (place, until) in pauses {
+        text += &format!("pause {place} {until}\n");
     }
     let new = dir.join(NEW_STATE);
     let mut f = std::fs::File::create(&new)?;
@@ -186,13 +205,10 @@ const GAP: Duration = Duration::from_millis(20);
 /// The next try after a failure. A drive that is not there is looked for often: that is cheap.
 const SOON: Duration = Duration::from_secs(60);
 const LATER: Duration = Duration::from_secs(30 * 60);
-/// Each such try may cost one old copy.
-const TOMORROW: Duration = Duration::from_secs(24 * 3600);
 
 fn pause_after(e: &BackupFail) -> Duration {
     match e {
         BackupFail::NoDrive | BackupFail::TwoDrives | BackupFail::Busy => SOON,
-        BackupFail::StillFull { .. } => TOMORROW,
         _ => LATER,
     }
 }
@@ -204,6 +220,9 @@ pub struct Host {
     pub clock: Box<dyn Fn() -> Stamp + Send>,
     pub drives: Box<dyn Fn() -> Vec<PathBuf> + Send>,
     pub sale: Box<dyn Fn() -> bool + Send>,
+    /// Makes the drive "full": see `Knobs::max_pages`.
+    #[cfg(test)]
+    pub full: Box<dyn Fn() -> Option<u32> + Send>,
 }
 
 impl Host {
@@ -211,7 +230,26 @@ impl Host {
     pub fn new(dir: PathBuf, key: KeySource, offset_minutes: i64) -> Host {
         use crate::clock::{Clock, SystemClock};
         let own = dir.clone();
-        Host { dir, key, clock: Box::new(move || SystemClock { offset_minutes }.now()), drives: Box::new(move || usb::drives(&own)), sale: Box::new(sale_going_on) }
+        Host { dir, key, clock: Box::new(move || SystemClock { offset_minutes }.now()), drives: Box::new(move || usb::drives(&own)), sale: Box::new(sale_going_on), #[cfg(test)] full: Box::new(|| None) }
+    }
+}
+
+/// The newest copy that is known to be good.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Good {
+    pub file: String,
+    /// The till's date and time in its name, "2026-12-22 21:30".
+    pub made: String,
+    /// None: it holds no bill, or it was not read since the till was started.
+    pub last_bill: Option<String>,
+}
+
+impl Good {
+    fn new(file: &str, m: Option<&Moment>) -> Option<Good> {
+        Some(Good { file: file.to_owned(), made: backup::made_text(file)?, last_bill: m.and_then(|m| m.last_bill.clone()) })
+    }
+    fn of(file: &Path, m: &Moment) -> Option<Good> {
+        Good::new(file.file_name()?.to_str()?, Some(m))
     }
 }
 
@@ -222,6 +260,9 @@ pub struct Status {
     pub running: bool,
     /// The last good copy, also from before this start.
     pub done: Option<Done>,
+    /// The newest good copy there, to show beside a failure ("Full"). Until a try has looked at
+    /// the place in this run of the till: the one of `done`. None = there is none.
+    pub good: Option<Good>,
     /// How the last try of this run of the till ended.
     pub last: Option<Result<Outcome, BackupFail>>,
 }
@@ -232,6 +273,9 @@ struct Inner {
     asked: Vec<Place>,
     running: Option<Place>,
     done: State,
+    pauses: Pauses,
+    /// As the last try that got that far found it.
+    good: BTreeMap<String, Option<Good>>,
     last: BTreeMap<String, Result<Outcome, BackupFail>>,
     ended: bool,
 }
@@ -253,8 +297,8 @@ pub struct AutoBackup(Arc<Shared>);
 
 impl AutoBackup {
     pub fn start(host: Host, plan: Plan) -> std::io::Result<AutoBackup> {
-        let done = read_state(&host.dir);
-        let inner = Inner { plan, asked: Vec::new(), running: None, done, last: BTreeMap::new(), ended: false };
+        let (done, pauses) = read_state(&host.dir);
+        let inner = Inner { plan, asked: Vec::new(), running: None, done, pauses, good: BTreeMap::new(), last: BTreeMap::new(), ended: false };
         let shared = Arc::new(Shared { inner: Mutex::new(inner), wake: Condvar::new(), stop: AtomicBool::new(false) });
         let mine = shared.clone();
         std::thread::Builder::new().name("till-daily-backup".into()).spawn(move || {
@@ -282,7 +326,12 @@ impl AutoBackup {
     /// One for each place of the plan, in its order.
     pub fn status(&self) -> Vec<Status> {
         let i = self.0.lock();
-        let of = |p: &Place| Status { place: p.clone(), running: i.running.as_ref() == Some(p), done: i.done.get(&p.name()).cloned(), last: i.last.get(&p.name()).cloned() };
+        let of = |p: &Place| {
+            let name = p.name();
+            let done = i.done.get(&name).cloned();
+            let good = i.good.get(&name).cloned().unwrap_or_else(|| Good::new(&done.as_ref()?.file, None));
+            Status { place: p.clone(), running: i.running.as_ref() == Some(p), done, good, last: i.last.get(&name).cloned() }
+        };
         i.plan.places.iter().map(of).collect()
     }
 
@@ -336,7 +385,7 @@ fn work(host: &Host, shared: &Shared) {
             (next, untidy)
         };
         if let Some(place) = untidy {
-            let r = on_place(host, &place, &shared.stop, |to, knobs| backup::tidy(&host.dir, &host.key, to, knobs));
+            let r = on_place(host, &place, &shared.stop, &Knobs::NONE, |to, knobs| backup::tidy(&host.dir, &host.key, to, (host.clock)(), knobs));
             tidy.insert(place.name(), r.err().map(|e| Instant::now() + pause_after(&e)));
             shared.lock().running = None;
             continue;
@@ -348,16 +397,37 @@ fn work(host: &Host, shared: &Shared) {
             }
             continue;
         };
-        let r = one(host, &place, now, &shared.stop);
         let name = place.name();
+        // kept before the copy goes: a till that is killed right after it must know, too
+        let may_give_up = || {
+            let (done, mut pauses) = {
+                let i = shared.lock();
+                (i.done.clone(), i.pauses.clone())
+            };
+            if paused(pauses.get(&name), now.unix) {
+                return false;
+            }
+            pauses.insert(name.clone(), now.unix + PAUSE);
+            let kept = write_state(&host.dir, &done, &pauses).is_ok();
+            if kept {
+                shared.lock().pauses = pauses;
+            }
+            kept
+        };
+        let newest_good = |found: Option<(&Path, &Moment)>| {
+            shared.lock().good.insert(name.clone(), found.and_then(|(f, m)| Good::of(f, m)));
+        };
+        let r = one(host, &place, now, &shared.stop, &Knobs { may_give_up: &may_give_up, newest_good: &newest_good, ..Knobs::NONE });
         wait.remove(&name);
         let mut i = shared.lock();
         match &r {
             Ok(o) => {
-                let (file, unchanged) = match o {
-                    Outcome::Made { file, .. } => (file, false),
-                    Outcome::Unchanged { file, .. } => (file, true),
+                let (file, moment, unchanged) = match o {
+                    Outcome::Made { file, moment, .. } => (file, moment, false),
+                    Outcome::Unchanged { file, moment } => (file, moment, true),
                 };
+                i.good.insert(name.clone(), Good::of(file, moment));
+                i.pauses.remove(&name);
                 let file = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 i.done.insert(name.clone(), Done { unix: now.unix, file, unchanged });
             }
@@ -365,23 +435,23 @@ fn work(host: &Host, shared: &Shared) {
                 wait.insert(name.clone(), Instant::now() + pause_after(e));
             }
         }
-        let state = r.is_ok().then(|| i.done.clone());
+        let state = r.is_ok().then(|| (i.done.clone(), i.pauses.clone()));
         i.running = None;
         i.last.insert(name, r);
         drop(i);
-        if let Some(state) = state {
+        if let Some((done, pauses)) = state {
             // not kept: the next start looks once more
-            let _ = write_state(&host.dir, &state);
+            let _ = write_state(&host.dir, &done, &pauses);
         }
     }
 }
 
-fn one(host: &Host, place: &Place, now: Stamp, stop: &AtomicBool) -> Result<Outcome, BackupFail> {
-    on_place(host, place, stop, |to, knobs| backup::run(&host.dir, &host.key, to, now, knobs))
+fn one(host: &Host, place: &Place, now: Stamp, stop: &AtomicBool, asks: &Knobs) -> Result<Outcome, BackupFail> {
+    on_place(host, place, stop, asks, |to, knobs| backup::run(&host.dir, &host.key, to, now, knobs))
 }
 
-/// Does `job` in the folder of this place, bills first.
-fn on_place<T>(host: &Host, place: &Place, stop: &AtomicBool, job: impl FnOnce(&Path, &Knobs) -> Result<T, BackupFail>) -> Result<T, BackupFail> {
+/// Does `job` in the folder of this place, bills first. Of `asks`, what is about old copies.
+fn on_place<T>(host: &Host, place: &Place, stop: &AtomicBool, asks: &Knobs, job: impl FnOnce(&Path, &Knobs) -> Result<T, BackupFail>) -> Result<T, BackupFail> {
     let Place::Usb(id) = place;
     let to = usb::find(id, &(host.drives)())?;
     let stopping = || stop.load(SeqCst);
@@ -392,7 +462,11 @@ fn on_place<T>(host: &Host, place: &Place, stop: &AtomicBool, job: impl FnOnce(&
             std::thread::sleep(GAP);
         }
     };
-    let knobs = Knobs { at: &at, stop: &stopping, max_pages: &|| None };
+    #[cfg(not(test))]
+    let max_pages = || None;
+    #[cfg(test)]
+    let max_pages = &host.full;
+    let knobs = Knobs { at: &at, stop: &stopping, max_pages: &max_pages, may_give_up: asks.may_give_up, newest_good: asks.newest_good };
     // a fault in here must not end the daily backups without a word
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&to, &knobs)))
         .unwrap_or_else(|_| Err(BackupFail::Io("the backup stopped unexpectedly".into())));
