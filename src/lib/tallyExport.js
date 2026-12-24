@@ -167,9 +167,11 @@ export function ledgerXml(party, { group = 'Sundry Debtors' } = {}) {
     `   <NAME>${esc(party.name)}</NAME>`,
     `   <PARENT>${esc(group)}</PARENT>`,
   ];
-  if (party.gst_no) {
+  // Clients and suppliers hold it in `gstin`; imported clients in `gst_no`.
+  const gstin = party.gstin || party.gst_no;
+  if (gstin) {
     lines.push('   <ISGSTAPPLICABLE>Yes</ISGSTAPPLICABLE>');
-    lines.push(`   <PARTYGSTIN>${esc(party.gst_no)}</PARTYGSTIN>`);
+    lines.push(`   <PARTYGSTIN>${esc(gstin)}</PARTYGSTIN>`);
   }
   if (party.state) lines.push(`   <LEDSTATENAME>${esc(party.state)}</LEDSTATENAME>`);
   if (party.address) lines.push(`   <ADDRESS>${esc(party.address)}</ADDRESS>`);
