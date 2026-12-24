@@ -294,3 +294,161 @@ fn looks(shots: Option<&Path>, check: Check) {
     check("every step was looked at", end == Some(Step::Ready), format!("{end:?}"));
     check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
 }
+
+/// Killed while the choice of the printer or of the drive is written: `TILL_SETUP_KILLS` for more.
+#[cfg(test)]
+mod kills {
+    use super::*;
+    use crate::store::TillStore;
+    use std::cell::Cell;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    fn pins(r: &Run) {
+        for pin in ["4071", "482913"] {
+            for _ in 0..2 {
+                if !r.d.s().get_pf_open() {
+                    r.d.key(SK::Return);
+                }
+                r.d.typ(pin);
+                r.d.key(SK::Return);
+            }
+        }
+        r.d.key(SK::F10);
+    }
+
+    /// Goes on with the setup until it is over, and says what it does next.
+    #[test]
+    fn child() {
+        let Ok(b) = std::env::var("TILL_SETUP_CHILD") else { return };
+        let b = PathBuf::from(b);
+        let r = Run::open(&b.join("till"), &b.join("SHOP BACKUP"), &std::env::var("TILL_SETUP_URL").unwrap());
+        let tested = Cell::new(false);
+        let over = r.until(|r| {
+            match r.at() {
+                (4, 8) if !tested.get() => {
+                    r.d.s().invoke_pick("pf-choice".into(), 3);
+                    r.d.s().invoke_pick("pf-field".into(), 4);
+                    r.d.typ(&b.join("paper").to_string_lossy());
+                    r.d.key(SK::F5);
+                    tested.set(true);
+                }
+                (4, 8) if r.d.h.till.borrow().print_status.printed > 0 => {
+                    println!("\nNOW printer");
+                    r.d.key(SK::F10);
+                }
+                (5, 6) if r.d.s().get_bk_pin() >= 0 => {
+                    r.d.typ("482913");
+                    r.d.key(SK::Return);
+                }
+                (5, 6) if r.d.s().get_bk_drives().row_count() == 1 && !r.d.s().get_bk_busy() => {
+                    println!("\nNOW backup");
+                    r.d.key(SK::F10);
+                }
+                (6, 8) => {
+                    println!("\nNOW ready");
+                    r.d.key(SK::F1);
+                }
+                _ => {}
+            }
+            r.at() == (0, 0) && r.d.h.till.borrow().net.as_ref().is_some_and(|n| n.linked)
+        });
+        println!("\n{}", if over { "OVER".to_string() } else { format!("STUCK {:?} msg={} net={:?}", r.at(), r.d.s().get_msg(), r.d.h.till.borrow().net) });
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for f in std::fs::read_dir(from).unwrap().flatten() {
+            if f.path().is_dir() {
+                copy(&f.path(), &to.join(f.file_name()));
+            } else {
+                std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn killed_while_the_printer_and_the_drive_are_written() {
+        if std::env::var("TILL_SETUP_CHILD").is_ok() {
+            return;
+        }
+        let rounds: u64 = std::env::var("TILL_SETUP_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(16);
+        let base = std::env::temp_dir().join(format!("till-setup-kills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let m = Mock::start(9);
+        m.seed_catalogue(5);
+        m.seed_people(&[(OWNER, "Meera", "OWNER"), (ANIL, "Anil", "SALES")]);
+        let first = base.join("first");
+        let r = Run::open(&first.join("till"), &base, &m.url);
+        assert!(r.until(|r| r.at() == (1, 5)));
+        r.sign_in();
+        assert!(r.until(|r| r.at() == (2, 8) && r.d.s().get_su_items() && r.d.s().get_su_people()));
+        r.d.key(SK::F10);
+        assert!(r.until(|r| r.at() == (3, 7)));
+        pins(&r);
+        assert_eq!(r.at(), (4, 8));
+        r.close();
+
+        let mut left = std::collections::BTreeMap::<String, u32>::new();
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        for round in 0..rounds {
+            let b = base.join(format!("{round}"));
+            copy(&first.join("till"), &b.join("till"));
+            for p in ["SHOP BACKUP", "paper"] {
+                std::fs::create_dir_all(b.join(p)).unwrap();
+            }
+            let aim = ["NOW printer", "NOW backup"][round as usize % 2];
+            let run = |kill: Option<Duration>| {
+                let mut c = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "setupcheck::kills::child", "--nocapture", "--test-threads", "1"])
+                    .env("TILL_SETUP_CHILD", &b)
+                    .env("TILL_SETUP_URL", &m.url)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let mut last = String::new();
+                for line in BufReader::new(c.stdout.take().unwrap()).lines().map_while(Result::ok) {
+                    if let (Some(after), true) = (kill, line == aim) {
+                        let t = Instant::now();
+                        while t.elapsed() < after {
+                            std::hint::spin_loop();
+                        }
+                        let _ = c.kill();
+                    }
+                    if line == "OVER" || line.starts_with("STUCK") {
+                        last = line;
+                    }
+                }
+                let _ = c.wait();
+                last
+            };
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // the write of a debug build takes some milliseconds; the drive is made ready first
+            run(Some(Duration::from_micros(x % if round % 2 == 0 { 25_000 } else { 120_000 })));
+            let dir = b.join("till");
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+            let s = open_till_store(&dir, &key_source(&dir), now).unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+            let step = s.local_setting("setup_step").unwrap_or_default();
+            let (printer, drive) = (s.print_settings().is_set(), !Plan::load(&s).places.is_empty());
+            *left.entry(format!("{aim}: step {step}, printer {printer}, drive {drive}")).or_default() += 1;
+            match step.as_str() {
+                "printer" => assert!(!drive, "round {round}"),
+                "backup" => assert!(printer, "round {round}: gone past the printer, and it is not kept"),
+                // "done": the kill came late, after the last F1
+                "ready" | "done" => assert!(printer && drive, "round {round}: {printer} {drive}"),
+                other => panic!("round {round}: {other:?}"),
+            }
+            drop(s);
+            assert_eq!(run(None), "OVER", "round {round}, killed at {step}: {}", b.display());
+            let s = open_till_store(&dir, &key_source(&dir), now + 60).unwrap();
+            assert!(s.print_settings().is_set() && Plan::load(&s).places.len() == 1, "round {round}");
+        }
+        println!("{rounds} kills: {left:#?}");
+        // a run that went well leaves nothing; one that did not keeps its folder
+        drop(m);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
