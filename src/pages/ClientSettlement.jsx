@@ -21,7 +21,8 @@ import {
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
-import WriteFailure from '../components/invoices/WriteFailure';
+import PaymentFailure from '../components/clients/PaymentFailure';
+import { checkedText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -66,7 +67,7 @@ const ClientSettlement = () => {
   const { hasPermission, currentUser, isOwner } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, unsurePayment, checkClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
   const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
   // The balance and the bills on screen: while either is a saved copy,
   // recording, editing and deleting payments wait (lib/moneyGate). Only the
@@ -91,7 +92,10 @@ const ClientSettlement = () => {
     paymentMethod: 'CASH'
   });
   const [paymentError, setPaymentError] = useState('');
-  const [paymentFailure, setPaymentFailure] = useState(null);
+  const [failedPayment, setPaymentFailure] = useState(null);
+  // One that may have saved is remembered when the page is left and opened again.
+  const paymentFailure = failedPayment || unsurePayment?.(id) || null;
+  const [checkedNote, setCheckedNote] = useState(''); // what "Check again" found
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -339,6 +343,7 @@ const ClientSettlement = () => {
     if (paymentFailure && classifyWrite(paymentFailure).maySaved) return;
     setPaymentError('');
     setPaymentFailure(null);
+    setCheckedNote('');
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
     // Explicit confirmation before money is recorded (was window.confirm).
@@ -749,8 +754,15 @@ const ClientSettlement = () => {
             </div>
             <p className="mt-2.5 text-[12px] text-mute">Goes to the oldest bills first, as today.</p>
             {paymentError && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{paymentError}</p>}
-            <WriteFailure error={paymentFailure} noun="payment" className="mt-3"
-              onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); setPaymentFailure(null); }} />
+            <PaymentFailure error={paymentFailure} className="mt-3" onCheck={() => checkClientPayment(client.id)}
+              onChecked={(result) => {
+                setPaymentFailure(null);
+                setCheckedNote(checkedText(result, cur));
+                if (result.state === 'missing') return;
+                setPaymentData((d) => ({ ...d, amount: '' }));
+                refetchSales?.(); loadHistory();
+              }} />
+            {checkedNote && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedNote}</p>}
             {success && <p role="status" className="mt-3 rounded-[10px] bg-good-soft px-3 py-2 text-[12.5px] font-semibold text-good-text">Payment recorded.</p>}
             {confirming ? (
               <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3">

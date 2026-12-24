@@ -14,11 +14,21 @@ const REFUSED = Object.assign(new Error('Amount is more than the client owes'), 
 const answer = (cause) => ({ success: false, error: cause.message, cause });
 
 const state = {};
-const chain = () => {
-  const q = new Proxy({}, { get: (_, k) => (k === 'then' ? (res) => Promise.resolve({ data: [], error: null }).then(res) : () => q) });
+// What the server holds, asked for by id: `paid` is the payment, `gate` a slow answer.
+const server = { paid: null, balance: 3000, down: false, gate: null };
+const answerFor = async (table, asked) => {
+  if (!asked) return { data: [], error: null };
+  if (server.gate) await server.gate;
+  if (server.down) return { data: null, error: Object.assign(new Error('upstream request timeout'), { status: 503 }) };
+  if (table === 'clients') return { data: [{ id: 'c1', tenant_id: 't1', outstanding_balance: server.balance }], error: null };
+  return { data: table === 'client_payments' && server.paid ? [{ id: 'p1', amount: server.paid, deleted_at: null }] : [], error: null };
+};
+const chain = (table) => {
+  let asked = false;
+  const q = new Proxy({}, { get: (_, k) => (k === 'then' ? (res, rej) => answerFor(table, asked).then(res, rej) : () => { if (k === 'in') asked = true; return q; }) });
   return q;
 };
-vi.mock('../lib/supabase', () => ({ supabase: { from: () => chain(), rpc: () => chain(), auth: { getSession: async () => ({ data: {} }) } }, restInsert: vi.fn(), restUpdate: vi.fn(), restRpc: vi.fn() }));
+vi.mock('../lib/supabase', () => ({ supabase: { from: (t) => chain(t), rpc: () => chain(), auth: { getSession: async () => ({ data: {} }) } }, restInsert: vi.fn(), restUpdate: vi.fn(), restRpc: vi.fn() }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: { currencySymbol: '₹', state: 'Kerala' } }) }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1', roles: ['OWNER'] }, hasPermission: () => true }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {} }) }));
@@ -28,6 +38,8 @@ vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ products: [] })
 vi.mock('../hooks/useEstimates', () => ({ useEstimates: () => ({}) }));
 
 globalThis.React = React;
+const { supabase } = await import('../lib/supabase');
+const doubt = await import('../lib/clientPaymentCheck');
 const { MemoryRouter, Routes, Route } = await import('react-router-dom');
 const { default: ClientSettlement } = await import('./ClientSettlement.jsx');
 const { default: CreateDocument } = await import('./documents/CreateDocument.jsx');
@@ -35,16 +47,24 @@ const { default: CollectPaymentDialog } = await import('../components/clients/Co
 const { default: OutstandingPromptModal } = await import('./sales/components/pos/OutstandingPromptModal.jsx');
 
 const CLIENT = { id: 'c1', name: 'Kaveri Caterers', state: 'Kerala', outstanding_balance: 3000 };
+const unsurePayment = (id) => doubt.unsurePayment('t1', id);
+const checkClientPayment = (id) => doubt.checkPayment(supabase, 't1', id);
 let dom; let root; let act; let record; let reread; let closed;
 
 beforeEach(async () => {
   dom = installMiniDom();
   ({ act } = await import('react'));
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  record = vi.fn(async () => answer(GATEWAY));
+  // As usePeople: a payment that may have saved is kept, with its id.
+  record = vi.fn(async (clientId, amount) => {
+    doubt.keepPending('t1', clientId, { id: 'p1', amount, method: 'CASH', date: '2026-12-01', error: GATEWAY });
+    return answer(GATEWAY);
+  });
+  doubt.clearPending('t1', 'c1');
+  Object.assign(server, { paid: 1000, balance: 2000, down: false, gate: null });
   reread = vi.fn(async () => {});
   closed = vi.fn();
-  state.people = { clients: [CLIENT], loading: false, recordClientPayment: (...a) => record(...a), refetch: (...a) => reread(...a) };
+  state.people = { clients: [CLIENT], loading: false, recordClientPayment: (...a) => record(...a), refetch: (...a) => reread(...a), unsurePayment, checkClientPayment };
   state.sales = {
     clients: [CLIENT], invoices: [], salesReturns: [], loading: false, refetch: async () => {}, settleSale: vi.fn(),
     sales: [{ id: 'S1', shopId: 'c1', date: '2026-12-01', totalAmount: 3000, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID' }],
@@ -69,6 +89,23 @@ const submitForm = (id) => act(async () => {
 });
 const show = (ui) => act(async () => { root.render(ui); });
 
+/** Down, then slow, then found: the block holds until the server has answered. */
+const checksForReal = async (word, stillHeld) => {
+  server.down = true;
+  await press(word);
+  saysMayHaveSaved();
+  expect(text()).toContain('The check failed');
+  stillHeld();
+  server.down = false;
+  let land; server.gate = new Promise((r) => { land = r; });
+  let checking;
+  await act(async () => { checking = props(button(word)).onClick(ev); await Promise.resolve(); });
+  saysMayHaveSaved();
+  stillHeld();
+  await act(async () => { land(); await checking; });
+  expect(text()).not.toContain("Couldn't confirm");
+};
+
 const saysMayHaveSaved = () => {
   expect(text()).toMatch(/Couldn't confirm this/);
   expect(text()).toContain('It may have been saved');
@@ -91,11 +128,22 @@ describe('client account page', () => {
     await submitForm('acct-amount');                       // Enter in a field
     expect(button('Confirm ₹')).toBeUndefined();
     saysMayHaveSaved();
-    await press('Check again');
-    expect(reread).toHaveBeenCalled();
-    expect(text()).not.toContain("Couldn't confirm");
-    expect(props(button('Record ₹')).disabled).toBeFalsy();
+    await checksForReal('Check again', () => expect(props(button('Record ₹')).disabled).toBe(true));
+    expect(text()).toContain('Payment found: ₹1,000 was saved. Balance now ₹2,000.');
+    expect(props(byId('acct-amount')).value).toBe('');
     expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('not there: says so, and the amount can be sent again; leaving first does not forget it', async () => {
+    Object.assign(server, { paid: null, balance: 3000 });
+    await open();
+    await act(async () => { root.render(null); });
+    await show(<MemoryRouter initialEntries={['/clients/settle/c1']}><Routes><Route path="/clients/settle/:id" element={<ClientSettlement />} /></Routes></MemoryRouter>);
+    saysMayHaveSaved();
+    await type('acct-amount', '1000');
+    await press('Check again');
+    expect(text()).toContain('No payment found, so it was not saved. Balance now ₹3,000. You can try again.');
+    expect(props(button('Record ₹')).disabled).toBeFalsy();
   });
 
   it('a refusal is still "Not saved", with the reason', async () => {
@@ -109,7 +157,7 @@ describe('client account page', () => {
 
 describe('Clients list: Collect Payment dialog', () => {
   const dialog = (client) => (
-    <CollectPaymentDialog client={client} recordClientPayment={(...a) => record(...a)} onReread={() => reread()} onClose={closed} onDone={() => {}} />
+    <CollectPaymentDialog client={client} recordClientPayment={(...a) => record(...a)} unsurePayment={unsurePayment} checkClientPayment={checkClientPayment} onReread={() => reread()} onClose={closed} onDone={() => {}} />
   );
 
   it('a bare 504: may have saved, and closing the dialog does not forget it', async () => {
@@ -131,7 +179,8 @@ describe('Clients list: Collect Payment dialog', () => {
     await submitForm('collect-amount');
     expect(record).toHaveBeenCalledTimes(1);
 
-    await press('Check again');
+    await checksForReal('Check again', () => expect(props(button('Record')).disabled).toBe(true));
+    expect(text()).toContain('Payment found: ₹1,000 was saved. Balance now ₹2,000.');
     await show(dialog(null));
     await show(dialog(CLIENT));
     expect(text()).not.toContain("Couldn't confirm");
@@ -141,18 +190,29 @@ describe('Clients list: Collect Payment dialog', () => {
 describe('POS: collect older dues after a sale', () => {
   const prompt = (excess) => (
     <OutstandingPromptModal clientId="c1" clientName="Kaveri Caterers" outstanding={3000} excess={excess} paymentMethod="CASH" currency="₹"
-      onRecordPayment={(...a) => record(...a)} onReread={() => reread()} onClose={closed} />
+      onRecordPayment={(...a) => record(...a)} unsurePayment={unsurePayment} onCheck={checkClientPayment} onClose={closed} />
   );
 
-  it('a bare 504: may have saved, no second payment, and the re-read closes it', async () => {
+  it('a bare 504: no second payment, and the check says whether it was found', async () => {
     await show(prompt(0));
     await press('Collect ₹');
     saysMayHaveSaved();
     expect(props(button('Collect ₹')).disabled).toBe(true);
-    await press('Check again');
-    expect(reread).toHaveBeenCalledTimes(1);
+    await checksForReal('Check again', () => expect(props(button('Collect ₹')).disabled).toBe(true));
+    expect(text()).toContain('Payment found: ₹1,000 was saved. Balance now ₹2,000.');
+    expect(props(button('Collect ₹')).disabled).toBe(true);
+    await press('Done');
     expect(closed).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('not found: it can be collected again', async () => {
+    Object.assign(server, { paid: null, balance: 3000 });
+    await show(prompt(0));
+    await press('Collect ₹');
+    await press('Check again');
+    expect(text()).toContain('No payment found');
+    expect(props(button('Collect ₹')).disabled).toBeFalsy();
   });
 
   it('money paid over the bill: neither applied twice nor handed back as change', async () => {
@@ -161,8 +221,10 @@ describe('POS: collect older dues after a sale', () => {
     saysMayHaveSaved();
     expect(props(button('Apply ₹')).disabled).toBe(true);
     expect(props(button('Give ₹')).disabled).toBe(true);
-    await press('Cancel');
-    expect(reread).toHaveBeenCalledTimes(1);
+    await press('Check again');
+    expect(text()).toContain('Payment found');
+    expect(props(button('Give ₹')).disabled).toBe(true);
+    await press('Done');
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
@@ -186,5 +248,14 @@ describe('New document: payment in', () => {
     saysMayHaveSaved();
     expect(props(amount()).value).toBe('1000');
     expect(props(save()).disabled).toBe(true);
+    server.down = true;
+    await press('Check if it saved');
+    expect(text()).toContain("Couldn't check yet");
+    expect(props(save()).disabled).toBe(true);
+    Object.assign(server, { down: false, paid: null, balance: 3000 });
+    await press('Check if it saved');
+    expect(text()).toContain('No payment found, so it was not saved');
+    expect(props(amount()).value).toBe('1000');
+    expect(props(save()).disabled).toBeFalsy();
   });
 });

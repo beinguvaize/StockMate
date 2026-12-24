@@ -4,7 +4,8 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Seg } from '../documents/DocParts';
-import WriteFailure from '../invoices/WriteFailure';
+import PaymentFailure from './PaymentFailure';
+import { checkedText } from '../../lib/clientPaymentCheck';
 import { classifyWrite } from '../../lib/serverReach';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { money } from '../../lib/clientView';
@@ -26,7 +27,7 @@ import { ClientAvatar } from './parts';
  */
 export const METHODS = [['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI'], ['CHEQUE', 'Cheque']];
 
-export default function CollectPaymentDialog({ client, cur = '₹', recordClientPayment, onDone, onClose, onReread, hold = null }) {
+export default function CollectPaymentDialog({ client, cur = '₹', recordClientPayment, unsurePayment, checkClientPayment, onDone, onClose, onReread, hold = null }) {
   const open = !!client;
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayISOInAppTZ());
@@ -36,14 +37,15 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
   const [problem, setProblem] = useState('');
   const [failure, setFailure] = useState(null);
   const inFlight = useRef(false);
-  // { [clientId]: error }: a payment that may have saved. Closing the dialog
-  // and opening it again must not forget it.
-  const unsure = useRef({});
+  const [checked, setChecked] = useState('');  // what "Check again" found
 
   useEffect(() => {
     if (!open) return;
     setAmount(''); setDate(todayISOInAppTZ()); setNotes(''); setMethod('CASH');
-    setProblem(''); setFailure(unsure.current[client.id] || null); setBusy(false); inFlight.current = false;
+    setProblem(''); setChecked('');
+    // Closing the dialog on a payment that may have saved does not forget it.
+    setFailure(unsurePayment?.(client.id) || null); setBusy(false); inFlight.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, client?.id]);
 
   if (!open) return null;
@@ -54,10 +56,6 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
   // A dropped connection may have saved it: no second press until re-read.
   const unconfirmed = failure && classifyWrite(failure).maySaved;
 
-  const failed = (error) => {
-    if (classifyWrite(error).maySaved) unsure.current[client.id] = error;
-    setFailure(error);
-  };
   // Closing on a payment that may have saved: read the balances again.
   const close = () => {
     if (unconfirmed) onReread?.();
@@ -68,15 +66,15 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
     e?.preventDefault();
     if (inFlight.current || busy || unconfirmed) return;
     if (!valid) { setProblem('Enter a valid payment amount.'); return; }
-    setProblem(''); setFailure(null);
+    setProblem(''); setFailure(null); setChecked('');
     inFlight.current = true; setBusy(true);
     try {
       const res = await recordClientPayment(client.id, amt, date, notes, [], method);
-      if (res?.success === false) { failed(res.cause || res.error || 'The server gave no reason.'); return; }
+      if (res?.success === false) { setFailure(res.cause || res.error || 'The server gave no reason.'); return; }
       onDone?.({ amount: amt, method, queued: !!res?.queued });
     } catch (err) {
       console.error('[clients] collect payment failed:', err);
-      failed(err);
+      setFailure(err);
     } finally {
       inFlight.current = false; setBusy(false);
     }
@@ -126,7 +124,13 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
           </div>
         </div>
         {problem && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{problem}</p>}
-        <WriteFailure error={failure} noun="payment" className="mt-3" onReread={onReread ? async () => { await onReread(); delete unsure.current[client.id]; setFailure(null); onClose(); } : undefined} />
+        <PaymentFailure error={failure} className="mt-3" onCheck={checkClientPayment && (() => checkClientPayment(client.id))}
+          onChecked={(result) => {
+            setFailure(null);
+            setChecked(checkedText(result, cur));
+            if (result.state !== 'missing') { setAmount(''); onReread?.(); }
+          }} />
+        {checked && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checked}</p>}
         <div className="mt-5 flex gap-2">
           <Button variant="secondary" onClick={close} disabled={busy} className="flex-none px-5">Cancel</Button>
           <HeldButton held={!!hold?.held} reason={hold?.reason} className="flex-1">
