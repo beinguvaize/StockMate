@@ -1,5 +1,6 @@
-//! Browser binding for `bookledger-core`. ONE function: a bill as JSON in, the core's
-//! totals as JSON out. It only converts and calls `bill::server_rule`; there is no
+//! Browser binding for `bookledger-core`. Two functions, JSON in and JSON out:
+//! `bill_totals` (a bill's totals, below) and `return_totals` (what a return gives back,
+//! see [`return_totals_json`]). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -38,6 +39,7 @@
 
 use bookledger_core::bill::TaxMode;
 use bookledger_core::money::halves;
+use bookledger_core::returns::{refund, refund_limit, ReturnLine};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -75,6 +77,9 @@ struct LineIn {
     #[serde(default)]
     line_discount_paise: i64,
     gst_bp: u32,
+    /// A return's lines only.
+    #[serde(default)]
+    product: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -106,10 +111,34 @@ struct ErrorOut {
     message: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReturnIn {
+    tax_mode: String,
+    /// The bill's `gst_after_discount` mark.
+    after_discount: bool,
+    #[serde(default)]
+    bill_discount_paise: i64,
+    bill: Vec<LineIn>,
+    back: Vec<LineIn>,
+    /// What the customer owes (negative: credit held); left out for a walk-in.
+    #[serde(default)]
+    balance_paise: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct RefundOut {
+    total: String,
+    gst: String,
+    shares: Vec<String>,
+    limit: String,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply {
     Ok { ok: bool, totals: TotalsOut },
+    Refund { ok: bool, refund: RefundOut },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -125,6 +154,24 @@ fn mode_of(s: &str) -> Option<TaxMode> {
         "EXCLUSIVE" => Some(TaxMode::Exclusive),
         "NONE" => Some(TaxMode::None),
         _ => None,
+    }
+}
+
+/// The quantity, price and GST rate every kind of line has, checked.
+fn price_of(i: usize, qty_milli: i64, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32) -> Result<Dec, Reply> {
+    if !(1..=MAX_QTY_MILLI).contains(&qty_milli) {
+        return Err(err("BAD_INPUT", format!("line {i}: qty_milli out of range")));
+    }
+    if gst_bp > 10_000 {
+        return Err(err("BAD_INPUT", format!("line {i}: gst_bp above 10000")));
+    }
+    match (price_e4, price) {
+        (Some(p), None) if (0..=MAX_PRICE_E4).contains(&p) => Ok(Dec::from_e4(p)),
+        (Some(_), None) => Err(err("BAD_INPUT", format!("line {i}: price_e4 out of range"))),
+        (None, Some(s)) => {
+            Dec::parse(s, MAX_PRICE_INT_DIGITS).ok_or_else(|| err("BAD_INPUT", format!("line {i}: price is not a plain decimal of at most 18 decimals")))
+        }
+        _ => Err(err("BAD_INPUT", format!("line {i}: give price_e4 or price, not both or neither"))),
     }
 }
 
@@ -146,29 +193,15 @@ fn convert(input: &str) -> Result<(Vec<WideLine>, i64, TaxMode, Charges), Reply>
     };
     let mut lines = Vec::with_capacity(bill.lines.len());
     for (i, l) in bill.lines.iter().enumerate() {
-        if !(1..=MAX_QTY_MILLI).contains(&l.qty_milli) {
-            return Err(err("BAD_INPUT", format!("line {i}: qty_milli out of range")));
+        let price = price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?;
+        if l.price.is_some() && l.line_discount_paise != 0 {
+            return Err(err("BAD_INPUT", format!("line {i}: a `price` line takes no line_discount_paise")));
         }
-        let price = match (l.price_e4, &l.price) {
-            (Some(p), None) => {
-                if !(0..=MAX_PRICE_E4).contains(&p) {
-                    return Err(err("BAD_INPUT", format!("line {i}: price_e4 out of range")));
-                }
-                Dec::from_e4(p)
-            }
-            (None, Some(s)) => {
-                if l.line_discount_paise != 0 {
-                    return Err(err("BAD_INPUT", format!("line {i}: a `price` line takes no line_discount_paise")));
-                }
-                Dec::parse(s, MAX_PRICE_INT_DIGITS).ok_or_else(|| err("BAD_INPUT", format!("line {i}: price is not a plain decimal of at most 18 decimals")))?
-            }
-            _ => return Err(err("BAD_INPUT", format!("line {i}: give price_e4 or price, not both or neither"))),
-        };
         if !(0..=MAX_PAISE).contains(&l.line_discount_paise) {
             return Err(err("BAD_INPUT", format!("line {i}: line_discount_paise out of range")));
         }
-        if l.gst_bp > 10_000 {
-            return Err(err("BAD_INPUT", format!("line {i}: gst_bp above 10000")));
+        if l.product.is_some() {
+            return Err(err("BAD_INPUT", format!("line {i}: a bill's line takes no product")));
         }
         lines.push(WideLine { qty_milli: l.qty_milli, price, line_discount: l.line_discount_paise, gst_bp: l.gst_bp });
     }
@@ -202,7 +235,62 @@ pub fn bill_totals_json(input: &str) -> String {
             }
         }
     };
-    serde_json::to_string(&reply).unwrap_or_else(|_| r#"{"ok":false,"error":{"code":"INTERNAL","message":"could not write the reply"}}"#.to_string())
+    write(&reply)
+}
+
+fn write(reply: &Reply) -> String {
+    serde_json::to_string(reply).unwrap_or_else(|_| r#"{"ok":false,"error":{"code":"INTERNAL","message":"could not write the reply"}}"#.to_string())
+}
+
+fn return_lines(lines: &[LineIn]) -> Result<Vec<ReturnLine>, Reply> {
+    if lines.len() > MAX_LINES {
+        return Err(err("BAD_INPUT", format!("more than {MAX_LINES} lines")));
+    }
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match l.product {
+            Some(product) if l.line_discount_paise == 0 => {
+                Ok(ReturnLine { product, qty_milli: l.qty_milli, price: price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp })
+            }
+            _ => Err(err("BAD_INPUT", format!("line {i}: a return's line needs a product and takes no line_discount_paise"))),
+        })
+        .collect()
+}
+
+fn convert_return(input: &str) -> Result<Reply, Reply> {
+    let r: ReturnIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    let mode = mode_of(&r.tax_mode).ok_or_else(|| err("BAD_INPUT", format!("tax_mode {:?} is not INCLUSIVE, EXCLUSIVE or NONE", r.tax_mode)))?;
+    if !(0..=MAX_PAISE).contains(&r.bill_discount_paise) {
+        return Err(err("BAD_INPUT", "bill_discount_paise out of range"));
+    }
+    if r.balance_paise.is_some_and(|b| !(-MAX_PAISE..=MAX_PAISE).contains(&b)) {
+        return Err(err("BAD_INPUT", "balance_paise out of range"));
+    }
+    let out = refund(&return_lines(&r.bill)?, r.bill_discount_paise, r.after_discount, &return_lines(&r.back)?, mode);
+    Ok(Reply::Refund {
+        ok: true,
+        refund: RefundOut {
+            total: out.total.to_string(),
+            gst: out.gst.to_string(),
+            shares: out.shares.iter().map(|s| s.to_string()).collect(),
+            limit: refund_limit(Some(out.total), r.balance_paise).to_string(),
+        },
+    })
+}
+
+/// What a return gives back (`bookledger_core::returns`). In:
+/// ```json
+/// { "tax_mode": "EXCLUSIVE", "after_discount": true, "bill_discount_paise": 10000,
+///   "bill": [ { "product": 1, "qty_milli": 2000, "price_e4": 2500000, "gst_bp": 1800 } ],
+///   "back": [ { "product": 1, "qty_milli": 1000, "price_e4": 2500000, "gst_bp": 1800 } ],
+///   "balance_paise": 0 }
+/// ```
+/// `product` is any number that is the same on both sides; a line may give `price` as in
+/// a bill. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
+/// "limit" } }`; `limit` is the most that may be paid back in money.
+pub fn return_totals_json(input: &str) -> String {
+    write(&convert_return(input).unwrap_or_else(|e| e))
 }
 
 /// `bill_totals(json) -> json`. See the crate notes for both shapes.
@@ -211,9 +299,39 @@ pub fn bill_totals(input: &str) -> String {
     bill_totals_json(input)
 }
 
+/// `return_totals(json) -> json`. See [`return_totals_json`].
+#[wasm_bindgen]
+pub fn return_totals(input: &str) -> String {
+    return_totals_json(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return() {
+        let bill = r#"{"product":1,"qty_milli":2000,"price_e4":2500000,"gst_bp":1800},{"product":2,"qty_milli":1000,"price":"500","gst_bp":500}"#;
+        let one = r#"{"product":1,"qty_milli":1000,"price":"250","gst_bp":0}"#;
+        let ask = |balance: &str| return_totals_json(&format!(r#"{{"tax_mode":"EXCLUSIVE","after_discount":true,"bill_discount_paise":10000,"bill":[{bill}],"back":[{one}]{balance}}}"#));
+        assert_eq!(ask(""), r#"{"ok":true,"refund":{"total":"26550","gst":"4050","shares":["2500"],"limit":"26550"}}"#);
+        assert!(ask(r#","balance_paise":20000"#).ends_with(r#""limit":"6550"}}"#));
+        for bad in [
+            r#"{"tax_mode":"NONE","bill":[],"back":[]}"#.to_string(),
+            r#"{"tax_mode":"none","after_discount":true,"bill":[],"back":[]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_milli":0,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":-1,"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+        ] {
+            assert!(return_totals_json(&bad).starts_with(r#"{"ok":false"#), "{bad}");
+        }
+        // The largest return allowed does not overflow.
+        let big = vec![r#"{"product":1,"qty_milli":100000000,"price":"99999999.999999999999999999","gst_bp":2800}"#; MAX_LINES].join(",");
+        for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
+            let out = return_totals_json(&format!(r#"{{"tax_mode":"{mode}","after_discount":true,"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}]}}"#));
+            assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+        }
+    }
 
     #[test]
     fn the_contract_example() {

@@ -1,9 +1,10 @@
 {
-  "commit": "7ca57b0ab97b9440e2a27dd9aeef41e4289c7ee9",
+  "commit": "d8dc3adfb342ed15bc538ac4ddc319f23345e691",
   "rule": {
     "desktop-rs/core/src/bill.rs": "3d36a8cdb6a3c19b59ca02f312111352107b392ef35efcc43317301e015782eb",
-    "desktop-rs/core/src/wide.rs": "dcad1863ace81f41b5a6a73ca35341f28430d8a1e008a5f45550f32dd98e6328",
+    "desktop-rs/core/src/wide.rs": "e7cb93cbfdfac9cb7fb8ef0966a5b21fb42d4c49741f20df0afd7c9304bf7762",
+    "desktop-rs/core/src/returns.rs": "88742b469c6f1602b823c5e65f46d134b03327142b7e33ca614280ef53977339",
     "desktop-rs/core/src/money.rs": "2cfe0406586e11af7191121e54ef0ea71d6ea79314ec05e6e12c16bb36dbb01e",
-    "desktop-rs/core-wasm/src/lib.rs": "d1b3f09e2abbf36caa331a1fc87710eec17df672f0781404d4539b8ca24423bb"
+    "desktop-rs/core-wasm/src/lib.rs": "c244254e52e933e6e7f6f97df210b40c2da4f1e830405f19d5a381a6c0b4a8db"
   }
 }

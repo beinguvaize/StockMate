@@ -29,10 +29,10 @@ describe('the checked-in Rust core package', () => {
     expect(text('src/lib/rustcore/pkg/BUILD_INFO.txt')).toContain(`source_commit=${source.commit}`);
   });
 
-  it('stays small: at most 220,000 bytes, 97,000 gzipped', () => {
+  it('stays small: at most 240,000 bytes, 103,000 gzipped', () => {
     const wasm = readFileSync(join(root, 'src/lib/rustcore/pkg/bookledger_core_wasm_bg.wasm'));
-    expect(wasm.length).toBeLessThanOrEqual(220_000);
-    expect(gzipSync(wasm, { level: 9 }).length).toBeLessThanOrEqual(97_000);
+    expect(wasm.length).toBeLessThanOrEqual(240_000);
+    expect(gzipSync(wasm, { level: 9 }).length).toBeLessThanOrEqual(103_000);
   });
 
   it('is loaded in one place, on demand: never part of a page', () => {

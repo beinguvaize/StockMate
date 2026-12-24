@@ -1,6 +1,6 @@
-source_branch=feat/rust-core-stage2
-source_commit=7ca57b0ab97b9440e2a27dd9aeef41e4289c7ee9
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/49205744236
+source_branch=feat/rust-core-returns
+source_commit=d8dc3adfb342ed15bc538ac4ddc319f23345e691
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51506391949
 build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
-wasm_pack=wasm-pack 0.15.1
+wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
