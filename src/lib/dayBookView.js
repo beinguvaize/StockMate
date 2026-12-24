@@ -7,7 +7,7 @@
  * opening replays.
  * The rest are display helpers: labels, tones, the history table's rows.
  */
-import { receivedOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal } from './dayBook';
+import { receivedOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal, isVoidedBill } from './dayBook';
 import { formatDate, formatTime, formatShortDateTime } from './utils';
 
 export const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -71,11 +71,13 @@ export function dayCashFlow({
   const receipts    = saleReceiptsByMode((saleReceipts || []).filter(storeMatch));
   const cashSales   = receipts.cash;
   const bankSales   = receipts.bank;
-  const creditSales = sum(daySales, s => Math.max(0, (Number(s.totalAmount) || 0) - recv(s)));
+  // A voided bill is owed by nobody and was not a sale.
+  const liveSales   = daySales.filter(s => !isVoidedBill(s));
+  const creditSales = sum(liveSales, s => Math.max(0, (Number(s.totalAmount) || 0) - recv(s)));
   // Money taken at the counter on a CREDIT bill of NO client: reported, but
   // not cash in (the server posts no cash-book row for it). A client's
   // counter money is a client payment, already in the collections.
-  const creditPaid  = sum(daySales.filter(s => isWalkInCreditCounter(s, recv)), recv);
+  const creditPaid  = sum(liveSales.filter(s => isWalkInCreditCounter(s, recv)), recv);
   const cashCollect = sum(dayCollect.filter(p => (p.payment_method || '').toUpperCase() === 'CASH'), amt);
   const bankCollect = sum(dayCollect.filter(p => isBankMethod(p.payment_method)), amt);
   const cashIn        = cashSales + cashCollect;
@@ -218,8 +220,12 @@ export function buildDayLedger({
   // Each line carries `cash`: what it put into (+) or took out of (−) the
   // drawer, by the same rule as dayCashFlow. The running balance adds these.
   const cashIfM = (m, v) => (isCash(m) ? v : 0);
+  // The day's bills as listed (here, and in Bank Reconciliation's match
+  // list): a voided bill only while the cash book still holds money for it.
+  // That money is in the totals, so the bill stays.
+  const shownSales = daySales.filter(s => !isVoidedBill(s) || tillBySale.has(String(s.id)));
   const entries = [
-    ...daySales.map(s => {
+    ...shownSales.map(s => {
       const tot = Number(s.totalAmount) || 0;
       const isCredit = (s.paymentMethod || '').toUpperCase() === 'CREDIT';
       const inBook = tillBySale.has(String(s.id));
@@ -248,7 +254,7 @@ export function buildDayLedger({
     // Money taken at the counter on a credit bill of no client (a client's is
     // its payment, the Client Collection line below). The server posts no
     // cash-book row for it, so the line is shown, marked, and moves nothing.
-    ...daySales.filter(s => isWalkInCreditCounter(s, recv)).map(s => ({
+    ...daySales.filter(s => !isVoidedBill(s) && isWalkInCreditCounter(s, recv)).map(s => ({
       id: `${s.id}-paid`, type: 'INCOME', category: 'Sale', title: 'Paid on credit bill',
       note: `Bill #${String(s.id).split('-').pop()} · not in the cash book`, method: 'CASH',
       amount: recv(s), cash: 0, createdAt: s.created_at || selectedDate,
@@ -331,7 +337,7 @@ export function buildDayLedger({
     cashReversed, bankReversed, totalReversed,
     totalReceipts, totalExpenses, cashPurchPaid, totalPurchPaid, totalPayments,
     entries: entriesWithBal,
-    sales: daySales, expenses: dayExpenses, collect: dayCollect,
+    sales: shownSales, expenses: dayExpenses, collect: dayCollect,
     txCount: entries.filter(e => e.type !== 'CREDIT_SALE').length,
     prevClosing: Number(prevRecord?.closing_balance) || null,
     expenseCount: dayExpenses.length,

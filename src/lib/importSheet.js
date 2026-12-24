@@ -64,7 +64,7 @@ export const PARTY_COLUMNS = {
   name:             ['name', 'partyname', 'customername', 'clientname', 'party', 'customer'],
   phone:            ['phone', 'phoneno', 'phonenumber', 'mobile', 'mobileno', 'contact', 'contactno'],
   email:            ['email', 'emailid', 'mail'],
-  gst_no:           ['gstno', 'gstin', 'gstnumber', 'gstinuin'],
+  gstin:            ['gstno', 'gstin', 'gstnumber', 'gstinuin'],
   address:          ['address', 'billingaddress', 'addressline', 'partyaddress'],
   state:            ['state', 'placeofsupply', 'statename'],
   pin_code:         ['pincode', 'pin', 'postalcode', 'zip'],
