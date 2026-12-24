@@ -36,7 +36,7 @@ const _kSwipeHintSeen = 'crm.swipeHintSeen';
 class _CRMScreenState extends ConsumerState<CRMScreen> {
   final _searchController = TextEditingController();
   late int _tab = widget.initialTab; // 0 clients, 1 suppliers
-  int _filter = 0; // 0 owing, 1 settled, 2 all
+  int _filter = 0; // 0 owing, 1 settled, 2 all, 3 advance (clients)
   String _query = '';
   bool _showSwipeHint = false;
 
@@ -111,6 +111,31 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                 style: Bl.inter(12,
                     w: FontWeight.w500, c: const Color(0xFF5E646C))),
           ],
+        ),
+      );
+
+  /// Advances held: the second figure beside "to collect" (mockup 1).
+  Widget _advancesHeld(double total, int count) => Padding(
+        key: const Key('crm-advances-held'),
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+              color: Bl.greenSoft, borderRadius: BorderRadius.circular(12)),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text('ADVANCES HELD',
+                    style: Bl.tight(10.5,
+                        w: FontWeight.w700, c: blAdvanceGreen, ls: 0.07)),
+              ),
+              Text(Money.inr(total),
+                  style: Bl.tight(16, w: FontWeight.w700, c: blAdvanceGreen)),
+              const SizedBox(width: 6),
+              Text('· $count client${count == 1 ? '' : 's'}',
+                  style: Bl.inter(12, c: blAdvanceGreen)),
+            ],
+          ),
         ),
       );
 
@@ -258,6 +283,11 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
         ref.watch(recentSalesProvider).valueOrNull ?? const [], now);
     double cOwed(Client c) => c.outstandingBalance ?? 0;
     final cOwing = clients.where((c) => cOwed(c) > 0.5).toList();
+    // Advances held (approved mockup client-balance 1): shown, not hidden as "Settled".
+    final cAdvance = clients
+        .where((c) => blBalanceState(cOwed(c)) == BlBalanceState.advance)
+        .toList();
+    final advanceTotal = cAdvance.fold<double>(0, (t, c) => t + -cOwed(c));
 
     // ── Suppliers ────────────────────────────────────────────────────────
     final derivedOut = ref.watch(supplierOutstandingProvider).valueOrNull;
@@ -300,16 +330,20 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
     final List<Widget> rows;
     if (isClient) {
       final list = clients.where((c) {
-        final owes = cOwed(c) > 0.5;
-        if (_filter == 0 && !owes) return false;
-        if (_filter == 1 && owes) return false;
+        final st = blBalanceState(cOwed(c));
+        if (_filter == 0 && st != BlBalanceState.owes) return false;
+        if (_filter == 1 && st != BlBalanceState.settled) return false;
+        if (_filter == 3 && st != BlBalanceState.advance) return false;
         if (q.isEmpty) return true;
         return (c.name ?? '').toLowerCase().contains(q) ||
             (c.phone ?? '').contains(q) ||
             (c.email ?? '').toLowerCase().contains(q);
       }).toList()
         ..sort((x, y) {
-          final d = cOwed(y).compareTo(cOwed(x));
+          // Biggest first; an advance by its size (the Advance tab).
+          final d = _filter == 3
+              ? cOwed(x).compareTo(cOwed(y))
+              : cOwed(y).compareTo(cOwed(x));
           return d != 0
               ? d
               : (x.name ?? '').toLowerCase().compareTo((y.name ?? '').toLowerCase());
@@ -344,11 +378,12 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                   ).then((_) => _refreshAll()),
                 ),
               ],
-              child: _PartyRow(
+              child: CrmPartyRow(
                 name: c.name ?? 'Unnamed',
                 owed: cOwed(c),
                 aging: cAging[c.id],
                 detail: null,
+                client: true,
                 onTap: () => _showClientDetail(c),
               ),
             );
@@ -372,7 +407,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
         });
       rows = [
         for (final s in list)
-          _PartyRow(
+          CrmPartyRow(
             key: ValueKey('supplier-${s.id}'),
             name: s.name ?? 'Unnamed',
             owed: sOwed(s),
@@ -436,6 +471,8 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                                   builder: (_) => const ClientAgingScreen()))
                           : null,
                     ),
+                    if (isClient && known && cAdvance.isNotEmpty)
+                      _advancesHeld(advanceTotal, cAdvance.length),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                       child: BlSegmented(
@@ -490,8 +527,15 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                           children: [
                             _filterPill(0, isClient ? 'Owes you' : 'You owe',
                                 known ? owingCount : null),
+                            if (isClient)
+                              _filterPill(3, 'Advance',
+                                  known ? cAdvance.length : null),
                             _filterPill(1, 'Settled',
-                                known ? allCount - owingCount : null),
+                                known
+                                    ? allCount -
+                                        owingCount -
+                                        (isClient ? cAdvance.length : 0)
+                                    : null),
                             _filterPill(2, 'All', known ? allCount : null),
                           ],
                         ),
@@ -590,13 +634,17 @@ class _SwipeAction extends StatelessWidget {
 }
 
 /// A client or supplier row: avatar, name, how old the debt is, how much.
-class _PartyRow extends StatelessWidget {
+class CrmPartyRow extends StatelessWidget {
   final String name;
   final double owed;
   final PartyAging? aging;
   final String? detail;
   final VoidCallback onTap;
-  const _PartyRow({
+  /// A client row: the balance shows as figure + word (Owes you / Advance /
+  /// Settled). A supplier row keeps its own words.
+  final bool client;
+  const CrmPartyRow({
+    this.client = false,
     super.key,
     required this.name,
     required this.owed,
@@ -613,7 +661,7 @@ class _PartyRow extends StatelessWidget {
     final sub = [
       ?detail,
       if (owes && bills > 0) '$bills unpaid bill${bills == 1 ? '' : 's'}',
-      if (!owes) owed < -0.5 ? 'In advance' : 'Settled',
+      if (!owes && !client) owed < -0.5 ? 'In advance' : 'Settled',
     ].join(' · ');
 
     return BlTap(
@@ -639,11 +687,18 @@ class _PartyRow extends StatelessWidget {
                   Row(
                     children: [
                       if (owes && days != null) ...[
-                        days > 60
-                            ? BlStatusPill.red('$days days')
-                            : days > 30
-                                ? BlStatusPill.yellow('$days days')
-                                : BlStatusPill.green('$days days'),
+                        // Shrinks rather than overflows at large text sizes.
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: days > 60
+                                ? BlStatusPill.red('$days days')
+                                : days > 30
+                                    ? BlStatusPill.yellow('$days days')
+                                    : BlStatusPill.green('$days days'),
+                          ),
+                        ),
                         const SizedBox(width: 6),
                       ],
                       Flexible(
@@ -659,10 +714,23 @@ class _PartyRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            Text(owes ? Money.inr(owed) : (owed < -0.5 ? Money.inr(-owed) : ''),
-                style: Bl.tight(14.5,
-                    w: FontWeight.w600,
-                    c: owes ? Bl.redDeep : const Color(0xFF17663A))),
+            // The balance takes what it needs, at most ~40% of the row; a big
+            // balance at a large text size shrinks instead of overflowing,
+            // and the name (Expanded) keeps all the rest.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: client
+                    ? BlBalance(owed, figure: 15)
+                    : Text(owes ? Money.inr(owed) : (owed < -0.5 ? Money.inr(-owed) : ''),
+                        maxLines: 1,
+                        style: Bl.tight(14.5,
+                            w: FontWeight.w600,
+                            c: owes ? Bl.redDeep : const Color(0xFF17663A))),
+              ),
+            ),
             const SizedBox(width: 6),
             const BlIcon(BlIcons.chevronRight,
                 size: 16, color: Color(0xFFB8BCC2)),

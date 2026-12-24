@@ -5,6 +5,7 @@
  * the anon key under Electron's file:// (see TenantSetup.jsx).
  */
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
 
 const TIMEOUT_MS = 25000;
 
@@ -48,7 +49,7 @@ export async function callAsk(body) {
 }
 
 export async function setAskEnabled(on) {
-  const { error } = await supabase.rpc('ai_set_enabled', { p_enabled: on });
+  const { error } = withStatus(await supabase.rpc('ai_set_enabled', { p_enabled: on }));
   if (error) throw new AskError('reason', 'read_failed', error.message);
 }
 
@@ -57,6 +58,6 @@ export async function setAskEnabled(on) {
  * (chat_consent_needed) until the version stored matches its own.
  */
 export async function setChatConsent(version) {
-  const { error } = await supabase.rpc('ai_set_chat_consent', { p_version: version });
+  const { error } = withStatus(await supabase.rpc('ai_set_chat_consent', { p_version: version }));
   if (error) throw new AskError('reason', 'read_failed', error.message);
 }

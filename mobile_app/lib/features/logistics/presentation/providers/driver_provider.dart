@@ -8,6 +8,7 @@ import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
 final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
@@ -324,7 +325,7 @@ Future<({bool success, String? error})> placeVanSale({
       'p_total_amount':   totalAmount,
       'p_payment_method': paymentMethod,
       'p_payment_status': paymentMethod == 'CREDIT' ? 'PENDING' : 'PAID',
-      'p_date':           DateTime.now().toIso8601String().substring(0, 10),
+      'p_date':           todayIst(),
       'p_user_id':        userId,
       'p_location_id':    locationId,
       'p_tenant_id':      tenantId,

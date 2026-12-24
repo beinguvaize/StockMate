@@ -164,6 +164,12 @@ describe('mapping the web bill', () => {
     expect(Object.keys(toCoreBill(CART, OPTS).bill).sort()).toEqual(['bill_discount_paise', 'lines', 'tax_mode']);
   });
 
+  it('a price a hair off a short one goes as the server stores it, not rounded to 4 decimals', () => {
+    expect(toCoreBill([{ price: 67.94500000000001, quantity: 12, taxRate: 28 }], {}).bill.lines[0])
+      .toEqual({ qty_milli: 12000, price: '67.94500000000001', line_discount_paise: 0, gst_bp: 2800 });
+    expect(toCoreBill([{ price: 67.945, quantity: 12, taxRate: 28 }], {}).bill.lines[0]).toMatchObject({ price_e4: 679450 });
+  });
+
   it('turns rupees, quantities and rates into the core integers', () => {
     expect(toCoreBill([{ price: 0.335, quantity: 1.25, taxRate: 12 }], { taxMode: 'INCLUSIVE', discount: '10.005' })).toEqual({
       bill: { tax_mode: 'INCLUSIVE', bill_discount_paise: 1001, lines: [{ qty_milli: 1250, price_e4: 3350, line_discount_paise: 0, gst_bp: 1200 }] },

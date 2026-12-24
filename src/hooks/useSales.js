@@ -4,12 +4,11 @@ import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { allOps } from '../lib/offline/outbox';
+import { billsHeld } from '../lib/offline/cache';
 import { sendReturnAfterBill, sendAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { getPlanLimits } from '../lib/tenancy';
-import { monthBounds } from '../lib/reportPeriods';
 import { realtimeEnabled } from '../lib/realtime';
 import { createSalesStore } from '../lib/salesStore';
 import { readStore, sharedProbe } from '../lib/readStore';
@@ -39,7 +38,7 @@ import { writeDeliveryDetails } from '../lib/deliveryDetails';
 // table via hydrateSales, invoices taking their sale's lines, paging instead of
 // a cap, lean = no items on web only) still hold; they moved with the queries.
 
-export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
+export const useSales = (tenantId, { lean = false } = {}) => {
   const { currentUser } = useAuth();
   const owner = useReadOwner();
   // Bills from the copy on this device: desktop, or a web shop with
@@ -55,6 +54,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     electron: localCopy,
     readCacheThenRevalidate,
     cache: { put: upsertCachedRows, remove: removeCachedRows },
+    billsHeld,
     today: todayISOInAppTZ,
     owner,
     // Web: a return to the tab asks the shared probe first (lib/syncProbe).
@@ -554,26 +554,12 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     createInvoice: async (draft) => {
       if (!tenantId) return { error: new Error('createInvoice: no tenant') };
 
-      // ── Plan limit enforcement ──
-      const { maxInvoices } = getPlanLimits(plan);
-      if (maxInvoices !== -1) {
-        const now = new Date();
-        const { from: monthStart, to: monthEnd } = monthBounds(now);
-        const { count } = await supabase
-          .from('sales')
-          .select('id', { count: 'exact', head: true }).is('deleted_at', null)
-          .eq('tenant_id', tenantId)
-          .gte('date', monthStart)
-          .lte('date', monthEnd);
-        if ((count || 0) >= maxInvoices) {
-          return {
-            error: new Error(
-              `Monthly invoice limit reached (${maxInvoices} invoices on ${plan} plan). Upgrade to Professional for unlimited invoices.`
-            ),
-            limitReached: true,
-          };
-        }
-      }
+      // Plan limit: the SERVER decides (20270207, _plan_bill_cap_guard). The
+      // invoice of a sale (sale_id set) is that sale's bill and is never
+      // counted twice; an invoice with no sale is refused over the limit with
+      // PLAN_BILL_LIMIT, which comes back as insErr below with its real reason.
+      // This used to count `sales` rows from the browser and refuse the
+      // counter invoice of a bill that had ALREADY been saved.
       const id = draft.id || generateRef('INV');
       // Always mint canonical INV/<FY>/<NNNN> via the shared issuer RPC.
       // Old path hand-rolled "#<TAIL>" which produced rows like "#UK8OC9"

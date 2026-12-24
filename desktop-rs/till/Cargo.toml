@@ -17,51 +17,27 @@ path = "src/main.rs"
 [dependencies]
 # Screen-free logic (money, bill maths, clock, receipt model), shared with the browser.
 bookledger-core = { path = "../core" }
+# Fonts, receipt raster, ESC/POS, printer transports and the print queue.
+bookledger-print = { path = "../print" }
+# The encrypted local file, its key, the folder lock and the system clock.
+bookledger-store = { path = "../store" }
+# Sign-in, the waiting list and its sender, the download, the test server.
+bookledger-sync = { path = "../sync" }
 # Same pin as the proof spikes (desktop-rs/spikes/a-screens on spike/rust-desktop-proof).
 # unstable-fontique-012: bundled-font collection with per-script fallbacks.
 # unstable-winit-030: raw key filter so Alt+1..4 route by physical key.
 slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012", "unstable-winit-030"] }
 png = "0.17"
-# Local database: SQLite with SQLCipher (encrypted), built from source with its own
-# OpenSSL so nothing has to be installed on the shop PC. Same pin as the proof (b3-db).
-rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache"] }
-# The database key lives in the OS credential store (Windows Credential Manager,
-# macOS Keychain), never in a file. Same pin as the proof (b5-auth).
-keyring = "4.2.0"
-# Client-made ids (UUID v7: time-ordered) for bills, returns and waiting-list rows.
-uuid = { version = "1", features = ["v4", "v7"] }
-getrandom = "0.3"
-# Talking to the server (Supabase): HTTPS with rustls. The crypto provider is `ring`
-# (builds with a C compiler only; aws-lc-rs would need CMake/NASM on the shop build).
-# Certificates are checked against the OS trust store (rustls-platform-verifier).
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
-# Reading server answers (requests are still built by hand, as the waiting list is).
-serde_json = "1"
-# Exact bill maths: big integers for the GST-inclusive tax sum (rates with different
-# denominators), and big rationals for the independent reference of the server's
-# rule used by the mock server and the property test. No floats anywhere.
-num-bigint = "0.4"
-num-integer = "0.1"
-num-traits = "0.2"
-num-rational = { version = "0.4", default-features = false, features = ["num-bigint", "std"] }
-# Receipt printing. ESC/POS bytes: the proof's builder crate (b2-receipt), text commands
-# only (no USB/serial/image features). The drawer kick and raster image are sent as raw
-# bytes (escpos 0.20.2 cash_drawer() is two bytes short; see printer.rs).
-escpos = { version = "=0.20.2", default-features = false, features = ["std"] }
-# The raster receipt is drawn with the SAME text stack the till's screens use (Slint
-# 1.19.1's software renderer): parley 0.12 lays out and shapes (harfrust 0.12, bundled
-# fonts and script fallbacks from fonts.rs), swash rasterises the outlines. Both are
-# already in the build through Slint; these pins keep them the same versions.
-parley = { version = "=0.12.0", default-features = false, features = ["std", "complex-scripts"] }
-swash = { version = "=0.2.10", default-features = false, features = ["std", "scale"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 bookledger-core = { path = "../core", features = ["test-support"] }
+# bill.rs tests: the core's bill rule against the mock server's independent reference
+# (big rationals, JSON carts).
+serde_json = "1"
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint", "std"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

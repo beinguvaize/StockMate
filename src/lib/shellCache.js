@@ -8,6 +8,8 @@
  * shell is never shown. Always verified with the server after it is shown;
  * dropped on sign-out and when the server says the shop is no longer theirs.
  */
+import { dropSavedFigures } from './dashboardSaved.js';
+
 const KEY = 'sm.shell';
 
 const store = () => {
@@ -39,6 +41,7 @@ export function saveShell(userId, tenantId, { tenant, profile }) {
 
 /** Sign-out, or access removed. With a userId, only that user's record. */
 export function dropShell(userId = null) {
+  dropSavedFigures(userId);
   const ls = store();
   if (!ls) return;
   try {
