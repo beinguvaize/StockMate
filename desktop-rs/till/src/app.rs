@@ -875,7 +875,7 @@ impl Till {
         let Some(v) = &self.backup else { return };
         let (chosen, running, broken) = (v.chosen, v.running, v.broken.is_some());
         match k {
-            Key::F(4) if self.setup.is_some() && !self.bk_busy => self.drive_done(),
+            Key::F(4) if self.setup.is_some() => self.drive_done(),
             Key::Esc if self.setup.is_some() => {}
             Key::Esc if self.bk_pick => {
                 self.bk_pick = false;

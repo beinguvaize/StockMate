@@ -152,6 +152,7 @@ impl Till {
 
     pub(super) fn drive_done(&mut self) {
         self.bk_pick = false;
+        self.bk_drop = self.bk_busy;
         self.go_step(Step::Ready);
     }
 

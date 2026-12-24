@@ -250,7 +250,7 @@ component PickDrive inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         if S.setup == 0: Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
-        if S.setup != 0: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; disabled: S.bk-busy; clicked => { S.press("F4"); } }
+        if S.setup != 0: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; clicked => { S.press("F4"); } }
         Btn { text: @tr("Look again"); key: "F5"; kind: 1; disabled: S.bk-busy; clicked => { S.press("F5"); } }
         Rectangle { horizontal-stretch: 1; }
         Btn { text: S.bk-busy ? @tr("Checking the drive…") : @tr("Save and back up now"); key: "F10"; disabled: S.bk-busy || S.bk-looking || S.bk-drives.length == 0; clicked => { S.press("F10"); } }

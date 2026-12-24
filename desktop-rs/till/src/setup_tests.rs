@@ -239,6 +239,13 @@ fn a_printer_is_kept_only_after_a_test_and_what_was_left_can_be_chosen_at_the_en
     press(&mut t, Key::F(3));
     assert_eq!(at(&t), (Some(Step::Backup), Screen::Backups));
     let plan = Plan { at: 21 * 60 + 30, places: vec![Place::Usb("0f".repeat(16))] };
+    // left while the drive is made ready: it is not kept afterwards
+    t.bk_busy = true;
+    press(&mut t, Key::F(4));
+    assert_eq!(at(&t), (Some(Step::Ready), Screen::Setup));
+    assert_eq!(t.backup_chosen(Ok(plan.clone())), None);
+    assert!(Plan::load(&*t.store).places.is_empty());
+    press(&mut t, Key::F(3));
     assert_eq!(t.backup_chosen(Err(BackupFail::ReadOnly)), None);
     assert_eq!(at(&t), (Some(Step::Backup), Screen::Backups), "said there");
     assert!(t.backup_chosen(Ok(plan)).is_some());
