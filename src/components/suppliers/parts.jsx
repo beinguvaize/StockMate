@@ -70,6 +70,14 @@ export const WarnBox = ({ children, className }) => (
   </div>
 );
 
+/** Purchases recorded with only a name two suppliers share, which no supplier's figures can hold. */
+export const UnplacedNote = ({ unplaced, cur }) => unplaced.map((u) => (
+  <span key={u.name} className="block">
+    {u.count} older purchase {u.count === 1 ? 'entry carries' : 'entries carry'} only the name {u.name}, not which supplier it was,
+    so {u.count === 1 ? 'it is' : 'they are'} counted under neither{u.unpaid > 0.01 ? ` (${money(u.unpaid, cur)} unpaid)` : ''}. See {u.count === 1 ? 'it' : 'them'} in Purchases.
+  </span>
+));
+
 /** Message line in a dialog: bad (red), warn (amber), info (grey). */
 export const Msg = ({ tone = 'bad', children }) => (
   <p role="alert" className={cn('mt-3 rounded-[10px] px-3 py-2 text-[12.5px] break-words',
