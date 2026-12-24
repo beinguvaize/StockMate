@@ -5,6 +5,9 @@
 //! Visible text is never built here. Messages are numeric codes (`Msg`) that the .slint
 //! side turns into translated strings; Rust only supplies data (names, numbers, money).
 
+use crate::autobackup::Plan;
+use crate::backup::BackupFail;
+use crate::backups::BackupView;
 use crate::bill::{accepts_qty_typing, format_qty, parse_qty, refund_share, Bill, Line, MILLI};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
@@ -50,6 +53,8 @@ pub enum Screen {
     Blocked = 4,
     /// The shop's sign-in (email + password), once per PC, before the first link.
     ShopSignIn = 5,
+    /// The daily backup (Ctrl+Shift+B, or the drive icon at the top).
+    Backups = 6,
 }
 
 /// Why an inline quantity is not taken (shown under the cell; the edit stays open).
@@ -373,6 +378,8 @@ pub enum Banner {
     ClockStop = 8,
     /// The server ended this PC's sign-in: bills wait until the owner signs in again
     SignedOut = 9,
+    /// The daily backup could not be made (`backups::alarm`). Billing carries on.
+    Backup = 10,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -577,6 +584,28 @@ pub struct Till {
     pub si_submit: Option<(String, String)>,
     /// The owner asked for refused items to be sent again (taken once by the UI).
     pub retry_refused: bool,
+
+    // the daily backup (None: not on a real till: screenshots, the blocked screen)
+    pub backup: Option<BackupView>,
+    /// Where Esc on the backup screen goes back to.
+    pub bk_back: Screen,
+    /// A drive is being chosen.
+    pub bk_pick: bool,
+    pub bk_cur: usize,
+    /// The chosen drive is being made ready.
+    pub bk_busy: bool,
+    /// Why the last drive could not be used.
+    pub bk_error: Option<BackupFail>,
+    /// What the UI hands to `Backups` (each taken once).
+    pub bk_ask: Vec<BackupAsk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupAsk {
+    Now,
+    Drives,
+    Choose(std::path::PathBuf),
+    Look,
 }
 
 const DROP_ROWS: usize = 8;
@@ -679,11 +708,115 @@ impl Till {
             si_field: 0,
             si_submit: None,
             retry_refused: false,
+            backup: None,
+            bk_back: Screen::SignIn,
+            bk_pick: false,
+            bk_cur: 0,
+            bk_busy: false,
+            bk_error: None,
+            bk_ask: Vec::new(),
         }
         .restore_cart()
     }
 
     /// A till that cannot open its data: shows why and does nothing else.
+    // ------------------------------------------------------------------ backups
+
+    /// How the daily backup stands now.
+    pub fn set_backup(&mut self, v: BackupView) {
+        let ended = !v.running && self.backup.as_ref().is_some_and(|was| was.running);
+        self.backup = Some(v);
+        // a copy was made, or a try ended: what is on the drive has changed
+        if self.screen == Screen::Backups && ended {
+            self.ask_look();
+        }
+        self.bk_cur = self.bk_cur.min(self.bk_drives().saturating_sub(1));
+    }
+
+    fn bk_drives(&self) -> usize {
+        self.backup.as_ref().and_then(|b| b.drives.as_ref()).map_or(0, Vec::len)
+    }
+
+    /// Not while a copy is being written: the one or the other would have to wait.
+    fn ask_look(&mut self) {
+        if self.backup.as_ref().is_some_and(|b| b.chosen && !b.running) {
+            self.bk_ask.push(BackupAsk::Look);
+        }
+    }
+
+    fn open_backups(&mut self) {
+        if self.backup.is_none() || self.dialog != Dialog::None || self.qty_edit.is_some() || !matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Billing) {
+            return;
+        }
+        self.bk_back = self.screen;
+        self.screen = Screen::Backups;
+        self.bk_pick = false;
+        self.bk_error = None;
+        self.pin.clear();
+        self.pin_step = false;
+        self.clear_msg();
+        self.ask_look();
+    }
+
+    /// The drive was made ready: keep it as the place (`plan`), or say why not. Returns the
+    /// plan if it is kept.
+    pub fn backup_chosen(&mut self, r: Result<Plan, BackupFail>) -> Option<Plan> {
+        self.bk_busy = false;
+        let saved = r.and_then(|plan| match plan.save(&mut *self.store) {
+            Ok(()) => Ok(plan),
+            Err(e) => {
+                let (_, why) = err_msg(&e);
+                Err(BackupFail::Io(if why.is_empty() { "the till's disk is full".into() } else { why }))
+            }
+        });
+        match saved {
+            Ok(plan) => {
+                self.bk_error = None;
+                self.bk_pick = false;
+                Some(plan)
+            }
+            Err(e) => {
+                self.bk_error = Some(e);
+                None
+            }
+        }
+    }
+
+    // F10 and F5, not Enter: a barcode scanner sends Enter
+    fn key_backups(&mut self, k: Key) {
+        let Some(v) = &self.backup else { return };
+        let (chosen, running, broken) = (v.chosen, v.running, v.broken.is_some());
+        match k {
+            Key::Esc if self.bk_pick => {
+                self.bk_pick = false;
+                self.bk_error = None;
+            }
+            Key::Esc => self.screen = self.bk_back,
+            _ if broken || self.bk_busy => {}
+            Key::Up if self.bk_pick => self.bk_cur = self.bk_cur.saturating_sub(1),
+            Key::Down if self.bk_pick => self.bk_cur = (self.bk_cur + 1).min(self.bk_drives().saturating_sub(1)),
+            Key::F(5) if self.bk_pick => {
+                self.bk_error = None;
+                self.bk_ask.push(BackupAsk::Drives);
+            }
+            Key::F(10) if self.bk_pick => {
+                if let Some(d) = v.drives.as_ref().and_then(|d| d.get(self.bk_cur)) {
+                    self.bk_ask.push(BackupAsk::Choose(d.root.clone()));
+                    self.bk_busy = true;
+                    self.bk_error = None;
+                }
+            }
+            Key::F(3) if !self.bk_pick => {
+                self.bk_pick = true;
+                self.bk_cur = 0;
+                self.bk_error = None;
+                self.bk_ask.push(BackupAsk::Drives);
+            }
+            Key::F(5) if chosen && !running => self.bk_ask.push(BackupAsk::Now),
+            _ => {}
+        }
+    }
+
     pub fn blocked(fail: OpenFail, store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
         let mut t = Till::new(store, clock, cur, tax);
         t.bill = Bill::default();
@@ -751,6 +884,8 @@ impl Till {
             Banner::Offline
         } else if secs >= BANNER_AFTER_SECS {
             Banner::Offline24
+        } else if self.backup.as_ref().is_some_and(|b| b.alarm) {
+            Banner::Backup
         } else {
             Banner::None
         };
@@ -845,7 +980,7 @@ impl Till {
         // Not linked yet: nothing may be billed before the link (the sample shop's bills
         // would block it), so the shop sign-in screen stays until linked.
         let first_link = v.ready && !v.linked && v.phase != Phase::Failed;
-        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift) {
+        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Backups) {
             self.screen = Screen::ShopSignIn;
             self.pin_step = false;
             self.pin.clear();
@@ -954,6 +1089,10 @@ impl Till {
             self.open_printer();
             return true;
         }
+        if m.ctrl && m.shift && is_char(&k, "b") {
+            self.open_backups();
+            return true;
+        }
         if m.ctrl && m.shift && is_char(&k, "a") {
             self.dialog = if self.dialog == Dialog::About { Dialog::None } else { Dialog::About };
             return true;
@@ -981,6 +1120,10 @@ impl Till {
             }
             Screen::CloseShift => {
                 self.key_close_shift(k, m);
+                true
+            }
+            Screen::Backups => {
+                self.key_backups(k);
                 true
             }
             Screen::Blocked => true,
@@ -2273,7 +2416,9 @@ impl Till {
             "ret-method" if self.dialog == Dialog::Return => self.select_refund_method(Method::from_index(i as i32)),
             "void-field" => self.v_field = i.min(1),
             "ns-field" => self.ns_field = i.min(1),
-            // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D)
+            // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D), 2 drive icon (backups)
+            "device" if i == 2 => self.open_backups(),
+            "bk-drive" if self.bk_pick && !self.bk_busy => self.bk_cur = i.min(self.bk_drives().saturating_sub(1)),
             "device" if self.screen == Screen::Billing && self.dialog == Dialog::None => {
                 if i == 0 {
                     self.open_printer();
@@ -3072,6 +3217,58 @@ mod tests {
     use crate::clock::FixedClock;
     use crate::money::{GST, INR};
     use crate::store::MemoryStore;
+
+    #[test]
+    fn backup_screen_keys_and_the_strip_while_billing() {
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..Default::default() };
+        let mut t = signed_in();
+        t.key(ch("b"), ctrl_shift);
+        assert_eq!(t.screen, Screen::Billing, "no backup here (screenshots, tests): nothing opens");
+        let plan = |id: &str| Plan { at: 21 * 60 + 30, places: vec![crate::autobackup::Place::Usb(id.into())] };
+        let none = BackupView { at: 21 * 60 + 30, ..Default::default() };
+        t.set_backup(none.clone());
+        assert_eq!(t.offline_view().banner, Banner::None);
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        t.key(ch("b"), ctrl_shift);
+        assert_eq!((t.screen, t.bk_back), (Screen::Backups, Screen::Billing));
+        press(&mut t, Key::F(5));
+        assert!(t.bk_ask.is_empty(), "nowhere to back up to");
+        press(&mut t, Key::F(3));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Drives]);
+        press(&mut t, Key::F(10));
+        assert!(t.bk_ask.is_empty() && !t.bk_busy, "no drive is listed yet");
+        let drive = |r: &str| crate::usb::Drive { root: r.into(), name: String::new(), free: None };
+        t.set_backup(BackupView { drives: Some(vec![drive("E:"), drive("F:")]), ..none.clone() });
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Enter);
+        assert!(t.bk_ask.is_empty(), "a barcode scanner sends Enter");
+        press(&mut t, Key::F(10));
+        press(&mut t, Key::F(10));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Choose("F:".into())], "once");
+        // refused: said, and still choosing
+        assert_eq!(t.backup_chosen(Err(BackupFail::ReadOnly)), None);
+        assert!(t.bk_pick && t.bk_error == Some(BackupFail::ReadOnly));
+        press(&mut t, Key::F(10));
+        t.bk_ask.clear();
+        let id = "0f".repeat(16);
+        assert_eq!(t.backup_chosen(Ok(plan(&id))), Some(plan(&id)));
+        assert!(!t.bk_pick && t.bk_error.is_none());
+        assert_eq!(Plan::load(&*t.store), plan(&id));
+        // a try ends while the screen is open: the drive is read again
+        t.set_backup(BackupView { chosen: true, running: true, ..none.clone() });
+        press(&mut t, Key::F(5));
+        assert!(t.bk_ask.is_empty(), "one is running");
+        t.set_backup(BackupView { chosen: true, fail: Some(BackupFail::NoDrive), alarm: true, ..none });
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Look]);
+        press(&mut t, Key::F(5));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Now]);
+        press(&mut t, Key::Esc);
+        assert_eq!((t.screen, t.bill.lines.len()), (Screen::Billing, 1), "back at the bill");
+        assert_eq!(t.offline_view().banner, Banner::Backup);
+        assert!(t.bill_stop().is_none(), "billing carries on");
+    }
 
     #[test]
     fn shop_sign_in_hands_over_once_and_keeps_no_password() {

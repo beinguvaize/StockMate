@@ -1,0 +1,311 @@
+// The daily backup (screen 6): how it stands, where the copies go, which copies there are,
+// and what to do when one could not be made. Mockups backup-01 to 08 and 10, setup-16.
+import { Tok } from "tokens.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Th, UiText, TightText, NumText, UiNumText, Hint } from "components.slint";
+import { S, Words, DriveRow } from "state.slint";
+import { Pane } from "screens.slint";
+
+component Box inherits Rectangle {
+    background: Tok.surface;
+    border-radius: Tok.r-big;
+    border-width: 1px;
+    border-color: Tok.line;
+}
+
+component RoundIcon inherits Rectangle {
+    in property <string> icon;
+    in property <int> kind;          // 0 good, 1 warning, 2 plain
+    in property <length> size: 34px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: kind == 0 ? Tok.green-soft : kind == 1 ? Tok.amber-soft : Tok.well;
+    Icon { commands: root.icon; size: root.size * 0.42; stroke: kind == 0 ? Tok.green-text : kind == 1 ? Tok.amber-deep : Tok.ink2; }
+}
+
+global BackupWords {
+    public pure function drive(d: DriveRow) -> string {
+        if (d.name != "" && d.letter != "") { return @tr("USB drive “{0}” ({1})", d.name, d.letter); }
+        if (d.name != "") { return @tr("USB drive “{}”", d.name); }
+        if (d.letter != "") { return @tr("USB drive ({})", d.letter); }
+        return @tr("USB drive");
+    }
+    public pure function good-copy() -> string {
+        return S.bk-has-good ? @tr("Last good copy {}", Words.day-time(S.bk-good-day, S.bk-good-mon, Words.time12(S.bk-good-min))) : @tr("No good copy yet");
+    }
+    public pure function next() -> string {
+        return S.bk-later-today ? @tr("Next one today at {}.", Words.time12(S.bk-at)) : @tr("Next one tomorrow at {}.", Words.time12(S.bk-at));
+    }
+    // what went wrong, in one line (codes: ui.rs fail_code)
+    public pure function fail-title(code: int) -> string {
+        if (code == 1) { return @tr("The backup USB drive is not plugged in"); }
+        if (code == 2) { return @tr("Two drives look like the backup USB drive"); }
+        if (code == 3 || code == 4) { return @tr("The USB drive is full"); }
+        if (code == 5) { return @tr("The USB drive is locked against writing"); }
+        if (code == 6) { return @tr("Another backup is using the USB drive"); }
+        if (code == 7) { return @tr("This drive cannot be used for backups"); }
+        return @tr("The backup did not work");
+    }
+    public pure function fail-text(code: int) -> string {
+        if (code == 1) { return @tr("If it was pulled out during a copy, that copy does not count. The older copies are safe."); }
+        if (code == 3) { return @tr("The new copy did not fit. The older copies are still there."); }
+        if (code == 4) { return @tr("Old copies were removed to make room, but something else took it. The other copies are still there."); }
+        return @tr("No new copy was made. The older copies are not changed.");
+    }
+    public pure function to-do(code: int) -> string {
+        if (code == 1) { return @tr("Plug the backup USB drive into this PC. A backup that is due then starts by itself within a minute."); }
+        if (code == 2) { return @tr("One drive was copied from the other. Take one of them out, or press F3 and choose the drive again."); }
+        if (code == 3 || code == 4) { return @tr("Move other files off the USB drive, or use another one (F3)."); }
+        if (code == 5) { return @tr("Look for a small lock switch on the drive, or use another drive (F3)."); }
+        if (code == 6) { return @tr("Wait a moment. It then goes on by itself."); }
+        if (code == 7) { return @tr("Choose a USB drive that is not part of this PC (F3)."); }
+        return @tr("Press F5 to try again. If it does not work a second time, use another USB drive (F3) and call bookledger support.");
+    }
+    public pure function title() -> string {
+        if (S.bk-state == 0) { return @tr("No backup place chosen"); }
+        if (S.bk-state == 1) { return Words.when(S.bk-when, S.bk-day, S.bk-mon, S.bk-min); }
+        if (S.bk-state == 2) { return @tr("Backing up now"); }
+        if (S.bk-state == 3) { return @tr("The first copy is still to come"); }
+        if (S.bk-state == 4) { return fail-title(S.bk-fail); }
+        if (S.bk-state == 5) { return @tr("No backup for {} days", S.bk-days); }
+        return @tr("The daily backup is not running");
+    }
+    public pure function text() -> string {
+        if (S.bk-state == 0) {
+            return S.sync-waiting > 0 ? @tr("If this PC breaks today, {n} bill that is not sent yet would be lost. Choose a USB drive and the app makes a copy every day." | "If this PC breaks today, {n} bills that are not sent yet would be lost. Choose a USB drive and the app makes a copy every day." % S.sync-waiting)
+                : @tr("Choose a USB drive and the app makes a copy every day.");
+        }
+        if (S.bk-state == 1) { return @tr("The copy was checked and is good. {}", next()); }
+        if (S.bk-state == 2) { return @tr("You can go on working. Please leave the USB drive in."); }
+        if (S.bk-state == 3) { return @tr("It starts by itself as soon as no bill is being made."); }
+        if (S.bk-state == 4) { return fail-text(S.bk-fail); }
+        if (S.bk-state == 5) { return @tr("{}. Later entries are only on this PC until they are sent.", good-copy()); }
+        return @tr("Billing works. Close the app and start it again. If this stays, call bookledger support.");
+    }
+}
+
+// How the backup stands, with its buttons.
+component StateCard inherits Box {
+    height: 80px;
+    property <bool> wrong: S.bk-state >= 4 || S.bk-state == 0;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; RoundIcon { size: 44px; kind: root.wrong ? 1 : S.bk-state == 1 ? 0 : 2; icon: root.wrong ? Icons.alert : S.bk-state == 1 ? Icons.check : S.bk-state == 2 ? Icons.refresh : Icons.clock; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            TightText { text: BackupWords.title(); font-size: 18px; font-weight: 600; color: Tok.ink; overflow: elide; }
+            UiText { text: BackupWords.text(); font-size: 13.5px; color: Tok.body; wrap: word-wrap; }
+        }
+        if S.bk-state != 6 && S.bk-state != 0: VerticalLayout { alignment: center; Btn { text: S.bk-fail == 3 || S.bk-fail == 4 ? @tr("Use another drive") : @tr("Change place"); key: "F3"; kind: 1; clicked => { S.press("F3"); } } }
+        if S.bk-state != 6 && S.bk-state != 0: VerticalLayout { alignment: center; Btn { text: S.bk-state == 2 ? @tr("Backing up…") : S.bk-fail != 0 ? @tr("Try again") : @tr("Back up now"); key: "F5"; kind: 2; disabled: S.bk-state == 2; clicked => { S.press("F5"); } } }
+        if S.bk-state == 0: VerticalLayout { alignment: center; Btn { text: @tr("Choose a place"); key: "F3"; kind: 0; clicked => { S.press("F3"); } } }
+    }
+}
+
+component PlaceCard inherits Box {
+    height: 68px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; RoundIcon { kind: 2; icon: Icons.drive; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            TightText { text: BackupWords.drive(S.bk-drive); font-size: 14px; font-weight: 600; color: Tok.ink; overflow: elide; }
+            UiNumText {
+                text: S.bk-fail != 0 || S.bk-drive.free == "" ? BackupWords.good-copy() : @tr("{} free", S.bk-drive.free);
+                font-size: 12px;
+                color: Tok.body;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Pill {
+                kind: S.bk-state == 2 || S.bk-state == 3 ? 3 : S.bk-fail == 0 && S.bk-state == 1 ? 0 : S.bk-fail == 0 ? 1 : 2;
+                text: S.bk-state == 2 ? @tr("Copying") : S.bk-state == 3 ? @tr("Next") : S.bk-fail == 1 ? @tr("Not plugged in") : S.bk-fail == 3 || S.bk-fail == 4 ? @tr("Full") : S.bk-fail == 5 ? @tr("Locked") : S.bk-fail != 0 ? @tr("No new copy") : S.bk-state == 1 ? @tr("Good") : @tr("Old");
+            }
+        }
+    }
+}
+
+component ToDo inherits Box {
+    in property <string> title: @tr("What to do");
+    in property <string> todo;
+    in property <string> detail;
+    height: words.preferred-height;
+    words := VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        if root.todo != "": TightText { text: root.title; font-size: 14px; font-weight: 600; color: Tok.ink; }
+        if root.todo != "": UiText { text: root.todo; font-size: 14px; color: Tok.ink; wrap: word-wrap; }
+        if root.todo != "" && root.detail != "": Rectangle { height: 1px; background: Tok.sep; }
+        // the system's own words, not translated
+        if root.detail != "": UiText { text: @tr("For support: {}", root.detail); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+    }
+}
+
+global CopyCol {
+    out property <length> made: 220px;
+    out property <length> bill: 200px;
+    out property <length> size: 140px;
+}
+
+component CopyList inherits Box {
+    clip: true;
+    VerticalLayout {
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 16px;
+            spacing: 10px;
+            alignment: start;
+            TightText { text: @tr("Copies kept"); font-size: 14px; font-weight: 600; color: Tok.ink; vertical-alignment: center; }
+            if S.bk-look == 1: UiNumText { text: S.bk-copies.length; font-size: 13px; color: Tok.body; vertical-alignment: center; }
+            UiText { text: @tr("The newest 30 stay, one for each day."); font-size: 13px; color: Tok.body; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            height: 26px;
+            padding-left: 16px;
+            Th { text: @tr("Made"); width: CopyCol.made; }
+            Th { text: @tr("Holds bills up to"); width: CopyCol.bill; }
+            Th { text: @tr("Size"); width: CopyCol.size; }
+            Th { text: @tr("USB drive"); horizontal-stretch: 1; }
+        }
+        Rectangle { height: 1px; background: Tok.line; }
+        if S.bk-look != 1: UiText {
+            height: 60px;
+            text: S.bk-state == 2 ? @tr("The list comes back when the copy is made.") : S.bk-look == 0 ? @tr("Reading the USB drive…") : S.bk-fail == 1 ? @tr("The copies are on the USB drive, which is not plugged in.") : @tr("The USB drive could not be read.");
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Tok.body;
+        }
+        if S.bk-look == 1 && S.bk-copies.length == 0: UiText { height: 60px; text: @tr("No copies on this drive yet."); horizontal-alignment: center; vertical-alignment: center; color: Tok.body; }
+        if S.bk-look == 1 && S.bk-copies.length > 0: Flickable {
+            vertical-stretch: 1;
+            min-height: 38px;
+            VerticalLayout {
+                alignment: start;
+                for c in S.bk-copies: Rectangle {
+                    height: 38px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        NumText { width: CopyCol.made; text: Words.day-time(c.day, c.mon, Words.time12(c.min)); font-weight: 600; color: Tok.ink; vertical-alignment: center; }
+                        UiNumText { width: CopyCol.bill; text: c.bill != "" ? c.bill : "—"; color: Tok.ink; vertical-alignment: center; }
+                        UiNumText { width: CopyCol.size; text: c.size; color: Tok.ink; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Pill { kind: c.good ? 0 : 2; text: c.good ? @tr("Good") : @tr("Damaged"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Tok.sep; }
+                }
+            }
+        }
+    }
+}
+
+// Choosing the drive (setup-16, USB drives only).
+component PickDrive inherits VerticalLayout {
+    alignment: start;
+    spacing: 8px;
+    TightText { text: @tr("Where should the daily backup go?"); font-size: 26px; font-weight: 600; color: Tok.ink; }
+    UiText { text: @tr("If this PC breaks, the backup brings your work back. Use a place outside this PC."); color: Tok.body; }
+    Rectangle { height: 8px; }
+    if S.bk-looking: UiText { height: 60px; text: @tr("Looking for USB drives…"); color: Tok.body; vertical-alignment: center; }
+    if !S.bk-looking && S.bk-drives.length == 0: UiText { height: 60px; text: @tr("No USB drive found. Plug one in, then press F5."); color: Tok.ink; vertical-alignment: center; }
+    if !S.bk-looking: VerticalLayout {
+        spacing: 8px;
+        for d[i] in S.bk-drives: Box {
+            height: 64px;
+            border-width: i == S.bk-cur ? 2px : 1px;
+            border-color: i == S.bk-cur ? Tok.ink : Tok.line;
+            TouchArea { clicked => { S.pick("bk-drive", i); } mouse-cursor: pointer; }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                VerticalLayout { alignment: center; RoundIcon { kind: 2; icon: Icons.drive; } }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    TightText { text: BackupWords.drive(d); font-size: 14px; font-weight: 600; color: Tok.ink; overflow: elide; }
+                    if d.free != "": UiNumText { text: @tr("{} free", d.free); font-size: 12.5px; color: Tok.body; }
+                }
+            }
+        }
+    }
+    if S.bk-error != 0: ToDo { title: BackupWords.fail-title(S.bk-error); todo: @tr("Choose another drive, or put this right and press F10 again."); detail: S.bk-error-detail; }
+    Rectangle { height: 4px; }
+    UiText {
+        text: @tr("A copy is made every day at {}. If the PC is off at that time, it is made at the next start. Copies are locked: a person who finds the drive cannot read them.", Words.time12(S.bk-at));
+        color: Tok.body;
+        wrap: word-wrap;
+    }
+    Rectangle { height: 8px; }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
+        Btn { text: @tr("Look again"); key: "F5"; kind: 1; disabled: S.bk-busy; clicked => { S.press("F5"); } }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: S.bk-busy ? @tr("Checking the drive…") : @tr("Save and back up now"); key: "F10"; disabled: S.bk-busy || S.bk-looking || S.bk-drives.length == 0; clicked => { S.press("F10"); } }
+    }
+}
+
+export component BackupScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        Pane {
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 52px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    TightText { text: @tr("Backups"); font-size: 18px; font-weight: 600; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                    if !S.bk-pick: VerticalLayout { alignment: center; Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; size: 1; clicked => { S.press("Esc"); } } }
+                }
+                Rectangle { height: 1px; background: Tok.line; }
+                if !S.bk-pick: VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 20px;
+                    padding-top: 16px;
+                    spacing: 12px;
+                    StateCard { }
+                    if S.bk-chosen: PlaceCard { }
+                    if S.bk-state == 4 || S.bk-state == 5 || S.bk-state == 6: ToDo {
+                        todo: S.bk-state == 6 || S.bk-fail == 0 ? "" : BackupWords.to-do(S.bk-fail);
+                        detail: S.bk-detail;
+                        visible: self.todo != "" || self.detail != "";
+                    }
+                    if S.bk-look == 1 && S.bk-damaged > 0: Box {
+                        background: Tok.amber-soft;
+                        border-width: 0;
+                        height: 44px;
+                        UiText {
+                            x: 16px;
+                            width: parent.width - 32px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            color: Tok.amber-deep;
+                            overflow: elide;
+                            text: @tr("{n} copy is damaged and does not count. The copies marked Good are not affected." | "{n} copies are damaged and do not count. The copies marked Good are not affected." % S.bk-damaged);
+                        }
+                    }
+                    if S.bk-chosen: CopyList { vertical-stretch: 1; }
+                    Rectangle { vertical-stretch: S.bk-chosen ? 0 : 1; }
+                }
+                if S.bk-pick: HorizontalLayout {
+                    vertical-stretch: 1;
+                    padding-top: 36px;
+                    alignment: center;
+                    PickDrive { width: 600px; }
+                }
+            }
+        }
+    }
+}

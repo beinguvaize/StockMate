@@ -73,7 +73,7 @@ component Device inherits Rectangle {
     in property <bool> bad;
     in property <bool> off;      // nothing set up: grey, not green
     in property <string> problem;
-    in property <int> which;     // 0 printer, 1 drawer
+    in property <int> which;     // 0 printer, 1 drawer, 2 backup drive
     height: 30px;
     border-radius: Tok.r-pill;
     // a problem arrives in colour (words: width instant); Rust then steps S.device-pulse
@@ -87,7 +87,7 @@ component Device inherits Rectangle {
         padding-right: 9px;
         spacing: 5px;
         VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : root.off ? Tok.mute : Tok.green-text; } }
-        if root.bad: TightText {
+        if root.bad && root.problem != "": TightText {
             text: root.problem;
             font-weight: 600;
             font-size: 12px;
@@ -148,6 +148,9 @@ export component TopBar inherits Rectangle {
             alignment: end;
             VerticalLayout { alignment: center; Device { icon: Icons.printer; which: 0; bad: S.printer-bad; off: !S.printer-set; problem: Words.print-fault(S.printer-fault); } }
             VerticalLayout { alignment: center; Device { icon: Icons.drawer; which: 1; bad: S.drawer-bad; off: !S.printer-set; problem: @tr("Drawer did not open"); } }
+            // red when the shop has no good backup, also with no place chosen; the words only
+            // while there is room for them
+            if S.bk-on: VerticalLayout { alignment: center; Device { icon: Icons.drive; which: 2; bad: S.bk-alarm || !S.bk-chosen; problem: S.printer-bad || S.drawer-bad ? "" : @tr("No backup"); } }
             // not on the blocked screen: its figures would come from a stand-in store
             if S.screen != 4: VerticalLayout {
                 alignment: center;

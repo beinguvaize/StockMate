@@ -38,6 +38,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use till::app::{Key, Mods, Till};
+use till::autobackup::Plan;
+use till::backups::Backups;
 use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
 use till::opening::{self, Opening, QUICK};
@@ -95,6 +97,9 @@ fn install_alt_digit_filter(win: &TillWindow, ui: Rc<till::ui::Ui>) {
         _ => EventResult::Propagate,
     });
 }
+
+/// How long the end of the program waits for a copy that is being written.
+const BACKUP_WAIT: Duration = Duration::from_secs(5);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -226,6 +231,10 @@ fn main() {
             if let Some(h) = ui.as_ref().and_then(|u| u.sync.as_ref()) {
                 h.shutdown(till::sync::SHUTDOWN_WAIT);
             }
+            // a copy that is cut off here does not count, and the next start makes a new one
+            if let Some(b) = ui.as_ref().and_then(|u| u.backups.as_ref()) {
+                b.stop(BACKUP_WAIT);
+            }
         }
     }
     drop(instance);
@@ -238,6 +247,8 @@ fn main() {
 /// The till on its data, or the screen that says why it cannot open it; and the server link.
 fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened: Result<SqlStore, OpenFail>) -> Rc<till::ui::Ui> {
     let ok = opened.is_ok();
+    // on its own thread: a slow drive never holds up the screens
+    let backups = opened.as_ref().ok().map(|store| Rc::new(Backups::start(dir, KeySource::OsStore, Plan::load(store), 330)));
     let mut till = match opened {
         Ok(store) => Till::new(Box::new(store), clock, INR, GST),
         // Never a fresh empty file over one whose key is missing: a blocking message.
@@ -278,7 +289,7 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
             }
         }
     };
-    till::ui::wire_with_sync(win, till, sync)
+    till::ui::wire_with(win, till, sync, backups)
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.
