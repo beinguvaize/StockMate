@@ -5,8 +5,10 @@
 #   3. a closed day is refused for the function, an older app's upsert and a delete;
 #      a close by an older app, a restore and support still work
 #   4. a resend writes nothing; who may not is refused; bad figures are refused
-#   5. 4,000 closes at once: each day closed once, its difference posted once
-#   6. run twice; undone
+#   5. a close from an old page is refused: the opening or an entry changed; a saved count
+#      is used, a cleared one is not
+#   6. 4,000 closes at once: each day closed once, its difference posted once
+#   7. run twice; undone
 #
 #   supabase/tests/day_book_close_rule_local.sh     (under a minute)
 #
@@ -39,7 +41,7 @@ CREATE SCHEMA auth;  GRANT USAGE ON SCHEMA auth, public TO authenticated, anon, 
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('test.uid', true), '')::uuid $$;
 CREATE TEMP TABLE j AS SELECT :'j'::jsonb -> 'tables' AS t;
 DO $$
-DECLARE k text; r record; c_here constant text[] := '{users,accounts,account_transactions,day_book,inventory_locations,processed_ops}';
+DECLARE k text; r record; c_here constant text[] := '{users,accounts,account_transactions,day_book,inventory_locations,processed_ops,sales,expenses,purchases,client_payments,supplier_payments}';
 BEGIN
   FOREACH k IN ARRAY c_here LOOP
     EXECUTE (SELECT format('CREATE TABLE public.%I (%s)', k, string_agg(format('%I %s %s %s', c ->> 'name', replace(c ->> 'type', 'ARRAY', 'text[]'),
@@ -101,6 +103,14 @@ echo "ok 1  before: the second close went through and the difference of 50 was p
 
 $PSQL -1 -f "$M" 2> /dev/null; $PSQL -1 -f "$M" 2> /dev/null
 
+# a close by an app that has just read the day: its opening and its entries as they are now
+$PSQL <<'SQL'
+CREATE FUNCTION shut(t uuid, a text, d date, op text, loc uuid DEFAULT '00000000-0000-0000-0000-000000000000', p_closing numeric DEFAULT NULL, p_physical numeric DEFAULT NULL,
+  p_total_sales numeric DEFAULT NULL, p_total_expenses numeric DEFAULT NULL, p_note text DEFAULT NULL, p_count_cleared boolean DEFAULT false) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT save_day_book(t, a, d, op, loc, COALESCE((SELECT opening_balance FROM day_book WHERE tenant_id = t AND date = d::text AND location_id = loc AND deleted_at IS NULL), 0),
+    p_closing, p_physical, p_total_sales, p_total_expenses, p_note, day_book_stamp(t, d, loc), p_count_cleared) $$;
+SQL
+
 # ── 2. the same rows as the plain upsert
 as a1 "SELECT old_close('2026-01-02', 700.10, 649.95)" > /dev/null
 r=$(as a1 "SELECT save_day_book($T, 'OPENING', '2026-01-03', 'o1', p_opening => 100) ->> 'duplicate'"); is "2. opening" "$r" false
@@ -112,18 +122,18 @@ as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-01', 'p1', p_opening => 40, p_
 as a1 "SELECT save_day_book($T, 'OPENING', '2026-02-01', 'p2', p_opening => 100)" > /dev/null
 as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-01', 'p3', p_opening => 40, p_closing => 60, p_physical => 118)" > /dev/null
 is "2. a count from an old page keeps the opening saved since" "$(q "SELECT opening_balance::float8, physical_cash::float8, variance::float8 FROM day_book WHERE date = '2026-02-01'")" "100|118|-2"
-r=$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-03', 'o3', p_opening => 100, p_closing => 700.10, p_physical => 649.95, p_total_sales => 900, p_total_expenses => 300) ->> 'difference_posted'")
+r=$(as a1 "SELECT shut($T, 'CLOSE', '2026-01-03', 'o3', p_closing => 700.10, p_physical => 649.95, p_total_sales => 900, p_total_expenses => 300) ->> 'difference_posted'")
 is "2. close" "$r" "-50.15"
 row() { q "SELECT replace(id, date, ''), tenant_id, location_id, opening_balance::float8, closing_balance::float8, total_sales::float8, total_expenses::float8, is_closed, closed_at IS NOT NULL, closed_by, physical_cash::float8, variance::float8 FROM day_book WHERE date = '$1'"; }
 txn() { q "SELECT tenant_id, account_id, direction, amount::float8, mode, ref_type, replace(note, date::text, '') FROM account_transactions WHERE date = '$1'"; }
 is "2. the closed row" "$(row 2026-01-03)" "$(row 2026-01-02)"
 is "2. the posting" "$(txn 2026-01-03)" "$(txn 2026-01-02)"
-as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-04', 'o4', p_closing => 0.3, p_physical => 0.3)" > /dev/null
-as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-05', 'o5', p_closing => 80)" > /dev/null
+as a1 "SELECT shut($T, 'CLOSE', '2026-01-04', 'o4', p_closing => 0.3, p_physical => 0.3)" > /dev/null
+as a1 "SELECT shut($T, 'CLOSE', '2026-01-05', 'o5', p_closing => 80)" > /dev/null
 is "2. exact, and not counted" "$(posted 2026-01-04) $(posted 2026-01-05)" "0:0 0:0"
-as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-03', 'o6', 'c1a5b2d3-0000-4000-8000-0000000000c1', p_closing => 5)" > /dev/null
+as a1 "SELECT shut($T, 'CLOSE', '2026-01-03', 'o6', 'c1a5b2d3-0000-4000-8000-0000000000c1', p_closing => 5)" > /dev/null
 is "2. a store's drawer is its own" "$(q "SELECT count(*) FROM day_book WHERE date = '2026-01-03' AND is_closed")" 2
-as a4 "SELECT save_day_book('00000000-0000-0000-0000-0000000000b3', 'CLOSE', '2026-01-03', 'o7', p_closing => 5, p_physical => 6, p_note => ' To office ')" > /dev/null
+as a4 "SELECT shut('00000000-0000-0000-0000-0000000000b3', 'CLOSE', '2026-01-03', 'o7', p_closing => 5, p_physical => 6, p_note => ' To office ')" > /dev/null
 is "2. a shop with no accounts gets one" "$(q "SELECT a.name, a.type, a.is_default, t.amount::float8, t.note FROM account_transactions t JOIN accounts a ON a.id = t.account_id WHERE t.tenant_id = '00000000-0000-0000-0000-0000000000b3'")" "Cash|CASH|t|1|Day close variance · To office"
 echo "ok 2  opening, count and close save the row and the posting the web saves today; the account is the shop's cash account"
 
@@ -131,7 +141,7 @@ echo "ok 2  opening, count and close save the row and the posting the web saves 
 snap() { q "SELECT md5(string_agg(d::text, '|' ORDER BY id)) FROM day_book d"; q "SELECT count(*) FROM account_transactions"; }
 B=$(snap)
 for a in OPENING COUNT CLOSE; do
-  case "$(as a1 "SELECT save_day_book($T, '$a', '2026-01-03', 'x$a', p_opening => 1, p_closing => 1, p_physical => 2)")" in *"$CLOSED"*DAY_CLOSED*) ;; *) die "3. $a on a closed day";; esac
+  case "$(as a1 "SELECT save_day_book($T, '$a', '2026-01-03', 'x$a', p_opening => 1, p_closing => 1, p_physical => 2, p_seen => 'x')")" in *"$CLOSED"*DAY_CLOSED*) ;; *) die "3. $a on a closed day";; esac
 done
 for s in "SELECT old_close('2026-01-03', 1, 2)" "UPDATE day_book SET is_closed = false WHERE date = '2026-01-03'" "UPDATE day_book SET deleted_at = now() WHERE date = '2026-01-03'" \
          "DELETE FROM day_book WHERE date = '2026-01-03'" "INSERT INTO day_book (id, tenant_id, date, opening_balance) VALUES ('n', $T, '2026-01-03', 9) ON CONFLICT (tenant_id, date, location_id) DO UPDATE SET opening_balance = 9"; do
@@ -152,12 +162,12 @@ echo "ok 3  a closed day is refused for the function, an older app's upsert, a c
 
 # ── 4. resend, permission, figures
 B=$(snap)
-r=$(as a1 "SELECT j ->> 'duplicate', j -> 'day' ->> 'is_closed', j ->> 'difference_posted' FROM save_day_book($T, 'CLOSE', '2026-01-03', 'o3', p_closing => 700.10, p_physical => 649.95) j")
+r=$(as a1 "SELECT j ->> 'duplicate', j -> 'day' ->> 'is_closed', j ->> 'difference_posted' FROM shut($T, 'CLOSE', '2026-01-03', 'o3', p_closing => 700.10, p_physical => 649.95) j")
 is "4. resend" "$r" "true|true|-50.15"
 q "UPDATE users SET roles = '{DRIVER}' WHERE id LIKE '%a1'"
-is "4. resend after access is gone" "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-03', 'o3', p_closing => 1) ->> 'duplicate'")" true
+is "4. resend after access is gone" "$(as a1 "SELECT shut($T, 'CLOSE', '2026-01-03', 'o3', p_closing => 1) ->> 'duplicate'")" true
 q "UPDATE users SET roles = '{OWNER}' WHERE id LIKE '%a1'"
-no() { case "$(as "$2" "SELECT save_day_book($3)")" in *"$4"*) ;; *) die "4. $1 went through";; esac; }
+no() { case "$(as "$2" "SELECT shut($3)")" in *"$4"*) ;; *) die "4. $1 went through";; esac; }
 no "a driver" a2 "$T, 'CLOSE', '2026-01-07', 'n1', p_closing => 1" "permission"
 no "another shop" a3 "$T, 'CLOSE', '2026-01-07', 'n2', p_closing => 1" "Access denied"
 no "another shop's resend" a3 "$T, 'CLOSE', '2026-01-03', 'o3', p_closing => 1" "Access denied"
@@ -169,11 +179,59 @@ no "no closing" a1 "$T, 'CLOSE', '2026-01-07', 'n6'" "amount"
 no "not a number" a1 "$T, 'CLOSE', '2026-01-07', 'n7', p_closing => 'NaN'" "amount"
 no "infinity" a1 "$T, 'COUNT', '2026-01-07', 'n8', p_closing => 1, p_physical => 'Infinity'" "amount"
 is "4. nothing written" "$(snap)" "$B"
-is "4. a refused request can be sent again" "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-07', 'n1', p_closing => 1) ->> 'duplicate'")" false
-is "4. anon" "$(q "SELECT has_function_privilege('anon', 'save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text)', 'EXECUTE')")" f
+is "4. a refused request can be sent again" "$(as a1 "SELECT shut($T, 'CLOSE', '2026-01-07', 'n1', p_closing => 1) ->> 'duplicate'")" false
+is "4. anon" "$(q "SELECT has_function_privilege('anon', 'save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text,text,boolean)', 'EXECUTE')")" f
 echo "ok 4  a resend writes nothing and says what the first try did, also after access was removed; ten kinds of wrong call are refused, nothing written"
 
-# ── 5. at once: 8 devices, 20 days; new requests, resends of one request, and older apps
+# ── 5. a close from an old page
+page() { q "SET test.uid = '00000000-0000-0000-0000-0000000000a1'; SELECT day_book_stamp($T, '$1')"; }   # what the page asks before it reads the day
+# close DAY ID OPENING CLOSING COUNT STAMP [CLEARED]
+close() { as a1 "SELECT 'difference ' || COALESCE((j ->> 'difference_posted')::float8::text, 'none') FROM save_day_book($T, 'CLOSE', '$1', '$2', p_opening => $3, p_closing => $4, p_physical => $5, p_total_sales => 1, p_total_expenses => 1, p_seen => '$6', p_count_cleared => ${7:-false}) j"; }
+day() { q "SELECT opening_balance::float8, closing_balance::float8, is_closed, physical_cash::float8, variance::float8 FROM day_book WHERE date = '$1' AND location_id = '00000000-0000-0000-0000-000000000000'"; }
+opening() { as a1 "SELECT save_day_book($T, 'OPENING', '$1', '$2', p_opening => $3)" > /dev/null; }
+refused() { case "$1" in *"$2"*) ;; *) die "5. $2 expected: $1";; esac; }
+# the page has 40; another device saves 100; 120 is counted: 20 came in, so nothing is over
+q "INSERT INTO account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id) VALUES ('s1', $T, 'CASH1', '2026-02-02', 'IN', 20, 'CASH', 'SALE', 'B1')"
+opening 2026-02-02 c1 40;  P=$(page 2026-02-02);  opening 2026-02-02 c2 100;  B=$(snap)
+refused "$(close 2026-02-02 c3 40 60 120 "$P")" OPENING_CHANGED
+is "5. nothing written" "$(snap)" "$B"
+is "5. read again" "$(close 2026-02-02 c4 100 120 120 "$(page 2026-02-02)") $(day 2026-02-02)" "difference none 100|120|t|120|0"
+# an entry of the day added, changed or removed since
+n=0
+for w in "INSERT INTO account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id) VALUES ('s2', $T, 'CASH1', '2026-02-03', 'IN', 20, 'CASH', 'SALE', 'B2')" \
+         "INSERT INTO account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id) VALUES ('s3', $T, 'CASH1', '2026-02-03', 'OUT', 5, 'CASH', 'CLIENT_REFUND', 'RF')" \
+         "INSERT INTO sales (id, tenant_id, date, \"totalAmount\", \"paymentMethod\") VALUES ('B2', $T, '2026-02-03', 20, 'CREDIT')" "UPDATE sales SET \"paymentStatus\" = 'VOIDED' WHERE id = 'B2'" \
+         "INSERT INTO expenses (id, tenant_id, date, amount, payment_method) VALUES ('E1', $T, '2026-02-03', 10, 'CASH')" "UPDATE expenses SET amount = 12 WHERE id = 'E1'" "UPDATE expenses SET deleted_at = now() WHERE id = 'E1'" \
+         "INSERT INTO purchases (id, tenant_id, date, total_amount, payment_type) VALUES ('U1', $T, '2026-02-03', 10, 'CASH')" "UPDATE purchases SET payment_type = 'CREDIT' WHERE id = 'U1'" \
+         "INSERT INTO client_payments (id, tenant_id, client_id, date, amount, payment_method) VALUES ('C1', $T, 'c', '2026-02-03', 10, 'CASH')" \
+         "INSERT INTO supplier_payments (id, tenant_id, supplier_id, date, amount, payment_method) VALUES ('Y1', $T, 'y', '2026-02-03', 10, 'CASH')"; do
+  n=$((n + 1));  P=$(page 2026-02-03);  q "$w";  B=$(snap)
+  refused "$(close 2026-02-03 "e$n" 0 50 50 "$P")" DAY_CHANGED
+  is "5. nothing written ($w)" "$(snap)" "$B"
+done
+# not this day's money: another day, another shop, a transfer, the note of an expense; and nobody opened it: the days since the last close count
+q "INSERT INTO day_book (id, tenant_id, date, is_closed, closing_balance) VALUES ('anchor', $T, '2026-02-10', true, 50)"
+opening 2026-02-13 g0 1
+P=$(page 2026-02-13);  R=$(page 2026-02-12)
+q "INSERT INTO expenses (id, tenant_id, date, amount) VALUES ('E2', $T, '2026-02-14', 10), ('E3', $T, '2026-02-10', 10), ('E4', '00000000-0000-0000-0000-0000000000b2', '2026-02-12', 10);
+   INSERT INTO account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type) VALUES ('t1', $T, 'CASH1', '2026-02-12', 'IN', 20, 'CASH', 'TRANSFER')"
+is "5. other money does not matter" "$(page 2026-02-13) $(page 2026-02-12)" "$P $R"
+q "INSERT INTO expenses (id, tenant_id, date, amount) VALUES ('E5', $T, '2026-02-11', 10)"
+is "5. an opened day has its own entries only" "$(page 2026-02-13)" "$P"
+refused "$(close 2026-02-12 g1 50 50 50 "$R")" DAY_CHANGED
+is "5. a day nobody opened, read again" "$(close 2026-02-12 g2 40 40 40 "$(page 2026-02-12)") $(day 2026-02-12)" "difference none 40|40|t|40|0"
+# a count saved earlier, and a close that sends none
+for d in 15 16 17; do opening "2026-02-$d" "k$d" 500;  as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-$d', 'n$d', p_opening => 500, p_closing => 500, p_physical => 510)" > /dev/null; done
+is "5. the saved count is the count" "$(close 2026-02-15 h1 500 520 NULL "$(page 2026-02-15)") $(day 2026-02-15) $(posted 2026-02-15)" "difference -10 500|520|t|510|-10 1:-10"
+is "5. a cleared count" "$(close 2026-02-16 h2 500 520 NULL "$(page 2026-02-16)" true) $(day 2026-02-16) $(posted 2026-02-16)" "difference none 500|520|t|| 0:0"
+is "5. a new count" "$(close 2026-02-17 h3 500 520 521 "$(page 2026-02-17)" true) $(day 2026-02-17) $(posted 2026-02-17)" "difference 1 500|520|t|521|1 1:1"
+refused "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-02-18', 'h4', p_opening => 0, p_closing => 1)")" "day_book_stamp"
+refused "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-02-18', 'h5', p_closing => 1, p_seen => 'x')")" "amount"
+refused "$(as a3 "SELECT day_book_stamp($T, '2026-02-18')")" "Access denied"
+is "5. anon" "$(q "SELECT has_function_privilege('anon', 'day_book_stamp(uuid,date,uuid,boolean)', 'EXECUTE')")" f
+echo "ok 5  an old opening is refused, and $n kinds of change to the day's entries, nothing written; a close with no count uses the saved one, a cleared one posts nothing"
+
+# ── 6. at once: 8 devices, 20 days; new requests, resends of one request, and older apps
 cat > "$DIR/close.sql" <<'SQL'
 \set d 1 + mod(:n, 20)
 \set n :n + 1
@@ -188,7 +246,7 @@ DECLARE v_d date := '2026-03-01'::date + d; r jsonb;
 BEGIN
   SET LOCAL ROLE authenticated;
   IF k = 3 THEN PERFORM old_close(v_d::text, 100, 107);  INSERT INTO seen VALUES ('old');  RETURN; END IF;
-  r := save_day_book('00000000-0000-0000-0000-0000000000b1', 'CLOSE', v_d, CASE k WHEN 1 THEN 'same-' || d ELSE gen_random_uuid()::text END, p_closing => 100, p_physical => 107);
+  r := shut('00000000-0000-0000-0000-0000000000b1', 'CLOSE', v_d, CASE k WHEN 1 THEN 'same-' || d ELSE gen_random_uuid()::text END, p_closing => 100, p_physical => 107);
   INSERT INTO seen VALUES (CASE WHEN (r ->> 'duplicate')::boolean THEN 'resend' ELSE 'new' END);
 EXCEPTION WHEN raise_exception THEN
   INSERT INTO seen VALUES (CASE WHEN SQLERRM = 'This day is already closed. Nothing was changed.' THEN 'refused' ELSE SQLERRM END);
@@ -203,16 +261,16 @@ while [ $i -lt 10 ]; do i=$((i + 1))
   q "DELETE FROM day_book WHERE date LIKE '2026-03%'; DELETE FROM account_transactions WHERE date >= '2026-03-01'; DELETE FROM processed_ops WHERE op_id LIKE '%same-%'"
   # in every second round the days are open already: then only the lock on the row keeps two closes apart
   [ $((i % 2)) -eq 0 ] || q "INSERT INTO day_book (id, tenant_id, date) SELECT 'open-' || d, $T, ('2026-03-01'::date + d)::text FROM generate_series(1, 20) d"
-  "$BIN/pgbench" $CONN -n -c 8 -j 2 -t 50 -D n=0 -f "$DIR/close.sql" postgres > "$DIR/bench" 2>&1 || die "5. $(tail -3 "$DIR/bench")"
-  is "5. round $i: each day once" "$(q "SELECT count(*), count(DISTINCT date), sum(amount)::float8 FROM account_transactions WHERE date >= '2026-03-01'")" \
+  "$BIN/pgbench" $CONN -n -c 8 -j 2 -t 50 -D n=0 -f "$DIR/close.sql" postgres > "$DIR/bench" 2>&1 || die "6. $(tail -3 "$DIR/bench")"
+  is "6. round $i: each day once" "$(q "SELECT count(*), count(DISTINCT date), sum(amount)::float8 FROM account_transactions WHERE date >= '2026-03-01'")" \
      "$(q "SELECT count(*), count(*), 7 * count(*) FROM day_book WHERE date LIKE '2026-03%' AND is_closed AND variance = 7")"
 done
-is "5. calls" "$(q "SELECT count(*) FROM seen")" 4000
-is "5. only these answers" "$(q "SELECT string_agg(DISTINCT what, ',' ORDER BY what) FROM seen WHERE what NOT LIKE 'old app%'")" "new,old,refused,resend"
-echo "ok 5  4,000 closes, 8 at once, 10 rounds of 20 days ($(q "SELECT string_agg(what || ' ' || n, ', ' ORDER BY what) FROM (SELECT what, count(*) n FROM seen GROUP BY 1) x")): every day closed once, its difference posted once"
+is "6. calls" "$(q "SELECT count(*) FROM seen")" 4000
+is "6. only these answers" "$(q "SELECT string_agg(DISTINCT what, ',' ORDER BY what) FROM seen WHERE what NOT LIKE 'old app%'")" "new,old,refused,resend"
+echo "ok 6  4,000 closes, 8 at once, 10 rounds of 20 days ($(q "SELECT string_agg(what || ' ' || n, ', ' ORDER BY what) FROM (SELECT what, count(*) n FROM seen GROUP BY 1) x")): every day closed once, its difference posted once"
 
-# ── 6. undo
+# ── 7. undo
 $PSQL -1 -f "$HERE/day_book_close_rule_undo.sql"
-is "6. undone" "$(q "SELECT count(*) FROM pg_proc WHERE proname IN ('save_day_book', 'tg_day_book_stays_closed')") $(q "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_day_book_stays_closed'")" "0 0"
-echo "ok 6  run twice; undone"
+is "7. undone" "$(q "SELECT count(*) FROM pg_proc WHERE proname IN ('save_day_book', 'day_book_stamp', 'tg_day_book_stays_closed')") $(q "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_day_book_stays_closed'")" "0 0"
+echo "ok 7  run twice; undone"
 echo "ALL OK"

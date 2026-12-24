@@ -20,9 +20,21 @@
 --      - a close with a count posts the difference to the cash account in the same
 --        transaction, once. The account is the one a cash sale goes to
 --        (post_sale_to_ledger). A close without a count posts nothing, as before.
+--      - a close from an old page is refused and nothing is written: the opening is no
+--        longer the one the page had (hint OPENING_CHANGED), or a sale, payment,
+--        expense, purchase or refund of the day came, went or changed since the page
+--        read them (hint DAY_CHANGED). The page reads the day again and says so;
+--      - a close that sends no count uses the count saved on the day and posts its
+--        difference. A count the person cleared is sent as cleared
+--        (p_count_cleared): the day closes with no count and posts nothing.
 --    The closing balance is the app's own figure, as before; the difference is
---    worked out here, from it and the count. A count never changes the opening of a
---    day that is already there.
+--    worked out here, from it and the count. The database does not work the figure
+--    out a second time: what counts as drawer cash is one rule, in the apps, and a
+--    copy of it here would refuse or post wrongly the day the two differ. It checks
+--    instead that the page added up the entries that are there now. For that the app
+--    asks day_book_stamp(...) before it reads the day, and sends the answer back with
+--    the close (p_seen). A count never changes the opening of a day that is already
+--    there.
 -- 2. A trigger refuses any other change of a closed day by a signed-in app: an older
 --    app's upsert, or a delete. Closing an open day by an older app still works. It
 --    stands aside for a restore (app.restoring), and for the database's own
@@ -31,6 +43,10 @@
 -- There is no way to re-open a closed day today, in any app or function; this adds
 -- none. If one is wanted, it is a function of its own.
 --
+-- Support: a closed day removed by hand (deleted_at) can be closed again and posts its
+-- difference again, so remove its first posting with it: the account_transactions row
+-- with ref_type 'DAY_CLOSE_VARIANCE' and ref_id = the day's id.
+--
 -- No row, column or existing function is changed.
 --
 -- Undo: supabase/tests/day_book_close_rule_undo.sql
@@ -38,6 +54,58 @@
 -- ============================================================================
 
 SET LOCAL lock_timeout = '10s';
+
+-- What a day's cash figures are made of, as one short text: it is another one as soon as
+-- a row is added, removed or changed. A day nobody opened starts from the last closed day
+-- and every day since, so those days are in it too.
+CREATE OR REPLACE FUNCTION public.day_book_stamp(
+  p_tenant_id   uuid,
+  p_date        date,
+  p_location_id uuid DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
+  p_opened      boolean DEFAULT NULL   -- does the day have a row; looked up when not given
+)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_loc  uuid := COALESCE(p_location_id, '00000000-0000-0000-0000-000000000000');
+  v_to   text := to_char(p_date, 'YYYY-MM-DD');
+  v_from text := v_to;
+BEGIN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied' USING ERRCODE = '42501';
+  END IF;
+  IF NOT COALESCE(p_opened, EXISTS (SELECT 1 FROM public.day_book
+        WHERE tenant_id = p_tenant_id AND date = v_to AND location_id = v_loc AND deleted_at IS NULL)) THEN
+    SELECT COALESCE(to_char(max(date)::date + 1, 'YYYY-MM-DD'), v_to) INTO v_from FROM public.day_book
+     WHERE tenant_id = p_tenant_id AND location_id = v_loc AND date < v_to AND is_closed AND deleted_at IS NULL;
+  END IF;
+  RETURN (SELECT md5(COALESCE(string_agg(x, E'\n' ORDER BY x COLLATE "C"), '')) FROM (
+    SELECT jsonb_build_array('sale', id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", location_id)::text
+      FROM public.sales WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
+    UNION ALL
+    SELECT jsonb_build_array('expense', id, date, amount, payment_method, location_id)::text
+      FROM public.expenses WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
+    UNION ALL
+    SELECT jsonb_build_array('purchase', id, date, total_amount, payment_type)::text
+      FROM public.purchases WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
+    UNION ALL
+    SELECT jsonb_build_array('client payment', id, date, amount, payment_method)::text
+      FROM public.client_payments WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
+    UNION ALL
+    SELECT jsonb_build_array('supplier payment', id, date, amount, payment_method)::text
+      FROM public.supplier_payments WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND deleted_at IS NULL
+    UNION ALL
+    SELECT jsonb_build_array('cash book', id, date, direction, amount, mode, ref_type, ref_id, note, location_id)::text
+      FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND ref_type IN ('SALE', 'CLIENT_REFUND')
+  ) y(x));
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.day_book_stamp(uuid, date, uuid, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.day_book_stamp(uuid, date, uuid, boolean) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.save_day_book(
   p_tenant_id      uuid,
@@ -50,7 +118,9 @@ CREATE OR REPLACE FUNCTION public.save_day_book(
   p_physical       numeric DEFAULT NULL,
   p_total_sales    numeric DEFAULT NULL,
   p_total_expenses numeric DEFAULT NULL,
-  p_note           text    DEFAULT NULL
+  p_note           text    DEFAULT NULL,
+  p_seen           text    DEFAULT NULL,
+  p_count_cleared  boolean DEFAULT false
 )
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -98,10 +168,13 @@ BEGIN
   END IF;
   IF (p_action = 'OPENING' AND p_opening IS NULL)
      OR (p_action = 'COUNT' AND (p_physical IS NULL OR p_closing IS NULL))
-     OR (p_action = 'CLOSE' AND p_closing IS NULL)
+     OR (p_action = 'CLOSE' AND (p_closing IS NULL OR p_opening IS NULL))
      OR EXISTS (SELECT 1 FROM unnest(ARRAY[p_opening, p_closing, p_physical, p_total_sales, p_total_expenses]) a
                  WHERE abs(a) >= 1e12) THEN   -- and NaN, which is above every number
     RAISE EXCEPTION 'An amount is missing or is not a number. Nothing was saved.' USING ERRCODE = '22023';
+  END IF;
+  IF p_action = 'CLOSE' AND p_seen IS NULL THEN
+    RAISE EXCEPTION 'A close needs what day_book_stamp said when the day was read (p_seen)' USING ERRCODE = '22023';
   END IF;
 
   -- The day's row, made if it is not there, then locked. No key is named: the row
@@ -124,6 +197,22 @@ BEGIN
     RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
   END IF;
 
+  -- A close is made of what its page read. An old page is told so; it would put its old
+  -- opening back, or post a difference that is not there.
+  IF p_action = 'CLOSE' THEN
+    IF NOT v_new AND round(p_opening, 2) <> round(COALESCE(v_day.opening_balance, 0), 2) THEN
+      RAISE EXCEPTION 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.'
+        USING HINT = 'OPENING_CHANGED';
+    END IF;
+    IF p_seen <> public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) THEN
+      RAISE EXCEPTION 'The entries of this day changed since this page read them, so the day was not closed. Check the figures and close again.'
+        USING HINT = 'DAY_CHANGED';
+    END IF;
+    IF p_physical IS NULL AND NOT v_new AND NOT COALESCE(p_count_cleared, false) THEN
+      p_physical := v_day.physical_cash;   -- counted and saved earlier: that is the count
+    END IF;
+  END IF;
+
   -- A count is only a count: a day that is there keeps the opening it has, which
   -- another device may have changed since this page was read, and the expected cash
   -- moves with it.
@@ -138,8 +227,8 @@ BEGIN
 
   UPDATE public.day_book
      SET opening_balance = COALESCE(round(p_opening, 2), opening_balance),
-         physical_cash   = CASE WHEN v_diff IS NULL THEN physical_cash ELSE round(p_physical, 2) END,
-         variance        = COALESCE(v_diff, variance),
+         physical_cash   = CASE WHEN p_action = 'OPENING' THEN physical_cash ELSE round(p_physical, 2) END,
+         variance        = CASE WHEN p_action = 'OPENING' THEN variance ELSE v_diff END,
          closing_balance = CASE WHEN p_action = 'CLOSE' THEN round(p_closing, 2) ELSE closing_balance END,
          total_sales     = CASE WHEN p_action = 'CLOSE' THEN COALESCE(round(p_total_sales, 2), total_sales) ELSE total_sales END,
          total_expenses  = CASE WHEN p_action = 'CLOSE' THEN COALESCE(round(p_total_expenses, 2), total_expenses) ELSE total_expenses END,
@@ -178,8 +267,8 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text, text, boolean) TO authenticated, service_role;
 
 -- SECURITY INVOKER on purpose: current_user is the app's role only when the app
 -- writes the table itself, not when a SECURITY DEFINER function does.
