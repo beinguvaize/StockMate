@@ -112,3 +112,29 @@ describe('Supplier ledger', () => {
     expect(html('/suppliers/ledger/nope', <SupplierLedger />, route)).toContain('Supplier not found');
   });
 });
+
+describe('two suppliers with the same name', () => {
+  const twins = [{ id: 'a', name: 'Same Name', phone: '90000 00001' }, { id: 'b', name: 'Same Name', phone: '90000 00002' }];
+  const buy = (id, o) => ({ id, supplier_name: 'Same Name', date: day(3), created_at: `${day(3)}T05:00:00Z`, payment_type: 'CREDIT', paid_amount: 0, bill_no: `BILL-${id}`, ...o });
+  const page = (path, el, route, purchasesNow) => {
+    state.profile = {}; state.perm = () => true;
+    state.people = { suppliers: twins, loading: false };
+    state.purchases = { purchases: purchasesNow, supplierPayments: [], purchaseReturns: [], loading: false };
+    return html(path, el, route);
+  };
+  const rows = [buy('one', { supplier_id: 'a', total_amount: 1000 }), buy('two', { supplier_id: 'b', total_amount: 250 })];
+
+  it('a ledger lists only its own bill, and says another has the name', () => {
+    const out = page('/suppliers/ledger/a', <SupplierLedger />, '/suppliers/ledger/:id', rows);
+    expect(out).toContain('BILL-one');
+    expect(out).not.toContain('BILL-two');
+    expect(out).toContain('Another supplier is also called Same Name');
+    expect(out).not.toContain('counted under neither');
+  });
+  it('a bill with only the name is under neither, and both pages say so', () => {
+    const list = [...rows, buy('old', { total_amount: 70 })];
+    const ledger = page('/suppliers/ledger/a', <SupplierLedger />, '/suppliers/ledger/:id', list);
+    expect(ledger).not.toContain('BILL-old');
+    for (const out of [ledger, page('/suppliers', <Suppliers />, '/suppliers', list)]) expect(out).toMatch(/1 older purchase entry carries only the name Same Name.*counted under neither \(₹70\.00 unpaid\)/s);
+  });
+});

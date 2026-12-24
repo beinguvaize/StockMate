@@ -7,7 +7,7 @@ import { FigureStrip, Figure } from '../ui/FigureStrip';
 import { RowMenu, MenuItem, MenuRule } from '../ui/RowMenu';
 import { cn } from '../../lib/utils';
 import { FILTERS, filterCounts, visibleRows, dueBands, shortDay, billPill } from '../../lib/supplierView';
-import { Avatar, BillPill, EmptyCard, money, rupees, num2 } from './parts';
+import { Avatar, BillPill, EmptyCard, UnplacedNote, WarnBox, money, rupees, num2 } from './parts';
 import './suppliers.css';
 
 /**
@@ -60,7 +60,7 @@ function DueBar({ bands, owedTotal, cur }) {
 }
 
 export default function SupplierWorkspace({
-  rows = [], kpis, decorated = [], cur = '₹', loading = false,
+  rows = [], kpis, decorated = [], unplaced = [], cur = '₹', loading = false,
   canPay, canEdit, canDelete,
   onOpen, onPay, onLedger, onNewBill, onEdit, onDelete, onAdd, onBulkImport,
 }) {
@@ -137,6 +137,7 @@ export default function SupplierWorkspace({
       </FigureStrip>
 
       <DueBar bands={bands} owedTotal={k.payable || 0} cur={cur} />
+      {unplaced.length > 0 && <WarnBox className="mb-4"><UnplacedNote unplaced={unplaced} cur={cur} /></WarnBox>}
 
       <div className="m-rise mb-3 flex flex-wrap items-center gap-2.5" style={{ '--i': 2 }}>
         <FilterPills ariaLabel="Show" value={filter} onChange={setFilter}

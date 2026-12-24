@@ -10,6 +10,7 @@ import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { todayISOInAppTZ } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
+import { shadowClientAgeing } from '../lib/rustcore/ageingShadow';
 import {
   clientFacts, clientRows, filterClientRows, chipCounts, clientKpis, clientSummary, money,
 } from '../lib/clientView';
@@ -43,7 +44,7 @@ export default function Clients() {
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
   const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, unsurePayment, checkClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
-  const { sales } = useSales(currentTenantId, { lean: true });
+  const { sales, loading: salesLoading, error: salesError } = useSales(currentTenantId, { lean: true });
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -83,6 +84,12 @@ export default function Clients() {
 
   const facts = useMemo(() => clientFacts(clients, sales, clientPayments), [clients, sales, clientPayments]);
   const rows = useMemo(() => clientRows(clients, facts), [clients, facts]);
+  // The Rust core's second opinion (lib/rustcore/ageingShadow): shows and changes nothing.
+  const agingRead = !loading && !peopleError && !salesLoading && !salesError;
+  useEffect(() => {
+    if (agingRead) shadowClientAgeing(currentTenantId, sales, rows);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agingRead, rows]);
   const shown = useMemo(() => filterClientRows(rows, { filter, query }), [rows, filter, query]);
   const counts = useMemo(() => chipCounts(rows), [rows]);
   const kpis = useMemo(() => clientKpis(clients, facts, clientPayments, { monthStart: `${today.slice(0, 7)}-01` }), [clients, facts, clientPayments, today]);
