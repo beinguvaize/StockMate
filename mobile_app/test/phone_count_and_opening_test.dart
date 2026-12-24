@@ -7,9 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
-import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -28,10 +26,9 @@ final book = [
 ];
 
 /// 2,500 bills of one client, a server answering 1,000 rows at most.
-/// Refuses the question "what is this day's row"; and the writes made.
+/// Refuses the question "what is this day's row".
 bool dayRowDown = false;
 String? deletedDay;
-int writes = 0;
 
 Future<http.Response> serve(http.Request r) async {
   http.Response json(Object? body, [Map<String, String> more = const {}]) => http.Response(
@@ -51,10 +48,6 @@ Future<http.Response> serve(http.Request r) async {
       return json([
         {...book[10], 'date': deletedDay, 'deleted_at': '2026-05-02T00:00:00Z'}
       ]);
-    }
-    if (r.method != 'GET') {
-      writes++;
-      return json(const []);
     }
     if (dayRowDown && (q['date'] ?? '').startsWith('eq.')) {
       return http.Response('{"message":"down"}', 500, request: r);
@@ -98,7 +91,6 @@ void main() {
   setUp(() {
     dayRowDown = false;
     deletedDay = null;
-    writes = 0;
   });
 
   Future<dynamic> ledger(String date) async {
@@ -138,20 +130,4 @@ void main() {
     expect(l.isLocked, isFalse);
     expect(l.hasOpening, isFalse);
   });
-
-  test('a closed day is never written again', () async {
-    final c = ProviderContainer(overrides: [
-      tenantContextProvider.overrideWith((ref) async => const TenantContext(
-            userProfile: UserProfile(id: 'U1', email: '', name: 'Owner', roles: ['OWNER'], tenantId: 'T1'),
-            tenant: Tenant(id: 'T1', name: 'Shop', slug: 'shop', plan: 'PRO', status: 'ACTIVE'),
-          )),
-      daybookRepositoryProvider.overrideWithValue(DaybookRepository(Supabase.instance.client)),
-    ]);
-    addTearDown(c.dispose);
-    await expectLater(
-        c.read(daybookMutationsProvider.notifier).saveOpening(date: '2026-01-11', amount: 5),
-        throwsA(isA<DayAlreadyClosed>()));
-    expect(writes, 0);
-  });
-
 }

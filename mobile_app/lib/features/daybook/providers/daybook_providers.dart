@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
@@ -6,6 +8,8 @@ import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:uuid/uuid.dart';
 
 /// The day on screen; opens on the shop's day, which bills are dated by.
 /// The day picked in the Day Book. Null is "today", so that a Day Book opened
@@ -33,11 +37,18 @@ final dayLedgerProvider = FutureProvider.autoDispose
   );
 });
 
-/// A write refused because the day is already closed.
-class DayAlreadyClosed implements Exception {
-  const DayAlreadyClosed();
-  @override
-  String toString() => 'This day is already closed. Nothing was changed.';
+/// The server refused the write because the day is closed.
+bool dayAlreadyClosed(Object e) => e is PostgrestException && e.hint == 'DAY_CLOSED';
+
+/// Refused because the opening or an entry of the day changed after it was read.
+bool dayReadIsOld(Object e) =>
+    e is DayNotChecked ||
+    e is PostgrestException && (e.hint == 'OPENING_CHANGED' || e.hint == 'DAY_CHANGED');
+
+/// The day could not be checked against the server when it was read, so a close
+/// was not sent.
+class DayNotChecked implements Exception {
+  const DayNotChecked();
 }
 
 class DaybookMutations extends AsyncNotifier<void> {
@@ -45,66 +56,64 @@ class DaybookMutations extends AsyncNotifier<void> {
 
   DaybookRepository get _repo => ref.read(daybookRepositoryProvider);
 
-  /// The server's row for [date] before a write on it; a closed day is never
-  /// written again. A read that fails stops the write.
-  Future<DayBookRecord?> _openRow(String tenantId, String date) async {
-    final row = await _repo.readDay(tenantId, date);
-    if (row?.isClosed ?? false) throw const DayAlreadyClosed();
-    return row;
+  /// The last request the server has not confirmed. The same request pressed
+  /// again carries the same id, so it is written once; a changed one is new.
+  ({String key, String opId})? _lastTry;
+
+  Future<void> _save(Map<String, dynamic> request) async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) throw StateError('no shop is open');
+    final full = {'p_tenant_id': ctx.tenantId, ...request};
+    final key = jsonEncode(full);
+    final again = _lastTry;
+    final opId = again != null && again.key == key ? again.opId : const Uuid().v4();
+    _lastTry = (key: key, opId: opId);
+    try {
+      await _repo.saveDay(full, opId: opId);
+      _lastTry = null;
+    } on PostgrestException catch (e) {
+      // Closed or changed on another device: the page must show it.
+      if (dayAlreadyClosed(e) || dayReadIsOld(e)) _readAgain('${request['p_date']}');
+      rethrow;
+    }
+    _readAgain('${request['p_date']}');
   }
 
-  Future<void> saveOpening({required String date, required double amount}) async {
-    final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final existing = await _openRow(ctx.tenantId, date);
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id,
-      payload: {'opening_balance': amount},
-    );
+  /// The list, and the day with its rows and its stamp.
+  void _readAgain(String date) {
     ref.invalidate(dayBookListProvider);
+    ref.invalidate(dayLedgerProvider(date));
   }
+
+  Future<void> saveOpening({required String date, required double amount}) =>
+      _save({'p_action': 'OPENING', 'p_date': date, 'p_opening': amount});
 
   Future<void> savePhysicalCash({
     required String date, required double physical,
     required double closingBal, required double openingBal,
-  }) async {
-    final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final existing = await _openRow(ctx.tenantId, date);
-    final variance = ((physical - closingBal) * 100).round() / 100.0;
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id,
-      payload: {
-        'opening_balance': openingBal,
-        'physical_cash': physical,
-        'variance': variance,
-      },
-    );
-    ref.invalidate(dayBookListProvider);
-  }
+  }) =>
+      _save({
+        'p_action': 'COUNT', 'p_date': date, 'p_opening': openingBal,
+        'p_closing': closingBal, 'p_physical': physical,
+      });
 
+  /// [physicalCash] null uses the count saved on the day, unless
+  /// [countCleared] says the person took it out.
   Future<void> closeDay({
     required String date, required DayBookLedger ledger, double? physicalCash,
+    bool countCleared = false,
   }) async {
-    final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final existing = await _openRow(ctx.tenantId, date);
-    final payload = <String, dynamic>{
-      'opening_balance': ledger.openingBal,
-      'closing_balance': ledger.closingBal,
-      'total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
-      'total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
-      'is_closed': true,
-      'closed_at': DateTime.now().toUtc().toIso8601String(),
-    };
-    if (physicalCash != null) {
-      payload['physical_cash'] = physicalCash;
-      payload['variance'] = ((physicalCash - ledger.closingBal) * 100).round() / 100.0;
+    if (ledger.stamp == null) {
+      _readAgain(date);
+      throw const DayNotChecked();
     }
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id, payload: payload,
-    );
-    ref.invalidate(dayBookListProvider);
+    await _save({
+        'p_action': 'CLOSE', 'p_date': date, 'p_opening': ledger.openingBal,
+        'p_closing': ledger.closingBal, 'p_physical': physicalCash,
+        'p_total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
+        'p_total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
+        'p_seen': ledger.stamp, 'p_count_cleared': countCleared,
+      });
   }
 }
 

@@ -12,6 +12,8 @@
 // only. So, as on the web, the day's sale money is read from it. Receipts
 // keep coming from client_payments, as before.
 
+import 'package:mobile_app/core/utils/money.dart';
+
 const dayBookBankMethods = ['BANK', 'UPI', 'TRANSFER', 'NEFT', 'RTGS', 'CARD', 'CHEQUE'];
 
 bool isBankMethod(String? m) =>
@@ -25,6 +27,11 @@ double _num(dynamic v) =>
 /// becomes a deficit.
 double addUp(Iterable<double> rupees) =>
     rupees.fold(0.0, (t, v) => t + (v * 100).roundToDouble()) / 100;
+
+/// An amount as the Day Book shows it: whole rupees when it is, else with its
+/// paise, so that 40 paise over never reads as zero.
+String dayBookMoney(double v) =>
+    (v * 100).round() % 100 == 0 ? Money.inr(v) : Money.inrExact(v);
 
 /// One cash-book row's signed amount: OUT on a sale is a reversal.
 double signedLedgerAmount(Map<String, dynamic> r) =>

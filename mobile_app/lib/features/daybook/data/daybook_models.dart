@@ -122,6 +122,10 @@ class DayBookLedger {
   /// drawer), but the screen says how many so nobody mistakes them for books.
   final int unsyncedEntries;
 
+  /// What `day_book_stamp` said when this day was read, sent with a close: the
+  /// server refuses one whose figures changed since. Null when it did not answer.
+  final String? stamp;
+
   /// True when this day's own day_book row could not be read: it may already
   /// be open or closed, so neither is offered and no opening is shown.
   final bool dayUnknown;
@@ -147,6 +151,7 @@ class DayBookLedger {
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,
+    this.stamp,
     this.dayUnknown = false,
   });
 

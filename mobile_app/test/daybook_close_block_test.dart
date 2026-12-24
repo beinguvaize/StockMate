@@ -24,7 +24,11 @@ Future<DayBookLedger> day({String? failing, String code = 'XX000'}) async {
       return http.Response(jsonEncode({'message': 'down', 'code': code}), 400,
           request: req, headers: {'content-type': 'application/json'});
     }
-    return http.Response('[]', 200,
+    return http.Response(
+        req.url.pathSegments.last == 'day_book'
+            ? jsonEncode([{'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000}])
+            : '[]',
+        200,
         request: req, headers: {'content-type': 'application/json'});
   }));
   addTearDown(client.dispose);
@@ -60,6 +64,11 @@ void main() {
     expect((await day()).fromCache, false);
   });
 
+  test("the day's own row unread: shown from the list, not complete", () async {
+    final l = await day(failing: 'day_book');
+    expect([l.openingBal, l.dayUnknown, l.fromCache], [1000, false, true]);
+  });
+
   test('refunds unread: not complete', () async {
     final l = await day(failing: 'client_refunds');
     expect([l.fromCache, l.refundsRead], [true, false]);
@@ -73,7 +82,7 @@ void main() {
     expect((await day(failing: 'client_refunds', code: 'PGRST205')).fromCache, false);
   });
 
-  for (final failing in [null, 'client_refunds', 'account_transactions']) {
+  for (final failing in [null, 'day_book', 'client_refunds', 'account_transactions']) {
     testWidgets('the lock slide, ${failing ?? 'all'} unread', (tester) async {
       tester.view.physicalSize = const Size(1200, 6000);
       tester.view.devicePixelRatio = 3;

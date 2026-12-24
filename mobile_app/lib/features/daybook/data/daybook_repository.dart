@@ -3,7 +3,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
-import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
 
@@ -37,6 +36,22 @@ class DaybookRepository {
     }
   }
 
+  /// What the day's cash figures are made of right now, as a short text the
+  /// server makes (20270269). Asked before the rows are read, so that a change
+  /// in between is noticed. Null when it did not answer.
+  Future<String?> readStamp(String tenantId, String date) async {
+    try {
+      return await _client.rpc('day_book_stamp', get: true, params: {
+        'p_tenant_id': tenantId,
+        'p_date': date,
+        'p_location_id': allStoresLocationId,
+      }) as String?;
+    } catch (e) {
+      debugPrint('[daybook] could not ask what the day holds: $e');
+      return null;
+    }
+  }
+
   /// The server's row for [date]; null when the day has none. Throws when it
   /// cannot be read.
   Future<DayBookRecord?> readDay(String tenantId, String date) async {
@@ -59,17 +74,19 @@ class DaybookRepository {
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
   }) async {
-    // The list holds the newest 60 rows. A day not in it is asked for by
-    // date: not finding it in the list does not mean it was never opened.
-    var rec = dayBookList.where((r) => r.date == date).firstOrNull;
-    var dayUnknown = false;
-    if (rec == null) {
-      try {
-        rec = await readDay(tenantId, date);
-      } catch (e) {
-        debugPrint('[daybook] the row of $date could not be read: $e');
-        dayUnknown = true;
-      }
+    final stamp = await readStamp(tenantId, date);
+    // The day's own row, always asked for after the stamp: the list can be
+    // older, and its count would then be closed over the newer one the stamp
+    // covers. Unread, the list's row is only shown: no count and no close.
+    DayBookRecord? rec;
+    var dayUnknown = false, rowUnread = false;
+    try {
+      rec = await readDay(tenantId, date);
+    } catch (e) {
+      debugPrint('[daybook] the row of $date could not be read: $e');
+      rec = dayBookList.where((r) => r.date == date).firstOrNull;
+      dayUnknown = rec == null;
+      rowUnread = true;
     }
     final hasOpening = rec != null;
     final openingBal = rec?.openingBalance ?? 0.0;
@@ -99,7 +116,7 @@ class DaybookRepository {
     // never synced to the phone. Null when it could not be read, and the
     // screen then says the day's cash out may be missing refunds.
     List<Map<String, dynamic>>? refunds;
-    var servedFromCache = false;
+    var servedFromCache = rowUnread;
     try {
       final results = await Future.wait([
         _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
@@ -220,6 +237,7 @@ class DaybookRepository {
       refunds: refunds,
       servedFromCache: servedFromCache,
       unsynced: unsynced,
+      stamp: stamp,
       dayUnknown: dayUnknown,
     );
   }
@@ -245,28 +263,16 @@ class DaybookRepository {
     return found;
   }
 
-  Future<void> upsertDayBook({
-    required String tenantId,
-    required String date,
-    String? existingId,
-    required Map<String, dynamic> payload,
-  }) async {
-    final raw = 'DB-$date-$tenantId';
-    final id = existingId ?? (raw.length > 40 ? raw.substring(0, 40) : raw);
-    // day_book has been one row per (tenant, date, store) since the
-    // 20260601_day_book_per_store migration, and that triple is its only
-    // unique key. The phone has no store picker, so it writes the all-stores
-    // row, the same one web uses when no store is chosen. Naming the old
-    // (tenant_id, date) pair here made Postgres reject every write with
-    // 42P10, so nothing the phone saved to the Day Book ever landed.
-    await _client.from('day_book').upsert({
-      'id': id,
-      'tenant_id': tenantId,
-      'date': date,
-      'location_id': allStoresLocationId,
-      ...payload,
-    }, onConflict: 'tenant_id,date,location_id');
-  }
+  /// Saves the opening, the cash count or the close through the server's own
+  /// rule (`save_day_book`, 20270269): a closed day is refused, [opId] sent
+  /// again is written once, and a close posts its cash difference with it. The
+  /// phone has no store picker, so it writes the all-stores day.
+  Future<void> saveDay(Map<String, dynamic> request, {required String opId}) =>
+      _client.rpc('save_day_book', params: {
+        ...request,
+        'p_location_id': allStoresLocationId,
+        'p_op_id': opId,
+      });
 }
 
 
@@ -288,6 +294,7 @@ DayBookLedger computeDayBookLedger({
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
+  String? stamp,
   Set<String> voidedBillIds = const {},
   bool dayUnknown = false,
 }) {
@@ -435,7 +442,7 @@ DayBookLedger computeDayBookLedger({
         ? (saleLedger != null ? (ledgerBySale[s['id']] ?? 0) : 0.0)
         : takings(s);
     final paidOf = voided && amt - got > 0.004
-        ? 'Paid ${Money.inr(got)} of ${Money.inr(amt)}'
+        ? 'Paid ${dayBookMoney(got)} of ${dayBookMoney(amt)}'
         : null;
     final noteParts = [s['_note'], itemSummary, paidOf]
         .whereType<String>()
@@ -624,6 +631,7 @@ DayBookLedger computeDayBookLedger({
     // either: the same state, so it cannot be closed.
     fromCache: servedFromCache || saleLedger == null || refunds == null,
     unsyncedEntries: unsynced,
+    stamp: stamp,
     date: date,
     openingBal: openingBal,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
