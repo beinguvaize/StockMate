@@ -40,6 +40,8 @@ jobs:
   web:
     name: Web — the deploy build
     runs-on: ubuntu-latest
+    # Usually 2 to 3 minutes. Without a limit a stuck run sat for 47 minutes.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,7 +53,11 @@ jobs:
       # The exact command Cloudflare Pages runs. Do not "optimise" this into
       # its parts: the prebuild hook is the half that broke, and calling vite
       # directly is what hid it.
+      # Nothing limits the whole of a unit test run (a test stuck in a loop is
+      # not stopped by its own time limit), so the step has one. It fails with
+      # "has timed out after 8 minutes" against this step's name.
       - name: npm run build (prebuild hook included)
+        timeout-minutes: 8
         run: npm run build
 
   mobile:
