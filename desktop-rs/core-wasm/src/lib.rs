@@ -1,7 +1,7 @@
 //! Browser binding for `bookledger-core`. JSON in and JSON out:
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
 //! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
-//! (see [`purchase_totals_json`]) and `loan_figures` (see [`loan_figures_json`]). It only converts and calls the core; there is no
+//! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]) and `pay_run` (see [`pay_run_json`]). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -42,6 +42,7 @@ use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
+use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs, DEDUCTIONS};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
@@ -55,6 +56,9 @@ const MAX_PRICE_E4: i64 = 100_000_000_000; // ₹1 crore a unit
 /// 1,000 pieces, or a pack to the gram, with GST of up to 40% taken out of the price.
 const MAX_PACK: u32 = 140_000;
 const MAX_MONTHS: u32 = 600;
+/// Days in a pay run, or a salary's own days. A wage is at most MAX_WAGE, so sums stay in range.
+const MAX_DAYS: u32 = 3_660;
+const MAX_WAGE: i64 = 100_000_000_000; // ₹100 crore in paise, ₹1 crore a day in e4
 const MAX_PAISE: i64 = 10_000_000_000_000; // ₹1,000 crore
 /// Digits before the point in a `price` (₹1 crore a unit, as MAX_PRICE_E4) and a fee.
 const MAX_PRICE_INT_DIGITS: usize = 8;
@@ -185,6 +189,33 @@ struct LoanOut {
     principal: String,
 }
 
+/// `rates`, in this order: PF share, PF ceiling, ESI share, ESI limit, professional tax a year.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayRunIn {
+    rates: [i64; 5],
+    lines: Vec<PersonIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonIn {
+    /// Salary in paise, its days, the run's days, half days lost.
+    salary: Option<(i64, u32, u32, u32)>,
+    wages_e4: Option<Vec<i64>>,
+    /// 0 none, 1 up to the ceiling, 2 on all of the pay.
+    pf: u8,
+    esi: bool,
+    tax_months: Option<u32>,
+    #[serde(default)]
+    slabs: Vec<(Option<i64>, i64)>,
+    tds: i64,
+    paid_before: i64,
+    /// The four deductions, then a sum without parts.
+    taken_before: [i64; DEDUCTIONS + 1],
+    extras: i64,
+}
+
 #[derive(Serialize)]
 struct TotalsOut {
     subtotal: String,
@@ -245,6 +276,7 @@ enum Reply {
     Estimate { ok: bool, estimate: EstimateOut },
     Purchase { ok: bool, purchase: PurchaseOut },
     Loan { ok: bool, loan: LoanOut },
+    PayRun { ok: bool, lines: Vec<[String; 7]> },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -547,6 +579,68 @@ pub fn loan_figures_json(input: &str) -> String {
     write(&convert_loan(input).unwrap_or_else(|e| e))
 }
 
+fn convert_pay_run(input: &str) -> Result<Reply, Reply> {
+    let run: PayRunIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    let money = |v: i64| (0..=MAX_WAGE).contains(&v);
+    let [pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap] = run.rates;
+    if run.lines.len() > MAX_LINES || !run.rates.iter().all(|v| money(*v)) || pf_e6.max(esi_e6) > 1_000_000 {
+        return Err(err("BAD_INPUT", "a rate is out of range, or too many lines"));
+    }
+    let rates = Rates { pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap };
+    let mut lines = Vec::with_capacity(run.lines.len());
+    for (i, l) in run.lines.into_iter().enumerate() {
+        let bad = |what: &str| err("BAD_INPUT", format!("line {i}: {what}"));
+        let pay = match (l.salary, l.wages_e4) {
+            (Some((salary, cycle_days, period_days, lost_halves)), None)
+                if money(salary) && (1..=MAX_DAYS).contains(&cycle_days) && period_days <= MAX_DAYS && lost_halves <= 2 * MAX_DAYS =>
+            {
+                Pay::Salary { salary, cycle_days, period_days, lost_halves }
+            }
+            (None, Some(w)) if w.len() <= MAX_DAYS as usize && w.iter().all(|v| money(*v)) => Pay::Days(w),
+            _ => return Err(bad("give salary or wages_e4, in range")),
+        };
+        let pf = match l.pf {
+            0 => Pf::No,
+            1 => Pf::Capped,
+            2 => Pf::FullPay,
+            _ => return Err(bad("pf is 0, 1 or 2")),
+        };
+        let [a, b, c, d, taken_before_other] = l.taken_before;
+        if !money(l.tds) || !money(l.paid_before) || !l.taken_before.iter().all(|v| money(*v) && v % 100 == 0) || l.extras.abs() > MAX_WAGE {
+            return Err(bad("an amount is out of range"));
+        }
+        if l.slabs.iter().any(|(up_to, tax)| !money(up_to.unwrap_or(0)) || !money(*tax)) || l.tax_months.is_some_and(|m| !(1..=12).contains(&m)) {
+            return Err(bad("tax_months or slabs out of range"));
+        }
+        let tax = l.tax_months.map(|months| Slabs { months, rows: l.slabs });
+        let p = pay_line(&Person { pay, pf, esi: l.esi, tax, tds: l.tds, paid_before: l.paid_before, taken_before: [a, b, c, d], taken_before_other, extras: l.extras }, &rates);
+        let [pf, esi, tax, tds] = p.deductions;
+        lines.push([p.base, p.lost, pf, esi, tax, tds, p.net].map(|v| v.to_string()));
+    }
+    Ok(Reply::PayRun { ok: true, lines })
+}
+
+/// A pay run (`bookledger_core::payroll`). Money in paise; shares in millionths. In:
+/// ```json
+/// { "rates": [120000, 1500000, 7500, 2100000, 250000],
+///   "lines": [ { "salary": [1500000, 30, 30, 1], "pf": 1, "esi": true, "tax_months": 6,
+///     "slabs": [[1199900, 0], [null, 12000]], "tds": 0, "paid_before": 0,
+///     "taken_before": [0, 0, 0, 0, 0], "extras": 0 } ] }
+/// ```
+/// `rates`: PF share and ceiling, ESI share and limit, the most professional tax in a year.
+/// `salary`: the salary, the days it covers, the run's days, half days lost; a day-rate
+/// person has `wages_e4` instead, one number a day. Out, one row a person, paise as strings:
+/// `{ "ok": true, "lines": [[base, lost, pf, esi, tax, tds, net]] }`.
+pub fn pay_run_json(input: &str) -> String {
+    write(&convert_pay_run(input).unwrap_or_else(|e| e))
+}
+
+/// `pay_run(json) -> json`. See [`pay_run_json`].
+#[wasm_bindgen]
+pub fn pay_run(input: &str) -> String {
+    pay_run_json(input)
+}
+
 /// `loan_figures(json) -> json`. See [`loan_figures_json`].
 #[wasm_bindgen]
 pub fn loan_figures(input: &str) -> String {
@@ -654,6 +748,22 @@ mod tests {
             let out = estimate_totals_json(&format!(r#"{{"tax_mode":"{mode}","lines":[{big}],"charges":"99999999999.99"}}"#));
             assert!(out.starts_with(r#"{"ok":true"#) && !out.contains("9223372036854775807"), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_pay_run() {
+        let ask = |rates: &str, rest: &str| pay_run_json(&format!(r#"{{"rates":[{rates}],"lines":[{{"pf":1,"esi":true,"tds":0,"paid_before":0,"taken_before":[0,0,0,0,0],"extras":0,{rest}}}]}}"#));
+        let made_up = "100000,1000000,10000,2000000,120000";
+        assert_eq!(ask(made_up, r#""salary":[1500000,30,30,1],"tax_months":6,"slabs":[[1000,0],[null,12000]]"#), r#"{"ok":true,"lines":[["1475000","25000","100000","14800","2000","0","1358200"]]}"#);
+        assert_eq!(ask(made_up, r#""wages_e4":[4000000,2000000]"#), r#"{"ok":true,"lines":[["60000","0","6000","600","0","0","53400"]]}"#);
+        for bad in [r#""x":1"#, r#""salary":[1,0,1,0]"#, r#""salary":[-1,1,1,0]"#, r#""salary":[1,1,1,0],"wages_e4":[1]"#, r#""wages_e4":[-1]"#, r#""wages_e4":[1],"tax_months":0"#, r#""wages_e4":[1.5]"#] {
+            assert!(ask(made_up, bad).starts_with(r#"{"ok":false"#), "{bad}");
+        }
+        assert!(ask("1000001,1,1,1,1", r#""wages_e4":[1]"#).starts_with(r#"{"ok":false"#));
+        // The largest allowed: no panic.
+        let big = MAX_WAGE;
+        let most = ask(&format!("1000000,{big},1000000,{big},{big}"), &format!(r#""salary":[{big},1,3660,0],"tax_months":12,"slabs":[[null,{big}]]"#));
+        assert!(most.starts_with(r#"{"ok":true"#), "{most}");
     }
 
     #[test]
