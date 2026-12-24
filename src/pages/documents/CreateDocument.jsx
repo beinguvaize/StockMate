@@ -248,6 +248,7 @@ const CreateDocument = () => {
     };
     try {
       let res;
+      const shadowDoc = (where) => shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal }, {}, where);
       if (cfg.save === 'invoice') {
         // A Credit invoice with money received: the ledger trigger posts
         // nothing for CREDIT, so the money would land nowhere. Refuse it.
@@ -268,6 +269,7 @@ const CreateDocument = () => {
           if (res.unconfirmed) return fail(plain || res.error, { maySaved: true });
           return fail(plain || res.error);
         }
+        shadowDoc('sales-invoice');
         // No ledger write here: post_sale_to_ledger posted the paid amount
         // when process_sale inserted the sale.
         if (res?.queued) {
@@ -287,7 +289,7 @@ const CreateDocument = () => {
       }
 
       if (cfg.save === 'estimate' || cfg.save === 'manual') {
-        shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal });
+        shadowDoc('estimate');
       }
 
       if (cfg.save === 'estimate') {
