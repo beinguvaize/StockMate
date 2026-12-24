@@ -7,7 +7,7 @@ Do not edit it by hand. It is checked in because the web deploy build has no Rus
 - Source commit: `0d8fa4782eed864172c4d6dce53a11c05597138d` (crate `desktop-rs/core-wasm`, which calls `desktop-rs/core`)
 - Built by: workflow `.github/workflows/rust-core-wasm.yml`, run 51515001346 (see `BUILD_INFO.txt`)
 - Tools: wasm-pack 0.15.2, rustc 1.100.1
-- Size: `bookledger_core_wasm_bg.wasm` 245,082 bytes raw, 102,036 bytes gzip -9 (228,409 / 97,495 before `estimate_totals`)
+- Size: `bookledger_core_wasm_bg.wasm` 265,913 bytes raw, 110,457 bytes gzip -9 (255,008 raw before `loan_figures`); budget 310,000 / 120,000
 
 ## Rebuild
 
@@ -33,6 +33,8 @@ changes and this folder is not rebuilt, or if the file grows past its limit.
 `return_totals(json) -> json`: what a return gives back (shapes in `desktop-rs/core-wasm/src/lib.rs`). Its lines take `qty_micro` (millionths), not `qty_milli`. Used only by `../returnShadow.js`.
 
 `purchase_totals(json) -> json`: the figures of a purchase bill and of its lines (same place). Used only by `../purchaseShadow.js`.
+
+`loan_figures(json) -> json`: a loan's instalment, what is still owed, and how the next payment splits into interest and principal (same place). Used only by `../loanShadow.js`.
 
 `estimate_totals(json) -> json`: the totals of a quotation, proforma or challan (same place). Used only by `../estimateShadow.js`.
 

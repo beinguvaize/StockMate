@@ -6,6 +6,7 @@ import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { usePageRead } from './usePageRead';
+import { shadowLoan } from '../lib/rustcore/loanShadow';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -176,6 +177,7 @@ export function useAccounts(tenantId) {
       }
     }
     const { error } = await restInsert('accounts', row);
+    if (!error && isLoan) shadowLoan(tenantId, { ...row, loan_emi: null }, [], null, { emi: row.loan_emi });
     if (!error) fetchAll();
     return { error };
   };
@@ -296,6 +298,9 @@ export function useAccounts(tenantId) {
     };
     const { error } = await restInsert('account_transactions', row);
     if (error) return { error };
+    shadowLoan(tenantId, loan, loanPayments[loan.id], amount, {
+      emi: st.emi, outstanding: st.outstanding, interest_paid: st.interestPaid, principal_paid: st.principalPaid, amount: amt, interest, principal,
+    });
     // Book the interest portion as a finance-cost expense so it shows in P&L.
     // (Principal is a balance-sheet loan reduction, not an expense. The cash
     // already left via the ledger entry above, so this expense is NOT routed
