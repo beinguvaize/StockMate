@@ -16,7 +16,7 @@ import { PageSkeleton } from '../components/ui/States';
 import { failWords } from '../components/estimates/parts';
 import {
   activeRoutesOf, pastRoutesOf, pendingOf, sumGrand, serviceBanner, serviceSummary, statusSummary, onRoadSummary,
-  stockOnBoard, vanCurrentStock, vanStockData, warehouseItems, vanUnloadItems, vanQtyMap, warehouseQtyMap,
+  stockOnBoard, vehicleLocOf, vanCurrentStock, vanStockData, warehouseItems, vanUnloadItems, vanQtyMap, warehouseQtyMap, vanWarehouseName,
   stopsOf, vehicleIdOf, driverIdOf, deleteBlock, recentTripsFor, serviceStatus,
 } from '../lib/vehiclesView';
 import { Strip } from '../components/vehicles/parts';
@@ -95,25 +95,36 @@ const Vehicles = () => {
 
   const endTrip = (route, returnedStock, cash) => reconcileRoute(route.id, 0, returnedStock, cash);
 
+  // A read that failed is not "no stock": say so and open nothing.
+  const saleNotOpened = (error) => {
+    console.error('[vehicles] van sale: the van stock could not be read', error);
+    addNotification("The van's stock could not be read, so the sale was not opened. Try again.", 'error', 9000);
+  };
+
   // Van sale: same lookup and hand-off as before (VanSalePage records it).
   const openVanSale = async (route) => {
     const vehicleId = vehicleIdOf(route);
-    let vehicleLoc = inventoryLocations.find((l) => l.reference_id === vehicleId && l.type === 'VEHICLE');
+    let vehicleLoc = vehicleLocOf(inventoryLocations, vehicleId);
     let balances = vehicleLoc ? inventoryBalances.filter((b) => b.location_id === vehicleLoc.id && b.quantity > 0) : [];
     if (!vehicleLoc || balances.length === 0) {
-      const { data: locData } = await supabase
+      const { data: locData, error: locError } = await supabase
         .from('inventory_locations')
         .select('*').is('deleted_at', null)
         .eq('type', 'VEHICLE')
         .eq('reference_id', vehicleId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(1)
         .maybeSingle();
+      if (locError) return saleNotOpened(locError);
       if (locData) {
         vehicleLoc = locData;
-        const { data: balData } = await supabase
+        const { data: balData, error: balError } = await supabase
           .from('inventory_balances')
           .select('*')
           .eq('location_id', locData.id)
           .gt('quantity', 0);
+        if (balError) return saleNotOpened(balError);
         balances = balData || [];
       }
     }
@@ -167,7 +178,7 @@ const Vehicles = () => {
     return (
       <VanLoadBuilder key={`${screen.kind}-${v.id}`} mode={screen.kind} vehicle={v}
         warehouseItems={unload ? vanUnloadItems(v.id, inventoryLocations, inventoryBalances, products) : warehouseItems(products, inventoryLocations, inventoryBalances)}
-        fromNow={unload ? van : wh} toNow={unload ? wh : van}
+        fromNow={unload ? van : wh} toNow={unload ? wh : van} warehouseName={vanWarehouseName(inventoryLocations)}
         onSubmit={submit} onRecheck={reread} onClose={() => setScreen(null)} />
     );
   }

@@ -9,22 +9,26 @@ import { transferOutcome } from '../lib/vehiclesView';
  * made for it: its stock was then split over two.
  */
 let down = null; // the kind of place that cannot be read
-let places; const inserted = []; const calls = [];
+let answer; let orders; let madeElsewhere; let places; const inserted = []; const calls = [];
 const table = () => {
-  const eq = {}; let row = null;
+  const eq = {}; const order = []; let row = null;
   const q = {
-    select: () => q, is: () => q, order: () => q, limit: () => q, in: () => q, gte: () => q, lte: () => q, neq: () => q, not: () => q, or: () => q, range: () => q,
+    select: () => q, is: () => q, order: (k, o) => { order.push(`${k} ${o?.ascending !== false ? 'up' : 'down'}`); return q; }, limit: () => q, in: () => q, gte: () => q, lte: () => q, neq: () => q, not: () => q, or: () => q, range: () => q,
     eq: (k, v) => { eq[k] = v; return q; },
-    insert: (r) => { row = { id: `NEW-${r.type}`, ...r }; inserted.push(r); return q; },
+    insert: (r) => {
+      if (madeElsewhere) { places.push({ id: 'THEIRS', type: 'VEHICLE' }); if (madeElsewhere === 'unreadable') down = 'VEHICLE'; eq.refused = true; return q; }
+      row = { id: `NEW-${r.type}`, ...r }; inserted.push(r); return q;
+    },
     single: () => q,
-    then: (ok) => Promise.resolve(row ? { data: row, error: null }
+    then: (ok) => { if (eq.type) orders[eq.type] = order; return Promise.resolve(eq.refused ? { data: null, error: { code: '23505', hint: 'VAN_PLACE_EXISTS', message: 'This van already has its stock place. Try again.' } }
+      : row ? { data: row, error: null }
       : eq.type && eq.type === down ? { data: null, error: { message: 'Failed to fetch' } }
-        : { data: places.filter((p) => p.type === eq.type), error: null }).then(ok),
+        : { data: places.filter((p) => p.type === eq.type), error: null }).then(ok); },
   };
   return q;
 };
 vi.mock('../lib/supabase', () => ({
-  supabase: { from: () => table(), rpc: async (fn, p) => { calls.push([fn, p]); return { data: null, error: null }; } },
+  supabase: { from: () => table(), rpc: async (fn, p) => { calls.push([fn, p]); return answer; } },
   restInsert: vi.fn(), restUpdate: vi.fn(), restRpc: vi.fn(),
 }));
 vi.mock('../lib/offline/hookAdapter', () => ({
@@ -40,7 +44,7 @@ const { useOperations } = await import('./useOperations.js');
 
 let dom; let root; let act; let ops;
 beforeEach(async () => {
-  down = null; inserted.length = 0; calls.length = 0;
+  down = null; answer = { data: null, error: null }; orders = {}; madeElsewhere = false; inserted.length = 0; calls.length = 0;
   places = [{ id: 'WH', type: 'WAREHOUSE' }, { id: 'VAN', type: 'VEHICLE' }];
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
@@ -68,6 +72,36 @@ describe('where the van keeps its stock', () => {
       });
     }
   }
+
+  // A load sent again after a lost answer is the same load only from the same warehouse.
+  it.each(['loadVan', 'unloadVan'])('%s: the oldest warehouse, by id when two are equally old', async (what) => {
+    await run(what);
+    expect(orders.WAREHOUSE).toEqual(['created_at up', 'id up']);
+  });
+
+  it.each(['loadVan', 'unloadVan'])('%s: of two places of one van, the oldest, then by id', async (what) => {
+    await run(what);
+    expect(orders.VEHICLE).toEqual(['created_at up', 'id up']);
+  });
+
+  it('another tab made the place first: the load goes on that one', async () => {
+    places = [{ id: 'WH', type: 'WAREHOUSE' }];
+    madeElsewhere = true;
+    const res = await run('loadVan');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toMatchObject({ p_from_location_id: 'WH', p_to_location_id: 'THEIRS' });
+    expect(res.success).toBe(true);
+  });
+
+  it('that place cannot be read: a line whose first try got no answer is still not confirmed', async () => {
+    answer = { data: null, status: 504, error: { message: '' } };
+    await run('loadVan');
+    places = [{ id: 'WH', type: 'WAREHOUSE' }];
+    madeElsewhere = 'unreadable';
+    const res = await run('loadVan');
+    expect(calls).toHaveLength(1);
+    expect(transferOutcome(items, res).lines[0].status).toBe('unconfirmed');
+  });
 
   it('a van that has no place yet gets one, and the load goes on it', async () => {
     places = [{ id: 'WH', type: 'WAREHOUSE' }];

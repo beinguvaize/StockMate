@@ -164,12 +164,16 @@ export const tripCounts = (stops) => {
 };
 
 // ── Stock on vehicles ────────────────────────────────────────────────────────
-export const vehicleLocOf = (locations, vehicleId) =>
-  (locations || []).find((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId) || null;
+/** A van's stock place. Of two (made before 20270281) always the oldest, then by id: the one a load goes on. */
+export const vehicleLocOf = (locations, vehicleId) => {
+  const age = (l) => `${l.created_at || ''} ${l.id}`;
+  return (locations || []).filter((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId)
+    .reduce((first, l) => (first && age(first) <= age(l) ? first : l), null);
+};
 
 /** The Fleet card's "Stock on board": every balance at the vehicle's location (as before). */
 export const stockOnBoard = (vehicleId, locations, balances) => {
-  const loc = (locations || []).find((l) => l.reference_id === vehicleId);
+  const loc = vehicleLocOf(locations, vehicleId);
   return loc ? (balances || []).filter((b) => b.location_id === loc.id).reduce((s, i) => s + (i.quantity || 0), 0) : 0;
 };
 
@@ -226,9 +230,25 @@ export const fleetStockFigures = (data) => ({
   low: data.reduce((s, d) => s + d.lowItems, 0),
 });
 
+const warehousesOf = (locations) => (locations || []).filter((l) => l.type === 'WAREHOUSE' && !l.deleted_at);
+// Oldest first, no date last; then by id: the order loadVan / unloadVan read in.
+const olderFirst = (a, b) => {
+  const x = a.created_at || '\uffff'; const y = b.created_at || '\uffff';
+  if (x !== y) return x < y ? -1 : 1;
+  return a.id < b.id ? -1 : 1;
+};
+
+/**
+ * The warehouse a van load takes from and an unload returns to. The page's own
+ * list is in name order, so it must not take the first of it.
+ */
+export const vanWarehouse = (locations) => warehousesOf(locations).sort(olderFirst)[0];
+/** Its name, when the shop has more than one and "Warehouse" would not say which. */
+export const vanWarehouseName = (locations) => (warehousesOf(locations).length > 1 ? vanWarehouse(locations).name : undefined);
+
 /** Products with warehouse stock, A-Z: the load list (as before). */
 export const warehouseItems = (products, locations, balances) => {
-  const wh = (locations || []).find((l) => l.type === 'WAREHOUSE');
+  const wh = vanWarehouse(locations);
   if (!wh) return [];
   return (products || [])
     .map((p) => {
@@ -260,9 +280,9 @@ export const vanQtyMap = (vehicleId, locations, balances) => {
   return m;
 };
 
-/** units in the (first) warehouse by product id. */
+/** units in that warehouse by product id. */
 export const warehouseQtyMap = (locations, balances) => {
-  const wh = (locations || []).find((l) => l.type === 'WAREHOUSE');
+  const wh = vanWarehouse(locations);
   const m = {};
   if (wh) (balances || []).filter((b) => b.location_id === wh.id).forEach((b) => { m[b.product_id] = Number(b.quantity) || 0; });
   return m;

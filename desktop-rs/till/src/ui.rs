@@ -295,7 +295,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             net.link_error.clone()
         } else if !net.sign_in_error.is_empty() {
             net.sign_in_error.clone()
-        } else if net.phase == crate::sync::Phase::SigningIn || t.never_linked_and_dead() {
+        } else if net.phase == crate::sync::Phase::SigningIn || t.sign_in_dead() {
             net.error.clone() // signed in, still reaching the server to link
         } else {
             String::new()
@@ -304,7 +304,8 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     );
     s.set_si_relink(net.linked && net.phase.needs_sign_in());
     s.set_si_confirm(t.si_confirm);
-    s.set_si_dead(t.never_linked_and_dead());
+    s.set_si_dead(t.sign_in_dead());
+    s.set_si_linked(!t.never_linked_and_dead());
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
@@ -1213,7 +1214,9 @@ pub fn wire(win: &TillWindow, till: Till) -> Rc<Ui> {
 /// As [`wire`], with the server sync thread and the daily backup: their state is read twice
 /// a second.
 pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::SyncHandle>, backups: Option<Rc<Backups>>) -> Rc<Ui> {
-    if sync.is_some() {
+    // set already = the network part did not even start
+    let dead = till.net.take();
+    if sync.is_some() || dead.is_some() {
         till.net = Some(NetView::default());
         till.note_outbox();
         till.note_store_problem();
@@ -1222,6 +1225,9 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
             till.set_backup(v);
         }
         till.resume_setup();
+        if let Some(v) = dead {
+            till.set_net(v);
+        }
     }
     let ui = Rc::new(Ui {
         till: Rc::new(RefCell::new(till)),

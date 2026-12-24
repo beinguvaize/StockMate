@@ -196,11 +196,11 @@ impl Till {
     /// The printer on the screen took the test receipt. None: it is not known yet.
     fn test_printed(&self) -> Option<bool> {
         let now = self.pform.settings().ok().map(|s| s.target);
-        let Some((_, before)) = self.setup_tested.as_ref().filter(|t| Some(&t.0) == now.as_ref()) else { return Some(false) };
+        let Some((_, number)) = self.setup_tested.as_ref().filter(|t| Some(&t.0) == now.as_ref()) else { return Some(false) };
         let st = self.spool.status();
         if st.printer.is_some() {
             Some(false)
-        } else if st.printed > *before {
+        } else if st.tested >= *number {
             Some(true)
         } else {
             (st.pending == 0).then_some(false)
@@ -235,15 +235,9 @@ impl Till {
             // a scanner sends Enter, and Esc has nowhere to go
             (Some(Step::Printer), Key::Enter | Key::Esc) => {}
             (Some(Step::Printer), k) => {
-                // one that is still on its way counts for the test before it
-                let st = self.spool.status();
-                let before = st.printed + st.pending as u64;
                 self.key_printer(k.clone(), m);
                 if self.pform.field == pf::MOTION {
                     self.key_printer(k.clone(), m); // not asked here
-                }
-                if k == Key::F(5) && self.msg.0 == Msg::TestSent {
-                    self.setup_tested = self.pform.settings().ok().map(|s| (s.target, before));
                 }
             }
             (Some(Step::Ready), Key::F(6)) if !self.printer_set() => {

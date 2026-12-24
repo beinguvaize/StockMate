@@ -368,12 +368,16 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const loadVan = async (vehicleId, items) => {
     const way = `load:${vehicleId}`;
     // 1. Ensure vehicle has an inventory_locations row (create if missing)
-    let { data: locRows, error: locReadErr } = await supabase
+    const readVanPlace = () => supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
-      .eq('reference_id', vehicleId);
+      .eq('reference_id', vehicleId)
+      .order('created_at', { ascending: true })   // as vehicleLocOf picks it
+      .order('id', { ascending: true })
+      .limit(1);
+    const { data: locRows, error: locReadErr } = await readVanPlace();
 
     // Not read is not "has none": a second place would split the van's stock in two.
     if (locReadErr) return placeNotRead("van's", locReadErr, way, items);
@@ -385,8 +389,15 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
         .insert({ type: 'VEHICLE', reference_id: vehicleId, name: `Van – ${vehicleId}`, tenant_id: tenantId })
         .select('id')
         .single());
-      if (locErr) return { success: false, transferred: 0, errors: [locErr.message] };
-      vehicleLocId = newLoc.id;
+      if (locErr?.hint === 'VAN_PLACE_EXISTS') {   // made elsewhere since the read above (20270281): use that one
+        const { data: madeRows, error: madeErr } = await readVanPlace();
+        if (madeErr || !madeRows?.[0]) return placeNotRead("van's", madeErr, way, items);
+        vehicleLocId = madeRows[0].id;
+      } else if (locErr) {
+        return { success: false, transferred: 0, errors: [locErr.message] };
+      } else {
+        vehicleLocId = newLoc.id;
+      }
     }
 
     // 2. Find warehouse location (MAIN-WH or first WAREHOUSE type)
@@ -396,6 +407,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .eq('tenant_id', tenantId)
       .eq('type', 'WAREHOUSE')
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
 
     if (whReadErr) return placeNotRead("warehouse's", whReadErr, way, items);
@@ -424,7 +436,10 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
-      .eq('reference_id', vehicleId);
+      .eq('reference_id', vehicleId)
+      .order('created_at', { ascending: true })   // as vehicleLocOf picks it
+      .order('id', { ascending: true })
+      .limit(1);
     if (locReadErr) return placeNotRead("van's", locReadErr, way, items);
     const vehicleLocId = locRows?.[0]?.id;
     if (!vehicleLocId) return { success: false, transferred: 0, errors: ['Vehicle has no stock location'] };
@@ -436,6 +451,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .eq('tenant_id', tenantId)
       .eq('type', 'WAREHOUSE')
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
     if (whReadErr) return placeNotRead("warehouse's", whReadErr, way, items);
     const warehouseLocId = whRows?.[0]?.id;
