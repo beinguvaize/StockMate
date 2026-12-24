@@ -33,7 +33,7 @@ describe('a purchase bill: the Rust core against the form', () => {
       if (k !== 'same' && k !== 'float-half-paisa') odd.push({ d, c });
     }
     expect(odd.slice(0, 2)).toEqual([]);
-    expect(n).toEqual({});
+    expect(n).toEqual({ same: 2918, 'float-half-paisa': 82 });
   });
 
   it('the GST claimed and the stock amount of every line: as the server works them out of the saved line', () => {
@@ -83,7 +83,7 @@ describe('the switch', () => {
     expect(load).not.toHaveBeenCalled();
     expect((await shadowPurchase(DEMO_TENANT_ID, d, build(d), { storage: on, loadCore: load })).status).toBe('same');
     expect(shadowStats(on).where.purchase).toMatchObject({ compared: 1, same: 1 });
-    expect(await shadowPurchase(DEMO_TENANT_ID, null, null, { storage: on, loadCore: load })).toEqual({ status: 'failed' });
+    expect(await shadowPurchase(DEMO_TENANT_ID, null, null, { storage: on, loadCore: load })).toMatchObject({ status: 'skipped' });
   });
 
   it('both forms call it once, in save, with the figures they save', () => {

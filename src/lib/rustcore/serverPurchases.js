@@ -22,6 +22,9 @@ export function purchaseCases() {
       total_amount: String(pick(r, [int(r, 1, 99), int(r, 100, 99999), int(r, 100, 9999999), int(r, 1, 99999) * 100, 0]) / 100),
       tax_rate: pick(r, ['', '0', '5', '12', '18', '18', '28', '0.25', '3']),
     }));
+    // A round off needs a line to sit on: with no amount at all the form shows it in the
+    // total and sends it nowhere.
+    if (lines.every((l) => Number(l.total_amount) === 0)) lines[0].total_amount = '10';
     const gstOn = business !== SHOPS[2] && business !== SHOPS[3];
     const doc = { lines, gstOn, pricesIncludeGst: r() < 0.5, roundOff: r() < 0.4 ? String(int(r, -100, 100) / 100) : '', serverReady: true };
     // As the forms call it (billFor).
