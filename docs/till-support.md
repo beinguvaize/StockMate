@@ -19,7 +19,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db` | All bills, encrypted. Also the list of bills waiting to be sent. |
 | `till.db-wal` | Newest bills after a crash. It belongs to `till.db`: always copy both. |
 | `last-bill` | The last bill and return number given out, kept outside `till.db`. No amounts, no names. Never delete it, and never copy it from another folder. |
-| `till.db-shm`, `till.lock` | Hold no data. |
+| `till.db-shm`, `till.lock`, `till.closing` | Hold no data. |
 | `till.db-journal` | SQLite's undo file. Normally not there. |
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
@@ -146,10 +146,18 @@ The till cannot stop at these:
 
 Not an error. After a power cut or a sudden stop the whole data file is checked before it is opened:
 under a second for 100 MB on a fast disk, longer on a slow one. Wait, and do not switch off the PC.
-Closing the window is safe, but the next start checks again.
+Closing the window is safe, but the check then goes on without a window until it ends, and the next
+start may check again.
 
 ## "Not saved on this PC: the data was in use for too long"
 
 The bill is still on screen and nothing was saved. Press Enter again. The till's own download and
 sending let a bill go first, so this points to another program: a virus scanner, a sync or backup
 tool on the data folder, or a second program that opened `till.db`.
+
+## "The till is still closing"
+
+The till's window was closed, but the program is still finishing: a check of the data that was running,
+or a request to the server (up to 5 seconds). Close this message, wait a moment and start the till again.
+If it stays for more than a few minutes, look in the Task Manager for `bookledger-till`, and restart the
+PC rather than end it by hand. Do not delete anything in the data folder.

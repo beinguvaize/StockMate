@@ -535,6 +535,7 @@ pub fn selftest() -> i32 {
     for (fail, kind, name) in [
         (OpenFail::EmptyFile { db: PathBuf::from("till.db"), finished: true }, 8, "an empty data file of a used till: refused, and it stays"),
         (OpenFail::MissingFile { db: PathBuf::from("till.db"), finished: false }, 9, "a missing data file of a used till: refused, and it stays"),
+        (OpenFail::StillClosing(PathBuf::from("till.db")), 14, "the last till is still closing: said, and it stays"),
         (OpenFail::WalNotOurs(PathBuf::from("till.db")), 10, "a -wal that is not the data file's: refused, and it stays"),
         (OpenFail::Behind { db: PathBuf::from("till.db"), printed: "C1/26-27/4".into(), has: "C1/26-27/1".into() }, 11, "data older than the last printed bill: refused, and it stays"),
     ] {
@@ -1008,6 +1009,9 @@ pub fn shots(dir: PathBuf) -> i32 {
     }
     d.h.after();
     d.shot(&dir, "24b-blocked-already-open");
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::StillClosing(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till")), Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.shot(&dir, "24q-still-closing");
 
     // the data file was last used by a newer till; then one whose version is unreadable
     let db = PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db");

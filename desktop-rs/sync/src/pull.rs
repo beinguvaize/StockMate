@@ -413,7 +413,19 @@ mod tests {
         );
         assert_eq!(refused, Vec::<String>::new());
         assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
-        drop((s, link));
+        // The cashier's search, on the connection that was open all the time, finds what a new
+        // one finds.
+        let s2 = crate::secure::open_till_store(&dir, &src, 0).unwrap();
+        for q in ["sugar 1", "Item", "Item 29", "Item 2999", "S17", "tem 5", "rice", "zzz"] {
+            let find = |s: &SqlStore| {
+                let (found, all) = s.search_products(q, 5_000);
+                (all, found.into_iter().map(|p| format!("{p:?}")).collect::<Vec<_>>())
+            };
+            let (old, new) = (find(&s), find(&s2));
+            assert!(old == new, "{q}: {} and {} found", old.0, new.0);
+            assert!((new.0 > 0) == (q != "zzz"), "{q}: {} found", new.0);
+        }
+        drop((s, s2, link));
         // a new connection: SQLite's check of the search index gives a false alarm in one that
         // read the index before others wrote it
         let s = crate::secure::open_till_store(&dir, &src, 0).unwrap();

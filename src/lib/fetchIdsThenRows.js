@@ -65,6 +65,8 @@ export function chunkIdsForUrl(ids, { budget = ID_URL_BUDGET, max = MAX_IDS_PER_
  *                                   ORDERED as the list should be, without .range()
  * @param {(ids: string[]) => object} p.readRows  a builder for the full rows of those ids,
  *                                   with NO order clause
+ * @param {(idRows: object[]) => Promise<Map<string, object>>} [p.held]  rows already here and proven
+ *                                   current by what `listIds` read; not asked for again
  * @param {string} [p.label]
  * @param {{ limit: number, read: (n: number) => object, compare: Function }} [p.small]
  * @returns {Promise<{ data: object[], error: any, complete: boolean }>}  fetchAllPages' shape
@@ -89,7 +91,7 @@ export async function fetchIdsThenRows(p) {
 
 async function readBoth({
   listIds, readRows, label = 'rows', concurrency = BATCH_CONCURRENCY, budget, max, ceiling,
-  small = null,
+  small = null, held = null,
 }) {
   // Optional one-request path for reads that are usually small (a period on
   // the Dashboard): the full rows with NO order and a limit one past
@@ -110,8 +112,8 @@ async function readBoth({
   for (const r of idRes.data) {
     if (r?.id != null && !seen.has(r.id)) { seen.add(r.id); ids.push(r.id); }
   }
-  const batches = chunkIdsForUrl(ids, { budget, max });
-  const byId = new Map();
+  const byId = new Map(held ? await held(idRes.data) : []);
+  const batches = chunkIdsForUrl(ids.filter((id) => !byId.has(id)), { budget, max });
   let failed = null;
   let next = 0;
   const worker = async () => {
