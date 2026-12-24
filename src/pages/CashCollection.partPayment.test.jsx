@@ -297,7 +297,7 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     expect(text()).toContain('No payment found, so it was not saved. Balance now ₹3,000. You can try again.');
     expect(props(all((n) => n.getAttribute?.('id') === 'amount-c1')[0]).value).toBe('1000');
     // It lands after the check after all: the retry is recognised, not paid twice.
-    const [kept] = [...Array(window.sessionStorage.length)].map((_, i) => JSON.parse(window.sessionStorage.getItem(window.sessionStorage.key(i))));
+    const [kept] = [...Array(window.localStorage.length)].map((_, i) => JSON.parse(window.localStorage.getItem(window.localStorage.key(i))));
     settle({ p_id: kept.id, p_client_id: 'c1', p_amount: 1000 });
     await confirm();
     expect(server.payments).toEqual([['c1', 1000]]);
@@ -311,7 +311,7 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
   it('the earlier try had saved another amount: this one is refused, with the reason', async () => {
     await inDoubt('lost');
     await press(button('Check again'));
-    const kept = JSON.parse(window.sessionStorage.getItem(window.sessionStorage.key(0)));
+    const kept = JSON.parse(window.localStorage.getItem(window.localStorage.key(0)));
     settle({ p_id: kept.id, p_client_id: 'c1', p_amount: 1000 });
     await type('amount-c1', '700');
     await confirm();
@@ -346,5 +346,134 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     await type('amount-c1', '0.5');
     expect(text()).toContain('Any amount up to ₹3,000');
     expect(props(button('Record payment')).disabled).toBeFalsy();
+  });
+});
+
+describe('Collect Payments: the other clients after a payment', () => {
+  it('money taken on another device shows after a payment here', async () => {
+    // Another device takes 800 from the second client; this page has not heard.
+    server.clients[1].outstanding_balance = 60.5;
+    server.clients[1].updated_at = stamp();
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    expect(row('Sri Ganesh Stores').textContent).toContain('₹60.50');
+    expect(top()).toBe('₹2,060.50');
+  });
+
+  it('and after "Check again" found the payment', async () => {
+    server.answer = 'dropped';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    server.answer = 'ok';
+    server.clients[1].outstanding_balance = 60.5;
+    server.clients[1].updated_at = stamp();
+    await press(button('Check again'));
+    expect(top()).toBe('₹2,060.50');
+  });
+
+  it('a balance that could not be read is asked for again after 20 seconds, on its own', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      server.readsFail = true;
+      await pay('c1', 'Kaveri Caterers', 1000);
+      server.clients[0].outstanding_balance += 700;             // a bill made elsewhere
+      server.clients[0].updated_at = stamp();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });   // still down: asked, and again later
+      server.readsFail = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(19_000); });
+      expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(row('Kaveri Caterers').textContent).toContain('₹2,700');
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('Collect Payments: a payment in doubt is known to the whole device', () => {
+  const lost = { id: 'other-tab', amount: 1000, method: 'CASH', date: '2026-12-01', error: Object.assign(new Error('x failed (504)'), { status: 504 }) };
+  /** The same module, loaded a second time: another tab, with a session store of its own. */
+  const otherTab = async () => {
+    vi.resetModules();
+    const own = await import('../lib/unsurePayments');
+    const apart = (fn) => (...args) => { fn(...args); window.sessionStorage.clear(); };
+    return { keepPending: apart(own.keepPending), clearPending: apart(own.clearPending) };
+  };
+  const heldFor = async () => {
+    await open('Kaveri Caterers');
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(props(button('Record payment')).disabled).toBe(true);
+  };
+
+  it('a real reload: the page starts from nothing but the stored entry, and still holds', async () => {
+    server.answer = 'dropped';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    server.answer = 'ok';
+    await act(async () => root.unmount());
+    vi.resetModules();                                        // every module's memory is gone
+    ({ act } = await import('react'));
+    ({ default: CashCollection } = await import('./CashCollection.jsx'));
+    await mount();
+    await heldFor();
+    await press(button('Check again'));
+    expect(text()).toContain('Payment found: ₹1,000 was saved');
+    expect(server.payments).toHaveLength(1);
+  });
+
+  it('left by another tab before the form opens: held from the start', async () => {
+    (await otherTab()).keepPending('t1', 'c1', lost);
+    await heldFor();
+  });
+
+  it('left by another tab while the form is open: nothing is sent', async () => {
+    const tab = await otherTab();
+    await open('Kaveri Caterers');
+    await type('amount-c1', '1000');
+    await press(button('Record payment'));
+    tab.keepPending('t1', 'c1', lost);
+    await press(button('Confirm ₹'));
+    expect(server.payments).toEqual([]);
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(props(button('Record payment')).disabled).toBe(true);
+  });
+
+  it('settled by the other tab: this one is free again', async () => {
+    server.answer = 'lost';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    server.answer = 'ok';
+    await press(button('Cancel'));
+    (await otherTab()).clearPending('t1', 'c1');
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(server.payments).toEqual([['c1', 1000]]);
+  });
+
+  it('months old: still held until it is checked', async () => {
+    (await otherTab()).keepPending('t1', 'c1', lost);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 200 * 24 * 3600 * 1000);
+    try { await heldFor(); } finally { Date.now.mockRestore(); }
+  });
+
+  it('the device refuses to store it: this tab still holds', async () => {
+    const real = window.localStorage.setItem;
+    window.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    server.answer = 'lost';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    window.localStorage.setItem = real;
+    await press(button('Cancel'));
+    await heldFor();
+  });
+
+  it('desktop: the same payment tried again keeps its id, another amount gets a new one', async () => {
+    const { keepPending } = await import('../lib/unsurePayments');
+    const { todayISOInAppTZ } = await import('../lib/utils');
+    const checked = { ...lost, date: todayISOInAppTZ(), checked: true };
+    desktop.on = true;
+    keepPending('t1', 'c1', checked);
+    await pay('c1', 'Kaveri Caterers', 1000);
+    keepPending('t1', 'c1', checked);
+    await pay('c1', 'Kaveri Caterers', 700);
+    const ids = desktop.queue.map((q) => [q.payload.p_id, q.payload.p_amount]);
+    expect(ids[0]).toEqual(['other-tab', 1000]);
+    expect(ids[1][1]).toBe(700);
+    expect(ids[1][0]).toBeTruthy();
+    expect(ids[1][0]).not.toBe('other-tab');
   });
 });

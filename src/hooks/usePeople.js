@@ -156,7 +156,6 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       setRows: (fn) => { if (tenantRef.current === asked) setClients(fn); },
       prepare: (rows) => normalizeNumericRows(rows, CLIENT_NUMERIC),
       compare: byName, cache: { put: upsertCachedRows, remove: removeCachedRows },
-      onFail: first ? fetchPeopleData : undefined,
     });
     if (tenantRef.current !== asked) return;
     if (res.ok) {
@@ -475,6 +474,10 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
       if (paymentGate.held) return heldResult(paymentGate);
+      // Looked up now, not when the form opened: another tab may have left a
+      // payment to this client in doubt since. Nothing is sent until it is checked.
+      const inDoubt = unsurePayment(tenantId, clientId);
+      if (inDoubt) return { success: false, error: inDoubt.message, cause: inDoubt };
       // Bills ticked on Collect payment (20270132, p_bills): the server puts
       // the receipt on them first, in this order. Sent only when there are
       // some, so an untargeted call stays the 8-parameter call every server
@@ -549,6 +552,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         clearPending(tenantId, clientId);
         // Not held up by a slow read: the payment is in, the row follows.
         await withTimeLimit(refreshBalance(clientId, { first: true }), 2000).catch(() => {});
+        // Then everyone else's, not waited for: another device may have taken
+        // money from another client since this list was read.
+        fetchPeopleData();
         if (answer?.duplicate) {
           // The earlier try had saved after all; this one wrote nothing.
           const saved = Number(answer.payment_row_amount) || 0;
@@ -590,6 +596,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         try { await upsertCachedRows('clients', [result.row]); }
         catch (err) { console.error('[clients] the balance was read but not kept on this device:', err); }
       }
+      if (result.state !== 'failed') fetchPeopleData();   // everyone else's, not waited for
       return result;
     },
 

@@ -970,11 +970,14 @@ impl SqlStore {
             return;
         }
         let pages = |c: &Connection| c.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| r.get::<_, i64>(1)).unwrap_or(0);
-        if pages(&self.conn) >= self.fold_at {
+        // The link writes much at a time: half the folds, and the -wal of a big download gets no
+        // longer by it (its last step, the stock of all products, is longer than this).
+        let from = fold_pages() * if self.bills_first { 2 } else { 1 };
+        if pages(&self.conn) >= self.fold_at.max(from) {
             // a failure loses nothing: the -wal stays
             let _ = self.new_generation();
             // Still long if someone reads (a backup by another process): not at every save.
-            self.fold_at = fold_pages().max(pages(&self.conn) + fold_pages() / 5);
+            self.fold_at = from.max(pages(&self.conn) + from / 5);
         }
     }
 
