@@ -1,0 +1,60 @@
+/**
+ * Editing a saved quotation, proforma, delivery challan or invoice-only bill.
+ *
+ * Two things the New document page decided are not stored as such, so they
+ * are read back from the figures it did store:
+ *
+ *   - whether the prices have GST in them. The choice can be made for one
+ *     document, so the shop's own setting is only the last resort. A line
+ *     keeps the taxable value it was saved with, and only one way of reading
+ *     the price gives that value.
+ *   - the bill's extra charges and discount. The saved total is
+ *     goods + charges - discount, so what is left after the goods is both.
+ */
+import { calculateGST } from './gstEngine';
+
+const num = (v) => Number(v) || 0;
+const r2 = (v) => Math.round((num(v) + Number.EPSILON) * 100) / 100;
+const near = (a, b) => Math.abs(num(a) - num(b)) < 0.005;
+const MODES = ['EXCLUSIVE', 'INCLUSIVE', 'NONE'];
+
+/** The modes that give this line the taxable value and tax it was saved with. */
+const lineModes = (line) => {
+  if (line?.taxable == null) return [];
+  return MODES.filter((taxMode) => {
+    const [l] = calculateGST([line], '', '', { taxMode }).items;
+    return near(l.taxable, line.taxable) && near(l.totalTax, line.totalTax);
+  });
+};
+
+/** @returns {{ taxMode, adjust, lineDiscount, discountTotal }} */
+export function estimateEditBasis(estimate, shopTaxMode) {
+  const shop = String(shopTaxMode || 'EXCLUSIVE').toUpperCase();
+  const items = Array.isArray(estimate?.items) ? estimate.items : [];
+  // A line at 0%, or one changed since, fits every mode or none: it says
+  // nothing. The lines are asked before the document's own sums because the
+  // old editor rewrote the sums as "GST on top" and left the lines alone.
+  const told = items.map(lineModes).find((m) => m.length === 1);
+  const sums = (taxMode) => calculateGST(items, '', '', { taxMode });
+  const byTotals = MODES.filter((m) => near(sums(m).taxable, estimate?.taxable_amount) && near(sums(m).totalTax, estimate?.tax_total));
+  const taxMode = shop === 'NONE' ? 'NONE' : told?.[0] || (byTotals.length === 1 ? byTotals[0] : shop);
+  // The goods are a whole rupee amount; its three stored parts are each rounded.
+  const goods = Math.round(num(estimate?.taxable_amount) + num(estimate?.tax_total) + num(estimate?.round_off));
+  return {
+    taxMode,
+    adjust: estimate?.grand_total == null ? 0 : r2(num(estimate.grand_total) - goods),
+    lineDiscount: sums(taxMode).discount,
+    discountTotal: num(estimate?.discount_total),
+  };
+}
+
+/** The figures of the lines as they are now, on that basis. */
+export function estimateEditTotals(lines, basis, businessState, partyState) {
+  const gst = calculateGST(lines, businessState, partyState || '', { taxMode: basis.taxMode });
+  return {
+    gst,
+    adjust: basis.adjust,
+    total: Math.max(0, r2(gst.grandTotal + basis.adjust)),
+    discountTotal: Math.max(0, r2(basis.discountTotal + gst.discount - basis.lineDiscount)),
+  };
+}

@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Search, Trash2, FileText } from 'lucide-react';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
-import { calculateGST, lineTaxRate } from '../../lib/gstEngine';
+import { lineTaxRate } from '../../lib/gstEngine';
+import { estimateEditBasis, estimateEditTotals } from '../../lib/estimateEdit';
 import { resolvePrice } from '../../lib/priceResolver';
 import { supabase } from '../../lib/supabase';
 import { lbl, field } from '../../pages/purchases/lib/ui';
@@ -13,8 +14,9 @@ import { lineAmount } from '../../lib/estimateView';
  * Edit estimate (estimates-05), drawn as a page inside Estimates. The logic
  * is today's editor, moved here unchanged: the client sets the price tier,
  * changing the tier re-prices every line from the price lists, totals come
- * from calculateGST, and the same payload goes to useEstimates.update (or
- * create when there is no estimate). The New estimate button opens the
+ * from lib/estimateEdit (the estimate's own price rule, its charges and
+ * discount kept), and the payload goes to useEstimates.update (or create when
+ * there is no estimate). The New estimate button opens the
  * shared New document page instead.
  */
 export default function EstimateEditor({ estimate, tenantId, clients = [], products = [], businessProfile, onSave, onClose, onReread }) {
@@ -22,7 +24,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   const cur = businessProfile?.currencySymbol || '₹';
   const bizState = businessProfile?.state || '';
   // A shop not filing GST (tax mode NONE) adds no GST to an estimate, as the
-  // POS and the New document page already do. Other modes keep today's sum.
+  // POS and the New document page already do.
   const noGst = String(businessProfile?.tax_mode || '').toUpperCase() === 'NONE';
   const [clientId, setClientId] = useState(estimate?.client_id || '');
   const [lines, setLines] = useState(Array.isArray(estimate?.items) ? estimate.items : []);
@@ -41,7 +43,9 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   }, [tenantId]);
 
   const client = clients.find((c) => c.id === clientId);
-  const totals = useMemo(() => calculateGST(lines, bizState, client?.state || '', noGst ? { taxMode: 'NONE' } : {}), [lines, bizState, client, noGst]);
+  const basis = useMemo(() => estimateEditBasis(estimate, businessProfile?.tax_mode), [estimate, businessProfile?.tax_mode]);
+  const edit = useMemo(() => estimateEditTotals(lines, basis, bizState, client?.state), [lines, basis, bizState, client]);
+  const totals = edit.gst;
 
   const prodMatches = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
@@ -86,10 +90,10 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
       place_of_supply: client?.state || null,
       is_interstate: t.isInterstate,
       valid_until: validUntil || null,
-      items: lines,
+      items: t.items,
       taxable_amount: t.taxable, tax_total: t.totalTax,
       cgst_amount: t.cgst, sgst_amount: t.sgst, igst_amount: t.igst,
-      discount_total: t.discount, round_off: t.roundOff, grand_total: t.grandTotal,
+      discount_total: edit.discountTotal, round_off: t.roundOff, grand_total: edit.total,
       notes,
     };
     try {
@@ -207,8 +211,9 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
           <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Taxable value</span><span className="font-tight font-medium tabular-nums text-ink-2">{rupees2(totals.taxable, cur)}</span></div>
           <div className="flex justify-between py-[3px] text-[13px] text-body"><span>GST</span><span className="font-tight font-medium tabular-nums text-ink-2">{rupees2(totals.totalTax, cur)}</span></div>
           {round !== 0 && <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Round off</span><span className="font-tight font-medium tabular-nums text-ink-2">{round > 0 ? '+' : '−'}{amt2(Math.abs(round))}</span></div>}
+          {edit.adjust !== 0 && <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Charges less discount</span><span className="font-tight font-medium tabular-nums text-ink-2">{edit.adjust > 0 ? '+' : '−'}{amt2(Math.abs(edit.adjust))}</span></div>}
           <div className="mt-2 flex items-baseline justify-between border-t border-line pt-2.5 font-tight text-[15px] font-semibold">
-            <span>Total</span><span className="text-[22px] tracking-[-0.02em] tabular-nums">{rupees2(totals.grandTotal, cur)}</span>
+            <span>Total</span><span className="text-[22px] tracking-[-0.02em] tabular-nums">{rupees2(edit.total, cur)}</span>
           </div>
         </div>
       </div>
