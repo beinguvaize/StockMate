@@ -1255,7 +1255,9 @@ fn a_part_that_is_in_no_list_is_removed_if_it_can_be_told_as_ours() {
         f
     };
     let ours = [put(2, &whole[..whole.len() / 2]), put(3, &[]), put(4, &[0; 9000]), put(5, &whole[..16]), put(6, &[0; 5])];
-    let not_ours = [put(7, b"something that somebody put here"), put(8, b"x")];
+    // One byte can by chance be the first of the salt, which is a new one in each run.
+    let other = if whole[0] == b'x' { b"y" } else { b"x" };
+    let not_ours = [put(7, b"something that somebody put here"), put(8, other)];
     for go in ["tidy", "backup"] {
         for (f, n) in ours.iter().zip(2..) {
             std::fs::write(f, if n == 3 { &[][..] } else { &whole[..5000] }).unwrap();
