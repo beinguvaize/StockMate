@@ -56,8 +56,9 @@ export component SignInScreen inherits Rectangle {
             Card {
                 width: 460px;
                 VerticalLayout {
-                    padding-top: 30px;
-                    padding-bottom: 30px;
+                    // many people, and a small window
+                    padding-top: S.cashier-cols > 1 ? 18px : 30px;
+                    padding-bottom: self.padding-top;
                     padding-left: 32px;
                     padding-right: 32px;
                     spacing: 0;
@@ -71,7 +72,7 @@ export component SignInScreen inherits Rectangle {
                         VerticalLayout {
                             padding: 10px;
                             padding-left: 12px;
-                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; }
+                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; overflow: elide; }
                             UiText { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
                         }
                     }
@@ -107,8 +108,14 @@ export component SignInScreen inherits Rectangle {
                                 padding-right: 10px;
                                 spacing: 10px;
                                 VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
-                                TightText { text: c.name; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
+                                // in two columns the name has the room of the role too, and a second line;
+                                // what is longer is cut at its END: the first name tells who it is
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    TightText { text: c.name; font-weight: 600; font-size: S.cashier-cols > 1 ? 13px : 14px; color: Tok.ink; max-height: 34px; wrap: S.cashier-cols > 1 ? word-wrap : no-wrap; overflow: elide; }
+                                }
+                                if S.cashier-cols == 1: UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; Kbd { text: i + 1; } }
                             }
                         }
@@ -163,8 +170,8 @@ export component SignInScreen inherits Rectangle {
                         disabled: root.nobody && !S.can-shop-sign-in;
                         clicked => { S.press(root.nobody ? "F8" : "Enter"); }
                     }
-                    Rectangle { height: 14px; }
-                    UiText {
+                    if S.cashier-cols == 1 || S.msg == 0: Rectangle { height: 14px; }
+                    if S.cashier-cols == 1 || S.msg == 0: UiText {
                         text: root.nobody ? @tr("After that everybody uses their PIN, also without internet.") : @tr("PIN is checked on this PC, so the till opens without internet.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
@@ -193,7 +200,27 @@ export component SignInScreen inherits Rectangle {
 // credential store.
 
 export component ShopSignInScreen inherits Rectangle {
-    VerticalLayout {
+    // never linked, and the network part did not start: nothing can be typed here, and no bill is made
+    if S.si-dead: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 480px;
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 12px;
+                    HorizontalLayout { alignment: start; Wordmark { big: true; } }
+                    TightText { text: @tr("This PC cannot be linked now"); font-weight: 600; font-size: 28px; color: Tok.ink; wrap: word-wrap; }
+                    UiText { text: @tr("The part of the till that talks to bookledger did not start. Without your shop on this PC no bill can be made."); font-size: 14px; color: Tok.body; wrap: word-wrap; }
+                    UiText { text: @tr("Close the till and start it again. If this page comes back, call bookledger support."); font-size: 14px; font-weight: 600; color: Tok.ink; wrap: word-wrap; }
+                    // the system's own words, not translated
+                    UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+    if !S.si-dead: VerticalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: center;
@@ -264,7 +291,7 @@ export component ShopSignInScreen inherits Rectangle {
                     }
                     Rectangle { height: 14px; }
                     UiText {
-                        text: S.si-confirm ? @tr("Esc goes back. The till stays signed in to the shop.") : S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
+                        text: S.setup != 0 && S.setup != 1 ? "" : S.si-confirm ? @tr("Esc goes back. The till stays signed in to the shop.") : S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -965,7 +992,7 @@ export component BillingScreen inherits Rectangle {
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.amber-deep; } }
                             UiText {
                                 horizontal-stretch: 1;
-                                text: @tr("Did not print: {}. Reprint from F9 (Ctrl P on the bill).", S.printer-missed);
+                                text: S.printer-missed-more > 0 ? @tr("Did not print: {} and {} more. Reprint from F9 (Ctrl P on the bill).", S.printer-missed, S.printer-missed-more) : @tr("Did not print: {}. Reprint from F9 (Ctrl P on the bill).", S.printer-missed);
                                 font-size: 12.5px;
                                 color: Tok.amber-deep;
                                 wrap: word-wrap;
@@ -1010,11 +1037,15 @@ export component BillingScreen inherits Rectangle {
                             property <float> t: S.flash-on ? 1 : 0;
                             animate t { duration: S.flash-on ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
                             if self.t > 0: Rectangle { x: -6px; width: parent.width + 12px; border-radius: 6px; background: Tok.amber-soft; opacity: parent.t; }
-                            HorizontalLayout { NumText { text: S.total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; } }
+                            HorizontalLayout { NumText { text: S.total; font-weight: 600; font-size: Words.big(S.total, Tok.fs-total); color: Tok.ink; } }
                         }
                     }
                     // BillPane: lg button, 52px, 14px corners, 15px, px-5
-                    Btn {
+                    take := Btn {
+                        // for the window test: the pane cuts off what does not fit
+                        property <length> ends: self.absolute-position.y + self.height;
+                        init => { S.pay-ends = self.ends; }
+                        changed ends => { S.pay-ends = self.ends; }
                         text: @tr("Take payment");
                         value: S.bill-empty ? "" : S.total;
                         key: "F10";

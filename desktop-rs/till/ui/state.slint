@@ -86,6 +86,7 @@ export global S {
     in property <string> si-error;     // the server's or the OS's words
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
     in property <bool> si-confirm;     // only for a PIN: the till stays signed in
+    in property <bool> si-dead;            // the network part did not start, and the till was never linked
     in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
@@ -96,7 +97,8 @@ export global S {
     in property <int> printer-fault;
     in property <string> printer-detail;
     in property <string> printer-job;      // the bill that did not print (Ctrl P)
-    in property <string> printer-missed;   // earlier bills that did not print (F9)
+    in property <string> printer-missed;   // earlier bills that did not print (F9): three of them
+    in property <int> printer-missed-more; // and how many more
     in property <int> drawer-fault;
     in property <string> drawer-detail;
     in property <string> tax-label: "GST";
@@ -145,6 +147,19 @@ export global S {
     in property <bool> ask-open;           // the owner's PIN opens the list
     in property <int> ask-len;
 
+    // ---- first start: 0 none, 1 sign in, 2 the shop's data, 3 PINs, 4 printer, 5 backup, 6 ready
+    in property <int> setup;
+    in property <bool> su-people;
+    in property <bool> su-items;
+    in property <bool> su-online;
+    in property <string> su-problem;   // the server's or the OS's words
+    in property <bool> su-dead;            // the network part did not start
+    in property <bool> su-tested;
+    in property <int> su-products;
+    in property <string> su-names;
+    in property <string> su-printer;
+    in property <bool> su-no-owner;
+
     // ---- open shift
     in property <[CountRow]> counts;
     in property <int> count-sel;
@@ -161,6 +176,7 @@ export global S {
     in property <int> cart-cur;
     // inline quantity edit (Tab): the line, what is typed, selected (typing replaces),
     // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity
+    in-out property <length> pay-ends;     // where "Take payment" ends, for the window test
     in property <bool> qe-active;
     in property <int> qe-line;
     in property <string> qe-text;
@@ -465,6 +481,10 @@ export global Words {
         return @tr("Waiting");
     }
     // Short words for the top-bar pill.
+    // a figure of a crore and more is set smaller, or it touches what is beside it
+    public pure function big(figure: string, size: length) -> length {
+        return figure.character-count > 13 ? size * 0.75 : size;
+    }
     public pure function print-fault(code: int) -> string {
         if (code == 2) { return @tr("Printer offline"); }
         if (code == 3) { return @tr("Printer not answering"); }
@@ -552,6 +572,13 @@ export global Words {
         if (code == 83) { return @tr("Too many wrong PINs. {} An owner can sign in (Ctrl L) and do it.", wait(arg.to-float())); }
         if (code == 84) { return @tr("Closed: nothing was typed for some minutes."); }
         if (code == 85) { return @tr("No owner has a PIN on this PC yet."); }
+        if (code == 86) { return @tr("The owner needs a PIN first. Cancelling a bill and the staff PINs ask for it."); }
+        if (code == 87) { return @tr("Set a PIN first. Nobody can bill on this PC without one."); }
+        if (code == 88) { return @tr("Choose a printer, or press F4 to do this later."); }
+        if (code == 89) { return @tr("The drawer was told to open. If it stayed closed, try the other pin of its cable."); }
+        if (code == 90) { return @tr("Print a test first (F5), so you know that receipts will come out. Or press F4 to do this later."); }
+        if (code == 93) { return @tr("The test receipt is still on its way to the printer. Wait a moment."); }
+        if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
         return "";
     }

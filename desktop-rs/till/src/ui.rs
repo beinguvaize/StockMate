@@ -117,6 +117,26 @@ pub fn show_checking(ui: &TillWindow) {
     s.set_screen(crate::app::Screen::Blocked as i32);
 }
 
+/// The first start (`app::setup`).
+fn render_setup(t: &Till, s: &S) {
+    use crate::app::setup::Step;
+    s.set_setup(t.setup.map_or(0, |x| x as i32));
+    let Some(step) = t.setup else { return };
+    let net = t.net.clone().unwrap_or_default();
+    s.set_su_people(net.people > 0);
+    s.set_su_items(net.pulls > 0);
+    s.set_su_dead(net.phase == crate::sync::Phase::Failed);
+    s.set_su_online(net.online);
+    s.set_su_problem(if net.read_problem.is_empty() { net.error } else { net.read_problem }.into());
+    s.set_su_tested(t.setup_tested.is_some());
+    if step == Step::Ready {
+        s.set_su_products(t.store.product_count() as i32);
+        s.set_su_names(t.cashiers.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ").into());
+        s.set_su_printer(t.printer_words().into());
+        s.set_su_no_owner(!t.cashiers.iter().any(|c| c.role == crate::store::Role::Owner));
+    }
+}
+
 /// Who is at the till: the sign-in screen, the changeover, the menu, the PINs.
 fn render_people(t: &Till, s: &S) {
     use crate::app::people::{LIST_PAGE, SIGN_IN_PAGE, SWITCH_PAGE};
@@ -133,7 +153,7 @@ fn render_people(t: &Till, s: &S) {
     s.set_pin_name(t.pin_name().into());
     s.set_pin_wait(t.staff.wait as i32);
     s.set_staff_real(t.staff.real);
-    s.set_can_shop_sign_in(t.net.as_ref().is_some_and(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn | crate::sync::Phase::Linked)));
+    s.set_can_shop_sign_in(t.net.as_ref().is_some_and(|n| n.phase.needs_sign_in() || n.phase == crate::sync::Phase::Linked));
     s.set_cashier_initial(t.cashier.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
     s.set_cashier_owner(t.cashier.as_ref().is_some_and(|c| c.role == owner));
     s.set_menu_items(model(t.menu().into_iter().map(|i| i as i32).collect()));
@@ -275,15 +295,16 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             net.link_error.clone()
         } else if !net.sign_in_error.is_empty() {
             net.sign_in_error.clone()
-        } else if net.phase == crate::sync::Phase::SigningIn {
+        } else if net.phase == crate::sync::Phase::SigningIn || t.never_linked_and_dead() {
             net.error.clone() // signed in, still reaching the server to link
         } else {
             String::new()
         }
         .into(),
     );
-    s.set_si_relink(net.phase == crate::sync::Phase::SignedOut);
+    s.set_si_relink(net.linked && net.phase.needs_sign_in());
     s.set_si_confirm(t.si_confirm);
+    s.set_si_dead(t.never_linked_and_dead());
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
@@ -300,7 +321,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_printer_fault(ps.printer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
         s.set_printer_detail(ps.printer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
         s.set_printer_job(ps.failed.as_ref().map(|r| r.number.clone()).unwrap_or_default().into());
-        s.set_printer_missed(ps.missed.join(", ").into());
+        // the newest three; all of them would push the button for the payment out of the window
+        let (more, last) = ps.missed.split_at(ps.missed.len().saturating_sub(3));
+        s.set_printer_missed(last.join(", ").into());
+        s.set_printer_missed_more(more.len() as i32);
         s.set_drawer_fault(ps.drawer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
         s.set_drawer_detail(ps.drawer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
     }
@@ -317,6 +341,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 
     // sign in
     render_people(t, &s);
+    render_setup(t, &s);
     s.set_pin_step(t.pin_step);
     s.set_pin_len(t.pin.len() as i32);
 
@@ -738,7 +763,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
     }
 
-    if t.dialog == Dialog::Printer {
+    if t.dialog == Dialog::Printer || t.setup == Some(crate::app::setup::Step::Printer) {
         let p = &t.pform;
         s.set_pf_kind(p.kind as i32);
         s.set_pf_printers(model(p.printers.iter().map(|x| SharedString::from(x.as_str())).collect()));
@@ -841,7 +866,8 @@ fn render_backup(t: &Till, s: &S, now: &Stamp) {
         s.set_bk_on(false);
         return;
     };
-    s.set_bk_on(true);
+    // in the setup it is no alarm that nothing is chosen yet
+    s.set_bk_on(t.setup.is_none_or(|x| x == crate::app::setup::Step::Ready));
     s.set_bk_alarm(v.alarm);
     s.set_bk_chosen(v.chosen);
     s.set_bk_state(backup_state(v));
@@ -1045,6 +1071,30 @@ impl Ui {
     }
 
     /// Copies the daily backup's state in; redraws if it changed.
+    pub fn poll_sync(self: &Rc<Self>) {
+        let Some(st) = self.sync.as_ref().map(|h| h.status()) else { return };
+        if st.seq == self.sync_seq.get() {
+            return;
+        }
+        self.sync_seq.set(st.seq);
+        self.till.borrow_mut().set_net(NetView {
+            phase: st.phase,
+            online: st.online,
+            sending: st.sending,
+            sign_in_error: st.sign_in_error,
+            link_error: st.link_error,
+            error: st.error,
+            ready: st.ready,
+            linked: st.linked,
+            people: st.people,
+            signed_in: st.signed_in,
+            confirming: st.confirming,
+            pulls: st.pulls,
+            read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
+        });
+        self.after();
+    }
+
     pub fn poll_backup(self: &Rc<Self>) {
         let Some(b) = &self.backups else { return };
         let mut t = self.till.borrow_mut();
@@ -1088,7 +1138,7 @@ impl Ui {
             if from_key {
                 // the daily backup waits for the gap between two bills
                 // (on the backup screen nobody is billing, and "Back up now" is pressed there)
-                crate::autobackup::note_sale(t.screen != Screen::Backups && (!t.bill.lines.is_empty() || t.dialog != Dialog::None));
+                crate::autobackup::note_sale(!matches!(t.screen, Screen::Backups | Screen::Setup) && (!t.bill.lines.is_empty() || t.dialog != Dialog::None));
             }
             let asks = std::mem::take(&mut t.bk_ask);
             if let Some(b) = &self.backups {
@@ -1118,6 +1168,9 @@ impl Ui {
                 }
                 if std::mem::take(&mut t.wake) {
                     h.wake();
+                }
+                if std::mem::take(&mut t.read_now) {
+                    h.read_now();
                 }
                 if std::mem::take(&mut t.retry_refused) {
                     h.retry_refused();
@@ -1164,6 +1217,11 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
         till.net = Some(NetView::default());
         till.note_outbox();
         till.note_store_problem();
+        if let Some(b) = &backups {
+            let v = b.view(&till.clock.now());
+            till.set_backup(v);
+        }
+        till.resume_setup();
     }
     let ui = Rc::new(Ui {
         till: Rc::new(RefCell::new(till)),
@@ -1198,24 +1256,8 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
     if ui.sync.is_some() {
         let me = Rc::downgrade(&ui);
         ui.sync_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
-            let Some(me) = me.upgrade() else { return };
-            let Some(st) = me.sync.as_ref().map(|h| h.status()) else { return };
-            if st.seq != me.sync_seq.get() {
-                me.sync_seq.set(st.seq);
-                me.till.borrow_mut().set_net(NetView {
-                    phase: st.phase,
-                    online: st.online,
-                    sending: st.sending,
-                    sign_in_error: st.sign_in_error,
-                    link_error: st.link_error,
-                    error: st.error,
-                    ready: st.ready,
-                    linked: st.linked,
-                    people: st.people,
-                    signed_in: st.signed_in,
-                    confirming: st.confirming,
-                });
-                me.after();
+            if let Some(me) = me.upgrade() {
+                me.poll_sync();
             }
         });
     }

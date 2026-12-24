@@ -664,6 +664,7 @@ CREATE TABLE drawer_opens (
     (5, include_str!("shop.sql")),
     (6, include_str!("staff.sql")),
     (7, include_str!("staff2.sql")),
+    (8, include_str!("staff3.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -1554,8 +1555,8 @@ impl TillStore for SqlStore {
         let id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute(
-            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5 WHERE id = ?1 AND closed_unix IS NULL",
-            params![id, at.unix, counted_cash, expected, note],
+            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5, closed_by = ?6 WHERE id = ?1 AND closed_unix IS NULL",
+            params![id, at.unix, counted_cash, expected, note, self.biller],
         )
         .map_err(db_err)?;
         let payload = format!("{{\"id\":{},\"closed_at\":{},\"counted_cash\":{counted_cash},\"expected_cash\":{expected},\"note\":{}}}", js(&id), at.unix, js(note));
@@ -2430,7 +2431,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf"],
             "make a new data version instead"
         );
     }

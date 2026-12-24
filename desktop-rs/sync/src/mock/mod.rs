@@ -1318,6 +1318,15 @@ impl Mock {
         });
     }
 
+    /// People of the shop: id, name, role.
+    pub fn seed_people(&self, people: &[(&str, &str, &str)]) {
+        self.with(|s| {
+            for (id, name, role) in people {
+                s.upsert("users", json!({"id": id, "tenant_id": TENANT, "name": name, "roles": [role], "status": "ACTIVE", "permissions": null, "deleted_at": null}));
+            }
+        });
+    }
+
     /// A small catalogue: whole packets and one loose item, 0/5/12/18% GST.
     pub fn seed_catalogue(&self, n: usize) {
         self.with(|s| {
