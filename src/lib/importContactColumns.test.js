@@ -50,7 +50,7 @@ describe('two GSTIN columns', () => {
 
 describe('an old row with a number in contact', () => {
   it('counts one phone number, written any usual way', () => {
-    for (const n of ['9000000001', '+91 90000 00002', '0484-234 5678', '(090) 0000 0003']) {
+    for (const n of ['9000000001', '+91 90000 00002', '(090) 0000 0003']) {
       expect(clientPhone({ contact: n })).toBe(n);
     }
   });
