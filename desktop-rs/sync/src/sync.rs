@@ -28,10 +28,12 @@ use crate::config::Config;
 use crate::link::{self, LinkError};
 use crate::keycopy;
 use crate::outbox;
+use crate::people;
 use crate::pull::{self, PullError};
 use crate::shopcopy::{ShopCopy, Slice};
 use crate::secure::{self, KeySource};
 use crate::store::SqlStore;
+use bookledger_store::staff::OnlineSignIn;
 use crate::wire::{self, parse_ts, Link};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -147,6 +149,13 @@ pub struct SyncStatus {
     pub shop_stopped: String,
     /// It stands still because this PC's disk is full.
     pub shop_disk_full: bool,
+    /// How often the list of the shop's people came whole in this run, and why it did not.
+    pub people: u64,
+    pub people_problem: String,
+    /// A login and password that the server found right, last. For PINs (`staff::By::SignedIn`).
+    pub signed_in: Option<OnlineSignIn>,
+    /// A linked till asks the server whether a login and password are right.
+    pub confirming: bool,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
     /// The thread has read the file (the fields below mean something).
@@ -320,6 +329,7 @@ struct Worker {
     last_pull: Option<Instant>,
     shop: ShopCopy,
     last_shop: Option<Instant>,
+    last_people: Option<Instant>,
     /// Something was confirmed or refused in this round: the line works, so the next
     /// try after a failure starts from the shortest wait again.
     progress: bool,
@@ -377,6 +387,7 @@ impl Worker {
             last_pull: None,
             shop: ShopCopy::default(),
             last_shop: None,
+            last_people: None,
             progress: false,
             key_next: None,
             key_backoff,
@@ -451,6 +462,25 @@ impl Worker {
                     set(&self.st, |s| s.error = format!("could not mark refused items to send again: {e}"));
                 }
             }
+            // Linked and signed in: only who it is. Neither a wrong password nor another person's
+            // right one changes what the till is signed in as.
+            Cmd::SignIn { email, password } if self.status_done && self.auth.has_session() => {
+                set(&self.st, |s| {
+                    s.confirming = true;
+                    s.sign_in_error.clear();
+                });
+                let r = self.auth.confirm(&self.api, &email, &password).await;
+                drop(password);
+                set(&self.st, |s| {
+                    s.confirming = false;
+                    match &r {
+                        Ok(who) => s.signed_in = Some(OnlineSignIn::just_now(&who.user_id)),
+                        Err(e) => s.sign_in_error = e.to_string(),
+                    }
+                });
+                // somebody the shop added today
+                self.last_people = None;
+            }
             Cmd::SignIn { email, password } => {
                 set(&self.st, |s| {
                     s.phase = Phase::SigningIn;
@@ -460,13 +490,14 @@ impl Worker {
                 let r = self.auth.sign_in(&self.api, &email, &password).await;
                 drop(password);
                 match r {
-                    Ok(_) => {
+                    Ok(who) => {
                         // linked (or refused) by the next round's till_status / till_register
                         self.status_done = false;
                         set(&self.st, |s| {
                             s.phase = Phase::SigningIn;
                             s.online = true;
                             s.error.clear();
+                            s.signed_in = Some(OnlineSignIn::just_now(&who.user_id));
                         });
                     }
                     Err(e) => {
@@ -579,6 +610,7 @@ impl Worker {
             self.link.tenant_id = reg.tenant_id.clone();
             self.last_pull = None; // first link: read everything now
             self.last_shop = None;
+            self.last_people = None;
         }
         link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
         self.touch(status.server_time);
@@ -653,6 +685,11 @@ impl Worker {
             }
         }
         self.key_copy().await;
+        if self.last_people.is_none_or(|t| t.elapsed() >= self.spec.knobs.pull_every) {
+            if let Err(b) = self.people().await {
+                return self.note(b);
+            }
+        }
         let due = self.last_pull.map(|t| t.elapsed() >= self.spec.knobs.pull_every).unwrap_or(true);
         if due {
             match self.pull().await {
@@ -686,6 +723,29 @@ impl Worker {
             }
         });
         b
+    }
+
+    async fn people(&mut self) -> Result<(), Burst> {
+        let token = self.token().await?;
+        let tenant = self.link.tenant_id.clone();
+        let at = crate::clock::Stamp::from_unix(now_unix(), self.spec.offset_minutes);
+        let r = people::read(&self.api, &token, &mut self.store, &tenant, at).await;
+        match r {
+            Err(PullError::Auth(w)) => {
+                self.auth.expire(&token).await;
+                Err(Burst::Offline(format!("reading the shop's people: {w}")))
+            }
+            Err(PullError::Transport(w)) => Err(Burst::Offline(format!("reading the shop's people: {w}"))),
+            // those who are here go on; asked again at the next pull
+            r => {
+                self.last_people = Some(Instant::now());
+                set(&self.st, |s| {
+                    s.people += u64::from(r.is_ok());
+                    s.people_problem = r.as_ref().err().map(PullError::to_string).unwrap_or_default();
+                });
+                Ok(())
+            }
+        }
     }
 
     async fn pull(&mut self) -> Result<(), Burst> {

@@ -1,5 +1,5 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
 import { PayPanel, PayWords } from "paypanel.slint";
@@ -29,7 +29,7 @@ export component Pane inherits Rectangle {
     clip: true;
 }
 
-component ErrorLine inherits UiText {
+export component ErrorLine inherits UiText {
     in property <int> code;
     text: Words.msg(code, S.msg-arg);
     visible: code != 0;
@@ -46,6 +46,8 @@ component ErrorLine inherits UiText {
 // ------------------------------------------------------------------ 1 sign in
 
 export component SignInScreen inherits Rectangle {
+    // a linked till where nobody has a PIN yet: there is nothing to type here
+    property <bool> nobody: S.staff-real && S.cashier-count == 0;
     VerticalLayout {
         alignment: center;
         spacing: 14px;
@@ -76,61 +78,94 @@ export component SignInScreen inherits Rectangle {
                     Rectangle { height: 14px; }
                     Eyebrow { text: @tr("Who is billing").to-uppercase(); }
                     Rectangle { height: 8px; }
-                    VerticalLayout {
-                        spacing: 6px;
+                    if S.staff-real && S.cashier-count == 0: UiText {
+                        text: S.can-shop-sign-in
+                            ? @tr("Nobody has a PIN on this PC yet. The owner signs in once with their bookledger password and sets the PINs.")
+                            : @tr("Nobody has a PIN on this PC yet. The owner has to sign in once, and that needs the internet.");
+                        font-size: 14px;
+                        color: Tok.ink2;
+                        wrap: word-wrap;
+                    }
+                    // up to three people under each other, more in two columns
+                    Rectangle {
+                        property <int> rows: ceil(S.cashiers.length / S.cashier-cols);
+                        property <length> w: (396px - (S.cashier-cols - 1) * 6px) / S.cashier-cols;
+                        height: max(0px, self.rows * 52px - 6px);
                         for c[i] in S.cashiers: Rectangle {
                             property <bool> on: i == S.cashier-sel;
+                            x: mod(i, S.cashier-cols) * (parent.w + 6px);
+                            y: floor(i / S.cashier-cols) * 52px;
+                            width: parent.w;
                             height: 46px;
                             border-radius: Tok.r-card;
                             border-width: on ? 2px : 1px;
                             border-color: on ? Tok.amber : Tok.line;
                             background: on ? Tok.amber-tint : Tok.surface;
-                            TouchArea { clicked => { S.pick("cashier", i); } mouse-cursor: pointer; }
+                            TouchArea { clicked => { S.pick("cashier", S.cashier-first + i); } mouse-cursor: pointer; }
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 10px;
                                 VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
-                                TightText { text: c.name; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                TightText { text: c.name; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                 UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; Kbd { text: i + 1; } }
                             }
                         }
                     }
-                    Rectangle { height: 14px; }
-                    Eyebrow { text: @tr("PIN").to-uppercase(); }
-                    Rectangle { height: 8px; }
-                    // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
-                    Rectangle {
-                      height: 56px;
-                      HorizontalLayout {
-                        x: S.shake-x;
-                        animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
-                        spacing: 10px;
-                        alignment: start;
-                        for k in 4: Rectangle {
-                            width: 56px;
-                            height: 56px;
-                            border-radius: Tok.r-big;
-                            border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
-                            border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
-                            if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                    if S.cashier-count > S.cashiers.length: UiText { height: 20px; vertical-alignment: bottom; text: @tr("{} to {} of {} people · ↑ ↓ for the others", S.cashier-first + 1, S.cashier-first + S.cashiers.length, S.cashier-count); font-size: 12px; color: Tok.mute; }
+                    if !root.nobody: VerticalLayout {
+                        Rectangle { height: 14px; }
+                        Eyebrow { text: @tr("PIN").to-uppercase(); }
+                        Rectangle { height: 8px; }
+                        // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
+                        Rectangle {
+                          height: 56px;
+                          HorizontalLayout {
+                            x: S.shake-x;
+                            animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
+                            spacing: 10px;
+                            alignment: start;
+                            for k in S.pin-boxes: Rectangle {
+                                // eight of them fit too
+                                width: min(56px, (396px - (S.pin-boxes - 1) * 10px) / S.pin-boxes);
+                                height: 56px;
+                                border-radius: Tok.r-big;
+                                border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
+                                border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
+                                if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                            }
+                          }
                         }
-                      }
                     }
                     Rectangle { height: S.msg != 0 ? 10px : 0; }
                     ErrorLine { code: S.msg; }
-                    Rectangle { height: 22px; }
+                    if S.staff-real && S.can-shop-sign-in && !root.nobody: VerticalLayout {
+                        padding-top: 10px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; Kbd { text: "F8"; } }
+                            f8 := TouchArea {
+                                width: f8-text.preferred-width;
+                                mouse-cursor: pointer;
+                                clicked => { S.press("F8"); }
+                                f8-text := UiText { text: @tr("No PIN yet, or forgotten? Sign in with your password"); font-size: 12.5px; color: f8.has-hover ? Tok.ink : Tok.body; }
+                            }
+                        }
+                    }
+                    Rectangle { height: S.staff-real ? 16px : 22px; }
                     Btn {
-                        text: @tr("Open till");
-                        key: @tr("Enter");
+                        text: root.nobody ? @tr("Sign in with your password") : @tr("Open till");
+                        key: root.nobody ? "F8" : @tr("Enter");
                         size: 3;
                         radius: Tok.r-auth;
-                        clicked => { S.press("Enter"); }
+                        disabled: root.nobody && !S.can-shop-sign-in;
+                        clicked => { S.press(root.nobody ? "F8" : "Enter"); }
                     }
                     Rectangle { height: 14px; }
                     UiText {
-                        text: @tr("PIN is checked on this PC, so the till opens without internet.");
+                        text: root.nobody ? @tr("After that everybody uses their PIN, also without internet.") : @tr("PIN is checked on this PC, so the till opens without internet.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -172,10 +207,12 @@ export component ShopSignInScreen inherits Rectangle {
                     spacing: 0;
                     HorizontalLayout { alignment: start; Wordmark { big: true; } }
                     Rectangle { height: 14px; }
-                    TightText { text: S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-weight: 600; font-size: 28px; color: Tok.ink; }
+                    TightText { text: S.si-confirm ? @tr("Sign in for a PIN") : S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-weight: 600; font-size: 28px; color: Tok.ink; }
                     Rectangle { height: 6px; }
                     UiText {
-                        text: S.si-relink
+                        text: S.si-confirm
+                            ? @tr("Use your own bookledger sign-in. An owner can set everybody’s PIN, the others only their own. This needs the internet.")
+                            : S.si-relink
                             ? @tr("The server ended this PC's sign-in. Bills keep waiting on this PC and send after you sign in.")
                             : @tr("Use the shop owner's bookledger sign-in. This is needed once on this PC.");
                         font-size: 14px;
@@ -215,6 +252,8 @@ export component ShopSignInScreen inherits Rectangle {
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
                     if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
                     if S.si-error != "": UiText { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    Rectangle { height: S.msg != 0 && !S.si-busy ? 12px : 0; }
+                    ErrorLine { code: S.si-busy ? 0 : S.msg; }
                     Rectangle { height: 22px; }
                     Btn {
                         text: S.si-field == 0 ? @tr("Next") : @tr("Sign in");
@@ -225,7 +264,7 @@ export component ShopSignInScreen inherits Rectangle {
                     }
                     Rectangle { height: 14px; }
                     UiText {
-                        text: S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
+                        text: S.si-confirm ? @tr("Esc goes back. The till stays signed in to the shop.") : S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -664,8 +703,7 @@ export component BillingScreen inherits Rectangle {
                     spacing: 10px;
                     Rectangle { height: 1px; background: Tok.sep; }
                     // paying: the payment keys
-                    if root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if root.locked: HintRow {
                         HorizontalLayout {
                             spacing: 4px;
                             VerticalLayout { alignment: center; Kbd { text: @tr("Alt 1"); } }
@@ -678,8 +716,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         if root.lines-above > 0: Hint { key: "PgUp"; label: @tr("{} lines above", root.lines-above); }
                     }
-                    if !root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if !root.locked: HintRow {
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
                         Hint { key: "Tab"; label: @tr("qty"); }

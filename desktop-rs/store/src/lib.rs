@@ -22,6 +22,7 @@ pub mod instance;
 pub mod lastbill;
 pub mod secret;
 pub mod secure;
+pub mod staff;
 pub mod store;
 mod turn;
 pub mod usb;
