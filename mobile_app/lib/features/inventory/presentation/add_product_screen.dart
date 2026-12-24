@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'dart:io' show File;
 
@@ -137,21 +138,11 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     );
   }
 
-  // EAN-13 check digit for a 12-digit body.
-  static String _ean13Check(String body12) {
-    var sum = 0;
-    for (var i = 0; i < 12; i++) {
-      final d = int.parse(body12[i]);
-      sum += (i % 2 == 0) ? d : d * 3;
-    }
-    return ((10 - (sum % 10)) % 10).toString();
-  }
-
-  // Internal EAN-13 (GS1 in-store prefix 21 + random body + check digit).
+  // An in-store code no product on this phone carries already.
   void _assignBarcode() {
-    final rnd = DateTime.now().microsecondsSinceEpoch % 10000000000;
-    final body = '21${rnd.toString().padLeft(10, '0')}';
-    setState(() => _barcodeController.text = body + _ean13Check(body));
+    final products = ref.read(productsProvider).valueOrNull ?? const [];
+    final taken = {for (final p in products) if ((p.barcode ?? '').isNotEmpty) p.barcode!};
+    setState(() => _barcodeController.text = makeInStoreBarcode(taken));
   }
 
   Future<void> _scanBarcodeIntoField() async {
@@ -298,7 +289,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
           image: Value(photoUrl),
         );
         await repo.updateProduct(updated);
-        // Barcode column exists only on Supabase (not in the drift cache).
+        // The barcode is sent here; the local copy gets it with the next sync.
         final bc = _barcodeController.text.trim();
         await supabase
             .from('products')

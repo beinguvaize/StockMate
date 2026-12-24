@@ -21,6 +21,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/driver_prov
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:mobile_app/core/database/database.dart' hide Client, Sale, Invoice;
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -334,15 +335,13 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
     );
     if (result != null && mounted) {
       final products = ref.read(productsProvider).asData?.value ?? [];
-      try {
-        final p = products.firstWhere((p) => p.sku == result);
+      final p = findByCode(products, result);
+      if (p != null) {
         _showProductDetail(p);
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('SKU "$result" not found'), backgroundColor: AppColors.danger),
-          );
-        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No product with barcode or SKU "$result"'), backgroundColor: AppColors.danger),
+        );
       }
     }
   }

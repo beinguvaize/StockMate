@@ -1,0 +1,144 @@
+// The phone's barcodes, on the real screens.
+//
+//  - "Make one" makes an in-store code beginning 29, as the web does. 20, 21
+//    and 22 are what a weighing scale prints.
+//  - A scan on New sale finds a product by its barcode, then by its SKU.
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/database.dart' hide Tenant, Client;
+import 'package:mobile_app/core/database/mirror_tables.dart';
+import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
+import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
+import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
+import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
+import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'support/fake_sync_transport.dart';
+
+const tenant = 'T1';
+
+Map<String, dynamic> row(String id, String name, {String? sku, String? barcode}) => {
+      'id': id,
+      'tenant_id': tenant,
+      'name': name,
+      'sku': sku,
+      'barcode': barcode,
+      'sellingPrice': 40,
+      'stock': 100,
+    };
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    await Supabase.initialize(
+      url: 'http://fake.local',
+      anonKey: 'anon',
+      httpClient: MockClient((r) async => http.Response('{"message":"down"}', 500,
+          request: r, headers: {'content-type': 'application/json'})),
+      authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
+      debug: false,
+    );
+  });
+
+  Future<void> pumps(WidgetTester t) async {
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+  }
+
+  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows) async {
+    t.view.physicalSize = const Size(900, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final db = AppDatabase.connect(NativeDatabase.memory());
+    for (final r in rows) {
+      await db.into(db.products).insert(productFromServer(r));
+    }
+    final svc = SyncService(db, transport: FakeSyncTransport(online: false), autoStart: false);
+    final c = ProviderContainer(overrides: [
+      tenantContextProvider.overrideWith((ref) async => const TenantContext(
+            userProfile: UserProfile(id: 'U1', email: '', name: 'Owner', roles: ['OWNER'], tenantId: tenant),
+            tenant: Tenant(id: tenant, name: 'Shop', slug: 'shop', plan: 'PRO', status: 'ACTIVE'),
+          )),
+      databaseProvider.overrideWithValue(db),
+      syncServiceProvider.overrideWithValue(svc),
+      connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.none)),
+      productsProvider.overrideWith((ref) => db.select(db.products).get()),
+      tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
+      posStoresProvider.overrideWith((ref) async => const []),
+      topSellingQtyProvider.overrideWith((ref) async => const {}),
+    ]);
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      c.dispose();
+      svc.dispose();
+      await t.pump(const Duration(seconds: 10));
+    });
+    await t.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: Consumer(builder: (context, ref, _) {
+        ref.watch(tenantContextProvider);
+        ref.watch(tenantProfileProvider);
+        ref.watch(productsProvider);
+        return MaterialApp(home: screen);
+      }),
+    ));
+    await pumps(t);
+  }
+
+  testWidgets('"Make one" makes a code beginning 29, not the scale\'s 21', (t) async {
+    await open(t, const AddProductScreen(), const []);
+    await t.ensureVisible(find.text('Make one'));
+    await t.tap(find.text('Make one'));
+    await t.pump();
+    final codes = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .map((e) => e.controller.text)
+        .where((v) => v.length == 13)
+        .toList();
+    expect(codes, hasLength(1));
+    expect(codes.single, startsWith('29'));
+  });
+
+  Future<void> scan(WidgetTester t, String code) async {
+    await t.tap(find.bySemanticsLabel('Scan barcode'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    Navigator.of(t.element(find.byType(BarcodeScannerScreen))).pop(code);
+    await pumps(t);
+  }
+
+  final shop = [
+    row('P1', 'Soap', sku: 'SOAP-1', barcode: '8901234567894'),
+    row('P2', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+  ];
+
+  for (final (what, code, sku) in [
+    ('a product\'s barcode', '8901234567894', 'SOAP-1'),
+    ('its SKU, as before', 'RICE-5', 'RICE-5'),
+    ('13 digits read off a label of a stored 12', '1234567890135', 'RICE-5'),
+  ]) {
+    testWidgets('a scan of $what opens that product', (t) async {
+      await open(t, const AddSaleScreen(), shop);
+      await scan(t, code);
+      expect(find.textContaining('SKU: $sku'), findsOneWidget);
+      expect(find.textContaining('not found'), findsNothing);
+    });
+  }
+}
