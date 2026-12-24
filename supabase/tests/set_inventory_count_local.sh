@@ -7,7 +7,8 @@
 #   1. the fault: "Set to" sent as a difference, with a sale in between and with
 #      a product that has no balance row
 #   2. the count is the result: one place, several, a van, no row, a drifted
-#      figure, no warehouse; a second count of the same writes nothing
+#      figure, no warehouse; a second count of the same writes nothing; 3,000
+#      random decimal counts
 #   3. the rows it writes are the ones adjust_inventory_atomic writes for the
 #      same difference: balance, movement, batches, costPrice
 #   4. refusals write nothing and leave the id free; a resend changes nothing,
@@ -142,9 +143,11 @@ SELECT want('2. no row', cnt('B', 70, 'b1'), 'false 50 20 70');
 SELECT want('2. no row rows', pic('B'), E'stock 70 cost 10\nbal Main 70\nmov IN 20 Count 00000000-0000-0000-0000-0000000000aa\nbat 10 20 20 Count ADJUSTMENT ESTIMATED');
 CALL prod('B2', 50, NULL, NULL, NULL, 0);
 SELECT want('2. no row, same count', cnt('B2', 50, 'b2') || E'\n' || pic('B2'), E'false 50 0 50\nstock 50 cost 10\nbal Main 50');
+-- a van first would add its 8 to the shop's 50 (refused, part 4); the main store first, then the van
 CALL prod('B3', 50, NULL, NULL, NULL, 0);
-SELECT want('2. no row, a van counted', cnt('B3', 8, 'b3', 'VAN') || E'\n' || pic('B3'), E'false 0 8 58\nstock 58 cost 10\nbal Main 50\nbal Van 8\n'
-  || E'mov IN 8 Count 00000000-0000-0000-0000-0000000000aa\nbat 10 8 8 Count ADJUSTMENT ESTIMATED\nvan ADJUSTMENT 8 8 STOCK_COUNT Count');
+SELECT want('2. no row, main store then a van', cnt('B3', 42, 'b3', 'W1') || ', ' || cnt('B3', 8, 'b3', 'VAN') || ' ' || places('B3'), 'false 50 -8 42, false 0 8 50 42 8');
+CALL prod('B5', 0, NULL, NULL, NULL, 0);
+SELECT want('2. no row, nothing shown, a van counted', cnt('B5', 8, 'b5', 'VAN') || ' ' || places('B5'), 'false 0 8 8 0 8');
 CALL prod('B4', -3, NULL, NULL, NULL, 0);
 SELECT want('2. below nothing', cnt('B4', 4, 'b4'), 'false 0 4 4');
 -- several places: the shop's total, or one place
@@ -164,6 +167,13 @@ SELECT want('2. drifted', cnt('E', 41, 'e2'), 'false 40 1 41');
 -- 0.1 + 0.2: no long tail in the difference
 CALL prod('G', 0, 0.1, NULL, 0.2, 0);
 SELECT want('2. decimals', cnt('G', 0.3, 'g1'), 'false 0.3 0 0.3');
+SELECT want('2. finer than 6 places', cnt('G', 1.23456789, 'g2'), 'false 0.3 0.934568 1.234568');
+-- 444 on the screen, counted 45.5: ended at 45.4999999999998 before the row was set to the count, and a second count moved the hair
+CALL prod('G3', 444, 443.9999999999998, NULL, NULL, 444);
+SELECT want('2. 444 to 45.5', cnt('G3', 45.5, 'g4') || ' ' || places('G3') || ' ' || cnt('G3', 45.5, 'g5') || ' ' || moves('G3'), 'false 444 -398.5 45.5 45.5 false 45.5 0 45.5 1');
+-- a row a hair off, as sales of decimals leave one: put right, and nothing moved
+CALL prod('G2', 45.5, 45.4999999999998, NULL, NULL, 45.5);
+SELECT want('2. a hair off', cnt('G2', 45.5, 'g3') || ' ' || places('G2') || ' ' || moves('G2') || ' ' || (SELECT count(*) FROM product_batches WHERE product_id = 'G2'), 'false 45.5 0 45.5 45.5 0 1');
 -- a row below nothing (a first row is written raw by adjust_inventory_atomic)
 CALL prod('H', 0, -5, NULL, NULL, 0);
 SELECT want('2. below nothing', cnt('H', 10, 'h1'), 'false -5 15 10');
@@ -176,6 +186,38 @@ DO $$ DECLARE s uuid := '00000000-0000-0000-0000-0000000000b3'; r jsonb; BEGIN
 END $$;
 SQL
 echo "ok 2  the count is the result: up, down, to 0, no row, below 0, three places, a van, drifted, decimals, no warehouse; the same count again writes no movement"
+
+$PSQL <<'SQL'
+-- 3,000 products with decimals, sold from, then counted: the shop's total, the warehouse or the van
+DO $$ DECLARE i int; p text; n numeric; at text; a numeric; bad text; before text; dust int := 0; BEGIN
+  PERFORM setseed(0.619);
+  FOR i IN 1..3000 LOOP
+    p := 'U' || i;
+    a := round((random() * 900)::numeric, 1 + i % 3);
+    CALL prod(p, 0, a, CASE WHEN i % 3 = 0 THEN round((random() * 50)::numeric, 3) END, CASE WHEN i % 2 = 0 THEN round((random() * 50)::numeric, 2) END, a);
+    FOR k IN 1..12 LOOP
+      UPDATE inventory_balances SET quantity = GREATEST(0, quantity - round((random() * a / 6)::numeric, 3)) WHERE product_id = p;
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM inventory_balances WHERE product_id = p AND quantity::numeric <> round(quantity::numeric, 6)) THEN dust := dust + 1; END IF;
+    at := (ARRAY[NULL, 'W1', 'VAN'])[1 + i % 3];
+    n := round((100 + random() * 900)::numeric, i % 4);
+    PERFORM cnt(p, n, p, at);
+    SELECT concat_ws(' ', p, at, n, x.stock, x.here, x.total) INTO bad FROM (
+      SELECT stock, (SELECT sum(quantity)::numeric FROM inventory_balances b WHERE b.product_id = p) AS total,
+             (SELECT quantity::numeric FROM inventory_balances b WHERE b.product_id = p AND location_id = loc(COALESCE(at, 'W1'))) AS here FROM products WHERE id = p) x
+      WHERE x.stock <> x.total OR n <> CASE WHEN at IS NULL THEN x.stock ELSE x.here END;
+    IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL 2. not the count: %', bad; END IF;
+    before := pic(p) || (SELECT string_agg(ctid::text, ' ' ORDER BY id) FROM inventory_balances WHERE product_id = p);
+    PERFORM cnt(p, n, p || ' again', at);
+    IF pic(p) || (SELECT string_agg(ctid::text, ' ' ORDER BY id) FROM inventory_balances WHERE product_id = p) <> before THEN
+      RAISE EXCEPTION E'FAIL 2. a second count wrote something: %\n%\n%', p, before, pic(p); END IF;
+    DELETE FROM movement_log WHERE product_id = p;  -- its ids are a second and 5 hex digits: 3,000 in one transaction would clash
+  END LOOP;
+  IF dust < 300 THEN RAISE EXCEPTION 'FAIL 2. only % of the rows were a hair off: this proves little', dust; END IF;
+END $$;
+DELETE FROM products WHERE id LIKE 'U%';
+SQL
+echo "ok 2b 3,000 decimal counts of products a hair off or not: exactly the count, the total is the sum of the rows, and counting again writes nothing"
 
 $PSQL <<'SQL'
 -- the same product twice; one counted, one moved by the same difference as the stock screen does today
@@ -195,13 +237,13 @@ $PSQL <<'SQL'
 CREATE FUNCTION allrows() RETURNS text LANGUAGE sql AS $$
   SELECT md5((SELECT string_agg(pic(id), E'\n' ORDER BY id) FROM products) || (SELECT count(*) || ' ' FROM processed_ops) || (SELECT count(*) FROM inventory_locations)) $$;
 CALL prod('R', 60, 20, 10, 30, 60);  CALL prod('Rgone', 5, 5, NULL, NULL, 0);  UPDATE products SET deleted_at = now() WHERE id = 'Rgone';
-CALL prod('Rserv', 0, NULL, NULL, NULL, 0);  UPDATE products SET product_type = 'SERVICE' WHERE id = 'Rserv';
+CALL prod('Rnew', 50, NULL, NULL, NULL, 0);  CALL prod('Rserv', 0, NULL, NULL, NULL, 0);  UPDATE products SET product_type = 'SERVICE' WHERE id = 'Rserv';
 INSERT INTO products (id, tenant_id, name) VALUES ('Rother', '00000000-0000-0000-0000-0000000000b2', 'x');
 DO $$ DECLARE c record; h text; before text := allrows(); BEGIN
   FOR c IN SELECT * FROM (VALUES ('R', 39::numeric, 'k', NULL, 'COUNT_BELOW_OTHER_PLACES'), ('R', NULL, 'k', NULL, 'COUNT_INVALID'), ('R', -1, 'k', NULL, 'COUNT_INVALID'),
       ('R', 'NaN', 'k', NULL, 'COUNT_INVALID'), ('R', 'Infinity', 'k', NULL, 'COUNT_INVALID'), ('R', 5, NULL, NULL, 'OP_ID_MISSING'), ('R', 5, ' ', NULL, 'OP_ID_MISSING'),
       ('nope', 5, 'k', NULL, 'PRODUCT_NOT_FOUND'), (NULL, 5, 'k', NULL, 'PRODUCT_NOT_FOUND'), ('Rgone', 5, 'k', NULL, 'PRODUCT_NOT_FOUND'), ('Rother', 5, 'k', NULL, 'PRODUCT_NOT_FOUND'),
-      ('Rserv', 5, 'k', NULL, 'SERVICE_HAS_NO_STOCK'), ('R', 5, 'k', 'X', 'LOCATION_NOT_FOUND')) v(p, n, op, l, code) LOOP
+      ('Rserv', 5, 'k', NULL, 'SERVICE_HAS_NO_STOCK'), ('Rnew', 5, 'k', 'VAN', 'COUNT_MAIN_STORE_FIRST'), ('Rnew', 5, 'k', 'W2', 'COUNT_MAIN_STORE_FIRST'), ('R', 5, 'k', 'X', 'LOCATION_NOT_FOUND')) v(p, n, op, l, code) LOOP
     BEGIN
       PERFORM cnt(c.p, c.n, c.op, c.l);
       RAISE EXCEPTION 'FAIL 4. % % accepted', c.p, c.code;
@@ -227,9 +269,12 @@ DO $$ DECLARE c record; h text; before text := allrows(); BEGIN
   before := allrows();
   PERFORM want('4. resend after a sale', cnt('R', 45, 'k'), 'true 43');
   PERFORM want('4. resend writes nothing', allrows(), before);
+  -- one id for the whole stocktake: another product, or another place, is its own count
+  PERFORM want('4. the id, another product', cnt('Rnew', 45, 'k'), 'false 50 -5 45');
+  PERFORM want('4. the id, another place', cnt('R', 7, 'k', 'VAN'), 'false 30 -23 20');
 END $$;
 SQL
-echo "ok 4  13 refusals, another shop's caller and one with no shop: nothing written, id free; a resend after a sale is a duplicate and leaves the sale"
+echo "ok 4  15 refusals, another shop's caller and one with no shop: nothing written, id free; a resend after a sale is a duplicate and leaves the sale; one id serves many products and places"
 
 # race NAME FIRST SECOND: FIRST holds its rows for 1.5 s; SECOND must wait for it
 race() {
