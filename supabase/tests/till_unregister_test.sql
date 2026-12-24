@@ -129,6 +129,25 @@ BEGIN
   PERFORM pg_temp.eq('its status says so', public.till_status(d2) -> 'device' ->> 'kind', 'REMOVED');
   PERFORM pg_temp.eq('the other till is untouched', public.till_status(d1) -> 'device' ->> 'kind', 'DESKTOP');
 
+  -- its key is not given out any more, the other till's is
+  PERFORM pg_temp.as_user(u, 1);
+  PERFORM pg_temp.eq('no key given out', public.till_key_fetch(d2) ->> 'reason', 'not_found');
+  PERFORM pg_temp.eq('the other''s key', public.till_key_fetch(d1) ->> 'ok', 'true');
+
+  -- an entry sent from it is saved without its name, however the name came
+  FOREACH d IN ARRAY ARRAY[d1, d2] LOOP
+    PERFORM set_config('request.headers', jsonb_build_object('x-bookledger-device', d)::text, true);
+    INSERT INTO public.sales (id, tenant_id) VALUES ('H' || d, t);
+    INSERT INTO public.client_payments (id, tenant_id) VALUES (d, t);
+    PERFORM set_config('request.headers', '', true);
+    INSERT INTO public.sales (id, tenant_id, device_id) VALUES ('W' || d, t, d);
+  END LOOP;
+  PERFORM pg_temp.eq('entries of the till that stayed', (SELECT count(*) FROM public.sales WHERE tenant_id = t AND device_id = d1)
+    + (SELECT count(*) FROM public.client_payments WHERE tenant_id = t AND device_id = d1), 3::bigint);
+  PERFORM pg_temp.eq('entries of the removed one are saved', (SELECT count(*) FROM public.sales WHERE id IN ('H' || d2, 'W' || d2) AND device_id IS NULL)
+    + (SELECT count(*) FROM public.client_payments WHERE id = d2 AND device_id IS NULL), 3::bigint);
+
+  PERFORM pg_temp.as_user(s);
   -- the prefix is never given out again
   d := gen_random_uuid();
   PERFORM pg_temp.eq('the next PC', public.till_register(d) ->> 'prefix', 'C3');
@@ -140,6 +159,7 @@ BEGIN
   PERFORM pg_temp.eq('log', (SELECT string_agg(DISTINCT outcome, ',' ORDER BY outcome) FROM public._till_key_escrow_log WHERE tenant_id = t AND action = 'unregister'),
                      'not_a_till,not_owner,ok,reauth_required');
   IF has_function_privilege('anon', 'public.till_unregister(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.request_device_id(uuid)', 'EXECUTE')
      OR has_table_privilege('authenticated', 'public._shop_devices', 'SELECT') THEN
     RAISE EXCEPTION 'FAIL: grants too wide';
   END IF;

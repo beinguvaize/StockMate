@@ -29,6 +29,14 @@
 --     register_device, till_register       DEVICE_INVALID (never revived)
 --     till_status                          device.kind = 'REMOVED'
 --   So process_sale and the others stay byte for byte as they are.
+--   till_key_fetch gives out only keys that are not revoked, and the removal
+--   revokes them: not_found.
+--
+-- TWO FUNCTIONS ARE CHANGED, by one condition each: request_device_id and
+--   tg_entry_device_id (20270121). They write on a bill or a payment from
+--   which device it came. A removed one is no longer named: the entry is saved
+--   as before, with that column empty. (So a bill made on it is not put on the
+--   list of bills made on an expired pass, 20270124, either.)
 --
 -- WHAT IT DOES NOT END
 --   The sign-in on that PC belongs to a person, not to the PC. It keeps that
@@ -73,6 +81,17 @@ BEGIN
                  OR pg_get_functiondef(to_regprocedure('public.' || f)) !~ 'kind = ''DESKTOP''')
      OR pg_get_functiondef('public.register_device(uuid,text,text)'::regprocedure) !~ 'v_row\.kind <> v_kind' THEN
     RAISE EXCEPTION 'a function no longer checks the kind of the device: a removed till would still be let in';
+  END IF;
+  -- the spare key of a removed till is only out of reach while this reads unrevoked keys
+  IF to_regprocedure('public.till_key_fetch(uuid)') IS NULL
+     OR pg_get_functiondef(to_regprocedure('public.till_key_fetch(uuid)')) !~ 'device_id = p_device_id AND revoked_at IS NULL' THEN
+    RAISE EXCEPTION 'till_key_fetch no longer leaves out revoked keys: the key of a removed till would still be given out';
+  END IF;
+  -- the two functions replaced below, as they are on production (24 Dec 2026)
+  IF (SELECT count(*) FROM (VALUES ('request_device_id(uuid)', '5ba817bdd24ea6a87aff1c611fc03912'),
+                                   ('tg_entry_device_id()', '2d41293f16a6e7a0fb4800dc449b7eb8')) AS v(f, body)
+       WHERE md5((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.' || v.f))) = v.body) <> 2 THEN
+    RAISE EXCEPTION 'request_device_id or tg_entry_device_id is not the body this was written against: re-read it before applying';
   END IF;
 END
 $chk$;
@@ -149,5 +168,57 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.till_unregister(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.till_unregister(uuid) TO authenticated, service_role;
+
+-- The bodies of 20270121 with one condition more each. CREATE OR REPLACE keeps
+-- the grants (nobody may call them) and the triggers.
+CREATE OR REPLACE FUNCTION public.request_device_id(p_tenant_id uuid)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_raw text := NULLIF(current_setting('request.headers', true), '');
+  v_id  text;
+BEGIN
+  IF v_raw IS NULL OR p_tenant_id IS NULL THEN RETURN NULL; END IF;
+  -- Never raises: request.headers that is not a JSON object means "no device".
+  BEGIN
+    v_id := lower(v_raw::jsonb ->> 'x-bookledger-device');
+  EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+  END;
+  IF v_id IS NULL OR v_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN NULL;
+  END IF;
+  RETURN (SELECT d.device_id FROM public._shop_devices d
+           WHERE d.tenant_id = p_tenant_id AND d.device_id = v_id::uuid AND d.kind <> 'REMOVED');
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.tg_entry_device_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF public.is_restoring() THEN RETURN NEW; END IF;
+  -- SECURITY DEFINER and never raising: see the header.
+  BEGIN
+    IF NEW.device_id IS NULL THEN
+      NEW.device_id := public.request_device_id(NEW.tenant_id);
+    ELSIF NOT EXISTS (SELECT 1 FROM public._shop_devices
+                       WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id AND kind <> 'REMOVED') THEN
+      -- a client that writes the column itself may only name its shop's devices
+      NEW.device_id := NULL;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'tg_entry_device_id: % % saved without a device (% %)', TG_TABLE_NAME, NEW.id, SQLSTATE, SQLERRM;
+    NEW.device_id := NULL;
+  END;
+  RETURN NEW;
+END
+$function$;
 
 NOTIFY pgrst, 'reload schema';

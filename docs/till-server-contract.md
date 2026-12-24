@@ -117,6 +117,8 @@ factor.
   device of this shop.
 
 Afterwards its bills, shifts and key are refused as from an unknown till,
+`till_key_fetch` answers `not_found`, an entry sent with its device header is
+saved with `device_id` empty,
 `till_register` raises `DEVICE_INVALID`, `till_status` gives
 `device.kind = "REMOVED"`, and its prefix is never handed out again. The same
 PC can be linked again only as a new device.
