@@ -135,7 +135,12 @@ fn no_figure_from_half_a_table() {
     assert_eq!(pl(&t.s, from, to).unwrap(), Figure::NotAllowed(vec!["sales"]));
     assert_eq!(day(&t.s, TODAY).unwrap(), Figure::NotAllowed(vec!["sales"]));
     save_mark(&mut t.s, "sales", &here).unwrap();
-    assert!(matches!(pl(&t.s, from, to).unwrap(), Figure::Ready { as_of, .. } if as_of.contains("T09")), "the oldest of its tables");
+    assert!(matches!(pl(&t.s, from, to).unwrap(), Figure::Ready { as_of, one_round: false, .. } if as_of.contains("T09")), "the oldest of its tables, and the others are ahead");
+    for name in ["sales", "sales_returns", "expenses", "business_profile"] {
+        let here = t.here(name, "2026-12-24T11:00:00+00:00");
+        save_mark(&mut t.s, name, &here).unwrap();
+    }
+    assert!(matches!(pl(&t.s, from, to).unwrap(), Figure::Ready { as_of, one_round: true, .. } if as_of.contains("T11")));
     t.s.set_setting(FIRST_DAY, "2025-03-31").unwrap();
     assert_eq!(pl(&t.s, (2025, 3, 1), to).unwrap(), Figure::TooOld { first_day: "2025-03-31".into() });
     assert!(matches!(pl(&t.s, (2025, 4, 1), to).unwrap(), Figure::Ready { .. }));

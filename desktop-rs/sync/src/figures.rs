@@ -4,6 +4,12 @@
 //! is the one the server would have given at `as_of`. It is given only if all of its tables are
 //! here to the last row, and the reason if not: a sum of half a table looks like any other.
 //!
+//! Each table is of one moment, but two tables may be of two. While a round goes on, bills may be
+//! ahead of returns: profit is then the sum of two times, which the server never had. So a figure
+//! says if its tables are of one round (`one_round`). A screen keeps the last one that was, and
+//! shows another only if it has none. Tables of one round are still seconds apart: a bill and its
+//! return both made in between can be here by half until the next round.
+//!
 //! What this PC has not sent yet, or what has not come back, is told beside it ([`Unsent`]) and
 //! is not in the figure. The cost of such a bill is worked out by the server when it arrives, so
 //! there is no profit for it here.
@@ -21,6 +27,8 @@ pub enum Figure<T> {
         value: T,
         /// Server time (ISO) up to which all of it is known.
         as_of: String,
+        /// All of its tables are of the same round. If not, better the last figure that was.
+        one_round: bool,
         /// Rows that could not be kept (`shop::left_out`) and may be missing here.
         left_out: i64,
         unsent: Unsent,
@@ -108,7 +116,7 @@ fn figure<T>(s: &SqlStore, from: Date, to: Date, work: impl FnOnce(&Look) -> Res
         return Ok(Figure::TooOld { first_day });
     }
     Ok(match done.value {
-        Ok((value, unsent)) => Figure::Ready { value, as_of: done.as_of.unwrap_or_default(), left_out: done.left_out, unsent },
+        Ok((value, unsent)) => Figure::Ready { value, as_of: done.as_of.unwrap_or_default(), one_round: done.one_round, left_out: done.left_out, unsent },
         Err(why) => Figure::Unreadable(why),
     })
 }
