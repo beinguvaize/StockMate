@@ -51,3 +51,45 @@ describe('text beside a number that may be a contact person', () => {
     expect(personIn(t)).toBe('');
   });
 });
+
+describe('words that are never a contact person', () => {
+  it.each(['NA', 'N/A', 'n.a.', 'nil', 'None', 'NULL', '-', 'M/s.', 'Mr', 'Mr.', 'Mrs', 'Dr.', 'Shri', 'Messrs', 'M/s. Asha & Co'])('%j', (t) => {
+    expect(personIn(t)).toBe('');
+  });
+  it('a title with a name stays whole', () => {
+    expect(personIn('Mr. Ravi')).toBe('Mr. Ravi');
+    expect(personIn('Dr Nair')).toBe('Dr Nair');
+  });
+});
+
+describe('an STD number is one number, not a date and a time', () => {
+  const planned = (cell) => planPhones([{ phone: cell }], [{ Contact: cell }], ['Contact'], { Contact: 'phone' }).rows[0].phone;
+  it.each(['05-12-2026 930', '01-12-2026 1030', '09-12-2026 930', '9-12-2026 0930', '24.12.2026 930'])('%j is not a phone', (cell) => {
+    expect(planned(cell)).toBe('');
+  });
+  it.each(['0484-234 5678', '(0484) 2345678', '04842345678', '080 2345 6789'])('%j is', (cell) => {
+    expect(planned(cell)).toBe(cell);
+  });
+});
+
+describe('a date written without marks', () => {
+  it('is not kept as a number with an STD code', () => {
+    const rows = planPhones([{ phone: '06122026 930' }], [{ Contact: '06122026 930' }], ['Contact'], { Contact: 'phone' }).rows;
+    expect(rows[0].phone).toBe('');
+  });
+});
+
+describe('a firm in the Contact Person column', () => {
+  const planned = (person, cell) => planPhones(
+    [{ phone: cell }], [{ Contact: cell, 'Contact Person': person }],
+    ['Contact', 'Contact Person'], { Contact: 'phone' },
+  );
+  it.each(['M/s. Bala', 'M/S Bala Stores', 'Messrs Bala', '(M/s. Bala)'])('%j is not the contact person', (firm) => {
+    const { rows, people } = planned(firm, '9000000001');
+    expect(rows[0].contact).toBeUndefined();
+    expect(people).toEqual([]);
+  });
+  it('the name beside the number is used instead', () => {
+    expect(planned('M/s. Bala', 'Ravi 9000000001').rows[0].contact).toBe('Ravi');
+  });
+});
