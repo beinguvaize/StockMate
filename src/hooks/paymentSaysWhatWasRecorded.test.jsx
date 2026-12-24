@@ -23,7 +23,7 @@ vi.mock('../lib/supabase', () => ({
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
 
-let dom; let root; let act; let M; let hook; let toasts; let actions;
+let dom; let root; let act; let M; let toasts; const seen = {};
 const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.childNodes || []) walk(c, pred, out); return out; };
 const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
 const box = () => walk(dom.document.body, (n) => n.getAttribute?.('id') === 'settle-amt')[0];
@@ -46,15 +46,16 @@ const BILL = { id: 'SAL-1', tenant_id: T, shopId: 'c1', date: '2026-12-10', crea
 const WALKIN = { ...BILL, shopId: null, paymentMethod: 'CASH' };
 const notify = (...a) => toasts.push(a);
 function Screen() {
-  hook = M.useSales(T, { plan: 'PRO' });
-  actions = M.useInvoiceActions({ recordInvoicePayment: hook.recordInvoicePayment, notify });
+  const hook = M.useSales(T, { plan: 'PRO' });
+  const actions = M.useInvoiceActions({ recordInvoicePayment: hook.recordInvoicePayment, notify });
+  React.useEffect(() => { seen.sales = hook.sales; seen.actions = actions; });
   return hook.sales.length ? <M.MemoryRouter><M.InvoiceList sales={hook.sales} clients={[]} onSettle={hook.settleSale} initialDetailId="SAL-1" /></M.MemoryRouter> : null;
 }
 const open = async (bill) => {
   server.sales = [bill];
   await act(async () => { root.render(null); });
   await act(async () => { root.render(<Screen />); });
-  await vi.waitFor(async () => { await act(async () => {}); expect(hook.sales).toHaveLength(1); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(seen.sales).toHaveLength(1); });
 };
 const settle = async (bill, amount, answer) => {
   await open(bill);
@@ -97,7 +98,7 @@ describe('Invoices, Record payment', () => {
     await open(bill);
     server.answer = answer;
     let res;
-    await act(async () => { res = await actions.recordPayment({ ...INV, client_id: bill.shopId }, amount); });
+    await act(async () => { res = await seen.actions.recordPayment({ ...INV, client_id: bill.shopId }, amount); });
     expect(res.ok).toBe(true);
     return toasts;
   };
