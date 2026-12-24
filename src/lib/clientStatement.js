@@ -125,21 +125,33 @@ export function buildClientStatement({
     }
     return events
       .filter((e) => num(e.amount) !== 0)
-      .map((e, i) => ({
-        id: `${saleId}-rcpt-${e.id ?? i}`,
-        date: String(e.date || fallbackDate).slice(0, 10),
-        created_at: e.created_at || createdAt,
-        // A later collection is a different event from money taken at the till,
-        // and saying so is the point of dating it separately.
-        // A collection recorded before every collection became a receipt
-        // (20270132) lives on the bill itself, so it has no menu: say so.
-        description: String(e.note || '').startsWith('Collection')
-          ? `${label} — collected later (saved on the bill)`
-          : label,
-        debit: 0,
-        credit: num(e.amount),
-        type: 'PAYMENT',
-      }));
+      .map((e, i) => {
+        // OUT on a sale takes money back off the bill (reverse_sale_collection,
+        // 20270230): the client owes it again. It reads as a NEGATIVE in the
+        // Received column, not as a bill: Billed stays what was bought and
+        // Received is what was really kept, and both columns still tie to the
+        // balance (balance = debit - credit).
+        const out = String(e.direction || 'IN').toUpperCase() === 'OUT';
+        const note = String(e.note || '');
+        return {
+          id: `${saleId}-rcpt-${e.id ?? i}`,
+          date: String(e.date || fallbackDate).slice(0, 10),
+          created_at: e.created_at || createdAt,
+          // A later collection is a different event from money taken at the till,
+          // and saying so is the point of dating it separately.
+          // A collection recorded before every collection became a receipt
+          // (20270132) lives on the bill itself, so it has no menu: say so.
+          description: out
+            ? `${label} — ${note === 'Collection reversed' ? 'collection reversed' : 'money taken back'}`
+            : note.startsWith('Collection')
+              ? `${label} — collected later (saved on the bill)`
+              : label,
+          debit: 0,
+          credit: out ? -num(e.amount) : num(e.amount),
+          type: 'PAYMENT',
+          ...(out ? { reversal: true } : {}),
+        };
+      });
   };
 
   /**
@@ -428,6 +440,8 @@ export function runningTotalOfShown(rows = [], kind = 'PAYMENT') {
   const byId = new Map();
   let total = 0;
   for (const r of rows) {
+    // A reversed collection is a negative credit, so it takes its money back
+    // off "paid so far" by itself.
     total += Number(r?.[field] || 0);
     byId.set(r?.id, total);
   }

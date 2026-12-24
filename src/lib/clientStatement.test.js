@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildClientStatement, closingBalance, parseItems, runningTotalOfShown } from './clientStatement';
+import { ledgerWindow } from './clientView';
 
 /**
  * THOLIKUZHI VEG SHOP, exactly as production holds it on 7 Aug 2026.
@@ -563,5 +564,49 @@ describe('a collection is one receipt (allocated_to)', () => {
     const later = [...counter, { ref_type: 'SALE', ref_id: 'SAL-B1', id: 'ATX-2', date: '2026-11-04', amount: 60, note: 'Collection on sale' }];
     const rows = buildClientStatement({ client: cl, sales: [bills[0]], saleReceipts: later, includeSettled: true });
     expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
+  });
+});
+
+describe('a later collection reversed (reverse_sale_collection, 20270230)', () => {
+  // Tester's case: bill 1,000, 400 at the till, 600 recorded as collected
+  // later, 540 of it reversed (60 really came). Paid is now 460: 540 owed.
+  const client = { id: 'CLI-R', name: 'Test client' };
+  const sale = {
+    id: 'SAL-R1', shopId: 'CLI-R', date: '2026-12-10',
+    paymentMethod: 'CASH', paymentStatus: 'PARTIAL',
+    totalAmount: 1000, paidAmount: 460, items: [],
+  };
+  const receipts = [
+    { id: 'ATX-T', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-10', direction: 'IN', amount: 400, note: 'POS sale' },
+    { id: 'ATX-C', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-12', direction: 'IN', amount: 600, note: 'Collection on sale' },
+    { id: 'ATX-V', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-17', direction: 'OUT', amount: 540, note: 'Collection reversed' },
+  ];
+
+  it('closes at +540 owed, not -540', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    expect(closingBalance(rows)).toBe(540);
+  });
+
+  it('shows the reversal as its own row: a negative in Received, never in Billed', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    const rev = rows.find(r => r.date === '2026-12-17');
+    expect([rev.debit, rev.credit, rev.type, rev.reversal]).toEqual([0, -540, 'PAYMENT', true]);
+    expect(rev.description).toMatch(/collection reversed/i);
+    expect(rev.description).not.toMatch(/collected later/i);
+  });
+
+  it('the payments filter totals what was really paid: 460', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    expect(runningTotalOfShown(rows.filter(r => r.type === 'PAYMENT'), 'PAYMENT').total).toBe(460);
+  });
+
+  it('the columns tie: Billed is what was bought, Received what was kept, their gap the balance', () => {
+    // Invoice-backed shape the Tester saw: Billed 1,200 against 1,000 bought.
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    const w = ledgerWindow(rows);
+    expect(w.credit).toBe(460);
+    expect(rows.filter(r => r.type !== 'PAYMENT').every(r => r.debit >= 0)).toBe(true);
+    expect(rows.reduce((t, r) => t + r.debit, 0)).toBe(rows.filter(r => r.type !== 'PAYMENT').reduce((t, r) => t + r.debit, 0));
+    expect(w.debit - w.credit).toBe(closingBalance(rows));
   });
 });
