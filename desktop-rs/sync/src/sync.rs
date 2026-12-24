@@ -721,8 +721,7 @@ impl Worker {
     async fn shop_slice(&mut self) -> Result<(), Burst> {
         let token = self.token().await?;
         let tenant = self.link.tenant_id.clone();
-        let today = crate::clock::Stamp::from_unix(now_unix(), self.spec.offset_minutes);
-        let r = self.shop.slice(&self.api, &token, &mut self.store, &tenant, self.spec.knobs.page, &today).await;
+        let r = self.shop.slice(&self.api, &token, &mut self.store, &tenant, self.spec.knobs.page, self.spec.offset_minutes).await;
         self.shop_stop(r.as_ref().err());
         match r {
             Ok(Slice::More) => Ok(()),

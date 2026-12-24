@@ -6,7 +6,8 @@
 //! on from, so a stop, a kill or a lost connection costs one page. One table that cannot be read
 //! does not keep the others from being read.
 //!
-//! All times to compare are the server's. This PC's clock only says which financial years stay.
+//! All times are the server's, also the day that says which financial years stay. This PC's clock is
+//! not asked: one that ran ahead for a moment would throw the bills away.
 
 use crate::api::Api;
 use crate::clock::Stamp;
@@ -25,6 +26,8 @@ const SHORTEST: usize = 20;
 const WITH_LINES: usize = 200;
 /// Documents whose lines are asked for in one request (their ids are in the address).
 const DOCS: usize = 100;
+/// Rows that are left out and named one by one.
+const NAMED: usize = 10;
 /// The server forgets deletions after 14 days. Away for longer than this: read whole.
 const DELETIONS_KEPT: i64 = 13 * 86_400;
 /// The mark of the deletions, beside those of the tables.
@@ -36,7 +39,7 @@ const FIRST_DAY: &str = "shop_first_day";
 pub enum Slice {
     /// There is more to do now.
     More,
-    /// The round is done. `problems`: tables that could not be read, and why.
+    /// The round is done. `problems`: tables that could not be read and rows that are left out, and why.
     Done { problems: Vec<String> },
 }
 
@@ -87,15 +90,16 @@ fn in_list(ids: &[&str]) -> String {
 fn page_filter(t: &Table, m: &Mark, first_day: &str) -> String {
     let quoted = |i: &str| i.replace('\\', "\\\\").replace('"', "\\\"");
     let from = m.since.as_deref().unwrap_or(EPOCH);
-    let place = match &m.cursor {
-        _ if m.whole == Whole::Reading => format!("id.gt.\"{}\"", quoted(m.cursor.as_ref().map_or("", |c| &c.1))),
-        Some((u, i)) => format!("or(updated_at.gt.\"{u}\",and(updated_at.eq.\"{u}\",id.gt.\"{}\"))", quoted(i)),
-        None => format!("updated_at.gt.\"{from}\""),
+    let place = match (&m.cursor, m.whole == Whole::Reading) {
+        // No id to go on from: not `gt.""`, a uuid cannot be compared with that.
+        (None, true) => None,
+        (Some((_, i)), true) => Some(format!("id.gt.\"{}\"", quoted(i))),
+        (Some((u, i)), false) => Some(format!("or(updated_at.gt.\"{u}\",and(updated_at.eq.\"{u}\",id.gt.\"{}\"))", quoted(i))),
+        (None, false) => Some(format!("updated_at.gt.\"{from}\"")),
     };
-    match t.day.filter(|_| m.whole == Whole::Reading) {
-        None => format!("and={}", enc(&format!("({place})"))),
-        Some(day) => format!("and={}", enc(&format!("({place},or({day}.gte.{first_day},{day}.is.null))"))),
-    }
+    let day = t.day.filter(|_| m.whole == Whole::Reading).map(|day| format!("or({day}.gte.{first_day},{day}.is.null)"));
+    let all: Vec<String> = place.into_iter().chain(day).collect();
+    if all.is_empty() { String::new() } else { format!("&and={}", enc(&format!("({})", all.join(",")))) }
 }
 
 /// Is this document from before the first day that is kept?
@@ -106,8 +110,8 @@ fn too_old(t: &Table, row: &Value, first_day: &str) -> bool {
 impl ShopCopy {
     /// Does one step. After a lost answer the next call does the same step again. After a stop of
     /// the till a new round begins and goes on where the saved marks say.
-    pub async fn slice(&mut self, api: &Api, token: &str, store: &mut SqlStore, tenant: &str, page: usize, today: &Stamp) -> Result<Slice, PullError> {
-        let r = self.step(api, token, store, tenant, (page.min(MOST_ROWS) >> self.halved).max(SHORTEST.min(page)), today).await;
+    pub async fn slice(&mut self, api: &Api, token: &str, store: &mut SqlStore, tenant: &str, page: usize, offset_minutes: i64) -> Result<Slice, PullError> {
+        let r = self.step(api, token, store, tenant, (page.min(MOST_ROWS) >> self.halved).max(SHORTEST.min(page)), offset_minutes).await;
         self.halved = match &r {
             Ok(_) => self.halved.saturating_sub(1),
             Err(PullError::Transport(_)) => (self.halved + 1).min(5),
@@ -116,10 +120,10 @@ impl ShopCopy {
         r
     }
 
-    async fn step(&mut self, api: &Api, token: &str, store: &mut SqlStore, tenant: &str, page: usize, today: &Stamp) -> Result<Slice, PullError> {
+    async fn step(&mut self, api: &Api, token: &str, store: &mut SqlStore, tenant: &str, page: usize, offset_minutes: i64) -> Result<Slice, PullError> {
         let mut round = match self.round.take() {
             Some(r) => r,
-            None => begin(api, token, store, tenant, today).await?,
+            None => begin(api, token, store, tenant, offset_minutes).await?,
         };
         if let Some(t) = round.queue.front().copied() {
             let page = if t.lines.is_some() { page.min(WITH_LINES) } else { page };
@@ -147,11 +151,17 @@ impl ShopCopy {
                 return Err(e);
             }
         }
+        // Said every round, not only when the row comes.
+        let out = shop::left_out(store).map_err(db)?;
+        round.problems.extend(out.iter().take(NAMED).map(|(table, id, why)| format!("{table} {id} is left out: {why}")));
+        if out.len() > NAMED {
+            round.problems.push(format!("{} more rows are left out", out.len() - NAMED));
+        }
         Ok(Slice::Done { problems: round.problems })
     }
 }
 
-async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, today: &Stamp) -> Result<Round, PullError> {
+async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offset_minutes: i64) -> Result<Round, PullError> {
     let mut since = Map::new();
     let mut marks = Vec::new();
     for t in TABLES {
@@ -167,9 +177,10 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, today
     // A restore puts rows back as they were and takes newer ones away. Nothing marks that.
     let restored = text(&probe, "restored_at").to_string();
     let is_restored = store.setting(RESTORED).is_some_and(|was| was != restored);
-    // In a new financial year the first day moves on: older rows go with the next whole read.
-    let first_day = shop::first_day(today);
-    let new_year = store.setting(FIRST_DAY).is_some_and(|was| was < first_day);
+    // In a new financial year the first day moves on: older rows go with the next whole read. If
+    // it was ever wrong the other way, rows are missing: any other day is a reason to read.
+    let first_day = shop::first_day(&Stamp::from_unix(now, offset_minutes));
+    let new_year = store.setting(FIRST_DAY).is_some_and(|was| was != first_day);
 
     let next = iso(now - OVERLAP_SECS, 0);
     // From the first read on: a row that was read and then deleted must not stay.
@@ -184,7 +195,8 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, today
         .filter(|(t, m)| {
             let never = m.since.is_none() && m.whole == Whole::No;
             let stale = m.whole == Whole::No && t.whole_every.is_some_and(|every| m.whole_unix.is_none_or(|w| now - w >= every || w > now));
-            never || is_restored || stale || (new_year && t.day.is_some()) || (t.deletions && forgotten(m))
+            // asked again every round: a right that is given later brings the old rows too
+            never || m.denied || is_restored || stale || (new_year && t.day.is_some()) || (t.deletions && forgotten(m))
         })
         .map(|(t, _)| *t)
         .collect();
@@ -214,17 +226,29 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
     let select = enc(&shop::columns(store, t.name).map_err(db)?.join(","));
     let filter = page_filter(t, &m, &round.first_day);
     let order = if m.whole == Whole::Reading { "id.asc" } else { "updated_at.asc,id.asc" };
-    let q = format!("{}?select={select}&tenant_id=eq.{}&{filter}&order={order}&limit={page}", t.name, enc(tenant));
-    // Once, with the first page: counting is work for the server.
-    let (reply, total) = if m.whole == Whole::Reading && m.cursor.is_none() { api.get_counted(token, &q).await } else { (api.get(token, &q).await, m.total) };
+    let q = format!("{}?select={select}&tenant_id=eq.{}{filter}&order={order}&limit={page}", t.name, enc(tenant));
+    // Counting is work for the server. A whole read is counted once, with its first page; changes
+    // are few, and what is still to come is counted with each page.
+    let whole = m.whole == Whole::Reading;
+    let (reply, counted) = if !whole || m.cursor.is_none() { api.get_counted(token, &q).await } else { (api.get(token, &q).await, None) };
     let rows = rows_of(answer(reply)?)?;
-    let seen = m.seen + rows.len() as i64;
+    let n = rows.len() as i64;
+    let seen = m.seen + n;
+    let total = if whole { counted.or(m.total) } else { m.total };
+    if rows.is_empty() && m.cursor.is_none() && t.probed && denied(api, token, tenant, t).await? {
+        // Nothing is removed, and what is here is not called complete.
+        shop::save_mark(store, t.name, &Mark { whole: Whole::No, denied: true, ..m }).map_err(db)?;
+        return Ok(true);
+    }
     let (old, keep): (Vec<Value>, Vec<Value>) = rows.iter().cloned().partition(|r| too_old(t, r, &round.first_day));
     let lines = match &t.lines {
         Some(l) => read_lines(api, token, store, tenant, l, &keep).await?,
         None => Vec::new(),
     };
-    let end = rows.len() < page;
+    // The server may give fewer rows than were asked for (its own limit), so a short answer is the
+    // end only if the count agrees. If not, or without a count, an empty one is.
+    let all_seen = if whole { total.is_some_and(|all| seen >= all) } else { counted.is_some_and(|left| n >= left) };
+    let end = rows.is_empty() || (rows.len() < page && all_seen);
     let next = if end {
         Mark {
             // a whole read may have begun many rounds ago
@@ -235,10 +259,11 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
             whole_unix: m.whole_unix,
             seen,
             total,
+            denied: false,
         }
     } else {
         let last = &rows[rows.len() - 1];
-        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, ..m }
+        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, denied: false, ..m }
     };
     let sweeping = next.whole == Whole::Sweeping;
     // first: a stop between the two reads this page again
@@ -257,6 +282,7 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
 async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'static Table, m: Mark, round: &Round) -> Result<bool, PullError> {
     let ids = shop::unseen(store, t, m.gen, DOCS).map_err(db)?;
     if ids.is_empty() {
+        shop::forget_left_out(store, t, m.gen).map_err(db)?;
         // Begun in an earlier round: what changed since then is still to be read, now.
         let read = m.whole_unix.is_some_and(|began| began >= round.now);
         shop::save_mark(store, t.name, &Mark { whole: Whole::No, ..m }).map_err(db)?;
@@ -276,9 +302,34 @@ async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'
 
 /// Which of these rows (at most `DOCS`) the server has.
 async fn there(api: &Api, token: &str, tenant: &str, t: &Table, ids: &[String], and: &str) -> Result<Vec<String>, PullError> {
-    let ask: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let q = format!("{}?select=id&tenant_id=eq.{}&id=in.{}{and}&limit={MOST_ROWS}", t.name, enc(tenant), in_list(&ask));
-    Ok(rows_of(answer(api.get(token, &q).await)?)?.iter().map(|r| text(r, "id").to_string()).collect())
+    let mut found: Vec<String> = Vec::new();
+    loop {
+        let ask: Vec<&str> = ids.iter().filter(|i| !found.contains(i)).map(String::as_str).collect();
+        if ask.is_empty() {
+            return Ok(found);
+        }
+        let q = format!("{}?select=id&tenant_id=eq.{}&id=in.{}{and}&limit={MOST_ROWS}", t.name, enc(tenant), in_list(&ask));
+        let (reply, counted) = api.get_counted(token, &q).await;
+        let rows = rows_of(answer(reply)?)?;
+        found.extend(rows.iter().map(|r| text(r, "id").to_string()));
+        // What is not found is removed here, so the answer must be all of it.
+        if rows.is_empty() || counted.is_some_and(|all| rows.len() as i64 >= all) {
+            return Ok(found);
+        }
+    }
+}
+
+/// No rows came. Does the server have some, that this login may not read? It says so with no
+/// error. The probe counts all rows, whoever asks (at the time of writing no table of the shop
+/// has such a rule for a role).
+async fn denied(api: &Api, token: &str, tenant: &str, t: &Table) -> Result<bool, PullError> {
+    let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{{}:{}}}}}", js(tenant), js(t.name), js(EPOCH))).await)?;
+    if probe.pointer(&format!("/t/{}/c", t.name)).and_then(Value::as_i64).unwrap_or(0) == 0 {
+        return Ok(false);
+    }
+    // they may all be from before the first day
+    let any = rows_of(answer(api.get(token, &format!("{}?select=id&tenant_id=eq.{}&limit=1", t.name, enc(tenant))).await)?)?;
+    Ok(any.is_empty())
 }
 
 /// All lines of these documents.
@@ -291,11 +342,12 @@ async fn read_lines(api: &Api, token: &str, store: &SqlStore, tenant: &str, l: &
         loop {
             let place = if after.is_empty() { String::new() } else { format!("&id=gt.{}", enc(&after)) };
             let q = format!("{}?select={select}&tenant_id=eq.{}&{}=in.{}{place}&order=id.asc&limit={MOST_ROWS}", l.name, enc(tenant), l.of, in_list(some));
-            let rows = rows_of(answer(api.get(token, &q).await)?)?;
-            let n = rows.len();
+            let (reply, counted) = api.get_counted(token, &q).await;
+            let rows = rows_of(answer(reply)?)?;
+            let end = rows.is_empty() || counted.is_some_and(|left| rows.len() as i64 >= left);
             after = rows.last().map(|r| text(r, "id").to_string()).unwrap_or_default();
             all.extend(rows);
-            if n < MOST_ROWS {
+            if end {
                 break;
             }
         }

@@ -747,7 +747,13 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
     let a = r.start(&p);
     until("the next copy", || has_made(&a, &r));
     assert!(r.parts().is_empty() && r.copies().len() <= MOST);
-    assert!(copies(&p.dir, &p.src, &r.folder(), true).unwrap().iter().all(|c| c.state.is_ok()));
+    // Windows lets nobody read the list while that backup still tidies up after its copy
+    let all = std::cell::RefCell::new(Err(BackupFail::Busy));
+    until("the list is free", || {
+        *all.borrow_mut() = copies(&p.dir, &p.src, &r.folder(), true);
+        !matches!(*all.borrow(), Err(BackupFail::Busy))
+    });
+    assert!(all.into_inner().unwrap().iter().all(|c| c.state.is_ok()));
 }
 
 // ---- a real drive ----

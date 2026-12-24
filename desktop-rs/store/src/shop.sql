@@ -17,8 +17,12 @@ CREATE TABLE shop_marks (
   seen       INTEGER NOT NULL DEFAULT 0,
   total      INTEGER,
   -- server time when the last whole read began
-  whole_unix INTEGER
+  whole_unix INTEGER,
+  -- the server has rows, and gives this login none
+  denied     INTEGER NOT NULL DEFAULT 0
 );
+-- Rows with a value that cannot be kept (`gen` as in the tables): what is worked out is not complete.
+CREATE TABLE shop_left_out (tbl TEXT NOT NULL, id TEXT NOT NULL, gen INTEGER NOT NULL, why TEXT NOT NULL, PRIMARY KEY (tbl, id));
 CREATE TABLE shop_business_profile (id TEXT PRIMARY KEY NOT NULL, "name" TEXT, "address" TEXT, "phone" TEXT,
   "email" TEXT, "website" TEXT, "country" TEXT, "currency" TEXT, "currencySymbol" TEXT, "taxId" TEXT,
   "lowStockThreshold" DEC_INT, "pan_no" TEXT, "bank_name" TEXT, "account_no" TEXT, "ifsc_code" TEXT, "upi_id" TEXT,

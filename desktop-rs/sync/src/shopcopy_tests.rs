@@ -18,7 +18,6 @@ struct Shop {
     rt: tokio::runtime::Runtime,
     copy: ShopCopy,
     page: usize,
-    today: Stamp,
     dir: std::path::PathBuf,
 }
 
@@ -33,6 +32,13 @@ fn shop(name: &str) -> Shop {
     let _ = std::fs::remove_dir_all(&dir);
     let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
     let m = Mock::start(11);
+    // Not this PC's day. What the mock began with is from before.
+    m.with(|s| {
+        s.set_time(Stamp::civil(2026, 12, 23, 12, 0, 330).unix);
+        for x in ["business_profile", "inventory_locations"] {
+            s.table_mut(x).iter_mut().for_each(|r| r["updated_at"] = json!("2026-01-01T00:00:00+00:00"));
+        }
+    });
     let cfg = crate::config::Config::new(&m.url, ANON).unwrap();
     let api = Api::new(&cfg, "dddddddd-0000-4000-8000-000000000001", Duration::from_secs(5)).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -41,12 +47,25 @@ fn shop(name: &str) -> Shop {
         auth.sign_in(&api, EMAIL, PASSWORD).await.unwrap();
         auth.token(&api).await.unwrap()
     });
-    Shop { m, s, api, token, rt, copy: ShopCopy::default(), page: 7, today: Stamp::civil(2026, 12, 23, 12, 0, 330), dir }
+    Shop { m, s, api, token, rt, copy: ShopCopy::default(), page: 7, dir }
 }
 
 impl Shop {
     fn slice(&mut self) -> Result<Slice, PullError> {
-        self.rt.block_on(self.copy.slice(&self.api, &self.token, &mut self.s, TENANT, self.page, &self.today))
+        self.rt.block_on(self.copy.slice(&self.api, &self.token, &mut self.s, TENANT, self.page, 330))
+    }
+
+    fn round_with_problems(&mut self) -> Vec<String> {
+        for _ in 0..20_000 {
+            if let Slice::Done { problems } = self.slice().unwrap() {
+                return problems;
+            }
+        }
+        panic!("the round does not end");
+    }
+
+    fn arrival(&self, table: &str) -> shop::Arrival {
+        shop::arrivals(&self.s).unwrap().into_iter().find(|a| a.0 == table).unwrap().1
     }
 
     /// One whole round; the tables that were asked for.
@@ -80,7 +99,7 @@ impl Shop {
     }
 
     fn differences(&self) -> Vec<String> {
-        copy_differences(&self.m, &self.s, &self.today)
+        copy_differences(&self.m, &self.s, &Stamp::from_unix(self.m.with(|s| s.time()), 330))
     }
 
     fn same(&self) {
@@ -260,16 +279,12 @@ fn a_login_that_was_switched_off_removes_nothing() {
 fn a_table_that_cannot_be_read_is_named_and_the_others_are_read() {
     let mut t = shop("bad");
     t.fill(6);
-    t.put("suppliers", json!({"id": "suppliers-0002", "balance": "twelve"}));
-    let problems = loop {
-        if let Slice::Done { problems } = t.slice().unwrap() {
-            break problems;
-        }
-    };
+    t.m.with(|s| s.broken = Some("suppliers"));
+    let problems = t.round_with_problems();
     assert_eq!(problems.len(), 1);
-    assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("balance"), "{problems:?}");
+    assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("HTTP 400"), "{problems:?}");
     assert!(shop::as_of(&t.s, "suppliers").is_none() && shop::as_of(&t.s, "sales").is_some());
-    t.put("suppliers", json!({"id": "suppliers-0002", "balance": "12"}));
+    t.m.with(|s| s.broken = None);
     t.round();
     t.same();
 }
@@ -325,7 +340,7 @@ fn only_this_and_the_last_financial_year_are_kept() {
     assert!(!t.ids("sales").contains(&"S0001".into()));
     t.same();
     // 1 April
-    t.today = Stamp::civil(2027, 4, 1, 9, 0, 330);
+    t.m.with(|s| s.set_time(Stamp::civil(2027, 4, 1, 9, 0, 330).unix));
     t.round();
     assert!(!t.ids("sales").contains(&"KEPT".into()));
     t.same();
@@ -341,6 +356,8 @@ fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
     for run in 0..runs {
         let mut t = shop(&format!("any{run}"));
         t.page = 3 + run as usize % 5;
+        // every other time with a server that gives less than it is asked for
+        t.m.with(|s| s.row_limit = if run % 2 == 1 { 4 } else { 0 });
         t.fill(15);
         let mut x = 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(run + 1);
         let mut dice = |n: u64| {
@@ -500,6 +517,124 @@ fn a_full_disk_is_said_and_the_copy_goes_on_when_there_is_room() {
     }
     assert_eq!(full, 3);
     t.s.conn().pragma_update(None, "max_page_count", 1_000_000).unwrap();
+    t.round();
+    t.same();
+}
+
+/// A PC clock that ran ahead for one round had thrown away the bills, and they stayed away.
+#[test]
+fn a_copy_that_was_emptied_by_a_wrong_first_day_is_filled_again() {
+    let mut t = shop("ahead");
+    t.fill(20);
+    t.round();
+    // past the overlap, in which every row comes once more anyhow
+    t.clock(3600);
+    t.round();
+    t.clock(3600);
+    // what such a round left behind
+    let ids = t.ids("sales");
+    shop::remove(&mut t.s, shop::table("sales").unwrap(), &ids).unwrap();
+    t.s.set_setting(FIRST_DAY, "2028-03-31").unwrap();
+    t.round();
+    assert_eq!(t.ids("sales").len(), 20);
+    t.same();
+}
+
+/// The server gives fewer rows than were asked for: that is not the end.
+#[test]
+fn a_short_answer_is_not_taken_for_the_end() {
+    let mut t = shop("short");
+    t.fill(20);
+    t.bill("BIG", 230, 1);
+    t.m.with(|s| s.row_limit = 5);
+    for page in [7, 1000] {
+        t.page = page;
+        t.round();
+        t.same();
+        // changes too, more of them than one answer has
+        for i in 0..13 {
+            t.put("clients", json!({"id": format!("clients-{i:04}"), "name": format!("Page {page}")}));
+        }
+        t.round();
+        t.same();
+        // and a whole read that finds rows it does not know: the server still has them
+        t.clock(25 * 3600);
+        t.round();
+        t.same();
+    }
+}
+
+/// One value that cannot be kept leaves out its row, not its table, and it is said every round.
+#[test]
+fn a_row_that_cannot_be_kept_is_left_out_and_named() {
+    let mut t = shop("nan");
+    t.fill(20);
+    t.m.with(|s| {
+        s.table_mut("sales").iter_mut().find(|r| r["id"] == "S0004").unwrap()["totalAmount"] = json!("NaN");
+        s.table_mut("sale_items").iter_mut().find(|r| r["id"] == "S0007-v1-1").unwrap()["quantity"] = json!("NaN");
+    });
+    for _ in 0..3 {
+        let problems = t.round_with_problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("sales S0004") && problems[0].contains("totalAmount"), "{problems:?}");
+        assert!(problems[1].contains("sales S0007") && problems[1].contains("quantity"), "{problems:?}");
+        let ids = t.ids("sales");
+        assert!(ids.len() == 18 && !ids.contains(&"S0004".into()) && !ids.contains(&"S0007".into()));
+        assert!(!t.ids("sale_items").iter().any(|i| i.starts_with("S0007")), "no bill without all its lines");
+        t.clock(3600);
+    }
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { left_out: 2, .. }));
+    // a whole read keeps saying it, and does not begin again for ever
+    t.m.with(|s| s.restored_at = Some("a restore".into()));
+    assert_eq!(t.round_with_problems().len(), 2);
+    t.m.with(|s| s.reads.clear());
+    assert_eq!(t.round_with_problems().len(), 2);
+    assert!(t.m.with(|s| s.reads.get("sales").copied().unwrap_or(0)) <= 1);
+    // put right on the server, or gone from it
+    t.bill("S0004", 2, 2);
+    t.m.with(|s| {
+        s.restored_at = Some("another".into());
+        s.table_mut("sales").retain(|r| r["id"] != "S0007");
+        s.table_mut("sale_items").retain(|r| r["sale_id"] != "S0007");
+    });
+    t.round();
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { left_out: 0, .. }));
+    t.same();
+}
+
+/// A login that may not read a table gets no error and no rows.
+#[test]
+fn a_table_this_login_may_not_read_is_not_an_empty_one() {
+    use shop::Arrival::*;
+    let mut t = shop("hidden");
+    t.fill(20);
+    t.m.with(|s| {
+        s.table_mut("purchases").clear();
+        s.hidden.extend(["sales".to_string(), "expenses".into()]);
+        // a shop that only has old ones
+        s.table_mut("invoices").iter_mut().for_each(|r| r["date"] = json!("2020-01-01"));
+    });
+    for _ in 0..3 {
+        t.round();
+        assert_eq!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed, NotAllowed));
+        assert_eq!(shop::as_of(&t.s, "sales"), None);
+        assert!(matches!(t.arrival("purchases"), Here { .. }), "really empty");
+        assert!(matches!(t.arrival("invoices"), Here { .. }), "none of these years");
+        t.clock(3600);
+    }
+    // the right is given later: the old bills come too
+    t.m.with(|s| s.hidden.clear());
+    t.round();
+    assert!(matches!(t.arrival("sales"), Here { .. }));
+    t.same();
+    // and taken away: what is here is not thrown away as deleted, but it is not up to date
+    t.clock(25 * 3600);
+    t.m.with(|s| s.hidden.extend(["sales".to_string(), "expenses".into()]));
+    t.bill("S0001", 1, 5);
+    t.round();
+    assert_eq!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed, NotAllowed));
+    assert_eq!((t.ids("sales").len(), t.ids("expenses").len()), (20, 20));
+    t.m.with(|s| s.hidden.clear());
     t.round();
     t.same();
 }

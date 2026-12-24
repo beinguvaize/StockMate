@@ -196,6 +196,12 @@ pub struct State {
     pub restored_at: Option<String>,
     /// This login reads nothing any more, as one that was switched off.
     pub switched_off: bool,
+    /// Tables whose rows this login may not see. As with row level security: no error, no rows.
+    pub hidden: HashSet<String>,
+    /// Every read of this table fails.
+    pub broken: Option<&'static str>,
+    /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
+    pub row_limit: usize,
     /// Rows the last read would have given without its limit.
     last_total: usize,
     /// Requests for rows, by table.
@@ -248,6 +254,9 @@ pub struct State {
     /// Seconds added to the real clock for `server_time` / `now`.
     pub clock_offset: i64,
 }
+
+/// Tables of the shop's copy whose `id` is a uuid on the server, not a text.
+const UUID_IDS: &[&str] = &["inventory_locations", "inventory_balances", "product_batches", "price_lists", "orders"];
 
 pub struct Mock {
     pub url: String,
@@ -307,6 +316,15 @@ impl State {
         self.tick += 1;
         let s = now_unix() + self.clock_offset;
         format!("{}.{:06}+00:00", &crate::wire::iso(s, 0)[..19], self.tick % 1_000_000)
+    }
+
+    /// The server's clock, from now on.
+    pub fn set_time(&mut self, unix: i64) {
+        self.clock_offset = unix - now_unix();
+    }
+
+    pub fn time(&self) -> i64 {
+        now_unix() + self.clock_offset
     }
 
     fn server_time(&self) -> String {
@@ -764,7 +782,16 @@ impl State {
             return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
         }
         *self.reads.entry(table.to_string()).or_default() += 1;
-        if self.switched_off {
+        if self.broken == Some(table) {
+            return (400, json!({"code": "42703", "message": "a column is not there"}));
+        }
+        // PostgREST turns every value of a filter into the column's type first
+        let empty = |v: &str| ["gt.\"\"", "eq.\"\"", "gt.,", "gt.)"].iter().any(|e| v.contains(e)) || v == "gt.";
+        if UUID_IDS.contains(&table) && (q.get("and").is_some_and(|v| empty(v)) || q.get("or").is_some_and(|v| empty(v)) || q.get("id").is_some_and(|v| empty(v) || v.contains("\"\""))) {
+            return (400, json!({"code": "22P02", "message": "invalid input syntax for type uuid: \"\""}));
+        }
+        if self.switched_off || self.hidden.contains(table) {
+            self.last_total = 0;
             return (200, json!([]));
         }
         let rows = match table {
@@ -811,9 +838,8 @@ impl State {
             rows.sort_by(|a, b| (us(a["updated_at"].as_str().unwrap_or("")), a["id"].as_str().unwrap_or("").to_string()).cmp(&(us(b["updated_at"].as_str().unwrap_or("")), b["id"].as_str().unwrap_or("").to_string())));
         }
         self.last_total = rows.len();
-        if let Some(l) = q.get("limit").and_then(|l| l.parse::<usize>().ok()) {
-            rows.truncate(l);
-        }
+        let most = if self.row_limit == 0 { usize::MAX } else { self.row_limit };
+        rows.truncate(q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(usize::MAX).min(most));
         if let Some(cols) = q.get("select").filter(|c| *c != "*") {
             // a test row need not have every column
             rows = rows.iter().map(|r| Value::Object(cols.split(',').map(|c| (c.to_string(), r.get(c).cloned().unwrap_or(Value::Null))).collect())).collect();

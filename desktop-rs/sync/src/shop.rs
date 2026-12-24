@@ -24,6 +24,7 @@ use crate::wire::scaled;
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// `gt.` this = everything.
 pub const EPOCH: &str = "1970-01-01T00:00:00+00:00";
@@ -106,6 +107,8 @@ pub struct Mark {
     /// Of the running or last whole read: rows it has brought, and all there were when it began.
     pub seen: i64,
     pub total: Option<i64>,
+    /// The server has rows, and gave this login none.
+    pub denied: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +126,7 @@ pub enum Whole {
 pub(crate) type Column = (String, String);
 
 /// Values as SQLite keeps them. An error names the column: a value that is not understood is
-/// never dropped without a word.
+/// never dropped without a word (`left_out`).
 pub(crate) fn to_sql((name, kind): &Column, v: Option<&Value>) -> Result<Sql, String> {
     let bad = |v: &Value| Err(format!("{name}: {} cannot be kept as {kind}", v.to_string().chars().take(60).collect::<String>()));
     let v = match v {
@@ -166,7 +169,6 @@ fn other(e: rusqlite::Error) -> StoreError {
 /// Writes rows of one table, ready made for its columns.
 struct Writer<'a> {
     tx: &'a Transaction<'a>,
-    table: &'static str,
     columns: Vec<Column>,
     sql: String,
 }
@@ -178,15 +180,14 @@ impl<'a> Writer<'a> {
         let marks = vec!["?"; columns.len() + 1].join(", ");
         let set: Vec<String> = names.iter().chain([&"gen".to_string()]).map(|n| format!("{n} = excluded.{n}")).collect();
         let sql = format!("INSERT INTO shop_{table} ({}, gen) VALUES ({marks}) ON CONFLICT (id) DO UPDATE SET {}", names.join(", "), set.join(", "));
-        Ok(Writer { tx, table, columns, sql })
+        Ok(Writer { tx, columns, sql })
     }
 
-    fn put(&self, row: &Value, gen: i64) -> Result<(), StoreError> {
-        let mut values = Vec::with_capacity(self.columns.len() + 1);
-        for c in &self.columns {
-            values.push(to_sql(c, row.get(&c.0)).map_err(|e| bad(format!("{} {}: {e}", self.table, str_of(row, "id"))))?);
-        }
-        values.push(Sql::Integer(gen));
+    fn values(&self, row: &Value, gen: i64) -> Result<Vec<Sql>, String> {
+        self.columns.iter().map(|c| to_sql(c, row.get(&c.0))).chain([Ok(Sql::Integer(gen))]).collect()
+    }
+
+    fn put(&self, values: Vec<Sql>) -> Result<(), StoreError> {
         self.tx.prepare_cached(&self.sql).and_then(|mut s| s.execute(params_from_iter(values))).map_err(other)?;
         Ok(())
     }
@@ -204,7 +205,7 @@ pub fn columns(s: &SqlStore, table: &str) -> Result<Vec<String>, StoreError> {
 pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
     let found = s
         .conn()
-        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix, seen, total FROM shop_marks WHERE tbl = ?1", [table], |r| {
+        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied FROM shop_marks WHERE tbl = ?1", [table], |r| {
             Ok(Mark {
                 since: r.get(0)?,
                 cursor: r.get::<_, Option<String>>(1)?.zip(r.get(2)?),
@@ -217,6 +218,7 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
                 whole_unix: r.get(5)?,
                 seen: r.get(6)?,
                 total: r.get(7)?,
+                denied: r.get(8)?,
             })
         })
         .optional()
@@ -226,7 +228,7 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
 
 fn put_mark(tx: &Transaction, table: &str, m: &Mark) -> rusqlite::Result<()> {
     let (upd, id) = m.cursor.as_ref().map(|(u, i)| (u, i)).unzip();
-    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix, seen, total) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix, m.seen, m.total])?;
+    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix, m.seen, m.total, m.denied])?;
     Ok(())
 }
 
@@ -250,15 +252,13 @@ pub fn read_whole(s: &mut SqlStore, tables: &[&Table], now: i64) -> Result<(), S
 
 /// One page of a table, all lines of its documents, and where to go on: in one step, so a stop
 /// at any moment costs this page at most. `next`: the mark to go on from.
+/// A row with a value that cannot be kept is left out, with all its lines, and named in
+/// `left_out`: one such row must not keep the rest of the table away. A document with one such
+/// line is left out as a whole.
 pub fn save_page(s: &mut SqlStore, t: &'static Table, rows: &[Value], lines: &[Value], next: &Mark) -> Result<(), StoreError> {
     write(s, |tx| {
-        let w = Writer::new(tx, t.name).map_err(other)?;
-        for r in rows {
-            if str_of(r, "id").is_empty() {
-                return Err(bad(format!("{}: a row without an id", t.name)));
-            }
-            w.put(r, next.gen)?;
-        }
+        let mut bad_docs: HashMap<&str, String> = HashMap::new();
+        let mut good_lines = Vec::with_capacity(lines.len());
         if let Some(l) = &t.lines {
             let mut old = tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE {} = ?1", l.name, l.of)).map_err(other)?;
             for r in rows {
@@ -266,7 +266,44 @@ pub fn save_page(s: &mut SqlStore, t: &'static Table, rows: &[Value], lines: &[V
             }
             let w = Writer::new(tx, l.name).map_err(other)?;
             for r in lines {
-                w.put(r, next.gen)?;
+                match w.values(r, next.gen) {
+                    Ok(v) => good_lines.push((str_of(r, l.of), v)),
+                    Err(e) => drop(bad_docs.entry(str_of(r, l.of)).or_insert_with(|| format!("{} {}: {e}", l.name, str_of(r, "id")))),
+                }
+            }
+        }
+        let any_out = tx.query_row("SELECT EXISTS (SELECT 1 FROM shop_left_out WHERE tbl = ?1)", [t.name], |r| r.get::<_, bool>(0)).map_err(other)?;
+        let w = Writer::new(tx, t.name).map_err(other)?;
+        for r in rows {
+            let id = str_of(r, "id");
+            if id.is_empty() {
+                return Err(bad(format!("{}: a row without an id", t.name)));
+            }
+            let values = match bad_docs.get(id) {
+                Some(why) => Err(why.clone()),
+                None => w.values(r, next.gen),
+            };
+            match values {
+                Ok(v) => {
+                    w.put(v)?;
+                    if any_out {
+                        tx.prepare_cached("DELETE FROM shop_left_out WHERE tbl = ?1 AND id = ?2").and_then(|mut q| q.execute([t.name, id])).map_err(other)?;
+                    }
+                }
+                Err(why) => {
+                    // not the row as it was before either: it is not true any more
+                    tx.execute(&format!("DELETE FROM shop_{} WHERE id = ?1", t.name), [id]).map_err(other)?;
+                    tx.execute("INSERT OR REPLACE INTO shop_left_out (tbl, id, gen, why) VALUES (?1, ?2, ?3, ?4)", params![t.name, id, next.gen, why]).map_err(other)?;
+                    bad_docs.insert(id, why);
+                }
+            }
+        }
+        if let Some(l) = &t.lines {
+            let w = Writer::new(tx, l.name).map_err(other)?;
+            for (doc, v) in good_lines {
+                if !bad_docs.contains_key(doc) {
+                    w.put(v)?;
+                }
             }
         }
         put_mark(tx, t.name, next).map_err(other)
@@ -287,16 +324,28 @@ pub fn unseen(s: &SqlStore, t: &Table, gen: i64, most: usize) -> Result<Vec<Stri
         .map_err(other)
 }
 
+/// After a whole read that found everything: rows that were left out before and are gone now.
+pub fn forget_left_out(s: &mut SqlStore, t: &Table, gen: i64) -> Result<(), StoreError> {
+    write(s, |tx| tx.execute("DELETE FROM shop_left_out WHERE tbl = ?1 AND gen < ?2", params![t.name, gen]).map(drop).map_err(other))
+}
+
+/// The rows that are not in the copy because a value of theirs cannot be kept: table, id, why.
+pub fn left_out(s: &SqlStore) -> Result<Vec<(String, String, String)>, StoreError> {
+    s.conn().prepare_cached("SELECT tbl, id, why FROM shop_left_out ORDER BY tbl, id").and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).map_err(other)
+}
+
 /// Removes documents and their lines.
 pub fn remove(s: &mut SqlStore, t: &'static Table, ids: &[String]) -> Result<(), StoreError> {
     write(s, |tx| {
         let mut row = tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE id = ?1", t.name)).map_err(other)?;
+        let mut out = tx.prepare_cached("DELETE FROM shop_left_out WHERE tbl = ?1 AND id = ?2").map_err(other)?;
         let mut lines = match &t.lines {
             Some(l) => Some(tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE {} = ?1", l.name, l.of)).map_err(other)?),
             None => None,
         };
         for id in ids {
             row.execute([id]).map_err(other)?;
+            out.execute([t.name, id]).map_err(other)?;
             if let Some(l) = &mut lines {
                 l.execute([id]).map_err(other)?;
             }
@@ -305,9 +354,9 @@ pub fn remove(s: &mut SqlStore, t: &'static Table, ids: &[String]) -> Result<(),
     })
 }
 
-/// Which of these ids are here.
+/// Which of these ids are here, or known as left out.
 pub fn held(s: &SqlStore, t: &Table, ids: &[&str]) -> Result<Vec<String>, StoreError> {
-    let mut q = s.conn().prepare_cached(&format!("SELECT id FROM shop_{} WHERE id = ?1", t.name)).map_err(other)?;
+    let mut q = s.conn().prepare_cached(&format!("SELECT id FROM shop_{0} WHERE id = ?1 UNION SELECT id FROM shop_left_out WHERE tbl = '{0}' AND id = ?1", t.name)).map_err(other)?;
     let mut out = Vec::new();
     for id in ids {
         out.extend(q.query_row([id], |r| r.get::<_, String>(0)).optional().map_err(other)?);
@@ -315,17 +364,19 @@ pub fn held(s: &SqlStore, t: &Table, ids: &[&str]) -> Result<Vec<String>, StoreE
     Ok(out)
 }
 
-/// For a screen: is this table complete, and how fresh. None = never read to the end yet, so
-/// nothing may be worked out from it.
+/// For a screen: is this table complete, and how fresh. None = never read to the end yet, or this
+/// login may not read it, so nothing may be worked out from it. See `left_out` too.
 pub fn as_of(s: &SqlStore, table: &str) -> Option<String> {
-    mark(s, table).ok()?.since
+    mark(s, table).ok().filter(|m| !m.denied)?.since
 }
 
 /// How far a table has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arrival {
-    /// All of it is here, as the server had it at this time.
-    Here { as_of: String },
+    /// All of it is here, as the server had it at this time, but for the rows that are `left_out`.
+    Here { as_of: String, left_out: i64 },
+    /// The server has rows, and this login is given none.
+    NotAllowed,
     /// The first read goes on, or stands still: some rows are here, in no order of time. Nothing
     /// may be added up from it. `of`: all there are, if the server said so.
     Arriving { rows: i64, of: Option<i64> },
@@ -339,8 +390,10 @@ pub fn arrivals(s: &SqlStore) -> Result<Vec<(&'static str, Arrival)>, StoreError
         .iter()
         .map(|t| {
             let m = mark(s, t.name)?;
+            let left_out = |c: &rusqlite::Connection| c.query_row("SELECT COUNT(*) FROM shop_left_out WHERE tbl = ?1", [t.name], |r| r.get(0)).map_err(other);
             Ok((t.name, match m.since {
-                Some(as_of) => Arrival::Here { as_of },
+                _ if m.denied => Arrival::NotAllowed,
+                Some(as_of) => Arrival::Here { as_of, left_out: left_out(s.conn())? },
                 None if m.cursor.is_some() => Arrival::Arriving { rows: m.seen, of: m.total },
                 None => Arrival::Waiting,
             }))
