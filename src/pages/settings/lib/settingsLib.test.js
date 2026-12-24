@@ -88,7 +88,7 @@ describe('plan helpers', () => {
     expect(trialDaysLeft(null, now)).toBe(null);
   });
   it('plan lines read as words', () => {
-    expect(planLines({ modules: [1, 2, 3], maxUsers: 1, maxInvoices: 100, features: [] })).toEqual(['3 modules', '1 user', '100 invoices a month']);
+    expect(planLines({ modules: [1, 2, 3], maxUsers: 1, maxInvoices: 100, features: [] })).toEqual(['3 modules', '1 user', '100 bills a month']);
     expect(planLines({ modules: [], maxUsers: -1, maxInvoices: -1, features: ['api_access', 'gstr_export'] })).toEqual(['0 modules', 'Unlimited users', 'API access', 'GSTR export']);
   });
   it('rupees with Indian grouping', () => {

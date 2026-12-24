@@ -10,7 +10,7 @@ import { effectivePlan } from '../lib/tenancy';
 import { cn, generateUUID } from '../lib/utils';
 import {
   templatesFor, seatsFull, blankForm, formFromUser, pickTemplate, togglePermission, visibleUsers,
-  rolesOf, primaryRole, roleLabel, canOpenWords, userRowActions, initialsOf, avatarTone, seatNote, strengthWords,
+  rolesOf, primaryRole, roleLabel, canOpenWords, userRowActions, initialsOf, avatarTone, seatNote, seatsFullWords, strengthWords,
 } from '../lib/usersView';
 import { canManageUsers } from '../lib/userPermissions';
 import { classifyWrite } from '../lib/serverReach';
@@ -67,7 +67,7 @@ const Users = () => {
   const canOpen = canManageUsers(currentUser, 'view');
   const canChange = canManageUsers(currentUser, 'edit');
   const full = seatsFull(users, plan);
-  const seatsFullMessage = () => `Every seat on this plan is in use (${seatNote(users, plan).words}). Deactivate a login or upgrade the plan first.`;
+  const seatsFullMessage = () => seatsFullWords(users, plan);
 
   const [isAdding, setIsAdding] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
