@@ -24,6 +24,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
+| `backup-state` | When each backup place last got a copy. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
@@ -161,3 +162,24 @@ The till's window was closed, but the program is still finishing: a check of the
 or a request to the server (up to 5 seconds). Close this message, wait a moment and start the till again.
 If it stays for more than a few minutes, look in the Task Manager for `bookledger-till`, and restart the
 PC rather than end it by hand. Do not delete anything in the data folder.
+
+## The backup folder on a USB drive
+
+(The daily backup has no screen yet, so no shop uses it.) The folder is `bookledger-backup` at the
+top of the drive. Several tills can share one drive.
+
+| File | Meaning |
+|---|---|
+| `drive-<id>.id` | Empty. The till knows the drive by this name, not by its letter. Without it the till says that the drive is not plugged in: choose the drive again. |
+| `bookledger-till-<till>-<number>-<date>-<time>.db` | One copy, encrypted with that till's key. Up to 30 for each till, and any damaged ones, which do not count. |
+| the same with `.part` | A copy that was cut off. It is not a backup. The next backup removes it. |
+| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it. If it is lost or damaged, the next backup makes it again from the copies that pass the full check. |
+
+- A drive that is too small for 30 copies keeps fewer: the oldest goes to make room for the new one, but
+  never the newest good one. If the old copies together would not make enough room, none is removed and
+  the till says that the disk is full: other files on the drive take the room.
+- More than 30 copies: the till was closed during the clean-up. It goes on with it at the next start.
+- "Two drives look like the backup USB drive": one was copied from the other. Take one out, or choose
+  the drive again.
+- A copy opens only with the key of the till that made it. If that PC is gone, the key is gone from it
+  too: see `docs/till-key-escrow.md`.

@@ -35,6 +35,16 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p bookledger-till
 
+      # A small virtual disk that is plugged in under other letters, write-protected, filled
+      # up and taken out in the middle of a copy; and the longer kill test of the daily backup.
+      - name: Daily backup on a real drive, and 200 kills while selling
+        run: |
+          cargo test --release --locked -p bookledger-store --lib a_real_drive -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "drive test failed" }
+          $env:TILL_KILLS = 200
+          cargo test --release --locked -p bookledger-store --lib killed_during_a_scheduled -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "kill test failed" }
+
       # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
       # (Strawberry Perl is on windows-latest); without NASM it builds with no-asm.
       - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)

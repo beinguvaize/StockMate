@@ -893,6 +893,10 @@ impl Ui {
         let Some(win) = self.win.upgrade() else { return };
         let seq = {
             let mut t = self.till.borrow_mut();
+            if from_key {
+                // the daily backup waits for the gap between two bills
+                crate::autobackup::note_sale(!t.bill.lines.is_empty() || t.dialog != Dialog::None);
+            }
             if let Some(h) = &self.sync {
                 // hand over what the screens asked for; never block on the network
                 if let Some((email, password)) = t.si_submit.take() {

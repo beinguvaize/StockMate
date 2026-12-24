@@ -7,11 +7,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, Instant};
 
 /// A till's data folder and a backup folder beside it, both new.
-struct Place {
-    root: PathBuf,
-    dir: PathBuf,
-    to: PathBuf,
-    src: KeySource,
+pub(crate) struct Place {
+    pub root: PathBuf,
+    pub dir: PathBuf,
+    pub to: PathBuf,
+    pub src: KeySource,
 }
 
 impl Drop for Place {
@@ -20,7 +20,7 @@ impl Drop for Place {
     }
 }
 
-fn place(name: &str) -> (Place, SqlStore) {
+pub(crate) fn place(name: &str) -> (Place, SqlStore) {
     let root = std::env::temp_dir().join(format!("till-backup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (dir, to) = (root.join("data"), root.join("copies"));
@@ -32,12 +32,19 @@ fn place(name: &str) -> (Place, SqlStore) {
     (p, s)
 }
 
+/// The tests that write a lot or go by the time run one after the other: side by side they
+/// keep a slow disk so busy that a single save takes longer than a whole backup.
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Noon on 1 December 2026 plus `n` days.
-fn day(n: i64) -> Stamp {
+pub(crate) fn day(n: i64) -> Stamp {
     Stamp::from_unix(Stamp::civil(2026, 12, 1, 12, 0, 330).unix + n * 86_400, 330)
 }
 
-fn sell(s: &mut SqlStore) -> String {
+pub(crate) fn sell(s: &mut SqlStore) -> String {
     let p = s.search_products("sun", 1).0.remove(0);
     let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
     let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
@@ -46,7 +53,7 @@ fn sell(s: &mut SqlStore) -> String {
 }
 
 /// Makes the data file about `mb` MB bigger, so that a copy takes many steps.
-fn fatten(p: &Place, mb: u32) {
+pub(crate) fn fatten(p: &Place, mb: u32) {
     let c = Connection::open(p.dir.join(DB_FILE)).unwrap();
     with_key(&c, &p.key(), "").unwrap();
     c.execute_batch(&format!(
@@ -63,14 +70,14 @@ impl Place {
         let list = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
         writeln!(std::fs::OpenOptions::new().append(true).open(list).unwrap(), "{name}").unwrap();
     }
-    fn key(&self) -> SecretBytes {
+    pub(crate) fn key(&self) -> SecretBytes {
         database_key(&self.dir, &self.src).unwrap()
     }
     fn back_up(&self, at: Stamp) -> Result<Outcome, BackupFail> {
         back_up(&self.dir, &self.src, &self.to, at)
     }
     fn with(&self, at: &dyn Fn(Step), max_pages: Option<u32>) -> Result<Outcome, BackupFail> {
-        run(&self.dir, &self.src, &self.to, day(0), &Knobs { at, max_pages })
+        run(&self.dir, &self.src, &self.to, day(0), &Knobs { at, stop: &|| false, max_pages: &|| max_pages })
     }
     /// Names in the backup folder, without the list.
     fn names(&self) -> Vec<String> {
@@ -493,24 +500,24 @@ fn kept(days: &[i64]) -> Vec<usize> {
 
 #[test]
 fn the_keep_rule() {
-    let cases: [(&str, Vec<i64>, Vec<usize>); 10] = [
+    let cases: [(&str, Vec<i64>, Vec<usize>); 12] = [
         ("none", vec![], vec![]),
         ("one", vec![0], vec![1]),
         ("six on one day: the last 3", vec![0; 6], vec![4, 5, 6]),
         ("two a day for 3 days: the last 3 and the last of each day", vec![0, 0, 1, 1, 2, 2], vec![2, 4, 5, 6]),
-        // days 0-29: 7 days (24-30), then the last of the 4 latest weeks: Mon 28 Dec on
-        // (day 29), and the weeks that end on days 26, 19 and 12
-        ("one a day for 30 days", (0..30).collect(), vec![13, 20, 24, 25, 26, 27, 28, 29, 30]),
-        ("one a week for 10 weeks: 7 days with copies", (0..10).map(|w| w * 7).collect(), vec![4, 5, 6, 7, 8, 9, 10]),
+        ("one a day for 30 days", (0..30).collect(), (1..=30).collect()),
+        ("one a day for 45 days", (0..45).collect(), (16..=45).collect()),
+        ("one a week for 40 weeks: days without a copy do not count", (0..40).map(|w| w * 7).collect(), (11..=40).collect()),
+        ("two a day for 30 days: 30 in all, the last 3 and the last of 28 days", (0..60).map(|n| n / 2).collect(), (4..=60).filter(|n| n % 2 == 0 || *n == 59).collect()),
         ("a till not used for a year keeps what it has", vec![0, 1, 366], vec![1, 2, 3]),
         ("clock set back a year: the new copies stay, the newest first of all", vec![0, 1, 2, -365, -365, -365, -365], vec![1, 2, 3, 5, 6, 7]),
         ("clock ran a year ahead once and was put right", vec![0, 365, 0, 0, 0, 1, 1, 1], vec![2, 5, 6, 7, 8]),
-        ("clock back by a day at every copy", vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], vec![4, 5, 6, 7, 8, 9, 10]),
+        ("clock back by a day at every copy", vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], (1..=10).collect()),
     ];
     for (what, days, want) in cases {
         assert_eq!(kept(&days), want, "{what}");
     }
-    // whatever the clock did, the newest 3 stay and no more than 14
+    // whatever the clock did, the newest 3 stay and no more than 30
     let mut x = 12345u64;
     for n in 3..200 {
         let days: Vec<i64> = (0..n)
@@ -521,7 +528,7 @@ fn the_keep_rule() {
             .collect();
         let k = kept(&days);
         let newest: Vec<usize> = (n - 2..=n).collect();
-        assert!(k.ends_with(&newest) && k.len() <= 14, "{days:?}: {k:?}");
+        assert!(k.ends_with(&newest) && k.len() <= MOST, "{days:?}: {k:?}");
     }
 }
 
@@ -541,7 +548,7 @@ fn old_copies_are_removed_only_after_a_new_one_is_in_place() {
     let extra = file_name(left[0].split('-').nth(2).unwrap(), 1, &day(-300));
     std::fs::copy(p.to.join(&left[0]), p.to.join(&extra)).unwrap();
     p.list_as_made(&extra);
-    fails(&p, &mut s, &|e| *e == BackupFail::Full, &|| p.with(&|_| {}, Some(3)));
+    fails(&p, &mut s, &|e| *e == BackupFail::Stopped, &|| run(&p.dir, &p.src, &p.to, day(40), &Knobs { at: &|_| {}, stop: &|| true, max_pages: &|| None }));
     assert!(p.to.join(&extra).exists());
     made(p.back_up(day(40)));
     assert!(!p.to.join(&extra).exists(), "it was due");
@@ -588,7 +595,7 @@ fn child_of_the_backup_tests() {
         // time to be killed in
         std::thread::sleep(Duration::from_millis(3));
     };
-    run(&dir, &src, &to, day(0), &Knobs { at: &at, max_pages: None }).unwrap();
+    run(&dir, &src, &to, day(0), &Knobs { at: &at, stop: &|| false, max_pages: &|| None }).unwrap();
     say("\nSTEP Done\n".into());
     std::thread::sleep(Duration::from_secs(30));
 }
@@ -607,6 +614,7 @@ fn start_child(p: &Place, job: &str) -> std::process::Child {
 /// `TILL_KILLS=2000` for a long run.
 #[test]
 fn killed_at_any_moment_no_real_name_is_ever_torn() {
+    let _alone = alone();
     let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(320usize);
     let (p, mut s) = place("kill");
     fatten(&p, 4);
@@ -622,8 +630,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 9th after the last one
-        let steps = if i % 9 == 8 { usize::MAX - 1 } else { i % 9 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 11th after the last one
+        let steps = if i % 11 == 10 { usize::MAX - 1 } else { i % 11 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
@@ -651,7 +659,7 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         assert!(after.len() >= 3);
     }
     println!("{kills} kills, after step: {hit:?}; {parts} times a .part was left");
-    for step in ["Copying", "Copied", "Checked", "Renamed", "Removing"] {
+    for step in ["Copying", "Copied", "Flushed", "Checked", "Renamed", "Looking", "Removing"] {
         assert!(hit.get(step).is_some_and(|n| *n > kills / 20), "{step}: {hit:?}");
     }
     assert!(parts > 0);
@@ -664,6 +672,7 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
 
 #[test]
 fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
+    let _alone = alone();
     let (p, s) = place("writer");
     drop(s);
     fatten(&p, 4);
@@ -703,7 +712,7 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
 }
 
 /// The running number at the end of a bill number.
-fn number(bill: &str) -> i64 {
+pub(crate) fn number(bill: &str) -> i64 {
     let digits = bill.len() - bill.bytes().rev().take_while(|b| b.is_ascii_digit()).count();
     bill[digits..].parse().unwrap()
 }
@@ -741,7 +750,7 @@ fn big_file_timing() {
 
 // ---- copies that do not count, and the till's own files ----
 
-fn damage(copy: &Path) {
+pub(crate) fn damage(copy: &Path) {
     let mut b = std::fs::read(copy).unwrap();
     let at = b.len() / 2;
     b[at] ^= 1;
@@ -906,4 +915,162 @@ fn save_times_beside_backups_without_a_break() {
         us.sort_unstable();
         println!("backups: {backups} ({} copies): save median {} us, 95% {}, 99% {}, longest {}", copies.into_inner(), us[2_000], us[3_800], us[3_960], us[3_999]);
     }
+}
+
+// ---- a list file that is lost or damaged ----
+
+
+#[test]
+fn a_lost_or_damaged_list_is_mended_from_the_good_copies() {
+    let _alone = alone();
+    let (p, mut s) = place("list");
+    for n in 0..5 {
+        sell(&mut s);
+        made(p.back_up(day(n)));
+    }
+    let list_file = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
+    let list = std::fs::read(&list_file).unwrap();
+    let names = p.names();
+    // a file with an exact name that is no copy, and one that is damaged
+    let till = names[0].split('-').nth(2).unwrap().to_string();
+    let foreign = p.to.join(file_name(&till, 90, &day(9)));
+    std::fs::write(&foreign, "not a copy").unwrap();
+    damage(&p.to.join(&names[1]));
+    let numbers = || copies(&p.dir, &p.src, &p.to, false).unwrap().iter().map(|c| c.number).collect::<Vec<_>>();
+    assert_eq!(numbers(), [5, 4, 3, 2, 1]);
+
+    let cut = list[..list.len() - 9].to_vec();
+    let gone = [&list[..], format!("\n{}\n", file_name(&till, 7, &day(7))).as_bytes()].concat();
+    let cases: [(&str, Option<Vec<u8>>, Vec<u64>); 5] = [
+        ("lost", None, vec![5, 4, 3, 1]),
+        ("empty", Some(vec![]), vec![5, 4, 3, 1]),
+        ("zeroed", Some(vec![0; list.len()]), vec![5, 4, 3, 1]),
+        ("last line cut", Some(cut), vec![5, 4, 3, 2, 1]),
+        ("names a file that is gone", Some(gone), vec![5, 4, 3, 2, 1]),
+    ];
+    for (what, text, want) in cases {
+        let put = || match &text {
+            None => std::fs::remove_file(&list_file).unwrap(),
+            Some(t) => std::fs::write(&list_file, t).unwrap(),
+        };
+        put();
+        // only looking changes nothing
+        assert_eq!(numbers(), want, "{what}");
+        let (last, m) = last_good(&p.dir, &p.src, &p.to).unwrap().unwrap();
+        assert!(last.ends_with(&names[4]) && m.bills == 5, "{what}");
+        assert_eq!(std::fs::read(&list_file).ok(), text, "{what}");
+        // a backup mends it, and still knows that nothing is new
+        assert!(matches!(p.back_up(day(5)), Ok(Outcome::Unchanged { .. })), "{what}");
+        let now = std::fs::read_to_string(&list_file).map(|t| t.replace('\0', "")).unwrap();
+        for n in &want {
+            assert!(now.lines().any(|l| l == names[*n as usize - 1]), "{what}: {n}");
+        }
+        assert!(!now.contains("-000090-"), "{what}");
+        assert_eq!(numbers(), want, "{what}");
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"not a copy");
+        std::fs::write(&list_file, &list).unwrap();
+    }
+}
+
+/// The Tester's case: 35 days, the list lost on the way. The keep rule goes on.
+#[test]
+fn copies_from_before_a_lost_list_are_still_let_go_in_time() {
+    let _alone = alone();
+    let (p, mut s) = place("list-keep");
+    for n in 0..35 {
+        if n == 20 {
+            let list_file = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
+            std::fs::remove_file(list_file).unwrap();
+        }
+        sell(&mut s);
+        made(p.back_up(day(n)));
+    }
+    assert_eq!(p.names().len(), MOST);
+    assert_eq!(copies(&p.dir, &p.src, &p.to, true).unwrap().iter().map(|c| c.number).collect::<Vec<_>>(), (6..=35).rev().collect::<Vec<_>>());
+}
+
+// ---- a drive too small for all copies ----
+
+impl Place {
+    /// A backup to a drive that has room for `drive` bytes of copies in all.
+    fn small(&self, drive: &dyn Fn() -> u64, n: i64) -> Result<Outcome, BackupFail> {
+        let left = || {
+            let used: u64 = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap()).filter(|e| e.path().extension().is_some_and(|x| x == "db")).map(|e| e.metadata().unwrap().len()).sum();
+            Some((drive().saturating_sub(used) / 4096).max(1) as u32)
+        };
+        run(&self.dir, &self.src, &self.to, day(n), &Knobs { at: &|_| {}, stop: &|| false, max_pages: &left })
+    }
+}
+
+#[test]
+fn a_drive_too_small_for_all_copies_gives_up_the_oldest_and_says_so() {
+    let _alone = alone();
+    let (p, mut s) = place("small");
+    sell(&mut s);
+    let one = std::fs::metadata(made(p.back_up(day(0))).0).unwrap().len();
+    // room for about four and a half
+    let drive = one * 9 / 2;
+    let mut gave = 0;
+    for n in 1..12 {
+        sell(&mut s);
+        let Ok(Outcome::Made { made_room, removed: 0, .. }) = p.small(&|| drive, n) else { panic!("day {n}") };
+        gave += made_room;
+        let there = copies(&p.dir, &p.src, &p.to, true).unwrap();
+        assert!(there.iter().all(|c| c.state.is_ok()) && there[0].number == n as u64 + 1, "day {n}");
+        assert_eq!(there.len(), 4.min(n as usize + 1), "day {n}");
+    }
+    assert_eq!(gave, 8);
+
+    // a damaged one is not given up in place of a good one, and does not count as one
+    let names = p.names();
+    damage(&p.to.join(&names[0]));
+    sell(&mut s);
+    let Ok(Outcome::Made { made_room: 1, .. }) = p.small(&|| drive, 12) else { panic!() };
+    assert!(p.names().contains(&names[0]) && !p.names().contains(&names[1]));
+
+    // other files have taken the drive: not even all old copies would make room, so none goes
+    fatten(&p, 2);
+    let before = p.names();
+    assert_eq!(p.small(&|| 0, 13), Err(BackupFail::Full));
+    assert_eq!(p.names(), before);
+}
+
+#[test]
+fn the_newest_good_copy_is_never_given_up_for_room() {
+    let _alone = alone();
+    let (p, mut s) = place("small-one");
+    let mut one = 0;
+    for n in 0..3 {
+        sell(&mut s);
+        one = std::fs::metadata(made(p.back_up(day(n))).0).unwrap().len();
+    }
+    // the two newest are bad: only the first may be counted on
+    let names = p.names();
+    damage(&p.to.join(&names[1]));
+    damage(&p.to.join(&names[2]));
+    sell(&mut s);
+    assert_eq!(p.small(&|| one * 3, 3), Err(BackupFail::Full));
+    assert_eq!(p.names(), names);
+    // one good copy and no room for a second
+    for n in &names[1..] {
+        std::fs::remove_file(p.to.join(n)).unwrap();
+    }
+    assert_eq!(p.small(&|| one * 3 / 2, 4), Err(BackupFail::Full));
+    assert_eq!(p.names(), names[..1]);
+}
+
+/// Something else takes the room as soon as it is there.
+#[test]
+fn it_stops_giving_up_copies_when_that_makes_no_room() {
+    let _alone = alone();
+    let (p, mut s) = place("small-taken");
+    for n in 0..6 {
+        sell(&mut s);
+        made(p.back_up(day(n)));
+    }
+    let before = p.names();
+    sell(&mut s);
+    let e = run(&p.dir, &p.src, &p.to, day(6), &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| Some(3) });
+    assert_eq!(e, Err(BackupFail::StillFull { removed: 1 }));
+    assert_eq!(p.names(), before[1..]);
 }
