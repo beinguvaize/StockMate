@@ -24,6 +24,9 @@
  * if the same code produces it that performs the write.
  */
 
+import { isOnePhone } from './clientPhone';
+import { isValidGstin } from './purchaseLineTax';
+
 /** Strip everything that varies between people writing the same header. */
 const headerKey = (h) => String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -131,9 +134,10 @@ const REQUIRE_NON_NEGATIVE = new Set(['taxRate', 'cess_rate', 'lowStockThreshold
  * @param columns  ITEM_COLUMNS / PARTY_COLUMNS / SUPPLIER_COLUMNS
  * @param labels   the importer's own column definitions, so its labels keep
  *                 working alongside the aliases
+ * @param rows     the sheet's rows, to tell what a doubtful column holds
  * @returns { headerToKey, ignored, missingRequired }
  */
-export function resolveHeaders(headers = [], columns = ITEM_COLUMNS, labels = []) {
+export function resolveHeaders(headers = [], columns = ITEM_COLUMNS, labels = [], rows = []) {
   const aliasToField = new Map();
   for (const [field, aliases] of Object.entries(columns)) {
     for (const a of aliases) aliasToField.set(a, field);
@@ -142,14 +146,34 @@ export function resolveHeaders(headers = [], columns = ITEM_COLUMNS, labels = []
   // from this app keeps behaving exactly as it did.
   for (const c of labels) aliasToField.set(headerKey(c.label), c.key);
 
-  const headerToKey = {};
-  const taken = new Set();
-  const ignored = [];
+  // "Contact" is a phone number in one billing app and a person's name in the
+  // next: it is the phone only if no other column is, and only if what it
+  // holds is mostly numbers (or it holds nothing to tell by).
+  const isWeak = (h, field) => field === 'phone' && headerKey(h) === 'contact';
+  const filled = (h) => rows.map((r) => String(r?.[h] ?? '').trim()).filter(Boolean);
+  const mostlyPhones = (h) => {
+    const v = filled(h);
+    return v.length === 0 || v.filter(isOnePhone).length * 2 > v.length;
+  };
+  // Two columns for the GSTIN: the one that holds more real-looking ones.
+  const gstins = (h) => filled(h).filter(isValidGstin).length;
+
+  const byField = new Map();
   for (const h of headers) {
     const field = aliasToField.get(headerKey(h));
-    if (field && !taken.has(field)) { headerToKey[h] = field; taken.add(field); }
-    else if (String(h ?? '').trim()) ignored.push(h);
+    if (!field) continue;
+    if (!byField.has(field)) byField.set(field, []);
+    byField.get(field).push(h);
   }
+
+  const headerToKey = {};
+  const taken = new Set();
+  for (const [field, hits] of byField) {
+    let pick = hits.find((h) => !isWeak(h, field)) ?? hits.find(mostlyPhones);
+    if (field === 'gstin') pick = hits.reduce((best, h) => (gstins(h) > gstins(best) ? h : best));
+    if (pick !== undefined) { headerToKey[pick] = field; taken.add(field); }
+  }
+  const ignored = headers.filter((h) => !headerToKey[h] && String(h ?? '').trim());
 
   const missingRequired = labels.filter((c) => c.required && !taken.has(c.key)).map((c) => c.label);
   return { headerToKey, ignored, missingRequired };
