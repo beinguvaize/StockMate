@@ -18,8 +18,9 @@ import { Label, Hint, Select, Notice, BigQty, BeforeAfter, BASide } from './part
  * No location is passed, as before.
  *
  * "Set to" reads the stock from the server just before working out its
- * difference, saves nothing when that read fails, and then shows the figure the
- * server has, not the one typed.
+ * difference, and saves nothing when that read fails or there is no difference.
+ * After any save the dialog shows the figure the server has: not one worked out
+ * from the screen, which the page has re-read by then.
  */
 const TYPES = [
   { key: 'set',      label: 'Set to', desc: 'Exact count after a physical count' },
@@ -47,10 +48,10 @@ export default function StockAdjustModal({ product, tenantId, currentStock, onCo
   const [unitCost, setUnitCost]   = useState('');
   const [done, setDone]           = useState(false);
   const [failure, setFailure]     = useState(null);
-  // "Set to": the read before the save, and what the server has after it.
+  // The read before a "Set to", and what the server has after a save.
   const [checking, setChecking]   = useState(false);
   const [unchecked, setUnchecked] = useState('');
-  const [result, setResult]       = useState(null); // { queued } | { stock: number | null }
+  const [result, setResult]       = useState(null); // { queued } | { stock: number | null, unchanged? }
   const busy = useRef(false);
   // Last price actually PAID for this product — the newest batch that traces to
   // a purchase. Defaulting to the real last price makes the cost of added stock
@@ -116,6 +117,12 @@ export default function StockAdjustModal({ product, tenantId, currentStock, onCo
         setUnchecked(err?.message || String(err));
         return;
       }
+      // Nothing to move: a save would only write an empty line in the history.
+      if (delta === 0) {
+        setResult({ unchanged: true, stock: qtyNum });
+        setDone(true);
+        return;
+      }
     }
     const cost = parseFloat(unitCost);
     const addition = type === 'set' ? delta > 0 : isAddition;
@@ -124,11 +131,9 @@ export default function StockAdjustModal({ product, tenantId, currentStock, onCo
       const { error, queued } = await onConfirm(product.id, delta, finalReason, undefined, priceArg);
       // A refusal used to leave the dialog sitting there with no word of why.
       if (error) { setFailure(error); return; }
-      if (type === 'set') {
-        let stock = null;
-        if (!queued) { try { stock = await stockNow(); } catch { /* said below */ } }
-        setResult({ queued: !!queued, stock });
-      }
+      let stock = null;
+      if (!queued) { try { stock = await stockNow(); } catch { /* said below */ } }
+      setResult({ queued: !!queued, stock });
       setDone(true);
     } catch (err) {
       setFailure(err);
@@ -149,16 +154,18 @@ export default function StockAdjustModal({ product, tenantId, currentStock, onCo
 
   if (done) {
     return (
-      <Dialog open onClose={onClose} width={440} title="Stock updated" subtitle={product.name}
+      <Dialog open onClose={onClose} width={440} title={result?.unchanged ? 'Nothing changed' : 'Stock updated'} subtitle={product.name}
         footer={<Button onClick={onClose}>Done</Button>}>
         <div className="flex items-center gap-3 rounded-xl bg-good-soft px-3.5 py-3 text-[13px] text-good-text">
           <CheckCircle2 size={20} className="shrink-0" />
-          {result && (result.queued || result.stock === null) ? (
-            <span>{result.queued
+          {result?.unchanged ? (
+            <span><b className="font-tight font-semibold">{product.name}</b>: Stock is already <b className="font-tight font-semibold tabular-nums">{result.stock} {unit}</b>, nothing was changed</span>
+          ) : !result || result.queued || result.stock === null ? (
+            <span>{result?.queued
               ? <><b className="font-tight font-semibold">{product.name}</b>: saved on this device and sent when the connection returns.</>
               : <>Saved. The new figure could not be read; check <b className="font-tight font-semibold">{product.name}</b> in the list.</>}</span>
           ) : (
-            <span><b className="font-tight font-semibold">{product.name}</b> is now <b className="font-tight font-semibold tabular-nums">{(result ? result.stock : p?.after) ?? '—'} {unit}</b></span>
+            <span><b className="font-tight font-semibold">{product.name}</b> is now <b className="font-tight font-semibold tabular-nums">{result.stock} {unit}</b></span>
           )}
         </div>
       </Dialog>
