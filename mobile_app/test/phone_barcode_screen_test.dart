@@ -33,6 +33,7 @@ import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -327,6 +328,76 @@ void main() {
       expect(find.text('Not on your van'), findsOneWidget);
       expect(find.textContaining('Add to basket'), findsNothing);
       expect(find.bySemanticsLabel(RegExp('^Checkout, [1-9]')), findsNothing);
+    });
+  }
+
+  // The camera keeps reading the code held in front of it. Feed the real
+  // scanner screen the same code 60 times over 3 seconds.
+  Future<void> holdUnderCamera(WidgetTester t, String code) async {
+    await t.tap(find.bySemanticsLabel('Scan barcode').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    final detect = t.widget<MobileScanner>(find.byType(MobileScanner)).onDetect!;
+    for (var i = 0; i < 60; i++) {
+      detect(BarcodeCapture(barcodes: [Barcode(rawValue: code)]));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await pumps(t);
+    // The scanner closed itself, and only itself.
+    expect(find.byType(BarcodeScannerScreen), findsNothing);
+  }
+
+  testWidgets('a code held under the camera: New sale takes it once', (t) async {
+    await open(t, const AddSaleScreen(), shop);
+    await holdUnderCamera(t, '8901234567894');
+    expect(find.byType(AddSaleScreen), findsOneWidget);
+    expect(find.textContaining('SKU: SOAP-1'), findsOneWidget);
+    // Nothing is in the basket until the person adds it, and then it is one.
+    expect(find.bySemanticsLabel(RegExp('^Checkout, [1-9]')), findsNothing);
+    await t.tap(find.textContaining('Add to basket · ₹40'));
+    await pumps(t);
+    expect(find.bySemanticsLabel(RegExp('^Checkout, 1 item,')), findsOneWidget);
+  });
+
+  testWidgets('a code held under the camera: a purchase takes it once', (t) async {
+    await open(t, const PurchasesScreen(), shop);
+    await openProductPicker(t);
+    await holdUnderCamera(t, '8901234567894');
+    expect(find.text('Soap'), findsOneWidget);
+    expect(find.text('Select product'), findsNothing);
+    expect(find.text('Add another product'), findsOneWidget);
+  });
+
+  testWidgets('a code held under the camera: Inventory searches it once', (t) async {
+    await open(t, const Scaffold(body: InventoryScreen()), shop);
+    t.takeException(); // the test font overflows the stock card by 4 px
+    await holdUnderCamera(t, '8901234567894');
+    expect(find.byType(InventoryScreen), findsOneWidget);
+    expect(find.text('8901234567894'), findsOneWidget);
+    expect(find.text('Soap'), findsOneWidget);
+  });
+
+  testWidgets('a code held under the camera: Add product takes it once', (t) async {
+    await open(t, const AddProductScreen(), const []);
+    await t.ensureVisible(find.bySemanticsLabel('Scan barcode'));
+    await holdUnderCamera(t, '8901234567894');
+    expect(find.byType(AddProductScreen), findsOneWidget);
+    expect(find.text('8901234567894'), findsOneWidget);
+  });
+
+  for (final (filter, stock) in [('Low', 2), ('Out', 0)]) {
+    testWidgets('an Inventory scan clears the $filter filter, so both on a code are listed', (t) async {
+      await open(t, const Scaffold(body: InventoryScreen()), [
+        {...row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894'), 'stock': stock},
+        row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894'),
+      ]);
+      t.takeException();
+      await t.tap(find.textContaining(RegExp('^$filter ')).last);
+      await pumps(t);
+      expect(find.text('Soap 55'), findsNothing);
+      await scan(t, '8901234567894');
+      expect(find.text('Soap 40'), findsOneWidget);
+      expect(find.text('Soap 55'), findsOneWidget);
     });
   }
 
