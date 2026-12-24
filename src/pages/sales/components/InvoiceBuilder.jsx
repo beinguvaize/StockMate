@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { readPosStore, writePosStore, onPosStoreChange } from '../../../lib/posStore';
 import { scaleLabelOf, quantityFrom } from '../../../lib/scaleBarcode';
-import { buildCatalogIndex, resolveScan, resolvePlu } from '../../../lib/pos/catalog';
+import { buildCatalogIndex, findByCode, findByPlu } from '../../../lib/pos/catalog';
 import { cameraScanSupported } from '../../../lib/pos/cameraScan';
 import ScanSheet from '../../../components/pos/ScanSheet';
 import { qtyStepButton, clampQty, formatQty, formatQtyWithUnit, exceedsStock } from '../../../lib/units';
@@ -319,7 +319,14 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const [scanOpen, setScanOpen] = useState(false);
   const canCameraScan = useMemo(() => cameraScanSupported(), []);
 
+  // A code that several products carry: { code, ids, weighed }. While that code
+  // stands in the search box the list shows those products, and the cashier
+  // chooses. `weighed` is the scale label's weight or price.
+  const [choice, setChoice] = useState(null);
+  const choosing = choice && choice.code === searchTerm.trim() ? choice : null;
+
   const filteredProducts = useMemo(() => {
+    if (choosing) return products.filter(p => choosing.ids.has(p.id));
     // RAW materials are consume-only (manufacturing) — never sold at POS.
     let sellable = products.filter(p => p.product_type !== 'RAW');
     if (categoryFilter !== 'ALL') sellable = sellable.filter(p => p.category === categoryFilter);
@@ -330,7 +337,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       (p.sku     || '').toLowerCase().includes(q) ||
       (p.barcode || '').toLowerCase().includes(q)
     );
-  }, [products, searchTerm, categoryFilter]);
+  }, [products, searchTerm, categoryFilter, choosing]);
   const sellableCount = useMemo(() => products.filter(p => p.product_type !== 'RAW').length, [products]);
 
   // A new search or category puts the keyboard row back on the first item,
@@ -350,6 +357,36 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     const filler = products.filter(p => inStock(p) && !seen.has(p.id));
     return [...ranked, ...filler].slice(0, 4);
   }, [products, warehouseStock, topSellingIds]);
+
+  // Of several on a code, those that can be sold here: raw materials are not listed.
+  const sellableOf = (hits) => (hits.length > 1 ? hits.filter(p => p.product_type !== 'RAW') : hits);
+
+  const askWhich = (code, items, weighed = null) => {
+    setChoice({ code, ids: new Set(items.map(p => p.id)), weighed });
+    setSearchTerm(code);
+    setScanOpen(false); // the camera sheet covers the list
+    addNotification(`${items.length} products have this code. Choose one.`, 'error');
+    // Selected, so the next scan replaces the code instead of adding to it.
+    setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select?.(); }, 0);
+  };
+
+  const addWeighed = (item, weighed) => {
+    const qty = quantityFrom(weighed, tierPrice(item, allClients.find(c => c.id === selectedClientId)?.price_tier));
+    if (qty == null || !(qty > 0)) {
+      // A price-embedded label with no unit price cannot yield a
+      // quantity. Say so rather than adding zero of something.
+      addNotification(`${item.name}: set a selling price before scanning a priced label`, 'error');
+      return;
+    }
+    addToCart(item, undefined, qty);
+  };
+
+  // A row of the list, clicked or taken with Enter.
+  const addFromList = (p) => {
+    if (choosing?.weighed) addWeighed(p, choosing.weighed);
+    else addToCart(p);
+    if (choosing) setSearchTerm('');
+  };
 
   /**
    * One code in, one cart line out.
@@ -372,30 +409,25 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       if (weighed) {
         // The PLU is matched against barcode OR sku, because shops put it in
         // whichever field they already use.
-        const item = resolvePlu(catalogIndex, weighed.itemCode);
+        const items = sellableOf(findByPlu(catalogIndex, weighed.itemCode));
+        if (items.length > 1) { askWhich(q, items, weighed); return; }
+        const item = items[0];
         if (!item) {
           addNotification(`Scale item ${weighed.itemCode} is not in the catalog`, 'error');
           setSearchTerm('');
           return;
         }
-        const qty = quantityFrom(weighed, tierPrice(item, allClients.find(c => c.id === selectedClientId)?.price_tier));
-        if (qty == null || !(qty > 0)) {
-          // A price-embedded label with no unit price cannot yield a
-          // quantity. Say so rather than adding zero of something.
-          addNotification(`${item.name}: set a selling price before scanning a priced label`, 'error');
-          setSearchTerm('');
-          return;
-        }
-        addToCart(item, undefined, qty);
+        addWeighed(item, weighed);
         setSearchTerm('');
         return;
       }
     }
 
     // Barcode, then SKU — one Map hit each, not a pass over the catalogue.
-    const scanned = resolveScan(catalogIndex, q);
-    if (scanned) {
-      addToCart(scanned);
+    const scanned = sellableOf(findByCode(catalogIndex, q));
+    if (scanned.length > 1) { askWhich(q, scanned); return; }
+    if (scanned.length === 1) {
+      addToCart(scanned[0]);
       setSearchTerm('');
       return;
     }
@@ -422,7 +454,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     e.preventDefault();
     const row = cursorLive ? filteredProducts[cursor] : null;
     if (row && !isOut(row)) {
-      addToCart(row);
+      addFromList(row);
       setSearchTerm('');
       return;
     }
@@ -1215,7 +1247,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             qtyText={qtyText}
             topSellers={quickAddProducts}
             showTopSellers={!searchTerm.trim() && cart.length === 0 && categoryFilter === 'ALL'}
-            onAdd={(p) => { if (!isOut(p)) { addToCart(p); focusSearch(); } }}
+            onAdd={(p) => { if (!isOut(p)) { addFromList(p); focusSearch(); } }}
             cursor={cursor}
             cursorLive={cursorLive}
             showGst={!noGst}
