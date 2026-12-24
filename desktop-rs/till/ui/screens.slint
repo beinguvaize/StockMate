@@ -72,7 +72,7 @@ export component SignInScreen inherits Rectangle {
                         VerticalLayout {
                             padding: 10px;
                             padding-left: 12px;
-                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; }
+                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; overflow: elide; }
                             UiText { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
                         }
                     }
@@ -108,8 +108,13 @@ export component SignInScreen inherits Rectangle {
                                 padding-right: 10px;
                                 spacing: 10px;
                                 VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
-                                // in two columns the name has the room of the role too, and a second line
-                                TightText { text: c.name; font-weight: 600; font-size: S.cashier-cols > 1 ? 13px : 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; wrap: S.cashier-cols > 1 ? word-wrap : no-wrap; overflow: elide; }
+                                // in two columns the name has the room of the role too, and a second line;
+                                // what is longer is cut at its END: the first name tells who it is
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    TightText { text: c.name; font-weight: 600; font-size: S.cashier-cols > 1 ? 13px : 14px; color: Tok.ink; max-height: 34px; wrap: S.cashier-cols > 1 ? word-wrap : no-wrap; overflow: elide; }
+                                }
                                 if S.cashier-cols == 1: UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; Kbd { text: i + 1; } }
                             }
