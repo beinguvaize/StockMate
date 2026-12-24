@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException,
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -2493,8 +2494,8 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
     super.dispose();
   }
 
-  // Scan a physical product barcode -> match products.barcode (or SKU) ->
-  // select instantly. The in-aisle way to pick from a large catalog.
+  // Scan a physical product barcode -> match products.barcode, then SKU, as
+  // New sale does (core/utils/barcode.dart) -> select instantly. The in-aisle way to pick from a large catalog.
   Future<void> _scanToPick() async {
     final code = await Navigator.push<String>(
       context,
@@ -2502,11 +2503,9 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
           builder: (_) => const BarcodeScannerScreen(title: 'Scan product barcode')),
     );
     if (code == null || code.isEmpty || !mounted) return;
-    final match = widget.products.firstWhere(
-      (p) => ('${p['barcode'] ?? ''}' == code) || ('${p['sku'] ?? ''}' == code),
-      orElse: () => <String, dynamic>{},
-    );
-    if (match.isNotEmpty) {
+    final match = findByCodeIn<Map<String, dynamic>>(widget.products, code,
+        barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
+    if (match != null) {
       widget.onSelected(match['id'] as String?);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

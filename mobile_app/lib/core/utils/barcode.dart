@@ -59,14 +59,24 @@ List<String> _barcodeKeys(String? raw) {
 
 /// The product a scanned (or typed) [code] means, or null. Barcode first, then
 /// SKU; the first product wins when two share a code.
-Product? findByCode(List<Product> products, String code) {
-  final byBarcode = <String, Product>{};
-  final bySku = <String, Product>{};
+Product? findByCode(List<Product> products, String code) =>
+    findByCodeIn(products, code, barcodeOf: (p) => p.barcode, skuOf: (p) => p.sku);
+
+/// [findByCode] for a list that is not the local products table (the purchase
+/// form holds server rows).
+T? findByCodeIn<T>(
+  Iterable<T> products,
+  String code, {
+  required String? Function(T) barcodeOf,
+  required String? Function(T) skuOf,
+}) {
+  final byBarcode = <String, T>{};
+  final bySku = <String, T>{};
   for (final p in products) {
-    for (final key in _barcodeKeys(p.barcode)) {
+    for (final key in _barcodeKeys(barcodeOf(p))) {
       byBarcode.putIfAbsent(key, () => p);
     }
-    final sku = _norm(p.sku);
+    final sku = _norm(skuOf(p));
     if (sku.isNotEmpty) bySku.putIfAbsent(sku, () => p);
   }
   for (final key in _barcodeKeys(code)) {
@@ -81,7 +91,7 @@ Product? findByCode(List<Product> products, String code) {
   if (isValidEan13(text)) {
     final head = text.substring(0, 12);
     final hit = byBarcode[head];
-    if (hit != null && _norm(hit.barcode) == head) return hit;
+    if (hit != null && _norm(barcodeOf(hit)) == head) return hit;
   }
   return null;
 }

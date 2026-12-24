@@ -836,11 +836,14 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
             for (final p in displayProducts) if (p.category != null && p.category!.isNotEmpty) p.category!
           }];
 
+          // A whole code typed here finds its product as a scan would.
+          final byCode = findByCode(displayProducts, _searchQuery);
           final filtered = displayProducts.where((p) {
             final matchCat = _selectedCategory == null || p.category == _selectedCategory;
             final matchQ = _searchQuery.isEmpty ||
                 p.name.toLowerCase().contains(_searchQuery) ||
-                (p.sku?.toLowerCase().contains(_searchQuery) ?? false);
+                (p.sku?.toLowerCase().contains(_searchQuery) ?? false) ||
+                p.id == byCode?.id;
             return matchCat && matchQ;
           }).toList();
 

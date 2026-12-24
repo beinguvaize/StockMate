@@ -3,6 +3,10 @@
 //  - "Make one" makes an in-store code beginning 29, as the web does. 20, 21
 //    and 22 are what a weighing scale prints.
 //  - A scan on New sale finds a product by its barcode, then by its SKU.
+//  - A code typed in the New sale search box finds it by the same rules.
+//  - The scan on a purchase finds it by the same rules.
+
+import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
@@ -21,6 +25,7 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
@@ -41,6 +46,11 @@ Map<String, dynamic> row(String id, String name, {String? sku, String? barcode})
       'stock': 100,
     };
 
+final shop = [
+  row('P1', 'Soap', sku: 'SOAP-1', barcode: '8901234567894'),
+  row('P2', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+];
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -49,8 +59,12 @@ void main() {
     await Supabase.initialize(
       url: 'http://fake.local',
       anonKey: 'anon',
-      httpClient: MockClient((r) async => http.Response('{"message":"down"}', 500,
-          request: r, headers: {'content-type': 'application/json'})),
+      // Only the purchase form's two lists answer; all else is down.
+      httpClient: MockClient((r) async => r.url.path.endsWith('/products')
+          ? http.Response(jsonEncode(shop), 200, request: r, headers: {'content-type': 'application/json'})
+          : r.url.path.endsWith('/suppliers')
+          ? http.Response(jsonEncode([{'id': 'S1', 'name': 'Acme'}]), 200, request: r, headers: {'content-type': 'application/json'})
+          : http.Response('{"message":"down"}', 500, request: r, headers: {'content-type': 'application/json'})),
       authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
       debug: false,
     );
@@ -124,10 +138,6 @@ void main() {
     await pumps(t);
   }
 
-  final shop = [
-    row('P1', 'Soap', sku: 'SOAP-1', barcode: '8901234567894'),
-    row('P2', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
-  ];
 
   for (final (what, code, sku) in [
     ('a product\'s barcode', '8901234567894', 'SOAP-1'),
@@ -139,6 +149,49 @@ void main() {
       await scan(t, code);
       expect(find.textContaining('SKU: $sku'), findsOneWidget);
       expect(find.textContaining('not found'), findsNothing);
+    });
+  }
+
+  for (final (what, typed, name) in [
+    ('a whole barcode', '8901234567894', 'Soap'),
+    ('a barcode with a leading zero in front', '0123456789013', 'Rice'),
+    ('13 digits read off a label of a stored 12', '1234567890135', 'Rice'),
+    ('part of a name, as before', 'ric', 'Rice'),
+    ('part of a SKU, as before', 'soap-', 'Soap'),
+  ]) {
+    testWidgets('New sale search: $what', (t) async {
+      await open(t, const AddSaleScreen(), shop);
+      await t.enterText(find.byType(TextField).first, typed);
+      await pumps(t);
+      expect(find.text(name), findsOneWidget);
+      expect(find.text(name == 'Soap' ? 'Rice' : 'Soap'), findsNothing);
+    });
+  }
+
+  for (final (what, code, name) in [
+    ('the barcode', '8901234567894', 'Soap'),
+    ('a leading zero more', '0123456789013', 'Rice'),
+    ('13 digits of a stored 12', '1234567890135', 'Rice'),
+    ('the SKU in small letters', 'rice-5', 'Rice'),
+  ]) {
+    testWidgets('a purchase scan of $what picks that product', (t) async {
+      await open(t, const PurchasesScreen(), shop);
+      await t.tap(find.text('Add purchase').last);
+      await pumps(t);
+      await t.tap(find.text('Select a supplier'));
+      await pumps(t);
+      await t.tap(find.text('Acme'));
+      await pumps(t);
+      await t.tap(find.text('Next: items'));
+      await pumps(t);
+      await t.ensureVisible(find.text('Select product').first);
+      await t.tap(find.text('Select product').first);
+      await pumps(t);
+      await scan(t, code);
+      expect(find.textContaining('No product with barcode'), findsNothing);
+      // The picker has closed with the product on the line.
+      expect(find.text(name), findsOneWidget);
+      expect(find.text(name == 'Soap' ? 'Rice' : 'Soap'), findsNothing);
     });
   }
 }
