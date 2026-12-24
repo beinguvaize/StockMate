@@ -44,12 +44,11 @@ describe('a quotation: the Rust core against the page', () => {
     expect(n).toEqual({ same: 5892, 'float-half-paisa': 108 });
   }, 60000);
 
-  it('prices with GST in them, a sum of exactly 50 paise: the page can go a rupee down', () => {
-    // 5 x 284.90 = 1,424.50. The page takes the 5% out and adds it back: 1424.4999...
+  it('prices with GST in them, a sum of exactly 50 paise: both go up', () => {
+    // 5 x 284.90 = 1,424.50. The page takes the 5% out and adds it back, which gave
+    // 1424.4999... and a rupee less until calculateGST rounded that first.
     const five = doc([line(5, 284.9, 5)], { taxMode: 'INCLUSIVE' });
-    const c = compareEstimate(core, five, saved(five));
-    expect([c.cls, c.web.total, c.core.total]).toEqual(['float-half-rupee', 142400, 142500]);
-    // The same sum goes up on another document: 1 x 10.50 is 11 on both.
+    expect(compareEstimate(core, five, saved(five))).toMatchObject({ status: 'same', web: { total: 142500 } });
     const one = doc([line(1, 10.5, 5)], { taxMode: 'INCLUSIVE' });
     expect(compareEstimate(core, one, saved(one))).toMatchObject({ status: 'same', web: { total: 1100 } });
   });
