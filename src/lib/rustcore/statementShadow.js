@@ -18,7 +18,7 @@
  */
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
-import { allocationsOf, isLiveBill } from '../clientStatement';
+import { allocationsOf, isLiveBill, isSettledAtCounter, counterPaid } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
 import { isCountableSale } from '../../components/reports/reportUtils';
 
@@ -133,13 +133,15 @@ export function toCoreReport(clientId, sales, invoices) {
     const invoiced = new Set((invoices || []).filter(live).map((i) => i.sale_id).filter(Boolean));
     const alone = (sales || []).filter((s) => same(s.customerInfo?.id || s.shopId, clientId) && !invoiced.has(s.id) && isCountableSale(s));
     const bills = (invoices || []).filter((i) => same(i.client_id, clientId));
+    const saleById = new Map((sales || []).filter(isCountableSale).map((s) => [s.id, s]));
+    const paidOn = (i) => (isSettledAtCounter(i) ? counterPaid(i, saleById.get(i.sale_id)) : i.paid_amount);
     const row = (r, total, paid, live) => [dayOf(r.date), money(total), money(paid), 0, 0, live];
     return {
       input: {
         from: 0,
         sales: [
           ...alone.map((s) => row(s, s.totalAmount, s.paidAmount, 1)),
-          ...bills.map((i) => row(i, i.grand_total, i.paid_amount, live(i) ? 1 : 0)),
+          ...bills.map((i) => row(i, i.grand_total, paidOn(i), live(i) ? 1 : 0)),
         ],
         invoices: [], returns: [], receipts: [], refunds: [],
       },
