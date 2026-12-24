@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { resolveHeaders, fillPhones, phoneSources, PARTY_COLUMNS } from './importSheet';
+import { resolveHeaders, planPhones, PARTY_COLUMNS } from './importSheet';
 import { applyMapping, defaultMapping } from './importMapping';
 
 // Made-up sheets.
@@ -9,7 +9,7 @@ const cols = [{ key: 'name', label: 'Name' }, { key: 'phone', label: 'Phone' }, 
 const phones = (raw, remap = {}) => {
   const headers = Object.keys(raw[0]);
   const mapping = { ...defaultMapping(headers, resolveHeaders(headers, PARTY_COLUMNS, cols, raw).headerToKey, cols), ...remap };
-  return fillPhones(applyMapping(raw, mapping), raw, phoneSources(headers, mapping)).map((r) => r.phone ?? '');
+  return planPhones(applyMapping(raw, mapping), raw, headers, mapping).rows.map((r) => r.phone ?? '');
 };
 
 describe('a client whose Phone cell is empty', () => {
@@ -40,13 +40,5 @@ describe('a client whose Phone cell is empty', () => {
   });
   it('is not filled when the user takes Phone out altogether', () => {
     expect(phones([{ Name: 'A', Phone: '9000000001', Contact: '9000000002' }], { Phone: '' })).toEqual(['']);
-  });
-});
-
-describe('the importer', () => {
-  it('fills the gaps before the preview, and says so on the matching screen', () => {
-    const src = readFileSync('src/pages/ImportData.jsx', 'utf8');
-    expect(src).toMatch(/caseImportRows\(mappedRows\(sheet\)/);
-    expect(src).toContain('no number in Phone');
   });
 });

@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import { useTenant } from '../context/TenantContext';
 import { restInsert, restRpc } from '../lib/supabase';
 import { normalizeHsn } from '../lib/hsn';
-import { resolveHeaders, fillPhones, phoneSources, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
+import { resolveHeaders, planPhones, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { applyMapping, caseImportRows, defaultMapping, mappingProblems } from '../lib/importMapping';
 import { getShopTextStyle } from '../lib/shopTextStyle';
@@ -150,17 +150,25 @@ const count = (n, noun) => `${n} ${n === 1 ? noun.replace(/s$/, '') : noun}`;
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
-const PreviewTable = ({ validated, cols }) => {
+const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
   const [only, setOnly] = useState('all');
   const errs = validated.filter(v => v.errors.length);
-  const list = only === 'errors' ? errs : validated;
-  const show = list.slice(0, 10);
+  const filled = validated.filter(v => v.filled);
+  const left = validated.filter(v => v.left);
+  const list = only === 'errors' ? errs : only === 'filled' ? filled : only === 'left' ? left : validated;
+  // Rows whose phone the importer changed are all listed, to be checked.
+  const show = only === 'filled' || only === 'left' ? list : list.slice(0, 10);
   const hiddenErrs = errs.filter(e => !show.includes(e));
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-2.5">
         <FilterPills ariaLabel="Rows to show" value={only} onChange={setOnly}
-          items={[{ key: 'all', label: 'All', count: validated.length }, { key: 'errors', label: 'Only errors', count: errs.length }]} />
+          items={[
+            { key: 'all', label: 'All', count: validated.length },
+            { key: 'errors', label: 'Only errors', count: errs.length },
+            ...(filled.length ? [{ key: 'filled', label: `Filled from ${phoneFrom.join(', ')}`, count: filled.length }] : []),
+            ...(left.length ? [{ key: 'left', label: 'Phone left empty', count: left.length }] : []),
+          ]} />
         <span className="flex-1" />
         <span className="text-[12px] text-mute">Row numbers match your Excel sheet</span>
       </div>
@@ -184,6 +192,7 @@ const PreviewTable = ({ validated, cols }) => {
                 {cols.map(c => (
                   <td key={c.key} className={cn('max-w-[160px] truncate whitespace-nowrap px-3 py-[9px] text-[13px] text-ink', c.type === 'number' && 'text-right tabular-nums')}>
                     {String(row[c.key] ?? '')}
+                    {c.key === 'phone' && row.contact && <span className="block w-[150px] whitespace-normal text-[12px] text-amber-text">Kept as contact: {row.contact}</span>}
                   </td>
                 ))}
                 <td className="px-3 py-[9px]">
@@ -195,7 +204,7 @@ const PreviewTable = ({ validated, cols }) => {
             ))}
           </tbody>
         </table>
-        {list.length > 10 && (
+        {list.length > show.length && (
           <div className="border-t border-line bg-tile px-3.5 py-[9px] text-[12px] text-mute">
             Showing 10 of {list.length} rows
             {hiddenErrs.length > 0 && ` · more errors on row${hiddenErrs.length === 1 ? '' : 's'} ${hiddenErrs.slice(0, 5).map(e => e.index).join(', ')}${hiddenErrs.length > 5 ? '…' : ''}`}
@@ -224,6 +233,8 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const fileRef = useRef();
   const [sheet, setSheet] = useState(null);         // { name, raw, headers, mapping }
   const [validated, setValidated] = useState(null);
+  const [fillPhones, setFillPhones] = useState(true);
+  const [filledFrom, setFilledFrom] = useState([]);
   const [status, setStatus] = useState('idle'); // idle | mapping | previewing | importing | done | error
   const [result, setResult] = useState({ inserted: 0, failed: 0 });
   const [errorMsg, setErrorMsg] = useState('');
@@ -237,6 +248,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
       const read = await readSheet(file, cols, type);
       if (!read.raw.length) { setErrorMsg('File is empty.'); setStatus('error'); return; }
       setSheet({ name: file.name, ...read });
+      setFillPhones(true);
       setStatus('mapping');
     } catch (err) {
       if (err.message?.startsWith('HEADER_MISMATCH:')) {
@@ -257,16 +269,22 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
     return { ...s, mapping };
   });
 
-  // Clients only: a row with an empty Phone takes the number from another
-  // phone column or Contact (lib/importSheet). Said on the matching screen.
-  const sourcesFor = (s) => (type === 'clients' && s ? phoneSources(s.headers, s.mapping) : []);
-  const mappedRows = (s) => fillPhones(applyMapping(s.raw, s.mapping), s.raw, sourcesFor(s));
+  // Clients only: where each phone number comes from (lib/importSheet). Both
+  // the matching screen and the preview say it before anything is saved.
+  const planFor = (s, fill) => {
+    const rows = applyMapping(s.raw, s.mapping);
+    return type === 'clients'
+      ? planPhones(rows, s.raw, s.headers, s.mapping, fill)
+      : { rows, filled: new Set(), left: new Set(), from: [] };
+  };
 
   const checkRows = () => {
     // Name-like columns take the shop's Text style here, so the preview shows
     // exactly what goes in (and the import below sends the same values).
-    const cased = caseImportRows(mappedRows(sheet), CASED_COLS[type] || [], getShopTextStyle());
-    setValidated(validate(cased, cols));
+    const plan = planFor(sheet, fillPhones);
+    setFilledFrom(plan.from);
+    const cased = caseImportRows(plan.rows, CASED_COLS[type] || [], getShopTextStyle());
+    setValidated(validate(cased, cols).map((v, i) => ({ ...v, filled: plan.filled.has(i), left: plan.left.has(i) })));
     setStatus('previewing');
   };
 
@@ -311,6 +329,8 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
               ? String(row.client_type).toUpperCase()
               : 'B2C',
             credit_days: Number(row.credit_days) || 0,
+            // A "Contact" cell that is not a phone number (planPhones).
+            ...(row.contact ? { contact: row.contact } : {}),
           };
           const { error } = await restInsert('clients', payload);
           if (error) { failed++; miss(error); } else inserted++;
@@ -409,6 +429,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const reset = () => {
     setValidated(null);
     setSheet(null);
+    setFillPhones(true);
     setStatus('idle');
     setErrorMsg('');
     if (fileRef.current) fileRef.current.value = '';
@@ -416,17 +437,20 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
 
   const noun = NOUN[type];
   const downloadNotImported = () => {
-    downloadCsv(`import_${type}_not_imported.csv`, ['Row', ...cols.map(c => c.label), 'Reason'],
-      (result.notImported || []).map(n => [n.index, ...cols.map(c => n.row[c.key]), n.unsure ? `Not sure, may have imported: ${n.reason}` : n.reason]));
+    const withContact = (result.notImported || []).some(n => n.row.contact);
+    downloadCsv(`import_${type}_not_imported.csv`, ['Row', ...cols.map(c => c.label), ...(withContact ? ['Contact'] : []), 'Reason'],
+      (result.notImported || []).map(n => [n.index, ...cols.map(c => n.row[c.key]), ...(withContact ? [n.row.contact || ''] : []), n.unsure ? `Not sure, may have imported: ${n.reason}` : n.reason]));
   };
 
   const mapped = sheet ? Object.values(sheet.mapping).filter(Boolean).length : 0;
   const problems = sheet ? mappingProblems(sheet.mapping, cols) : [];
   const firstRow = sheet?.raw[0] || {};
-  const phoneFrom = sourcesFor(sheet);
-  const filledPhones = phoneFrom.length
-    ? mappedRows(sheet).filter((r, i) => r.phone && !String(applyMapping([sheet.raw[i]], sheet.mapping)[0].phone ?? '').trim()).length
-    : 0;
+  // `offer` is what ticking would do, so the box and its count stay when unticked.
+  const offer = sheet && status === 'mapping' ? planFor(sheet, true) : null;
+  const plan = offer && (fillPhones ? offer : planFor(sheet, false));
+  const inUse = new Set(plan?.from || []);
+  const read = mapped + inUse.size;
+  const notRead = sheet ? sheet.headers.filter(h => !sheet.mapping[h] && !inUse.has(h)) : [];
   const field = 'h-[34px] w-full appearance-none rounded-[10px] bg-surface pl-3 pr-8 text-[13px] shadow-[inset_0_0_0_1px_var(--color-line)] outline-none focus:shadow-[inset_0_0_0_2px_var(--color-ink)]';
 
   return (
@@ -480,7 +504,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
           <div className="mb-2.5 flex items-center gap-2.5">
             <Eyebrow className="mb-0">Match your columns</Eyebrow>
             <span className="flex-1" />
-            <span className="text-[12px] text-mute">{mapped} of {sheet.headers.length} columns will be read</span>
+            <span className="text-[12px] text-mute">{read} of {sheet.headers.length} columns will be read</span>
           </div>
           <div className="hidden grid-cols-[minmax(0,1fr)_28px_minmax(0,1fr)_minmax(0,1fr)_22px] gap-3 pb-2.5 font-tight text-[11.5px] font-semibold text-mute sm:grid">
             <span>In your file</span><span /><span>Goes into</span><span>First row</span><span />
@@ -489,29 +513,35 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
             const key = sheet.mapping[h] || '';
             return (
               <div key={h} className="grid grid-cols-[minmax(0,1fr)_28px_minmax(0,1fr)] items-center gap-3 border-t border-sep py-2.5 text-[13px] sm:grid-cols-[minmax(0,1fr)_28px_minmax(0,1fr)_minmax(0,1fr)_22px]">
-                <span className={cn('justify-self-start truncate rounded-[7px] bg-tile px-[9px] py-[5px] font-mono text-[13px] font-semibold', key ? 'text-ink-2' : 'text-mute line-through')}>{h}</span>
+                <span className={cn('justify-self-start truncate rounded-[7px] bg-tile px-[9px] py-[5px] font-mono text-[13px] font-semibold', key || inUse.has(h) ? 'text-ink-2' : 'text-mute line-through')}>{h}</span>
                 <ArrowRight size={16} className="text-faint" aria-hidden="true" />
                 <div className="relative">
                   <select value={key} onChange={e => setMap(h, e.target.value)} aria-label={`Field for ${h}`} className={cn(field, key ? 'text-ink' : 'text-mute')}>
-                    <option value="">Do not import</option>
+                    <option value="">{inUse.has(h) ? 'Empty phones' : 'Do not import'}</option>
                     {cols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
                   </select>
                   <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-mute" aria-hidden="true" />
                 </div>
                 <span className="hidden truncate text-[12.5px] text-mute sm:block">e.g. {String(firstRow[h] ?? '') || '—'}</span>
-                <span className="hidden sm:block">{key ? <Check size={16} strokeWidth={2.4} className="text-good" aria-label="Read" /> : <span className="text-mute">—</span>}</span>
+                <span className="hidden sm:block">{key || inUse.has(h) ? <Check size={16} strokeWidth={2.4} className="text-good" aria-label="Read" /> : <span className="text-mute">—</span>}</span>
               </div>
             );
           })}
-          {sheet.headers.length - mapped > 0 && (
+          {notRead.length > 0 && (
             <Note tone="n" className="mt-3">
-              {sheet.headers.length - mapped} {sheet.headers.length - mapped === 1 ? 'column is' : 'columns are'} not read:{' '}
-              {sheet.headers.filter(h => !sheet.mapping[h]).join(', ')}. Pick a field for any you want brought in.
+              {notRead.length} {notRead.length === 1 ? 'column is' : 'columns are'} not read:{' '}
+              {notRead.join(', ')}. Pick a field for any you want brought in.
             </Note>
           )}
-          {filledPhones > 0 && (
-            <Note tone="n" className="mt-3">
-              {filledPhones} {filledPhones === 1 ? 'row has' : 'rows have'} no number in Phone: it is taken from {phoneFrom.join(', ')}. Check it in the next step.
+          {offer?.filled.size > 0 && (
+            <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl bg-tile px-3.5 py-[11px] text-[13px] text-ink">
+              <input type="checkbox" checked={fillPhones} onChange={(e) => setFillPhones(e.target.checked)} className="h-4 w-4 shrink-0 accent-ink" />
+              <span>Use {offer.from.join(', ')} for the empty phones ({offer.filled.size} {offer.filled.size === 1 ? 'row' : 'rows'})</span>
+            </label>
+          )}
+          {plan?.left.size > 0 && (
+            <Note tone="a" className="mt-3">
+              {plan.left.size} {plan.left.size === 1 ? 'row' : 'rows'}: Contact is not a phone number. Phone is left empty and the text is kept as the contact person.
             </Note>
           )}
           {problems.length > 0 && (
@@ -538,7 +568,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
             <button type="button" onClick={reset} className="font-tight text-[13px] font-semibold text-amber-text hover:underline">Change file</button>
           </div>
 
-          <PreviewTable validated={validated} cols={cols} />
+          <PreviewTable validated={validated} cols={cols} phoneFrom={filledFrom} />
 
           {invalidCount > 0 && (
             <Note tone="a" className="mt-3">

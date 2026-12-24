@@ -198,16 +198,53 @@ export function phoneSources(headers = [], mapping = {}) {
 }
 
 /**
- * Fill the empty phones of mapped rows (`rows` and `raw` line up) from those
- * columns: the one plain number in the cell, or nothing (phoneIn).
+ * A "Contact" cell chosen as the phone: a single mobile is taken out of it, a
+ * cell that is only a number with an STD code (0, then ten digits) is kept,
+ * and anything else is not a phone.
  */
-export function fillPhones(rows, raw, sources) {
-  return rows.map((row, i) => {
-    if (String(row.phone ?? '').trim()) return row;
-    for (const h of sources) {
-      const phone = phoneIn(raw[i]?.[h]);
-      if (phone) return { ...row, phone };
+const contactPhone = (cell) => {
+  const mobile = phoneIn(cell);
+  if (mobile) return mobile;
+  return isOnePhone(cell) && /^0\d{10}$/.test(cell.replace(/\D/g, '')) ? cell : '';
+};
+
+/**
+ * The phone of every client row (`rows` are the mapped rows of `raw`).
+ *
+ * - A "Contact" column mapped to Phone holds a person as often as a number:
+ *   what is not plainly a number is left out of Phone and kept in `contact`.
+ * - With `fill`, a row with no phone takes the single mobile from another
+ *   phone column or Contact.
+ *
+ * `filled` and `left` are row positions; `from` names the columns that gave a
+ * number, `sources` the ones that could.
+ */
+export function planPhones(rows, raw, headers, mapping, fill = true) {
+  const sources = phoneSources(headers, mapping);
+  const primary = Object.keys(mapping).find((h) => mapping[h] === 'phone');
+  const checked = primary !== undefined && headerKey(primary) === 'contact';
+  const filled = new Set();
+  const left = new Set();
+  const used = new Set();
+  const out = rows.map((row, i) => {
+    let next = row;
+    const cell = String(row.phone ?? '').trim();
+    let phone = cell;
+    if (checked && cell) {
+      phone = contactPhone(cell);
+      next = phone ? { ...row, phone } : { ...row, phone: '', contact: cell };
     }
-    return row;
+    if (!phone && fill) {
+      for (const h of sources) {
+        const found = phoneIn(raw[i]?.[h]);
+        if (!found) continue;
+        filled.add(i);
+        used.add(h);
+        return { ...next, phone: found };
+      }
+    }
+    if (checked && cell && !phone) left.add(i);
+    return next;
   });
+  return { rows: out, filled, left, sources, from: sources.filter((h) => used.has(h)) };
 }
