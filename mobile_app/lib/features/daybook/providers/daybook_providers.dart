@@ -40,6 +40,17 @@ final dayLedgerProvider = FutureProvider.autoDispose
 /// The server refused the write because the day is closed.
 bool dayAlreadyClosed(Object e) => e is PostgrestException && e.hint == 'DAY_CLOSED';
 
+/// Refused because the opening or an entry of the day changed after it was read.
+bool dayReadIsOld(Object e) =>
+    e is DayNotChecked ||
+    e is PostgrestException && (e.hint == 'OPENING_CHANGED' || e.hint == 'DAY_CHANGED');
+
+/// The day could not be checked against the server when it was read, so a close
+/// was not sent.
+class DayNotChecked implements Exception {
+  const DayNotChecked();
+}
+
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
 
@@ -61,11 +72,17 @@ class DaybookMutations extends AsyncNotifier<void> {
       await _repo.saveDay(full, opId: opId);
       _lastTry = null;
     } on PostgrestException catch (e) {
-      // Closed on another device: the page must show it closed.
-      if (dayAlreadyClosed(e)) ref.invalidate(dayBookListProvider);
+      // Closed or changed on another device: the page must show it.
+      if (dayAlreadyClosed(e) || dayReadIsOld(e)) _readAgain('${request['p_date']}');
       rethrow;
     }
+    _readAgain('${request['p_date']}');
+  }
+
+  /// The list, and the day with its rows and its stamp.
+  void _readAgain(String date) {
     ref.invalidate(dayBookListProvider);
+    ref.invalidate(dayLedgerProvider(date));
   }
 
   Future<void> saveOpening({required String date, required double amount}) =>
@@ -80,15 +97,24 @@ class DaybookMutations extends AsyncNotifier<void> {
         'p_closing': closingBal, 'p_physical': physical,
       });
 
+  /// [physicalCash] null uses the count saved on the day, unless
+  /// [countCleared] says the person took it out.
   Future<void> closeDay({
     required String date, required DayBookLedger ledger, double? physicalCash,
-  }) =>
-      _save({
+    bool countCleared = false,
+  }) async {
+    if (ledger.stamp == null) {
+      _readAgain(date);
+      throw const DayNotChecked();
+    }
+    await _save({
         'p_action': 'CLOSE', 'p_date': date, 'p_opening': ledger.openingBal,
         'p_closing': ledger.closingBal, 'p_physical': physicalCash,
         'p_total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
         'p_total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
+        'p_seen': ledger.stamp, 'p_count_cleared': countCleared,
       });
+  }
 }
 
 final daybookMutationsProvider =

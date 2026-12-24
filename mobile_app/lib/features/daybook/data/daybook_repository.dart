@@ -3,7 +3,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
-import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
 
@@ -33,10 +32,27 @@ class DaybookRepository {
     }
   }
 
+  /// What the day's cash figures are made of right now, as a short text the
+  /// server makes (20270269). Asked before the rows are read, so that a change
+  /// in between is noticed. Null when it did not answer.
+  Future<String?> readStamp(String tenantId, String date) async {
+    try {
+      return await _client.rpc('day_book_stamp', params: {
+        'p_tenant_id': tenantId,
+        'p_date': date,
+        'p_location_id': allStoresLocationId,
+      }) as String?;
+    } catch (e) {
+      debugPrint('[daybook] could not ask what the day holds: $e');
+      return null;
+    }
+  }
+
   Future<DayBookLedger> buildLedger({
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
   }) async {
+    final stamp = await readStamp(tenantId, date);
     // Find day_book record for this date
     final rec = dayBookList.where((r) => r.date == date).firstOrNull;
     final hasOpening = rec != null;
@@ -181,6 +197,7 @@ class DaybookRepository {
       refunds: refunds,
       servedFromCache: servedFromCache,
       unsynced: unsynced,
+      stamp: stamp,
     );
   }
 
@@ -236,6 +253,7 @@ DayBookLedger computeDayBookLedger({
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
+  String? stamp,
   Set<String> voidedBillIds = const {},
 }) {
   const bankMethods = dayBookBankMethods;
@@ -382,7 +400,7 @@ DayBookLedger computeDayBookLedger({
         ? (saleLedger != null ? (ledgerBySale[s['id']] ?? 0) : 0.0)
         : takings(s);
     final paidOf = voided && amt - got > 0.004
-        ? 'Paid ${Money.inr(got)} of ${Money.inr(amt)}'
+        ? 'Paid ${dayBookMoney(got)} of ${dayBookMoney(amt)}'
         : null;
     final noteParts = [s['_note'], itemSummary, paidOf]
         .whereType<String>()
@@ -570,6 +588,7 @@ DayBookLedger computeDayBookLedger({
     // either: the same state, so it cannot be closed.
     fromCache: servedFromCache || saleLedger == null || refunds == null,
     unsyncedEntries: unsynced,
+    stamp: stamp,
     date: date,
     openingBal: openingBal,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
