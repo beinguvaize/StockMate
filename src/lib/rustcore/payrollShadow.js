@@ -116,6 +116,7 @@ function sameClaims(due, left, total) {
   const rupees = due.map((v) => BigInt(v / 100)); const pool = rupees.reduce((t, v) => t + v, 0n);
   const rest = BigInt(total / 100) < pool ? BigInt(total / 100) : pool;
   const took = due.map((v, i) => BigInt(v - left[i]) / 100n);
+  if (due.some((v, i) => (v - left[i]) % 100)) return false; // a claim is in whole rupees
   if (rest <= 0n || took.reduce((t, v) => t + v, 0n) !== rest) return false;
   const claims = rupees.map((v, i) => ({ odd: took[i] - (rest * v) / pool, part: (rest * v) % pool }));
   // A whole rupee more only where the part left over is no smaller than any that got none.

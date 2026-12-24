@@ -165,6 +165,21 @@ describe('an earlier run saved with only a deduction total', () => {
     const moved = (n) => ({ ...run, items: run.items.map((x, k) => (k === at ? { ...x, statutoryLines: x.statutoryLines.map((l, j) => ({ ...l, amount: l.amount + (j === 0 ? n : j === 1 ? -n : 0) })) } : x)) });
     for (const n of [5, -5]) expect(comparePayRun(core, toCorePayRun(run, i), moved(n)).cls).toBe('unexplained');
   });
+
+  it('a claim is in whole rupees: one paisa moved between two deductions is never a tie', () => {
+    const r = rng(20261227); const named = {}; let moves = 0;
+    for (let n = 0; n < 300; n += 1) {
+      const i = onlySums(r); const run = buildPayRun(i); const mapped = toCorePayRun(run, i);
+      run.items.forEach((x, k) => x.statutoryLines.forEach((_, a) => x.statutoryLines.forEach((__, b) => {
+        if (a === b) return;
+        const lines = x.statutoryLines.map((l, j) => ({ ...l, amount: l.amount + (j === a ? -0.01 : j === b ? 0.01 : 0) }));
+        const { cls } = comparePayRun(core, mapped, { ...run, items: run.items.map((y, m) => (m === k ? { ...y, statutoryLines: lines } : y)) });
+        named[cls] = (named[cls] || 0) + 1; moves += 1;
+      })));
+    }
+    expect(moves).toBeGreaterThan(1000);
+    expect(named).toEqual({ unexplained: moves });
+  }, 60000);
 });
 
 describe('what the core is told', () => {
