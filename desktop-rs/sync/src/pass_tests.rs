@@ -72,6 +72,9 @@ fn pc(name: &str) -> Pc {
     let dir = std::env::temp_dir().join(format!("till-pass-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
+    // These tests write some 200,000 times and lose no power: the disk need not be waited for each
+    // time. On Windows that took over ten minutes.
+    s.conn().pragma_update(None, "synchronous", "OFF").unwrap();
     let (key, public) = key(1);
     let beside = Beside::default();
     let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D, Duration::ZERO);
