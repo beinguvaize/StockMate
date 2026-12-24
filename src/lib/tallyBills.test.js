@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { billNumbers, monthsOf, readTallyBills, tallyReads } from './tallyBills';
 import { supabaseReads } from '../../pwaCaching.js';
 import { tallyVouchers } from '../components/documents/TallyExportPanel';
-import { voucherImbalance } from './tallyExport';
+import { buildTallyXml, voucherImbalance } from './tallyExport';
 import { rng, pick, int } from './rustcore/genBills';
 
 const sale = (id, over = {}) => ({ id, date: '2026-06-10', totalAmount: 1180, tax: 180, customerInfo: { name: 'Asha' }, ...over });
@@ -77,6 +77,25 @@ describe('the bills in the Tally file', () => {
     }
   });
 
+  it('4,000 bills above and below zero: each voucher is the bill\'s total, on the right side, and the file is written', () => {
+    const r = rng(20261229);
+    const p = (n) => Math.round(n * 100) / 100;
+    const gst = new Map();
+    const sales = Array.from({ length: 4000 }, (_, i) => {
+      const tax = p(int(r, -5000, 5000) / 100);
+      if (r() < 0.6) gst.set(`S${i}`, r() < 0.3 ? { cgst: 0, sgst: 0, igst: tax } : { cgst: p(tax / 2), sgst: p(tax - p(tax / 2)), igst: 0 });
+      return sale(`S${i}`, { totalAmount: p(int(r, -99999, 99999) / 100), round_off: pick(r, [0, int(r, -50, 50) / 100]), tax: r() < 0.3 ? null : tax });
+    });
+    for (const bills of [null, { numbers: new Map(), gst }]) {
+      const vouchers = tallyVouchers({ ...period, sales }, bills);
+      const off = vouchers.map((v, i) => [sales[i], v]).filter(([s, v]) => v.entries[0].amount !== -s.totalAmount
+        || voucherImbalance(v) !== 0
+        || v.entries.some((e) => e.amount !== 0 && e.deemedPositive !== (e.amount < 0)));
+      expect(off.length, JSON.stringify(off[0])).toBe(0);
+      expect(() => buildTallyXml({ vouchers })).not.toThrow();
+    }
+  });
+
   it('a bill GSTR-1 leaves out: a fee, a discount and an unsaved GST are in its Sales', () => {
     const none = { numbers: new Map(), gst: new Map() };
     const heads = (over) => Object.fromEntries(tallyVouchers({ ...period, sales: [sale('S', over)] }, none)[0].entries.map((e) => [e.ledger, e.amount]));
@@ -91,6 +110,15 @@ describe('the bills in the Tally file', () => {
       ? [{ id: 'SAL-1-AAAA', source: 'STORED', inter: false, cgst: 0.03, sgst: 0.02, igst: 0 }] : [] }) }), period.from, period.to);
     const [v] = tallyVouchers({ ...period, sales: [sale('SAL-1-AAAA', { totalAmount: 1.05, tax: 0.05 })] }, bills);
     expect(v.entries.map((e) => [e.ledger, e.amount])).toEqual([['Asha', -1.05], ['Sales', 1], ['CGST', 0.03], ['SGST', 0.02]]);
+  });
+
+  it('names the bills whose GST was never saved: no figure on the bill, and GSTR-1 leaves it out', async () => {
+    const rows = [{ id: 'A', tax: null }, { id: 'B', tax: null }, { id: 'C', tax: 0 }, { id: 'D', tax: 18 }];
+    const go = (tax_mode) => readTallyBills(reads({
+      sales: all(rows), gstr1: async () => ({ tax_mode, bills: tax_mode === 'NONE' ? [] : [{ id: 'A', cgst: 9, sgst: 9, igst: 0 }] }),
+    }), period.from, period.to);
+    expect([...(await go('INCLUSIVE')).unsaved]).toEqual(['B']); // A: worked out from its lines. C: saved as none.
+    expect([...(await go('NONE')).unsaved]).toEqual([]); // the shop charges no GST: nothing is missing
   });
 
   it('a read that fails or is cut short stops the file, with the reason', async () => {
