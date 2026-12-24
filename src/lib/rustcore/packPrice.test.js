@@ -1,9 +1,9 @@
 /**
  * A price divided out of a pack (Rs 926.50 for 3 is kept as 308.8333333333333)
  * on a quotation, proforma, challan or Invoice only: the core is given the pack,
- * and for a pack of whole pieces its total is what the shop means. Packs of a
- * part, and prices already cut to 4 decimals, are not covered: CONVENTIONS.md,
- * "Pack prices: open". A bill's digits stay as they are.
+ * and its total is what the shop means. So too for a pack of a part (100 for 0.15 kg)
+ * and a price with GST taken out (100 / 1.18). Prices already cut to 4 decimals are
+ * not covered: CONVENTIONS.md, "Pack prices". A bill's digits stay as they are.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -43,8 +43,27 @@ describe('a price divided out of a pack', () => {
 
   it('a price that was typed is never read as a pack; digits no pack gives go as they are', () => {
     for (const p of [0, 5, 99.99, 0.335, 12.3456, 33.3333, 3.141592653589793]) expect(packPriceOf(p)).toBe(null);
-    expect(packPriceOf(67.94500000000001)).toEqual({ paise: 40767, per: 6 }); // 407.67 / 6
+    expect(packPriceOf(67.94500000000001)).toEqual({ paise: 13589, per: 2 }); // 407.67 / 6, the same as 135.89 / 2
     expect(toCoreEstimate([{ qty: 1, rate: 3.141592653589793 }]).est.lines[0]).toMatchObject({ price: '3.141592653589793' });
+  });
+
+  it('a part pack and GST taken out are fractions too', () => {
+    expect(packPriceOf(100 / 0.15)).toEqual({ paise: 200000, per: 3 });
+    expect(packPriceOf(100 / 1.18)).toEqual({ paise: 500000, per: 59 });
+    expect(packPriceOf(99.99 / 0.35 / 1.18)).toEqual({ paise: 9999000, per: 413 });
+    expect(packPriceOf(1e9 / 3)).toBe(null); // over Rs 10 crore for one piece: refused, as before
+    expect(toCoreEstimate([{ qty: 1, rate: 1e9 / 3 }])).toEqual({ skip: 'price' });
+  });
+
+  it('where two packs fit the same digits it does not guess', () => {
+    const rate = 98765432.1 / 1.18 / 0.917;
+    expect(packPriceOf(rate)).toEqual({ unsure: true });
+    expect(toCoreEstimate([{ qty: 1, rate }])).toEqual({ skip: 'pack-price' });
+  });
+
+  it('one piece of Rs 1 crore to 10 crore is not refused; from Rs 10 crore it is skipped', () => {
+    expect(rust([{ qty: 1, rate: 45000000, taxRate: 0 }], 'EXCLUSIVE').grand).toBe(45000000);
+    expect(toCoreEstimate([{ qty: 1, rate: 100000000 }])).toEqual({ skip: 'price' });
   });
 
   // The server multiplies quantity by price for the bill's GST, refunds and till bills.
@@ -69,4 +88,42 @@ describe('a price divided out of a pack', () => {
     // On the digits alone the core was a rupee off on 289 of these, and its GST a paisa off on 174.
     expect(off).toEqual({ coreGrand: 0, coreGst: 0, webGrand: 0, webGst: 216 });
   }, 60000);
+
+  // 20,000 documents of each kind. `size` is what the price is divided by, as [n, d];
+  // the screen divides in binary, the judge in exact fractions.
+  const gst = (r) => pick(r, [5, 12, 18, 28, 40]);
+  const pieces = (r) => [pick(r, [1, 3, 6, 7, 9, 12, 24, 30, 48, 144]), 1];
+  const paisas = (r) => pick(r, [int(r, 1, 9999) * 100, int(r, 1, 19999) * 50, int(r, 100, 999999)]);
+  const KINDS = {
+    'every pack size to 1,000': { size: (r) => [int(r, 2, 1000), 1] },
+    'part packs, 0.15 to 0.90': { size: (r) => [int(r, 15, 90), 100] },
+    'part packs to the gram': { size: (r) => [int(r, 1, 999), 1000] },
+    'packs and a part, 1.001 to 9.999': { size: (r) => [int(r, 1001, 9999), 1000] },
+    '18% GST taken out': { size: () => [1, 1], out: () => 18 },
+    'any GST taken out': { size: () => [1, 1], out: gst },
+    'GST taken out, then a pack of pieces': { size: pieces, out: gst },
+    'GST taken out, then a part pack': { size: (r) => [int(r, 15, 90), 100], out: gst },
+    // Rs 100 to 9,999 for a packet of any grams is up to Rs 1 crore a kilo: there two packs can fit the same digits.
+    'GST taken out, then a part pack to the gram': { size: (r) => [int(r, 1, 999), 1000], out: gst, notCompared: 6773 },
+    'the same, packets of Rs 5 to 100': { size: (r) => [int(r, 100, 999), 1000], out: gst, paise: (r) => int(r, 500, 10000) },
+    'packs of Rs 10 crore to 90 crore': { size: (r) => [int(r, 10, 1000), 1], paise: (r) => int(r, 1e8, 9e8) * 100 + pick(r, [0, 50, int(r, 0, 99)]), webGrand: 8 }, // the web is a rupee short on 8 totals of Rs 400 crore and more
+  };
+  it.each(Object.entries(KINDS))('20,000 made-up documents, %s: the core gives what the shop means', (name, { size, out, paise: money = paisas, notCompared = 0, webGrand = 0 }) => {
+    const r = rng(20270101); const off = { coreGrand: 0, coreGst: 0, webGrand: 0, notCompared: 0 };
+    for (let i = 0; i < 20000; i += 1) {
+      const lines = Array.from({ length: int(r, 1, 4) }, () => {
+        const p = money(r); const [n, d] = size(r); const g = out ? out(r) : 0;
+        const packs = int(r, 1, 6);
+        const qty = pick(r, [Math.round((packs * n * 1000) / d), int(r, 1, 60) * 1000]); // thousandths: whole packs, or any number
+        const typedSize = n / d;
+        const rate = pick(r, g ? [p / 100 / (1 + g / 100) / typedSize, p / 100 / typedSize / (1 + g / 100), (p / (100 + g)) / typedSize] : [p / 100 / typedSize]);
+        return { qty: qty / 1000, rate, taxRate: g || pick(r, RATES), milli: qty, n: BigInt(p) * BigInt(d) * 100n, d: 100n * BigInt(n) * BigInt(100 + g) * 1000n };
+      });
+      const mode = pick(r, ['INCLUSIVE', 'EXCLUSIVE']);
+      if (toCoreEstimate(lines, { taxMode: mode }).skip) { off.notCompared += 1; continue; }
+      const want = exact(lines.map((l) => ({ ...l, qty: l.milli })), mode); const c = rust(lines, mode); const w = web(lines, mode);
+      off.coreGrand += c.grand !== want.grand; off.coreGst += c.gst !== want.gst; off.webGrand += w.grand !== want.grand;
+    }
+    expect(off).toEqual({ coreGrand: 0, coreGst: 0, webGrand, notCompared });
+  }, 120000);
 });

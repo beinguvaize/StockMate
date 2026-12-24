@@ -55,4 +55,22 @@ describe('counter GST invoice carries the sale\'s own taxable value and GST', ()
     expect(g.grandTotal).toBe(1000);
     expect(r2(g.totalTax)).toBe(100.08);
   });
+  it('a discount of the whole bill leaves 0, never minus one paisa', () => {
+    // 1 x 0.025 is 0.03 to the paisa, so a discount of 0.03 takes half a paisa too much
+    const half = { items: [{ name: 'x', price: 0.025, quantity: 1, taxRate: 18 }], discount: 0.03, gstAfterDiscount: true };
+    const rice = { items: [{ name: 'x', price: 27494.41, quantity: 8.5, taxRate: 5 }], discount: 249387, gstAfterDiscount: true };
+    for (const sale of [half, rice]) {
+      for (const taxMode of ['NONE', 'EXCLUSIVE', 'INCLUSIVE']) {
+        for (const clientState of ['Kerala', 'Goa']) {
+          const g = counterInvoiceGst(sale, { taxMode, businessState: 'Kerala', clientState });
+          const shown = [g.taxable, g.totalTax, g.cgst, g.sgst, g.igst, g.grandTotal, g.roundOff];
+          expect([taxMode, ...shown]).toEqual([taxMode, 0, 0, 0, 0, 0, 0, 0]);
+        }
+      }
+    }
+  });
+  it('a discount just short of the whole bill is untouched', () => {
+    const g = counterInvoiceGst({ items: [{ name: 'x', price: 100, quantity: 1, taxRate: 18 }], discount: 99.99, gstAfterDiscount: true }, { taxMode: 'EXCLUSIVE' });
+    expect([g.taxable, g.grandTotal]).toEqual([0.01, 0.01]);
+  });
 });

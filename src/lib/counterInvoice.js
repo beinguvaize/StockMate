@@ -48,11 +48,16 @@ export function counterInvoiceGst(saleData, { businessState = '', clientState = 
 
   if (saleData?.gstAfterDiscount === true || mode === 'NONE') {
     const values = items.map((i) => num(i.price) * num(i.quantity));
-    const { shares } = orderDiscountShares(values, saleData.discount);
+    const { discount, shares } = orderDiscountShares(values, saleData.discount);
+    // The whole bill given away: the discount is held to the goods rounded to the
+    // paisa, which can be half a paisa more than the goods. Then each line's
+    // discount is its own value, so nothing is left, not minus one paisa.
+    const goods = values.reduce((a, b) => a + b, 0);
+    const givenAway = discount > 0 && discount >= goods;
     const draft = items.map((i, k) => ({
       ...baseLine(i),
       rate: num(i.price),
-      discountAbs: shares[k],
+      discountAbs: givenAway ? values[k] : shares[k],
     }));
     const gst = calculateGST(draft, businessState, clientState, { taxMode: mode });
     const grandTotal = roundPaisa(gst.taxable + gst.totalTax);
