@@ -1,6 +1,6 @@
-source_branch=build/wasm-for-size
-source_commit=7dc4788aaf90cfcc61b8dd10d211b2a54cd688d4
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51573451603
+source_branch=feat/rust-core-statements
+source_commit=d2dc0254da126e0154949f8bf0b8024ff7bf23b4
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51576713345
 build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)

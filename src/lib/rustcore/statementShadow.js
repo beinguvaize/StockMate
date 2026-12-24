@@ -153,16 +153,20 @@ function sameDays(web, rust) {
 function compare(fn, mapped, rows, win, explain) {
   if (mapped.skip) return { status: 'skipped', reason: mapped.skip };
   try {
-    const web = shown(rows, win);
+    // A bill paid whole by receipts can be left with a hair above 0 of its own,
+    // which the page then lists as a payment of 0.
+    const real = rows.filter((r) => !(r.credit && paise(r.credit) === 0));
+    const web = shown(real, win);
     const rust = ask(fn, mapped.input);
     const d = differences(web, rust);
+    if (!d.fields.length && real.length < rows.length) return { status: 'different', fields: ['rows'], web: { rows: rows.length }, core: { rows: real.length }, cls: 'statement-zero-row' };
     if (!d.fields.length) {
       // Equal to the paisa. But a balance that should be 0 can be a hair below
       // it, and the page then writes a minus sign in front of the 0.
       const below = [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
       return below ? { status: 'different', fields: ['minus-zero'], web: { 'minus-zero': 1 }, core: { 'minus-zero': 0 }, cls: 'statement-minus-zero' } : { status: 'same', ...d };
     }
-    const why = explain(web);
+    const why = explain();
     const again = why ? ask(fn, why.input) : rust;
     if (why && !differences(web, again).fields.length) return { status: 'different', ...d, cls: why.cls };
     return { status: 'different', ...d, cls: mapped.timed && sameDays(web, again) ? 'statement-day-order' : 'unexplained' };
@@ -191,10 +195,10 @@ export function compareCustomer(core, mapped, rows, win) {
 }
 
 export function compareSupplier(core, mapped, rows, win) {
-  return compare(core.supplier_statement, mapped, rows, win, (web) => {
+  return compare(core.supplier_statement, mapped, rows, win, () => {
     // The page leaves out exactly one paisa paid at the bill (atBill > 0.01).
     const { input, billLines } = mapped;
-    const credited = new Map(rows.flatMap((r, n) => (r.kind === 'BILL' ? [[r.bill.lines, web.rows[n][2]]] : [])));
+    const credited = new Map(rows.flatMap((r) => (r.kind === 'BILL' ? [[r.bill.lines, paise(r.credit)]] : [])));
     const bills = input.bills.map((b, n) => {
       const paid = b.slice(1).reduce((t, v, i) => t + (i % 2 ? v : 0), 0);
       const linked = input.linked.reduce((t, p) => t + (p[2] === n ? p[1] : 0), 0);
