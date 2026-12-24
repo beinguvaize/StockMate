@@ -126,6 +126,14 @@ export function createSalesStore({
     const t = now();
     for (const r of rows) if (r?.id) m.set(r.id, { row: r, at: t });
   };
+  // A deleted row is not put back: Refresh used to bring a bill deleted here
+  // back on the list, and into the day's figures, for two minutes.
+  const forgetGone = (table, rows, removedIds = []) => {
+    const m = ownRows.get(table);
+    if (!m) return;
+    for (const r of rows) if (r?.deleted_at) m.delete(r.id);
+    for (const id of removedIds) m.delete(id);
+  };
   const ownFor = (table) => {
     const m = ownRows.get(table);
     if (!m) return [];
@@ -144,6 +152,8 @@ export function createSalesStore({
   /** Merge prepared rows into state. Returns the ids that changed. */
   const apply = ({ sales = [], clients = [], invoices = [], salesReturns = [], removed = {} }) => {
     if (disposed) return;
+    forgetGone('sales', sales, removed.sales);
+    forgetGone('invoices', invoices, removed.invoices);
     const patch = {};
     const s = mergeInto('sales', sales.map(prepSale), { removeIds: removed.sales, compare: byCreatedDesc });
     if (s.changed) patch.sales = s.rows;
