@@ -42,7 +42,7 @@ export default function Clients() {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
+  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, unsurePayment, checkClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
   const { sales } = useSales(currentTenantId, { lean: true });
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
@@ -196,7 +196,7 @@ export default function Clients() {
         onEdit={(c) => { setPanelId(null); setForm({ client: recordOf(c.id) }); }}
         onDelete={doDelete} />
 
-      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment} hold={moneyHold}
+      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment} unsurePayment={unsurePayment} checkClientPayment={checkClientPayment} hold={moneyHold}
         onClose={() => setCollectId(null)}
         onReread={async () => { await Promise.all([refetch(), loadPayments()]); }}
         onDone={({ amount, queued }) => {

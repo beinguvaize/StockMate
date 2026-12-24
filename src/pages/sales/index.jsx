@@ -265,7 +265,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -557,6 +557,12 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              unsurePayment={unsurePayment}
+              onCheckPayment={async (clientId) => {
+                const result = await checkClientPayment(clientId);
+                refetchSales();   // the register's own client list, behind the answer
+                return result;
+              }}
               onCheckoutChange={setCheckoutOpen}
               onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
               onMakeInvoice={(id) => {

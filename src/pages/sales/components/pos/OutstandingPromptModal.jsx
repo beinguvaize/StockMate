@@ -5,6 +5,9 @@ import OptionCard from '../../../../components/ui/OptionCard';
 import Dialog from '../../../../components/ui/Dialog';
 import SaveButton, { useSaveStatus } from '../../../../components/motion/SaveButton';
 import FieldError from '../../../../components/motion/FieldError';
+import PaymentFailure from '../../../../components/clients/PaymentFailure';
+import { checkedText } from '../../../../lib/clientPaymentCheck';
+import { classifyWrite } from '../../../../lib/serverReach';
 
 // ─── Outstanding Collection Prompt ───────────────────────────────────────────
 // Opened from the saved step's "collect older dues" row when the client has an unpaid balance.
@@ -12,16 +15,23 @@ import FieldError from '../../../../components/motion/FieldError';
 //   excess > 0  → customer already overpaid the bill; offer to apply excess
 //                 to their outstanding or give it back as change.
 //   excess = 0  → normal payment; ask if cashier wants to collect outstanding now.
-export default function OutstandingPromptModal({ clientId, clientName, outstanding, excess, paymentMethod, currency, onRecordPayment, onClose }) {
+export default function OutstandingPromptModal({ clientId, clientName, outstanding, excess, paymentMethod, currency, onRecordPayment, unsurePayment, onCheck, onClose }) {
   const [collectAmt, setCollectAmt]   = useState(outstanding.toFixed(2));
   const [method, setMethod]           = useState(paymentMethod === 'CREDIT' ? 'CASH' : paymentMethod);
   const [busy, setBusy]               = useState(false);
   const [collectErr, setCollectErr]   = useState('');
+  // A payment that may have saved: no second one, and no change handed back,
+  // until the server has been asked whether it did.
+  const [unsure, setUnsure]           = useState(() => unsurePayment?.(clientId) || null);
+  const [checked, setChecked]         = useState(null); // the server's answer
+  const settled = !!checked && checked.state !== 'missing';
   const collectState = useSaveStatus();
   const today = new Date().toISOString().slice(0, 10);
   const fmt   = (v) => `${currency}${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const collect = async (amount) => {
+    if (unsure || settled) return;
+    setChecked(null);
     if (!amount || amount <= 0) { onClose(); return; }
     setBusy(true);
     setCollectErr('');
@@ -31,14 +41,25 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
     catch (e) { r = { success: false, error: e }; }
     setBusy(false);
     if (r && r.success === false) {
-      // Real reason, dialog stays open so the cashier can retry.
-      setCollectErr(`Payment not recorded: ${r.error?.message || r.error || 'unknown error'}`);
+      // Real reason, dialog stays open so the cashier can retry; unless it may
+      // have saved, which is never "not recorded".
+      const error = r.cause || r.error;
+      if (error && classifyWrite(error).maySaved) setUnsure(error);
+      else setCollectErr(`Payment not recorded: ${r.error?.message || r.error || 'unknown error'}`);
       collectState.fail();
       return;
     }
     collectState.ok();
     setTimeout(onClose, 700);
   };
+
+  const mayHaveSaved = (
+    <>
+      <PaymentFailure error={unsure} className="mt-3" onCheck={onCheck && (() => onCheck(clientId))}
+        onChecked={(result) => { setUnsure(null); setChecked(result); }} />
+      {checked && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedText(checked, currency)}</p>}
+    </>
+  );
 
   const methods = ['CASH', 'UPI', 'BANK'];
   const methodLabel = { CASH: 'Cash', UPI: 'UPI', BANK: 'Bank' };
@@ -74,7 +95,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
                 <OptionCard
                   variant="choice"
                   primary
-                  disabled={busy}
+                  disabled={busy || !!unsure || settled}
                   onClick={() => collect(excess)}
                   title={`Apply ${fmt(excess)} to outstanding`}
                   hint={`Balance ${fmt(outstanding)} → ${fmt(outstanding - excess)} · change ${currency}0`}
@@ -83,17 +104,18 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
                 {/* Give change */}
                 <OptionCard
                   variant="choice"
-                  disabled={busy}
+                  disabled={busy || !!unsure || settled}
                   onClick={onClose}
                   title={`Give ${fmt(excess)} as change`}
                   hint={`Outstanding stays ${fmt(outstanding)}`}
                 />
               </div>
               <FieldError message={collectErr} />
+              {mayHaveSaved}
 
               {/* Cancel for excess mode */}
               <div className="flex mt-4">
-                <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
+                <Button variant="secondary" onClick={onClose} disabled={busy}>{settled ? 'Done' : 'Cancel'}</Button>
               </div>
             </>
           ) : (
@@ -143,12 +165,12 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
               {/* Actions */}
               <div className="flex gap-2 mt-5">
                 <Button variant="secondary" className="flex-1" onClick={onClose} disabled={busy}>
-                  Skip
+                  {settled ? 'Done' : 'Skip'}
                 </Button>
                 <SaveButton
                   variant="amber"
                   onClick={() => collect(Math.min(parseFloat(collectAmt) || 0, outstanding))}
-                  disabled={busy || !parseFloat(collectAmt)}
+                  disabled={busy || !!unsure || settled || !parseFloat(collectAmt)}
                   status={collectState.status}
                   savingLabel="Recording"
                   idleLabel={`Collect ${fmt(Math.min(parseFloat(collectAmt)||0, outstanding))}`}
@@ -156,6 +178,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
                 />
               </div>
               <FieldError message={collectErr} />
+              {mayHaveSaved}
             </>
           )}
     </Dialog>
