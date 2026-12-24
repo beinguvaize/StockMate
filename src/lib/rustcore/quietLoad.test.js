@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { quietImport, isQuietLoadError } from './quietLoad';
 import { shadowBillTotals, shadowStats, DEMO_TENANT_ID, FLAG_KEY, CORE_CACHE, startCore, exactScaled, __resetShadowForTests } from './shadow';
+import { runProbe, runReturnCheck, __resetProbeForTests } from './probe';
 import { rustCoreFile } from '../../../pwaCaching.js';
 
 const event = (message) => ({ payload: new Error(message) });
@@ -43,7 +44,7 @@ describe('a missing file of the Rust core never reloads the page', () => {
       });
     }
     expect(bare).toEqual([]);
-    expect(readFileSync(`${src}/main.jsx`, 'utf8')).toMatch(/vite:preloadError', \(e\) => \{ if \(!isQuietLoadError\(e\)\) window\.location\.reload\(\); \}/);
+    expect(readFileSync(`${src}/main.jsx`, 'utf8')).toMatch(/vite:preloadError', \(e\) => \{ if \(!isQuietLoadError\(e\)\) reloadForMissingFile\(\); \}/);
   });
 });
 
@@ -59,6 +60,32 @@ describe('a core that does not load', () => {
     expect(await shadowBillTotals(...args, { storage, loadCore })).toEqual({ status: 'failed' });
     expect(await shadowBillTotals(...args, { storage, loadCore })).toEqual({ status: 'off' });
     expect(Object.values(shadowStats(storage).where).map((w) => w.failed)).toEqual([1]);
+  });
+
+  it('two versions of a bill waiting for the same load: one failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const m = new Map([[FLAG_KEY, '1']]);
+    const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+    let fail; const loading = new Promise((_, no) => { fail = no; });
+    const bill = (q) => shadowBillTotals(DEMO_TENANT_ID, [{ quantity: q, price: 10, taxRate: 0 }], { taxMode: 'NONE' }, { total: 10 * q }, { storage, loadCore: () => loading });
+    const both = [bill(1), bill(2)];
+    fail(new Error('gone'));
+    expect(await Promise.all(both)).toEqual([{ status: 'failed' }, { status: 'off' }]);
+    expect(Object.values(shadowStats(storage).where).map((w) => w.failed)).toEqual([1]);
+  });
+
+  it('a missing print check or return check is counted once each', async () => {
+    const m = new Map([[FLAG_KEY, '1']]);
+    vi.stubGlobal('localStorage', { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) });
+    __resetProbeForTests();
+    const gone = () => Promise.reject(new Error('gone'));
+    const print = () => runProbe('receipt', DEMO_TENANT_ID, () => ({}), null, gone);
+    const back = () => runReturnCheck(DEMO_TENANT_ID, {}, [], 'NONE', gone);
+    expect(await Promise.all([print(), print(), back()])).toEqual([{ status: 'failed' }, { status: 'off' }, { status: 'failed' }]);
+    expect([await print(), await back()]).toEqual([{ status: 'off' }, { status: 'off' }]);
+    const { where } = shadowStats();
+    expect([where.receipt.failed, where.return.failed]).toEqual([1, 1]);
+    __resetProbeForTests();
   });
 
   it('a kept .wasm that does not start is thrown away; one that starts is kept', async () => {

@@ -8,8 +8,7 @@ import {
 import { refundFailure, refundIdForReturn, refundToastText, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
 import { returnClientOf } from '../../../lib/returnClient';
-import { shadowEnabled } from '../../../lib/rustcore/flag';
-import { quietImport } from '../../../lib/rustcore/quietLoad';
+import { runReturnCheck } from '../../../lib/rustcore/probe';
 import useOnline from '../../../hooks/useOnline';
 import RefundRefusalDialog from '../../../components/refunds/RefundRefusalDialog';
 import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
@@ -108,11 +107,7 @@ export default function useReturnRefunds({
     setLoading(true); setFailure(null);
     // Rust core second opinion on the refund (lib/rustcore/returnShadow): the demo
     // shop with its browser switch only; not waited for, changes and shows nothing.
-    if (shadowEnabled(tenantId)) {
-      quietImport('returnShadow', () => import('../../../lib/rustcore/returnShadow'))
-        .then((m) => m.shadowReturn(tenantId, returnSale, payload.items, business?.tax_mode))
-        .catch(() => {});
-    }
+    runReturnCheck(tenantId, returnSale, payload.items, business?.tax_mode);
     const out = await session.submit((id) => processSalesReturn({ ...payload, id }), refundFailure);
     setLoading(false);
     if (out.kind === 'done') { await finished(payload, out.id); return; }
