@@ -1,5 +1,5 @@
-//! The daily backup: when a copy is due, where it goes, and what became of it. No screens yet:
-//! nothing starts it in the till until the settings screen is there.
+//! The daily backup: when a copy is due, where it goes, and what became of it. The till starts
+//! it and shows it (`till::backups`).
 //!
 //! * Each place that copies go to stands alone: its own time of the last copy, its own failure
 //!   and next try. A place that fails never keeps the others from their copy.
@@ -16,7 +16,7 @@
 use crate::backup::{self, BackupFail, Knobs, Moment, Outcome, Step};
 use crate::clock::Stamp;
 use crate::secure::KeySource;
-use crate::store::{SqlStore, StoreError};
+use crate::store::{StoreError, TillStore};
 use crate::usb;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 // ------------------------------------------------------------------------------- the plan
 
 const SETTING: &str = "backup_plan";
-/// 22:00, until the owner chooses. A till that is off by then catches up at its next start.
-pub const DEFAULT_AT: u32 = 22 * 60;
+/// 9:30 pm, until the owner chooses. A till that is off by then catches up at its next start.
+pub const DEFAULT_AT: u32 = 21 * 60 + 30;
 
 /// Where copies go. Google Drive will be a second kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,12 +61,12 @@ impl Default for Plan {
 }
 
 impl Plan {
-    pub fn load(s: &SqlStore) -> Plan {
-        Plan::parse(&s.setting(SETTING).unwrap_or_default())
+    pub fn load(s: &dyn TillStore) -> Plan {
+        Plan::parse(&s.local_setting(SETTING).unwrap_or_default())
     }
 
-    pub fn save(&self, s: &mut SqlStore) -> Result<(), StoreError> {
-        s.set_setting(SETTING, &self.text())
+    pub fn save(&self, s: &mut dyn TillStore) -> Result<(), StoreError> {
+        s.save_local_setting(SETTING, &self.text())
     }
 
     fn text(&self) -> String {

@@ -126,6 +126,10 @@ class DayBookLedger {
   /// server refuses one whose figures changed since. Null when it did not answer.
   final String? stamp;
 
+  /// True when this day's own day_book row could not be read: it may already
+  /// be open or closed, so neither is offered and no opening is shown.
+  final bool dayUnknown;
+
   DayBookLedger({
     required this.date,
     required this.openingBal,
@@ -148,6 +152,7 @@ class DayBookLedger {
     this.fromCache = false,
     this.unsyncedEntries = 0,
     this.stamp,
+    this.dayUnknown = false,
   });
 
   int get txCount => entries.length;

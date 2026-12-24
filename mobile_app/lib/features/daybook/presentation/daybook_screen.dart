@@ -904,8 +904,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     }
 
     final showForm =
-        ledger != null && !ledger.isLocked && (!ledger.hasOpening || _editingOpening);
+        ledger != null && !ledger.dayUnknown && !ledger.isLocked && (!ledger.hasOpening || _editingOpening);
     final canClose = ledger != null &&
+        !ledger.dayUnknown &&
         !showForm &&
         !ledger.isLocked &&
         ledger.hasOpening &&
@@ -1013,7 +1014,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           ],
                         ),
                       ),
-                    if (showForm)
+                    if (ledger.dayUnknown)
+                      _notice('Could not check this day',
+                          'Its opening cash could not be read, so no balance is shown. Check your internet and open the day again.')
+                    else if (showForm)
                       ..._openingForm(ledger, selectedDate)
                     else ...[
                       ..._summary(ledger),

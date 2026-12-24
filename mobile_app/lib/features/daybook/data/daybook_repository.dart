@@ -6,6 +6,9 @@ import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
 
+/// How many day_book rows the list holds.
+const dayBookListSize = 60;
+
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
 
@@ -21,8 +24,9 @@ class DaybookRepository {
       final data = await _client.from('day_book')
           .select()
           .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
           .order('date', ascending: false)
-          .limit(60);
+          .limit(dayBookListSize);
       return (data as List).map((m) => DayBookRecord.fromMap(m as Map<String, dynamic>)).toList();
     } catch (e) {
       if (_db == null) rethrow;
@@ -48,20 +52,55 @@ class DaybookRepository {
     }
   }
 
+  /// The server's row for [date]; null when the day has none. Throws when it
+  /// cannot be read.
+  Future<DayBookRecord?> readDay(String tenantId, String date) async {
+    final rows = await _client.from('day_book').select()
+        .eq('tenant_id', tenantId).eq('date', date)
+        .eq('location_id', allStoresLocationId)
+        .isFilter('deleted_at', null).limit(1);
+    return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
+  }
+
+  Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
+    final rows = await _client.from('day_book').select()
+        .eq('tenant_id', tenantId).lt('date', date)
+        .isFilter('deleted_at', null)
+        .order('date', ascending: false).limit(1);
+    return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
+  }
+
   Future<DayBookLedger> buildLedger({
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
   }) async {
     final stamp = await readStamp(tenantId, date);
-    // Find day_book record for this date
-    final rec = dayBookList.where((r) => r.date == date).firstOrNull;
+    // The list holds the newest 60 rows. A day not in it is asked for by
+    // date: not finding it in the list does not mean it was never opened.
+    var rec = dayBookList.where((r) => r.date == date).firstOrNull;
+    var dayUnknown = false;
+    if (rec == null) {
+      try {
+        rec = await readDay(tenantId, date);
+      } catch (e) {
+        debugPrint('[daybook] the row of $date could not be read: $e');
+        dayUnknown = true;
+      }
+    }
     final hasOpening = rec != null;
     final openingBal = rec?.openingBalance ?? 0.0;
     final isLocked = rec?.isClosed ?? false;
 
     // prevClosing: most recent day_book before this date
     final sorted = [...dayBookList]..sort((a, b) => b.date.compareTo(a.date));
-    final prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
+    var prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
+    if (prev == null && dayBookList.length >= dayBookListSize) {
+      try {
+        prev = await _dayBefore(tenantId, date);
+      } catch (e) {
+        debugPrint('[daybook] the day before $date could not be read: $e');
+      }
+    }
     final prevClosing = prev?.closingBalance;
 
     // Fetch all transactions for this date in parallel.
@@ -198,6 +237,7 @@ class DaybookRepository {
       servedFromCache: servedFromCache,
       unsynced: unsynced,
       stamp: stamp,
+      dayUnknown: dayUnknown,
     );
   }
 
@@ -255,6 +295,7 @@ DayBookLedger computeDayBookLedger({
   int unsynced = 0,
   String? stamp,
   Set<String> voidedBillIds = const {},
+  bool dayUnknown = false,
 }) {
   const bankMethods = dayBookBankMethods;
 
@@ -584,6 +625,7 @@ DayBookLedger computeDayBookLedger({
   }
 
   return DayBookLedger(
+    dayUnknown: dayUnknown,
     // A day whose sale cash book or refunds could not be read is not complete
     // either: the same state, so it cannot be closed.
     fromCache: servedFromCache || saleLedger == null || refunds == null,

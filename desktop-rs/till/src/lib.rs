@@ -18,9 +18,11 @@ pub use bookledger_store::{autobackup, backup, clock, instance, secure, store, u
 // Printing lives in `bookledger-print`; the till's code keeps its `crate::printer` paths.
 pub use bookledger_print::{fakeprinter, printer, raster, spool, transport};
 pub mod backupcli;
+pub mod backups;
 pub mod headless;
 pub mod ui;
 pub mod drive;
+pub mod fitcheck;
 pub mod receipt;
 pub mod preview;
 pub mod motion;

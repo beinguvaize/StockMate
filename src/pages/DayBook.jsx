@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Calendar, Save, ChevronLeft, ChevronRight, ChevronDown, Check,
   RefreshCcw, FileText, Lock, Banknote, Receipt, History,
@@ -26,7 +26,10 @@ import {
   ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
+import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
+import { addUp } from '../lib/dayBook';
 import { todayISOInAppTZ, cn } from '../lib/utils';
+import { closeKey, readSent, writeSent, clearSent, sameClose, differenceId } from '../lib/dayCloseSent';
 
 
 /**
@@ -73,6 +76,16 @@ const DayBook = () => {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
   }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
+
+  // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
+  const dayRead = !dbLoading && !unread;
+  React.useEffect(() => {
+    if (dayRead) shadowDayBook(currentTenantId, {
+      sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      selectedDate, storeFilter, record, gap,
+    }, ledger);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dayRead, ledger]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -133,12 +146,50 @@ const DayBook = () => {
     const res = await updateDayBook({
       date:            selectedDate,
       location_id:     storeFilter,
-      opening_balance: ledger.openingBal,
       physical_cash:   pc,
       variance:        v,
-    });
+    }, { opening: ledger.openingBal });
     if (res?.error) fail('cash count', res.error);
   };
+
+  // The one cash row for a close's difference. Its id comes from the close, so
+  // a second post is refused by the server and counts as done.
+  const posting = useRef(new Set());
+  const postDifference = async (key, sent, variance) => {
+    if (Math.abs(variance) < 0.01) { clearSent(key); return; }
+    const cashAccId = accountForMethod(accounts, 'CASH');
+    const id = differenceId(key, sent.closed_at);
+    if (!cashAccId || posting.current.has(id)) return;
+    posting.current.add(id);
+    const date = key.split('|')[1];
+    let res;
+    try {
+      res = await addTxn({
+        id,
+        account_id: cashAccId,
+        date,
+        direction:  variance > 0 ? 'IN' : 'OUT',
+        amount:     Math.abs(variance),
+        mode:       'CASH',
+        ref_type:   'DAY_CLOSE_VARIANCE',
+        note:       sent.note ? `Day close variance · ${sent.note}` : `Day close variance ${date}`,
+      });
+    } catch (err) { res = { error: err }; }
+    posting.current.delete(id);
+    // The day is closed either way; a failed adjustment is said, and kept to be
+    // posted when the day is next read.
+    if (res?.error && res.error.code !== '23505') fail('cash variance entry', res.error);
+    else clearSent(key);
+  };
+
+  // A day read back closed by the close this tab sent ("Check again" after a
+  // lost answer): its difference has not been posted yet.
+  React.useEffect(() => {
+    if (!record?.is_closed) return;
+    const key = closeKey(currentTenantId, record.date, record.location_id);
+    const sent = readSent(key);
+    if (sent && sameClose(sent.closed_at, record.closed_at)) postDifference(key, sent, Number(record.variance) || 0);
+  }, [record, accounts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCloseDay = async (physicalCount, note) => {
     if (!canEdit || isClosing) return;
@@ -146,38 +197,28 @@ const DayBook = () => {
     setFailure(null);
     const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
     const v   = isNaN(pc) ? null : Math.round((pc - ledger.closingBal) * 100) / 100;
-    const { error } = await updateDayBook({
+    // The same closed_at as an unanswered press before this one, so whichever
+    // of the two the server holds is known as ours.
+    const key = closeKey(currentTenantId, selectedDate, storeFilter);
+    const before = readSent(key);
+    const sent = { closed_at: before?.closed_at || new Date().toISOString(), note: note || before?.note || '' };
+    writeSent(key, sent);
+    const { error, closed } = await updateDayBook({
       date:             selectedDate,
       location_id:      storeFilter,
       opening_balance:  ledger.openingBal,
       closing_balance:  ledger.closingBal,
-      total_sales:      ledger.cashSales + ledger.bankSales + ledger.creditSales,
-      total_expenses:   ledger.totalExpenses + ledger.totalPurchPaid,
+      total_sales:      addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
+      total_expenses:   addUp(ledger.totalExpenses, ledger.totalPurchPaid),
       is_closed:        true,
-      closed_at:        new Date().toISOString(),
+      closed_at:        sent.closed_at,
       closed_by:        currentUserId,
       ...(v != null ? { physical_cash: pc, variance: v } : {}),
     });
-    if (!error && v != null && Math.abs(v) >= 0.01) {
-      const cashAccId = accountForMethod(accounts, 'CASH');
-      if (cashAccId) {
-        let res;
-        try {
-          res = await addTxn({
-            account_id: cashAccId,
-            date:       selectedDate,
-            direction:  v > 0 ? 'IN' : 'OUT',
-            amount:     Math.abs(v),
-            mode:       'CASH',
-            ref_type:   'DAY_CLOSE_VARIANCE',
-            note:       note ? `Day close variance · ${note}` : `Day close variance ${selectedDate}`,
-          });
-        } catch (err) { res = { error: err }; }
-        // The day is closed either way; a failed adjustment is now said.
-        if (res?.error) fail('cash variance entry', res.error);
-      }
-    }
+    // `closed` is the close as the server already had it: its difference stands.
+    if (!error) await postDifference(key, sent, closed ? Number(closed.variance) || 0 : v || 0);
     if (error) {
+      if (!before && !mayHaveCommitted(error)) clearSent(key);
       fail('day close', error);
       addNotification?.(`Close failed: ${error.message || 'error'}`, 'error');
     } else {
@@ -195,7 +236,7 @@ const DayBook = () => {
   }
 
   const storeName = storeFilter === ALL_STORES ? 'All Stores' : posStores.find(s => s.id === storeFilter)?.name || 'All Stores';
-  const net = ledger.cashIn - ledger.cashOut;
+  const net = addUp(ledger.cashIn, -ledger.cashOut);
   const noRows = ledger.entries.length === 0;
   const countLook = varianceLook(variance);
   const closedVerdict = ledger.isLocked ? closedDayVerdict({
@@ -251,7 +292,8 @@ const DayBook = () => {
       {/* ── Date + status ─────────────────────────────────────────────────── */}
       <div className="m-rise -mt-1 mb-3.5 flex flex-wrap items-center gap-2.5" style={{ '--i': 1 }}>
         <b className="font-tight text-[15px] font-semibold">{dayLabel(selectedDate)}</b>
-        {!dbLoading && dayPills({ isLocked: ledger.isLocked, hasOpening: ledger.hasOpening, isFuture }).map(p => (
+        {/* A day that was not read is not said to be unopened. */}
+        {!dbLoading && dayPills({ isLocked: ledger.isLocked, hasOpening: ledger.hasOpening || unread, isFuture }).map(p => (
           <Badge key={p.label} tone={p.tone}>{p.label}</Badge>
         ))}
       </div>

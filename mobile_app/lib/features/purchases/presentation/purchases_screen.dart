@@ -1,10 +1,11 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
-import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider;
+import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider, supplierOwedNote;
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart' show compactRupees;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, FunctionException;
@@ -119,17 +120,19 @@ class Purchase {
 
 final purchasesProvider =
     FutureProvider.family<List<Purchase>, String>((ref, tenantId) async {
-  final data = await supabase
-      .from('purchases')
-      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
-          'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
-      .eq('tenant_id', tenantId)
-      .isFilter('deleted_at', null)
-      .order('date', ascending: false);
+  final data = await readAllRows(
+      'purchases',
+      (from, to) => supabase
+          .from('purchases')
+          .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
+              'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
+          .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
+          .order('date', ascending: false)
+          .order('id')
+          .range(from, to));
 
-  return (data as List)
-      .map((row) => Purchase.fromMap(row as Map<String, dynamic>))
-      .toList();
+  return data.map(Purchase.fromMap).toList();
 });
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -439,7 +442,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         final monthStart = DateTime(now.year, now.month, 1);
         final live =
             all.where((p) => p.resolvedStatus != 'CANCELLED').toList();
-        final owed = derived != null
+        final owed = derived != null && supplierOwedNote(derived) == null
             ? derived.values.fold<double>(0, (s, v) => s + (v > 0 ? v : 0))
             : live.fold<double>(0, (s, p) => s + p.due);
         final unpaid = live.where((p) => p.due > 0.5).length;
@@ -484,6 +487,12 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                 Text(_compact(owed),
                     style: Bl.tight(36,
                         w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                if (supplierOwedNote(derived) != null)
+                  Text(
+                      supplierOwedNote(derived)!.startsWith('Offline')
+                          ? 'Offline: from the bills listed here.'
+                          : 'Could not read all bills: from the bills listed here.',
+                      style: Bl.inter(12, c: Bl.redDeep)),
                 const SizedBox(height: 14),
                 Row(
                   children: [
