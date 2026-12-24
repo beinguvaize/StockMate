@@ -14,6 +14,7 @@
 //! * The `.made` file lists the names of the copies made there. Only a file whose name is in it
 //!   is ever removed, and a `.part` that starts like the till's own file or is still empty. A list that is lost or damaged is mended: a file with a copy's exact name
 //!   that passes the full check with this till's key is a copy of this till, and is listed again.
+//! * What the list says about files that are gone is taken out of it now and then (`shorten`).
 //! * The list also has a digest of each finished copy, made with a key that comes from the
 //!   till's key. A file that still has its digest is, byte for byte, the one that passed the full
 //!   check when it was made. An older till ignores these lines. A copy without one (the list was
@@ -582,6 +583,36 @@ impl Made {
         }
         m
     }
+
+    /// The same list without the files that are gone from the folder.
+    fn text(&self, to: &Path, till: &str) -> Vec<u8> {
+        let there = |name: &str| !matches!(to.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let mut ours: Vec<(u64, &str)> = self.names.iter().filter_map(|n| Some((parse_name(n, till)?.number, n.as_str()))).collect();
+        ours.sort_unstable();
+        // its number must not be used again, also if the file is gone
+        let highest = ours.iter().rev().find(|(number, _)| *number <= LIKELY).map(|o| o.1);
+        let mut text = String::new();
+        for (_, name) in ours {
+            let here = there(name) || there(&format!("{name}.part"));
+            if !here && Some(name) != highest {
+                continue;
+            }
+            text += &format!("{name}\n");
+            if !here {
+                continue;
+            }
+            if let Some(digest) = self.digests.get(name) {
+                text += &format!("{name} {}\n", sealed(name, digest));
+            }
+            // One of the two: cut off between them, "ok" would hide that it was found bad later.
+            if self.bad.contains(name) {
+                text += &format!("{name} bad\n");
+            } else if let Some(when) = self.checked.get(name) {
+                text += &format!("{name} {}\n", sealed(name, &format!("ok {when}")));
+            }
+        }
+        text.into_bytes()
+    }
 }
 
 /// While it is there, the till does not try to fold its `-wal` in.
@@ -690,6 +721,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     if let Some(copy) = &newest {
         if known.seen[copy].as_ref() == Ok(&now) && same_data(&source, &open_copy(copy, &key)?)? {
             made_here.were_right(&known, None, at);
+            let _ = made_here.shorten(&to, &till);
             return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
         }
     }
@@ -774,6 +806,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     known.seen.insert(file.clone(), Ok(now.clone()));
     copies.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
     let Cleaned { removed, not_removed, bad } = clean(&copies, &key, &mut known, &mut made_here, Some(&file), at, knobs);
+    let _ = made_here.shorten(&to, &till);
     Ok(Outcome::Made { file, moment: now, removed, made_room, bad_removed, not_removed, bad })
 }
 
@@ -847,7 +880,9 @@ pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kn
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
     let mut known = Known::new(&made_here);
     let found = ours(&to, (&till, &whole_salt), &mut made_here, &key, &mut known, knobs)?;
-    Ok(clean(&found.copies, &key, &mut known, &mut made_here, None, at, knobs))
+    let done = clean(&found.copies, &key, &mut known, &mut made_here, None, at, knobs);
+    let _ = made_here.shorten(&to, &till);
+    Ok(done)
 }
 
 fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
@@ -931,6 +966,34 @@ impl MadeHere {
         self.file.write_all(format!("\n{name}\n").as_bytes()).and_then(|()| self.file.sync_all()).map_err(|e| io(&self.path, e))
     }
 
+    /// Takes the lines about files that are gone out of the list, once they are many. What a line
+    /// said about a file that is still there stays, and so does the highest number.
+    ///
+    /// The file is changed in its place (it is locked, and a FAT drive cannot rename over an open
+    /// file), in an order in which a power cut at any moment loses no line about a copy: the short
+    /// list goes to the end, then over the start, and only then is the rest cut off. If anything
+    /// fails, the long list stays, and the next run tries again.
+    fn shorten(&mut self, to: &Path, till: &str) -> std::io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        self.file.rewind()?;
+        let mut long = Vec::new();
+        self.file.read_to_end(&mut long)?;
+        let short = Made::parse(&long).text(to, till);
+        if long.len() < short.len() + WORTH_IT {
+            return Ok(());
+        }
+        // the first \n: a line cut off before must not run into this one
+        self.file.write_all(b"\n")?;
+        self.file.write_all(&short)?;
+        self.file.sync_all()?;
+        self.file.rewind()?;
+        self.file.write_all(&short)?;
+        self.file.sync_all()?;
+        self.file.set_len(short.len() as u64)?;
+        self.file.seek(SeekFrom::End(0))?;
+        self.file.sync_all()
+    }
+
     /// Writes down which copies this run has read in full and found right; not the `new` one, whose
     /// name says when. If it cannot be written, the older date stays, which is true too.
     fn were_right(&mut self, known: &Known, new: Option<&Path>, at: Stamp) {
@@ -952,11 +1015,14 @@ struct Found {
     highest: u64,
 }
 
+const LIKELY: u64 = 10_000_000;
+/// The list is made short when that takes this many bytes off it: a week or two of evenings.
+const WORTH_IT: usize = 4096;
+
 /// This till's files in the folder: real files with an exact name that is in the list. Any
 /// other with such a name may not be ours, but its number is not used again if it is a likely one
 /// (a till makes far fewer than `LIKELY` copies): one stray name must not use up the numbers.
 fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, BackupFail> {
-    const LIKELY: u64 = 10_000_000;
     let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).filter(|n| *n <= LIKELY).max().unwrap_or(0);
     let mut f = Found { copies: Vec::new(), unlisted: Vec::new(), parts: Vec::new(), strange_parts: Vec::new(), highest };
     for e in std::fs::read_dir(to).map_err(|e| io(to, e))? {
