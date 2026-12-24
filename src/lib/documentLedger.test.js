@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isCreditSale, collectionGoesToClientSettlement, creditInvoiceTakesMoney,
   clientSettlementBlocker, CLIENT_SETTLEMENT_NO_CLIENT_MSG, CLIENT_SETTLEMENT_MISMATCH_MSG,
+  openBillsOf, voidedMeanwhile,
 } from './documentLedger';
 
 /**
@@ -115,5 +116,39 @@ describe('clientSettlementBlocker', () => {
   });
   it('compares ids as text', () => {
     expect(clientSettlementBlocker({ id: 7 }, { shopId: '7' })).toBeNull();
+  });
+});
+
+describe('which bill a payment in goes on', () => {
+  const bill = (id, date, over = {}) => ({ id, shopId: 'C1', date, totalAmount: 100, paidAmount: 0, paymentMethod: 'CASH', paymentStatus: 'UNPAID', ...over });
+  const live = [bill('B2', '2026-11-05'), bill('B1', '2026-11-03')];
+
+  it('the oldest with something due', () => {
+    expect(openBillsOf([bill('B0', '2026-11-01', { paidAmount: 99.8 }), ...live], 'C1')[0].id).toBe('B1');
+    expect(openBillsOf([bill('X', '2026-11-01', { shopId: 'C2' })], 'C1')).toEqual([]);
+  });
+
+  it.each([
+    ['voided', { voided_at: '2026-11-02', paymentStatus: 'VOIDED', status: 'VOIDED' }],
+    ['voided, by its date alone', { voided_at: '2026-11-02' }],
+    ['deleted', { deleted_at: '2026-11-02' }],
+    ['with a failed payment', { paymentStatus: 'FAILED' }],
+  ])('never one that is %s, though it is the oldest', (_, over) => {
+    expect(openBillsOf([bill('DEAD', '2026-11-01', over), ...live], 'C1')[0].id).toBe('B1');
+    expect(openBillsOf([bill('DEAD', '2026-11-01', over)], 'C1')).toEqual([]);
+  });
+
+  it('a bill open on screen that was voided since is caught; one no longer loaded is left to the server', () => {
+    const open = bill('B1', '2026-11-03');
+    expect(voidedMeanwhile(live, open)).toBe(false);
+    expect(voidedMeanwhile([], open)).toBe(false);
+    expect(voidedMeanwhile([{ ...open, voided_at: 'x' }], open)).toBe(true);
+    expect(voidedMeanwhile([{ ...open, deleted_at: 'x' }], open)).toBe(true);
+  });
+
+  it('both screens ask', () => {
+    const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
+    expect(src('../pages/documents/CreateDocument.jsx')).toContain('const open = openBillsOf(sales, party.id);');
+    expect(src('../pages/sales/components/InvoiceList.jsx')).toContain('if (voidedMeanwhile(sales, detailSale)) return');
   });
 });

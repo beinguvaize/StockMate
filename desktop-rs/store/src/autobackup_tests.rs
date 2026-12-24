@@ -748,7 +748,7 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         assert!(there.last() >= newest.as_ref(), "kill {i}: the newest good copy {newest:?} is gone: {there:?}");
         newest = there.last().cloned();
         // The disk may be slower now than when it was measured: too few get to their end, so kill later.
-        if i % 10 == 9 && number_of(newest.as_deref().unwrap()) < most + i / 2 {
+        if i % 4 == 3 && number_of(newest.as_deref().unwrap()) < most + i / 2 {
             usual = longest.min(usual * 3 / 2);
         }
         before = there.len();
