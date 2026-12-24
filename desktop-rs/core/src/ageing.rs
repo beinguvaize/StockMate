@@ -1,18 +1,21 @@
-//! How old the money is that customers owe. For the browser binding, as a second opinion on
-//! the web's `buildAging` (`lib/receivableAging.js`). What is unpaid on each bill is the
-//! server's (`get_unpaid_sales`) and is taken as given.
+//! How old the money is that is owed, by customers or to suppliers. For the browser binding,
+//! as a second opinion on the web's `buildAging` (`lib/receivableAging.js`), the age bands of
+//! the Clients list (`lib/overdue.js`) and supplier ageing (`reports/apAgingFigures.js`).
+//! Which bills are unpaid, and by how much, is given.
 //!
-//! Bills have no due dates, so the age is the days since the sale: 0 for a bill dated after
-//! today. Each unpaid amount is rounded once, to the paisa; every other figure is a sum.
+//! Bills have no due dates, so the age is the days since the bill: 0 for a bill dated after
+//! today. The caller adds groups up for a screen that has fewer, and supplier ageing, which
+//! allows 30 days, reads the first group as not yet due. Each unpaid amount is rounded once,
+//! to the paisa; every other figure is a sum, but for [`overdue`].
 
 use crate::money::round_div;
 
-/// 0-30, 31-60, 61-90, 91-120 and over 120 days.
-pub const GROUPS: usize = 5;
+/// 0-30, 31-60, 61-90, 91-120, 121-150 and over 150 days.
+pub const GROUPS: usize = 6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Unpaid {
-    /// The customer's place in the caller's list.
+    /// The customer's or supplier's place in the caller's list.
     pub who: usize,
     /// yyyymmdd
     pub day: i64,
@@ -40,7 +43,16 @@ impl Owed {
 }
 
 fn group(days: i64) -> usize {
-    [30, 60, 90, 120].iter().filter(|last| days > **last).count()
+    [30, 60, 90, 120, 150].iter().filter(|last| days > **last).count()
+}
+
+/// The part of a balance that is on bills over 30 days old. The balance has the last word on
+/// what is owed, so it is split as the bills are. Half a rupee or less counts as nothing owed.
+pub fn overdue(bills: &Owed, balance: i64) -> i64 {
+    if balance <= 50 || bills.total <= 0 {
+        return 0;
+    }
+    round_div(balance as i128 * (bills.total - bills.groups[0]) as i128, bills.total as i128)
 }
 
 /// Days since 1 March of year 0, for a yyyymmdd day.
@@ -82,15 +94,24 @@ mod tests {
 
     #[test]
     fn a_group_ends_on_its_last_day() {
-        assert_eq!([0, 30, 31, 60, 61, 90, 91, 120, 121].map(group), [0, 0, 1, 1, 2, 2, 3, 3, 4]);
+        assert_eq!([0, 30, 31, 60, 61, 90, 91, 120, 121, 150, 151].map(group), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
     }
 
     #[test]
     fn sums_are_of_rounded_amounts() {
         let b = |who, day, unpaid_e4| Unpaid { who, day, unpaid_e4 };
         let (each, all) = ageing(&[b(0, 20261224, 10050), b(1, 20261101, 10050), b(0, 20261231, 20000)], 2, 20261224);
-        assert_eq!(each[0], Owed { total: 301, groups: [301, 0, 0, 0, 0], bills: 2, oldest: 0 });
-        assert_eq!(each[1], Owed { total: 101, groups: [0, 101, 0, 0, 0], bills: 1, oldest: 53 });
+        assert_eq!(each[0], Owed { total: 301, groups: [301, 0, 0, 0, 0, 0], bills: 2, oldest: 0 });
+        assert_eq!(each[1], Owed { total: 101, groups: [0, 101, 0, 0, 0, 0], bills: 1, oldest: 53 });
         assert_eq!((all.total, all.bills, all.oldest), (402, 3, 53));
+    }
+
+    #[test]
+    fn the_overdue_part_of_a_balance() {
+        let bills = Owed { total: 300, groups: [100, 200, 0, 0, 0, 0], bills: 2, oldest: 40 };
+        assert_eq!([300, 1000, 101, 51, 50, 0, -500].map(|b| overdue(&bills, b)), [200, 667, 67, 34, 0, 0, 0]);
+        let half = Owed { total: 200, groups: [100, 100, 0, 0, 0, 0], ..bills };
+        assert_eq!(overdue(&half, 101), 51);
+        assert_eq!(overdue(&Owed::default(), 1000), 0);
     }
 }

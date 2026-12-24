@@ -40,7 +40,7 @@
 //! and new, comes from `wide::wide_rule`, which gives `bill::server_rule`'s figures on
 //! the inputs stage 1 accepted (tested in the core).
 
-use bookledger_core::ageing::{ageing, Owed, Unpaid};
+use bookledger_core::ageing::{ageing, overdue, Owed, Unpaid};
 use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
@@ -216,6 +216,9 @@ struct AgeingIn {
     customers: i64,
     /// `[day, customer, unpaid in 1/10,000 rupee]`
     bills: Vec<Vec<i64>>,
+    /// Each customer's balance, for the overdue part of it; may be left out.
+    #[serde(default)]
+    owed: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -670,13 +673,17 @@ fn convert_ageing(input: &str) -> Result<Reply, Reply> {
     if !(0..=MAX_ROWS as i64).contains(&a.customers) || a.bills.iter().any(|b| !(0..a.customers).contains(&b[1])) {
         return Err(err("BAD_INPUT", "a bill is nobody's"));
     }
+    if a.owed.len() > MAX_ROWS || a.owed.iter().any(|v| v.abs() > MAX_PAISE) {
+        return Err(err("BAD_INPUT", "a balance is out of range, or there are too many"));
+    }
     let bills: Vec<Unpaid> = a.bills.iter().map(|b| Unpaid { day: b[0], who: b[1] as usize, unpaid_e4: b[2] }).collect();
     let (each, all) = ageing(&bills, a.customers as usize, a.today);
-    let row = |o: &Owed| {
-        let [a, b, c, d, e] = o.groups;
-        texts(&[o.total, a, b, c, d, e, o.bills, o.oldest])
+    let row = |o: &Owed, balance: i64| {
+        let [a, b, c, d, e, f] = o.groups;
+        texts(&[o.total, a, b, c, d, e, f, o.bills, o.oldest, overdue(o, balance)])
     };
-    Ok(Reply::Ageing { ok: true, customers: each.iter().map(row).collect(), all: row(&all) })
+    let customers = each.iter().enumerate().map(|(n, o)| row(o, a.owed.get(n).copied().unwrap_or(0))).collect();
+    Ok(Reply::Ageing { ok: true, customers, all: row(&all, 0) })
 }
 
 /// A customer's statement (`bookledger_core::statement`). In:
@@ -697,9 +704,10 @@ pub fn supplier_statement_json(input: &str) -> String {
     write(&convert_supplier(input).unwrap_or_else(|e| e))
 }
 
-/// How old the money customers owe is (`bookledger_core::ageing`). In: see [`AgeingIn`].
-/// Out, as strings, a row a customer and one for all: `{ "ok": true, "customers": [[total,
-/// 0-30, 31-60, 61-90, 91-120, over 120, bills, days of the oldest]], "all": [..] }`.
+/// How old the money owed is (`bookledger_core::ageing`). In: see [`AgeingIn`]. Out, as
+/// strings, a row a customer (or supplier) and one for all: `{ "ok": true, "customers":
+/// [[total, 0-30, 31-60, 61-90, 91-120, 121-150, over 150, bills, days of the oldest, overdue
+/// part of the balance]], "all": [..] }`. The overdue part is 0 without a balance, and in `all`.
 pub fn receivable_ageing_json(input: &str) -> String {
     write(&convert_ageing(input).unwrap_or_else(|e| e))
 }
@@ -928,8 +936,8 @@ mod tests {
         let pay = |bill: i64| supplier_statement_json(&format!(r#"{{"from":0,"bills":[[20261101,1000,300]],"linked":[[20261102,200,{bill},1]],"returns":[],"on_account":[]}}"#));
         assert_eq!(pay(0), r#"{"ok":true,"rows":[["20261101","1000","100","0","900"],["20261102","0","200","0","700"]],"window":["0","700","1000","300","0"]}"#);
         assert!(pay(1).contains("BAD_INPUT") && pay(-1).contains("BAD_INPUT"));
-        let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[20261101,{who},10050]]}}"#));
-        assert_eq!(old(0), r#"{"ok":true,"customers":[["101","0","101","0","0","0","1","53"]],"all":["101","0","101","0","0","0","1","53"]}"#);
+        let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[20261101,{who},10050]],"owed":[202]}}"#));
+        assert_eq!(old(0), r#"{"ok":true,"customers":[["101","0","101","0","0","0","0","1","53","202"]],"all":["101","0","101","0","0","0","0","1","53","0"]}"#);
         assert!(old(1).contains("BAD_INPUT"));
     }
 }

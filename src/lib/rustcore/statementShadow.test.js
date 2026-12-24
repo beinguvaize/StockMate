@@ -4,7 +4,9 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { buildClientStatement } from '../clientStatement';
 import { ledgerWindow, money } from '../clientView';
 import { supplierLedgerFor } from '../supplierOwed';
-import { toCoreCustomer, compareCustomer, shadowCustomerStatement, toCoreSupplier, compareSupplier, shadowSupplierStatement } from './statementShadow';
+import { clientStatementRows } from '../../components/reports/clientStatementFigures';
+import { isCountableSale } from '../../components/reports/reportUtils';
+import { toCoreReport, compareReport, shadowStatementReport, toCoreCustomer, compareCustomer, shadowCustomerStatement, toCoreSupplier, compareSupplier, shadowSupplierStatement } from './statementShadow';
 import { shadowStats, shadowDifferences, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int } from './genBills';
 import * as core from './pkg/bookledger_core_wasm.js';
@@ -110,6 +112,20 @@ function supplierCase(r) {
   return { happened, from: pick(r, [null, day(int(r, 0, 190))]), data: { purchases, purchaseReturns: returns, supplierPayments: payments } };
 }
 
+/** The Client Statement report: the bills of its dates only, with what is paid on each by now. */
+function reportCase(r, { voids = false } = {}) {
+  const happened = []; const sales = []; const invoices = [];
+  for (let i = int(r, 1, 15); i > 0; i -= 1) {
+    const d = day(int(r, 0, 30)); const total = amount(r); const paid = pick(r, [total, 0, int(r, 0, total)]); const dead = voids && r() < 0.2; const mine = r() < 0.9; const id = `S${i}`;
+    if (mine && !dead) { happened.push({ day: d, kind: 'sold', p: total }); if (paid) happened.push({ day: d, kind: 'got', p: -paid }); }
+    const cid = mine ? 'C1' : 'C2';
+    sales.push({ id, ...pick(r, [{ shopId: cid }, { shopId: 'x', customerInfo: { id: cid } }]), date: r() < 0.3 ? `${d}T09:30:00` : d, totalAmount: rs(total), paidAmount: rs(paid), customer: 'secret', ...(dead && { voided_at: d, status: 'VOIDED' }) });
+    if (r() < 0.5) invoices.push({ id: `INV-${id}`, client_id: cid, sale_id: id, date: d, grand_total: rs(total), paid_amount: rs(paid) });
+  }
+  return { happened, sales, invoices };
+}
+const reportPage = ({ sales, invoices }) => { const { ledgerRows, kpis } = clientStatementRows('C1', sales.filter(isCountableSale), invoices); return [ledgerRows, kpis]; };
+
 const customerPage = ({ data, from }) => { const rows = buildClientStatement({ ...data, includeSettled: true }); return [rows, ledgerWindow(rows, from)]; };
 function supplierPage({ data, from }) {
   const ledger = supplierLedgerFor({ id: 'V1', name: 'secret' }, data);
@@ -145,12 +161,37 @@ const suppliers = (seed, count) => { const r = rng(seed); return Array.from({ le
   return { c: compareSupplier(core, mapped, ledger.rows, win), mapped, reply: mapped.input && JSON.parse(core.supplier_statement(JSON.stringify(mapped.input))), web: ledger.rows, win, want: judge(x.happened, days, x.from), days };
 }); };
 
+const reports = (seed, count, opts) => { const r = rng(seed); return Array.from({ length: count }, () => {
+  const x = reportCase(r, opts); const mapped = toCoreReport('C1', x.sales, x.invoices); const [web, kpis] = reportPage(x); const days = daysOf(x.happened);
+  const win = { opening: 0, closing: kpis.outstanding, debit: kpis.billed, credit: kpis.paid };
+  return { c: compareReport(core, mapped, web, kpis), mapped, reply: mapped.input && JSON.parse(core.customer_statement(JSON.stringify(mapped.input))), web, win, want: judge(x.happened, days, null), days };
+}); };
+
 describe('statements: the Rust core against the pages', () => {
   it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 19756, 'statement-zero-row': 244, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2132, 'statement-day-order': 846, 'statement-zero-row': 21, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 932, 'statement-voided-bill': 2056, 'statement-zero-row': 12, rows: 35950, webWrong: 1984, closingOffByUpTo: 21727.03 }); }, 120000);
   it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 1381, 'statement-credit-bill-missing': 1591, 'statement-zero-row': 28, rows: 43296, webWrong: 1591, closingOffByUpTo: 24325.55 }); }, 120000);
   it('20,000 made-up suppliers', () => { expect(run(suppliers(20270105, 20000))).toEqual({ same: 18971, 'supplier-one-paisa': 993, 'statement-minus-zero': 36, rows: 191689, webWrong: 993, closingOffByUpTo: 0.02 }); }, 120000);
+});
+
+describe('the Client Statement report: the Rust core against the report', () => {
+  it('20,000 made-up reports', () => { expect(run(reports(20270106, 20000))).toEqual({ same: 20000, rows: 239479, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with voided bills', () => { expect(run(reports(20270107, 3000, { voids: true }))).toEqual({ same: 1462, 'statement-voided-bill': 1538, rows: 29343, webWrong: 1538, closingOffByUpTo: 25572.67 }); }, 120000);
+  it('a wrong figure is not explained away; the report asks once all is read', async () => {
+    const x = reportCase(rng(2)); const [rows, kpis] = reportPage(x); const mapped = toCoreReport('C1', x.sales, x.invoices);
+    expect(compareReport(core, mapped, rows, { ...kpis, paid: kpis.paid + 1 })).toMatchObject({ cls: 'unexplained', fields: ['windowCredit'] });
+    expect(JSON.stringify(mapped.input)).not.toMatch(/secret|INV|S\d/);
+    const m = new Map([[FLAG_KEY, '1']]); const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+    __resetShadowForTests();
+    expect(await shadowStatementReport('another-shop', 'C1', x.sales, x.invoices, rows, kpis, { storage, loadCore: () => core })).toEqual({ status: 'off' });
+    await shadowStatementReport(DEMO_TENANT_ID, 'C1', x.sales, x.invoices, rows, kpis, { storage, loadCore: () => core });
+    expect(shadowStats(storage).where['client-statement-report']).toMatchObject({ compared: 1, same: 1 });
+    await expect(shadowStatementReport(DEMO_TENANT_ID, null, null, null, null, null, { storage, loadCore: () => core })).resolves.toBeTruthy();
+    const src = readFileSync(file('../../components/reports/ClientStatementReport.jsx'), 'utf8');
+    expect(src).toContain('const statementRead = !!clientId && !loading && !rdErr2 && !rdErr3;');
+    expect(src).toContain('if (statementRead) shadowStatementReport(');
+  });
 });
 
 it('a balance a hair below 0 is written with a minus sign', () => { expect([money(-1e-12), money(0)]).toEqual(['−₹0', '₹0']); });

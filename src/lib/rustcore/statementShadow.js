@@ -8,6 +8,10 @@
  * Taken from the page as given: which purchase rows make one bill, and which
  * payment rows were one payment (lib/bills).
  *
+ * And the Client Statement report (components/reports/clientStatementFigures),
+ * which has rules of its own: only the bills of the chosen dates, everything paid
+ * on a bill on the bill's day, no returns, advances or balance brought forward.
+ *
  * Same promises and the same switch as shadow.js: the demo shop and the browser
  * flag only, fire and forget, never throws, shows nothing, changes nothing,
  * calls no server.
@@ -16,6 +20,7 @@ import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
 import { allocationsOf } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
+import { isCountableSale } from '../../components/reports/reportUtils';
 
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 const same = (a, b) => String(a ?? '') === String(b);
@@ -118,6 +123,33 @@ export function toCoreSupplier({ bills = [], payments = [], supplierReturns = []
   });
 }
 
+/**
+ * What the Client Statement report has read for its dates, as the core's JSON,
+ * or { skip: reason }. Each bill is given once, as a sale with nothing on
+ * receipts: the report puts all of its paid amount on the bill's day.
+ * @param sales  as read, voided ones too: they tell a voided bill's invoice
+ */
+export function toCoreReport(clientId, sales, invoices) {
+  return mapping(() => {
+    const invoiced = new Set((invoices || []).map((i) => i.sale_id).filter(Boolean));
+    const gone = new Set((sales || []).filter((s) => !isCountableSale(s)).map((s) => s.id));
+    const alone = (sales || []).filter((s) => same(s.customerInfo?.id || s.shopId, clientId) && !invoiced.has(s.id) && !gone.has(s.id));
+    const bills = (invoices || []).filter((i) => same(i.client_id, clientId));
+    const row = (r, total, paid, live) => [dayOf(r.date), money(total), money(paid), 0, 0, live];
+    return {
+      input: {
+        from: 0,
+        sales: [
+          ...alone.map((s) => row(s, s.totalAmount, s.paidAmount, 1)),
+          ...bills.map((i) => row(i, i.grand_total, i.paid_amount, gone.has(i.sale_id) ? 0 : 1)),
+        ],
+        invoices: [], returns: [], receipts: [], refunds: [],
+      },
+      noMinusZero: true, // formatCurrency writes a hair below 0 as 0.00
+    };
+  });
+}
+
 const COLUMNS = ['day', 'debit', 'credit', 'paidBack', 'balance'];
 const TOTALS = ['opening', 'closing', 'windowDebit', 'windowCredit', 'windowPaidBack'];
 const MOST = 20; // figures kept of a difference: a statement can be hundreds of rows
@@ -165,7 +197,7 @@ function compare(fn, mapped, rows, win, explain) {
     if (!d.fields.length) {
       // Equal to the paisa. But a balance that should be 0 can be a hair below
       // it, and the page then writes a minus sign in front of the 0.
-      const below = [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
+      const below = !mapped.noMinusZero && [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
       return below ? { status: 'different', fields: ['minus-zero'], web: { 'minus-zero': 1 }, core: { 'minus-zero': 0 }, cls: 'statement-minus-zero' } : { status: 'same', ...d };
     }
     const why = explain();
@@ -210,6 +242,16 @@ export function compareSupplier(core, mapped, rows, win) {
   });
 }
 
+/** @param kpis  the report's { billed, paid, outstanding } */
+export function compareReport(core, mapped, rows, kpis) {
+  const win = { opening: 0, closing: kpis?.outstanding, debit: kpis?.billed, credit: kpis?.paid, paidBack: 0 };
+  return compare(core.customer_statement, mapped, rows, win, () => {
+    const { input } = mapped;
+    // The invoice of a voided bill is still on the report.
+    return input.sales.some((s) => !s[5]) ? { cls: 'statement-voided-bill', input: { ...input, sales: input.sales.map((s) => s.with(5, 1)) } } : null;
+  });
+}
+
 function check(where, tenantId, map, compareWith, deps) {
   try {
     const storage = 'storage' in deps ? deps.storage : browserStorage();
@@ -229,4 +271,9 @@ export function shadowCustomerStatement(tenantId, data, from, rows, win, deps = 
 /** Fire and forget: the supplier page has its ledger (`ledger`) and its window over it. */
 export function shadowSupplierStatement(tenantId, ledger, from, win, deps = {}) {
   return check('supplier-statement', tenantId, () => toCoreSupplier(ledger, from), (core, mapped) => compareSupplier(core, mapped, ledger.rows, win), deps);
+}
+
+/** Fire and forget: the Client Statement report has its rows and its three totals (`kpis`). */
+export function shadowStatementReport(tenantId, clientId, sales, invoices, rows, kpis, deps = {}) {
+  return check('client-statement-report', tenantId, () => toCoreReport(clientId, sales, invoices), (core, mapped) => compareReport(core, mapped, rows, kpis), deps);
 }
