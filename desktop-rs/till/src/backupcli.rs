@@ -6,6 +6,10 @@ use crate::clock::{Clock, SystemClock};
 use crate::secure::KeySource;
 use std::path::PathBuf;
 
+/// `--backup-to` does not wait a day before it gives up old copies on a full drive, as the daily
+/// backup does. That is meant so: a person runs it, for a drive they have in front of them, and reads
+/// what was removed.
+///
 /// None = neither switch is there. 0 = done, 1 = it failed, 2 = the switches are wrong.
 pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
     let has = |name: &str| args.iter().any(|a| a == name);
@@ -29,9 +33,12 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
                 .and_then(|h| h.join().map_err(|_| "the backup stopped unexpectedly".to_string()))
                 .and_then(|r| r.map_err(|e| e.to_string()))
                 .map(|o| match o {
-                    Outcome::Made { file, moment, removed, made_room, not_removed, bad } => {
+                    Outcome::Made { file, moment, removed, made_room, bad_removed, not_removed, bad } => {
                         if made_room > 0 {
                             eprintln!("The disk is too small for all copies. Oldest copies removed to make room: {made_room}");
+                        }
+                        if bad_removed > 0 {
+                            eprintln!("The disk was full. Damaged copies removed to make room: {bad_removed}");
                         }
                         for copy in bad {
                             eprintln!("This copy is damaged and does not count: {}", copy.display());
@@ -54,7 +61,7 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
         }
         (None, Some(file)) if !has("--backup-to") => crate::secure::database_key(&dir, key)
             .and_then(|k| backup::check(&file, &k).map_err(|e| e.to_string()))
-            .map(|m| format!("The copy is good: {}\n{}", file.display(), describe(&m))),
+            .map(|m| format!("The copy is good: {}\n{}{}", file.display(), describe(&m), if backup::has_digest(&file) { "" } else { "\nChecked without its digest: the list beside it does not have it" })),
         _ => {
             eprintln!("Use --backup-to <folder> or --check-backup <file>, one at a time");
             return Some(2);

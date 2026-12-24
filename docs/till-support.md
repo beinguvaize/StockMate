@@ -24,7 +24,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
-| `backup-state` | When each backup place last got a copy. No shop data. If it is lost, the till makes one backup more. |
+| `backup-state` | When each backup place last got a copy, and until when (`pause`) no more old copies are given up to make room there. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
@@ -172,12 +172,14 @@ top of the drive. Several tills can share one drive.
 |---|---|
 | `drive-<id>.id` | Empty. The till knows the drive by this name, not by its letter. Without it the till says that the drive is not plugged in: choose the drive again. |
 | `bookledger-till-<till>-<number>-<date>-<time>.db` | One copy, encrypted with that till's key. Up to 30 for each till, and any damaged ones, which do not count. |
-| the same with `.part` | A copy that was cut off. It is not a backup. The next backup removes it. |
-| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it. If it is lost or damaged, the next backup makes it again from the copies that pass the full check. |
+| the same with `.part` | A copy that was cut off. It is not a backup. The next start of the till, or the next backup, removes it. |
+| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it, and its own `.part` files. If it is lost or damaged, the next backup makes it again from the copies that pass the full check. |
 
 - A drive that is too small for 30 copies keeps fewer: the oldest goes to make room for the new one, but
-  never the newest good one. If the old copies together would not make enough room, none is removed and
-  the till says that the disk is full: other files on the drive take the room.
+  never the newest good one. A copy that is known to be damaged goes before a good one. If the old copies together would not make enough room, none is removed and
+  the till says that the disk is full: other files on the drive take the room. If something else
+  takes the room that an old copy left, no other copy goes for a day, also if the till is started
+  again. It still tries every half hour, so a copy is made as soon as there is room.
 - More than 30 copies: the till was closed during the clean-up. It goes on with it at the next start.
 - "Two drives look like the backup USB drive": one was copied from the other. Take one out, or choose
   the drive again.

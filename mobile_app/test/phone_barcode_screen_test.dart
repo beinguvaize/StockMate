@@ -1,0 +1,284 @@
+// The phone's barcodes, on the real screens.
+//
+//  - "Make one" makes an in-store code beginning 29, as the web does. 20, 21
+//    and 22 are what a weighing scale prints.
+//  - A scan on New sale finds a product by its barcode, then by its SKU.
+
+import 'dart:math';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/database.dart' hide Tenant, Client;
+import 'package:mobile_app/core/database/mirror_tables.dart';
+import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
+import 'package:mobile_app/core/utils/barcode.dart';
+import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
+import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
+import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
+import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'support/fake_sync_transport.dart';
+
+const tenant = 'T1';
+
+Map<String, dynamic> row(String id, String name, {String? sku, String? barcode, String? category}) => {
+      'id': id,
+      'tenant_id': tenant,
+      'name': name,
+      'sku': sku,
+      'barcode': barcode,
+      'category': category,
+      'sellingPrice': 40,
+      'stock': 100,
+    };
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    await Supabase.initialize(
+      url: 'http://fake.local',
+      anonKey: 'anon',
+      httpClient: MockClient((r) async => http.Response('{"message":"down"}', 500,
+          request: r, headers: {'content-type': 'application/json'})),
+      authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
+      debug: false,
+    );
+  });
+
+  Future<void> pumps(WidgetTester t) async {
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+  }
+
+  // [watchProducts] false: nothing else on screen has loaded the product list.
+  // [van]: product ids loaded on van 'V'.
+  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows,
+      {bool watchProducts = true, List<String> van = const []}) async {
+    t.view.physicalSize = const Size(900, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final db = AppDatabase.connect(NativeDatabase.memory());
+    for (final r in rows) {
+      await db.into(db.products).insert(productFromServer(r));
+    }
+    final svc = SyncService(db, transport: FakeSyncTransport(online: false), autoStart: false);
+    final c = ProviderContainer(overrides: [
+      tenantContextProvider.overrideWith((ref) async => const TenantContext(
+            userProfile: UserProfile(id: 'U1', email: '', name: 'Owner', roles: ['OWNER'], tenantId: tenant),
+            tenant: Tenant(id: tenant, name: 'Shop', slug: 'shop', plan: 'PRO', status: 'ACTIVE'),
+          )),
+      databaseProvider.overrideWithValue(db),
+      syncServiceProvider.overrideWithValue(svc),
+      connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.none)),
+      productsProvider.overrideWith((ref) => db.select(db.products).get()),
+      tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
+      posStoresProvider.overrideWith((ref) async => const []),
+      topSellingQtyProvider.overrideWith((ref) async => const {}),
+      vanStockProvider.overrideWith((ref, id) => Stream.value([
+            for (final p in van)
+              VanStockItem(productId: p, productName: p, quantity: 5, sellingPrice: 40, locationId: 'L'),
+          ])),
+    ]);
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      c.dispose();
+      svc.dispose();
+      await t.pump(const Duration(seconds: 10));
+    });
+    await t.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: Consumer(builder: (context, ref, _) {
+        ref.watch(tenantContextProvider);
+        ref.watch(tenantProfileProvider);
+        if (watchProducts) ref.watch(productsProvider);
+        return MaterialApp(home: screen);
+      }),
+    ));
+    await pumps(t);
+  }
+
+  testWidgets('"Make one" makes a code beginning 29, not the scale\'s 21', (t) async {
+    await open(t, const AddProductScreen(), const []);
+    await t.ensureVisible(find.text('Make one'));
+    await t.tap(find.text('Make one'));
+    await t.pump();
+    final codes = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .map((e) => e.controller.text)
+        .where((v) => v.length == 13)
+        .toList();
+    expect(codes, hasLength(1));
+    expect(codes.single, startsWith('29'));
+  });
+
+  testWidgets('"Make one" passes over a code a product already has', (t) async {
+    final used = '290000000000${ean13CheckDigit('290000000000')}';
+    barcodeRandom = _Digits([...List.filled(10, 0), ...List.filled(10, 1)]);
+    addTearDown(() => barcodeRandom = Random());
+    await open(t, const AddProductScreen(), [row('P9', 'Salt', barcode: used)], watchProducts: false);
+    await t.ensureVisible(find.text('Make one'));
+    await t.tap(find.text('Make one'));
+    await pumps(t);
+    final codes = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .map((e) => e.controller.text)
+        .where((v) => v.length == 13)
+        .toList();
+    expect(codes, ['291111111111${ean13CheckDigit('291111111111')}']);
+  });
+
+  Future<void> scan(WidgetTester t, String code) async {
+    await t.tap(find.bySemanticsLabel('Scan barcode'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    Navigator.of(t.element(find.byType(BarcodeScannerScreen))).pop(code);
+    await pumps(t);
+  }
+
+  final shop = [
+    row('P1', 'Soap', sku: 'SOAP-1', barcode: '8901234567894'),
+    row('P2', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+  ];
+
+  for (final (what, code, sku) in [
+    ('a product\'s barcode', '8901234567894', 'SOAP-1'),
+    ('its SKU, as before', 'RICE-5', 'RICE-5'),
+    ('13 digits read off a label of a stored 12', '1234567890135', 'RICE-5'),
+  ]) {
+    testWidgets('a scan of $what opens that product', (t) async {
+      await open(t, const AddSaleScreen(), shop);
+      await scan(t, code);
+      expect(find.textContaining('SKU: $sku'), findsOneWidget);
+      expect(find.textContaining('not found'), findsNothing);
+    });
+  }
+
+  // Nothing stops two products carrying one barcode (the same soap at two
+  // prices). The phone must never choose between them.
+  final twins = [
+    row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894'),
+    row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894'),
+    row('P3', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+  ];
+
+  void expectBothToChooseFrom() {
+    expect(find.text('Soap 40'), findsOneWidget);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Rice'), findsNothing);
+    // Neither was opened for them.
+    expect(find.textContaining('SKU: '), findsNothing);
+  }
+
+  testWidgets('New sale search: a code two products carry shows both', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await t.enterText(find.byType(TextField).first, '8901234567894');
+    await pumps(t);
+    expectBothToChooseFrom();
+  });
+
+  testWidgets('New sale scan: a code two products carry lets the person choose', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  // A van lists only what it carries, so a shared code can show one product.
+  // It must not then look like the only one.
+  for (final (what, van, said) in [
+    ('one of two on the van', ['P1'], '2 products have this code. Only 1 is on your van.'),
+    ('neither on the van', ['P3'], '2 products have this code. None is on your van.'),
+    ('both on the van', ['P1', 'P2'], '2 products have this code. Choose one.'),
+  ]) {
+    testWidgets('van sale scan, $what: says how many share the code', (t) async {
+      await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), twins, van: van);
+      await scan(t, '8901234567894');
+      expect(find.text(said), findsOneWidget);
+      expect(find.textContaining('SKU: '), findsNothing);
+    });
+  }
+
+  testWidgets('a shared code clears the category filter, so both are listed', (t) async {
+    await open(t, const AddSaleScreen(), [
+      row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894', category: 'Bath'),
+      row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894', category: 'Bath'),
+      row('P3', 'Rice', sku: 'RICE-5', category: 'Grocery'),
+    ]);
+    await t.tap(find.text('Grocery'));
+    await pumps(t);
+    expect(find.text('Soap 40'), findsNothing);
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  // The shop holds 100 of each; the van carries 5 Soap and no Rice.
+  Future<void> vanScan(WidgetTester t, String code) async {
+    await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, van: ['P1']);
+    await scan(t, code);
+  }
+
+  for (final (what, code) in [('barcode', '8901234567894'), ('SKU', 'soap-1')]) {
+    testWidgets('van sale: a scanned $what opens the product with the van\'s stock', (t) async {
+      await vanScan(t, code);
+      expect(find.text('Low · 5'), findsOneWidget);
+      expect(find.text('In Stock · 100'), findsNothing);
+      await t.tap(find.textContaining('Add to basket'));
+      await pumps(t);
+      expect(find.bySemanticsLabel(RegExp('^Checkout, 1 item')), findsOneWidget);
+    });
+  }
+
+  for (final (what, code) in [('barcode', '123456789013'), ('SKU', 'RICE-5')]) {
+    testWidgets('van sale: a scanned $what that is not on the van adds nothing', (t) async {
+      await vanScan(t, code);
+      expect(find.text('Not on your van'), findsOneWidget);
+      expect(find.textContaining('Add to basket'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('^Checkout, [1-9]')), findsNothing);
+    });
+  }
+
+  test('the code lookup is kept until the product list changes', () async {
+    var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];
+    final c = ProviderContainer(overrides: [productsProvider.overrideWith((ref) async => list)]);
+    addTearDown(c.dispose);
+    final sub = c.listen(productCodesProvider, (_, _) {});
+    await c.read(productsProvider.future);
+    final first = c.read(productCodesProvider);
+    c.read(searchQueryProvider.notifier).state = 'so';
+    expect(identical(c.read(productCodesProvider), first), isTrue);
+    list = [...list];
+    c.invalidate(productsProvider);
+    await c.read(productsProvider.future);
+    expect(identical(c.read(productCodesProvider), first), isFalse);
+    sub.close();
+  });
+}
+
+/// A Random that hands out [digits] in turn.
+class _Digits implements Random {
+  _Digits(this.digits);
+  final List<int> digits;
+  var _i = 0;
+  @override
+  int nextInt(int max) => digits[_i++];
+  @override
+  bool nextBool() => false;
+  @override
+  double nextDouble() => 0;
+}

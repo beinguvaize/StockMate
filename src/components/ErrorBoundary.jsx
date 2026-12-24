@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCcw, Home} from 'lucide-react';
 import { goHref } from '../lib/nav';
+import { reloadForMissingFile } from '../lib/chunkReload';
 
 class ErrorBoundary extends React.Component {
  constructor(props) {
@@ -20,16 +21,7 @@ class ErrorBoundary extends React.Component {
 
   static getDerivedStateFromError(error) {
     // Stale chunk after new deploy — reload once to fetch fresh assets
-    if (ErrorBoundary.isChunkError(error)) {
-      const key = 'chunk_reload_at';
-      const last = Number(sessionStorage.getItem(key) || 0);
-      const now = Date.now();
-      if (now - last > 30_000) {
-        sessionStorage.setItem(key, String(now));
-        window.location.reload();
-        return { hasError: false, error: null };
-      }
-    }
+    if (ErrorBoundary.isChunkError(error) && reloadForMissingFile()) return { hasError: false, error: null };
     return { hasError: true, error };
   }
 
