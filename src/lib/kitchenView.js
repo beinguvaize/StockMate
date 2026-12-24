@@ -12,6 +12,21 @@ export const POLL_SECONDS = 8;
 // The button changes under the finger as soon as it is pressed, so a second
 // press this soon is the same press, not the next step.
 export const TAP_GAP_MS = 700;
+// Another ticket pressed within this many pixels of the last press, inside
+// TAP_GAP_MS, is one that slid under the finger.
+export const TAP_SPOT_PX = 40;
+
+/**
+ * Is this press on `id` the second half of a double press? `last` is the last
+ * press that counted on any ticket ({ id, at, x, y }), `lastOnIt` when this
+ * ticket last counted one. A keyboard press has no position (0, 0).
+ */
+export function isRepeatPress({ id, at, x, y }, last, lastOnIt) {
+  if (lastOnIt !== undefined && at - lastOnIt < TAP_GAP_MS) return true;
+  if (!last || last.id === id || at - last.at >= TAP_GAP_MS) return false;
+  const placed = (px, py) => px > 0 || py > 0;
+  return placed(x, y) && placed(last.x, last.y) && Math.hypot(x - last.x, y - last.y) <= TAP_SPOT_PX;
+}
 
 export const KSTATUS = {
   NEW:       { key: 'NEW',       label: 'New',       tone: 'warn', bar: 'var(--color-amber)', next: 'PREPARING', action: 'Start' },

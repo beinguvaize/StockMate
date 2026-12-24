@@ -47,7 +47,8 @@ const button = (no) => {
   const card = walk(dom.document.body, (n) => n.nodeName === 'ARTICLE' && String(n.getAttribute('aria-label')).startsWith(`Ticket #${no}`))[0];
   return walk(card, (n) => n.nodeName === 'BUTTON')[0];
 };
-const press = (no) => act(async () => { props(button(no)).onClick(); });
+// Where the finger is: the same place unless said otherwise.
+const press = (no, x = 100, y = 300) => act(async () => { props(button(no)).onClick({ clientX: x, clientY: y }); });
 const answer = () => act(async () => { await db.answer(); });
 const wait = (ms) => vi.setSystemTime(Date.now() + ms);
 
@@ -82,5 +83,34 @@ describe('a double press on the kitchen screen', () => {
     wait(1000);
     await press(1);
     expect(db.writes).toEqual([['k1', 'PREPARING'], ['k1', 'READY']]);
+  });
+
+  it('two tickets in different places, 300 ms apart, both move', async () => {
+    await press(1, 100, 300);
+    wait(300);
+    await press(2, 420, 300);
+    expect(db.writes).toEqual([['k1', 'PREPARING'], ['k2', 'PREPARING']]);
+  });
+
+  it('another ticket a few pixels from the last press is the one that slid there', async () => {
+    await press(1, 100, 300);
+    wait(300);
+    await press(2, 120, 325);
+    expect(db.writes).toEqual([['k1', 'PREPARING']]);
+  });
+
+  it('the same ticket soon after is one press, wherever it now is', async () => {
+    await press(1, 100, 300);
+    await answer();
+    wait(300);
+    await press(1, 420, 300);
+    expect(db.writes).toEqual([['k1', 'PREPARING']]);
+  });
+
+  it('keyboard presses (no pointer position) on two tickets both count', async () => {
+    await press(1, 0, 0);
+    wait(300);
+    await press(2, 0, 0);
+    expect(db.writes).toEqual([['k1', 'PREPARING'], ['k2', 'PREPARING']]);
   });
 });
