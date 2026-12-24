@@ -235,9 +235,7 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
     let n = rows.len() as i64;
     let seen = m.seen + n;
     let total = if whole { counted.or(m.total) } else { m.total };
-    if rows.is_empty() && m.cursor.is_none() && t.probed && denied(api, token, tenant, t).await? {
-        // Nothing is removed, and what is here is not called complete.
-        shop::save_mark(store, t.name, &Mark { whole: Whole::No, denied: true, ..m }).map_err(db)?;
+    if rows.is_empty() && taken_away(api, token, store, tenant, t, &m).await? {
         return Ok(true);
     }
     let (old, keep): (Vec<Value>, Vec<Value>) = rows.iter().cloned().partition(|r| too_old(t, r, &round.first_day));
@@ -246,9 +244,9 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
         None => Vec::new(),
     };
     // The server may give fewer rows than were asked for (its own limit), so a short answer is the
-    // end only if the count agrees. If not, or without a count, an empty one is.
-    let all_seen = if whole { total.is_some_and(|all| seen >= all) } else { counted.is_some_and(|left| n >= left) };
-    let end = rows.is_empty() || (rows.len() < page && all_seen);
+    // end only if the count that came with it agrees; else an empty one is. Not the count of the
+    // first page: rows that were added since would make up for old ones that were not read yet.
+    let end = rows.is_empty() || (rows.len() < page && counted.is_some_and(|left| n >= left));
     let next = if end {
         Mark {
             // a whole read may have begun many rounds ago
@@ -296,6 +294,9 @@ async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'
         shop::read_whole(store, &[t], round.now).map_err(db)?;
         return Err(PullError::Other(format!("{} rows were missing in the answers", there.len())));
     }
+    if taken_away(api, token, store, tenant, t, &m).await? {
+        return Ok(true);
+    }
     shop::remove(store, t, &ids).map_err(db)?;
     Ok(false)
 }
@@ -319,17 +320,31 @@ async fn there(api: &Api, token: &str, tenant: &str, t: &Table, ids: &[String], 
     }
 }
 
-/// No rows came. Does the server have some, that this login may not read? It says so with no
-/// error. The probe counts all rows, whoever asks (at the time of writing no table of the shop
-/// has such a rule for a role).
-async fn denied(api: &Api, token: &str, tenant: &str, t: &Table) -> Result<bool, PullError> {
-    let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{{}:{}}}}}", js(tenant), js(t.name), js(EPOCH))).await)?;
-    if probe.pointer(&format!("/t/{}/c", t.name)).and_then(Value::as_i64).unwrap_or(0) == 0 {
+/// No rows came, or not those that are here. If this login is given no row of the table at all, it
+/// may have lost the right to read it: the server says so with no error. Then nothing is removed,
+/// and what is here is not called complete. true = that is so, and the mark says it.
+async fn taken_away(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &Table, m: &Mark) -> Result<bool, PullError> {
+    if !t.probed && m.whole == Whole::No {
+        return Ok(false); // no changes, most of the time
+    }
+    let any = rows_of(answer(api.get(token, &format!("{}?select=id&tenant_id=eq.{}&limit=1", t.name, enc(tenant))).await)?)?;
+    if !any.is_empty() {
         return Ok(false);
     }
-    // they may all be from before the first day
-    let any = rows_of(answer(api.get(token, &format!("{}?select=id&tenant_id=eq.{}&limit=1", t.name, enc(tenant))).await)?)?;
-    Ok(any.is_empty())
+    let has_rows = if t.probed {
+        // The probe counts all rows, whoever asks. (At the time of writing no table of the shop
+        // has such a rule for a role.)
+        let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{{}:{}}}}}", js(tenant), js(t.name), js(EPOCH))).await)?;
+        probe.pointer(&format!("/t/{}/c", t.name)).and_then(Value::as_i64).unwrap_or(0) > 0
+    } else {
+        // Nothing tells. But rows were here, and a deleted one is still given out with its
+        // `deleted_at`, or is named in `sync_deletions`: they do not all go without a word.
+        shop::any(store, t).map_err(db)?
+    };
+    if has_rows {
+        shop::save_mark(store, t.name, &Mark { cursor: None, whole: Whole::No, denied: true, ..m.clone() }).map_err(db)?;
+    }
+    Ok(has_rows)
 }
 
 /// All lines of these documents.

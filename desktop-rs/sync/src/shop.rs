@@ -324,6 +324,11 @@ pub fn unseen(s: &SqlStore, t: &Table, gen: i64, most: usize) -> Result<Vec<Stri
         .map_err(other)
 }
 
+/// Is any row of this table here?
+pub fn any(s: &SqlStore, t: &Table) -> Result<bool, StoreError> {
+    s.conn().query_row(&format!("SELECT EXISTS (SELECT 1 FROM shop_{})", t.name), [], |r| r.get(0)).map_err(other)
+}
+
 /// After a whole read that found everything: rows that were left out before and are gone now.
 pub fn forget_left_out(s: &mut SqlStore, t: &Table, gen: i64) -> Result<(), StoreError> {
     write(s, |tx| tx.execute("DELETE FROM shop_left_out WHERE tbl = ?1 AND gen < ?2", params![t.name, gen]).map(drop).map_err(other))

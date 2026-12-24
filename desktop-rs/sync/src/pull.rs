@@ -398,10 +398,10 @@ mod tests {
                 }
                 (n, longest)
             });
-            // on a slow PC with other tests beside it one round of the link can take all of the time:
-            // then longer, until there was something to wait for
+            // on a slow PC one round of the link can take all of the time: then longer, until
+            // there was something to wait for, but not for ever
             let began = Instant::now();
-            while began.elapsed().as_secs() < secs || (short.load(Relaxed) <= 200 && began.elapsed().as_secs() < 60) {
+            while began.elapsed().as_secs() < secs || ((short.load(Relaxed) <= 200 || times.len() <= 20) && began.elapsed().as_secs() < 60) {
                 let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
                 let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
                 let total = b.totals().total;
@@ -422,6 +422,8 @@ mod tests {
             times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]
         );
         assert_eq!(refused, Vec::<String>::new());
+        // on Windows runners the longest was 0.5 s
+        assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
         assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
         // The cashier's search, on the connection that was open all the time, finds what a new
         // one finds.

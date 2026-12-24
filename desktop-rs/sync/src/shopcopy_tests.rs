@@ -19,6 +19,8 @@ struct Shop {
     copy: ShopCopy,
     page: usize,
     dir: std::path::PathBuf,
+    /// These tests keep the disk busy; another one measures how long a bill waits for it.
+    _alone: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Shop {
@@ -28,6 +30,7 @@ impl Drop for Shop {
 }
 
 fn shop(name: &str) -> Shop {
+    let _alone = crate::alone();
     let dir = std::env::temp_dir().join(format!("till-shopcopy-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
@@ -47,7 +50,7 @@ fn shop(name: &str) -> Shop {
         auth.sign_in(&api, EMAIL, PASSWORD).await.unwrap();
         auth.token(&api).await.unwrap()
     });
-    Shop { m, s, api, token, rt, copy: ShopCopy::default(), page: 7, dir }
+    Shop { m, s, api, token, rt, copy: ShopCopy::default(), page: 7, dir, _alone }
 }
 
 impl Shop {
@@ -350,7 +353,6 @@ fn only_this_and_the_last_financial_year_are_kept() {
 /// place of a round, many times over.
 #[test]
 fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
-    let _alone = crate::alone();
     let runs = std::env::var("TILL_COPY_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(4u64);
     let (mut stops, mut changes) = (0, 0);
     for run in 0..runs {
@@ -411,7 +413,6 @@ fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
 /// lines at a time. Prints how long the cashier waits. `TILL_RACE_SECS=60` for a long run.
 #[test]
 fn bills_go_first_while_the_copy_is_written() {
-    let _alone = crate::alone();
     use crate::store::{Method, Shift, TillStore};
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(5u64);
@@ -472,6 +473,7 @@ fn bills_go_first_while_the_copy_is_written() {
     times.sort();
     println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
     assert_eq!(refused, 0);
+    assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
     assert!(writes > 4 && times.len() > 20);
 }
 
@@ -637,4 +639,83 @@ fn a_table_this_login_may_not_read_is_not_an_empty_one() {
     t.m.with(|s| s.hidden.clear());
     t.round();
     t.same();
+}
+
+/// A right that is taken away in the middle of a whole read, at any of its steps: the answers are
+/// empty from then on, and that is not a deletion. `purchases`: the probe counts its rows.
+/// `supplier_payments`: nothing does.
+#[test]
+fn a_right_taken_away_during_a_whole_read_removes_nothing() {
+    for table in ["purchases", "supplier_payments"] {
+        for first_read in [false, true] {
+            for after in 0..40 {
+                let mut t = shop(&format!("taken-{table}-{first_read}-{after}"));
+                t.fill(30);
+                t.put(table, json!({"id": "gone"}));
+                if !first_read {
+                    t.round();
+                    // one row is really gone, so there is something to remove
+                    t.m.with(|s| {
+                        s.table_mut(table).retain(|r| r["id"] != "gone");
+                        s.restored_at = Some("a restore".into());
+                    });
+                }
+                // `after` steps of this table's whole read
+                let mut steps = 0;
+                let mut over = false;
+                while steps < after && !over {
+                    let before = shop::mark(&t.s, table).unwrap();
+                    over = matches!(t.slice().unwrap(), Slice::Done { .. });
+                    steps += (shop::mark(&t.s, table).unwrap() != before) as u32;
+                }
+                if over {
+                    assert!(after > 5, "{table}: the read had only {steps} steps");
+                    break;
+                }
+                let had = t.ids(table).len();
+                t.m.with(|s| s.hidden.insert(table.into()));
+                // all rows came before
+                let done = steps > 0 && shop::mark(&t.s, table).unwrap().whole != Whole::Reading;
+                for _ in 0..2 {
+                    while t.slice().unwrap() == Slice::More {}
+                    let at = format!("{table}, first read {first_read}, after {steps} steps");
+                    assert!(t.ids(table).len() >= had.min(30), "{at}: {} rows of {had}", t.ids(table).len());
+                    // only a table that nothing tells about, and of which nothing came, looks empty
+                    let nothing_tells = table == "supplier_payments" && had == 0;
+                    assert!(done || nothing_tells || t.arrival(table) == shop::Arrival::NotAllowed, "{at}: {:?}", t.arrival(table));
+                    t.clock(7 * 3600);
+                }
+                t.m.with(|s| s.hidden.clear());
+                t.round();
+                t.same();
+            }
+        }
+    }
+}
+
+/// The server gives fewer rows than a page, and others add rows while the first read goes on: the
+/// count of its beginning is reached before its end.
+#[test]
+fn rows_added_during_the_first_read_do_not_end_it() {
+    for run in 0..12 {
+        let mut t = shop(&format!("added-{run}"));
+        t.fill(30);
+        // long ago: a read of changes does not bring them
+        t.clock(3600);
+        t.m.with(|s| s.row_limit = 2 + run % 4);
+        let mut n = 0;
+        while t.slice().unwrap() == Slice::More {
+            for table in ["purchases", "supplier_payments", "clients"] {
+                // right behind the place where the read is, so it comes with the next page
+                if let Some((_, id)) = shop::mark(&t.s, table).unwrap().cursor.filter(|_| n < 60) {
+                    t.put(table, json!({"id": format!("{id}x{n:02}")}));
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 10, "{n} rows added");
+        t.clock(300);
+        t.round();
+        t.same();
+    }
 }

@@ -30,7 +30,7 @@ CREATE TABLE shop_business_profile (id TEXT PRIMARY KEY NOT NULL, "name" TEXT, "
   "invoice_counter" INTEGER, "invoice_terms" TEXT, "timezone" TEXT, "locale" TEXT, "bill_settings" JSON_TEXT,
   "tax_mode" TEXT, "auto_irn_enabled" BOOL_INT, "updated_at" TEXT, "deleted_at" TEXT, "print_settings" JSON_TEXT,
   "block_negative_stock" BOOL_INT, "address_line1" TEXT, "address_area" TEXT, "address_landmark" TEXT,
-  "address_city" TEXT, "address_pin" TEXT, gen INTEGER NOT NULL);
+  "address_city" TEXT, "address_pin" TEXT, "gst_registration_type" TEXT, gen INTEGER NOT NULL);
 CREATE TABLE shop_users (id TEXT PRIMARY KEY NOT NULL, "name" TEXT, "email" TEXT, "roles" JSON_TEXT, "status" TEXT,
   "created_at" TEXT, "permissions" JSON_TEXT, "updated_at" TEXT, "deleted_at" TEXT, gen INTEGER NOT NULL);
 CREATE TABLE shop_accounts (id TEXT PRIMARY KEY NOT NULL, "name" TEXT, "type" TEXT, "bank_name" TEXT,
@@ -79,7 +79,7 @@ CREATE TABLE shop_sales (id TEXT PRIMARY KEY NOT NULL, "shopId" TEXT, "customerI
   "tcs_amount" DEC_INT, "round_off" DEC_INT, "is_pos" BOOL_INT, "cashier_id" TEXT, "updated_at" TEXT,
   "deleted_at" TEXT, "source_app" TEXT, "voided_at" TEXT, "void_reason" TEXT, "location_id" TEXT,
   "amount_received" DEC_INT, "appointment_id" TEXT, "sold_at" TEXT, "bill_no" TEXT, "device_id" TEXT,
-  "receipt_paid" DEC_INT, gen INTEGER NOT NULL);
+  "receipt_paid" DEC_INT, "gst_after_discount" BOOL_INT, gen INTEGER NOT NULL);
 CREATE TABLE shop_sale_items (id TEXT PRIMARY KEY NOT NULL, "sale_id" TEXT, "line_no" INTEGER, "product_id" TEXT,
   "product_name" TEXT, "hsn_code" TEXT, "quantity" DEC_INT, "rate" DEC_INT, "tax_rate" DEC_INT,
   "cess_rate" DEC_INT, "line_total" DEC_INT, "created_at" TEXT, "updated_at" TEXT, "deleted_at" TEXT,
@@ -87,11 +87,12 @@ CREATE TABLE shop_sale_items (id TEXT PRIMARY KEY NOT NULL, "sale_id" TEXT, "lin
   gen INTEGER NOT NULL);
 CREATE TABLE shop_sales_returns (id TEXT PRIMARY KEY NOT NULL, "sale_id" TEXT, "invoice_id" TEXT, "client_id" TEXT,
   "client_name" TEXT, "total_amount" DEC_INT, "reason" TEXT, "date" TEXT, "created_at" TEXT, "updated_at" TEXT,
-  "deleted_at" TEXT, "batch_restores" JSON_TEXT, "cost_reversed" DEC_INT, gen INTEGER NOT NULL);
+  "deleted_at" TEXT, "batch_restores" JSON_TEXT, "cost_reversed" DEC_INT, "restock_location_id" TEXT,
+  "added_batches" JSON_TEXT, gen INTEGER NOT NULL);
 CREATE TABLE shop_sales_return_items (id TEXT PRIMARY KEY NOT NULL, "return_id" TEXT, "line_no" INTEGER,
   "product_id" TEXT, "product_name" TEXT, "hsn_code" TEXT, "quantity" DEC_INT, "rate" DEC_INT, "tax_rate" DEC_INT,
   "cess_rate" DEC_INT, "line_total" DEC_INT, "created_at" TEXT, "updated_at" TEXT, "deleted_at" TEXT,
-  "cost_price" DEC_INT, gen INTEGER NOT NULL);
+  "cost_price" DEC_INT, "discount_share" DEC_INT, gen INTEGER NOT NULL);
 CREATE TABLE shop_invoices (id TEXT PRIMARY KEY NOT NULL, "date" TEXT, "client_id" TEXT, "sale_id" TEXT,
   "amount" DEC_INT, "status" TEXT, "due_date" TEXT, "invoice_number" TEXT, "grand_total" DEC_INT,
   "taxable_amount" DEC_INT, "tax_total" DEC_INT, "discount_total" DEC_INT, "payment_status" TEXT,
@@ -102,7 +103,7 @@ CREATE TABLE shop_invoices (id TEXT PRIMARY KEY NOT NULL, "date" TEXT, "client_i
   "failed_delivery_reason" TEXT, "is_interstate" BOOL_INT, "irn" TEXT, "signed_qr" TEXT, "ack_no" TEXT,
   "ack_date" TEXT, "irn_status" TEXT, "client_gstin" TEXT, "client_address" TEXT, "client_phone" TEXT,
   "place_of_supply" TEXT, "updated_at" TEXT, "deleted_at" TEXT, "vehicle_no" TEXT, "eway_no" TEXT,
-  "transport" JSON_TEXT, gen INTEGER NOT NULL);
+  "transport" JSON_TEXT, "status_before_cancel" TEXT, gen INTEGER NOT NULL);
 CREATE TABLE shop_client_payments (id TEXT PRIMARY KEY NOT NULL, "client_id" TEXT, "amount" DEC_INT, "date" TEXT,
   "notes" TEXT, "created_at" TEXT, "payment_method" TEXT, "recorded_by" TEXT, "updated_at" TEXT, "deleted_at" TEXT,
   "device_id" TEXT, "allocated_to" JSON_TEXT, "for_sale_id" TEXT, "for_bills" JSON_TEXT, gen INTEGER NOT NULL);
@@ -112,7 +113,8 @@ CREATE TABLE shop_purchases (id TEXT PRIMARY KEY NOT NULL, "business_id" TEXT, "
   "billing_address" JSON_TEXT, "terms_id" TEXT, "tds_amount" DEC_INT, "tcs_amount" DEC_INT, "round_off" DEC_INT,
   "updated_at" TEXT, "deleted_at" TEXT, "paid_amount" DEC_INT, "bill_no" TEXT, "bill_id" TEXT,
   "taxable_amount" DEC_INT, "tax_rate" DEC_INT, "cgst_amount" DEC_INT, "sgst_amount" DEC_INT,
-  "igst_amount" DEC_INT, "itc_eligible" BOOL_INT, "supplier_gstin" TEXT, "device_id" TEXT, gen INTEGER NOT NULL);
+  "igst_amount" DEC_INT, "itc_eligible" BOOL_INT, "supplier_gstin" TEXT, "device_id" TEXT,
+  "prices_include_gst" BOOL_INT, gen INTEGER NOT NULL);
 CREATE TABLE shop_purchase_returns (id TEXT PRIMARY KEY NOT NULL, "purchase_id" TEXT, "supplier_id" TEXT,
   "supplier_name" TEXT, "product_id" TEXT, "product_name" TEXT, "quantity" DEC_INT, "unit_price" DEC_INT,
   "total_amount" DEC_INT, "reason" TEXT, "date" TEXT, "created_at" TEXT, "updated_at" TEXT, "deleted_at" TEXT,
