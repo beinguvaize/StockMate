@@ -334,7 +334,7 @@ export default function EmployeeProfile() {
       <EmployeeForm open={form} employee={emp} users={users} refetch={refetch} onClose={() => setForm(false)}
         addEmployee={addEmployee} updateEmployee={updateEmployee} onSaved={() => addNotification('Changes saved.', 'success')} />
       <PayOneDialog open={pay} onClose={() => setPay(false)} tenantId={currentTenantId} employee={emp} month={month} amount={pending}
-        accountFor={accountFor} processPayroll={processPayroll}
+        accountFor={accountFor} processPayroll={processPayroll} employees={employees} records={recordsMissing ? null : payrollRecords}
         onPaid={(l, mm, res) => { setVersion((v) => v + 1); addNotification(res?.replayed ? 'That payment was already saved by an earlier press; nothing was paid twice.' : `Paid ${inr(l.netPay)} to ${emp.name}.`, 'success'); }} />
       <ConfirmDialog open={del} onClose={() => setDel(false)} title={`Delete ${emp.name}?`}
         text="They leave the staff list and future pay runs. What they were already paid stays in Pay history and in Expenses."

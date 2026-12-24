@@ -14,7 +14,7 @@ export function useKDS(tenantId, { pollMs = 8000 } = {}) {
   const [lastOkAt, setLastOkAt] = useState(null);
   const timer = useRef(null);
   const ticketsRef = useRef(tickets);
-  ticketsRef.current = tickets;
+  useEffect(() => { ticketsRef.current = tickets; }, [tickets]);
 
   const fetchActive = useCallback(async () => {
     if (!tenantId) { setLoading(false); return; }

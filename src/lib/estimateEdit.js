@@ -102,12 +102,21 @@ export function estimateParty(estimate, clientId, clients) {
   if (clientId === WALK_IN) return { party: { ...NOBODY }, keptName: null, state: '' };
   const c = clientId && (clients || []).find((x) => x.id === clientId);
   if (c) {
+    // Every detail is the chosen client's. For the client the estimate already
+    // has, a detail their record lacks stays as saved. `contact` is the
+    // contact person, not a number.
+    const same = c.id === estimate?.client_id;
+    const own = (value, saved) => value || (same && saved) || null;
+    const state = own(c.state, estimate?.place_of_supply);
     return {
       party: {
-        client_id: c.id, client_name: c.name || 'Walk-in', client_gstin: c.gst_no || null,
-        client_phone: c.contact || null, place_of_supply: c.state || null,
+        client_id: c.id, client_name: c.name || 'Walk-in',
+        client_gstin: own(c.gstin || c.gst_no, estimate?.client_gstin),
+        client_phone: own(c.phone, estimate?.client_phone),
+        client_address: own(c.address, estimate?.client_address),
+        place_of_supply: state,
       },
-      keptName: null, state: c.state || '',
+      keptName: null, state: state || '',
     };
   }
   if (estimate && (clientId || null) === (estimate.client_id || null)) {

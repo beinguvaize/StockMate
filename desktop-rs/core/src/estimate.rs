@@ -5,6 +5,8 @@
 //! So this follows the web's own rule (`documentGst` + `documentFinalTotal`), on exact
 //! numbers instead of binary ones:
 //!
+//! - a price divided out of a pack comes as the pack's price and its size (926.50 per 3),
+//!   never as the digits left after dividing, which fall a hair short of the sum;
 //! - each line can have a discount in percent; GST is worked out after it;
 //! - nothing is rounded per line; every figure is rounded once, from the exact sum;
 //! - CGST and SGST are each half of the exact GST, rounded on their own, so on an odd
@@ -23,6 +25,8 @@ pub struct EstimateLine {
     /// Thousandths.
     pub qty_milli: i64,
     pub price: Dec,
+    /// The price is for this many (at least 1).
+    pub price_per: u32,
     /// 0 to 100.
     pub discount_pct: Dec,
     pub gst_bp: u32,
@@ -47,24 +51,26 @@ pub fn estimate_totals(lines: &[EstimateLine], charges: &Dec, bill_discount: &De
     let whole = pow10(pd);
     let bp = |l: &EstimateLine| if mode == TaxMode::None { 0 } else { l.gst_bp as i64 };
 
-    // Everything over one denominator: `den` (GST) × 10^(3 + dp + pd) (qty × price × percent).
-    let den = match mode {
+    // Everything over one denominator: `den` (GST × pack sizes) × 10^(3 + dp + pd) (qty × price × percent).
+    let packs = lines.iter().fold(BigInt::from(1), |a, l| a.lcm(&BigInt::from(l.price_per.max(1))));
+    let gst_den = match mode {
         TaxMode::None => BigInt::from(1),
         TaxMode::Exclusive => BigInt::from(10_000),
         TaxMode::Inclusive => lines.iter().fold(BigInt::from(1), |a, l| a.lcm(&BigInt::from(10_000 + bp(l)))),
     };
+    let den = &gst_den * &packs;
     let rupee = pow10(3 + dp + pd) * &den;
     let paisa = &rupee / 100;
 
     let (mut sub, mut disc, mut gst) = (BigInt::zero(), BigInt::zero(), BigInt::zero());
     for l in lines {
-        let goods = BigInt::from(l.qty_milli) * l.price.at(dp);
+        let goods = BigInt::from(l.qty_milli) * l.price.at(dp) * (&packs / l.price_per.max(1));
         let off = &goods * l.discount_pct.at(pd - 2);
         let goods = goods * &whole;
         let inside = if mode == TaxMode::Inclusive { bp(l) } else { 0 };
-        gst += (&goods - &off) * bp(l) * (&den / BigInt::from(if mode == TaxMode::None { 1 } else { 10_000 + inside }));
-        sub += goods * &den;
-        disc += off * &den;
+        gst += (&goods - &off) * bp(l) * (&gst_den / BigInt::from(if mode == TaxMode::None { 1 } else { 10_000 + inside }));
+        sub += goods * &gst_den;
+        disc += off * &gst_den;
     }
     let net = &sub - &disc;
     let (taxable, raw) = if mode == TaxMode::Inclusive { (&net - &gst, net) } else { (net.clone(), &net + &gst) };
@@ -93,11 +99,27 @@ mod tests {
         Dec::parse(s, 11).unwrap()
     }
     fn l(qty_milli: i64, price: &str, pct: &str, gst_bp: u32) -> EstimateLine {
-        EstimateLine { qty_milli, price: d(price), discount_pct: d(pct), gst_bp }
+        EstimateLine { qty_milli, price: d(price), price_per: 1, discount_pct: d(pct), gst_bp }
     }
     fn t(lines: &[EstimateLine], charges: &str, off: &str, mode: TaxMode) -> [i64; 8] {
         let r = estimate_totals(lines, &d(charges), &d(off), mode);
         [r.subtotal, r.discount, r.taxable, r.gst, r.half, r.grand, r.round_off, r.total]
+    }
+
+    #[test]
+    fn a_price_out_of_a_pack() {
+        // 30 of 8909 per 6 and 3 of 926.50 per 3: 44,545 + 926.50 = 45,471.50, up to 45,472
+        let pack = |qty_milli, price: &str, price_per| EstimateLine { price_per, ..l(qty_milli, price, "0", 0) };
+        let lines = [pack(30_000, "8909", 6), pack(3_000, "926.50", 3)];
+        assert_eq!(t(&lines, "0", "0", TaxMode::Inclusive), [4_547_150, 0, 4_547_150, 0, 0, 4_547_200, 50, 4_547_200]);
+        // the digits alone are a hair short
+        let digits = [l(30_000, "1484.8333333333333", "0", 0), l(3_000, "308.8333333333333", "0", 0)];
+        assert_eq!(t(&digits, "0", "0", TaxMode::Inclusive)[5], 4_547_100);
+        // 1 of 100 per 3 less 10%, 18% GST: 33.33, 3.33 off, 30 + 5.40; and with the GST in it
+        let one = [EstimateLine { price_per: 3, ..l(1_000, "100", "10", 1800) }];
+        assert_eq!(t(&one, "0", "0", TaxMode::Exclusive), [3_333, 333, 3_000, 540, 270, 3_500, -40, 3_500]);
+        assert_eq!(t(&one, "0", "0", TaxMode::Inclusive)[2..5], [2_542, 458, 229]);
+        assert_eq!(t(&one, "0", "0", TaxMode::None)[2..6], [3_000, 0, 0, 3_000]);
     }
 
     #[test]
