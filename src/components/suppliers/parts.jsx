@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import HoldButton from '../motion/HoldButton';
 import { cn } from '../../lib/utils';
-import { initialsOf } from '../../lib/supplierView';
+import { initialsOf, unpaidBillsOf } from '../../lib/supplierView';
 
 /**
  * Small pieces the Suppliers screens share (approved mockups suppliers-01 … 14).
@@ -77,6 +77,32 @@ export const UnplacedNote = ({ unplaced, cur }) => unplaced.map((u) => (
     so {u.count === 1 ? 'it is' : 'they are'} counted under neither{u.unpaid > 0.01 ? ` (${money(u.unpaid, cur)} unpaid)` : ''}. See {u.count === 1 ? 'it' : 'them'} in Purchases.
   </span>
 ));
+
+/** Unpaid bills whose supplier was deleted (goneSupplierBills), which no supplier's figures can hold. */
+export const GoneNote = ({ gone, cur }) => gone.map((g) => (
+  <span key={g.name} className="block">
+    {g.count} unpaid {g.count === 1 ? 'bill' : 'bills'} of {g.name} ({money(g.unpaid, cur)}) {g.count === 1 ? 'is' : 'are'} from a supplier no longer on the suppliers list,
+    so {g.count === 1 ? 'it is' : 'they are'} not in You owe. See {g.count === 1 ? 'it' : 'them'} in Purchases.
+  </span>
+));
+
+/** Before a supplier is deleted: what is still unpaid, what happens to it, and the question. */
+export const DeleteSupplierWarning = ({ row, cur }) => {
+  const { count, unpaid } = unpaidBillsOf(row);
+  const owed = row._payable || 0;
+  if (!count && !(owed > 0.01)) return null;
+  const one = count === 1;
+  return (
+    <WarnBox>
+      {count
+        ? `${count} ${one ? 'bill' : 'bills'} from ${row.name} ${one ? 'is' : 'are'} not paid: ${money(unpaid, cur)}${one ? '' : ' in all'}.`
+        : `You still owe ${row.name} ${money(owed, cur)}.`}
+      {count > 0 && Math.abs(owed - unpaid) > 0.01 && ` After advances, returns and payments on account you owe them ${money(owed, cur)}.`}
+      {count > 0 && ` ${one ? 'It stays' : 'They stay'} in Purchases, but will no longer be in You owe.`}
+      <b className="mt-1 block font-semibold">Delete {row.name} anyway?</b>
+    </WarnBox>
+  );
+};
 
 /** Message line in a dialog: bad (red), warn (amber), info (grey). */
 export const Msg = ({ tone = 'bad', children }) => (

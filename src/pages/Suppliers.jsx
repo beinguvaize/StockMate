@@ -9,13 +9,13 @@ import { usePurchases } from '../hooks/usePurchases';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
-import { decoratedSupplierBills, supplierRows, supplierKpis } from '../lib/supplierView';
+import { decoratedSupplierBills, supplierRows, supplierKpis, goneSupplierBills } from '../lib/supplierView';
 import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
-import { HoldConfirmDialog, WarnBox, money, rupees } from '../components/suppliers/parts';
+import { HoldConfirmDialog, DeleteSupplierWarning, rupees } from '../components/suppliers/parts';
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -29,7 +29,7 @@ export default function Suppliers() {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = usePeople(currentTenantId);
+  const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading, error: peopleError } = usePeople(currentTenantId);
   const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
@@ -48,6 +48,9 @@ export default function Suppliers() {
     [rows, suppliers, purchases, supplierPayments]);
 
   const unplaced = useMemo(() => unplacedRows(purchases, suppliers), [purchases, suppliers]);
+  // Not while the supplier list is loading or could not be read: every bill would look like one of these.
+  const gone = useMemo(() => (peopleLoading || peopleError ? [] : goneSupplierBills(decorated, suppliers)),
+    [peopleLoading, peopleError, decorated, suppliers]);
 
   const [panelId, setPanelId] = useState(null);
   const [form, setForm] = useState(null);          // { supplier|null }
@@ -62,7 +65,7 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} cur={cur}
+      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} cur={cur}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
@@ -100,6 +103,7 @@ export default function Suppliers() {
         title={deleting ? `Delete ${deleting.name}?` : ''}
         text="Purchase history is kept; the supplier record is removed."
         holdLabel="Hold to delete supplier"
+        held={purLoading ? { held: true, reason: 'Reading their bills first, to say what is unpaid.' } : null}
         onConfirm={async () => {
           let res;
           try { res = await deleteSupplier(deleting.id); } catch (e) { res = { success: false, error: e }; }
@@ -114,13 +118,7 @@ export default function Suppliers() {
             ? { tone: 'warn', message: `${f.title}. It may have gone through: reload the list to check. (${f.detail})` }
             : { tone: 'bad', message: `Not deleted: ${f.detail}` };
         }}>
-        {deleting && deleting._payable > 0.01 && (
-          <WarnBox>
-            You still owe them {money(deleting._payable, cur)}
-            {deleting._due?.unpaidCount ? ` on ${deleting._due.unpaidCount} ${deleting._due.unpaidCount === 1 ? 'bill' : 'bills'}` : ''}.
-            {' '}{deleting._due?.unpaidCount === 1 ? 'That bill stays' : 'Those bills stay'} in Purchases, but this list will no longer show {deleting._due?.unpaidCount === 1 ? 'it' : 'them'}.
-          </WarnBox>
-        )}
+        {deleting && <DeleteSupplierWarning row={deleting} cur={cur} />}
       </HoldConfirmDialog>
     </>
   );
