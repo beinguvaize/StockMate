@@ -58,17 +58,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Get-Content race.txt -Tail 60; throw "race test failed" }
           if (-not (Select-String -Path race.txt -Pattern "bills beside")) { throw "no save times in the log" }
 
-      # One crate at a time: built together, one crate can lean on a feature that only
-      # another one turns on (Slint did this for the receipt fonts).
-      - name: Each library crate builds and tests on its own
-        run: |
-          foreach ($c in 'bookledger-print', 'bookledger-store', 'bookledger-sync') {
-            cargo build --release --locked -p $c
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            cargo test --release --locked -p $c
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
-
       - name: Self-test (synthetic keys through the real window, software renderer)
         run: |
           .\target\release\bookledger-till.exe --selftest
@@ -142,3 +131,33 @@ jobs:
           name: bookledger-till-windows-test
           path: desktop-rs/target/release/bookledger-till.exe
           if-no-files-found: error
+
+  # Beside the till, not after it: together they came to within a minute of the 75.
+  crates:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      # One crate at a time: built together, one crate can lean on a feature that only
+      # another one turns on (Slint did this for the receipt fonts).
+      - name: Each library crate builds and tests on its own
+        run: |
+          foreach ($c in 'bookledger-print', 'bookledger-store', 'bookledger-sync') {
+            cargo build --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            cargo test --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
