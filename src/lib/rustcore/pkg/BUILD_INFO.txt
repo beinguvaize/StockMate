@@ -1,6 +1,6 @@
-source_branch=feat/rust-pack-price-open
-source_commit=d9a8b7ba0efd68f45a63ba72899e4f3521849bfa
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51564086169
+source_branch=feat/rust-core-payroll
+source_commit=7139018198c2e499597d84146a310714d7cbf1be
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51572451186
 build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
