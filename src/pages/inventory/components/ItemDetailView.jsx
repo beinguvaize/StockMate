@@ -81,7 +81,8 @@ const ItemDetailView = ({
           .order('received_date', { ascending: false }),
         fetchAllPages(() => inPageOrder(supabase.from('sales').select('"shopId", items, date, "totalAmount"')
           .eq('tenant_id', tenantId).is('deleted_at', null), 'sales'), { label: 'sales (item history)' }),
-        supabase.from('clients').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),
+        fetchAllPages(() => inPageOrder(supabase.from('clients').select('id, name')
+          .eq('tenant_id', tenantId).is('deleted_at', null), 'clients'), { label: 'clients (item history)' }),
         supabase.from('price_lists').select('*').eq('product_id', pid).eq('tenant_id', tenantId),
         supabase.from('suppliers').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),
         // Every stock in/out for this item — purchases, sales, and manual
@@ -95,8 +96,9 @@ const ItemDetailView = ({
       setBatches(b.data || []);
       setMovements(mv.data || []);
       // Keep only sales that contain this product.
-      // Bills read only in part would give each client too little: none then.
-      setSalesUnread(!!s.error || s.complete === false);
+      // Bills read only in part would give each client too little, and names
+      // read only in part would add clients together as "Customer": none then.
+      setSalesUnread(!!s.error || s.complete === false || !!c.error || c.complete === false);
       setSales((s.error || s.complete === false ? [] : s.data).filter(row =>
         Array.isArray(row.items) && row.items.some(it => (it.id || it.productId) === pid)));
       setClients(Object.fromEntries((c.data || []).map(x => [x.id, x.name])));
@@ -326,7 +328,7 @@ const ItemDetailView = ({
           )}
 
           {tab === 'CLIENTS' && (
-            loading ? <Muted>Loading…</Muted> : salesUnread ? <Muted>This page could not read all bills, so sales by client are not shown</Muted> : partyReport.length === 0 ? <Muted>No sales for this item yet</Muted> : (
+            loading ? <Muted>Loading…</Muted> : salesUnread ? <Muted>This page could not read all bills and client names, so sales by client are not shown</Muted> : partyReport.length === 0 ? <Muted>No sales for this item yet</Muted> : (
               <MiniTable head={['Client', 'Bills', 'Qty', 'Value']}
                 rows={partyReport.map(p => ({ key: p.party, cells: [p.party, p.count, p.qty, money(p.value)] }))} />
             )

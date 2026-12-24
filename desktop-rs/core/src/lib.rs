@@ -6,6 +6,7 @@
 pub mod ageing;
 pub mod bill;
 pub mod clock;
+pub mod day_book;
 pub mod estimate;
 pub mod gst_return;
 pub mod loan;

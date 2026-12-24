@@ -9,6 +9,7 @@
 //!   bookledger-till --chaos N [DIR] crash test: kill a saving child N times, check the file
 //!   bookledger-till --sync-chaos N [DIR]  sync crash test against the local mock server
 //!   bookledger-till --status        linked shop, till series, waiting counts, last sync (no secrets)
+//!   bookledger-till --since-start   seconds since this PC was started, and its clock (opens no data)
 //!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!   bookledger-till --spool-check NAME FILE  send a sample receipt RAW to Windows printer NAME
 //!   bookledger-till --motion-frames DIR  (debug builds only) a few frames of each animation as PNGs
@@ -38,6 +39,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use till::app::{Key, Mods, Till};
+use till::autobackup::Plan;
+use till::backups::Backups;
 use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
 use till::opening::{self, Opening, QUICK};
@@ -96,8 +99,15 @@ fn install_alt_digit_filter(win: &TillWindow, ui: Rc<till::ui::Ui>) {
     });
 }
 
+/// How long the end of the program waits for a copy that is being written.
+const BACKUP_WAIT: Duration = Duration::from_secs(5);
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--since-start") {
+        println!("{} s since this PC was started; its clock says {}", bookledger_sync::uptime::since_start().as_secs(), SystemClock { offset_minutes: 330 }.now().unix);
+        return;
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(till::drive::selftest());
     }
@@ -226,6 +236,10 @@ fn main() {
             if let Some(h) = ui.as_ref().and_then(|u| u.sync.as_ref()) {
                 h.shutdown(till::sync::SHUTDOWN_WAIT);
             }
+            // a copy that is cut off here does not count, and the next start makes a new one
+            if let Some(b) = ui.as_ref().and_then(|u| u.backups.as_ref()) {
+                b.stop(BACKUP_WAIT);
+            }
         }
     }
     drop(instance);
@@ -238,6 +252,8 @@ fn main() {
 /// The till on its data, or the screen that says why it cannot open it; and the server link.
 fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened: Result<SqlStore, OpenFail>) -> Rc<till::ui::Ui> {
     let ok = opened.is_ok();
+    // on its own thread: a slow drive never holds up the screens
+    let backups = opened.as_ref().ok().map(|store| Rc::new(Backups::start(dir, KeySource::OsStore, Plan::load(store), 330)));
     let mut till = match opened {
         Ok(store) => Till::new(Box::new(store), clock, INR, GST),
         // Never a fresh empty file over one whose key is missing: a blocking message.
@@ -278,7 +294,7 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
             }
         }
     };
-    till::ui::wire_with_sync(win, till, sync)
+    till::ui::wire_with(win, till, sync, backups)
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.

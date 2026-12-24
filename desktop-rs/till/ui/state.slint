@@ -4,6 +4,8 @@
 // screen file (English source text).
 
 export struct CashierRow { name: string, initial: string, owner: bool }
+// one of the shop's people in the list of PINs; least = digits a PIN of theirs needs
+export struct PersonRow { name: string, initial: string, owner: bool, has-pin: bool, least: int }
 export struct CountRow { label: string, value: string, amount: string, coins: bool }
 // below-zero: this line takes this till's stock figure below zero (marked, never blocked)
 export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
@@ -21,12 +23,18 @@ export struct BillRow { number: string, at: string, day: int, mon: int, items: i
 // bad = more typed than is left (the red line)
 export struct RetRow { n: int, name: string, code: string, tax: string, rate: string, sold: string, before: string, left: string, qty: string, refund: string, done: bool, bad: bool }
 
+// a USB drive to keep backups on (letter: "E:" on Windows; free: "" = not known)
+export struct DriveRow { name: string, letter: string, free: string }
+// one backup copy; min = minutes after midnight
+export struct CopyRow { day: int, mon: int, min: int, bill: string, size: string, good: bool }
+
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
-    // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen)
+    // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
+    // 14 switch person, 15 user menu, 16 change my PIN
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
     // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
@@ -57,7 +65,8 @@ export global S {
     in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
-    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
+    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop),
+    // 9 signed out, 10 no daily backup
     in property <int> banner;
     in property <int> banner-days;
     in property <int> banner-plan;
@@ -76,6 +85,7 @@ export global S {
     in property <bool> si-busy;
     in property <string> si-error;     // the server's or the OS's words
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
+    in property <bool> si-confirm;     // only for a PIN: the till stays signed in
     in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
@@ -105,6 +115,35 @@ export global S {
     in property <int> cashier-sel;
     in property <bool> pin-step;
     in property <int> pin-len;
+    in property <int> pin-boxes: 4;
+    in property <int> pin-wait: 15;        // minutes after too many wrong PINs
+    in property <string> pin-name;         // whose PIN is typed
+    // the rows are one page of the people: `cashier-first` before it, `cashier-count` in all
+    in property <int> cashier-first;
+    in property <int> cashier-count;
+    in property <int> cashier-cols: 1;
+    in property <bool> staff-real;         // the shop's people, not the sample cashiers
+    in property <bool> can-shop-sign-in;
+
+    // ---- user menu (0 switch, 1 lock, 2 change my PIN, 3 people and PINs), PINs
+    in property <string> cashier-initial;
+    in property <bool> cashier-owner;
+    in property <[int]> menu-items;
+    in property <int> menu-cur;
+    in property <[PersonRow]> people;
+    in property <int> people-first;
+    in property <int> people-count;
+    in property <int> people-cur;
+    in property <int> people-others;       // of the shop, but may not make sales
+    in property <bool> people-alone;       // only the owner so far
+    in property <bool> people-sure;        // Del once more takes the PIN away
+    in property <bool> pf-open;            // a new PIN is typed: lengths of the old, new, same again
+    in property <int> pf0-len;
+    in property <int> pf1-len;
+    in property <int> pf2-len;
+    in property <int> pin-field;
+    in property <bool> ask-open;           // the owner's PIN opens the list
+    in property <int> ask-len;
 
     // ---- open shift
     in property <[CountRow]> counts;
@@ -290,6 +329,38 @@ export global S {
     in property <int> pf-pin;              // 0 pin 2, 1 pin 5
     in property <int> pf-field;
 
+    // ---- the daily backup (screen 6; the banner and the drive icon in the top bar)
+    in property <bool> bk-on;              // there is a daily backup to show (not on the blocked screen)
+    in property <bool> bk-alarm;           // the cashier is told too
+    in property <bool> bk-chosen;
+    in property <int> bk-state;            // 0 no place, 1 good, 2 running, 3 first one to come, 4 failed, 5 old, 6 not running
+    in property <int> bk-days;             // days since the last good copy
+    in property <bool> bk-ever;            // there was a good copy at all: when it was
+    in property <int> bk-when;             // 0 today, 1 yesterday, 2 another day
+    in property <int> bk-day;
+    in property <int> bk-mon;
+    in property <int> bk-min;
+    in property <int> bk-at;               // the daily time, in minutes after midnight
+    in property <bool> bk-later-today;
+    in property <int> bk-fail;             // why the last try failed (ui.rs fail_code), 0 = it did not
+    in property <string> bk-detail;
+    in property <bool> bk-has-good;        // the newest good copy
+    in property <int> bk-good-day;
+    in property <int> bk-good-mon;
+    in property <int> bk-good-min;
+    in property <int> bk-look;             // the drive: 0 not read yet, 1 read, 2 cannot be read
+    in property <DriveRow> bk-drive;
+    in property <[CopyRow]> bk-copies;
+    in property <int> bk-damaged;
+    in property <int> bk-pin: -1;          // the owner's PIN is asked: digits typed (-1 = no)
+    in property <bool> bk-pick;            // choosing a drive
+    in property <bool> bk-looking;
+    in property <[DriveRow]> bk-drives;
+    in property <int> bk-cur;
+    in property <bool> bk-busy;
+    in property <int> bk-error;
+    in property <string> bk-error-detail;
+
     // ---- no sale (dialog 11)
     in property <int> ns-pin-len;
     in property <string> ns-reason;
@@ -297,7 +368,7 @@ export global S {
 
     // ---- toast
     in property <bool> toast;
-    in property <int> toast-kind;          // 0 bill saved, 1 message
+    in property <int> toast-kind;          // 0 bill saved, 1 message, 2 good news
     in property <string> toast-bill;
     in property <string> toast-total;
     in property <string> toast-change;
@@ -345,6 +416,7 @@ export global Words {
         if (id == "Del") { return @tr("Del"); }
         if (id == "Ctrl+P") { return @tr("Ctrl P"); }
         if (id == "Ctrl+W") { return @tr("Ctrl W"); }
+        if (id == "Ctrl+L") { return @tr("Ctrl L"); }
         if (id == "Ctrl+A") { return @tr("Ctrl A"); }
         return id;
     }
@@ -367,6 +439,23 @@ export global Words {
     // "12 Dec, 09:02"
     public pure function day-time(day: int, mon: int, time: string) -> string {
         return @tr("{0} {1}, {2}", day, month(mon), time);
+    }
+    // minutes after midnight as "9:30 pm"
+    public pure function time12(min: int) -> string {
+        if (min < 720) { return @tr("{0}:{1} am", hour12(min), two(mod(min, 60))); }
+        return @tr("{0}:{1} pm", hour12(min), two(mod(min, 60)));
+    }
+    pure function hour12(min: int) -> int {
+        return mod(floor(min / 60) + 11, 12) + 1;
+    }
+    pure function two(n: int) -> string {
+        return n < 10 ? "0" + n : n;
+    }
+    // "Backed up yesterday at 9:30 pm"
+    public pure function when(when: int, day: int, mon: int, min: int) -> string {
+        if (when == 0) { return @tr("Backed up today at {}", time12(min)); }
+        if (when == 1) { return @tr("Backed up yesterday at {}", time12(min)); }
+        return @tr("Backed up on {}", day-time(day, mon, time12(min)));
     }
     public pure function send-state(i: int) -> string {
         if (i == 1) { return @tr("Sent, not confirmed"); }
@@ -447,6 +536,29 @@ export global Words {
         if (code == 59) { return @tr("Return not saved on this PC: {}. Nothing was paid out. The quantities are still on screen.", arg); }
         if (code == 61) { return @tr("Billing works, but {}. Tell bookledger support.", arg); }
         if (code == 60) { return @tr("The file \"{}\" could not be removed from the till's folder. Billing works. Tell bookledger support.", arg); }
+        if (code == 70) { return @tr("That is not {}’s PIN. {}", S.pin-name, tries(arg.to-float())); }
+        if (code == 71) { return @tr("Too many wrong PINs for {}. {}", S.pin-name, wait(arg.to-float())); }
+        if (code == 72) { return @tr("{} has no PIN on this PC any more.", S.pin-name); }
+        if (code == 73) { return @tr("This person may not bill on this PC. The owner changes that in bookledger."); }
+        if (code == 74) { return @tr("Type at least {} digits.", arg); }
+        if (code == 75) { return @tr("That PIN is too easy. Choose another one."); }
+        if (code == 76) { return @tr("This PIN was changed too often today. Try again tomorrow."); }
+        if (code == 77) { return @tr("The two PINs are not the same. Type the second one again."); }
+        if (code == 78) { return @tr("At least one owner needs a PIN on this PC."); }
+        if (code == 79) { return @tr("PIN for {} saved on this PC.", arg); }
+        if (code == 80) { return @tr("{} has no PIN on this PC any more.", arg); }
+        if (code == 81) { return @tr("The password is right, but this person is not in this shop."); }
+        if (code == 82) { return @tr("That is not an owner’s PIN. {}", tries(arg.to-float())); }
+        if (code == 83) { return @tr("Too many wrong PINs. {} An owner can sign in (Ctrl L) and do it.", wait(arg.to-float())); }
+        if (code == 84) { return @tr("Closed: nothing was typed for some minutes."); }
+        if (code == 85) { return @tr("No owner has a PIN on this PC yet."); }
+        if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
         return "";
+    }
+    pure function tries(left: int) -> string {
+        return @tr("{n} try left, then wait {} min." | "{n} tries left, then wait {} min." % left, S.pin-wait);
+    }
+    pure function wait(minutes: int) -> string {
+        return @tr("Wait {n} minute." | "Wait {n} minutes." % minutes);
     }
 }

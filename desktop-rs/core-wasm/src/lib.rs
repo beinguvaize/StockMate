@@ -2,8 +2,8 @@
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
 //! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
 //! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]), `pay_run` (see
-//! [`pay_run_json`]), `customer_statement`, `supplier_statement`, `receivable_ageing`, `gstr3b`
-//! and `gstr1` (see [`customer_statement_json`] and the four after it). It only converts and calls the core; there is no
+//! [`pay_run_json`]), `customer_statement`, `supplier_statement`, `receivable_ageing`, `gstr3b`,
+//! `gstr1` and `day_book` (see [`customer_statement_json`] and the five after it). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -42,6 +42,7 @@
 
 use bookledger_core::ageing::{ageing, overdue, Owed, Unpaid};
 use bookledger_core::bill::TaxMode;
+use bookledger_core::day_book;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::gst_return;
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
@@ -226,8 +227,8 @@ struct AgeingIn {
     owed: Vec<i64>,
 }
 
-/// Lists of rows of plain numbers, in the order `gst_return::gstr3b` or `gst_return::gstr1`
-/// takes them, which also say what each row holds.
+/// Lists of rows of plain numbers, in the order `gst_return::gstr3b`, `gst_return::gstr1` or
+/// `day_book::day_book` takes them, which also say what each row holds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListsIn {
@@ -332,7 +333,7 @@ enum Reply {
     Loan { ok: bool, loan: LoanOut },
     Statement { ok: bool, rows: Vec<Vec<String>>, window: Vec<String> },
     Ageing { ok: bool, customers: Vec<Vec<String>>, all: Vec<String> },
-    /// A pay run's people, or the figures of a GST return.
+    /// A pay run's people, or the figures of a GST return or a day.
     Lines { ok: bool, lines: Vec<Vec<String>> },
     Err { ok: bool, error: ErrorOut },
 }
@@ -769,6 +770,15 @@ fn convert_gstr1(input: &str) -> Result<Reply, Reply> {
     Ok(lines_reply(gst_return::gstr1(&l[0], &l[1], &l[2])))
 }
 
+fn convert_day_book(input: &str) -> Result<Reply, Reply> {
+    let l = read_lists(input, &[(3, Some(1)), (5, None), (7, None), (4, None)])?;
+    if l[3].iter().any(|r| !(0..day_book::KINDS as i64).contains(&r[1])) {
+        return Err(bad_row());
+    }
+    let (day, saved) = (l[0][0][0], (l[0][0][1] != 0).then_some(l[0][0][2]));
+    Ok(lines_reply(day_book::day_book(day, saved, &l[1], &l[2], &l[3])))
+}
+
 fn dated(rows: &[Vec<i64>]) -> Result<Vec<Dated>, Reply> {
     rows_ok(rows, 2, false)?;
     Ok(rows.iter().map(|r| (r[0], r[1])).collect())
@@ -872,6 +882,12 @@ pub fn gstr1_json(input: &str) -> String {
     write(&convert_gstr1(input).unwrap_or_else(|e| e))
 }
 
+/// A day of the Day Book. In: see [`ListsIn`], with the day itself first, `[day, opening is
+/// saved, saved opening]`. Out as [`gstr3b_json`], the lines `day_book::day_book` lists.
+pub fn day_book_json(input: &str) -> String {
+    write(&convert_day_book(input).unwrap_or_else(|e| e))
+}
+
 /// `gstr3b(json) -> json`. See [`gstr3b_json`].
 #[wasm_bindgen]
 pub fn gstr3b(input: &str) -> String {
@@ -882,6 +898,12 @@ pub fn gstr3b(input: &str) -> String {
 #[wasm_bindgen]
 pub fn gstr1(input: &str) -> String {
     gstr1_json(input)
+}
+
+/// `day_book(json) -> json`. See [`day_book_json`].
+#[wasm_bindgen]
+pub fn day_book(input: &str) -> String {
+    day_book_json(input)
 }
 
 /// `customer_statement(json) -> json`. See [`customer_statement_json`].
@@ -1147,5 +1169,16 @@ mod tests {
         assert_eq!(bill(0), r#"{"ok":true,"lines":[["1","118","100","0","9","9"],["0","0","0","0","0","0"],["0","0","0","0","0","0"],["1","100","0","9","9","118"],["0","0","0","0","0","0"],["2"],[],["0","0","1800","1","100","0","9","9"]]}"#);
         assert!(gstr1_json(r#"{"lists":[[],[]]}"#).contains("BAD_INPUT"));
         assert!(bill(1).contains("BAD_INPUT") && bill(-1).contains("BAD_INPUT"));
+    }
+
+    #[test]
+    fn a_day_book() {
+        let ask = |day: &str, row: &str| day_book_json(&format!(r#"{{"lists":[[{day}],[[20261101,1,1,500,0]],[[100,0,1,0,1,0,1]],[[20261102,0,0,30],{row}]]}}"#));
+        let out = ask("[20261103,0,0]", "[20261103,4,0,7]");
+        assert!(out.starts_with(r#"{"ok":true,"lines":[["530","523","0","0","7","0","100"],["0","0"]"#), "{out}");
+        assert!(ask("[20261103,1,9]", "[20261103,7,3,7]").contains(r#"[["9","9","0","0","0","7","100"]"#));
+        for (day, row) in [("", "[1,4,0,7]"), ("[1,0]", "[1,4,0,7]"), ("[1,0,0]", "[1,8,0,7]"), ("[1,0,0]", "[1,-1,0,7]"), ("[1,0,0]", "[1,4,0]"), ("[1,0,0],[2,0,0]", "[1,4,0,7]")] {
+            assert!(ask(day, row).contains("BAD_INPUT"), "{day} {row}");
+        }
     }
 }

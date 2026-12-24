@@ -26,6 +26,8 @@ import {
   ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
+import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
+import { addUp } from '../lib/dayBook';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
 
@@ -73,6 +75,16 @@ const DayBook = () => {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
   }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
+
+  // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
+  const dayRead = !dbLoading && !unread;
+  React.useEffect(() => {
+    if (dayRead) shadowDayBook(currentTenantId, {
+      sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      selectedDate, storeFilter, record, gap,
+    }, ledger);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dayRead, ledger]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -151,8 +163,8 @@ const DayBook = () => {
       location_id:      storeFilter,
       opening_balance:  ledger.openingBal,
       closing_balance:  ledger.closingBal,
-      total_sales:      ledger.cashSales + ledger.bankSales + ledger.creditSales,
-      total_expenses:   ledger.totalExpenses + ledger.totalPurchPaid,
+      total_sales:      addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
+      total_expenses:   addUp(ledger.totalExpenses, ledger.totalPurchPaid),
       is_closed:        true,
       closed_at:        new Date().toISOString(),
       closed_by:        currentUserId,
@@ -195,7 +207,7 @@ const DayBook = () => {
   }
 
   const storeName = storeFilter === ALL_STORES ? 'All Stores' : posStores.find(s => s.id === storeFilter)?.name || 'All Stores';
-  const net = ledger.cashIn - ledger.cashOut;
+  const net = addUp(ledger.cashIn, -ledger.cashOut);
   const noRows = ledger.entries.length === 0;
   const countLook = varianceLook(variance);
   const closedVerdict = ledger.isLocked ? closedDayVerdict({
