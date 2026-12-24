@@ -55,9 +55,11 @@ export const isValidEan13 = (value) =>
 // Pick the right symbology for a stored barcode value. Invalid EAN-13s
 // (wrong check digit — common with hand-typed codes) fall back to CODE128,
 // which renders any value; otherwise react-barcode silently draws nothing.
+// 12 digits: a real UPC-A prints as one. Any other prints as CODE128, so a scan
+// gives the same 12 digits; as EAN-13 the printer added a 13th.
 export const barcodeFormat = (value) => {
   if (isValidEan13(value)) return 'EAN13';
-  if (/^\d{12}$/.test(value)) return 'EAN13'; // react-barcode computes check digit
+  if (/^\d{12}$/.test(value) && isValidEan13(`0${value}`)) return 'UPC';
   return 'CODE128';
 };
 
