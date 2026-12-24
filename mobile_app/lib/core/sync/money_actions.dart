@@ -15,6 +15,7 @@
 //             committed. "May have gone through. Check ... before trying
 //             again." Never "Not saved".
 
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -285,30 +286,36 @@ class SupabaseMoneyActions implements MoneyActionsApi {
 
   @override
   Future<double> supplierOwed(String tenantId, String supplierId) async {
-    final bills = await supabase
-        .from('purchases')
-        .select('total_amount, paid_amount')
-        .eq('tenant_id', tenantId)
-        .eq('supplier_id', supplierId)
-        .isFilter('deleted_at', null)
-        .limit(10000)
-        .timeout(_t);
+    final bills = await readAllRows(
+        'purchases',
+        (from, to) => supabase
+            .from('purchases')
+            .select('total_amount, paid_amount')
+            .eq('tenant_id', tenantId)
+            .eq('supplier_id', supplierId)
+            .isFilter('deleted_at', null)
+            .order('id')
+            .range(from, to)
+            .timeout(_t));
     var owed = 0.0;
-    for (final r in (bills as List)) {
+    for (final r in bills) {
       final d = ((r['total_amount'] as num?)?.toDouble() ?? 0) -
           ((r['paid_amount'] as num?)?.toDouble() ?? 0);
       if (d > 0) owed += d;
     }
-    final adv = await supabase
-        .from('supplier_payments')
-        .select('amount')
-        .eq('tenant_id', tenantId)
-        .eq('supplier_id', supplierId)
-        .isFilter('deleted_at', null)
-        .isFilter('purchase_id', null)
-        .limit(10000)
-        .timeout(_t);
-    for (final r in (adv as List)) {
+    final adv = await readAllRows(
+        'supplier payments',
+        (from, to) => supabase
+            .from('supplier_payments')
+            .select('amount')
+            .eq('tenant_id', tenantId)
+            .eq('supplier_id', supplierId)
+            .isFilter('deleted_at', null)
+            .isFilter('purchase_id', null)
+            .order('id')
+            .range(from, to)
+            .timeout(_t));
+    for (final r in adv) {
       owed -= (r['amount'] as num?)?.toDouble() ?? 0;
     }
     return owed;

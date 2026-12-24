@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart' as drift;
@@ -150,17 +151,18 @@ Future<List<Map<String, dynamic>>> _countableSales(
   String? before,
   String? through,
 }) async {
-  Future<List<Map<String, dynamic>>> run(String select) async {
-    var q = client
-        .from('sales')
-        .select(select)
-        .isFilter('deleted_at', null)
-        .eq('tenant_id', tenantId)
-        .gte('date', from);
-    if (before != null) q = q.lt('date', before);
-    if (through != null) q = q.lte('date', through);
-    return (await q as List).cast<Map<String, dynamic>>();
-  }
+  Future<List<Map<String, dynamic>>> run(String select) =>
+      readAllRows('sales', (first, last) {
+        var q = client
+            .from('sales')
+            .select(select)
+            .isFilter('deleted_at', null)
+            .eq('tenant_id', tenantId)
+            .gte('date', from);
+        if (before != null) q = q.lt('date', before);
+        if (through != null) q = q.lte('date', through);
+        return q.order('id').range(first, last);
+      });
 
   try {
     final rows = await run('$cols, status, voided_at, paymentStatus');
@@ -293,9 +295,12 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       );
     }),
     guarded('expenses', () async {
-      final expData = await client
-          .from('expenses').select('amount').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      final expData = await readAllRows(
+          'expenses',
+          (first, last) => client
+              .from('expenses').select('amount').isFilter('deleted_at', null)
+              .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr)
+              .order('id').range(first, last));
       var sum = 0.0;
       for (var e in expData) {
         sum += double.tryParse(e['amount']?.toString() ?? '0') ?? 0;
@@ -304,9 +309,12 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       expenseCount = expData.length;
     }),
     guarded('purchases', () async {
-      final pchData = await client
-          .from('purchases').select('total_amount').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      final pchData = await readAllRows(
+          'purchases',
+          (first, last) => client
+              .from('purchases').select('total_amount').isFilter('deleted_at', null)
+              .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr)
+              .order('id').range(first, last));
       var sum = 0.0;
       for (var p in pchData) {
         sum += double.tryParse(p['total_amount']?.toString() ?? '0') ?? 0;

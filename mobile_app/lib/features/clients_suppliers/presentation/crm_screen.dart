@@ -280,7 +280,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
 
     // ── Clients ──────────────────────────────────────────────────────────
     final cAging = clientAging(
-        ref.watch(recentSalesProvider).valueOrNull ?? const [], now);
+        ref.watch(openBillsProvider).valueOrNull ?? const [], now);
     double cOwed(Client c) => c.outstandingBalance ?? 0;
     final cOwing = clients.where((c) => cOwed(c) > 0.5).toList();
     // Advances held (approved mockup client-balance 1): shown, not hidden as "Settled".

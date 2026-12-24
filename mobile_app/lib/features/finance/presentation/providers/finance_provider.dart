@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode;
@@ -8,6 +9,17 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/finance/data/models/expense.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
+/// True for a list that is only the newest ones saved on this phone, so a total
+/// of it may be short.
+final expensesCut = Expando<bool>();
+
+List<Expense>? _markCut(List<Expense>? list) {
+  if (list != null && list.length >= DeltaSpec.expenses.limit!) {
+    expensesCut[list] = true;
+  }
+  return list;
+}
+
 // Cache-first expenses. Falls back to local Drift cache when offline.
 final expensesProvider = FutureProvider<List<Expense>>((ref) async {
   final ctx = await requireShop(ref, 'expensesProvider');
@@ -17,21 +29,28 @@ final expensesProvider = FutureProvider<List<Expense>>((ref) async {
     tag: 'expensesProvider',
     online: () async {
       // Only changed expenses are fetched (delta_sync.dart); null: old fetch.
+      // Its copy stops at the newest 100. Fewer than that is all of them;
+      // otherwise read to the end, because the screen totals the list.
       final held = await delta.listOrNull(ctx.tenantId, DeltaSpec.expenses);
-      if (held != null) return held.map(Expense.fromJson).toList();
-      final response = await supabase
-          .from('expenses')
-          .select()
-          .eq('tenant_id', ctx.tenantId)
-          .isFilter('deleted_at', null)
-          .order('created_at', ascending: false)
-          .limit(100);
-      SyncMeter.count((response as List).length);
-      return response.map((data) => Expense.fromJson(data)).toList();
+      if (held != null && held.length < DeltaSpec.expenses.limit!) {
+        return held.map(Expense.fromJson).toList();
+      }
+      final rows = await readAllRows(
+          'expenses',
+          (from, to) => supabase
+              .from('expenses')
+              .select()
+              .eq('tenant_id', ctx.tenantId)
+              .isFilter('deleted_at', null)
+              .order('created_at', ascending: false)
+              .order('id')
+              .range(from, to));
+      SyncMeter.count(rows.length);
+      return rows.map(Expense.fromJson).toList();
     },
     held: () async {
       final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.expenses);
-      return held?.map(Expense.fromJson).toList();
+      return _markCut(held?.map(Expense.fromJson).toList());
     },
     cache: () async {
       final db = ref.read(databaseProvider);
@@ -41,7 +60,7 @@ final expensesProvider = FutureProvider<List<Expense>>((ref) async {
                   expression: t.date, mode: OrderingMode.desc)])
             ..limit(100))
           .get();
-      return rows
+      return _markCut(rows
           .map((r) => Expense.fromJson({
                 'id': r.id,
                 'tenant_id': r.tenantId,
@@ -50,7 +69,7 @@ final expensesProvider = FutureProvider<List<Expense>>((ref) async {
                 'note': r.note,
                 'date': r.date.toIso8601String().split('T').first,
               }))
-          .toList();
+          .toList())!;
     },
   );
 });

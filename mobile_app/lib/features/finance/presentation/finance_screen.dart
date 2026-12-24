@@ -525,6 +525,12 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                             Text(Money.inr(total),
                                 style: Bl.tight(36,
                                     w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                            if (expensesCut[all] == true) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                  'Offline: only the newest 100 expenses are on this phone, so totals may be short.',
+                                  style: Bl.inter(12, c: Bl.redDeep)),
+                            ],
                             const SizedBox(height: 14),
                             Row(
                               children: [

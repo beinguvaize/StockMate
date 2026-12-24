@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -48,14 +49,17 @@ final estimatesProvider = FutureProvider<List<EstimateModel>>((ref) async {
   return loadShopList<EstimateModel>(
     tag: 'estimatesProvider',
     online: () async {
-      final rows = await supabase
-          .from('estimates')
-          .select('id, estimate_number, client_name, doc_type, grand_total, status, estimate_date')
-          .eq('tenant_id', ctx.tenantId)
-          .isFilter('deleted_at', null)
-          .order('created_at', ascending: false)
-          .limit(200);
-      return (rows as List).map((r) => EstimateModel.fromJson(r as Map<String, dynamic>)).toList();
+      final rows = await readAllRows(
+          'estimates',
+          (from, to) => supabase
+              .from('estimates')
+              .select('id, estimate_number, client_name, doc_type, grand_total, status, estimate_date')
+              .eq('tenant_id', ctx.tenantId)
+              .isFilter('deleted_at', null)
+              .order('created_at', ascending: false)
+              .order('id')
+              .range(from, to));
+      return rows.map(EstimateModel.fromJson).toList();
     },
   );
 });

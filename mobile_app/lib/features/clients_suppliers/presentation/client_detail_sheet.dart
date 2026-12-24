@@ -77,8 +77,9 @@ class ClientDetailSheet extends ConsumerWidget {
       client.clientType ?? 'B2C',
       credit == 0 ? 'Cash on delivery' : 'Net $credit days',
     ].join(' · ');
+    final billsRead = ref.watch(clientSalesProvider(client.id));
     final bills = _openBills(
-        ref.watch(recentSalesProvider).valueOrNull ?? const [],
+        billsRead.valueOrNull ?? const [],
         client,
         DateTime.now());
     final shop = ref.watch(tenantContextProvider).valueOrNull?.tenant.name ?? '';
@@ -159,6 +160,12 @@ class ClientDetailSheet extends ConsumerWidget {
                 ].join(' · ')
               : null,
         ),
+        if (billsRead.hasError)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: Text('Unpaid bills could not be read. Try again.',
+                style: Bl.inter(12.5, c: Bl.redDeep)),
+          ),
         if (bills.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.only(top: 14),

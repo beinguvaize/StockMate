@@ -32,6 +32,7 @@ import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart'
     show kOut, kOutSoft, kOutIcon, kReturnIcon, dayAndTime, refundTitle, showRefundSheet;
 import 'package:mobile_app/features/clients_suppliers/data/statement_live.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
@@ -267,7 +268,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         await Future.wait([
           ref.read(saleReceiptsForClientProvider(client.id).future),
           ref.read(clientPaymentsForClientProvider(client.id).future),
-          ref.read(recentSalesProvider.future),
+          ref.read(clientSalesProvider(client.id).future),
           ref.read(invoicesProvider.future),
         ]);
       } catch (_) {/* the build shows the error */}
@@ -427,9 +428,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             builder: (_) => AddClientScreen(client: client)));
         if (mounted) ref.invalidate(clientsProvider);
       case 'delete':
-        final unpaid = (ref.read(recentSalesProvider).valueOrNull ?? const [])
+        List<Sale> bills;
+        try {
+          bills = await ref.read(clientSalesProvider(client.id).future);
+        } catch (e) {
+          debugPrint('[delete client] bills could not be read: $e');
+          bills = ref.read(recentSalesProvider).valueOrNull ?? const [];
+        }
+        if (!mounted) return;
+        final unpaid = bills
             .where((s) =>
-                s.shopId == client.id &&
                 !const ['VOIDED', 'FAILED']
                     .contains((s.paymentStatus ?? '').toUpperCase()) &&
                 (s.totalAmount ?? 0) - (s.paidAmount ?? 0) > 0.5)
@@ -658,7 +666,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     // taxRate} — so the unit comes from the product, or every quantity reads
     // as a bare number.
     final productsAsync = ref.watch(productsProvider);
-    final salesAsync    = ref.watch(recentSalesProvider);
+    final salesAsync    = ref.watch(clientSalesProvider(client.id));
     // Returns and money paid back are read from the server when the
     // statement opens (they are not in the phone's synced tables). Like the
     // receipts, a failure does not block the statement: it says so below.

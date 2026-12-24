@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -119,17 +120,19 @@ class Purchase {
 
 final purchasesProvider =
     FutureProvider.family<List<Purchase>, String>((ref, tenantId) async {
-  final data = await supabase
-      .from('purchases')
-      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
-          'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
-      .eq('tenant_id', tenantId)
-      .isFilter('deleted_at', null)
-      .order('date', ascending: false);
+  final data = await readAllRows(
+      'purchases',
+      (from, to) => supabase
+          .from('purchases')
+          .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
+              'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
+          .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
+          .order('date', ascending: false)
+          .order('id')
+          .range(from, to));
 
-  return (data as List)
-      .map((row) => Purchase.fromMap(row as Map<String, dynamic>))
-      .toList();
+  return data.map(Purchase.fromMap).toList();
 });
 
 // ─── Screen ───────────────────────────────────────────────────────────────────

@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show PostgrestFilterBuilder, PostgrestList;
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
@@ -81,6 +84,73 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   }
   return base.map(Sale.fromJson).toList();
 });
+
+// ── Every bill, for money owed ───────────────────────────────────────────────
+//
+// The recent list stops at the newest 500 bills of the shop. An age, a list of
+// unpaid bills or a statement built from it misses older ones, so those read
+// the bills they need to the end.
+
+/// Every unpaid bill of the shop, for how old the money owed is.
+final openBillsProvider = FutureProvider<List<Sale>>((ref) => _allBills(
+    ref,
+    'unpaid bills',
+    (q) => q.or(
+        'paymentStatus.is.null,paymentStatus.not.in.(PAID,VOIDED,FAILED)'),
+    (s) => true));
+
+/// Every bill of one client.
+final clientSalesProvider = FutureProvider.family<List<Sale>, String>(
+    (ref, clientId) => _allBills(ref, 'this client\'s bills',
+        (q) => q.eq('shopId', clientId), (s) => s.shopId == clientId));
+
+/// The bills [narrow] asks the server for, with those still queued on this
+/// phone. A read that stops part way is an error. Without a connection it is
+/// the recent list, as before.
+Future<List<Sale>> _allBills(
+    Ref ref,
+    String what,
+    PostgrestFilterBuilder<PostgrestList> Function(
+            PostgrestFilterBuilder<PostgrestList> q)
+        narrow,
+    bool Function(Sale s) keep) async {
+  // Follows every refresh of the recent list, and is what is shown offline.
+  final recent = await ref.watch(recentSalesProvider.future);
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return recent.where(keep).toList();
+  List<Map<String, dynamic>> base;
+  try {
+    base = await readAllRows(
+        what,
+        (from, to) => narrow(supabase
+                .from('sales')
+                .select()
+                .eq('tenant_id', ctx.tenantId)
+                .isFilter('deleted_at', null))
+            .order('created_at', ascending: false)
+            .order('id')
+            .range(from, to));
+  } on ReportReadIncomplete {
+    rethrow;
+  } catch (e) {
+    debugPrint('[sales] could not read $what, using the recent list: $e');
+    return recent.where(keep).toList();
+  }
+  try {
+    final db = ref.read(databaseProvider);
+    final ops = await unsyncedOps(db, ctx.tenantId);
+    if (ops.isNotEmpty) {
+      final clients = await (db.select(db.clients)
+            ..where((t) => t.tenantId.equals(ctx.tenantId)))
+          .get();
+      base = overlayUnsyncedSales(base, ops,
+          clientNames: {for (final c in clients) c.id: c.name});
+    }
+  } catch (e) {
+    debugPrint('[sales] outbox overlay failed: $e');
+  }
+  return base.map(Sale.fromJson).where(keep).toList();
+}
 
 /// 1.7.42's fetch: newest 500 by created_at.
 Future<List<Map<String, dynamic>>> _legacyRecentSales(String tenantId) async {
