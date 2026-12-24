@@ -685,6 +685,7 @@ dependencies = [
  "typst",
  "typst-layout",
  "typst-pdf",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -710,6 +711,7 @@ dependencies = [
  "keyring",
  "libc",
  "rusqlite",
+ "sha2",
  "uuid",
  "windows-sys 0.61.2",
 ]
