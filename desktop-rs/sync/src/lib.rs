@@ -9,6 +9,7 @@
 pub mod config;
 pub mod figures;
 pub mod mock;
+pub mod pass;
 pub mod shop;
 pub mod sync;
 pub mod synccheck;
