@@ -1555,7 +1555,7 @@ impl TillStore for SqlStore {
         let id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute(
-            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5, closed_by = COALESCE(?6, cashier_id) WHERE id = ?1 AND closed_unix IS NULL",
+            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5, closed_by = ?6 WHERE id = ?1 AND closed_unix IS NULL",
             params![id, at.unix, counted_cash, expected, note, self.biller],
         )
         .map_err(db_err)?;

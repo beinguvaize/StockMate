@@ -355,6 +355,13 @@ fn of_a_shop_only_its_own_people_use_the_till() {
     s.close_shift(0, "", at(3)).unwrap();
     let who: (u32, u32) = s.conn().query_row("SELECT cashier_id, closed_by FROM shifts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(who, (meera, anil), "opened by one, closed by the other");
+    // nobody said who closes it: not known, and not "the one who opened it"
+    s.set_biller(None);
+    s.open_shift(Shift { id: String::new(), cashier_id: meera, opened_at: at(4), opening_cash: 0, count_skipped: true }).unwrap();
+    s.close_shift(0, "", at(5)).unwrap();
+    let who: Option<u32> = s.conn().query_row("SELECT closed_by FROM shifts ORDER BY closed_unix DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert_eq!(who, None);
+    s.set_biller(Some(anil));
 
     // no longer allowed to make sales
     let mut list = shop();
