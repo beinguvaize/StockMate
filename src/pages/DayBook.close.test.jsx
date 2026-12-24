@@ -103,6 +103,7 @@ describe('closing a day', () => {
     expect(rows()).toEqual([]);
     await press(95);                 // the difference of the close that was saved
     expect(rows()).toEqual(ONE);
+    expect(dom.container.textContent).toContain('a count of ₹90.00. The count of ₹95.00 was not used');
     await press();
     expect(rows()).toEqual(ONE);
     expect(writes).toHaveLength(1);
@@ -156,6 +157,35 @@ describe('closing from a tab with an old opening', () => {
     await press();
     expect(pg.db.day_book[0]).toMatchObject({ opening_balance: 555, closing_balance: 555, is_closed: true });
     expect(rows()).toEqual([['OUT', 465, 'DAY_CLOSE_VARIANCE']]);
+  });
+});
+
+// What the page hands the hook on Close, against the row it read.
+describe('the opening a close is checked against', () => {
+  const closing = { date: today, location_id: ALL, is_closed: true, closed_at: '2026-01-01T00:00:00.000Z', opening_balance: 900 };
+  const close = async (change) => {
+    let res;
+    await otherTab(async (hook) => { change?.(); res = await hook.updateDayBook(closing); });
+    return res;
+  };
+
+  it('a carried opening on screen with an unchanged row goes through', async () => {
+    pg.db.day_book[0].opening_balance = null;   // the row holds none: the screen's is carried
+    expect((await close()).error).toBeFalsy();
+    expect(writes).toHaveLength(1);
+  });
+
+  it('a carried opening on a day with no row goes through', async () => {
+    const [row] = pg.db.day_book.splice(0, 1);
+    pg.db.day_book.push({ ...row, date: '2026-01-01' });   // another day's row only
+    expect((await close()).error).toBeFalsy();
+    expect(writes).toHaveLength(1);
+  });
+
+  it('a row whose opening changed since it was read is refused', async () => {
+    const res = await close(() => { pg.db.day_book[0].opening_balance = 555; });
+    expect(res.error.message).toMatch(/opening balance changed/);
+    expect(writes).toHaveLength(0);
   });
 });
 

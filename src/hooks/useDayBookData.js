@@ -255,7 +255,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     // The row as the server has it now: this page's list can be old, and a day
     // closed since then (another device, another tab) is never written again.
     const notWritten = (message) => ({ error: Object.assign(new Error(message), { code: 'DAY_NOT_WRITTEN' }) });
-    const now = await supabase.from('day_book').select('id, is_closed, closed_at, variance, opening_balance')
+    const now = await supabase.from('day_book').select('id, is_closed, closed_at, variance, opening_balance, physical_cash')
       .eq('tenant_id', tenantId).eq('date', record.date).eq('location_id', loc).is('deleted_at', null).limit(1);
     if (now.error) return notWritten('Could not check whether this day is already closed, so nothing was saved. Try again.');
     const existing = now.data?.[0];
@@ -265,10 +265,16 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       if (sameClose(existing.closed_at, record.closed_at)) return { error: null, closed: existing };
       return notWritten('This day is already closed. Nothing was changed.');
     }
-    // A close carries the opening this page worked its closing from.
-    if (record.is_closed && existing && Math.abs(addUp(existing.opening_balance, -record.opening_balance)) >= 0.01) {
-      await fetchDayBookRecords();
-      return notWritten('The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.');
+    // A close worked from a row that has changed since is refused. The row's
+    // opening as this page read it is compared, not the one on screen, which can
+    // be carried from the day before; with no row read, the one on screen is.
+    if (record.is_closed && existing) {
+      const read = getDayBookForDate(record.date, loc);
+      const had = read ? read.opening_balance : record.opening_balance;
+      if (Math.abs(addUp(existing.opening_balance, -(Number(had) || 0))) >= 0.01) {
+        await fetchDayBookRecords();
+        return notWritten('The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.');
+      }
     }
     let answer;
     if (existing && opening !== undefined) {

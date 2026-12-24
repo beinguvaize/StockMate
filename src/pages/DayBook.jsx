@@ -26,6 +26,7 @@ import {
   ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
+import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp } from '../lib/dayBook';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 import { closeKey, readSent, writeSent, clearSent, sameClose, differenceId } from '../lib/dayCloseSent';
@@ -68,6 +69,7 @@ const DayBook = () => {
   const [showHistory,    setShowHistory]   = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [failure,        setFailure]       = useState(null); // { error, noun }
+  const [countNotUsed,   setCountNotUsed]  = useState(null); // said after an earlier close stood
 
   const record = getDayBookForDate(selectedDate, storeFilter);
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
@@ -75,6 +77,16 @@ const DayBook = () => {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
   }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
+
+  // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
+  const dayRead = !dbLoading && !unread;
+  React.useEffect(() => {
+    if (dayRead) shadowDayBook(currentTenantId, {
+      sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      selectedDate, storeFilter, record, gap,
+    }, ledger);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dayRead, ledger]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -88,6 +100,7 @@ const DayBook = () => {
   React.useEffect(() => {
     setPhysicalCash(ledger.savedPhysicalCash != null ? String(ledger.savedPhysicalCash) : '');
     setFailure(null);
+    setCountNotUsed(null);
   }, [selectedDate, storeFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
@@ -206,6 +219,10 @@ const DayBook = () => {
     });
     // `closed` is the close as the server already had it: its difference stands.
     if (!error) await postDifference(key, sent, closed ? Number(closed.variance) || 0 : v || 0);
+    // The earlier close stands with its own count: a different one typed now is said.
+    if (closed?.physical_cash != null && !isNaN(pc) && Math.abs(pc - Number(closed.physical_cash)) >= 0.01) {
+      setCountNotUsed(`Your earlier press had already closed this day with a count of ${money(Number(closed.physical_cash), cy)}. The count of ${money(pc, cy)} was not used.`);
+    }
     if (error) {
       if (!before && !mayHaveCommitted(error)) clearSent(key);
       fail('day close', error);
@@ -390,6 +407,7 @@ const DayBook = () => {
 
           {/* ── Rail ────────────────────────────────────────────────────────── */}
           <div className="m-rise grid gap-3" style={{ '--i': 4 }}>
+            {countNotUsed && <Banner tone="amber">{countNotUsed}</Banner>}
             {failure && (
               <WriteFailure error={failure.error} noun={failure.noun}
                 onReread={() => { setFailure(null); refetch?.(); }} />

@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -49,19 +50,26 @@ final supplierTransactionsProvider =
       .isFilter('deleted_at', null)
       .eq('tenant_id', ctx.tenantId);
   final data = <Map<String, dynamic>>[
-    ...await bills()
-        .eq('supplier_id', supplierId)
-        .order('date', ascending: false)
-        .limit(50),
+    // Every bill: the screen totals what was procured.
+    ...await readAllRows(
+        'their bills',
+        (from, to) => bills()
+            .eq('supplier_id', supplierId)
+            .order('date', ascending: false)
+            .order('id')
+            .range(from, to)),
     if (nameIsTheirsAlone)
-      ...await bills()
-          .isFilter('supplier_id', null)
-          .eq('supplier_name', supplierName)
-          .order('date', ascending: false)
-          .limit(50),
+      ...await readAllRows(
+          'their bills',
+          (from, to) => bills()
+              .isFilter('supplier_id', null)
+              .eq('supplier_name', supplierName)
+              .order('date', ascending: false)
+              .order('id')
+              .range(from, to)),
   ]..sort((a, b) => '${b['date'] ?? ''}'.compareTo('${a['date'] ?? ''}'));
 
-  return data.take(50).map(_SupplierTxn.fromMap).toList();
+  return data.map(_SupplierTxn.fromMap).toList();
 });
 
 class _SupplierTxn {
@@ -291,6 +299,9 @@ class SupplierDetailScreen extends ConsumerWidget {
                                       ls: -0.04,
                                       h: 1.05,
                                       c: owed > 0.5 ? Bl.redDeep : Bl.ink)),
+                              if (supplierOwedNote(derived) != null)
+                                Text(supplierOwedNote(derived)!,
+                                    style: Bl.inter(12, c: Bl.redDeep)),
                             ],
                           ),
                         ),
@@ -383,7 +394,9 @@ class SupplierDetailScreen extends ConsumerWidget {
                             child: Text('PURCHASE HISTORY',
                                 style: Bl.eyebrow)),
                         Text(
-                            '${txns.length} order${txns.length == 1 ? '' : 's'}',
+                            txns.length > 50
+                                ? 'Newest 50 of ${txns.length} orders'
+                                : '${txns.length} order${txns.length == 1 ? '' : 's'}',
                             style: Bl.eyebrow),
                       ],
                     ),
@@ -408,7 +421,7 @@ class SupplierDetailScreen extends ConsumerWidget {
                   else
                     Column(
                       children: [
-                        for (final t in txns)
+                        for (final t in txns.take(50))
                           _TxnTile(
                             txn: t,
                             canEdit: canEditPurchases(ref),
@@ -426,7 +439,9 @@ class SupplierDetailScreen extends ConsumerWidget {
                     // Only a figure worked out from the bills; the stored
                     // column is a stale fallback and is never shown as
                     // "you owe after".
-                    owedNow: derived == null ? null : owed,
+                    owedNow: derived == null || derived is StoredSupplierOwed
+                        ? null
+                        : owed,
                   ),
                 ]),
               ),
