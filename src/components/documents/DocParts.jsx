@@ -281,10 +281,11 @@ export const TotalsPanel = ({
   charges = '', setCharges, billDiscount = '', setBillDiscount,
   received = '', setReceived,
   taxMode, setTaxMode, taxModeLocked = false, taxModeHint,
-  note, footer = null,
+  note, footer = null, discountInGst = false,
 }) => {
   // (lib/documentTotals: the same expressions, moved there unchanged.)
-  const total = panelTotal(gst, gstOn, charges, billDiscount);
+  // discountInGst: a sales invoice's figures already have the bill discount in them.
+  const total = panelTotal(gst, gstOn, charges, discountInGst ? 0 : billDiscount);
   const balance = panelBalance(total, received);
   return (
     <div className="rounded-[14px] border border-line bg-surface px-[18px] py-4">

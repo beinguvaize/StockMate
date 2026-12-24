@@ -12,6 +12,7 @@
  * changed with it.
  */
 import { calculateGST } from './gstEngine';
+import { orderDiscountShares } from './orderDiscount';
 
 /**
  * Live GST totals for the builder's lines (calculateGST, as the page called it).
@@ -68,3 +69,46 @@ export const panelBalance = (total, received) => Math.max(0, total - (Number(rec
 
 /** One line's Amount cell (display only). */
 export const lineAmount = (l) => (Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - (Number(l.disc) || 0) / 100);
+
+/** A price after its line discount, to 4 decimals (what the bill line stores). */
+const priceAfterLineDiscount = (l) => {
+  const rate = Number(l.rate) || 0;
+  const pct = Number(l.disc) || 0;
+  return pct ? Math.round(rate * (1 - pct / 100) * 10000) / 10000 : rate;
+};
+
+/**
+ * A SALES INVOICE as it is saved (process_sale) and shown on the page.
+ *
+ * The bill follows the till's rule (orderDiscount.js, migrations 20270170 and
+ * 20270171) and says so with `gstAfterDiscount`:
+ *   - a line discount is in the line's price. The server keeps quantity x
+ *     price only, so a price before the discount made its GST, and the refund
+ *     of a return, too big;
+ *   - the bill discount comes off the lines BEFORE GST;
+ *   - a return gives back what was paid for the goods, GST included. A bill
+ *     without the mark gives back quantity x price with no GST.
+ * The total is still rounded to the rupee. A shop with no GST is not marked,
+ * as on the till, and has no GST for its bill discount to come before.
+ *
+ * @returns {{ gst, items, discount, gstAfterDiscount }}
+ *   gst: as documentGst, with the bill discount already in it (so the total is
+ *   documentFinalTotal(gst, charges, 0)); items: placeSale's lines.
+ */
+export const documentSale = (lines, businessState, partyState, taxMode, billDiscount) => {
+  const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
+  const priced = lines.map((l) => ({ ...l, net: priceAfterLineDiscount(l), qty: Number(l.qty) || 0 }));
+  const { discount, shares } = orderDiscountShares(priced.map((l) => l.qty * l.net), billDiscount);
+  const gst = calculateGST(
+    priced.map((l, i) => ({
+      name: l.name || '', productId: l.productId ?? null,
+      qty: l.qty, rate: l.net, discountAbs: shares[i], taxRate: l.taxRate, hsn_code: l.hsn,
+    })),
+    businessState, partyState || '', { taxMode: mode },
+  );
+  const items = priced.map((l) => ({
+    productId: l.productId, id: l.productId, name: l.name, quantity: l.qty, qty: l.qty,
+    price: l.net, rate: l.net, taxRate: Number(l.taxRate) || 0, cess_rate: Number(l.cess) || 0, hsn_code: l.hsn,
+  }));
+  return { gst, items, discount, gstAfterDiscount: mode !== 'NONE' };
+};
