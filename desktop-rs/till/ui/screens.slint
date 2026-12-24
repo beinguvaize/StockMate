@@ -1,5 +1,5 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
 import { PayPanel, PayWords } from "paypanel.slint";
@@ -657,8 +657,7 @@ export component BillingScreen inherits Rectangle {
                     spacing: 10px;
                     Rectangle { height: 1px; background: Tok.sep; }
                     // paying: the payment keys
-                    if root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if root.locked: HintRow {
                         HorizontalLayout {
                             spacing: 4px;
                             VerticalLayout { alignment: center; Kbd { text: @tr("Alt 1"); } }
@@ -671,8 +670,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         if root.lines-above > 0: Hint { key: "PgUp"; label: @tr("{} lines above", root.lines-above); }
                     }
-                    if !root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if !root.locked: HintRow {
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
                         Hint { key: "Tab"; label: @tr("qty"); }

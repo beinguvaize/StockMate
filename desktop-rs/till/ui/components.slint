@@ -506,6 +506,22 @@ export component Hint inherits HorizontalLayout {
     UiText { text: root.label; font-size: Tok.fs-xs; color: Tok.body; vertical-alignment: center; }
 }
 
+// The row of key hints under a list. It never asks for room: a row that is too long would push the
+// bill's amounts out of the window. In a small window the hints move closer; what still does not
+// fit is cut off here, at its end.
+export component HintRow inherits Rectangle {
+    height: row.preferred-height;
+    horizontal-stretch: 1;
+    clip: true;
+    // the x takes the row out of this one's size
+    row := HorizontalLayout {
+        x: 0;
+        width: parent.width;
+        spacing: root.width < 860px ? 12px : 16px;
+        @children
+    }
+}
+
 // Label / figure row for totals (BillPane): 13px, 3px above and below, label body,
 // figure Inter Tight 500 ink-2 (minus rows red).
 export component SumRow inherits HorizontalLayout {

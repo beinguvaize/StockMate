@@ -78,6 +78,8 @@ pub fn run(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
             let mut t = d.h.till.borrow_mut();
             t.sync_demo = demo;
             (t.printer_bad, t.drawer_bad) = (bad, bad);
+            // its shadow falls on the border
+            t.toast = None;
             if let Some(c) = &mut t.cashier {
                 c.name = "Mohammed Abdul Rahiman Kunju".into();
             }
