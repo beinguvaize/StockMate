@@ -185,7 +185,7 @@ void main() {
 
   for (final (hint, words) in [
     ('OPENING_CHANGED', 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.'),
-    ('DAY_CHANGED', 'The entries of this day changed since this page read them, so the day was not closed. Check the figures and close again.'),
+    ('DAY_CHANGED', 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.'),
   ]) {
     test('$hint: said plainly, and the day is read again', () async {
       final s = Server()..refuse = hint;

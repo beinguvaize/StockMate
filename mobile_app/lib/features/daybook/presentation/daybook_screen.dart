@@ -37,11 +37,11 @@ String dayBookFailureWords(Object e) {
     if (e is! PostgrestException) { // DayNotChecked
       return 'This day could not be checked, so it was not closed. Close it again.';
     }
-    final (what, them) = e.hint == 'OPENING_CHANGED'
-        ? ('The opening balance', 'it')
-        : ('The entries of this day', 'them');
-    return '$what changed since this page read $them, so the day was not closed. '
-        'Check the figures and close again.';
+    return e.hint == 'OPENING_CHANGED'
+        ? 'The opening balance changed since this page read it, so the day was not closed. '
+            'Check the figures and close again.'
+        : 'A bill, a payment, an expense or a cash count was saved while you were closing, '
+            'so the day was not closed. Check the figures and press Close again.';
   }
   final r = classifyError(e);
   return switch (r.outcome) {
