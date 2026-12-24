@@ -148,15 +148,17 @@ describe('a supplier deleted and added again', () => {
     state.purchases = { purchases: purchases.map((p) => ({ ...p, supplier_name: p.supplier_id === 's1' ? 'Supplier One' : 'Supplier Two' })), supplierPayments: pays, purchaseReturns: [], loading: false };
     return html(path, el, route);
   };
-  const said = /1 unpaid bill of Supplier One \(₹4,000\.00\).*no longer on the suppliers list.*not in You owe/s;
+  const said = /1 unpaid bill of Supplier One \(₹4,000\.00\).*who is not on the suppliers list.*not in You owe/s;
 
   it('the list says which unpaid bill it no longer counts, and so does the new ledger', () => {
     expect(show()).toMatch(said);
     expect(show({}, '/suppliers/ledger/new', <SupplierLedger />, '/suppliers/ledger/:id')).toMatch(said);
   });
-  it('nothing is said while the suppliers are loading or could not be read', () => {
-    expect(show({ suppliers: [], loading: true })).not.toContain('no longer on the suppliers list');
-    expect(show({ suppliers: [], error: 'timeout' })).not.toContain('no longer on the suppliers list');
+  it('nothing is said while the lists are read; when one could not be, that is said', () => {
+    expect(show({ suppliers: [], loading: true })).not.toContain('not on the suppliers list');
+    const out = show({ suppliers: [], freshness: { error: 'timeout' } });
+    expect(out).not.toContain('not on the suppliers list');
+    expect(out).toContain('Could not check for unpaid bills');
   });
 });
 

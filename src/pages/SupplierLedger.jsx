@@ -6,6 +6,7 @@ import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
 import { PageSkeleton } from '../components/ui/States';
@@ -25,7 +26,7 @@ import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
-import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
+import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
@@ -50,8 +51,10 @@ const SupplierLedger = () => {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { suppliers, loading: peoLoading, error: peoError } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
+  const people = usePeople(currentTenantId);
+  const { suppliers, loading: peoLoading } = people;
+  const buys = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -114,9 +117,10 @@ const SupplierLedger = () => {
     [supplier, purchases, purchaseReturns, supplierPayments, shared]);
   const sameName = !!supplier && shared.has(supplier.name);
   // Unpaid bills of an earlier supplier with this name, deleted since: not this one's.
-  const gone = useMemo(() => (!supplier || peoLoading || peoError ? []
+  const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
+  const gone = useMemo(() => (!supplier || answer !== 'answered' ? []
     : goneSupplierBills(decoratedSupplierBills({ suppliers, purchases: (purchases || []).filter((p) => p.supplier_name === supplier.name), today: todayISOInAppTZ() }), suppliers)),
-  [supplier, peoLoading, peoError, suppliers, purchases]);
+  [supplier, answer, suppliers, purchases]);
   const { supplierPurchases, supplierReturns, payments, onAccountPayments, bills, rows: ledgerRows } = ledger;
 
   // ── Period ───────────────────────────────────────────────────────────────
@@ -339,6 +343,9 @@ const SupplierLedger = () => {
       )}
 
       {gone.length > 0 && <WarnBox className="no-print mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      {supplier && answer === 'failed' && (
+        <div className="no-print mb-4"><UncheckedNote what={`for unpaid bills of an earlier ${supplier.name}`} onReadAgain={() => { people.refetch?.(); refetch?.(); }} /></div>
+      )}
 
       <div className="supplier-ledger-print">
         <FigureStrip cols={4} className="m-rise mb-5 print:[&_small]:whitespace-normal" style={{ '--i': 1 }}>

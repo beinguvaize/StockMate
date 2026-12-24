@@ -78,13 +78,21 @@ export const UnplacedNote = ({ unplaced, cur }) => unplaced.map((u) => (
   </span>
 ));
 
-/** Unpaid bills whose supplier was deleted (goneSupplierBills), which no supplier's figures can hold. */
+/** Unpaid bills whose supplier is not on the list (goneSupplierBills): deleted, or never on it. */
 export const GoneNote = ({ gone, cur }) => gone.map((g) => (
   <span key={g.name} className="block">
-    {g.count} unpaid {g.count === 1 ? 'bill' : 'bills'} of {g.name} ({money(g.unpaid, cur)}) {g.count === 1 ? 'is' : 'are'} from a supplier no longer on the suppliers list,
+    {g.count} unpaid {g.count === 1 ? 'bill' : 'bills'} of {g.name} ({money(g.unpaid, cur)}) {g.count === 1 ? 'is' : 'are'} from a supplier who is not on the suppliers list,
     so {g.count === 1 ? 'it is' : 'they are'} not in You owe. See {g.count === 1 ? 'it' : 'them'} in Purchases.
   </span>
 ));
+
+/** The supplier list or the bills could not be read, so nothing is claimed about them. */
+export const UncheckedNote = ({ what, onReadAgain }) => (
+  <WarnBox>
+    Could not check {what}: the suppliers or the bills could not be read from the server.{' '}
+    <button type="button" className="font-semibold underline" onClick={onReadAgain}>Try again</button>
+  </WarnBox>
+);
 
 /** Before a supplier is deleted: what is still unpaid, what happens to it, and the question. */
 export const DeleteSupplierWarning = ({ row, cur }) => {

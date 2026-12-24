@@ -51,7 +51,7 @@ export const unpaidBillsOf = (row) => {
 };
 
 /**
- * Unpaid bills whose supplier was removed from the list: [{ name, count, unpaid }].
+ * Unpaid bills whose supplier is not on the list (removed, or never on it): [{ name, count, unpaid }].
  * No supplier's figures hold them, a supplier added again under the same name
  * included, so the pages say so. Bills that only carry a name two suppliers
  * share are unplacedRows (lib/supplierMatch).
