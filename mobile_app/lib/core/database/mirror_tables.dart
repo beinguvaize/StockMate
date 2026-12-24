@@ -38,6 +38,7 @@ ProductsCompanion productFromServer(Map<String, dynamic> item) =>
       cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
       hsnCode: Value(item['hsn_code']),
       image: Value(item['image']),
+      barcode: Value(item['barcode'] as String?),
     );
 
 ClientsCompanion clientFromServer(Map<String, dynamic> i) => ClientsCompanion.insert(
