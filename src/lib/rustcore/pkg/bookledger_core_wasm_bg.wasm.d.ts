@@ -3,6 +3,8 @@
 export const memory: WebAssembly.Memory;
 export const bill_totals: (a: number, b: number, c: number) => void;
 export const estimate_totals: (a: number, b: number, c: number) => void;
+export const loan_figures: (a: number, b: number, c: number) => void;
+export const pay_run: (a: number, b: number, c: number) => void;
 export const purchase_totals: (a: number, b: number, c: number) => void;
 export const return_totals: (a: number, b: number, c: number) => void;
 export const __wbindgen_externrefs: WebAssembly.Table;

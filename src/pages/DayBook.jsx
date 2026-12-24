@@ -46,7 +46,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
     loading: dbLoading, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -71,8 +71,8 @@ const DayBook = () => {
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
   const ledger = useMemo(() => buildDayLedger({
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
-    selectedDate, storeFilter, record, prevRecord, gap,
-  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
+    selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
+  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -304,7 +304,10 @@ const DayBook = () => {
                     <TableRow key={tx.id || i} className={isCreditSale ? '[&>td]:text-mute' : ''}>
                       <TableCell className="whitespace-nowrap">{timeLabel(tx.createdAt) || '—'}</TableCell>
                       <TableCell className="max-w-[260px]">
-                        <b className="block truncate font-tight font-semibold">{tx.title}</b>
+                        <span className="flex items-center gap-1.5">
+                          <b className="truncate font-tight font-semibold">{tx.title}</b>
+                          {tx.voided && <Badge tone="warn" className="shrink-0">Voided</Badge>}
+                        </span>
                         {tx.note && <small className="block truncate text-[12px] text-mute">{tx.note}</small>}
                       </TableCell>
                       <TableCell><Badge tone={pill.tone}>{pill.label}</Badge></TableCell>

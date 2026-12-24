@@ -7,7 +7,7 @@ import ScanSheet from '../../../components/pos/ScanSheet';
 import { qtyStepButton, clampQty, formatQty, formatQtyWithUnit, exceedsStock } from '../../../lib/units';
 import { checkoutMoney } from '../lib/checkoutMoney';
 import { saleFailureMessage, saleIdForAttempt, saleSignature } from '../lib/saleSaveOutcome';
-import { formatCurrency, generateRef } from '../../../lib/utils';
+import { formatCurrency, generateRef, todayISOInAppTZ } from '../../../lib/utils';
 import { tierPrice } from '../../../lib/priceResolver';
 import { isInterstateSupply } from '../../../lib/gstEngine';
 import { useAccounts } from '../../../hooks/useAccounts';
@@ -251,7 +251,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       });
   }, [currentTenantId, products]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = todayISOInAppTZ();
   const isExpired = (pid) => batchExpiry[pid] && batchExpiry[pid] < todayStr;
   const isNearExpiry = (pid) => {
     const d = batchExpiry[pid];
