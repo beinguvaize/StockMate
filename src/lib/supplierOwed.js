@@ -10,37 +10,38 @@
  *
  * The ledger is built exactly as the ledger page always built it
  * (supplierLedgerFor below, buildSupplierLedger in lib/bills):
- *   · purchases and returns belong to a supplier by supplier_id, or by
- *     supplier_name on older rows;
+ *   · purchases and returns belong to a supplier by supplier_id, or, on older
+ *     rows with no id, by a name no other supplier has (lib/supplierMatch);
  *   · payments the same, leaving out soft-deleted (spent) advances;
  *   · a payment with no purchase_id is money on account.
  *
  * A closing balance above 0 is owed; below 0 is an advance with the supplier.
  */
 import { groupPurchasesIntoBills, buildSupplierLedger } from './bills';
+import { belongsTo, sharedNames } from './supplierMatch';
 
 export const purchaseTotal = (p) => Number(p?.total_amount ?? p?.total_cost ?? 0);
 export const purchasePaid = (p) => Number(p?.paid_amount ?? 0);
 
-const belongs = (s, row) => row.supplier_id === s.id || row.supplier_name === s.name;
 const newestFirst = (a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0);
 
 /**
  * One supplier's ledger, as the Supplier ledger page shows it.
  * Returns the rows behind it and `closing`, the balance across all history.
+ * `shared` is sharedNames of the whole supplier list (lib/supplierMatch).
  */
-export function supplierLedgerFor(supplier, { purchases = [], purchaseReturns = [], supplierPayments = [] } = {}) {
+export function supplierLedgerFor(supplier, { purchases = [], purchaseReturns = [], supplierPayments = [] } = {}, shared = new Set()) {
   if (!supplier) {
     return { supplierPurchases: [], supplierReturns: [], payments: [], onAccountPayments: [], bills: [], rows: [], closing: 0 };
   }
-  const supplierPurchases = (purchases || []).filter((p) => belongs(supplier, p)).sort(newestFirst);
-  const supplierReturns = (purchaseReturns || []).filter((r) => belongs(supplier, r)).sort(newestFirst);
+  const supplierPurchases = (purchases || []).filter((p) => belongsTo(supplier, p, shared)).sort(newestFirst);
+  const supplierReturns = (purchaseReturns || []).filter((r) => belongsTo(supplier, r, shared)).sort(newestFirst);
   // Spent advances are soft-deleted and replaced by allocation rows; the
   // offline cache can still hold one, and counting both would credit the
   // same money twice.
   const payments = (supplierPayments || [])
     .filter((p) => !p.deleted_at)
-    .filter((p) => belongs(supplier, p))
+    .filter((p) => belongsTo(supplier, p, shared))
     .sort(newestFirst);
   const onAccountPayments = payments.filter((p) => !p.purchase_id);
   const bills = groupPurchasesIntoBills(supplierPurchases);
@@ -58,7 +59,8 @@ export const owedFromClosing = (closing) => {
 /** Map of supplier id -> { closing, owed, advance } for every supplier given. */
 export function owedBySupplier(suppliers = [], data = {}) {
   const by = new Map();
-  (suppliers || []).forEach((s) => by.set(s.id, owedFromClosing(supplierLedgerFor(s, data).closing)));
+  const shared = sharedNames(suppliers);
+  (suppliers || []).forEach((s) => by.set(s.id, owedFromClosing(supplierLedgerFor(s, data, shared).closing)));
   return by;
 }
 

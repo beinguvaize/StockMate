@@ -665,6 +665,10 @@ fn killed_during_a_scheduled_backup_that_makes_room() {
     kills_while_selling("auto-kill-full", 4, true);
 }
 
+fn number_of(copy: &str) -> usize {
+    copy.split('-').nth(3).unwrap().parse().unwrap()
+}
+
 /// `most`: how many copies there are when nothing is under way.
 fn kills_while_selling(name: &str, most: usize, small: bool) {
     let _alone = alone();
@@ -674,13 +678,18 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
     r.plan.save(&mut s).unwrap();
     fatten(&p, 3);
     // so many that every backup has one to remove
-    let mut longest = Duration::from_millis(100);
+    let mut took = Vec::new();
     for n in 0..most as i64 {
         let t = Instant::now();
         sell(&mut s);
         one(&r.host(&p), &r.plan.places[0], day(n - 40), &AtomicBool::new(false)).unwrap();
-        longest = longest.max(t.elapsed());
+        took.push(t.elapsed());
     }
+    // The middle one: a single slow backup must not make each of the kills wait for it.
+    took.sort();
+    let mut usual = took[took.len() / 2].max(Duration::from_millis(100));
+    // If backups never end, this has to fail at the last check, not wait until the job is stopped.
+    let longest = usual * 8;
     drop(s);
     let (mut parts, mut over, mut bills, mut before) = (0, 0, 0, most);
     let mut saves: Vec<(u64, String)> = Vec::new();
@@ -715,7 +724,7 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         }
         hear(&line);
         // up to four times as long as a backup takes on this disk
-        std::thread::sleep(longest * 4 * (i as u32 * 37 % 100) / 100);
+        std::thread::sleep(usual * 4 * (i as u32 * 37 % 100) / 100);
         child.kill().unwrap();
         child.wait().unwrap();
         out.lines().map_while(Result::ok).for_each(|l| hear(&l));
@@ -738,6 +747,10 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         assert!((fewest..=before + 1).contains(&there.len()), "kill {i}: {} copies", there.len());
         assert!(there.last() >= newest.as_ref(), "kill {i}: the newest good copy {newest:?} is gone: {there:?}");
         newest = there.last().cloned();
+        // The disk may be slower now than when it was measured: too few get to their end, so kill later.
+        if i % 4 == 3 && number_of(newest.as_deref().unwrap()) < most + i / 2 {
+            usual = longest.min(usual * 3 / 2);
+        }
         before = there.len();
         over += usize::from(if small { there.len() < most } else { there.len() > most });
         parts += r.parts().len();
@@ -746,13 +759,13 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
             assert!(d.file <= *there.last().unwrap(), "kill {i}: {d:?}");
         }
     }
-    let made: u64 = r.copies().last().unwrap().split('-').nth(3).unwrap().parse().unwrap();
+    let made = number_of(r.copies().last().unwrap());
     println!("{kills} kills: {bills} bills, copy number {made}, {} there; {parts} times a .part was left, {over} times {}", r.copies().len(), if small { "one copy fewer" } else { "one more than 30 copies" });
     // the kills did land in backups
     saves.sort();
     println!("saves: median {} ms, 99% {} ms; the slowest:", saves[saves.len() / 2].0, saves[saves.len() * 99 / 100].0);
     saves.iter().rev().take(5).for_each(|(ms, what)| println!("  {ms} ms: {what}"));
-    assert!(parts > 0 && made as usize > most + kills / 4);
+    assert!(parts > 0 && made > most + kills / 4);
     // and the next start catches up
     r.now.store(day(kills as i64 * 1000 + 100).unix, SeqCst);
     let a = r.start(&p);
