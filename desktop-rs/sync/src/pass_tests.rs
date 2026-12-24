@@ -213,19 +213,36 @@ fn a_clock_that_is_held_still_does_not_hold_the_days() {
     assert!(days <= 14, "7 days of running, 12 hours a day: {days}");
 }
 
-/// The same on a PC that sleeps at night: the nights count.
+/// The nights of a PC that sleeps count, those of one that is shut down do not.
 #[test]
 fn a_pc_that_sleeps_counts_the_nights() {
-    let mut p = pc("asleep");
-    p.contact(NOW, 7);
-    let mut days = 0;
-    while p.at().may_write(AFTER_END) {
-        p.run(12 * 3600);
-        p.closed(12 * 3600, -12 * 3600);
-        days += 1;
-        assert!(days < 30);
-    }
+    // the clock stands still each night
+    let nights = |asleep: bool, clock: i64| {
+        let mut p = pc("asleep");
+        p.contact(NOW, 7);
+        // as far behind as is let through
+        p.clock -= 5 * 3600;
+        let mut days = 0;
+        while p.at().may_write(AFTER_END) {
+            p.run(12 * 3600);
+            if asleep {
+                p.closed(12 * 3600, clock);
+            } else {
+                p.off(clock);
+            }
+            days += 1;
+            assert!(days < 30);
+        }
+        (days, p.at())
+    };
+    // 12 hours of each day are lost: what this cannot see
+    assert_eq!(nights(false, 0).0, 14);
+    // asleep: the first morning the clock is behind what is certain
+    assert_eq!(nights(true, 0), (1, Standing::ClockBehind { secs: 17 * 3600 }));
+    // so it has to go with the time, and the days are the days of the pass
+    let (days, end) = nights(true, 12 * 3600);
     assert_eq!(days, 7);
+    assert!(matches!(end, Standing::Over { .. }), "{end:?}");
     // shut down on some nights: what the PC was on counts, and a counter that began again is no
     // way back
     let mut p = pc("mixed");
