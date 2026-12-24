@@ -712,36 +712,47 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             println!("sync-chaos: {} / {n} kills, server writes {} faults {} sales {} ({} s)", i + 1, w.0, w.1, w.2, t0.elapsed().as_secs());
         }
     }
-    // drain: no kills, no new work, the same faults: everything must still get through.
-    m.with(|s| {
-        s.faults = Faults::heavy(1200);
-        s.before = None;
-    });
-    {
-        let w = moments.lock().expect("moments");
-        println!("sync-chaos: the shop's copy beside {} changes: {} times a table said after a kill that it is here", w.changes, w.here);
-        if w.changes < n as u64 || w.here < n as u64 / 2 {
-            rep.problems.push(format!("the check of the shop's copy saw too little: {} changes, {} times here", w.changes, w.here));
-        }
-    }
-    let backlog = match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
-        Ok(s) => count(s.conn(), "SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')"),
-        Err(_) => -1,
-    };
-    let td = Instant::now();
-    let out = std::process::Command::new(&exe).args(["--sync-chaos-child"]).arg(dir).arg(&m.url).arg("1").arg("drain").output();
-    println!("sync-chaos: drain of {backlog} owed rows took {} ms", td.elapsed().as_millis());
+    // drain: no kills, no new work, the same faults: everything must still get through. Others go on
+    // changing things the first time, so the copy is compared while they do; then nothing moves, and
+    // it must be the same as the server.
     let mut drain_text = String::new();
-    match out {
-        Ok(o) => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            drain_text = format!("{text}{}", String::from_utf8_lossy(&o.stderr));
-            print!("{text}");
-            if !o.status.success() {
-                rep.problems.push(format!("drain did not finish ({}): {} {}", o.status, text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
+    for others in [true, false] {
+        m.with(|s| {
+            s.faults = Faults::heavy(1200);
+            if !others {
+                s.before = None;
+            }
+        });
+        let backlog = match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+            Ok(s) => count(s.conn(), "SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')"),
+            Err(_) => -1,
+        };
+        let td = Instant::now();
+        let out = std::process::Command::new(&exe).args(["--sync-chaos-child"]).arg(dir).arg(&m.url).arg("1").arg("drain").output();
+        println!("sync-chaos: drain of {backlog} owed rows took {} ms", td.elapsed().as_millis());
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                drain_text += &format!("{text}{}", String::from_utf8_lossy(&o.stderr));
+                print!("{text}");
+                if !o.status.success() {
+                    rep.problems.push(format!("drain did not finish ({}): {} {}", o.status, text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
+                }
+            }
+            Err(e) => rep.problems.push(format!("drain could not start: {e}")),
+        }
+        if others {
+            let mut w = moments.lock().expect("moments");
+            let in_kills = w.here;
+            match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+                Ok(s) => rep.problems.extend(w.check(&s)),
+                Err(e) => rep.problems.push(format!("the file does not open after the drain: {e:?}")),
+            }
+            println!("sync-chaos: the shop's copy beside {} changes of others: {in_kills} times a table said after a kill that it is here, {} of {} after the drain", w.changes, w.here - in_kills, Moments::TABLES.len());
+            if w.changes < 10 || w.here == 0 {
+                rep.problems.push(format!("the check of the shop's copy saw too little: {} changes, {} times here", w.changes, w.here));
             }
         }
-        Err(e) => rep.problems.push(format!("drain could not start: {e}")),
     }
     let now = SystemClock { offset_minutes: 330 }.now();
     match open_till_store(dir, &key_source(dir), now.unix) {

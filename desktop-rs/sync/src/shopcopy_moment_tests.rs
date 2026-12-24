@@ -284,7 +284,10 @@ impl World {
         self.n += 1;
         self.changes += 1;
         let n = self.n;
-        let x = &TABLES[self.dice.roll(TABLES.len() as u64) as usize];
+        let mut x = &TABLES[self.dice.roll(TABLES.len() as u64) as usize];
+        if n % 3 == 0 {
+            x = shop::table(["account_transactions", "client_payments", "sales_returns"][n as usize / 3 % 3]).unwrap();
+        }
         let id = format!("{}-{:04}", x.name, self.dice.roll(20));
         let row = |id: &str| {
             let mut r = json!({"id": id, "notes": n, "new_one": "x", "tenant_id": TENANT});
@@ -294,11 +297,14 @@ impl World {
             r
         };
         self.last = match self.dice.roll(12) {
-            0..=2 => {
+            0 | 1 => {
                 s.put_bill(&format!("S{:04}", self.dice.roll(20)), self.dice.roll(5) as usize, n + 2);
                 "a bill".into()
             }
-            3 | 4 if x.deletions && x.name != "business_profile" => {
+            // one that is there; many of the tables have no deletions
+            2..=4 if x.deletions && x.name != "business_profile" && !s.table_mut(x.name).is_empty() => {
+                let rows = s.table_mut(x.name);
+                let id = rows[self.dice.roll(rows.len() as u64) as usize]["id"].as_str().unwrap().to_string();
                 s.delete_row(x.name, &id);
                 // half of the time under the same id
                 let new = if n % 2 == 0 { id } else { format!("{}-r{n}", x.name) };
