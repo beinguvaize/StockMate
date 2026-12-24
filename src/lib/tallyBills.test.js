@@ -93,6 +93,15 @@ describe('the bills in the Tally file', () => {
     expect(v.entries.map((e) => [e.ledger, e.amount])).toEqual([['Asha', -1.05], ['Sales', 1], ['CGST', 0.03], ['SGST', 0.02]]);
   });
 
+  it('names the bills whose GST was never saved: no figure on the bill, and GSTR-1 leaves it out', async () => {
+    const rows = [{ id: 'A', tax: null }, { id: 'B', tax: null }, { id: 'C', tax: 0 }, { id: 'D', tax: 18 }];
+    const go = (tax_mode) => readTallyBills(reads({
+      sales: all(rows), gstr1: async () => ({ tax_mode, bills: tax_mode === 'NONE' ? [] : [{ id: 'A', cgst: 9, sgst: 9, igst: 0 }] }),
+    }), period.from, period.to);
+    expect([...(await go('INCLUSIVE')).unsaved]).toEqual(['B']); // A: worked out from its lines. C: saved as none.
+    expect([...(await go('NONE')).unsaved]).toEqual([]); // the shop charges no GST: nothing is missing
+  });
+
   it('a read that fails or is cut short stops the file, with the reason', async () => {
     const go = (over) => readTallyBills(reads(over), period.from, period.to);
     await expect(go({ invoices: async () => ({ data: [], error: { message: 'offline' } }) })).rejects.toThrow(/invoice numbers could not be read: offline/);
