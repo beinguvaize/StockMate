@@ -508,6 +508,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             const ApAgingScreen(),
                             color: const Color(0xFFB86A0A)),
                       ]),
+                      if (supplierOwedNote(derived) != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                          child: Text(supplierOwedNote(derived)!,
+                              style: Bl.inter(12, c: Bl.redDeep)),
+                        ),
                       _tiles('Stock & GST', [
                         _tile(BlIcons.box, 'Inventory',
                             stockValue == null ? null : Money.inr(stockValue),
