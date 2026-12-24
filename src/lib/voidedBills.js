@@ -16,7 +16,7 @@ export function billIdsToCheck(saleReceipts = [], sales = []) {
   return [...new Set(ids)];
 }
 
-/** The voided ones among `ids`. A failed read marks nothing. */
+/** The voided ones among `ids`, or null when the read failed. */
 export async function readVoidedBillIds(client, tenantId, ids = []) {
   const found = [];
   try {
@@ -30,7 +30,7 @@ export async function readVoidedBillIds(client, tenantId, ids = []) {
     }
   } catch (err) {
     console.warn('[daybook] could not check for voided bills:', err?.message || err);
-    return [];
+    return null;
   }
   return found;
 }
