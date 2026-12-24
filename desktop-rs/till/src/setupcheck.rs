@@ -240,6 +240,12 @@ fn looks(shots: Option<&Path>, check: Check) {
     look(&mut d, "05-pins");
     d.key(SK::F10);
     look(&mut d, "06-pins-owner-first");
+    d.h.till.borrow_mut().key_time = Some(Box::new(|| Duration::ZERO));
+    d.key(SK::Return);
+    d.typ("96385074");
+    d.key(SK::Return);
+    look(&mut d, "06-pins-scanned");
+    d.h.till.borrow_mut().key_time = None;
     for pin in ["4071", "5820", "482913"] {
         for _ in 0..2 {
             if !d.s().get_pf_open() {
@@ -292,6 +298,12 @@ fn looks(shots: Option<&Path>, check: Check) {
     look(&mut d, "15-ready-two-left");
     let end = d.h.till.borrow().setup;
     check("every step was looked at", end == Some(Step::Ready), format!("{end:?}"));
+    {
+        let mut t = d.h.till.borrow_mut();
+        (t.setup, t.screen) = (Some(Step::Pins), crate::app::Screen::ShopSignIn);
+    }
+    net(&d, NetView { phase: Phase::Failed, error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..Default::default() });
+    look(&mut d, "16-pins-no-network-part");
     check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
 }
 

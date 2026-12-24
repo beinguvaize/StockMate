@@ -14,6 +14,11 @@ pub const LIST_PAGE: usize = 5;
 /// An owner's PIN opens the list of PINs for so long.
 const OPEN_FOR: std::time::Duration = OnlineSignIn::LASTS;
 
+/// Digits that follow each other faster than this ...
+const SCANNER: std::time::Duration = std::time::Duration::from_millis(50);
+/// ... and so many of them: no hand does that. The shortest barcodes have 8 digits, or 6 (UPC-E).
+const SCANNED: usize = 6;
+
 /// A new PIN, as it is being typed.
 #[derive(Default)]
 pub struct PinForm {
@@ -181,6 +186,9 @@ impl Till {
 
     /// The approver whose PIN this is; None = said on the screen why not.
     pub(super) fn approval(&mut self, pin: &str) -> Option<Cashier> {
+        if self.scanned() {
+            return None;
+        }
         let asker = self.cashier.as_ref().map_or(0, |c| c.id);
         let now = self.clock.now();
         self.store.check_approval(asker, pin, now).map_err(|e| self.say_pin(e, true)).ok()
@@ -207,6 +215,10 @@ impl Till {
     }
 
     pub(super) fn key_drive_pin(&mut self, k: Key, m: Mods) {
+        if self.bk_pin.is_some() && k == Key::Enter && self.scanned() {
+            self.bk_pin = Some(String::new());
+            return;
+        }
         let Some(pin) = &mut self.bk_pin else { return };
         match k {
             Key::Esc if self.setup.is_some() => {}
@@ -222,17 +234,10 @@ impl Till {
             Key::Enter => {
                 let (pin, now) = (std::mem::take(pin), self.clock.now());
                 // in the setup nobody is at the till: any owner
-                let owners: Vec<u32> = match &self.cashier {
-                    Some(me) => vec![me.id],
-                    None => self.cashiers.iter().filter(|c| c.role == Role::Owner).map(|c| c.id).collect(),
+                let said = match &self.cashier {
+                    Some(me) => self.store.check_owner(me.id, &pin, now),
+                    None => self.store.check_any_owner(&pin, now).map(drop),
                 };
-                let mut said = Err(StaffFail::NotAllowed);
-                for id in owners {
-                    said = self.store.check_owner(id, &pin, now);
-                    if said.is_ok() {
-                        break;
-                    }
-                }
                 match said {
                     Ok(()) => {
                         self.bk_pin = None;
@@ -247,11 +252,35 @@ impl Till {
         }
     }
 
+    // ------------------------------------------------------------------ a scanner's digits
+
+    /// How fast the digits come. Only the real till measures (`key_time`); tests type at any speed.
+    pub(super) fn note_speed(&mut self, k: &Key) {
+        let Some(now) = self.key_time.as_ref().map(|t| t()) else { return };
+        if matches!(k, Key::Char(c) if digit(c).is_some()) {
+            let quick = now.saturating_sub(self.quick.0) < SCANNER;
+            self.quick = (now, if quick { self.quick.1 + 1 } else { 1 });
+        }
+    }
+
+    /// The digits typed last came from a barcode scanner: that is no PIN, and no wrong try.
+    fn scanned(&mut self) -> bool {
+        if std::mem::take(&mut self.quick.1) < SCANNED {
+            return false;
+        }
+        self.set_msg(Msg::PinScanned, "");
+        true
+    }
+
     // ------------------------------------------------------------------ sign in
 
     /// The PIN of the chosen person. true: they are at the till now.
     fn check_chosen(&mut self) -> bool {
         let Some(c) = self.cashiers.get(self.cashier_sel).cloned() else { return false };
+        if self.scanned() {
+            self.pin.clear();
+            return false;
+        }
         if self.pin.len() < 4 {
             self.set_msg(if self.staff.real { Msg::PinDigits } else { Msg::PinShort }, "4");
             return false;
@@ -406,9 +435,18 @@ impl Till {
         if f.over && !matches!(k, Key::Char(_)) {
             f.over = false;
             f.typed().clear();
+            self.quick.1 = 0;
             self.set_msg(Msg::PinTooLong, "");
             return false;
         }
+        // a short barcode has no more digits than a PIN
+        if matches!(k, Key::Enter | Key::Tab | Key::Down | Key::BackTab | Key::Up) && self.scanned() {
+            if let Some(f) = &mut self.staff.form {
+                f.typed().clear();
+            }
+            return false;
+        }
+        let Some(f) = &mut self.staff.form else { return false };
         match k {
             Key::Tab | Key::Down => f.field = (f.field + 1).min(2),
             Key::BackTab | Key::Up => f.field = f.field.saturating_sub(1).max(f.first()),
@@ -533,6 +571,10 @@ impl Till {
     }
 
     pub(super) fn key_people(&mut self, k: Key, m: Mods) {
+        if self.staff.ask.is_some() && k == Key::Enter && self.scanned() {
+            self.staff.ask = Some(String::new());
+            return;
+        }
         if let Some(pin) = &mut self.staff.ask {
             match k {
                 Key::Esc => self.close_people(),
@@ -714,6 +756,11 @@ impl Till {
     pub(super) fn open_shop_sign_in(&mut self) {
         use crate::sync::Phase;
         let Some(phase) = self.net.as_ref().map(|n| n.phase) else { return };
+        if phase == Phase::Failed {
+            // the network part did not start: the password could not be checked
+            let why = self.net.as_ref().map(|n| n.error.clone()).unwrap_or_default();
+            self.show_toast(Toast::Msg(Msg::ServerSetup, why));
+        }
         if !phase.needs_sign_in() && phase != Phase::Linked {
             return;
         }
