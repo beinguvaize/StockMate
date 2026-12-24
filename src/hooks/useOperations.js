@@ -12,6 +12,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { withStatus } from '../lib/serverReach';
+import { todayISOInAppTZ } from '../lib/utils';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
@@ -323,7 +324,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   // have deducted the same units a second time.
   const recordVanSale = async (routeId, vehicleLocId, { clientId, items, totalAmount, paymentMethod }) => {
     if (!currentUser?.id) return { success: false, error: new Error('recordVanSale: not authenticated') };
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayISOInAppTZ();   // the shop's day, not UTC's
 
     // The chosen client and, for CREDIT, PENDING with nothing paid -- the same
     // values the phone's van sale sends. See lib/vanSale.js.
