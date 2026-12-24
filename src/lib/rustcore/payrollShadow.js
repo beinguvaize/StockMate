@@ -23,7 +23,8 @@ import {
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 const money = (v) => exactScaled(v || 0, 100);
 const DEDUCTIONS = ['Provident fund', 'ESI', 'Professional tax', 'TDS'];
-const FIELDS = ['base', 'lost', 'pf', 'esi', 'tax', 'tds', 'net'];
+const TAKEN = ['pf', 'esi', 'tax', 'tds'];
+const FIELDS = ['base', 'lost', ...TAKEN, 'net'];
 const OPEN = 1e11; // the top slab has no end
 const MONTHS = { MONTHLY: 1, HALF_YEARLY: 6, ANNUAL: 12 };
 
@@ -106,19 +107,56 @@ function onHalf({ salary: [salary, cycle, period, lost], wages_e4: wages }, what
 }
 
 /**
+ * Did the server spread an earlier run's deduction total as fairly as the core,
+ * and only give a last rupee to another line that had an equal claim to it?
+ * @param due  each deduction before that total comes off  @param left  after it, as answered (paise)
+ * @param total  the earlier total (paise)
+ */
+function sameClaims(due, left, total) {
+  const rupees = due.map((v) => BigInt(v / 100)); const pool = rupees.reduce((t, v) => t + v, 0n);
+  const rest = BigInt(total / 100) < pool ? BigInt(total / 100) : pool;
+  const took = due.map((v, i) => BigInt(v - left[i]) / 100n);
+  if (due.some((v, i) => (v - left[i]) % 100)) return false; // a claim is in whole rupees
+  if (rest <= 0n || took.reduce((t, v) => t + v, 0n) !== rest) return false;
+  const claims = rupees.map((v, i) => ({ odd: took[i] - (rest * v) / pool, part: (rest * v) % pool }));
+  // A whole rupee more only where the part left over is no smaller than any that got none.
+  return claims.every((c) => c.odd === 0n || c.odd === 1n)
+    && claims.every((c) => c.odd === 0n || claims.every((o) => o.odd === 1n || o.part <= c.part));
+}
+
+/**
  * 'pay-half-rupee' when all that differs is a figure of exactly 50 paise that
  * the binary sum left a hair below, one rupee less, and what follows from it:
  * with the server's own pay put in, everything else agrees.
+ *
+ * 'pay-deduction-tie' when all that differs is which deduction took the last
+ * rupee of an earlier total saved without its parts, and two had an equal claim
+ * (sameClaims): the core takes the first, the binary shares can pick the other.
+ * The sum and the net pay are the same.
  */
 function classOf(core, input, web, rust) {
   const low = (w, c) => c - w === 100;
-  const lines = input.lines.map((l, i) => (['base', 'lost'].every((k) => web[i][k] === rust[i][k] || (low(web[i][k], rust[i][k]) && onHalf(l, k)))
-    ? { ...l, salary: [], wages_e4: [web[i].base * 100] } : null));
+  let half = false;
+  const lines = input.lines.map((l, i) => {
+    const off = ['base', 'lost'].filter((k) => web[i][k] !== rust[i][k]);
+    if (!off.every((k) => low(web[i][k], rust[i][k]) && onHalf(l, k))) return null;
+    half ||= off.length > 0;
+    return { ...l, salary: [], wages_e4: [web[i].base * 100] };
+  });
   if (lines.includes(null)) return 'unexplained';
   const again = ask(core, { ...input, lines });
-  const agrees = (w, c, l) => FIELDS.every((k) => k === 'lost' || w[k] === c[k]
-    || (k === 'net' && low(w[k], c[k]) && Math.abs(l.extras) % 100 === 50));
-  return web.every((w, i) => agrees(w, again[i], input.lines[i])) ? 'pay-half-rupee' : 'unexplained';
+  const due = ask(core, { ...input, lines: lines.map((l) => ({ ...l, before: l.before.with(5, 0) })) });
+  const of = (row) => TAKEN.map((k) => row[k]);
+  const agrees = (w, c, l, n) => {
+    if (w.base !== c.base) return false;
+    if (w.net !== c.net) {
+      if (!(low(w.net, c.net) && Math.abs(l.extras) % 100 === 50)) return false;
+      half = true;
+    }
+    return TAKEN.every((k) => w[k] === c[k]) || sameClaims(of(due[n]), of(w), l.before[5]);
+  };
+  if (!web.every((w, i) => agrees(w, again[i], input.lines[i], i))) return 'unexplained';
+  return half ? 'pay-half-rupee' : 'pay-deduction-tie';
 }
 
 export function comparePayRun(core, mapped, run) {
