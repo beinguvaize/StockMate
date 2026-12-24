@@ -199,10 +199,15 @@ impl Auth {
     /// Asks the server only whether this login and password are right. The till stays signed in as
     /// it is: what the server hands out is dropped.
     pub async fn confirm(&self, api: &Api, email: &str, password: &str) -> Result<Signed, AuthError> {
+        self.for_once(api, email, password).await.map(|(_, who)| who)
+    }
+
+    /// An access token for one thing that needs a fresh sign-in. The till stays signed in as it is.
+    pub async fn for_once(&self, api: &Api, email: &str, password: &str) -> Result<(String, Signed), AuthError> {
         match by_password(api, email, password).await {
             Reply::Http(200, b) => {
-                let (_, _, _, user) = token_answer(&b).ok_or_else(|| AuthError::Transport("the sign-in answer could not be read".into()))?;
-                Ok(Signed { user_id: user })
+                let (access, _, _, user) = token_answer(&b).ok_or_else(|| AuthError::Transport("the sign-in answer could not be read".into()))?;
+                Ok((access, Signed { user_id: user }))
             }
             other => Err(refused(other)),
         }

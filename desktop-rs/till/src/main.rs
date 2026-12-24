@@ -197,6 +197,12 @@ fn main() {
     };
     let ui: Rc<RefCell<Option<Rc<till::ui::Ui>>>> = Rc::default();
     let mut looking = None;
+    // Taken out of its shop, and then stopped before the data were gone: they go now.
+    if instance.is_ok() {
+        if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
+            instance = Err(OpenFail::Io(format!("This PC was taken out of the shop. {e}")));
+        }
+    }
     let opening = match &instance {
         Ok(_) => Opening::start(dir.clone(), KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),
@@ -242,6 +248,13 @@ fn main() {
             }
         }
     }
+    // Before another till can start. What does not go now (a part of this one still has the data
+    // open) goes at the next start.
+    if instance.is_ok() {
+        if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
+            eprintln!("bookledger till: {e}");
+        }
+    }
     drop(instance);
     if already_open {
         // the other till keeps running; this copy did nothing
@@ -267,6 +280,9 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
     }
     till.note_store_problem();
     till.ask_last_bill();
+    if ok && bookledger_store::removal::read(dir).is_some() {
+        till.resume_take_out();
+    }
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
@@ -359,6 +375,11 @@ fn status(dir: &std::path::Path) -> i32 {
     let signed_in = till::sync::secret_store(dir, &till::sync::Secrets::Os).map(|x| matches!(x.load(), Ok(Some(_)))).unwrap_or(false);
     if let Some(why) = till::secure::setup_problem(dir) {
         println!("{why}");
+    }
+    match bookledger_store::removal::read(dir) {
+        Some(bookledger_store::removal::Removal::Begun) => println!("this PC is being taken out of the shop; the server has not said yet whether it is"),
+        Some(bookledger_store::removal::Removal::Done) => println!("this PC was taken out of the shop; the next start of the till removes its data"),
+        None => {}
     }
     print!("{}", till::synccheck::status_report(&s, dir, &cfg, signed_in, now));
     0

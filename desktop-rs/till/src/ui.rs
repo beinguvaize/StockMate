@@ -306,6 +306,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_si_confirm(t.si_confirm);
     s.set_si_dead(t.sign_in_dead());
     s.set_si_linked(!t.never_linked_and_dead());
+    let (why, words) = t.take_out_why();
+    s.set_to_page(t.take_out_page() as i32);
+    s.set_to_why(why);
+    s.set_to_words(words.into());
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
@@ -1091,6 +1095,7 @@ impl Ui {
             signed_in: st.signed_in,
             confirming: st.confirming,
             pulls: st.pulls,
+            take_out: st.take_out,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
         self.after();
@@ -1167,6 +1172,11 @@ impl Ui {
                     }
                     t.set_net(v);
                 }
+                if let Some((email, password)) = t.to_submit.take() {
+                    h.take_out(email, password);
+                    let v = NetView { take_out: crate::sync::TakeOut::Asking, ..t.net.clone().unwrap_or_default() };
+                    t.set_net(v);
+                }
                 if std::mem::take(&mut t.wake) {
                     h.wake();
                 }
@@ -1183,6 +1193,10 @@ impl Ui {
                 t.note_motion_slow(ms);
             }
             self.fx.set_switch(t.motion_pref, t.motion_slow_ms);
+            if std::mem::take(&mut t.quit) {
+                // there is no loop in the self-test
+                let _ = slint::quit_event_loop();
+            }
             render(&mut t, &win);
             let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
             let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };

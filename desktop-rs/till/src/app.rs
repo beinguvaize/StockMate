@@ -22,6 +22,8 @@ use std::rc::Rc;
 pub mod people;
 #[path = "setup.rs"]
 pub mod setup;
+#[path = "takeout.rs"]
+pub mod takeout;
 use people::StaffUi;
 
 /// A key press, already decoded from the UI toolkit's representation.
@@ -65,6 +67,8 @@ pub enum Screen {
     People = 7,
     /// A step of the first start that has no screen of its own (`setup`).
     Setup = 8,
+    /// This PC is taken out of the shop (`takeout`).
+    TakeOut = 10,
 }
 
 /// Why an inline quantity is not taken (shown under the cell; the edit stays open).
@@ -490,6 +494,7 @@ pub struct NetView {
     pub pulls: u64,
     /// Why they, or the people, could not be read.
     pub read_problem: String,
+    pub take_out: crate::sync::TakeOut,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -646,6 +651,12 @@ pub struct Till {
     pub si_field: usize,
     /// Typed sign-in for the UI to hand to the sync thread (taken once).
     pub si_submit: Option<(String, String)>,
+    /// As `si_submit`, to take this PC out of the shop.
+    pub to_submit: Option<(String, String)>,
+    /// From then until the server has said that this PC is still in the shop. No bill is made.
+    pub taking_out: bool,
+    /// The program ends (taken once by the UI).
+    pub quit: bool,
     /// The password is asked for a PIN only: the till is signed in and stays so.
     pub si_confirm: bool,
     /// The owner asked for refused items to be sent again (taken once by the UI).
@@ -793,6 +804,9 @@ impl Till {
             si_password: String::new(),
             si_field: 0,
             si_submit: None,
+            to_submit: None,
+            taking_out: false,
+            quit: false,
             si_confirm: false,
             retry_refused: false,
             setup: None,
@@ -1123,13 +1137,16 @@ impl Till {
             self.leave_if_gone();
         }
         let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
-        if v.phase == Phase::Failed && !was_failed && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
+        if v.phase == Phase::Failed && !was_failed && self.screen != Screen::TakeOut && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
             // the network thread could not start: say why (bills still save on this PC). In the
             // setup the page for the password says it itself
             self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
         }
         let seen = v.signed_in.clone();
         self.net = Some(v);
+        if self.follow_take_out() {
+            return;
+        }
         self.follow_sign_in(seen);
         self.follow_setup();
     }
@@ -1150,6 +1167,23 @@ impl Till {
         if busy || self.sign_in_dead() {
             return;
         }
+        match k {
+            // Linked before: back to billing (bills keep waiting).
+            Key::Esc if self.setup.is_some() => {}
+            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
+                self.leave_shop_sign_in();
+            }
+            k => {
+                if let Some(who) = self.type_sign_in(k, m) {
+                    self.si_submit = Some(who);
+                }
+            }
+        }
+    }
+
+    /// A key in the boxes for an email and a password. Both, when they are sent: once, and the
+    /// password is not kept here.
+    fn type_sign_in(&mut self, k: Key, m: Mods) -> Option<(String, String)> {
         match k {
             Key::Tab | Key::BackTab | Key::Up | Key::Down => self.si_field = 1 - self.si_field.min(1),
             Key::Backspace => {
@@ -1173,17 +1207,12 @@ impl Till {
                     self.si_field = 1;
                 } else if !self.si_email.trim().is_empty() && !self.si_password.is_empty() {
                     self.clear_msg();
-                    // handed to the sync thread once; this copy is cleared now
-                    self.si_submit = Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
+                    return Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
                 }
-            }
-            // Linked before: back to billing (bills keep waiting).
-            Key::Esc if self.setup.is_some() => {}
-            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
-                self.leave_shop_sign_in();
             }
             _ => {}
         }
+        None
     }
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
@@ -1286,6 +1315,10 @@ impl Till {
             }
             Screen::Setup => {
                 self.key_setup(k, m);
+                true
+            }
+            Screen::TakeOut => {
+                self.key_take_out(k, m);
                 true
             }
             Screen::Blocked => true,
@@ -2491,7 +2524,7 @@ impl Till {
         match what {
             "cashier" => self.pick_cashier(i),
             "user" | "menu" | "switch" | "pin-field" | "person" | "person-set" | "person-del" => self.pick_person(what, i),
-            "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
+            "si-field" if matches!(self.screen, Screen::ShopSignIn | Screen::TakeOut) => self.si_field = i.min(1),
             "count" => {
                 if i < self.counts.len() {
                     self.count_sel = i;

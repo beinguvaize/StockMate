@@ -89,6 +89,11 @@ export global S {
     in property <bool> si-dead;            // setting up, and the network part did not start
     in property <bool> si-linked;          // ... after the first step: the PINs wait for it
     in property <bool> si-refused;     // linking refused (another shop, series ...)
+    // taking this PC out of the shop (screen 10): 0 for the sign-in, 1 asking, 2 not known yet,
+    // 3 the same and nobody is signed in, 4 the network part did not start, 5 it is out
+    in property <int> to-page;
+    in property <int> to-why;          // why it was not done, see takeout.slint
+    in property <string> to-words;     // the server's or the OS's words
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
     // printing: a printer is set (the pay button says "Save and print"); why the last

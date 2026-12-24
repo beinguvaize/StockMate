@@ -103,7 +103,7 @@ component DataStep inherits VerticalLayout {
         Line { label: @tr("Staff and permissions"); state: S.su-people ? 1 : 0; value: S.su-people ? @tr("Done") : @tr("Coming"); }
         Line { label: @tr("Products and customers"); state: S.su-items ? 1 : 0; value: S.su-items ? @tr("Done") : @tr("Coming"); last: true; }
     }
-    if root.here: UiText { text: @tr("Not the right shop? Then do not go on. This cannot be undone on this PC, also not by deleting its files: call bookledger support."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+    if root.here: UiText { text: @tr("Not the right shop? Then do not go on: F9 takes this PC out of it again. After the first bill that is not possible any more."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
     if S.su-problem != "" && !root.here: Rectangle {
         background: Tok.amber-soft;
         border-radius: Tok.r-big;
@@ -189,6 +189,7 @@ export component SetupScreen inherits Rectangle {
                     padding-right: 24px;
                     spacing: 8px;
                     alignment: end;
+                    if S.setup == 6 || (S.setup == 2 && S.su-people && S.su-items): Btn { text: @tr("Take this PC out of the shop"); key: "F9"; kind: 1; clicked => { S.press("F9"); } }
                     if S.setup == 2 && !(S.su-people && S.su-items): Btn { text: @tr("Try now"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }
                     if S.setup == 2 && S.su-people && S.su-items: Btn { text: @tr("Continue"); key: "F10"; clicked => { S.press("F10"); } }
                     if S.setup == 4: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; clicked => { S.press("F4"); } }

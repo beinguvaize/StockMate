@@ -41,6 +41,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+#[path = "takeout.rs"]
+mod takeout;
+pub use takeout::{NotOut, TakeOut};
+
 /// Where the refresh token lives.
 #[derive(Clone, Debug)]
 pub enum Secrets {
@@ -106,6 +110,8 @@ pub enum Cmd {
     RetryRefused,
     /// Read the shop's lists now, not only when they are due.
     ReadNow,
+    /// The owner takes this PC out of the shop (`takeout`).
+    TakeOut { email: String, password: String },
     Quit,
 }
 
@@ -172,6 +178,7 @@ pub struct SyncStatus {
     pub ready: bool,
     /// This file is linked to a shop.
     pub linked: bool,
+    pub take_out: TakeOut,
 }
 
 pub struct SyncHandle {
@@ -196,6 +203,11 @@ impl SyncHandle {
     }
     pub fn retry_refused(&self) {
         let _ = self.tx.send(Cmd::RetryRefused);
+    }
+    pub fn take_out(&self, email: String, password: String) {
+        // at once: the answer to an earlier question is not the answer to this one
+        set(&self.st, |s| s.take_out = TakeOut::Asking);
+        let _ = self.tx.send(Cmd::TakeOut { email, password });
     }
     pub fn read_now(&self) {
         let _ = self.tx.send(Cmd::ReadNow);
@@ -352,6 +364,8 @@ struct Worker {
     key_backoff: Backoff,
     key_final: bool,
     key_done: bool,
+    /// This PC is being taken out of the shop: nothing else goes on.
+    going: Option<takeout::Going>,
 }
 
 impl Worker {
@@ -406,9 +420,20 @@ impl Worker {
             key_backoff,
             key_final: false,
             key_done: false,
+            going: None,
         };
+        w.resume_take_out();
+        if w.going.as_ref().is_some_and(|g| !g.out) && w.auth.has_session() {
+            w.ask_take_out().await;
+        }
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
+            if w.going.is_some() {
+                if w.wait_take_out(&mut rx, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
             // Not signed in: nothing to do but wait for the sign-in screen.
             if !w.auth.has_session() {
                 let linked = !w.link.tenant_id.is_empty();
@@ -470,6 +495,7 @@ impl Worker {
         match c {
             Cmd::Quit => return true,
             Cmd::Wake => {}
+            Cmd::TakeOut { email, password } => self.take_out(&email, &password).await,
             Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
             Cmd::RetryRefused => {
                 if let Err(e) = outbox::requeue_refused(self.store.conn(), None) {
