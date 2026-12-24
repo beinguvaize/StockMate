@@ -240,11 +240,20 @@ for d in 15 16 17; do opening "2026-02-$d" "k$d" 500;  as a1 "SELECT save_day_bo
 is "5. the saved count is the count" "$(close 2026-02-15 h1 500 520 NULL "$(page 2026-02-15)") $(day 2026-02-15) $(posted 2026-02-15)" "difference -10 500|520|t|510|-10 1:-10"
 is "5. a cleared count" "$(close 2026-02-16 h2 500 520 NULL "$(page 2026-02-16)" true) $(day 2026-02-16) $(posted 2026-02-16)" "difference none 500|520|t|| 0:0"
 is "5. a new count" "$(close 2026-02-17 h3 500 520 521 "$(page 2026-02-17)" true) $(day 2026-02-17) $(posted 2026-02-17)" "difference 1 500|520|t|521|1 1:1"
+# another device counts 480 while this page still shows 510: the older count does not win
+opening 2026-02-19 q0 500
+count() { as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-19', '$1', p_opening => 500, p_closing => 500, p_physical => $2)" > /dev/null; }
+count q1 510;  P=$(page 2026-02-19);  count q2 510.00
+is "5. the same count again" "$(page 2026-02-19)" "$P"
+count q3 480;  B=$(snap)
+for c in 510 NULL; do refused "$(close 2026-02-19 "q4$c" 500 500 $c "$P")" DAY_CHANGED; done
+is "5. nothing written (another count)" "$(snap)" "$B"
+is "5. read again (another count)" "$(close 2026-02-19 q5 500 500 480 "$(page 2026-02-19)")" "difference -20"
 refused "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-02-18', 'h4', p_opening => 0, p_closing => 1)")" "day_book_stamp"
 refused "$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-02-18', 'h5', p_closing => 1, p_seen => 'x')")" "amount"
 refused "$(as a3 "SELECT day_book_stamp($T, '2026-02-18')")" "Access denied"
 is "5. anon" "$(q "SELECT has_function_privilege('anon', 'day_book_stamp(uuid,date,uuid,boolean)', 'EXECUTE')")" f
-echo "ok 5  an old opening is refused, and $n kinds of change to the day's entries, nothing written; a close with no count uses the saved one, a cleared one posts nothing"
+echo "ok 5  an old opening and an old count are refused, and $n kinds of change to the day's entries, nothing written; a close with no count uses the saved one, a cleared one posts nothing"
 
 # ── 6. at once: 8 devices, 20 days; new requests, resends of one request, and older apps
 cat > "$DIR/close.sql" <<'SQL'
