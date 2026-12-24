@@ -75,8 +75,6 @@ export const CLASSES = {
   'pay-half-rupee': { known: false, label: 'Pay of exactly 50 paise: the web and the payroll-run function rounded a binary number down, one rupee less' },
   'statement-minus-zero': { known: false, label: 'Statement: a balance of 0 is a hair below 0 on the web, which writes it with a minus sign' },
   'statement-zero-row': { known: false, label: 'Statement: an extra payment row of 0, from a binary number a hair above 0' },
-  'statement-voided-bill': { known: false, label: 'Statement: the page counts a voided bill or a cancelled invoice; the customer\'s balance does not' },
-  'statement-credit-bill-missing': { known: false, label: 'Statement: a credit bill without an invoice is not on the page' },
   'statement-day-order': { known: false, label: 'Statement: rows of one day in another order, because some dates carry a time' },
   'supplier-one-paisa': { known: false, label: 'Supplier ledger: exactly one paisa paid at the bill is not credited' },
   'ageing-half-paisa': { known: true, label: 'Ageing: half a paisa, rounded on a binary number (one paisa down)' },

@@ -1,12 +1,20 @@
+import { isCountableSale } from './reportUtils';
+import { liveInvoices } from '../../lib/clientStatement';
+
 /**
  * The rows and totals of the Client Statement report, from the rows it read for
- * the chosen dates; moved from ClientStatementReport unchanged.
- * @param sales  countable ones only (isCountableSale)
+ * the chosen dates.
+ * @param allSales     as read, voided ones too: they tell a voided bill's invoice
+ * @param allInvoices  as read, with their status
  */
-export function clientStatementRows(clientId, sales, invoices) {
+export function clientStatementRows(clientId, allSales, allInvoices) {
   if (!clientId) return { ledgerRows: [], kpis: { billed: 0, paid: 0, outstanding: 0 } };
 
   const rows = [];
+  // A voided bill is not in the client's stored balance, so neither it nor its
+  // cancelled invoice counts here.
+  const sales = allSales.filter(isCountableSale);
+  const invoices = liveInvoices(allInvoices, allSales);
 
   // Sales that already have an invoice (credit/delivery sales auto-create
   // one) — skip the sale row so billed amount is not double-counted.
