@@ -205,7 +205,7 @@ describe('the switch', () => {
     expect((await shadowPayRun('another-shop', run, i, { storage, loadCore })).status).toBe('off');
     expect(loadCore).not.toHaveBeenCalled();
     expect((await shadowPayRun(DEMO_TENANT_ID, run, i, { storage, loadCore })).status).toBe('same');
-    expect(shadowStats(storage).payroll).toMatchObject({ compared: 1, same: 1 });
+    expect(shadowStats(storage).where.payroll).toMatchObject({ compared: 1, same: 1 });
     expect(JSON.stringify(run)).toBe(before);
   });
 
