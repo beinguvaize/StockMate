@@ -64,7 +64,7 @@ export function monthsOf(from, to) {
  */
 export const tallyReads = (client, tenantId) => ({
   // `date` is text; a date with a time counts on its day, as in the panel.
-  sales: (from, to) => fetchAllPages(() => networkOnly(client.from('sales').select('id, bill_no')
+  sales: (from, to) => fetchAllPages(() => networkOnly(client.from('sales').select('id, bill_no, tax')
     .eq('tenant_id', tenantId).gte('date', from).lt('date', addDays(to, 1)).order('id')), { label: 'tally bills' }),
   invoices: async (saleIds) => {
     const parts = chunkIdsForUrl(saleIds);
@@ -88,8 +88,9 @@ export const tallyReads = (client, tenantId) => ({
  *
  * @param {object} read tallyReads: { sales(from, to), invoices(saleIds), gstr1(from, to) }: the
  *        first two answer { data, error, complete }, gstr1 answers GSTR-1's JSON
- * @returns {{ numbers: Map, gst: Map }} gst: bill id -> { cgst, sgst, igst }, for every bill
- *          GSTR-1 counts. It leaves out one with no saved figure and a line without a rate.
+ * @returns {{ numbers: Map, gst: Map, unsaved: Set }} gst: bill id -> { cgst, sgst, igst }, for every bill
+ *          GSTR-1 counts. It leaves out one with no saved figure and a line without a rate:
+ *          those are `unsaved` (none in a shop that charges no GST).
  */
 export async function readTallyBills(read, from, to) {
   const rows = async (res, what) => {
@@ -101,6 +102,7 @@ export async function readTallyBills(read, from, to) {
   const sales = await rows(read.sales(from, to), 'bill numbers');
   const invoices = await rows(read.invoices(sales.map((s) => s.id)), 'invoice numbers');
   const gst = new Map();
+  let noGstShop = false;
   for (const [a, b] of monthsOf(from, to)) {
     let g;
     try {
@@ -108,11 +110,13 @@ export async function readTallyBills(read, from, to) {
     } catch (err) {
       throw new Error(`The GST of these bills could not be read: ${err?.message || err}. Nothing was downloaded.`);
     }
+    noGstShop = String(g.tax_mode || '').toUpperCase() === 'NONE';
     for (const x of g.bills) {
       gst.set(x.id, { cgst: p2(x.cgst), sgst: p2(x.sgst), igst: p2(x.igst) });
     }
   }
-  return { numbers: billNumbers(invoices, sales), gst };
+  const unsaved = new Set(noGstShop ? [] : sales.filter((s) => s.tax === null && !gst.has(s.id)).map((s) => s.id));
+  return { numbers: billNumbers(invoices, sales), gst, unsaved };
 }
 
 /**
