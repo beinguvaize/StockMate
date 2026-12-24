@@ -265,6 +265,11 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       if (sameClose(existing.closed_at, record.closed_at)) return { error: null, closed: existing };
       return notWritten('This day is already closed. Nothing was changed.');
     }
+    // A close carries the opening this page worked its closing from.
+    if (record.is_closed && existing && Math.abs(addUp(existing.opening_balance, -record.opening_balance)) >= 0.01) {
+      await fetchDayBookRecords();
+      return notWritten('The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.');
+    }
     let answer;
     if (existing && opening !== undefined) {
       // A count: only the count. Its difference is from the opening held now,

@@ -133,18 +133,37 @@ describe('closing a day', () => {
   });
 });
 
+// Another tab on the same day, saving through the same hook.
+const otherTab = async (save) => {
+  const { useDayBookData } = await import('../hooks/useDayBookData');
+  let hook;
+  const Probe = () => { hook = useDayBookData('t1', today); return null; };
+  const tab = createRoot(document.createElement('div'));
+  await act(async () => { tab.render(<Probe />); });
+  await wait();
+  await act(async () => { await save(hook); });
+  await act(async () => { tab.unmount(); });
+};
+
+describe('closing from a tab with an old opening', () => {
+  it('is refused and re-read; the next close uses the opening of the other tab', async () => {
+    await otherTab((hook) => hook.updateDayBook({ date: today, location_id: ALL, opening_balance: 555 }));
+    writes.length = 0;
+    await press();
+    expect(writes).toHaveLength(0);
+    expect(rows()).toEqual([]);
+    expect(pg.db.day_book[0]).toMatchObject({ opening_balance: 555, is_closed: false });
+    await press();
+    expect(pg.db.day_book[0]).toMatchObject({ opening_balance: 555, closing_balance: 555, is_closed: true });
+    expect(rows()).toEqual([['OUT', 465, 'DAY_CLOSE_VARIANCE']]);
+  });
+});
+
 describe('saving a count', () => {
   it('writes the count only, against the opening the server holds', async () => {
     pg.db.day_book[0].opening_balance = 555;   // saved in another tab
-    const { useDayBookData } = await import('../hooks/useDayBookData');
-    let hook;
-    const Probe = () => { hook = useDayBookData('t1', today); return null; };
-    const other = createRoot(document.createElement('div'));
-    await act(async () => { other.render(<Probe />); });
-    await wait();
-    await act(async () => { await hook.updateDayBook({ date: today, location_id: ALL, physical_cash: 560, variance: 460 }, { opening: 100 }); });
+    await otherTab((hook) => hook.updateDayBook({ date: today, location_id: ALL, physical_cash: 560, variance: 460 }, { opening: 100 }));
     expect(writes).toEqual([{ method: 'PATCH', body: { physical_cash: 560, variance: 5 } }]);
     expect(pg.db.day_book[0].opening_balance).toBe(555);
-    await act(async () => { other.unmount(); });
   });
 });
