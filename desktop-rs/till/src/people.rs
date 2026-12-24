@@ -23,6 +23,8 @@ pub struct PinForm {
     pub again: String,
     /// 0 old, 1 new, 2 again
     pub field: usize,
+    /// More digits came than a PIN may have.
+    over: bool,
 }
 
 impl PinForm {
@@ -190,11 +192,13 @@ impl Till {
     /// shop's bills, and whoever takes the drive away unseen takes the backup away. False = the PIN
     /// is asked for now, or it is said that the owner has to come. The first drive is free.
     pub(super) fn may_change_drive(&mut self, chosen: bool) -> bool {
-        if !chosen || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
+        // in the setup there is none yet; the owner's word was the sign-in, if it was in this run
+        let free = if self.setup.is_some() { self.setup_fresh || !self.cashiers.iter().any(|c| c.role == Role::Owner) } else { !chosen };
+        if free || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
             return true;
         }
         self.clear_msg();
-        if self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
+        if self.setup.is_some() || self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
             self.bk_pin = Some(String::new());
         } else {
             self.set_msg(Msg::OwnersDrive, String::new());
@@ -205,6 +209,7 @@ impl Till {
     pub(super) fn key_drive_pin(&mut self, k: Key, m: Mods) {
         let Some(pin) = &mut self.bk_pin else { return };
         match k {
+            Key::Esc if self.setup.is_some() => {}
             Key::Esc => {
                 self.bk_pin = None;
                 self.clear_msg();
@@ -216,8 +221,19 @@ impl Till {
             }
             Key::Enter => {
                 let (pin, now) = (std::mem::take(pin), self.clock.now());
-                let Some(id) = self.cashier.as_ref().map(|c| c.id) else { return };
-                match self.store.check_owner(id, &pin, now) {
+                // in the setup nobody is at the till: any owner
+                let owners: Vec<u32> = match &self.cashier {
+                    Some(me) => vec![me.id],
+                    None => self.cashiers.iter().filter(|c| c.role == Role::Owner).map(|c| c.id).collect(),
+                };
+                let mut said = Err(StaffFail::NotAllowed);
+                for id in owners {
+                    said = self.store.check_owner(id, &pin, now);
+                    if said.is_ok() {
+                        break;
+                    }
+                }
+                match said {
                     Ok(()) => {
                         self.bk_pin = None;
                         self.bk_opened = Some(Instant::now());
@@ -385,6 +401,14 @@ impl Till {
     /// Keys of the boxes of a new PIN. true: Enter on the last one.
     fn key_form(&mut self, k: &Key, m: Mods) -> bool {
         let Some(f) = &mut self.staff.form else { return false };
+        // Never the first 8 digits of something longer: they would be a PIN that nobody knows. A
+        // scanned barcode would even set one, with its Enter.
+        if f.over && !matches!(k, Key::Char(_)) {
+            f.over = false;
+            f.typed().clear();
+            self.set_msg(Msg::PinTooLong, "");
+            return false;
+        }
         match k {
             Key::Tab | Key::Down => f.field = (f.field + 1).min(2),
             Key::BackTab | Key::Up => f.field = f.field.saturating_sub(1).max(f.first()),
@@ -394,6 +418,8 @@ impl Till {
             Key::Char(c) if !m.ctrl && !m.alt && digit(c).is_some() => {
                 if f.typed().len() < 8 {
                     f.typed().push_str(c);
+                } else {
+                    f.over = true;
                 }
                 self.clear_msg();
             }
@@ -479,12 +505,17 @@ impl Till {
         }
     }
 
-    fn close_people(&mut self) {
+    pub(super) fn forget_open_list(&mut self) {
         self.staff.opened = None;
         self.staff.ask = None;
         self.staff.form = None;
+        self.staff.sure = false;
         self.staff.rows.clear();
         self.clear_msg();
+    }
+
+    fn close_people(&mut self) {
+        self.forget_open_list();
         if self.cashier.is_some() {
             self.go_billing();
         } else {
@@ -528,7 +559,11 @@ impl Till {
         }
         if !self.still_open() {
             // nobody was here for some minutes
-            self.close_people();
+            if self.setup.is_some() {
+                self.pins_again();
+            } else {
+                self.close_people();
+            }
             self.show_toast(Toast::Msg(Msg::TookTooLong, String::new()));
             return;
         }
@@ -543,6 +578,9 @@ impl Till {
         }
         let sure = std::mem::take(&mut self.staff.sure);
         match k {
+            // in the setup there is nothing to go back to
+            Key::Esc if self.setup.is_some() => self.clear_msg(),
+            Key::F(10) if self.setup.is_some() => self.pins_done(),
             Key::Esc => self.close_people(),
             Key::Up => {
                 self.staff.cur = self.staff.cur.saturating_sub(1);
@@ -625,6 +663,9 @@ impl Till {
             self.staff.online = seen;
             self.staff.follow = true;
         }
+        if self.setup.is_some_and(|s| s != setup::Step::Pins) {
+            return; // not their turn yet (`pins_after_sign_in`)
+        }
         let Some(who) = self.staff.online.clone().filter(|w| self.staff.follow && w.counts()) else { return };
         if !matches!(self.screen, Screen::SignIn | Screen::ShopSignIn) || (self.screen == Screen::ShopSignIn && !self.si_confirm) {
             return;
@@ -654,11 +695,26 @@ impl Till {
         }
     }
 
+    /// In the setup: whoever has just signed in goes on with the PINs. False: the password is needed.
+    pub(super) fn pins_after_sign_in(&mut self) -> bool {
+        let Some(who) = self.staff.online.clone().filter(OnlineSignIn::counts) else { return false };
+        self.staff.follow = false;
+        let there = self.store.people().iter().any(|p| p.on && p.user_id == who.user_id() && (p.may_bill() || p.rights.owner()));
+        if there {
+            self.si_confirm = false;
+            self.staff.opened = Some(Opened::Online(who));
+            self.open_people();
+        } else {
+            self.set_msg(Msg::NotOnThisPc, "");
+        }
+        there
+    }
+
     /// F8 on the sign-in screen: the password once more, for a first or a forgotten PIN.
     pub(super) fn open_shop_sign_in(&mut self) {
         use crate::sync::Phase;
         let Some(phase) = self.net.as_ref().map(|n| n.phase) else { return };
-        if !matches!(phase, Phase::SignedOut | Phase::NeedSignIn | Phase::Linked) {
+        if !phase.needs_sign_in() && phase != Phase::Linked {
             return;
         }
         self.si_confirm = phase == Phase::Linked;

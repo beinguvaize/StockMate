@@ -35,10 +35,10 @@ pub fn sample_clock() -> Rc<FixedClock> {
 }
 
 pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
-    start_with(store, clock, None)
+    start_with(store, clock, None, None)
 }
 
-fn start_with(store: Box<dyn TillStore>, clock: Rc<FixedClock>, backups: Option<Rc<Backups>>) -> Driver {
+pub(crate) fn start_with(store: Box<dyn TillStore>, clock: Rc<FixedClock>, sync: Option<crate::sync::SyncHandle>, backups: Option<Rc<Backups>>) -> Driver {
     // tests see settled frames only, unless a motion check turned motion on
     if crate::motion::test_mode() == crate::motion::TestMode::Real {
         crate::motion::set_test_mode(crate::motion::TestMode::Off);
@@ -48,7 +48,7 @@ fn start_with(store: Box<dyn TillStore>, clock: Rc<FixedClock>, backups: Option<
     let ui = TillWindow::new().expect("window");
     let mut till = Till::new(store, clock.clone(), INR, GST);
     till.demo_keys = true;
-    let h = ui::wire_with(&ui, till, None, backups);
+    let h = ui::wire_with(&ui, till, sync, backups);
     let win = platform.windows.borrow().last().expect("window").clone();
     win.set_size(slint::PhysicalSize::new(1366, 768));
     ui.show().expect("show");
@@ -573,6 +573,7 @@ pub fn selftest() -> i32 {
     busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
     backup_flow(&mut c);
     people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
     let ms = t0.elapsed().as_millis();
@@ -678,7 +679,7 @@ fn backup_flow(c: &mut Checks) {
     let root = usb.clone();
     let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
     let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
-    let d = start_with(Box::new(store), clock, Some(backups.clone()));
+    let d = start_with(Box::new(store), clock, None, Some(backups.clone()));
     let s = d.s();
     let until = |ok: &dyn Fn() -> bool| {
         let t = std::time::Instant::now();
@@ -1221,6 +1222,12 @@ pub fn shots(dir: PathBuf) -> i32 {
             bad = 1;
         }
     });
+    crate::setupcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
     crate::fitcheck::run(Some(&dir), &mut |name, ok, why| {
         if !ok {
             println!("FAIL {name}  {why}");
@@ -1378,6 +1385,12 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
     *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
     net(&d, linked(None, 1));
     shot(&mut d, "69-sign-in-many-1280x720");
+    d.text("4");
+    for _ in 0..5 {
+        d.typ("9999");
+        d.key(SK::Return);
+    }
+    shot(&mut d, "69c-sign-in-many-and-wait-1280x720");
     *d.h.till.borrow_mut() = Till::new(Box::new(store(&people[..1])), d.clock.clone(), INR, GST);
     net(&d, linked(Some("u1"), 1));
     shot(&mut d, "69b-only-the-owner-1280x720");
