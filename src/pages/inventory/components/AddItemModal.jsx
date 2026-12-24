@@ -791,7 +791,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
               <div className="relative">
                 {imagePreview ? (
                   <>
-                    <img src={imagePreview} alt="Product" className="h-[72px] w-[72px] rounded-[14px] object-cover" />
+                    <ProductAvatar product={{ image: imagePreview, name: formData.name || 'New product', category: formData.category }} size="lg" />
                     <button type="button" aria-label="Remove photo"
                       onClick={() => { setImagePreview(null); setImageFile(null); setFormData(f => ({ ...f, image: '' })); }}
                       className="absolute -top-1.5 -right-1.5 grid h-5 w-5 place-items-center rounded-xl bg-ink text-white"><X size={11} /></button>
@@ -845,9 +845,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         <aside className="m-rise lg:sticky lg:top-4">
           <div className="overflow-hidden rounded-[14px] bg-surface shadow-[inset_0_0_0_1px_var(--color-line)]">
             <div className="flex items-center gap-3 border-b border-sep px-[18px] py-4">
-              {imagePreview
-                ? <img src={imagePreview} alt="" aria-hidden="true" className="h-[34px] w-[34px] shrink-0 rounded-[9px] object-cover" />
-                : <ProductAvatar product={{ name: formData.name || 'New product', category: formData.category }} />}
+              <ProductAvatar product={{ image: imagePreview, name: formData.name || 'New product', category: formData.category }} />
               <div className="min-w-0">
                 <b className="block truncate font-tight text-[14.5px] font-semibold">{formData.name || 'New product'}</b>
                 <small className="block truncate text-[12px] text-mute">{[formData.category, formData.sku].filter(Boolean).join(' · ') || 'No category yet'}</small>

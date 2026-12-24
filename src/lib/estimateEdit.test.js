@@ -56,6 +56,20 @@ describe('what an edit does', () => {
     expect(opened(est, 'NONE').total).toBe(105);
   });
 
+  it('a discount bigger than the goods is kept whole for the next change', () => {
+    const est = { ...saved([line(1, 100, 0)], 'EXCLUSIVE', '', '150') };
+    expect(est.grand_total).toBe(0);
+    expect(opened(est, 'EXCLUSIVE').total).toBe(0);
+    expect(opened(est, 'EXCLUSIVE', [{ ...est.items[0], qty: 2 }]).total).toBe(50); // was 100
+    // with a line discount too: discount_total holds both (documentDiscountTotal)
+    const both = saved([line(1, 100, 0, 10)], 'EXCLUSIVE', '', '150');
+    both.discount_total = 160;
+    expect(opened(both, 'EXCLUSIVE', [{ ...both.items[0], qty: 2 }]).total).toBe(30);
+    // a document that is 0 with no bill discount stays as it was
+    const free = saved([line(1, 0, 0)], 'EXCLUSIVE');
+    expect(opened(free, 'EXCLUSIVE', [{ ...free.items[0], qty: 2, rate: 40 }]).total).toBe(80);
+  });
+
   it('a discount bigger than what is left gives 0, not a total below it', () => {
     const est = saved([line(2, 100, 0)], 'EXCLUSIVE', '', '150');
     expect(opened(est, 'EXCLUSIVE', [{ ...est.items[0], qty: 1 }]).total).toBe(0);

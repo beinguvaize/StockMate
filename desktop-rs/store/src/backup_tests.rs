@@ -630,8 +630,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 11th after the last one
-        let steps = if i % 11 == 10 { usize::MAX - 1 } else { i % 11 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 13th after the last one
+        let steps = if i % 13 == 12 { usize::MAX - 1 } else { i % 13 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
@@ -1119,6 +1119,104 @@ fn a_copy_cut_by_less_than_a_page_or_with_something_added_is_not_good() {
     }
 }
 
+fn list_file(p: &Place) -> PathBuf {
+    std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap()
+}
+
+/// The Tester's case: 70 of 83 such copies passed every other check.
+#[test]
+fn a_page_of_an_older_copy_in_the_place_of_the_same_page_is_seen() {
+    let (p, mut s) = place("swapped");
+    sell(&mut s);
+    let old = std::fs::read(made(p.back_up(day(0))).0).unwrap();
+    sell(&mut s);
+    let (file, ..) = made(p.back_up(day(1)));
+    let new = std::fs::read(&file).unwrap();
+    let (mut tried, mut passed_before) = (0, 0);
+    for at in (0..new.len().min(old.len())).step_by(4096).filter(|&at| new[at..at + 4096] != old[at..at + 4096]) {
+        let mut b = new.clone();
+        b[at..at + 4096].copy_from_slice(&old[at..at + 4096]);
+        std::fs::write(&file, b).unwrap();
+        tried += 1;
+        passed_before += usize::from(full_check(&file, &p.key()).is_ok());
+        assert!(matches!(check(&file, &p.key()), Err(BackupFail::Damaged(_))), "page {}", at / 4096);
+    }
+    println!("{tried} pages; without the digest {passed_before} are not seen");
+    assert!(passed_before > 0, "this test proves nothing now");
+    // a whole older copy under the newer one's name
+    std::fs::write(&file, &old).unwrap();
+    assert!(full_check(&file, &p.key()).is_ok());
+    assert!(matches!(check(&file, &p.key()), Err(BackupFail::Damaged(_))));
+    std::fs::write(&file, &new).unwrap();
+    assert!(check(&file, &p.key()).is_ok());
+}
+
+/// A list from an older till, and one that is damaged itself: the copy gets the full check.
+#[test]
+fn a_digest_that_is_missing_or_damaged_never_speaks_against_a_good_copy() {
+    let (p, mut s) = place("digest-lines");
+    sell(&mut s);
+    let (file, ..) = made(p.back_up(day(0)));
+    let name = text_name(&file).to_string();
+    let text = std::fs::read_to_string(list_file(&p)).unwrap();
+    let line = text.lines().find(|l| l.starts_with(&format!("{name} "))).unwrap().to_string();
+    let digest = || copies(&p.dir, &p.src, &p.to, false).unwrap()[0].digest;
+    assert!(digest());
+    // every place in the line with another letter, and every shorter line
+    for at in name.len() + 1..line.len() {
+        let mut other = line.clone().into_bytes();
+        other[at] = if other[at] == b'0' { b'1' } else { b'0' };
+        for l in [String::from_utf8(other).unwrap(), line[..at].to_string()] {
+            std::fs::write(list_file(&p), text.replace(&line, &l)).unwrap();
+            assert!(!digest() && check(&file, &p.key()).is_ok(), "{l}");
+        }
+    }
+    // as an older till writes it
+    std::fs::write(list_file(&p), format!("{name}\n")).unwrap();
+    assert!(!digest() && check(&file, &p.key()).is_ok());
+    assert!(matches!(p.back_up(day(1)), Ok(Outcome::Unchanged { .. })));
+    // and the next copy has one again
+    sell(&mut s);
+    made(p.back_up(day(1)));
+    assert_eq!(copies(&p.dir, &p.src, &p.to, false).unwrap().iter().map(|c| c.digest).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+#[ignore = "a measurement, about 2.5 GB"]
+fn an_evening_with_thirty_big_copies() {
+    let (p, mut s) = place("evening");
+    fatten(&p, 70);
+    for n in 0..34 {
+        sell(&mut s);
+        let t = Instant::now();
+        let at = Cell::new(Duration::ZERO);
+        made(run(&p.dir, &p.src, &p.to, day(n), &Knobs { at: &|step| if step == Step::Renamed { at.set(t.elapsed()) }, ..Knobs::NONE }));
+        if n > 29 {
+            println!("day {n}: {:?}, of it the old copies after the new one {:?}", t.elapsed(), t.elapsed() - at.get());
+        }
+    }
+}
+
+/// With 30 copies there, how many old ones an evening reads.
+#[test]
+fn an_evening_reads_few_of_the_old_copies_and_nine_evenings_read_all() {
+    let _alone = alone();
+    let (p, mut s) = place("turns");
+    for n in 0..30 {
+        sell(&mut s);
+        made(p.back_up(day(n)));
+    }
+    let mut all = Vec::new();
+    for n in 30..39 {
+        sell(&mut s);
+        let looked = Cell::new(0);
+        made(run(&p.dir, &p.src, &p.to, day(n), &Knobs { at: &|at| looked.set(looked.get() + usize::from(at == Step::Looking)), ..Knobs::NONE }));
+        all.push(looked.get());
+    }
+    println!("old copies read each evening: {all:?}");
+    assert!(all.iter().all(|n| *n <= LAST + 4), "{all:?}");
+}
+
 /// The room that deleted rows leave is in the file, but no table uses it.
 #[test]
 fn damage_in_a_page_that_nothing_uses_is_seen_too() {
@@ -1165,7 +1263,7 @@ fn a_part_that_is_in_no_list_is_removed_if_it_can_be_told_as_ours() {
         let list = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
         std::fs::remove_file(list).unwrap();
         if go == "tidy" {
-            tidy(&p.dir, &p.src, &p.to, &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
+            tidy(&p.dir, &p.src, &p.to, day(0), &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
         } else {
             sell(&mut s);
             made(p.back_up(day(1)));
