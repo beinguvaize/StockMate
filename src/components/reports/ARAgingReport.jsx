@@ -8,6 +8,7 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { AGE_BUCKETS, buildAging } from '../../lib/receivableAging';
+import { shadowAgeing } from '../../lib/rustcore/ageingShadow';
 import { withStatus } from '../../lib/serverReach';
 
 /**
@@ -48,6 +49,12 @@ const ARAgingReport = () => {
 
   const loading = unpaidLoading || cliLoading;
   const aging = useMemo(() => buildAging(unpaid, clients, todayISOInAppTZ()), [unpaid, clients]);
+  // The Rust core's second opinion (lib/rustcore/ageingShadow): shows and changes nothing.
+  const agingRead = !loading && !failure && !clientsError;
+  useEffect(() => {
+    if (agingRead) shadowAgeing(currentTenantId, unpaid, clients, todayISOInAppTZ(), aging);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agingRead, aging]);
 
   // Neutral on purpose: bills have no due dates, so nothing here is known to be
   // late, and red or green would claim otherwise. Size and weight carry it.

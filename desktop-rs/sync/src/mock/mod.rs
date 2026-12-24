@@ -170,6 +170,8 @@ pub struct Sale {
     pub flags: Vec<String>,
 }
 
+pub type Before = Box<dyn FnMut(&mut State, &str) + Send>;
+
 #[derive(Default)]
 pub struct State {
     users: Vec<(String, String, String, String)>, // email, password, user id, tenant
@@ -194,6 +196,8 @@ pub struct State {
     /// `sync_deletions` gives at most this many (0 = 2000).
     pub most_deletions: usize,
     pub restored_at: Option<String>,
+    /// Called before a request of a signed-in user is answered: what others do in between.
+    pub before: Option<Before>,
     /// This login reads nothing any more, as one that was switched off.
     pub switched_off: bool,
     /// Tables whose rows this login may not see. As with row level security: no error, no rows.
@@ -1218,6 +1222,10 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             (404, json!({"message": "not found"}))
         }
     };
+    if let Some(mut f) = st.before.take() {
+        f(&mut st, &req.path);
+        st.before = Some(f);
+    }
     let (mut code, mut out) = run(&mut st);
     if fault == Fault::Duplicate {
         // delivered twice (a proxy retried): the second answer is the one that arrives
