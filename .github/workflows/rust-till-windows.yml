@@ -50,6 +50,14 @@ jobs:
       - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)
         run: cargo test --release --locked -p bookledger-print -p bookledger-store -p bookledger-sync -p bookledger-till
 
+      # Bill saves against the server link's writes at full speed: the log shows how long they took.
+      - name: Bill save times beside the server link
+        run: |
+          $env:TILL_RACE_SECS = '30'
+          cargo test --release --locked -p bookledger-sync bills_are_never_refused -- --nocapture 2>&1 | Tee-Object race.txt | Select-String "refused,|panicked|test result: .* [1-9]\d* passed"
+          if ($LASTEXITCODE -ne 0) { Get-Content race.txt -Tail 60; throw "race test failed" }
+          if (-not (Select-String -Path race.txt -Pattern "bills beside")) { throw "no save times in the log" }
+
       # One crate at a time: built together, one crate can lean on a feature that only
       # another one turns on (Slint did this for the receipt fonts).
       - name: Each library crate builds and tests on its own

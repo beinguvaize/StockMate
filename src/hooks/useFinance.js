@@ -5,6 +5,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { readBackInto, byDateDesc } from '../lib/recordMerge';
+import { createLateCopyGuard } from '../lib/lateCopy';
 import { caseName } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { withStatus } from '../lib/serverReach';
@@ -44,6 +45,7 @@ export const useFinance = (tenantId, { only = null } = {}) => {
   const tenantRef = useRef(tenantId);
   tenantRef.current = tenantId;
   const owner = useReadOwner();
+  const [lateCopy] = useState(() => createLateCopyGuard());
   const finKeys = Object.entries(FIN_KEYS).filter(([k]) => want(k)).map(([, v]) => v);
   const freshness = useFreshness(tenantId, finKeys);
 
@@ -51,6 +53,7 @@ export const useFinance = (tenantId, { only = null } = {}) => {
     if (!tenantId) { setLoading(false); return; }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const load = lateCopy.begin();
     const shared = (name, delta) => ({ key: FIN_KEYS[name], tenantId, reuse, owner, delta: delta ? { client: supabase, ...delta } : null });
     try {
       const skip = Promise.resolve([]);
@@ -58,25 +61,25 @@ export const useFinance = (tenantId, { only = null } = {}) => {
         !want('expenses') ? skip : readCacheThenRevalidate(
           'expenses',
           () => fetchAllPages(() => supabase.from('expenses').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'expenses' }),
-          mine((rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC))),
+          mine(load.server('expenses', (rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC)))),
           shared('expenses', { keep: (r) => !r.deleted_at, compare: byDateDesc }),
         ),
         !want('dayBook') ? skip : readCacheThenRevalidate(
           'day_book',
           () => supabase.from('day_book').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('date', { ascending: false }).limit(60),
-          mine((rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC))),
+          mine(load.server('day_book', (rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC)))),
           shared('dayBook'),
         ),
         !want('clientPayments') ? skip : readCacheThenRevalidate(
           'client_payments',
           () => fetchAllPages(() => supabase.from('client_payments').select('id, amount, date, payment_method, notes, client_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'client_payments' }),
-          mine((rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC))),
+          mine(load.server('client_payments', (rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC)))),
           shared('clientPayments'),
         ),
         !want('purchases') ? skip : readCacheThenRevalidate(
           'purchases',
           () => fetchAllPages(() => supabase.from('purchases').select('id, total_amount, paid_amount, payment_type, date, supplier_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'purchases (finance)' }),
-          mine((rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC))),
+          mine(load.server('purchases', (rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC)))),
           shared('purchases'),
         ),
       ]);
@@ -84,10 +87,10 @@ export const useFinance = (tenantId, { only = null } = {}) => {
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
 
-      setExpenses(normalizeNumericRows(expCached, EXPENSE_NUMERIC));
-      setDayBook(normalizeNumericRows(dbCached, DAYBOOK_NUMERIC));
-      setClientPayments(normalizeNumericRows(cpCached, CLIENT_PAYMENT_NUMERIC));
-      setPurchases(normalizeNumericRows(purCached, PURCHASE_NUMERIC));
+      load.copy('expenses', (rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC)))(expCached);
+      load.copy('day_book', (rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC)))(dbCached);
+      load.copy('client_payments', (rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC)))(cpCached);
+      load.copy('purchases', (rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
 
       // Cache reads done — render immediately, remaining fetches run in background.
       setLoading(false);
@@ -100,9 +103,9 @@ export const useFinance = (tenantId, { only = null } = {}) => {
           .select('id, supplier_id, supplier_name, amount, payment_method, date, purchase_id, created_at')
           .eq('tenant_id', tenantId).is('deleted_at', null)
           .order('date', { ascending: false }).limit(500),
-        mine((rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC))),
+        mine(load.server('supplier_payments', (rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC)))),
         shared('supplierPayments'),
-      ).then(mine((cached) => setSupplierPayments(normalizeNumericRows(cached, SUPPLIER_PAYMENT_NUMERIC))));
+      ).then(mine(load.copy('supplier_payments', (rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC)))));
 
       // Recurring templates + settings: online-only, non-blocking.
       if (want('recurringTemplates')) supabase.from('recurring_expense_templates')
@@ -123,7 +126,7 @@ export const useFinance = (tenantId, { only = null } = {}) => {
       initialLoadDone.current = true;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `want` reads onlyKey
-  }, [tenantId, onlyKey, owner]);
+  }, [tenantId, onlyKey, owner, lateCopy]);
 
   useEffect(() => { initialLoadDone.current = false; fetchFinanceData({ reuse: true }); }, [fetchFinanceData]);
 

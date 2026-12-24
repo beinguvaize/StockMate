@@ -33,7 +33,8 @@ export global S {
     // 7 the file's version cannot be read, 8 the file is empty but its key is stored,
     // 9 the file is missing but its key is stored, 10 till.db and its -wal do not belong together,
     // 11 the data ends before the last number given out, 12 the record of that number was made
-    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error)
+    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error),
+    // 14 the last till on this folder has no window any more but is still finishing
     in property <int> block-kind;
     in property <string> block-detail;
     // kind 11: the last number given out, and the last one in the data ("" = none, "?" = unreadable)

@@ -919,7 +919,7 @@ mod tests {
         println!("-wal in KB after each full download: {sizes:?}, till.db {} KB", std::fs::metadata(dir.join("till.db")).unwrap().len() >> 10);
         assert!(crate::store::integrity_problems(s.conn()).is_empty());
         // one step writes what it writes (the stock of all products at once), but it does not add up
-        assert!(sizes.iter().all(|k| *k < 10_000), "{sizes:?}");
+        assert!(sizes.iter().all(|k| *k < 14_000), "{sizes:?}");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

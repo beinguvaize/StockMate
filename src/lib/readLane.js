@@ -47,6 +47,7 @@ export function laneOf(urlStr) {
   const path = url.pathname.slice(at + '/rest/v1/'.length);
   if (path.startsWith('rpc/') && FIRST_RPC.has(path.slice(4))) return 'first';
   if (LATER.has(path)) return 'later';
+  if (path === 'rpc/phone_sync_probe') return 'list';   // asked in place of whole lists
   if (path.includes('/')) return null;
   const q = url.searchParams;
   if (q.has('or')) return null;                       // the page's own date windows, searches
