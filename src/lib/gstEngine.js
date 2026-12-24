@@ -212,8 +212,8 @@ export const shareToWhatsApp = (invoice, client, businessProfile) => {
     year: 'numeric'
   });
 
-  const origin = (typeof window !== 'undefined' && window.location?.origin) || '';
-  const viewLink = (origin && invoice.id) ? `${origin}/embed/invoice/${invoice.id}` : '';
+  // No link: /embed/invoice opens only for the shop's signed-in staff, never
+  // for the customer. A link comes back with customer share links.
 
   // POS-sourced invoices store only grand_total (no taxable / tax split).
   // Derive the breakup from the line items so the message isn't blank/NaN.
@@ -262,7 +262,6 @@ ${invoice.payment_status?.toUpperCase() === 'UNPAID' ?
 
 ${businessProfile.upi_id ?
   `💳 Pay via UPI: ${businessProfile.upi_id}` : ''}
-${viewLink ? `\n🔗 View invoice: ${viewLink}` : ''}
 
 Thank you for your business! 🙏
   `.trim();
