@@ -47,6 +47,10 @@
 -- difference again, so remove its first posting with it: the account_transactions row
 -- with ref_type 'DAY_CLOSE_VARIANCE' and ref_id = the day's id.
 --
+-- One index is added: account_transactions by shop and date, which day_book_stamp reads
+-- by. Built the plain way, not CONCURRENTLY: the table is small, and writes to it wait
+-- only for the moment it takes.
+--
 -- No row, column or existing function is changed.
 --
 -- Undo: supabase/tests/day_book_close_rule_undo.sql
@@ -116,6 +120,9 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.day_book_stamp(uuid, date, uuid, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.day_book_stamp(uuid, date, uuid, boolean) TO authenticated, service_role;
+
+CREATE INDEX IF NOT EXISTS idx_account_transactions_tenant_date
+  ON public.account_transactions (tenant_id, date);
 
 CREATE OR REPLACE FUNCTION public.save_day_book(
   p_tenant_id      uuid,

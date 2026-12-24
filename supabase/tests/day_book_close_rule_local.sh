@@ -287,5 +287,6 @@ echo "ok 6  4,000 closes, 8 at once, 10 rounds of 20 days ($(q "SELECT string_ag
 # ── 7. undo
 $PSQL -1 -f "$HERE/day_book_close_rule_undo.sql"
 is "7. undone" "$(q "SELECT count(*) FROM pg_proc WHERE proname IN ('save_day_book', 'day_book_stamp', 'tg_day_book_stays_closed')") $(q "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_day_book_stays_closed'")" "0 0"
+is "7. the index" "$(q "SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_account_transactions_tenant_date'")" 0
 echo "ok 7  run twice; undone"
 echo "ALL OK"

@@ -4,3 +4,4 @@ DROP TRIGGER IF EXISTS trg_day_book_stays_closed ON public.day_book;
 DROP FUNCTION IF EXISTS public.tg_day_book_stays_closed();
 DROP FUNCTION IF EXISTS public.save_day_book(uuid, text, date, text, uuid, numeric, numeric, numeric, numeric, numeric, text, text, boolean);
 DROP FUNCTION IF EXISTS public.day_book_stamp(uuid, date, uuid, boolean);
+DROP INDEX IF EXISTS public.idx_account_transactions_tenant_date;
