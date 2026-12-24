@@ -10,7 +10,7 @@ The core repeats rules that already exist. It never makes one up. Where the serv
 | Quantity on a return | `i64`, `_micro` | millionths |
 | Unit price | `i64`, `_e4` | 1/10,000 rupee |
 | Longer price, percent, fee | `wide::Dec` | exact decimal, up to 18 places |
-| Price out of a pack, on an estimate | `Dec` and `price_per` | the pack's price and its size, never the divided digits |
+| Price out of a pack of whole pieces, on an estimate | `Dec` and `price_per` | the pack's price and its size, not the divided digits (see Pack prices: open) |
 | GST rate | `u32`, `_bp` | basis points (5% = 500) |
 
 Products over many lines: `i128`, or `BigInt` when a `Dec` is involved. Across the WASM boundary results go as decimal strings.
@@ -33,6 +33,15 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 | Quotation, proforma, challan | to the rupee, then charges and bill discount; CGST and SGST each rounded on their own |
 
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.
+
+## Pack prices: open
+Settle these before stage 3b shows the core's figure on a quotation, proforma, challan or Invoice only. Until then nothing is worse than before: a pack that is not found goes as its digits. Counts are the Tester's, on 20,000 made-up documents each (24 Dec 2026).
+
+- **Packs of a part (0.15 to 0.9 kg).** Only whole-number pack sizes are looked for, so about 60% of these prices are recognised. The core's total is still a rupee off on 58 (9 in the run where 18% GST is taken out of the price). The web is right on all of them.
+- **A price saved in Add item is first cut to 4 decimals** (308.8333), so no pack can be found. Web and core agree with each other, and both miss what the shop means by a rupee on 374. That is today's web behaviour. Proposal, not built: keep the pack's price and size on the product.
+- **A pack dearer than Rs 10 crore** is refused by the core and counted as a core error.
+
+Bills are not part of this. Their digits stay, because the server multiplies quantity by price for the bill's GST, for refunds and for till bills; the total of a web or phone bill it stores as it is sent.
 
 ## Inputs
 The core reads no database, network, clock or settings. The caller settles first, and passes plain values:

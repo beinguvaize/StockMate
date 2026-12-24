@@ -28,7 +28,12 @@ function typed(v, maxIntDigits) {
  * core, on exact digits, falls a hair short. So it is given the pack:
  * { paise, per }, the smallest pack that divides back to this very number, or
  * null: use the digits. Documents only. A bill's digits go as they are, because
- * the server multiplies those.
+ * the server multiplies quantity by that price for the bill's GST, for refunds
+ * and for till bills. (The total of a web or phone bill it stores as sent.)
+ *
+ * What it does not cover (desktop-rs/core/CONVENTIONS.md, "Pack prices: open"):
+ * packs of a part (0.15 to 0.9 kg), and a pack price that Add item has already
+ * cut to 4 decimals. Those go as digits, as before.
  */
 export function packPriceOf(price) {
   if (!/\.\d{5,}$/.test(String(price))) return null; // typed, or a pack that divides evenly

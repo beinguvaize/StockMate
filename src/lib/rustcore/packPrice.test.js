@@ -1,7 +1,9 @@
 /**
  * A price divided out of a pack (Rs 926.50 for 3 is kept as 308.8333333333333)
  * on a quotation, proforma, challan or Invoice only: the core is given the pack,
- * and its total is what the shop means. A bill's digits stay as they are.
+ * and for a pack of whole pieces its total is what the shop means. Packs of a
+ * part, and prices already cut to 4 decimals, are not covered: CONVENTIONS.md,
+ * "Pack prices: open". A bill's digits stay as they are.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -45,12 +47,13 @@ describe('a price divided out of a pack', () => {
     expect(toCoreEstimate([{ qty: 1, rate: 3.141592653589793 }]).est.lines[0]).toMatchObject({ price: '3.141592653589793' });
   });
 
-  it("a bill keeps the digits the server multiplies", () => {
+  // The server multiplies quantity by price for the bill's GST, refunds and till bills.
+  it('a bill keeps its digits', () => {
     expect(toCoreBill([{ price: 926.5 / 3, quantity: 3, taxRate: 0 }]).bill.lines[0]).toMatchObject({ price: '308.8333333333333' });
     expect(toCoreBill([{ price: 926.5 / 3, quantity: 3, taxRate: 0 }]).bill.lines[0]).not.toHaveProperty('price_per');
   });
 
-  it('20,000 made-up documents: the core always gives what the shop means', () => {
+  it('20,000 made-up documents with packs of whole pieces: the core gives what the shop means', () => {
     const r = rng(20270101); const off = { coreGrand: 0, coreGst: 0, webGrand: 0, webGst: 0 };
     for (let i = 0; i < 20000; i += 1) {
       const lines = Array.from({ length: int(r, 1, 4) }, () => {
