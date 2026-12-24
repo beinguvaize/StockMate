@@ -134,7 +134,7 @@ function runs(seed, count, make, map, compare, judge, fn) {
     const m = make(r); const mapped = map(m); const c = compare(m, mapped);
     const k = c.status === 'different' ? c.cls : c.status;
     n[k] = (n[k] || 0) + 1;
-    if (!['same', 'gst-reversed-above-credit', 'gst-bills-rounded'].includes(k)) { odd.push(c); continue; }
+    if (!['same', 'gst-bills-rounded'].includes(k)) { odd.push(c); continue; }
     if (core[fn](JSON.stringify(mapped.input)) !== judge(m)) coreWrong += 1;
   }
   expect(odd.slice(0, 1)).toEqual([]);
@@ -158,11 +158,19 @@ describe('the judge', () => {
 describe('GSTR-3B: the Rust core against the report', () => {
   it('20,000 made-up months', () => { expect(run3b(20270301, 20000)).toEqual({ same: 20000, coreWrong: 0 }); }, 120000);
   it('5,000 where more credit can be reversed than was claimed', () => {
-    const n = run3b(20270302, 5000, { reversals: true });
-    expect(n.coreWrong).toBe(0);
-    expect(n['gst-reversed-above-credit']).toBeGreaterThan(1000);
-    expect(n.same + n['gst-reversed-above-credit']).toBe(5000);
+    expect(run3b(20270302, 5000, { reversals: true })).toEqual({ same: 5000, coreWrong: 0 });
   }, 120000);
+  it('a credit ledger that closes below 0 again (before #607) is unexplained', () => {
+    const r = rng(20270306); let seen = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const m = month(r, { reversals: true }); const p = page3b(m);
+      if (!p.itcLedgerRows.some((row) => row.owed > 0)) continue;
+      const itcLedgerRows = p.itcLedgerRows.map((row) => ({ ...row, closing: row.opening + row.availed - row.reversed - row.utilised }));
+      expect(compareGstr3b(core, map3b(m), { ...p, itcLedgerRows }).cls).toBe('unexplained');
+      seen += 1;
+    }
+    expect(seen).toBeGreaterThan(50);
+  });
   it('a wrong figure is not explained away', () => {
     const m = month(rng(5)); const p = page3b(m);
     const off = (n) => p.itcLedgerRows.map((row, i) => (i === n ? { ...row, closing: row.closing + 0.01 } : row));

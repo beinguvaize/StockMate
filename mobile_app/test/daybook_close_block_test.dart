@@ -1,0 +1,80 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/features/daybook/data/daybook_models.dart';
+import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
+import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart';
+import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+// A day whose refunds or sale cash book could not be read is not complete:
+// it cannot be closed. Made-up figures.
+const today = '2026-12-17';
+
+/// The day, with the read of [failing] answering [status] and [code].
+Future<DayBookLedger> day({String? failing, String code = 'XX000'}) async {
+  final client = SupabaseClient('http://standin.localhost', 'standin-key',
+      httpClient: MockClient((req) async {
+    if (req.url.pathSegments.last == failing) {
+      return http.Response(jsonEncode({'message': 'down', 'code': code}), 400,
+          request: req, headers: {'content-type': 'application/json'});
+    }
+    return http.Response('[]', 200,
+        request: req, headers: {'content-type': 'application/json'});
+  }));
+  addTearDown(client.dispose);
+  return DaybookRepository(client).buildLedger(
+    tenantId: 't1',
+    date: today,
+    dayBookList: [
+      DayBookRecord.fromMap(
+          {'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000}),
+    ],
+  );
+}
+
+void main() {
+  test('a day read in full is complete', () async {
+    expect((await day()).fromCache, false);
+  });
+
+  test('refunds unread: not complete', () async {
+    final l = await day(failing: 'client_refunds');
+    expect([l.fromCache, l.refundsRead], [true, false]);
+  });
+
+  test('the sale cash book unread: not complete', () async {
+    expect((await day(failing: 'account_transactions')).fromCache, true);
+  });
+
+  test('a server with no refunds table has no refunds: complete', () async {
+    expect((await day(failing: 'client_refunds', code: 'PGRST205')).fromCache, false);
+  });
+
+  for (final failing in [null, 'client_refunds', 'account_transactions']) {
+    testWidgets('the lock slide, ${failing ?? 'all'} unread', (tester) async {
+      tester.view.physicalSize = const Size(1200, 6000);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      final ledger = (await tester.runAsync(() => day(failing: failing)))!;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dayBookListProvider.overrideWith((ref) async => const <DayBookRecord>[]),
+          dayLedgerProvider.overrideWith((ref, date) async => ledger),
+        ],
+        child: const MaterialApp(home: DayBookScreen()),
+      ));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(BlSlide), failing == null ? findsOneWidget : findsNothing);
+      expect(find.textContaining('Reconnect to close this day'),
+          failing == null ? findsNothing : findsOneWidget);
+    });
+  }
+}
