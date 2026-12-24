@@ -7,7 +7,7 @@ Do not edit it by hand. It is checked in because the web deploy build has no Rus
 - Source commit: `0d8fa4782eed864172c4d6dce53a11c05597138d` (crate `desktop-rs/core-wasm`, which calls `desktop-rs/core`)
 - Built by: workflow `.github/workflows/rust-core-wasm.yml`, run 51515001346 (see `BUILD_INFO.txt`)
 - Tools: wasm-pack 0.15.2, rustc 1.100.1
-- Size: `bookledger_core_wasm_bg.wasm` 265,913 bytes raw, 110,457 bytes gzip -9 (255,008 raw before `loan_figures`); budget 310,000 / 120,000
+- Size: `bookledger_core_wasm_bg.wasm` 268,001 bytes raw, 112,400 bytes gzip -9 (265,913 / 110,457 before `price_per`); budget 310,000 / 120,000
 
 ## Rebuild
 
@@ -36,7 +36,7 @@ changes and this folder is not rebuilt, or if the file grows past its limit.
 
 `loan_figures(json) -> json`: a loan's instalment, what is still owed, and how the next payment splits into interest and principal (same place). Used only by `../loanShadow.js`.
 
-`estimate_totals(json) -> json`: the totals of a quotation, proforma or challan (same place). Used only by `../estimateShadow.js`.
+`estimate_totals(json) -> json`: the totals of a quotation, proforma or challan (same place). Used only by `../estimateShadow.js`. A price divided out of a pack goes as the pack's `price` and its size, `price_per` (this function only).
 
 `bill_totals(json) -> json`. In: `{ tax_mode, bill_discount_paise, lines: [{ qty_milli, price_e4 | price, line_discount_paise, gst_bp }], delivery_fee?, service_charge_bp? }`.
 Out: `{ ok: true, totals: { subtotal, discount, taxable, gst, cgst, sgst, total, shares[], rate_e4[], delivery, service, by_rate[{ gst_bp, taxable, gst }] } }` with every figure integer paise as a string, or `{ ok: false, error: { code, message } }`.
