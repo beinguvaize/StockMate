@@ -127,6 +127,9 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
     const o = done.outcome;
     const all = o.lines.length;
     const full = o.movedCount === all;
+    // Units an earlier try had moved: nothing was moved for them this time.
+    const before = o.lines.reduce((n, l) => n + (l.already ? l.quantity : 0), 0);
+    const repeated = before > 0 && before === o.movedUnits;
     const retry = unload ? [] : retryItems(o.failed, fromNow);
     const retryLabel = retry.length === 1
       ? (retry[0].quantity < retry[0].asked ? `Load ${retry[0].quantity} ${retry[0].name} instead` : `Try ${retry[0].name} again`)
@@ -140,11 +143,14 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
           <div className="min-w-0 flex-1">
             <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em]">
               {full
-                ? `${vanName} ${unload ? 'unloaded' : 'loaded'} · ${plural(o.movedUnits, 'unit')}`
-                : `${o.movedCount} of ${plural(all, 'product')} ${unload ? 'unloaded' : 'loaded'} · ${plural(o.movedUnits, 'unit')}`}
+                ? `${vanName} ${repeated ? 'was already ' : ''}${unload ? 'unloaded' : 'loaded'} · ${plural(o.movedUnits, 'unit')}`
+                : `${o.movedCount} of ${plural(all, 'product')} ${repeated ? 'already ' : ''}${unload ? 'unloaded' : 'loaded'} · ${plural(o.movedUnits, 'unit')}`}
+              {before > 0 && !repeated && ` (${before} already ${unload ? 'unloaded' : 'loaded'} before)`}
             </h3>
             <p className={cn('mt-0.5 text-[13px]', full ? 'text-good-text' : 'text-amber-text')}>
-              {full
+              {full && repeated
+                ? 'Nothing was moved this time.'
+                : full
                 ? `${plural(all, 'product')} moved ${unload ? `from ${vanPlate || vanName} back to the warehouse` : `from the warehouse to ${vanPlate || vanName}`}`
                 : [o.failed.length > 0 && `${o.failed.map((l) => l.name).join(', ')} did not move.`,
                   o.unconfirmed.length > 0 && `${o.unconfirmed.map((l) => l.name).join(', ')} could not be confirmed. Send it again: what already moved is not moved twice.`].filter(Boolean).join(' ')}

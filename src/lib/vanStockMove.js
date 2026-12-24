@@ -7,7 +7,10 @@ import { BUSY_MOVE, BUSY_RESEND, isBusyRefusal, plainReason } from './transferRe
 const STORE = 'stockMoves';
 let spare = {};   // when the browser refuses storage
 const readMoves = () => {
-  try { return JSON.parse(sessionStorage.getItem(STORE)) || {}; } catch { return spare; }
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(STORE));
+    return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};   // damaged: start empty
+  } catch { return spare; }
 };
 const writeMoves = (all) => {
   spare = all;
@@ -20,8 +23,9 @@ export const isUnconfirmedMove = (tenantId, move) => !!readMoves()[moveName(tena
 
 /**
  * The id to send a move with: the same as last time until the server confirms
- * it. Sending a different move of the same product (another place or quantity)
- * gives the old one up.
+ * that exact move. Nothing else gives it up: other moves of the product (another
+ * place or quantity) leave it, or sending it again later would move it twice.
+ * An old id costs at most one press that says it had already moved.
  *
  *   id        p_op_id
  *   wasLost   an earlier try got no answer
@@ -31,9 +35,6 @@ export const isUnconfirmedMove = (tenantId, move) => !!readMoves()[moveName(tena
 export function openMove(keys, tenantId, move) {
   const name = moveName(tenantId, move);
   const all = readMoves();
-  for (const other of Object.keys(all)) {
-    if (other !== name && other.startsWith(`${tenantId}|${move.productId}|`)) { delete all[other]; keys.done(other); }
-  }
   const wasLost = !!all[name]?.lost;
   const id = all[name]?.id || keys.take(name);
   all[name] = { id, lost: true };   // until the server answers: a reload may come first

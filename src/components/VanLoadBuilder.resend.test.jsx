@@ -37,5 +37,8 @@ describe.each(['load', 'unload'])('van %s', (mode) => {
     await press('Send again');
     expect(onSubmit.mock.calls[1]).toEqual(onSubmit.mock.calls[0]);
     expect(text()).toContain('It had already moved on the first try, so it was not moved again.');
+    expect(text()).toContain(`Van 1 was already ${mode}ed · 1 unit`);
+    expect(text()).toContain('Nothing was moved this time.');
+    expect(text()).not.toContain(`Van 1 ${mode}ed`);
   });
 });

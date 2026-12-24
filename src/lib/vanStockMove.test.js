@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { moveVanStock } from './vanStockMove';
 import { createResendKeys } from './resendKeys';
 import { transferOutcome } from './vehiclesView';
@@ -8,7 +8,12 @@ const line = (productId, quantity) => ({ productId, quantity, name: productId })
 const keysOf = () => { let n = 0; return createResendKeys(() => `id-${n += 1}`); };
 const move = (rpc, items, keys = keysOf()) => moveVanStock(rpc, keys, { ...base, items });
 
-beforeEach(() => sessionStorage.clear());   // unconfirmed moves are kept there
+// Unconfirmed moves are kept in sessionStorage, which CI's Node does not have.
+beforeEach(() => {
+  const kept = new Map();
+  vi.stubGlobal('sessionStorage', { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)) });
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('moveVanStock', () => {
   it('uses transfer_inventory_atomic, one call per line, each with its own id', async () => {
@@ -78,6 +83,37 @@ describe('a gateway page', () => {
     const out = await move(async () => ({ error: { message: '<html><h1>502 Bad Gateway</h1></html>', status: 502 } }), [line('H', 1)]);
     expect(out.errors).toEqual(['Deduct error (H): The server did not answer.']);
     expect(out.unconfirmed).toEqual(['H']);
+    vi.restoreAllMocks();
+  });
+});
+
+// A server that makes a move once per p_op_id (20270276); `lose` drops the next answer after the move is made.
+const server = () => {
+  const on = {}; const made = new Set(); const state = { lose: false };
+  const rpc = async (_fn, p) => {
+    const fresh = !made.has(p.p_op_id);
+    if (fresh) { made.add(p.p_op_id); on[p.p_to_location_id] = (on[p.p_to_location_id] || 0) + p.p_qty; }
+    if (state.lose) { state.lose = false; return { error: { message: '', status: 504 } }; }
+    return { data: fresh, error: null };
+  };
+  return { on, state, rpc };
+};
+
+describe('an unconfirmed move is never given up', () => {
+  it.each([
+    ['10 to another van in between', { toLocId: 'VAN2', quantity: 10 }, { VAN: 10, VAN2: 10 }],
+    ['12 of it in between', { toLocId: 'VAN', quantity: 12 }, { VAN: 22 }],
+  ])('%s', async (_name, between, totals) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = server(); const keys = keysOf();
+    const send = (toLocId, quantity) => moveVanStock(s.rpc, keys, { ...base, toLocId, items: [line('P', quantity)] });
+    s.state.lose = true;
+    expect((await send('VAN', 10)).unconfirmed).toEqual(['P']);
+    expect((await send(between.toLocId, between.quantity)).already).toBeUndefined();
+    const again = await send('VAN', 10);
+    expect(again.already).toEqual(['P']);
+    expect(transferOutcome([line('P', 10)], { success: true, ...again }).lines[0].already).toBe(true);
+    expect(s.on).toEqual(totals);
     vi.restoreAllMocks();
   });
 });

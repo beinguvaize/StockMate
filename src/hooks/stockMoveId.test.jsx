@@ -35,7 +35,6 @@ const ALREADY = { data: false, status: 200, error: null };
 let dom; let root; let act;
 beforeEach(async () => {
   sent.length = 0;
-  sessionStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -111,16 +110,23 @@ describe('the id outlives the screen', () => {
     expect(b).toBe(a);
   });
 
-  it('another quantity of the product gives the old move up; another product does not', async () => {
+  it('other moves of the product leave the unconfirmed one its id', async () => {
     const go = await mount(useInventory);
     await go(LOST, ten);
-    await go(LOST, (o) => o.transferStock('p2', 'L1', 'L2', 10, {}));
-    await go(LOST, ten);
-    await go(MOVED, (o) => o.transferStock('p1', 'L1', 'L2', 5, {}));
-    await go(MOVED, ten);
-    const [a, , again, , after] = ids();
+    await go(MOVED, (o) => o.transferStock('p1', 'L1', 'L3', 10, {}));
+    await go(MOVED, (o) => o.transferStock('p1', 'L1', 'L2', 12, {}));
+    await go(ALREADY, ten);
+    const [a, , , again] = ids();
     expect(again).toBe(a);
-    expect(after).not.toBe(a);
+  });
+
+  it.each(['5', '"text"', '[1]', 'not json'])('a damaged stored value (%s) is taken as none', async (value) => {
+    sessionStorage.setItem('stockMoves', value);
+    const go = await mount(useInventory);
+    expect((await go(LOST, ten)).error.status).toBe(504);
+    await go(ALREADY, ten);
+    const [a, b] = ids();
+    expect(b).toBe(a);
   });
 });
 
