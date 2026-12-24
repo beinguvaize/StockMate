@@ -167,15 +167,15 @@ export const APP_LOCALE = _appLocale;
 
 export const formatDate = (dateString) => {
   if (!dateString) return 'N/A';
-  // Plain YYYY-MM-DD: treat as wall-clock IST date (no TZ shift).
+  // Plain YYYY-MM-DD is a calendar day: written as it is, through no timezone
+  // (a shop west of UTC used to see the day before).
   const ymd = typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString);
   if (ymd) {
     const [y, m, day] = dateString.split('-').map(Number);
-    // Build UTC timestamp at IST midnight so rendering in IST gives same Y-M-D.
     const d = new Date(Date.UTC(y, m - 1, day));
     return d.toLocaleDateString(_appLocale, {
       year: 'numeric', month: 'short', day: 'numeric',
-      timeZone: _appTimezone
+      timeZone: 'UTC'
     });
   }
   const d = new Date(dateString);
