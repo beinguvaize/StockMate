@@ -104,3 +104,13 @@ export function quantityFrom(parsed, unitPrice) {
   // weighed line cannot carry more precision than the stock it draws down.
   return Math.round((parsed.lineTotal / price) * 1000) / 1000;
 }
+
+/**
+ * What the till asks for a scanned code: the scale label it is, or null.
+ *
+ * A product that carries the whole code is that product, not a weighed piece:
+ * in-store barcodes made before the prefix changed begin with 21, as a scale
+ * label does, and shops have them printed. `byBarcode` is the catalogue's Map.
+ */
+export const scaleLabelOf = (code, byBarcode, format) =>
+  (byBarcode?.has(String(code ?? '').trim()) ? null : parseScaleBarcode(code, format));
