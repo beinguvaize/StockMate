@@ -12,6 +12,8 @@
  *   · the Pay EMI preview splits interest at one month on the outstanding.
  */
 
+import { monthInterest } from './loanInterest';
+
 const num = (v) => Number(v) || 0;
 
 export const ACCOUNT_TYPES = [
@@ -90,7 +92,7 @@ export const accountSubline = (a) => {
  */
 export const emiPreview = (loan, stats, amount) => {
   const amt = num(amount);
-  const interest = Math.round(num(stats?.outstanding) * (num(loan?.loan_rate) / 12 / 100));
+  const interest = monthInterest(stats?.outstanding, loan?.loan_rate);
   const principal = Math.max(0, Math.round(amt) - interest);
   return { amount: amt, interest, principal, foreclose: num(stats?.outstanding) + interest };
 };

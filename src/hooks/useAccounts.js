@@ -5,6 +5,7 @@ import { useOnReconnect } from './useNeedsInternet';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { monthInterest } from '../lib/loanInterest';
 import { usePageRead } from './usePageRead';
 
 // Resolve which account a payment lands in.
@@ -53,12 +54,11 @@ export const emiOf = (principal, annualRatePct, months) => {
 // oldest-first. Returns per-payment interest/principal too (for history).
 export const loanStats = (acc, payments = []) => {
   const P = Number(acc.loan_principal) || 0;
-  const r = (Number(acc.loan_rate) || 0) / 12 / 100;
   const n = Number(acc.loan_tenure_months) || 0;
   const emi = Number(acc.loan_emi) || emiOf(P, acc.loan_rate, n);
   let bal = P, interestPaid = 0, principalPaid = 0;
   const rows = payments.map((p) => {
-    const interest = Math.round(bal * r);
+    const interest = monthInterest(bal, acc.loan_rate);
     const principal = Math.min(Math.round(Number(p.amount) || 0) - interest, Math.round(bal));
     bal -= principal; interestPaid += interest; principalPaid += principal;
     return { ...p, interest, principal: Math.max(0, principal), balanceAfter: Math.max(0, Math.round(bal)) };
@@ -284,9 +284,9 @@ export function useAccounts(tenantId) {
   const payEMI = async ({ loan, fromAccountId, date, amount, mode = 'BANK' }) => {
     const st = loanStats(loan, loanPayments[loan.id] || []);
     if (st.outstanding <= 0) return { error: new Error('Loan already cleared') };
-    const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100)));
+    const interest = monthInterest(st.outstanding, loan.loan_rate);
+    const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + interest);
     if (amt <= 0) return { error: new Error('Enter an amount') };
-    const interest = Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100));
     const principal = Math.max(0, amt - interest);
     const d = date || todayISOInAppTZ();
     const row = {
