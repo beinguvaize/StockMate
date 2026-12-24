@@ -27,6 +27,7 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/inventory_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
@@ -84,9 +85,10 @@ void main() {
     }
   }
 
+  // [van]: product ids loaded on van 'V'.
   // [watchProducts] false: nothing else on screen has loaded the product list.
   Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows,
-      {bool watchProducts = true}) async {
+      {bool watchProducts = true, List<String> van = const []}) async {
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -107,6 +109,10 @@ void main() {
       tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
       posStoresProvider.overrideWith((ref) async => const []),
       topSellingQtyProvider.overrideWith((ref) async => const {}),
+      vanStockProvider.overrideWith((ref, id) => Stream.value([
+            for (final p in van)
+              VanStockItem(productId: p, productName: p, quantity: 5, sellingPrice: 40, locationId: 'L'),
+          ])),
       // No realtime socket: its retry timer outlives the test.
       productsRealtimeSubscriberProvider.overrideWith((ref) {}),
     ]);
@@ -268,6 +274,21 @@ void main() {
     await scan(t, '8901234567894');
     expectBothToChooseFrom();
   });
+
+  // A van lists only what it carries, so a shared code can show one product.
+  // It must not then look like the only one.
+  for (final (what, van, said) in [
+    ('one of two on the van', ['P1'], '2 products have this code. Only 1 is on your van.'),
+    ('neither on the van', ['P3'], '2 products have this code. None is on your van.'),
+    ('both on the van', ['P1', 'P2'], '2 products have this code. Choose one.'),
+  ]) {
+    testWidgets('van sale scan, $what: says how many share the code', (t) async {
+      await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), twins, van: van);
+      await scan(t, '8901234567894');
+      expect(find.text(said), findsOneWidget);
+      expect(find.textContaining('SKU: '), findsNothing);
+    });
+  }
 
   test('the code lookup is kept until the product list changes', () async {
     var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];

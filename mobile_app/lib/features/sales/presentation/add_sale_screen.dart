@@ -340,8 +340,23 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         // Never pick: the search box lists every product on the code.
         _searchController.text = result;
         setState(() => _selectedCategory = null);
+        // A van lists only what it carries: say how many share the code all
+        // the same, or one listed product looks like the only one.
+        var next = 'Choose one.';
+        if (widget.isVanSale) {
+          final onVan = {
+            for (final v in ref.read(vanStockProvider(widget.vehicleId!)).valueOrNull ?? [])
+              if (v.quantity > 0) v.productId,
+          };
+          final listed = hits.where((p) => onVan.contains(p.id)).length;
+          if (listed == 0) {
+            next = 'None is on your van.';
+          } else if (listed < hits.length) {
+            next = 'Only $listed ${listed == 1 ? 'is' : 'are'} on your van.';
+          }
+        }
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${hits.length} products have this code. Choose one.')),
+          SnackBar(content: Text('${hits.length} products have this code. $next')),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(

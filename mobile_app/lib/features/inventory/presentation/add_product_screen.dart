@@ -138,9 +138,8 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     );
   }
 
-  // An in-store code no product on this phone carries already.
-  // Read from the phone's own table: the screen may open before anything has
-  // loaded the product list.
+  // An in-store code no product on this phone carries already. Read from the
+  // phone's own table: the screen may open before anything has loaded the list.
   Future<void> _assignBarcode() async {
     final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
     final products = await ref.read(productRepositoryProvider).getCachedProducts(tenantId: tenantId);
