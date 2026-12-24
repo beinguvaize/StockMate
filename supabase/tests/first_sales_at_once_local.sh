@@ -8,12 +8,15 @@
 # only the columns those touch.
 #
 #   1. the fault: 8 tills, each product's first sale 8 times at once
-#   2. the migration: one line in each, the cost part's md5 the same, grants
+#   2. the migration: one line and the guard in each, the cost part's md5 the same, grants
 #      kept, run twice, stops on a row filed under another shop or a third key
 #   3. 400 made-up sales and dispatches one after another: every row they write
 #      is the same before and after (stock, movements, batches, cost)
 #   4. the race again: no failure, every unit is off the shelf, once
-#   5. undone: both bodies as they were
+#   5. the guard: a balance row under another shop, or none, stops the bill and
+#      nothing is written, for a sale and a dispatch; a service still sells
+#   6. sales and dispatches mixed over the same shelf: stock = start - movements
+#   7. undone: both bodies as they were
 #
 #   supabase/tests/first_sales_at_once_local.sh
 #
@@ -166,10 +169,10 @@ $PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "2. a refused run changed someth
 $PSQL -1 -f "$M" 2> "$DIR/notes"; grep 'one line changed' "$DIR/notes" | sed 's/.*NOTICE: */      /'
 [ "$(grep -c 'one line changed' "$DIR/notes")" = 2 ] || die "2. $(cat "$DIR/notes")"
 $PSQL -c "$DEFS" > "$DIR/defs1"
-[ "$(diff "$DIR/defs0" "$DIR/defs1" | grep '^[<>]' | sed 's/^\([<>]\) */\1 /' | sort | uniq -c | sed 's/^ *//')" = '2 < ON CONFLICT (location_id, product_id, tenant_id) DO NOTHING;
-2 > ON CONFLICT DO NOTHING;' ] || die "2. $(diff "$DIR/defs0" "$DIR/defs1")"
+[ "$(diff "$DIR/defs0" "$DIR/defs1" | grep '^[<>]' | sed 's/^\([<>]\) */\1 /' | sort | uniq -c | sed 's/^ *//')" = "2 < ON CONFLICT (location_id, product_id, tenant_id) DO NOTHING;
+$({ echo '> ON CONFLICT DO NOTHING;'; sed -n '/c_guard constant/,/\$guard\$;/p' "$M" | sed '1d; s/\$guard\$;//; s/^ */> /'; } | sort | sed 's/^/2 /')" ] || die "2. $(diff "$DIR/defs0" "$DIR/defs1")"
 $PSQL -1 -f "$M" 2>/dev/null; $PSQL -c "$DEFS" | cmp -s - "$DIR/defs1" || die "2. the second run changed something"
-echo "ok 2  one line in each function and nothing else, grants kept; run twice; stops on a row of another shop and on a third key"
+echo "ok 2  one line and the guard in each function and nothing else, grants kept; run twice; stops on a row of another shop and on a third key"
 
 $PSQL -f "$DIR/run.sql" > "$DIR/after"
 cmp "$DIR/before" "$DIR/after" || die "3. $(diff "$DIR/before" "$DIR/after" | head)"
@@ -186,7 +189,43 @@ $PSQL -c "CALL set_race('sale')" -c "INSERT INTO inventory_balances (location_id
 [ "$($PSQL -c "SELECT count(*) FROM products WHERE stock = 92 AND id <> 'R0'")" = 1000 ] || die "4. units not taken once each"
 echo "ok 4  after: 3 x 8,000 first sales and 3 x 8,000 dispatches at once, none failed; every movement, batch and cost there once"
 
+# the guard: P1's row at the warehouse filed under another shop, or none
+STATE="SELECT (SELECT count(*) FROM sales), (SELECT count(*) FROM movement_log), (SELECT count(*) FROM sale_batch_consumption), (SELECT sum(qty_remaining) FROM product_batches), (SELECT count(*) FROM sales WHERE fulfillment_status = 'PENDING_DISPATCH')"
+$PSQL -f "$DIR/run.sql" > /dev/null
+$PSQL -c "SELECT sale('GD', '[{\"id\":\"P2\",\"quantity\":1,\"name\":\"two\"},{\"id\":\"P1\",\"quantity\":1,\"name\":\"one\"}]', 'DELIVERY')" > /dev/null
+for whose in "gen_random_uuid()" NULL; do
+  $PSQL -c "UPDATE inventory_balances SET tenant_id = $whose WHERE product_id = 'P1' AND location_id = w()"
+  $PSQL -c "$STATE" > "$DIR/s0"
+  for q in "SELECT sale('G1', '[{\"id\":\"P2\",\"quantity\":1,\"name\":\"two\"},{\"id\":\"P1\",\"quantity\":1,\"name\":\"one\"}]')" "SELECT dispatch_sale('GD', u())"; do
+    $PSQL -c "$q" > "$DIR/err" 2>&1 && die "5. it went through: $q"
+    grep -q 'stock record of one at this place is filed under another shop' "$DIR/err" || die "5. $(cat "$DIR/err")"
+  done
+  $PSQL -c "$STATE" | cmp -s - "$DIR/s0" || die "5. a refused bill wrote something"
+done
+$PSQL -c "UPDATE inventory_balances SET tenant_id = t() WHERE product_id = 'P1'" -c "SELECT sale('G1', '[{\"id\":\"P1\",\"quantity\":1,\"name\":\"one\"}]')" -c "SELECT dispatch_sale('GD', u())" > /dev/null
+{ cat "$REF/skip_stock_rows_for_services.sql"; echo ';'; } | $PSQL
+$PSQL -c "CREATE TRIGGER trg_skip_service_balance BEFORE INSERT ON inventory_balances FOR EACH ROW EXECUTE FUNCTION skip_stock_rows_for_services()" \
+  -c "INSERT INTO products (id, tenant_id, name, \"costPrice\", product_type) VALUES ('SV', t(), 'service', 0, 'SERVICE')" \
+  -c "SELECT sale('G2', '[{\"id\":\"SV\",\"quantity\":1,\"name\":\"service\"}]')" > /dev/null
+[ "$($PSQL -c "SELECT count(*) FROM inventory_balances WHERE product_id = 'SV'")" = 0 ] || die "5. a service got a balance row"
+$PSQL -c "DROP TRIGGER trg_skip_service_balance ON inventory_balances"
+echo "ok 5  the guard: a row under another shop or none stops a sale and a dispatch, nothing written; the honest ones and a service go through"
+
+# mixed: 900 products, 4 sales and 4 dispatches of each, 100 on the shelf of every second one
+cat > "$DIR/turn.sql" <<'SQL'
+SELECT nextval('turn') AS n \gset
+SELECT CASE WHEN :n % 2 = 0 THEN sale('S' || :n, jsonb_build_array(jsonb_build_object('id', 'R' || (:n / 8), 'quantity', 1, 'name', 'x'))) END, CASE WHEN :n % 2 = 1 THEN dispatch_sale('D' || :n, u()) END;
+SQL
+$PSQL -c "CALL set_race('dispatch')" -c "INSERT INTO inventory_balances (location_id, product_id, tenant_id, quantity) SELECT w(), id, t(), 100 FROM products WHERE right(id, 1)::int % 2 = 0"
+"$BIN/pgbench" -n -c 8 -j 4 -t 900 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 || die "6. $(tail -5 "$DIR/bench")"
+[ "$($PSQL -c "SELECT count(*), sum(quantity) FROM movement_log WHERE type = 'OUT'")" = '7200|7200' ] || die "6. movements"
+BAD="SELECT count(*) FROM products p LEFT JOIN inventory_balances b ON b.product_id = p.id WHERE substr(p.id, 2)::int BETWEEN 1 AND 900
+  AND (b.quantity IS DISTINCT FROM CASE WHEN right(p.id, 1)::int % 2 = 0 THEN 92 ELSE 0 END OR p.stock <> b.quantity
+    OR (SELECT count(*) FROM movement_log m WHERE m.product_id = p.id) <> 8 OR (SELECT sum(qty_remaining) FROM product_batches x WHERE x.product_id = p.id) <> 92)"
+[ "$($PSQL -c "$BAD")" = 0 ] || die "6. $($PSQL -c "$BAD") products are off"
+echo "ok 6  7,200 sales and dispatches mixed at once: none failed; every bill line moved once, stock = start - movements"
+
 $PSQL -1 -f "$HERE/first_sales_at_once_undo.sql"
-$PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "5. undo is not exact"
-echo "ok 5  undone exactly"
+$PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "7. undo is not exact"
+echo "ok 7  undone exactly"
 echo "ALL OK"
