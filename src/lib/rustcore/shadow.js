@@ -144,7 +144,10 @@ export function toCoreBill(cart, { taxMode = 'EXCLUSIVE', deliveryFee = 0, servi
     const bp = exactScaled(item?.taxRate ?? 0, 100);
     if (qty == null || qty <= 0) return { skip: 'quantity' };
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
-    const priceE4 = exactScaled(item?.price ?? 0, 10000);
+    // Up to 4 decimals go as an integer. Anything longer goes as text, even a hair
+    // off a short price (67.94500000000001): the server keeps the price as sent,
+    // and that hair decides which way an exact half paisa rounds.
+    const priceE4 = /\.\d{5,}|e/.test(String(Number(item?.price ?? 0))) ? null : exactScaled(item?.price ?? 0, 10000);
     if (priceE4 != null) {
       if (priceE4 < 0) return { skip: 'price' };
       out.push({ qty_milli: qty, price_e4: priceE4, line_discount_paise: 0, gst_bp: bp });
