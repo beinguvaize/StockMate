@@ -11,7 +11,7 @@
 import { shadowEnabled, corePrice, exactScaled, runShadow, coreUsable } from './shadow';
 import { browserStorage } from './flag';
 
-const paise = (n) => Math.round(Number((Number(n) || 0).toFixed(2)) * 100) || 0;
+export const paise = (n) => Math.round(Number((Number(n) || 0).toFixed(2)) * 100) || 0;
 
 /** A typed amount as plain decimal text, undefined for nothing, null if the core cannot take it. */
 function typed(v, maxIntDigits) {
@@ -78,7 +78,7 @@ export function compareEstimate(core, doc, saved) {
 }
 
 /** A paisa here and there, or a whole rupee because the sum sat on 50 paise. */
-function classOf(fields, web, rust) {
+export function classOf(fields, web, rust) {
   const off = (k) => Math.abs(web[k] - rust[k]);
   if (fields.every((k) => off(k) <= 1)) return 'float-half-paisa';
   const rupee = ['grand', 'round_off', 'total'];
@@ -87,15 +87,19 @@ function classOf(fields, web, rust) {
   return 'unexplained';
 }
 
-/** Fire and forget, when a document is saved (CreateDocument). */
-export function shadowEstimate(tenantId, doc, saved, deps = {}) {
+/**
+ * Fire and forget, when a document is saved (CreateDocument). `where` is
+ * 'sales-invoice' for a sales invoice: today its total is worked out by the
+ * same rule as a quotation's. (#503 changes that rule; this call goes with it.)
+ */
+export function shadowEstimate(tenantId, doc, saved, deps = {}, where = 'estimate') {
   try {
     const storage = 'storage' in deps ? deps.storage : browserStorage();
     if (!coreUsable() || !shadowEnabled(tenantId, storage)) return Promise.resolve({ status: 'off' });
     // Copied now: numbers only, no names, no product ids.
     const d = { ...doc, lines: (doc?.lines || []).map((l) => ({ qty: l?.qty, rate: l?.rate, disc: l?.disc, taxRate: l?.taxRate })) };
     const mapped = toCoreEstimate(d.lines, d);
-    return runShadow('estimate', storage, deps, mapped.est || mapped, (core) => compareEstimate(core, d, saved));
+    return runShadow(where, storage, deps, mapped.est || mapped, (core) => compareEstimate(core, d, saved));
   } catch {
     return Promise.resolve({ status: 'failed' });
   }

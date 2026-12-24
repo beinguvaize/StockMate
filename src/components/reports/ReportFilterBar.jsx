@@ -4,6 +4,23 @@ import {
   Check, ArrowRight, RotateCcw, Share2, FileText,
   FileSpreadsheet, Printer
 } from 'lucide-react';
+import { todayISOInAppTZ } from '../../lib/utils';
+import { addDays } from '../../lib/dashboardFigures';
+
+/** The whole day, week (from Monday), month, quarter or year `today` (YYYY-MM-DD) is in. */
+const wholePeriod = (id, today) => {
+  const [year, month] = today.split('-').map(Number);
+  const first = (m) => `${year + Math.floor((m - 1) / 12)}-${String(((m - 1) % 12) + 1).padStart(2, '0')}-01`;
+  const months = (from, count) => ({ start: first(from), end: addDays(first(from + count), -1) });
+  if (id === 'WEEK') {
+    const monday = addDays(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7));
+    return { start: monday, end: addDays(monday, 6) };
+  }
+  if (id === 'MONTH') return months(month, 1);
+  if (id === 'QUARTER') return months(Math.floor((month - 1) / 3) * 3 + 1, 3);
+  if (id === 'YEAR') return months(1, 12);
+  return { start: today, end: today };
+};
 
 /**
  * ReportFilterBar Component
@@ -46,37 +63,7 @@ const ReportFilterBar = ({
     }
     
     setShowCustomDate(false);
-    const now = new Date();
-    let start = new Date();
-    let end = new Date();
-
-    start.setHours(0,0,0,0);
-    end.setHours(23,59,59,999);
-
-    if (presetId === 'WEEK') {
-      const day = now.getDay() || 7; 
-      start.setDate(now.getDate() - day + 1);
-      end.setDate(start.getDate() + 6);
-    } else if (presetId === 'MONTH') {
-      start = new Date(now.getFullYear(), now.getMonth(), 1);
-      end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-    } else if (presetId === 'QUARTER') {
-      const q = Math.floor(now.getMonth() / 3);
-      start = new Date(now.getFullYear(), q * 3, 1);
-      end = new Date(now.getFullYear(), (q + 1) * 3, 0);
-    } else if (presetId === 'YEAR') {
-      start = new Date(now.getFullYear(), 0, 1);
-      end = new Date(now.getFullYear(), 11, 31);
-    }
-
-    setFilters(prev => ({ 
-      ...prev, 
-      datePreset: presetId,
-      dateRange: { 
-        start: start.toISOString().split('T')[0], 
-        end: end.toISOString().split('T')[0] 
-      } 
-    }));
+    setFilters(prev => ({ ...prev, datePreset: presetId, dateRange: wholePeriod(presetId, todayISOInAppTZ()) }));
   };
 
   const clearAllFilters = () => {

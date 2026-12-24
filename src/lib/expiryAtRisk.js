@@ -11,22 +11,20 @@
  *   this shop's batches (tenant filtered explicitly: a global admin's RLS sees
  *   every shop), with an expiry date, stock left (qty_remaining > 0), and an
  *   expiry on or before 30 days from now. "Expired" is the part dated before
- *   today. Both dates are the UTC calendar date, as both readers used.
+ *   today. Both dates are the shop's calendar day: the UTC
+ *   one is the day before until 05:30 in India.
  *
  * Paged (fetchAllPages): the card's read was a bare select, so past 1,000
  * at-risk batches its counts stopped short of the bell's exact counts.
  */
 import { supabase } from './supabase';
 import { fetchAllPages } from './fetchAllPages';
-
-const DAY_MS = 86400000;
+import { addDays, ymdOf } from './dashboardFigures';
 
 /** The two dates the read and the split use, from one clock reading. */
 export function expiryDates(now = Date.now()) {
-  return {
-    today: new Date(now).toISOString().slice(0, 10),
-    in30: new Date(now + 30 * DAY_MS).toISOString().slice(0, 10),
-  };
+  const today = ymdOf(new Date(now).toISOString());
+  return { today, in30: addDays(today, 30) };
 }
 
 /** The read: rows of at-risk batches, every page. */
