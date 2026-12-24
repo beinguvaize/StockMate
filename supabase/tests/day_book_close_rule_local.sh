@@ -224,6 +224,17 @@ P=$(page 2026-02-11);  opening 2026-02-11 g3 40;  B=$(snap)
 refused "$(close 2026-02-11 g4 40 30 30 "$P")" DAY_CHANGED
 is "5. nothing written (opened meanwhile)" "$(snap)" "$B"
 is "5. a day nobody opened, read again" "$(close 2026-02-12 g2 40 40 40 "$(page 2026-02-12)") $(day 2026-02-12)" "difference none 40|40|t|40|0"
+# the opening is carried from the last closed day, and an earlier day is closed meanwhile (days with no entries)
+q "INSERT INTO day_book (id, tenant_id, date, is_closed, closing_balance) VALUES ('far', $T, '2026-03-10', true, 50)"
+P=$(page 2026-03-13);  close 2026-03-11 i1 50 50 45 "$(page 2026-03-11)" > /dev/null;  B=$(snap)
+refused "$(close 2026-03-13 i2 50 50 45 "$P")" DAY_CHANGED
+is "5. nothing written (a day between closed)" "$(snap)" "$B"
+is "5. read again (a day between closed)" "$(close 2026-03-13 i3 45 45 45 "$(page 2026-03-13)")" "difference none"
+P=$(page 2025-12-13);  close 2025-12-10 i4 0 80 NULL "$(page 2025-12-10)" > /dev/null;  B=$(snap)
+refused "$(close 2025-12-13 i5 0 0 80 "$P")" DAY_CHANGED
+is "5. nothing written (the first close ever)" "$(snap)" "$B"
+q "INSERT INTO expenses (id, tenant_id, date, amount) VALUES ('E9', $T, '2026-03-20', 20)";  P=$(page 2026-03-20);  q "UPDATE expenses SET amount = 20.00 WHERE id = 'E9'"
+is "5. 20 and 20.00" "$(page 2026-03-20)" "$P"
 # a count saved earlier, and a close that sends none
 for d in 15 16 17; do opening "2026-02-$d" "k$d" 500;  as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-$d', 'n$d', p_opening => 500, p_closing => 500, p_physical => 510)" > /dev/null; done
 is "5. the saved count is the count" "$(close 2026-02-15 h1 500 520 NULL "$(page 2026-02-15)") $(day 2026-02-15) $(posted 2026-02-15)" "difference -10 500|520|t|510|-10 1:-10"

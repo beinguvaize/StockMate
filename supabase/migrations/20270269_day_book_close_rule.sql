@@ -58,7 +58,7 @@ SET LOCAL lock_timeout = '10s';
 -- What a day's cash figures are made of, as one short text: it is another one as soon as
 -- a row is added, removed or changed. The opening the page read is in it, or that there was
 -- none: the page then shows one carried from the last closed day over every day since, so
--- that closing and those days are in it too.
+-- that closing and those days are in it too. 20 and 20.00 are the same amount.
 CREATE OR REPLACE FUNCTION public.day_book_stamp(
   p_tenant_id   uuid,
   p_date        date,
@@ -89,26 +89,26 @@ BEGIN
   END IF;
   RETURN (SELECT md5(string_agg(x, E'\n' ORDER BY x COLLATE "C")) FROM (
     SELECT CASE WHEN v_open
-             THEN (SELECT jsonb_build_array('opened', opening_balance)::text FROM public.day_book
+             THEN (SELECT jsonb_build_array('opened', trim_scale(opening_balance))::text FROM public.day_book
                     WHERE tenant_id = p_tenant_id AND date = v_to AND location_id = v_loc)
-             ELSE jsonb_build_array('not opened', v_last.id, v_last.closing_balance, v_last.physical_cash)::text END
+             ELSE jsonb_build_array('not opened', v_last.date, trim_scale(v_last.closing_balance), trim_scale(v_last.physical_cash))::text END
     UNION ALL
-    SELECT jsonb_build_array('sale', id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", location_id)::text
+    SELECT jsonb_build_array('sale', id, date, trim_scale("totalAmount"), trim_scale("paidAmount"), "paymentMethod", "paymentStatus", location_id)::text
       FROM public.sales WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
     UNION ALL
-    SELECT jsonb_build_array('expense', id, date, amount, payment_method, location_id)::text
+    SELECT jsonb_build_array('expense', id, date, trim_scale(amount), payment_method, location_id)::text
       FROM public.expenses WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
     UNION ALL
-    SELECT jsonb_build_array('purchase', id, date, total_amount, payment_type)::text
+    SELECT jsonb_build_array('purchase', id, date, trim_scale(total_amount), payment_type)::text
       FROM public.purchases WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
     UNION ALL
-    SELECT jsonb_build_array('client payment', id, date, amount, payment_method)::text
+    SELECT jsonb_build_array('client payment', id, date, trim_scale(amount), payment_method)::text
       FROM public.client_payments WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
     UNION ALL
-    SELECT jsonb_build_array('supplier payment', id, date, amount, payment_method)::text
+    SELECT jsonb_build_array('supplier payment', id, date, trim_scale(amount), payment_method)::text
       FROM public.supplier_payments WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND deleted_at IS NULL
     UNION ALL
-    SELECT jsonb_build_array('cash book', id, date, direction, amount, mode, ref_type, ref_id, note, location_id)::text
+    SELECT jsonb_build_array('cash book', id, date, direction, trim_scale(amount), mode, ref_type, ref_id, note, location_id)::text
       FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date AND ref_type IN ('SALE', 'CLIENT_REFUND')
   ) y(x));
 END;
