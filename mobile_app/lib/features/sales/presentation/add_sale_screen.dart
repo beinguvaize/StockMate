@@ -12,6 +12,8 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
@@ -291,6 +293,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
 
   double get _subtotal => _cart.fold(0, (s, c) => s + c.lineTotal);
 
+  /// The bill as checkout charges it (saleTotals: GST on top for an EXCLUSIVE
+  /// shop), before any discount: the discount is only typed at checkout. The
+  /// New-sale strip uses this so it agrees with checkout's "after" figure.
+  /// Read only from build: watched, so the strip follows the shop's tax mode
+  /// once the profile loads.
+  double get _billTotal => saleTotals(
+          _cart, ref.watch(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
+      .net;
+
   // ── Product detail sheet ──────────────────────────────────────────────────
 
   void _showProductDetail(Product p) {
@@ -534,8 +545,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         return m;
       }).toList();
 
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+      final now = phoneNow();
+      // Dated by the shop's day, as the web does, whatever zone the phone is in.
+      final dateStr = todayIst(now);
 
       final pm = paymentMethod == 'CREDIT_SALE' ? 'CREDIT' : paymentMethod;
       // UPI sales start as PENDING — the QR sheet's "Payment Received"
@@ -935,6 +947,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     ],
                   ),
                 ),
+                // What the client owes now and with this bill (approved
+                // mockup client-balance 3). Walk-in: no strip.
+                if (_selectedClient != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                    child: BlBalanceStrip(
+                      balance: _selectedClient!.outstandingBalance ?? 0,
+                      billTotal: _billTotal,
+                    ),
+                  ),
                 const OfflineSalesBanner(
                   padding: EdgeInsets.fromLTRB(14, 8, 14, 0),
                 ),
@@ -2080,18 +2102,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
-        if (client != null && owes > 0.01)
-          Container(
-            margin: const EdgeInsets.only(top: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-                color: const Color(0xFFFFF8E1),
-                borderRadius: BorderRadius.circular(12)),
-            child: Text(
-                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit))}',
-                style: Bl.inter(11.5,
-                    w: FontWeight.w500, c: const Color(0xFF6B4E00))),
-          ),
         _label('Basket summary'),
         for (final item in _localCart) _basketRow(item),
         _label('Payment method'),
@@ -2204,7 +2214,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ),
           ],
         ),
-        if (_effectivePaid != null && diff != 0)
+        // For a named client the Client account block below says where the
+        // rest goes; "Balance to credit" stays only for a walk-in.
+        if (_effectivePaid != null && diff != 0 && !(client != null && diff < 0))
           Container(
             margin: const EdgeInsets.only(top: 8),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2267,6 +2279,23 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
+        // Client account (approved mockup client-balance 5): owes now,
+        // + this bill, - paying now, = after. "After" is owedWithThisBill,
+        // the figure this sheet already showed; paying now is what it
+        // counts as paid, at most the bill. Any named client; none for walk-in.
+        if (client != null) ...[
+          const SizedBox(height: 10),
+          BlClientAccount(
+            owes: owes,
+            bill: _netTotal,
+            paying: (_effectivePaid == null
+                    ? (credit ? 0.0 : _netTotal)
+                    : _effectivePaid!.clamp(0.0, double.infinity))
+                .clamp(0.0, _netTotal < 0 ? 0.0 : _netTotal)
+                .toDouble(),
+            after: owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit),
+          ),
+        ],
         const SizedBox(height: 12),
         ValueListenableBuilder<(SaveStatus, String?)>(
           valueListenable: widget.saveState,
@@ -3001,7 +3030,7 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final container = ProviderScope.containerOf(context);
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
-      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final today = todayIst();
       final paymentId = _payId.forAction(
           '${widget.client!.id}|$amount|$_collectMethod|$today');
       final resend = _payId.sentBefore;

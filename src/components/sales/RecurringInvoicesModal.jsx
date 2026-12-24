@@ -7,6 +7,7 @@ import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import WriteFailure from '../invoices/WriteFailure';
 import { formatShortDateTime } from '../../lib/utils';
+import { withStatus } from '../../lib/serverReach';
 
 // Recurring invoices manager — templates auto-generate invoices nightly
 // (generate_due_recurring_invoices RPC via the recurring cron workflow).
@@ -78,7 +79,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
     if (!client) { setErr('Pick a client.'); return; }
     if (!validLines.length) { setErr('Add at least one line with name, qty and rate.'); return; }
     setBusy(true);
-    const { error } = await supabase.from('recurring_invoice_templates').insert({
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates').insert({
       tenant_id: tenantId,
       client_id: client.id,
       client_name: client.name,
@@ -89,7 +90,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
       frequency,
       next_run: nextRun,
       active: true,
-    });
+    }));
     setBusy(false);
     if (error) { setErr(error); return; }
     setCreating(false);
@@ -99,15 +100,15 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
 
   const toggleActive = async (t) => {
     setRowErr(null);
-    const { error } = await supabase.from('recurring_invoice_templates')
-      .update({ active: !t.active }).eq('id', t.id);
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates')
+      .update({ active: !t.active }).eq('id', t.id));
     if (error) setRowErr(error);
     load();
   };
   const removeTemplate = async (t) => {
     setRowErr(null);
-    const { error } = await supabase.from('recurring_invoice_templates')
-      .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', t.id);
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates')
+      .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', t.id));
     if (error) setRowErr(error);
     load();
   };

@@ -16,6 +16,9 @@
 --       bcrypt password and the public.users row in the given shop
 --   d3  no SECURITY DEFINER function in public is left without a
 --       search_path, apart from DEV-only functions production does not have
+--   d4  PUBLIC, anon and authenticated hold CREATE on no non-system schema
+--   d5  they hold only SELECT, INSERT, UPDATE, DELETE on tables in public, and
+--       by default on new ones
 
 -- The cost loop of a function body: from 'v_remaining := item.quantity;'
 -- through the 'END IF;' that closes 'IF v_remaining > 0 THEN' (the costPrice
@@ -156,6 +159,32 @@ BEGIN
     RAISE EXCEPTION 'FAIL d3: SECURITY DEFINER without search_path: %', left_over;
   END IF;
   ok := ok || 'd3 no other DEFINER function without search_path'::text;
+
+  -- d4 (20270243): functions with search_path = public are only as safe as the
+  -- right to create in public
+  SELECT string_agg(format('%s: %s', n.nspname, CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END), ', ') INTO left_over
+    FROM pg_namespace n, aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a
+   WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND a.privilege_type = 'CREATE'
+     AND a.grantee IN (0, 'anon'::regrole, 'authenticated'::regrole);
+  IF left_over IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL d4: CREATE on a schema held by %', left_over;
+  END IF;
+  ok := ok || 'd4 no schema gives CREATE to PUBLIC, anon or authenticated'::text;
+
+  -- d5 (20270244): row security does not cover TRUNCATE. Default privileges of
+  -- supabase_admin are the vendor's (postgres cannot change them).
+  SELECT string_agg(DISTINCT x, ', ') INTO left_over FROM (
+    SELECT c.relname::text FROM pg_class c, aclexplode(c.relacl) a
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+       AND a.grantee IN (0, 'anon'::regrole, 'authenticated'::regrole) AND a.privilege_type IN ('TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN')
+    UNION ALL
+    SELECT 'default privileges of ' || d.defaclrole::regrole FROM pg_default_acl d, aclexplode(d.defaclacl) a
+     WHERE d.defaclrole <> to_regrole('supabase_admin') AND d.defaclnamespace IN (0, 'public'::regnamespace) AND d.defaclobjtype = 'r'
+       AND a.grantee IN (0, 'anon'::regrole, 'authenticated'::regrole) AND a.privilege_type IN ('TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN')) y(x);
+  IF left_over IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL d5: PUBLIC, anon or authenticated may truncate, reference, add triggers to or maintain: %', left(left_over, 400);
+  END IF;
+  ok := ok || 'd5 no TRUNCATE, REFERENCES, TRIGGER, MAINTAIN for PUBLIC, anon or authenticated in public'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back, % checks): %', cardinality(ok), array_to_string(ok, ' || ');
 END

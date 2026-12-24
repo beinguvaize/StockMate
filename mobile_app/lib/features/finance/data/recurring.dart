@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
+
 // Recurring expenses: how a template is described and how a new one is set up.
 //
 // This is the Dart side of a shared contract. The web side is
@@ -156,7 +158,7 @@ String scheduleLine(Map<String, dynamic> t) {
 /// Today's date in IST as 'YYYY-MM-DD' -- the shop's day, whatever the
 /// phone's own time zone.
 String todayIst([DateTime? now]) {
-  final ist = (now ?? DateTime.now()).toUtc().add(const Duration(hours: 5, minutes: 30));
+  final ist = (now ?? phoneNow()).toUtc().add(const Duration(hours: 5, minutes: 30));
   return '${ist.year.toString().padLeft(4, '0')}-'
       '${ist.month.toString().padLeft(2, '0')}-'
       '${ist.day.toString().padLeft(2, '0')}';

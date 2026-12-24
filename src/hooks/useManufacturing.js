@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
+import { withStatus } from '../lib/serverReach';
 
 /** PostgREST's answer when an RPC is not on this database yet. */
 export const isMissingFunction = (error) =>
@@ -55,9 +56,9 @@ export function useManufacturing(tenantId) {
   // ── BOM ─────────────────────────────────────────────────────────────
   const createBom = async ({ finishedProductId, name, outputQty, components }) => {
     try {
-      const { data: bom, error } = await supabase.from('bom')
+      const { data: bom, error } = withStatus(await supabase.from('bom')
         .insert({ tenant_id: tenantId, finished_product_id: finishedProductId, name, output_qty: outputQty })
-        .select().single();
+        .select().single());
       if (error) return { success: false, error };
       const rows = (components || [])
         .filter(c => c.productId && Number(c.quantity) > 0)
@@ -67,7 +68,7 @@ export function useManufacturing(tenantId) {
           unit: c.unit === 'SECONDARY' ? 'SECONDARY' : 'BASE',
         }));
       if (rows.length) {
-        const { error: ce } = await supabase.from('bom_components').insert(rows);
+        const { error: ce } = withStatus(await supabase.from('bom_components').insert(rows));
         if (ce) return { success: false, error: ce };
       }
       await fetchAll();
@@ -81,7 +82,7 @@ export function useManufacturing(tenantId) {
   // confirm box can say why. The write itself is unchanged.
   const deleteBom = async (id) => {
     try {
-      const { error } = await supabase.from('bom').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+      const { error } = withStatus(await supabase.from('bom').update({ deleted_at: new Date().toISOString() }).eq('id', id));
       if (error) return { success: false, error };
       await fetchAll();
       return { success: true };
@@ -93,21 +94,21 @@ export function useManufacturing(tenantId) {
   // ── Production orders ───────────────────────────────────────────────
   const createProductionOrder = async ({ bomId, finishedProductId, qtyProduced, materials, costs, notes, productionDate }) => {
     try {
-      const { data: order, error } = await supabase.from('production_orders')
+      const { data: order, error } = withStatus(await supabase.from('production_orders')
         .insert({
           tenant_id: tenantId, bom_id: bomId || null,
           finished_product_id: finishedProductId,
           qty_produced: Number(qtyProduced), notes: notes || null,
           ...(productionDate ? { production_date: productionDate } : {}),
         })
-        .select().single();
+        .select().single());
       if (error) return { success: false, error };
 
       const matRows = (materials || [])
         .filter(m => m.productId && Number(m.quantity) > 0)
         .map(m => ({ tenant_id: tenantId, production_order_id: order.id, raw_product_id: m.productId, qty_consumed: Number(m.quantity) }));
       if (matRows.length) {
-        const { error: me } = await supabase.from('production_order_materials').insert(matRows);
+        const { error: me } = withStatus(await supabase.from('production_order_materials').insert(matRows));
         if (me) return { success: false, error: me };
       }
 
@@ -115,7 +116,7 @@ export function useManufacturing(tenantId) {
         .filter(c => Number(c.amount) > 0)
         .map(c => ({ tenant_id: tenantId, production_order_id: order.id, cost_type: c.type || 'OTHER', label: c.label || null, amount: Number(c.amount) }));
       if (costRows.length) {
-        const { error: ce } = await supabase.from('production_costs').insert(costRows);
+        const { error: ce } = withStatus(await supabase.from('production_costs').insert(costRows));
         if (ce) return { success: false, error: ce };
       }
 
@@ -128,9 +129,9 @@ export function useManufacturing(tenantId) {
 
   const completeOrder = async (orderId) => {
     try {
-      const { data, error } = await supabase.rpc('complete_production_order', {
+      const { data, error } = withStatus(await supabase.rpc('complete_production_order', {
         p_order_id: orderId, p_tenant_id: tenantId,
-      });
+      }));
       if (error) return { success: false, error };
       if (data?.success === false) return { success: false, error: { message: data.error } };
       await fetchAll();
@@ -142,7 +143,7 @@ export function useManufacturing(tenantId) {
 
   const deleteOrder = async (id) => {
     try {
-      const { error } = await supabase.from('production_orders').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+      const { error } = withStatus(await supabase.from('production_orders').update({ deleted_at: new Date().toISOString() }).eq('id', id));
       if (error) return { success: false, error };
       await fetchAll();
       return { success: true };
@@ -154,8 +155,8 @@ export function useManufacturing(tenantId) {
   // Wastage/yield: set the actual produced qty before completing.
   const setProducedQty = async (id, qty) => {
     try {
-      const { error } = await supabase.from('production_orders')
-        .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId);
+      const { error } = withStatus(await supabase.from('production_orders')
+        .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId));
       if (!error) await fetchAll();
       return { error };
     } catch (e) {
@@ -172,9 +173,9 @@ export function useManufacturing(tenantId) {
   // rescaled), so the edit itself still works.
   const setPlannedQty = async (id, qty) => {
     try {
-      const { data, error } = await supabase.rpc('set_production_order_qty', {
+      const { data, error } = withStatus(await supabase.rpc('set_production_order_qty', {
         p_order_id: id, p_tenant_id: tenantId, p_qty: Number(qty),
-      });
+      }));
       if (error && isMissingFunction(error)) return setProducedQty(id, qty);
       if (error) return { error };
       if (data?.success === false) return { error: { message: data.error } };

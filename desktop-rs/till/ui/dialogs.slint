@@ -273,7 +273,12 @@ export component AboutDialog inherits DialogShell {
     title: @tr("About this till");
     card-width: 460px;
     close => { S.press("Esc"); }
-    UiText { text: @tr("bookledger till · bills are saved on this PC, encrypted. Sending them to the server is not built yet, so they wait on this PC. Products are sample data."); font-size: 13px; color: Tok.ink2; wrap: word-wrap; }
+    UiText {
+        text: S.shop-linked
+            ? @tr("bookledger till · each bill is saved on this PC first, encrypted, then sent to the shop's server in order. Products, prices and customers come from the shop.")
+            : @tr("bookledger till · bills are saved on this PC, encrypted. This till is not linked to a shop yet, so the products are sample data and bills wait on this PC.");
+        font-size: 13px; color: Tok.ink2; wrap: word-wrap;
+    }
     HorizontalLayout { alignment: center; AboutSlint { max-height: 220px; } }
 }
 

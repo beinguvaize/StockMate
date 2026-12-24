@@ -32,6 +32,7 @@ import { hydrateSale, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from './saleL
 import { fetchAllPages } from './fetchAllPages.js';
 import { fetchIdsThenRows } from './fetchIdsThenRows.js';
 import { isTransportFailure } from './writeOutcome.js';
+import { createLateCopyGuard } from './lateCopy.js';
 import { decide } from './syncProbe.js';
 import {
   mergeRecords, advanceWatermark, sinceWatermark, createIdBatcher, createRecentWrites,
@@ -74,6 +75,9 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  *                                         (shared cache), no web probe
  * @param {Function} deps.readCacheThenRevalidate  offline/hookAdapter's, injected
  * @param {{ put: Function, remove: Function }} [deps.cache]  local-first cache merge
+ * @param {(versions: object[]) => Promise<Map>} [deps.billsHeld]  offline/cache's: bills this
+ *                                         device already has whole. Given by a lean
+ *                                         screen (the Dashboard) on a local-first shop
  * @param {() => string} [deps.today]      the shop's calendar day (daily reconcile)
  * @param {object} [deps.owner]            this screen, for the shared read store (web)
  * @param {object} [deps.probe]            lib/syncProbe createProbeBatcher (web): a
@@ -83,7 +87,7 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  */
 export function createSalesStore({
   client, tenantId, lean = false, electron = false,
-  readCacheThenRevalidate, cache = { put: async () => {}, remove: async () => {} },
+  readCacheThenRevalidate, cache = { put: async () => {}, remove: async () => {} }, billsHeld = null,
   today = () => new Date().toISOString().slice(0, 10),
   now = () => Date.now(),
   owner = null, probe = null, learnRestore = async () => false,
@@ -99,6 +103,14 @@ export function createSalesStore({
   const marks = { sales: null, invoices: null, clients: null };
   let lastFullDay = null;
   let fullInflight = null;
+  // Rows this tab made (a bill, its waiting invoice, the client's balance),
+  // numbered. A read that BEGAN before a row was made is older than it: the
+  // device's copy may still show, and the server's answer may leave the bill
+  // out although it has been sent since. { list -> Map(id -> { row, n }) }
+  const made = { clients: new Map(), sales: new Map(), invoices: new Map() };
+  let madeN = 0;
+  const madeSince = (key, n) => [...made[key].values()].filter((m) => m.n > n).map((m) => m.row);
+  const lateCopy = createLateCopyGuard({ enabled: () => electron });
   const recent = createRecentWrites({ now });
   // Rows this tab saved and read back. A full read that STARTED before the save
   // finishes after it without the row; these are put back over it.
@@ -121,6 +133,14 @@ export function createSalesStore({
     const t = now();
     for (const r of rows) if (r?.id) m.set(r.id, { row: r, at: t });
   };
+  // A deleted row is not put back: Refresh used to bring a bill deleted here
+  // back on the list, and into the day's figures, for two minutes.
+  const forgetGone = (table, rows, removedIds = []) => {
+    const m = ownRows.get(table);
+    if (!m) return;
+    for (const r of rows) if (r?.deleted_at) m.delete(r.id);
+    for (const id of removedIds) m.delete(id);
+  };
   const ownFor = (table) => {
     const m = ownRows.get(table);
     if (!m) return [];
@@ -139,6 +159,8 @@ export function createSalesStore({
   /** Merge prepared rows into state. Returns the ids that changed. */
   const apply = ({ sales = [], clients = [], invoices = [], salesReturns = [], removed = {} }) => {
     if (disposed) return;
+    forgetGone('sales', sales, removed.sales);
+    forgetGone('invoices', invoices, removed.invoices);
     const patch = {};
     const s = mergeInto('sales', sales.map(prepSale), { removeIds: removed.sales, compare: byCreatedDesc });
     if (s.changed) patch.sales = s.rows;
@@ -156,6 +178,14 @@ export function createSalesStore({
     if (i.changed) patch.invoices = i.rows;
     const r = mergeInto('salesReturns', salesReturns, { removeIds: removed.salesReturns, compare: byDateDesc });
     if (r.changed) patch.salesReturns = r.rows;
+    // Read from the server meanwhile: that row is the newer one. Gone: forget it.
+    for (const [key, rows] of Object.entries({ sales, clients, invoices })) {
+      for (const row of rows) {
+        const m = made[key].get(row?.id);
+        if (m && row.deleted_at) made[key].delete(row.id); else if (m) m.row = row;
+      }
+      for (const id of removed[key] || []) made[key].delete(id);
+    }
     if (Object.keys(patch).length) set(patch);
   };
 
@@ -201,6 +231,23 @@ export function createSalesStore({
       .order('date', { ascending: false }), { label: 'sales_returns' }),
   };
 
+  // The Dashboard shows no bill's lines, but on a local-first shop its read is
+  // also what keeps them on this device for the Sales page offline. So it asks
+  // for every bill's id and version, and downloads only the bills this device
+  // does not already have whole. Same rows out, same copy kept.
+  const knowsBills = !!(lean && electron && billsHeld);
+  if (knowsBills) {
+    fullQueries.sales = () => fetchIdsThenRows({
+      listIds: () => client.from('sales').select('id, updated_at')
+        .is('deleted_at', null).eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false, nullsFirst: false }),
+      held: billsHeld,
+      readRows: (ids) => client.from('sales').select(saleSelect)
+        .is('deleted_at', null).eq('tenant_id', tenantId).in('id', ids),
+      label: 'sales',
+    });
+  }
+
   const throwIf = (res) => { if (res?.error) throw res.error; return res?.data || []; };
 
   /**
@@ -226,17 +273,24 @@ export function createSalesStore({
     fullInflight = (async () => {
       if (!tenantId) { set({ loading: false }); return; }
       set({ error: null });
-      const replaceSales = (fresh) => {
+      const load = lateCopy.begin();
+      const began = madeN;
+      // The server's answer, and the rows made since this read began that it leaves out.
+      const withMade = (key, show) => (fresh) => show(fresh, madeSince(key, began).filter((o) => !fresh.some((f) => f?.id === o.id)));
+      const replaceSales = (fresh, late = []) => {
         marks.sales = advanceWatermark(null, fresh);
         // Server order as it came; re-sorted only when a just-saved row the
         // read missed has to be put back in.
-        const own = ownFor('sales').filter((o) => !fresh.some((f) => f?.id === o.id));
+        const own = [...ownFor('sales').filter((o) => !fresh.some((f) => f?.id === o.id) && !late.some((l) => l.id === o.id)), ...late];
         const rows = [...own, ...fresh].map(prepSale);
-        set({ sales: own.length ? rows.sort(byCreatedDesc) : rows });
+        const sales = own.length ? rows.sort(byCreatedDesc) : rows;
+        // Looking through this device's bills can let the invoices land first;
+        // they take their lines from their bill all the same.
+        set(knowsBills ? { sales, invoices: hydrateInvoicesFromSales(state.invoices, sales) } : { sales });
       };
-      const replaceInvoices = (fresh) => {
+      const replaceInvoices = (fresh, late = []) => {
         marks.invoices = advanceWatermark(null, fresh);
-        const own = ownFor('invoices').filter((o) => !fresh.some((f) => f?.id === o.id));
+        const own = [...ownFor('invoices').filter((o) => !fresh.some((f) => f?.id === o.id) && !late.some((l) => l.id === o.id)), ...late];
         const rows = hydrateInvoicesFromSales([...own, ...fresh].map(prepInvoice), state.sales);
         set({ invoices: own.length ? rows.sort(byCreatedDescNullsFirst) : rows });
       };
@@ -246,16 +300,28 @@ export function createSalesStore({
       };
       try {
         const [sales, clients, invoices, returns] = await Promise.all([
-          readCacheThenRevalidate('sales', fullQueries.sales, replaceSales, so.sales),
-          readCacheThenRevalidate('clients', fullQueries.clients, replaceClients, so.clients),
-          readCacheThenRevalidate('invoices', fullQueries.invoices, replaceInvoices, so.invoices),
-          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, (fresh) => set({ salesReturns: fresh }), so.sales_returns),
+          readCacheThenRevalidate('sales', fullQueries.sales, load.server('sales', withMade('sales', replaceSales)), so.sales),
+          readCacheThenRevalidate('clients', fullQueries.clients, load.server('clients', replaceClients), so.clients),
+          readCacheThenRevalidate('invoices', fullQueries.invoices, load.server('invoices', withMade('invoices', replaceInvoices)), so.invoices),
+          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, load.server('sales_returns', (fresh) => set({ salesReturns: fresh })), so.sales_returns),
         ]);
         if (disposed) return;
-        replaceSales(sales);
-        replaceClients(clients);
-        replaceInvoices(invoices);
-        set({ salesReturns: returns, stale: null });
+        const shown = {
+          sales: load.copy('sales', replaceSales)(sales),
+          clients: load.copy('clients', replaceClients)(clients),
+          invoices: load.copy('invoices', replaceInvoices)(invoices),
+        };
+        // The server's invoices stay, but may have come before the bills whose
+        // lines they show.
+        if (!shown.invoices) {
+          set({ invoices: hydrateInvoicesFromSales(state.invoices, state.sales) });
+        }
+        load.copy('sales_returns', (rows) => set({ salesReturns: rows }))(returns);
+        for (const key of ['clients', 'sales', 'invoices']) {
+          const late = shown[key] ? madeSince(key, began) : [];
+          if (late.length) mergeLocal(key, late);
+        }
+        set({ stale: null });
         lastFullDay = today();
       } catch (err) {
         console.error('useSales Fetch Error:', err);
@@ -334,6 +400,10 @@ export function createSalesStore({
 
   /** Merge a row this tab built itself (shown until the server's copy lands). */
   const patchLocal = (key, rows) => {
+    if (electron) for (const row of rows) if (row?.id) made[key]?.set(row.id, { row, n: (madeN += 1) });
+    mergeLocal(key, rows);
+  };
+  const mergeLocal = (key, rows) => {
     if (key === 'invoices') {
       const i = mergeInto('invoices', hydrateInvoicesFromSales(rows.map(prepInvoice), state.sales), { compare: byCreatedDescNullsFirst });
       if (i.changed) set({ invoices: i.rows });

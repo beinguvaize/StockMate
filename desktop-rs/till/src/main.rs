@@ -34,12 +34,15 @@
 //! Sample PINs: Anil 1111, Shabna 2222, Owner (supervisor) 9999.
 
 use slint::ComponentHandle;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 use till::app::{Key, Mods, Till};
 use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
+use till::opening::{self, Opening, QUICK};
 use till::secure::{default_dir, open_till_store, KeySource, OpenFail};
-use till::store::MemoryStore;
+use till::store::{MemoryStore, SqlStore};
 use till::TillWindow;
 
 /// Alt+1..4 by PHYSICAL key, before Slint sees the key (from the proof spike, a4_till):
@@ -141,6 +144,11 @@ fn main() {
         std::process::exit(till::chaos::main(n, dir));
     }
 
+    // hidden: --backup-to <folder> and --check-backup <file>, only with --data-dir
+    if let Some(code) = till::backupcli::run(&args, &KeySource::OsStore) {
+        std::process::exit(code);
+    }
+
     let data_dir = match args.iter().position(|a| a == "--data-dir") {
         Some(i) => args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(default_dir),
         None => default_dir(),
@@ -160,32 +168,97 @@ fn main() {
     // One till per data folder: take the folder's lock BEFORE the database is touched.
     // Held until this process ends (the OS lets go of it on a crash too). Another till
     // already on this folder: say so on the blocking screen, never open the file.
-    let instance = till::instance::acquire(&dir);
-    let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_)));
-    if already_open {
-        eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display());
+    let mut instance = till::secure::folder_problem(&dir).map_or_else(|| till::instance::acquire(&dir), Err);
+    let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_) | OpenFail::StillClosing(_)));
+    match &instance {
+        Err(OpenFail::AlreadyOpen(_)) => eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display()),
+        Err(OpenFail::StillClosing(_)) => eprintln!("The till is still closing ({}). Wait a moment and start it again.", dir.display()),
+        _ => {}
     }
-    let opened = match &instance {
-        Ok(_) => open_till_store(&dir, &KeySource::OsStore, clock.now().unix),
+    till::secure::remove_stale_undo_folders();
+    // From the data, once it is open, to a working till.
+    let go_on = {
+        let (dir, clock) = (dir.clone(), clock.clone());
+        move |win: &TillWindow, opened: Result<SqlStore, OpenFail>| {
+            let ui = begin(win, &dir, clock.clone(), opened);
+            install_alt_digit_filter(win, ui.clone());
+            ui
+        }
+    };
+    let ui: Rc<RefCell<Option<Rc<till::ui::Ui>>>> = Rc::default();
+    let mut looking = None;
+    let opening = match &instance {
+        Ok(_) => Opening::start(dir.clone(), KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),
     };
+    let opening = match opening {
+        Err(fail) => {
+            *ui.borrow_mut() = Some(go_on(&win, Err(fail)));
+            None
+        }
+        Ok(o) => match o.wait(QUICK) {
+            Some(opened) => {
+                *ui.borrow_mut() = Some(go_on(&win, opened));
+                None
+            }
+            None => {
+                let (o, ui) = (Rc::new(o), ui.clone());
+                looking = Some(opening::checking(&win, o.clone(), move |win, opened| *ui.borrow_mut() = Some(go_on(win, opened))));
+                Some(o)
+            }
+        },
+    };
+    win.show().expect("show window");
+    win.invoke_refocus();
+    win.run().expect("event loop");
+    // what follows can take a while, and there is no window any more
+    if let Ok(i) = &mut instance {
+        i.closing(&dir);
+    }
+    drop(looking);
+    let ui = ui.borrow_mut().take();
+    match (&ui, opening) {
+        // Closed while the data was being checked: let that end before the process does.
+        (None, Some(o)) => while o.wait(Duration::from_secs(1)).is_none() {},
+        // The window is closed. Let the network thread go before the process exits (the
+        // UI may hold its handle in a cycle and never drop it); see SyncHandle::shutdown.
+        _ => {
+            if let Some(h) = ui.as_ref().and_then(|u| u.sync.as_ref()) {
+                h.shutdown(till::sync::SHUTDOWN_WAIT);
+            }
+        }
+    }
+    drop(instance);
+    if already_open {
+        // the other till keeps running; this copy did nothing
+        std::process::exit(2);
+    }
+}
+
+/// The till on its data, or the screen that says why it cannot open it; and the server link.
+fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened: Result<SqlStore, OpenFail>) -> Rc<till::ui::Ui> {
     let ok = opened.is_ok();
     let mut till = match opened {
         Ok(store) => Till::new(Box::new(store), clock, INR, GST),
         // Never a fresh empty file over one whose key is missing: a blocking message.
         Err(fail) => Till::blocked(fail, Box::new(MemoryStore::sample()), clock, INR, GST),
     };
-    till.demo_keys = cfg!(debug_assertions) || args.iter().any(|a| a == "--demo-keys");
+    till.demo_keys = cfg!(debug_assertions) || std::env::args().any(|a| a == "--demo-keys");
+    if let Some(why) = ok.then(|| till::secure::setup_problem(dir)).flatten() {
+        till.note_setup_file(&why);
+    }
+    till.note_store_problem();
+    till.ask_last_bill();
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
     } else {
-        match till::config::Config::load(&dir) {
+        match till::config::Config::load(dir) {
             Ok(None) => None,
             Ok(Some(cfg)) => {
                 let spec = till::sync::Spec {
                     cfg,
-                    dir: dir.clone(),
+                    dir: dir.to_path_buf(),
                     key: KeySource::OsStore,
                     secrets: till::sync::Secrets::Os,
                     knobs: till::sync::Knobs::till(),
@@ -205,33 +278,50 @@ fn main() {
             }
         }
     };
-    let ui = till::ui::wire_with_sync(&win, till, sync);
-    install_alt_digit_filter(&win, ui.clone());
-    win.show().expect("show window");
-    win.invoke_refocus();
-    win.run().expect("event loop");
-    // The window is closed. Let the network thread go before the process exits (the
-    // UI may hold its handle in a cycle and never drop it); see SyncHandle::shutdown.
-    if let Some(h) = ui.sync.as_ref() {
-        h.shutdown(till::sync::SHUTDOWN_WAIT);
-    }
-    drop(instance);
-    if already_open {
-        // the other till keeps running; this copy did nothing
-        std::process::exit(2);
-    }
+    till::ui::wire_with_sync(win, till, sync)
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.
 fn status(dir: &std::path::Path) -> i32 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     // never make a new till file just to report on it
-    if !dir.join(till::secure::DB_FILE).exists() {
-        println!("data folder: {}\nno till data here yet", dir.display());
-        return 1;
+    match till::secure::has_till(dir, &KeySource::OsStore) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("data folder: {}\nno till data here yet", dir.display());
+            return 1;
+        }
+        Err(f @ (OpenFail::EmptyFile { finished, .. } | OpenFail::MissingFile { finished, .. })) => {
+            let what = if matches!(f, OpenFail::EmptyFile { .. }) { "empty" } else { "missing" };
+            println!("data folder: {}\nthe data file is {what} but this till {} been used before. Do not delete anything. Call support.", dir.display(), if finished { "has" } else { "may have" });
+            if !finished {
+                println!("for support: there is no record that the first setup finished. If an older version was stopped during its very first start, the till was never used.");
+            }
+            return 1;
+        }
+        Err(e) => {
+            println!("data folder: {}\ncannot open the till's file: {e:?}", dir.display());
+            return 1;
+        }
     }
-    let s = match open_till_store(dir, &KeySource::OsStore, now) {
+    // the till may be running; if not, none can start until this is done
+    let alone = till::instance::acquire(dir);
+    let open = if alone.is_ok() { open_till_store } else { till::secure::open_beside_the_till };
+    let s = match open(dir, &KeySource::OsStore, now) {
         Ok(s) => s,
+        Err(OpenFail::NewerFile { file, known, .. }) => {
+            println!("data folder: {}\nthe data was last used by a newer bookledger till (data version {file}; this till knows up to {known}). No data was changed. Install the newer till.", dir.display());
+            return 1;
+        }
+        Err(OpenFail::Behind { printed, has, .. }) => {
+            let ends = if has == till::secure::UNREADABLE { "the last number in the data cannot be read".into() } else { format!("the data ends at {has}") };
+            println!("data folder: {}\ndata is missing: the last number recorded is {printed}, {ends}. Nothing was changed. Do not delete anything, also not the file last-bill. Call support.", dir.display());
+            return 1;
+        }
+        Err(OpenFail::WalNotOurs(_)) => {
+            println!("data folder: {}\ntill.db and till.db-wal do not belong together, or are damaged. Nothing was changed. Do not delete anything. Call support.", dir.display());
+            return 1;
+        }
         Err(e) => {
             println!("data folder: {}\ncannot open the till's file: {e:?}", dir.display());
             return 1;
@@ -243,6 +333,9 @@ fn status(dir: &std::path::Path) -> i32 {
         Err(e) => format!("not usable: {e}"),
     };
     let signed_in = till::sync::secret_store(dir, &till::sync::Secrets::Os).map(|x| matches!(x.load(), Ok(Some(_)))).unwrap_or(false);
+    if let Some(why) = till::secure::setup_problem(dir) {
+        println!("{why}");
+    }
     print!("{}", till::synccheck::status_report(&s, dir, &cfg, signed_in, now));
     0
 }

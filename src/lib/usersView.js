@@ -167,7 +167,7 @@ export const templatesFor = (currentUser) =>
 /**
  * Seats are full when the active logins reach the plan's maxUsers (PLANS in
  * lib/tenancy is the source of truth; -1 is no limit). Unknown plan: not
- * enforced here. The server does not check this yet.
+ * enforced here. The server enforces it too (users trigger, 20270207).
  */
 export function seatsFull(users, plan) {
   const { active, max } = seatNote(users, plan);

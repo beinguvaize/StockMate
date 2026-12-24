@@ -26,7 +26,15 @@
  *   - A caller that brings its own AbortSignal is never shared (it may abort).
  *
  * Every caller gets its own clone of the response, so each can read the body.
+ *
+ * A few read RPCs are POSTed. The ones several screens ask at once
+ * (SHARED_RPC) are shared the same way, their arguments being part of what
+ * "identical" means.
+ *
+ * Reads also pass lib/readLane, which lets the Dashboard's figures go first
+ * while the page opens. A write never does.
  */
+import { laneOf, readLane } from './readLane.js';
 
 const SHARED_HEADERS = ['authorization', 'apikey', 'range', 'prefer', 'accept', 'accept-profile', 'content-profile'];
 
@@ -56,6 +64,10 @@ const methodOf = (input, init) => String(init?.method || (typeof input === 'obje
  */
 const READ_RPC = /\/rest\/v1\/rpc\/(get_[a-z0-9_]*|phone_sync_probe|backup_status)$/i;
 
+/** POSTed reads that change nothing and are asked by more than one screen at once. */
+const SHARED_RPC = /\/rest\/v1\/rpc\/(get_dashboard_kpis|get_pl_ranged|get_account_balances|get_supplier_owed|backup_status)$/;
+const urlOf = (input) => (typeof input === 'string' ? input : input?.url || '');
+
 /** A read that must not invalidate: GET/HEAD, and the read-only RPCs above. */
 export function isRead(input, init) {
   const m = methodOf(input, init);
@@ -64,7 +76,7 @@ export function isRead(input, init) {
   return m === 'POST' && READ_RPC.test(urlStr.split('?')[0]);
 }
 
-export function createRequestShare({ fetchImpl, onWrite = null } = {}) {
+export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane } = {}) {
   let pending = new Map();
   let joined = 0;
   let writing = 0;
@@ -82,12 +94,17 @@ export function createRequestShare({ fetchImpl, onWrite = null } = {}) {
         if (onWrite) onWrite();
       });
     }
-    if (method !== 'GET' || init.signal) return fetchImpl(input, init);
-    const key = requestKey(input, init);
-    if (!key) return fetchImpl(input, init);
+    // A caller that may abort is neither shared nor made to wait.
+    if (init.signal) return fetchImpl(input, init);
+    const send = () => lane.run(laneOf(urlOf(input)), () => fetchImpl(input, init));
+    const rpc = method === 'POST' && typeof init.body === 'string' && SHARED_RPC.test(urlOf(input).split('?')[0]);
+    if (method !== 'GET' && !rpc) return send();
+    const urlKey = requestKey(input, init);
+    if (!urlKey) return send();
+    const key = rpc ? `${urlKey}#${init.body}` : urlKey;
     const hit = pending.get(key);
     if (hit) { joined += 1; return hit.then((r) => r.clone()); }
-    const base = Promise.resolve(fetchImpl(input, init));
+    const base = Promise.resolve(send());
     const map = pending;
     map.set(key, base);
     const done = () => { if (map.get(key) === base) map.delete(key); };
