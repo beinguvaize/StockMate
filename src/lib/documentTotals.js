@@ -46,6 +46,10 @@ export const blankDocLine = (n) => ({
 export const documentFinalTotal = (gst, charges, billDiscount) =>
   Math.max(0, (Number(gst.grandTotal) || 0) + (Number(charges) || 0) - (Number(billDiscount) || 0));
 
+/** discount_total of an estimates row: the lines' discounts and the bill's. */
+export const documentDiscountTotal = (gst, billDiscount) =>
+  Math.round(((Number(gst.discount) || 0) + (Number(billDiscount) || 0)) * 100) / 100;
+
 /** What a sales invoice says was paid now. */
 export const documentPaidNow = (markPaid, finalTotal, received) => (markPaid ? finalTotal : (Number(received) || 0));
 

@@ -9,6 +9,7 @@
  * balance, books or GST return is touched. Nothing in this file writes.
  */
 import { shopDay } from './estimateView';
+import { documentDiscountTotal } from './documentTotals';
 
 /** The stored doc_type. Kept: old rows carry it and the Estimates page reads it. */
 export const INVOICE_ONLY_DOC_TYPE = 'MANUAL_INVOICE';
@@ -46,7 +47,7 @@ export const invoiceOnlyDoc = ({ party = {}, date, businessState, interstate, gs
   place_of_supply: party.state || businessState || null, is_interstate: !!interstate,
   items: gst.items, taxable_amount: gst.taxable, tax_total: gst.totalTax,
   cgst_amount: gst.cgst, sgst_amount: gst.sgst, igst_amount: gst.igst,
-  discount_total: (gst.totalDiscount || 0) + (Number(billDiscount) || 0),
+  discount_total: documentDiscountTotal(gst, billDiscount),
   round_off: gst.roundOff, grand_total: finalTotal, notes: notes || null,
 });
 
