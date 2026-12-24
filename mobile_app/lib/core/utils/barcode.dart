@@ -66,22 +66,25 @@ List<String> _barcodeKeys(String? raw) {
 /// first" would be a different product from one customer to the next.
 ///
 /// Built once for a product list; [find] is then a lookup.
-class ProductCodes {
-  ProductCodes(Iterable<Product> products) {
+class CodeLookup<T> {
+  CodeLookup(Iterable<T> products,
+      {required String? Function(T) barcodeOf, required String? Function(T) skuOf})
+      : _barcodeOf = barcodeOf {
     for (final p in products) {
-      for (final key in _barcodeKeys(p.barcode)) {
+      for (final key in _barcodeKeys(barcodeOf(p))) {
         (_byBarcode[key] ??= []).add(p);
       }
-      final sku = _norm(p.sku);
+      final sku = _norm(skuOf(p));
       if (sku.isNotEmpty) (_bySku[sku] ??= []).add(p);
     }
   }
 
-  final _byBarcode = <String, List<Product>>{};
-  final _bySku = <String, List<Product>>{};
+  final String? Function(T) _barcodeOf;
+  final _byBarcode = <String, List<T>>{};
+  final _bySku = <String, List<T>>{};
 
-  List<Product> find(String code) {
-    final byBarcode = <Product>{for (final key in _barcodeKeys(code)) ...?_byBarcode[key]};
+  List<T> find(String code) {
+    final byBarcode = <T>{for (final key in _barcodeKeys(code)) ...?_byBarcode[key]};
     if (byBarcode.isNotEmpty) return byBarcode.toList();
     final bySku = _bySku[_norm(code)];
     if (bySku != null) return bySku;
@@ -91,8 +94,13 @@ class ProductCodes {
     if (!isValidEan13(text)) return const [];
     final head = text.substring(0, 12);
     return [
-      for (final p in _byBarcode[head] ?? const <Product>[])
-        if (_norm(p.barcode) == head) p,
+      for (final p in _byBarcode[head] ?? <T>[])
+        if (_norm(_barcodeOf(p)) == head) p,
     ];
   }
+}
+
+/// The lookup over the local products table.
+class ProductCodes extends CodeLookup<Product> {
+  ProductCodes(super.products) : super(barcodeOf: (p) => p.barcode, skuOf: (p) => p.sku);
 }
