@@ -48,6 +48,8 @@ export function RowMenu({ label, children, width = 236, trigger }) {
   };
   return (
     <>
+      {/* The ref is handed on, not read: toggle reads it on a click. */}
+      {/* eslint-disable-next-line react-hooks/refs */}
       {trigger ? trigger({ ref: btnRef, onClick: toggle, open: !!pos }) : (
         <button ref={btnRef} type="button" onClick={toggle} aria-label={label} title="More" aria-haspopup="menu" aria-expanded={!!pos}
           className="m-press inline-grid place-items-center w-8 h-7 rounded-xl text-mute hover:bg-well hover:text-ink font-tight text-[15px] font-bold tracking-[2px]">

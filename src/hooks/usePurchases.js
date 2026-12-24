@@ -18,6 +18,7 @@ const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
 import { withStatus } from '../lib/serverReach';
+import { todayISOInAppTZ } from '../lib/utils';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -466,7 +467,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       p_supplier_id:  supplierId,
       p_amount:       Number(amount),
       p_method:       method,
-      p_date:         date || new Date().toISOString().slice(0, 10),
+      p_date:         date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null,
       p_note:         note || null,
     };
@@ -497,7 +498,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const params = {
       p_id: id, p_tenant_id: tenantId, p_supplier_id: supplierId, p_purchase_id: purchaseId,
       p_amount: Number(amount), p_method: method,
-      p_date: date || new Date().toISOString().slice(0, 10),
+      p_date: date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null, p_note: note || null,
     };
     // Desktop offline-first: queue the RPC.
