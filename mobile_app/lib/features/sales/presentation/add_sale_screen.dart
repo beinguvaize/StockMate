@@ -12,6 +12,8 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
@@ -543,8 +545,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         return m;
       }).toList();
 
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+      final now = phoneNow();
+      // Dated by the shop's day, as the web does, whatever zone the phone is in.
+      final dateStr = todayIst(now);
 
       final pm = paymentMethod == 'CREDIT_SALE' ? 'CREDIT' : paymentMethod;
       // UPI sales start as PENDING — the QR sheet's "Payment Received"
@@ -3027,7 +3030,7 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final container = ProviderScope.containerOf(context);
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
-      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final today = todayIst();
       final paymentId = _payId.forAction(
           '${widget.client!.id}|$amount|$_collectMethod|$today');
       final resend = _payId.sentBefore;
