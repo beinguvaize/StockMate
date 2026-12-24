@@ -40,12 +40,16 @@ export function estimateEditBasis(estimate, shopTaxMode) {
   const taxMode = shop === 'NONE' ? 'NONE' : told?.[0] || (byTotals.length === 1 ? byTotals[0] : shop);
   // The goods are a whole rupee amount; its three stored parts are each rounded.
   const goods = Math.round(num(estimate?.taxable_amount) + num(estimate?.tax_total) + num(estimate?.round_off));
-  return {
-    taxMode,
-    adjust: estimate?.grand_total == null ? 0 : r2(num(estimate.grand_total) - goods),
-    lineDiscount: sums(taxMode).discount,
-    discountTotal: num(estimate?.discount_total),
-  };
+  const lineDiscount = sums(taxMode).discount;
+  const discountTotal = num(estimate?.discount_total);
+  let adjust = estimate?.grand_total == null ? 0 : r2(num(estimate.grand_total) - goods);
+  // A total is never saved below 0, so at 0 it does not say how much bigger than
+  // the goods the discount was. discount_total does. (Extra charges on such a
+  // document are not stored anywhere and cannot be told apart.)
+  if (estimate?.grand_total != null && num(estimate.grand_total) <= 0) {
+    adjust = Math.min(adjust, r2(lineDiscount - discountTotal));
+  }
+  return { taxMode, adjust, lineDiscount, discountTotal };
 }
 
 /** The figures of the lines as they are now, on that basis. */
