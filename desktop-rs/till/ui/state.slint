@@ -23,9 +23,14 @@ export struct BillRow { number: string, at: string, day: int, mon: int, items: i
 // bad = more typed than is left (the red line)
 export struct RetRow { n: int, name: string, code: string, tax: string, rate: string, sold: string, before: string, left: string, qty: string, refund: string, done: bool, bad: bool }
 
+// a USB drive to keep backups on (letter: "E:" on Windows; free: "" = not known)
+export struct DriveRow { name: string, letter: string, free: string }
+// one backup copy; min = minutes after midnight
+export struct CopyRow { day: int, mon: int, min: int, bill: string, size: string, good: bool }
+
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 7 PINs
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
@@ -60,7 +65,8 @@ export global S {
     in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
-    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
+    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop),
+    // 9 signed out, 10 no daily backup
     in property <int> banner;
     in property <int> banner-days;
     in property <int> banner-plan;
@@ -323,6 +329,37 @@ export global S {
     in property <int> pf-pin;              // 0 pin 2, 1 pin 5
     in property <int> pf-field;
 
+    // ---- the daily backup (screen 6; the banner and the drive icon in the top bar)
+    in property <bool> bk-on;              // there is a daily backup to show (not on the blocked screen)
+    in property <bool> bk-alarm;           // the cashier is told too
+    in property <bool> bk-chosen;
+    in property <int> bk-state;            // 0 no place, 1 good, 2 running, 3 first one to come, 4 failed, 5 old, 6 not running
+    in property <int> bk-days;             // days since the last good copy
+    in property <bool> bk-ever;            // there was a good copy at all: when it was
+    in property <int> bk-when;             // 0 today, 1 yesterday, 2 another day
+    in property <int> bk-day;
+    in property <int> bk-mon;
+    in property <int> bk-min;
+    in property <int> bk-at;               // the daily time, in minutes after midnight
+    in property <bool> bk-later-today;
+    in property <int> bk-fail;             // why the last try failed (ui.rs fail_code), 0 = it did not
+    in property <string> bk-detail;
+    in property <bool> bk-has-good;        // the newest good copy
+    in property <int> bk-good-day;
+    in property <int> bk-good-mon;
+    in property <int> bk-good-min;
+    in property <int> bk-look;             // the drive: 0 not read yet, 1 read, 2 cannot be read
+    in property <DriveRow> bk-drive;
+    in property <[CopyRow]> bk-copies;
+    in property <int> bk-damaged;
+    in property <bool> bk-pick;            // choosing a drive
+    in property <bool> bk-looking;
+    in property <[DriveRow]> bk-drives;
+    in property <int> bk-cur;
+    in property <bool> bk-busy;
+    in property <int> bk-error;
+    in property <string> bk-error-detail;
+
     // ---- no sale (dialog 11)
     in property <int> ns-pin-len;
     in property <string> ns-reason;
@@ -401,6 +438,23 @@ export global Words {
     // "12 Dec, 09:02"
     public pure function day-time(day: int, mon: int, time: string) -> string {
         return @tr("{0} {1}, {2}", day, month(mon), time);
+    }
+    // minutes after midnight as "9:30 pm"
+    public pure function time12(min: int) -> string {
+        if (min < 720) { return @tr("{0}:{1} am", hour12(min), two(mod(min, 60))); }
+        return @tr("{0}:{1} pm", hour12(min), two(mod(min, 60)));
+    }
+    pure function hour12(min: int) -> int {
+        return mod(floor(min / 60) + 11, 12) + 1;
+    }
+    pure function two(n: int) -> string {
+        return n < 10 ? "0" + n : n;
+    }
+    // "Backed up yesterday at 9:30 pm"
+    public pure function when(when: int, day: int, mon: int, min: int) -> string {
+        if (when == 0) { return @tr("Backed up today at {}", time12(min)); }
+        if (when == 1) { return @tr("Backed up yesterday at {}", time12(min)); }
+        return @tr("Backed up on {}", day-time(day, mon, time12(min)));
     }
     public pure function send-state(i: int) -> string {
         if (i == 1) { return @tr("Sent, not confirmed"); }
