@@ -12,6 +12,7 @@ pub mod pass;
 pub mod shop;
 pub mod sync;
 pub mod synccheck;
+pub mod uptime;
 
 mod api;
 mod auth;

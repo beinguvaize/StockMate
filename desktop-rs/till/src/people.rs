@@ -148,6 +148,7 @@ impl Till {
     pub fn pin_name(&self) -> String {
         match self.screen {
             Screen::People => self.staff.rows.get(self.staff.cur).map(|p| p.name.clone()),
+            Screen::Backups => self.cashier.as_ref().map(|c| c.name.clone()),
             Screen::Billing if self.dialog != Dialog::SwitchPerson => self.cashier.as_ref().map(|c| c.name.clone()),
             _ => self.cashiers.get(self.cashier_sel).map(|c| c.name.clone()),
         }
@@ -181,6 +182,53 @@ impl Till {
         let asker = self.cashier.as_ref().map_or(0, |c| c.id);
         let now = self.clock.now();
         self.store.check_approval(asker, pin, now).map_err(|e| self.say_pin(e, true)).ok()
+    }
+
+    // ------------------------------------------------------------------ another backup drive
+
+    /// Once a drive is chosen, only an owner puts another in its place: the copies hold all the
+    /// shop's bills, and whoever takes the drive away unseen takes the backup away. False = the PIN
+    /// is asked for now, or it is said that the owner has to come. The first drive is free.
+    pub(super) fn may_change_drive(&mut self, chosen: bool) -> bool {
+        if !chosen || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
+            return true;
+        }
+        self.clear_msg();
+        if self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
+            self.bk_pin = Some(String::new());
+        } else {
+            self.set_msg(Msg::OwnersDrive, String::new());
+        }
+        false
+    }
+
+    pub(super) fn key_drive_pin(&mut self, k: Key, m: Mods) {
+        let Some(pin) = &mut self.bk_pin else { return };
+        match k {
+            Key::Esc => {
+                self.bk_pin = None;
+                self.clear_msg();
+            }
+            Key::Backspace => drop(pin.pop()),
+            Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && pin.len() < 8 => {
+                pin.push_str(c);
+                self.clear_msg();
+            }
+            Key::Enter => {
+                let (pin, now) = (std::mem::take(pin), self.clock.now());
+                let Some(id) = self.cashier.as_ref().map(|c| c.id) else { return };
+                match self.store.check_owner(id, &pin, now) {
+                    Ok(()) => {
+                        self.bk_pin = None;
+                        self.bk_opened = Some(Instant::now());
+                        self.clear_msg();
+                        self.pick_drive();
+                    }
+                    Err(e) => self.say_pin(e, false),
+                }
+            }
+            _ => {}
+        }
     }
 
     // ------------------------------------------------------------------ sign in

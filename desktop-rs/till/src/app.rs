@@ -241,6 +241,8 @@ pub enum Msg {
     DrawerTest = 89,
     /// Setup: the printer was not tried.
     TestFirst = 90,
+    /// Only an owner puts another backup drive in the place of the one there is.
+    OwnersDrive = 92,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -662,6 +664,10 @@ pub struct Till {
     pub bk_busy: bool,
     /// Esc while it was made ready: it is not kept when it is.
     bk_drop: bool,
+    /// The owner's PIN is asked before another drive takes the place of the one there is.
+    pub bk_pin: Option<String>,
+    /// When it was right.
+    bk_opened: Option<std::time::Instant>,
     /// Why the last drive could not be used.
     pub bk_error: Option<BackupFail>,
     /// What the UI hands to `Backups` (each taken once).
@@ -787,6 +793,8 @@ impl Till {
             bk_cur: 0,
             bk_busy: false,
             bk_drop: false,
+            bk_pin: None,
+            bk_opened: None,
             bk_error: None,
             bk_ask: Vec::new(),
         };
@@ -826,6 +834,7 @@ impl Till {
         self.bk_back = self.screen;
         self.screen = Screen::Backups;
         self.bk_pick = false;
+        (self.bk_pin, self.bk_opened) = (None, None);
         self.bk_error = None;
         self.pin.clear();
         self.pin_step = false;
@@ -871,9 +880,19 @@ impl Till {
     }
 
     // F10 and F5, not Enter: a barcode scanner sends Enter
-    fn key_backups(&mut self, k: Key) {
+    fn key_backups(&mut self, k: Key, m: Mods) {
+        if self.bk_pin.is_some() {
+            return self.key_drive_pin(k, m);
+        }
+        self.clear_msg();
+        let chosen = self.backup.as_ref().is_some_and(|b| b.chosen);
+        // the list stood there for some minutes: the PIN again
+        if k == Key::F(10) && self.bk_pick && !self.bk_busy && !self.may_change_drive(chosen) {
+            self.bk_pick = false;
+            return;
+        }
         let Some(v) = &self.backup else { return };
-        let (chosen, running, broken) = (v.chosen, v.running, v.broken.is_some());
+        let (running, broken) = (v.running, v.broken.is_some());
         match k {
             Key::F(4) if self.setup.is_some() => self.drive_done(),
             Key::Esc if self.setup.is_some() => {}
@@ -882,8 +901,15 @@ impl Till {
                 self.bk_error = None;
                 self.bk_drop = self.bk_busy;
             }
-            Key::Esc => self.screen = self.bk_back,
-            Key::F(3) if !self.bk_pick && !broken => self.pick_drive(),
+            Key::Esc => {
+                self.bk_opened = None;
+                self.screen = self.bk_back;
+            }
+            Key::F(3) if !self.bk_pick && !broken => {
+                if self.may_change_drive(chosen) {
+                    self.pick_drive();
+                }
+            }
             _ if broken || self.bk_busy => {}
             Key::Up if self.bk_pick => self.bk_cur = self.bk_cur.saturating_sub(1),
             Key::Down if self.bk_pick => self.bk_cur = (self.bk_cur + 1).min(self.bk_drives().saturating_sub(1)),
@@ -1230,7 +1256,7 @@ impl Till {
                 true
             }
             Screen::Backups => {
-                self.key_backups(k);
+                self.key_backups(k, m);
                 true
             }
             Screen::Setup => {
