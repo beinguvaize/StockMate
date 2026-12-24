@@ -65,7 +65,7 @@ pub struct PullReport {
     pub server_now: Option<i64>,
 }
 
-fn answer(reply: Reply) -> Result<Value, PullError> {
+pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
         Reply::Http(200, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
         Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
@@ -354,6 +354,7 @@ mod tests {
     /// the network in between. `TILL_RACE_SECS=60` for a long run.
     #[test]
     fn bills_are_never_refused_while_the_server_link_writes_at_full_speed() {
+        let _alone = crate::alone();
         let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
         let dir = std::env::temp_dir().join(format!("till-pull-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

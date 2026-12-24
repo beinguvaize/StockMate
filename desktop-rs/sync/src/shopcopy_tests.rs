@@ -1,0 +1,459 @@
+//! The copy against the loopback mock: after any changes, stops and deletions it holds the rows
+//! the server holds, column by column.
+
+use super::*;
+use crate::auth::{Auth, FileSecret};
+use crate::shop::columns_of;
+use crate::synccheck::copy_differences;
+use crate::mock::{Mock, ANON, EMAIL, PASSWORD, TENANT};
+use serde_json::json;
+use std::collections::HashMap;
+use std::time::Duration;
+
+struct Shop {
+    m: Mock,
+    s: SqlStore,
+    api: Api,
+    token: String,
+    rt: tokio::runtime::Runtime,
+    copy: ShopCopy,
+    page: usize,
+    today: Stamp,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Shop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn shop(name: &str) -> Shop {
+    let dir = std::env::temp_dir().join(format!("till-shopcopy-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
+    let m = Mock::start(11);
+    let cfg = crate::config::Config::new(&m.url, ANON).unwrap();
+    let api = Api::new(&cfg, "dddddddd-0000-4000-8000-000000000001", Duration::from_secs(5)).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let auth = Auth::new(Box::new(FileSecret(dir.join("session.test"))));
+    let token = rt.block_on(async {
+        auth.sign_in(&api, EMAIL, PASSWORD).await.unwrap();
+        auth.token(&api).await.unwrap()
+    });
+    Shop { m, s, api, token, rt, copy: ShopCopy::default(), page: 7, today: Stamp::civil(2026, 12, 23, 12, 0, 330), dir }
+}
+
+impl Shop {
+    fn slice(&mut self) -> Result<Slice, PullError> {
+        self.rt.block_on(self.copy.slice(&self.api, &self.token, &mut self.s, TENANT, self.page, &self.today))
+    }
+
+    /// One whole round; the tables that were asked for.
+    fn round(&mut self) -> HashMap<String, u64> {
+        self.m.with(|s| s.reads.clear());
+        for _ in 0..20_000 {
+            if let Slice::Done { problems } = self.slice().unwrap() {
+                assert_eq!(problems, Vec::<String>::new());
+                return self.m.with(|s| s.reads.clone());
+            }
+        }
+        panic!("the round does not end");
+    }
+
+    fn put(&self, table: &str, row: Value) {
+        let mut row = row;
+        row["tenant_id"] = json!(TENANT);
+        self.m.with(|s| s.upsert(table, row));
+    }
+
+    fn bill(&self, id: &str, n: usize, version: u64) {
+        self.m.with(|s| s.put_bill(id, n, version));
+    }
+
+    fn clock(&self, secs: i64) {
+        self.m.with(|s| s.clock_offset += secs);
+    }
+
+    fn ids(&self, table: &str) -> Vec<String> {
+        self.s.conn().prepare(&format!("SELECT id FROM shop_{table} ORDER BY id")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn differences(&self) -> Vec<String> {
+        copy_differences(&self.m, &self.s, &self.today)
+    }
+
+    fn same(&self) {
+        assert_eq!(self.differences(), Vec::<String>::new());
+    }
+
+    /// Something in every table.
+    fn fill(&self, n: usize) {
+        self.m.seed_catalogue(n);
+        self.m.seed_shop(n);
+    }
+}
+
+#[test]
+fn the_first_round_brings_everything_and_the_next_only_asks_for_changes() {
+    let mut t = shop("first");
+    t.fill(20);
+    assert!(TABLES.iter().all(|x| shop::as_of(&t.s, x.name).is_none()));
+    t.round();
+    t.same();
+    assert!(TABLES.iter().all(|x| shop::as_of(&t.s, x.name).is_some()));
+    // The overlap of two minutes would bring the same rows once more.
+    t.clock(300);
+    t.round();
+    t.clock(300);
+    let asked = t.round();
+    for x in TABLES.iter().filter(|x| x.probed) {
+        assert_eq!(asked.get(x.name), None, "{} did not change", x.name);
+    }
+    t.put("clients", json!({"id": "clients-0003", "name": "New name", "outstanding_balance": "12.345678"}));
+    let asked = t.round();
+    assert_eq!(asked.get("clients"), Some(&1));
+    assert_eq!(asked.get("products"), None);
+    t.same();
+}
+
+#[test]
+fn many_rows_of_one_moment_are_all_read() {
+    let mut t = shop("moment");
+    for i in 0..50 {
+        t.put("suppliers", json!({"id": format!("s\"{i}, (x)"), "updated_at": "2026-12-01T10:00:00.123456+00:00"}));
+    }
+    t.round();
+    assert_eq!(t.ids("suppliers").len(), 50);
+}
+
+#[test]
+fn a_row_without_a_time_is_read() {
+    let mut t = shop("notime");
+    t.fill(9);
+    t.m.with(|s| s.table_mut("accounts").iter_mut().for_each(|r| r["updated_at"] = Value::Null));
+    t.round();
+    assert_eq!(t.ids("accounts").len(), 9);
+    t.m.with(|s| s.table_mut("accounts")[4]["name"] = json!("Bank 2"));
+    t.round();
+    t.same();
+}
+
+#[test]
+fn the_lines_of_an_edited_bill_are_the_new_ones_only() {
+    let mut t = shop("lines");
+    t.fill(5);
+    t.round();
+    t.bill("S0003", 2, 2);
+    t.bill("S0002", 0, 2);
+    t.round();
+    assert_eq!(t.ids("sale_items").iter().filter(|i| i.starts_with("S0003")).cloned().collect::<Vec<_>>(), ["S0003-v2-0", "S0003-v2-1"]);
+    t.same();
+}
+
+#[test]
+fn a_bill_with_more_lines_than_one_answer_gives_is_complete() {
+    let mut t = shop("long");
+    t.bill("BIG", 2_300, 1);
+    t.round();
+    assert_eq!(t.ids("sale_items").len(), 2_300);
+}
+
+#[test]
+fn a_row_deleted_for_good_goes_and_one_written_again_stays() {
+    let mut t = shop("deleted");
+    t.fill(6);
+    t.round();
+    t.m.with(|s| {
+        s.delete_row("day_book", "day_book-0001");
+        s.delete_row("sales_returns", "sales_returns-0002");
+        s.delete_row("account_transactions", "account_transactions-0004");
+    });
+    t.put("account_transactions", json!({"id": "account_transactions-0004", "amount": 5}));
+    t.round();
+    assert!(t.ids("account_transactions").contains(&"account_transactions-0004".to_string()));
+    t.same();
+}
+
+#[test]
+fn too_many_deletions_to_be_told_are_found_by_a_whole_read() {
+    let mut t = shop("more");
+    t.fill(12);
+    t.round();
+    t.m.with(|s| {
+        s.most_deletions = 3;
+        for i in 0..9 {
+            s.delete_row("product_batches", &format!("product_batches-{i:04}"));
+        }
+    });
+    t.round();
+    t.round();
+    t.same();
+}
+
+#[test]
+fn a_deletion_without_a_trace_is_found_within_the_day() {
+    let mut t = shop("trace");
+    t.fill(6);
+    t.round();
+    t.m.with(|s| {
+        for x in ["supplier_payments", "accounts", "price_lists", "expenses"] {
+            s.table_mut(x).remove(2);
+        }
+    });
+    t.round();
+    assert_eq!(t.differences().len(), 3, "accounts are read whole every time, the others not yet");
+    t.clock(25 * 3600);
+    t.round();
+    t.same();
+}
+
+#[test]
+fn after_a_restore_and_after_a_long_time_offline_everything_is_read_again() {
+    let mut t = shop("restore");
+    t.fill(6);
+    t.round();
+    // A restore: rows of long ago come back as they were, others go, no trace of either.
+    t.m.with(|s| {
+        s.restored_at = Some("2026-12-23T01:00:00+00:00".into());
+        s.table_mut("products").truncate(3);
+        s.table_mut("clients")[0]["name"] = json!("As it was");
+    });
+    t.round();
+    t.same();
+    // Offline for 20 days: the server has forgotten the deletions.
+    t.clock(20 * 86_400);
+    t.m.with(|s| s.table_mut("client_payments").truncate(2));
+    t.round();
+    t.same();
+}
+
+#[test]
+fn a_login_that_was_switched_off_removes_nothing() {
+    let mut t = shop("off");
+    t.fill(6);
+    t.round();
+    let before = t.ids("supplier_payments");
+    t.clock(25 * 3600);
+    assert_eq!(t.slice().unwrap(), Slice::More); // the round has begun
+    t.m.with(|s| s.switched_off = true);
+    // on again before anyone asks whether the empty lists were true
+    t.slice().unwrap();
+    t.m.with(|s| s.switched_off = false);
+    t.slice().unwrap();
+    t.m.with(|s| s.switched_off = true);
+    for _ in 0..200 {
+        if matches!(t.slice(), Err(_) | Ok(Slice::Done { .. })) {
+            break;
+        }
+    }
+    assert_eq!(t.ids("supplier_payments"), before);
+    t.m.with(|s| s.switched_off = false);
+    t.copy = ShopCopy::default();
+    // the tables whose lists came back empty are named and read once more
+    while t.slice().unwrap() == Slice::More {}
+    t.round();
+    t.same();
+}
+
+#[test]
+fn a_table_that_cannot_be_read_is_named_and_the_others_are_read() {
+    let mut t = shop("bad");
+    t.fill(6);
+    t.put("suppliers", json!({"id": "suppliers-0002", "balance": "twelve"}));
+    let problems = loop {
+        if let Slice::Done { problems } = t.slice().unwrap() {
+            break problems;
+        }
+    };
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("balance"), "{problems:?}");
+    assert!(shop::as_of(&t.s, "suppliers").is_none() && shop::as_of(&t.s, "sales").is_some());
+    t.put("suppliers", json!({"id": "suppliers-0002", "balance": "12"}));
+    t.round();
+    t.same();
+}
+
+/// The till was closed in the middle of the first read, and a bill that was read by then edited.
+#[test]
+fn an_edit_during_a_long_read_is_there_when_it_ends() {
+    let mut t = shop("during");
+    t.fill(20);
+    while t.ids("sales").len() < 10 {
+        t.slice().unwrap();
+    }
+    t.copy = ShopCopy::default();
+    t.clock(3600);
+    t.bill("S0001", 3, 2);
+    t.round();
+    t.same();
+}
+
+/// Two of five answers are lost: a round still ends, it does not begin again each time.
+#[test]
+fn a_bad_line_costs_the_lost_answers_only() {
+    let mut t = shop("line");
+    t.fill(20);
+    t.m.with(|s| s.faults = crate::mock::Faults { drop_before: 40, ..crate::mock::Faults::none() });
+    let (mut lost, mut got) = (0, 0);
+    loop {
+        match t.slice() {
+            Ok(Slice::Done { problems }) => break assert_eq!(problems, Vec::<String>::new()),
+            Ok(Slice::More) => got += 1,
+            Err(_) => lost += 1,
+        }
+        assert!(lost + got < 600, "{lost} lost, {got} steps: the round does not end");
+    }
+    println!("{lost} lost, {got} steps");
+    assert!(lost > 10);
+    t.same();
+}
+
+#[test]
+fn only_this_and_the_last_financial_year_are_kept() {
+    let mut t = shop("years");
+    t.fill(4);
+    t.put("sales", json!({"id": "OLD", "date": "2025-03-30"}));
+    t.put("sales", json!({"id": "KEPT", "date": "2025-04-01"}));
+    t.put("invoices", json!({"id": "NODAY"}));
+    t.round();
+    assert!(!t.ids("sales").contains(&"OLD".into()) && t.ids("sales").contains(&"KEPT".into()));
+    assert!(t.ids("invoices").contains(&"NODAY".into()));
+    // a bill moved to an old day
+    t.put("sales", json!({"id": "S0001", "date": "2024-05-05"}));
+    t.round();
+    assert!(!t.ids("sales").contains(&"S0001".into()));
+    t.same();
+    // 1 April
+    t.today = Stamp::civil(2027, 4, 1, 9, 0, 330);
+    t.round();
+    assert!(!t.ids("sales").contains(&"KEPT".into()));
+    t.same();
+}
+
+/// Changes, deletions, restores and stops (the till is closed: only the file is left) at any
+/// place of a round, many times over.
+#[test]
+fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
+    let _alone = crate::alone();
+    let runs = std::env::var("TILL_COPY_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(4u64);
+    let (mut stops, mut changes) = (0, 0);
+    for run in 0..runs {
+        let mut t = shop(&format!("any{run}"));
+        t.page = 3 + run as usize % 5;
+        t.fill(15);
+        let mut x = 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(run + 1);
+        let mut dice = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        for step in 0..600u64 {
+            t.slice().unwrap();
+            if dice(12) == 0 {
+                t.copy = ShopCopy::default();
+                stops += 1;
+            }
+            if dice(3) != 0 {
+                continue;
+            }
+            changes += 1;
+            let table = &TABLES[dice(TABLES.len() as u64) as usize];
+            let id = format!("{}-{:04}", table.name, dice(25));
+            match dice(10) {
+                0..=3 => t.bill(&format!("S{:04}", dice(25)), dice(5) as usize, step + 2),
+                4 if table.deletions && table.name != "business_profile" => t.m.with(|s| s.delete_row(table.name, &id)),
+                5 if table.whole_every.is_some() => t.m.with(|s| s.table_mut(table.name).retain(|r| r["id"] != id.as_str())),
+                6 => t.clock(1 + dice(400) as i64),
+                7 if dice(8) == 0 => t.m.with(|s| {
+                    s.restored_at = Some(format!("restore {step}"));
+                    s.table_mut("clients").truncate(9);
+                }),
+                _ if table.name == "sales" || table.name == "business_profile" => {}
+                _ => {
+                    let mut r = json!({"id": id, "notes": step});
+                    if let Some(d) = table.day {
+                        r[d] = json!(if dice(9) == 0 { "2020-01-01" } else { "2026-12-02" });
+                    }
+                    t.put(table.name, r);
+                }
+            }
+        }
+        t.copy = ShopCopy::default();
+        t.clock(25 * 3600);
+        t.round();
+        t.round();
+        assert_eq!(t.differences(), Vec::<String>::new(), "run {run}");
+    }
+    println!("{runs} runs: {changes} changes between pages, {stops} stops");
+    assert!(stops > 25 * runs && changes > 100 * runs);
+}
+
+/// Bills beside the copy at full speed: a real shop's sizes, 1,000 rows and 200 bills with their
+/// lines at a time. Prints how long the cashier waits. `TILL_RACE_SECS=60` for a long run.
+#[test]
+fn bills_go_first_while_the_copy_is_written() {
+    let _alone = crate::alone();
+    use crate::store::{Method, Shift, TillStore};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(5u64);
+    let mut t = shop("race");
+    t.s.let_bills_go_first().unwrap();
+    let mut till = crate::secure::open_till_store(&t.dir, &crate::synccheck::key_source(&t.dir), 0).unwrap();
+    let at = Stamp::civil(2026, 12, 1, 12, 0, 330);
+    drop(till.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at, opening_cash: 0, count_skipped: false }).unwrap());
+    let p = till.search_products("sugar 1", 1).0;
+    let full = |name: &'static str, id: String| {
+        let mut r = Value::Object(columns_of(t.s.conn(), name).unwrap().iter().map(|c| (c.0.clone(), match c.1.as_str() { "BOOL_INT" => json!(true), "TEXT" => json!("some text"), "JSON_TEXT" => json!({"a": 1}), _ => json!(12.5) })).collect());
+        r["id"] = json!(id);
+        r
+    };
+    let (sales, moves) = (shop::table("sales").unwrap(), shop::table("movement_log").unwrap());
+    let pages: Vec<(Vec<Value>, Vec<Value>, Vec<Value>)> = (0..40)
+        .map(|k| {
+            let docs: Vec<Value> = (0..200).map(|i| full("sales", format!("S{}", k * 200 + i))).collect();
+            let lines = (0..1000).map(|i| { let mut l = full("sale_items", format!("L{}", k * 1000 + i)); l["sale_id"] = json!(format!("S{}", k * 200 + i / 5)); l }).collect();
+            (docs, lines, (0..1000).map(|i| full("movement_log", format!("M{}", k * 1000 + i))).collect())
+        })
+        .collect();
+    let stop = AtomicBool::new(false);
+    let (mut times, mut refused, mut writes, mut longest) = (Vec::new(), 0, 0u64, Duration::ZERO);
+    let s = &mut t.s;
+    std::thread::scope(|scope| {
+        let w = scope.spawn(|| {
+            let (mut n, mut longest) = (0u64, Duration::ZERO);
+            'all: loop {
+                for (docs, lines, log) in &pages {
+                    if stop.load(Relaxed) {
+                        break 'all;
+                    }
+                    let next = Mark { gen: n as i64, ..Mark::default() };
+                    for (table, rows, lines) in [(sales, docs, &lines[..]), (moves, log, &[][..])] {
+                        let from = std::time::Instant::now();
+                        shop::save_page(s, table, rows, lines, &next).unwrap();
+                        longest = longest.max(from.elapsed());
+                        n += 1;
+                    }
+                    s.fold_in_when_long();
+                }
+            }
+            (n, longest)
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            let b = crate::bill::Bill { lines: vec![crate::synccheck::line(&p[0], crate::bill::MILLI)], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+            let total = b.totals().total;
+            let from = std::time::Instant::now();
+            refused += till.save_bill(at, b, vec![(Method::Cash, total)], 0).is_err() as u32;
+            times.push(from.elapsed());
+            std::thread::sleep(Duration::from_millis(times.len() as u64 % 7));
+        }
+        stop.store(true, Relaxed);
+        (writes, longest) = w.join().unwrap();
+    });
+    times.sort();
+    println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+    assert_eq!(refused, 0);
+    assert!(writes > 4 && times.len() > 20);
+}

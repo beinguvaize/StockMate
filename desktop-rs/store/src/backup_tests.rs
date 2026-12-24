@@ -630,8 +630,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 11th after the last one
-        let steps = if i % 11 == 10 { usize::MAX - 1 } else { i % 11 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 13th after the last one
+        let steps = if i % 13 == 12 { usize::MAX - 1 } else { i % 13 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
