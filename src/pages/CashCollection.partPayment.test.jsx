@@ -9,18 +9,32 @@ import { installMiniDom } from '../test/miniDom.js';
  * Invented names and figures only.
  */
 const server = {
-  clients: [], payments: [], answer: 'ok', readsFail: false, stamp: 0, gate: null,
+  clients: [], payments: [], answer: 'ok', readsFail: false, readGate: null, stamp: 0, gate: null, ids: new Map(),
 };
 const stamp = () => new Date(Date.UTC(2026, 11, 1) + (server.stamp += 1) * 1000).toISOString();
-const settle = ({ p_client_id: id, p_amount: amount }) => {
+// As settle_client_payment (20270132): a repeated id writes nothing.
+const settle = ({ p_id: pid, p_client_id: id, p_amount: amount }) => {
+  if (server.ids.has(pid)) return { duplicate: true, payment_row_amount: server.ids.get(pid) };
+  server.ids.set(pid, amount);
   server.payments.push([id, amount]);
   const c = server.clients.find((x) => x.id === id);
   c.outstanding_balance = Math.round((c.outstanding_balance - amount) * 100) / 100;
   c.updated_at = stamp();
+  return { payment_row_amount: amount };
 };
+// One row asked for by its id, from the server itself: slow, failing or offline.
+const readRow = (table) => ({
+  select: () => ({ eq: () => ({ in: async (_col, [id]) => {
+    if (server.readGate) await server.readGate;
+    if (server.readsFail) return { data: null, error: Object.assign(new Error('upstream request timeout'), { status: 503 }) };
+    const rows = table === 'clients' ? server.clients.map((c) => ({ ...c }))
+      : [...server.ids].map(([pid, amount]) => ({ id: pid, amount, deleted_at: null }));
+    return { data: rows.filter((r) => r.id === id), error: null };
+  } }) }),
+});
 
 vi.mock('../lib/supabase', () => ({
-  supabase: { from: (table) => ({ table }) },
+  supabase: { from: (table) => readRow(table) },
   restInsert: vi.fn(), restUpdate: vi.fn(),
   restRpc: async (fn, params) => {
     if (fn !== 'settle_client_payment') throw new Error(`unexpected ${fn}`);
@@ -29,17 +43,26 @@ vi.mock('../lib/supabase', () => ({
     if (server.answer === 'dropped') { settle(params); return { data: null, error: new TypeError('Failed to fetch') }; }
     // A gateway page with no JSON: restRpc's own fallback sentence, and the status.
     if (server.answer === 'gateway') { settle(params); return { data: null, error: Object.assign(new Error('settle_client_payment failed (504)'), { status: 504 }) }; }
-    settle(params);
-    return { data: null, error: null };
+    if (server.answer === 'lost') return { data: null, error: new TypeError('Failed to fetch') };   // never arrived
+    return { data: settle(params), error: null };
   },
 }));
-// The device's copy: what the screen last had, until a read gets through.
+// The device's copy, as an offline-first shop reads it: given at once, the
+// server read behind it, and a failed read only logged.
 const copy = {};
 vi.mock('../lib/offline/hookAdapter', () => ({
-  readCacheThenRevalidate: async (table) => {
+  readCacheThenRevalidate: async (table, _fetcher, onFresh) => {
     if (table !== 'clients') return [];
-    if (!server.readsFail) copy.clients = server.clients.map((c) => ({ ...c }));
-    return copy.clients.map((c) => ({ ...c }));
+    const rows = () => copy.clients.map((c) => ({ ...c }));
+    const behind = async () => {
+      if (server.readGate) await server.readGate;
+      if (server.readsFail) return;
+      copy.clients = server.clients.map((c) => ({ ...c }));
+      onFresh(rows());
+    };
+    if (!copy.clients) { copy.clients = server.clients.map((c) => ({ ...c })); return rows(); }
+    behind();
+    return rows();
   },
   isElectron: () => desktop.on,
   queueFirst: async (op) => { desktop.queue.push(op); return { queued: true, opIds: [1] }; },
@@ -68,7 +91,7 @@ const mount = async () => {
 };
 beforeEach(async () => {
   Object.assign(server, {
-    payments: [], answer: 'ok', readsFail: false, stamp: 0, gate: null,
+    payments: [], answer: 'ok', readsFail: false, readGate: null, stamp: 0, gate: null, ids: new Map(),
     clients: [
       { id: 'c1', tenant_id: 't1', name: 'Kaveri Caterers', phone: '9000000001', outstanding_balance: 3000, updated_at: '2026-11-01T00:00:00Z' },
       { id: 'c2', tenant_id: 't1', name: 'Sri Ganesh Stores', outstanding_balance: 860.5, updated_at: '2026-11-02T00:00:00Z' },
@@ -76,6 +99,7 @@ beforeEach(async () => {
     ],
   });
   Object.assign(desktop, { on: false, queue: [] });
+  delete copy.clients;
   dom = installMiniDom();
   ({ act } = await import('react'));
   ({ default: CashCollection } = await import('./CashCollection.jsx'));
@@ -209,7 +233,9 @@ describe('Collect Payments: a payment that did not go through, or might have', (
       expect(text()).toContain("Couldn't confirm this payment");
       expect(props(button('Record payment')).disabled).toBe(true);
       await press(button('Check again'));
+      expect(text()).toContain('Kaveri Caterers: Payment found: ₹1,000 was saved. Balance now ₹2,000.');
       expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+      expect(row('Kaveri Caterers').textContent).toContain('₹1,000 collected on this visit');
       expect(top()).toBe('₹2,860.50');
       await open('Kaveri Caterers');
       expect(text()).not.toContain("Couldn't confirm this payment");
@@ -228,5 +254,97 @@ describe('Collect Payments: a payment that did not go through, or might have', (
     expect(text()).toContain('Sri Ganesh Stores');
     await act(async () => { done(); await saving; });
     expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+  });
+});
+
+describe('Collect Payments: "Check again" asks the server and waits', () => {
+  const inDoubt = async (answer = 'dropped') => {
+    server.answer = answer;
+    await pay('c1', 'Kaveri Caterers', 1000);
+    server.answer = 'ok';
+    expect(props(button('Record payment')).disabled).toBe(true);
+  };
+  const confirm = async () => { await press(button('Record payment')); await press(button('Confirm ₹')); };
+
+  it('slow read: the block stays until the answer is in, then the payment is found', async () => {
+    await inDoubt();
+    let land; server.readGate = new Promise((r) => { land = r; });
+    let checking;
+    await act(async () => { checking = props(button('Check again')).onClick(); await Promise.resolve(); });
+    expect(text()).toContain('Checking with the server');
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(props(button('Record payment')).disabled).toBe(true);
+    await act(async () => { land(); await checking; });
+    expect(text()).toContain('Payment found: ₹1,000 was saved. Balance now ₹2,000.');
+    expect(server.payments).toEqual([['c1', 1000]]);
+  });
+
+  it('failed read: says the check failed, and the block stays', async () => {
+    await inDoubt();
+    server.readsFail = true;
+    await press(button('Check again'));
+    expect(text()).toContain('The check failed');
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(props(button('Record payment')).disabled).toBe(true);
+    server.readsFail = false;
+    await press(button('Check again'));
+    expect(text()).toContain('Payment found: ₹1,000 was saved');
+  });
+
+  it('not found: says so, keeps the amount, and the next try carries the same id', async () => {
+    await inDoubt('lost');
+    await press(button('Check again'));
+    expect(text()).toContain('No payment found, so it was not saved. Balance now ₹3,000. You can try again.');
+    expect(props(all((n) => n.getAttribute?.('id') === 'amount-c1')[0]).value).toBe('1000');
+    // It lands after the check after all: the retry is recognised, not paid twice.
+    const [kept] = [...Array(window.sessionStorage.length)].map((_, i) => JSON.parse(window.sessionStorage.getItem(window.sessionStorage.key(i))));
+    settle({ p_id: kept.id, p_client_id: 'c1', p_amount: 1000 });
+    await confirm();
+    expect(server.payments).toEqual([['c1', 1000]]);
+    expect(text()).toContain('already been saved by the earlier try');
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    expect(top()).toBe('₹2,860.50');
+    await pay('c1', 'Kaveri Caterers', 1000);                 // a new payment is a new id
+    expect(server.payments).toHaveLength(2);
+  });
+
+  it('the earlier try had saved another amount: this one is refused, with the reason', async () => {
+    await inDoubt('lost');
+    await press(button('Check again'));
+    const kept = JSON.parse(window.sessionStorage.getItem(window.sessionStorage.key(0)));
+    settle({ p_id: kept.id, p_client_id: 'c1', p_amount: 1000 });
+    await type('amount-c1', '700');
+    await confirm();
+    expect(server.payments).toEqual([['c1', 1000]]);
+    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded');
+  });
+
+  it('leaving the page does not forget it', async () => {
+    await inDoubt();
+    await act(async () => root.unmount());
+    await mount();
+    await open('Kaveri Caterers');
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(props(button('Record payment')).disabled).toBe(true);
+    await press(button('Check again'));
+    expect(text()).toContain('Payment found');
+  });
+
+  it('saved but the balance could not be read: it is asked for again when the tab is back', async () => {
+    server.readsFail = true;
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    server.clients[0].outstanding_balance += 700;             // a bill made elsewhere
+    server.clients[0].updated_at = stamp();
+    server.readsFail = false;
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,700');
+  });
+
+  it('the words under the amount match the rule: any amount up to the balance', async () => {
+    await open('Kaveri Caterers');
+    await type('amount-c1', '0.5');
+    expect(text()).toContain('Any amount up to ₹3,000');
+    expect(props(button('Record payment')).disabled).toBeFalsy();
   });
 });
