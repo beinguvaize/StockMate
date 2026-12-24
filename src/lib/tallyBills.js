@@ -11,6 +11,7 @@ import { networkOnly } from './networkOnly';
 import { readGstr1Outward } from '../components/reports/useGstr3bOutward';
 
 const text = (v) => String(v ?? '').trim();
+const p2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /**
  * Bill id -> its number, in GSTR-1's order (migration 20270250): the issued
@@ -108,33 +109,35 @@ export async function readTallyBills(read, from, to) {
       throw new Error(`The GST of these bills could not be read: ${err?.message || err}. Nothing was downloaded.`);
     }
     for (const x of g.bills) {
-      gst.set(x.id, { cgst: Number(x.cgst) || 0, sgst: Number(x.sgst) || 0, igst: Number(x.igst) || 0 });
+      gst.set(x.id, { cgst: p2(x.cgst), sgst: p2(x.sgst), igst: p2(x.igst) });
     }
   }
   return { numbers: billNumbers(invoices, sales), gst };
 }
 
 /**
- * One bill of the sales list as buildSaleVoucher takes it. `bills` is
- * readTallyBills' answer; without it (the count on the page) the number is the
- * slip's and the GST is halved. Same for a bill GSTR-1 leaves out.
+ * One bill of the sales list as buildSaleVoucher takes it. The customer's
+ * entry is always the bill's total: what is not GST or round off is Sales, so
+ * a delivery fee, a service charge and a discount are in it.
+ *
+ * `bills` is readTallyBills' answer. Without it (the count on the page), and
+ * for a bill GSTR-1 leaves out, the GST is the bill's own, halved with the odd
+ * paisa in CGST; with no saved GST there is none. The number without it is the
+ * slip's.
  */
 export function saleForTally(s, partyName, bills = null) {
-  const total = Number(s.totalAmount || 0);
-  const tax = Number(s.tax || 0);
-  const out = bills?.gst.get(s.id);
-  const number = numberOnBill(s.id, bills?.numbers);
+  const tax = p2(s.tax);
+  const own = { cgst: p2(tax / 2), sgst: p2(tax - p2(tax / 2)), igst: 0 };
+  const gst = bills?.gst.get(s.id) || own;
+  const roundOff = p2(s.round_off);
   return {
     id: s.id,
-    number,
+    number: numberOnBill(s.id, bills?.numbers),
     date: s.date,
     partyName,
-    // The figures the bill was raised with, never recomputed here: the
-    // file has to agree with the invoice the customer holds.
-    ...(out
-      ? { ...out, taxable: total - out.cgst - out.sgst - out.igst - Number(s.round_off || 0) }
-      : { taxable: Number(s.subtotal ?? 0) || (total - tax), cgst: tax / 2, sgst: tax / 2, igst: 0 }),
-    roundOff: Number(s.round_off || 0),
+    ...gst,
+    taxable: p2(p2(s.totalAmount) - gst.cgst - gst.sgst - gst.igst - roundOff),
+    roundOff,
     narration: s.note || '',
   };
 }

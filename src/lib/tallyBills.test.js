@@ -3,6 +3,7 @@ import { billNumbers, monthsOf, readTallyBills, tallyReads } from './tallyBills'
 import { supabaseReads } from '../../pwaCaching.js';
 import { tallyVouchers } from '../components/documents/TallyExportPanel';
 import { voucherImbalance } from './tallyExport';
+import { rng, pick, int } from './rustcore/genBills';
 
 const sale = (id, over = {}) => ({ id, date: '2026-06-10', totalAmount: 1180, tax: 180, customerInfo: { name: 'Asha' }, ...over });
 const SALES = [sale('SAL-1-AAAA'), sale('SAL-1-BBBB'), sale('SAL-1-CCCC'), sale('SAL-1-DDDD')];
@@ -46,6 +47,43 @@ describe('the bills in the Tally file', () => {
     expect(v.map(heads)).toEqual([
       { Asha: -1180, Sales: 1089.99, CGST: 45.01, SGST: 45 }, { Asha: -1180, Sales: 1180 }, { Asha: -1180, Sales: 1180 },
     ]);
+  });
+
+  it('every voucher is the bill\'s total, whatever the bill holds and whether GSTR-1 counts it', () => {
+    const r = rng(20261224);
+    const p = (n) => Math.round(n * 100) / 100;
+    const gst = new Map();
+    const sales = Array.from({ length: 5000 }, (_, i) => {
+      const goods = int(r, 100, 999999) / 100;
+      const noGst = r() < 0.3;
+      const tax = noGst ? 0 : p(goods * pick(r, [0, 5, 12, 18, 28]) / 100);
+      const fee = pick(r, [0, 0, int(r, 100, 9999) / 100]); // delivery, service charge
+      const discount = pick(r, [0, 0, p(goods * r() * 0.5)]);
+      const round_off = pick(r, [0, 0, int(r, -50, 50) / 100]);
+      const id = `S${i}`;
+      if (!noGst && r() < 0.6) {
+        const cgst = p(tax / 2);
+        gst.set(id, r() < 0.3 ? { cgst: 0, sgst: 0, igst: tax } : { cgst, sgst: p(tax - cgst), igst: 0 });
+      }
+      return sale(id, {
+        totalAmount: p(goods + tax + fee - discount + round_off), round_off, discount,
+        subtotal: pick(r, [goods, goods, null, 0]), tax: r() < 0.3 ? null : tax,
+      });
+    });
+    for (const bills of [null, { numbers: new Map(), gst }]) {
+      const off = tallyVouchers({ ...period, sales }, bills).map((v, i) => [sales[i], v])
+        .filter(([s, v]) => v.entries[0].amount !== -s.totalAmount || voucherImbalance(v) !== 0);
+      expect(off.length, JSON.stringify(off[0])).toBe(0);
+    }
+  });
+
+  it('a bill GSTR-1 leaves out: a fee, a discount and an unsaved GST are in its Sales', () => {
+    const none = { numbers: new Map(), gst: new Map() };
+    const heads = (over) => Object.fromEntries(tallyVouchers({ ...period, sales: [sale('S', over)] }, none)[0].entries.map((e) => [e.ledger, e.amount]));
+    expect(heads({ totalAmount: 1050, subtotal: 1000, tax: 0 })).toEqual({ Asha: -1050, Sales: 1050 }); // delivery 50
+    expect(heads({ totalAmount: 900, subtotal: 1000, discount: 100, tax: 0 })).toEqual({ Asha: -900, Sales: 900 });
+    expect(heads({ totalAmount: 1180, subtotal: 1000, tax: null })).toEqual({ Asha: -1180, Sales: 1180 });
+    expect(heads({ totalAmount: 1.05, subtotal: 1, tax: 0.05 })).toEqual({ Asha: -1.05, Sales: 1, CGST: 0.03, SGST: 0.02 });
   });
 
   it('an odd paisa of GST is not doubled: the split is the server\'s', async () => {
