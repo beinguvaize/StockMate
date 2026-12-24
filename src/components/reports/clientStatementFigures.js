@@ -1,18 +1,28 @@
+import { isCountableSale } from './reportUtils';
+import { liveInvoices, isSettledAtCounter, counterPaid } from '../../lib/clientStatement';
+
 /**
  * The rows and totals of the Client Statement report, from the rows it read for
- * the chosen dates; moved from ClientStatementReport unchanged.
- * @param sales  countable ones only (isCountableSale)
+ * the chosen dates.
+ * @param allSales     as read, voided ones too: they tell a voided bill's invoice
+ * @param allInvoices  as read, with their status
  */
-export function clientStatementRows(clientId, sales, invoices) {
+export function clientStatementRows(clientId, allSales, allInvoices) {
   if (!clientId) return { ledgerRows: [], kpis: { billed: 0, paid: 0, outstanding: 0 } };
 
   const rows = [];
+  // A voided bill is not in the client's stored balance, so neither it nor its
+  // cancelled invoice counts here.
+  const sales = allSales.filter(isCountableSale);
+  const invoices = liveInvoices(allInvoices, allSales);
 
   // Sales that already have an invoice (credit/delivery sales auto-create
   // one) — skip the sale row so billed amount is not double-counted.
   const invoicedSaleIds = new Set(
     invoices.map(inv => inv.sale_id).filter(Boolean)
   );
+
+  const saleById = new Map(sales.map(s => [s.id, s]));
 
   // Display helpers — IDs already carry a type prefix (e.g. "INV-XXXX",
   // "SAL-XXXX"), so the table just shows them verbatim. Dates are stored
@@ -50,7 +60,8 @@ export function clientStatementRows(clientId, sales, invoices) {
         credit:    0,
         raw:       inv,
       });
-      const atBill = Number(inv.paid_amount || 0);
+      // A counter bill's invoice carries no payment; the account page's rule.
+      const atBill = isSettledAtCounter(inv) ? counterPaid(inv, saleById.get(inv.sale_id)) : Number(inv.paid_amount || 0);
       if (atBill > 0) rows.push({ date: dateOf(inv.date), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
     }
   });

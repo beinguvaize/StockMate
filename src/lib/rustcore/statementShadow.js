@@ -18,7 +18,7 @@
  */
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
-import { allocationsOf } from '../clientStatement';
+import { allocationsOf, isLiveBill, isSettledAtCounter, counterPaid } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
 import { isCountableSale } from '../../components/reports/reportUtils';
 
@@ -50,7 +50,7 @@ export function toCoreCustomer({ client, sales, invoices, paymentHistory, saleRe
   return mapping(() => {
     const cid = String(client?.id ?? '');
     const isMine = (s) => same(s.shopId, cid) || same(s.clientId, cid);
-    const gone = (s) => !!(s.voided_at || s.deleted_at);
+    const gone = (s) => !isLiveBill(s);
     const byId = new Map((sales || []).map((s) => [String(s.id), s]));
     const mine = (sales || []).filter((s) => isMine(s) && !s.deleted_at);
     const place = new Map(mine.map((s, n) => [String(s.id), n]));
@@ -81,16 +81,13 @@ export function toCoreCustomer({ client, sales, invoices, paymentHistory, saleRe
         ];
       }),
       returns: (salesReturns || [])
-        .filter((r) => same(r.client_id, cid) && !r.deleted_at && !(byId.has(String(r.sale_id)) && gone(byId.get(String(r.sale_id)))))
+        .filter((r) => same(r.client_id, cid) && !r.deleted_at && !(byId.get(String(r.sale_id))?.voided_at || byId.get(String(r.sale_id))?.deleted_at))
         .map((r) => [dayOf(r.date, r.created_at), money(r.total_amount)]),
       receipts: receipts.map((p) => [dayOf(p.date, p.created_at), money(p.amount)]),
       refunds: (refunds || []).filter((f) => f && same(f.client_id, cid) && !f.deleted_at).map((f) => [dayOf(f.date, f.created_at), money(f.amount)]),
     };
-    // The page finds a credit bill without an invoice by its clientId alone.
-    const invoiced = new Set(input.invoices.map((i) => i[5]));
     return {
       input,
-      missed: input.sales.flatMap((s, n) => (s[4] && !invoiced.has(n) && !same(mine[n].clientId, cid) ? [n] : [])),
       timed: timed([...mine.map((s) => s.date || s.created_at), ...bills.map((i) => i.invoice_date), ...receipts.map((p) => p.date || p.created_at)]),
     };
   });
@@ -131,17 +128,20 @@ export function toCoreSupplier({ bills = [], payments = [], supplierReturns = []
  */
 export function toCoreReport(clientId, sales, invoices) {
   return mapping(() => {
-    const invoiced = new Set((invoices || []).map((i) => i.sale_id).filter(Boolean));
-    const gone = new Set((sales || []).filter((s) => !isCountableSale(s)).map((s) => s.id));
-    const alone = (sales || []).filter((s) => same(s.customerInfo?.id || s.shopId, clientId) && !invoiced.has(s.id) && !gone.has(s.id));
+    const dead = new Set((sales || []).filter((s) => !isLiveBill(s)).map((s) => s.id));
+    const live = (i) => upper(i.status) !== 'CANCELLED' && !dead.has(i.sale_id);
+    const invoiced = new Set((invoices || []).filter(live).map((i) => i.sale_id).filter(Boolean));
+    const alone = (sales || []).filter((s) => same(s.customerInfo?.id || s.shopId, clientId) && !invoiced.has(s.id) && isCountableSale(s));
     const bills = (invoices || []).filter((i) => same(i.client_id, clientId));
+    const saleById = new Map((sales || []).filter(isCountableSale).map((s) => [s.id, s]));
+    const paidOn = (i) => (isSettledAtCounter(i) ? counterPaid(i, saleById.get(i.sale_id)) : i.paid_amount);
     const row = (r, total, paid, live) => [dayOf(r.date), money(total), money(paid), 0, 0, live];
     return {
       input: {
         from: 0,
         sales: [
           ...alone.map((s) => row(s, s.totalAmount, s.paidAmount, 1)),
-          ...bills.map((i) => row(i, i.grand_total, i.paid_amount, gone.has(i.sale_id) ? 0 : 1)),
+          ...bills.map((i) => row(i, i.grand_total, paidOn(i), live(i) ? 1 : 0)),
         ],
         invoices: [], returns: [], receipts: [], refunds: [],
       },
@@ -183,7 +183,7 @@ function sameDays(web, rust) {
   return String(web.window) === String(rust.window) && sorted(web.rows) === sorted(rust.rows);
 }
 
-/** @param explain  what the page does otherwise, known: { cls, input } with that put in, or null */
+/** @param explain  what the page does otherwise, known: { cls, input } with that put in, or null; may be left out */
 function compare(fn, mapped, rows, win, explain) {
   if (mapped.skip) return { status: 'skipped', reason: mapped.skip };
   try {
@@ -200,7 +200,7 @@ function compare(fn, mapped, rows, win, explain) {
       const below = !mapped.noMinusZero && [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
       return below ? { status: 'different', fields: ['minus-zero'], web: { 'minus-zero': 1 }, core: { 'minus-zero': 0 }, cls: 'statement-minus-zero' } : { status: 'same', ...d };
     }
-    const why = explain();
+    const why = explain?.();
     const again = why ? ask(fn, why.input) : rust;
     if (why && !differences(web, again).fields.length) return { status: 'different', ...d, cls: why.cls };
     return { status: 'different', ...d, cls: mapped.timed && sameDays(web, again) ? 'statement-day-order' : 'unexplained' };
@@ -211,21 +211,7 @@ function compare(fn, mapped, rows, win, explain) {
 }
 
 export function compareCustomer(core, mapped, rows, win) {
-  return compare(core.customer_statement, mapped, rows, win, () => {
-    const { input, missed } = mapped;
-    const voided = input.sales.some((s) => !s[5]) || input.invoices.some((i) => !i[4]);
-    if (!voided && !missed.length) return null;
-    // As the page has it: voided bills counted, the credit bills it cannot find left out.
-    const place = new Map(input.sales.map((s, n) => n).filter((n) => !missed.includes(n)).map((n, at) => [n, at]));
-    return {
-      cls: voided ? 'statement-voided-bill' : 'statement-credit-bill-missing',
-      input: {
-        ...input,
-        sales: input.sales.filter((s, n) => place.has(n)).map((s) => s.with(5, 1)),
-        invoices: input.invoices.map((i) => i.with(4, 1).with(5, place.get(i[5]) ?? -1)),
-      },
-    };
-  });
+  return compare(core.customer_statement, mapped, rows, win);
 }
 
 export function compareSupplier(core, mapped, rows, win) {
@@ -245,11 +231,7 @@ export function compareSupplier(core, mapped, rows, win) {
 /** @param kpis  the report's { billed, paid, outstanding } */
 export function compareReport(core, mapped, rows, kpis) {
   const win = { opening: 0, closing: kpis?.outstanding, debit: kpis?.billed, credit: kpis?.paid, paidBack: 0 };
-  return compare(core.customer_statement, mapped, rows, win, () => {
-    const { input } = mapped;
-    // The invoice of a voided bill is still on the report.
-    return input.sales.some((s) => !s[5]) ? { cls: 'statement-voided-bill', input: { ...input, sales: input.sales.map((s) => s.with(5, 1)) } } : null;
-  });
+  return compare(core.customer_statement, mapped, rows, win);
 }
 
 function check(where, tenantId, map, compareWith, deps) {
