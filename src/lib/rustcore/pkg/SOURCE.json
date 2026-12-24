@@ -1,0 +1,9 @@
+{
+  "commit": "7ca57b0ab97b9440e2a27dd9aeef41e4289c7ee9",
+  "rule": {
+    "desktop-rs/core/src/bill.rs": "3d36a8cdb6a3c19b59ca02f312111352107b392ef35efcc43317301e015782eb",
+    "desktop-rs/core/src/wide.rs": "dcad1863ace81f41b5a6a73ca35341f28430d8a1e008a5f45550f32dd98e6328",
+    "desktop-rs/core/src/money.rs": "2cfe0406586e11af7191121e54ef0ea71d6ea79314ec05e6e12c16bb36dbb01e",
+    "desktop-rs/core-wasm/src/lib.rs": "d1b3f09e2abbf36caa331a1fc87710eec17df672f0781404d4539b8ca24423bb"
+  }
+}
