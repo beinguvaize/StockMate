@@ -197,15 +197,18 @@ export function phoneSources(headers = [], mapping = {}) {
   return [...free.filter((h) => headerKey(h) !== 'contact'), ...free.filter((h) => headerKey(h) === 'contact')];
 }
 
+/** An STD code (0 and two to four digits), then the local number. */
+const STD_SHAPE = /^\(?0\d{2,4}\)?[\s.-]*\d{3,4}[\s.-]?\d{3,4}$/;
+
 /**
  * A "Contact" cell chosen as the phone: a single mobile is taken out of it, a
- * cell that is only a number with an STD code (0, then ten digits) is kept,
- * and anything else is not a phone.
+ * cell holding only a number with its STD code (11 digits) is kept, and
+ * anything else (a date and a time among it) is not a phone.
  */
 const contactPhone = (cell) => {
   const mobile = phoneIn(cell);
   if (mobile) return mobile;
-  return isOnePhone(cell) && /^0\d{10}$/.test(cell.replace(/\D/g, '')) ? cell : '';
+  return STD_SHAPE.test(cell) && cell.replace(/\D/g, '').length === 11 ? cell : '';
 };
 
 /** Words written in front of a number: not a person, and nothing lost. */
@@ -214,6 +217,12 @@ const PHONE_WORDS = /\b(mobile|mob|phone|ph|tel|cell|contact|whatsapp|wa|number|
 const ADDRESS_WORDS = /(^|[^\p{L}])(flat|shop|door|house|plot|room|floor|block|building|bldg|road|rd|street|st|nagar|lane|near|opp|post|po|dist|a\s*\/\s*c|c\/o|ac|account)($|[^\p{L}])/iu;
 const trimMarks = (t) => t.replace(/\(\s*\)/g, '').replace(/^[\s,;:/|().-]+|[\s,;:/|(.-]+$/g, '').trim();
 
+/** Words that stand for "nobody", and titles with no name after them. */
+const NOBODY = /^(n\s*[./]?\s*a|nil|none|null|((m\s*\/\s*s|messrs|mr|mrs|ms|miss|dr|shri|sri|smt)\b[\s.]*)+)[\s.]*$/i;
+/** A firm: greeted by its first word it would be "M/s.". */
+const FIRM = /^(m\s*\/\s*s\b|messrs\b)/i;
+const isNobody = (t) => NOBODY.test(t) || !/\p{L}/u.test(t);
+
 /**
  * `text` when it reads as a person's name, else ''. It becomes the contact
  * person, whom reminders greet by the first word, so anything with a digit, a
@@ -221,7 +230,7 @@ const trimMarks = (t) => t.replace(/\(\s*\)/g, '').replace(/^[\s,;:/|().-]+|[\s,
  */
 export const personIn = (text) => {
   const t = trimMarks(String(text ?? ''));
-  if (!/^[\p{L}\p{M}\s.'&/]+$/u.test(t) || ADDRESS_WORDS.test(t)) return '';
+  if (!/^[\p{L}\p{M}\s.'&/]+$/u.test(t) || ADDRESS_WORDS.test(t) || isNobody(t) || FIRM.test(t)) return '';
   return (t.replace(PHONE_WORDS, '').match(/\p{L}/gu) || []).length >= 2 ? t : '';
 };
 
@@ -232,6 +241,7 @@ const besideNumber = (cell, phone) => trimMarks(
 
 /** Columns a sheet uses for the person, when "Contact" is its phone. */
 const PERSON_HEADERS = ['contactperson', 'contactname', 'person'];
+export const isPersonColumn = (h) => PERSON_HEADERS.includes(headerKey(h));
 
 /**
  * The phone of every client row (`rows` are the mapped rows of `raw`).
@@ -247,7 +257,7 @@ const PERSON_HEADERS = ['contactperson', 'contactname', 'person'];
  * columns that gave a number, `sources` the ones that could, and `people` the
  * columns that gave a contact person.
  */
-export function planPhones(rows, raw, headers, mapping, fill = true) {
+export function planPhones(rows, raw, headers, mapping, fill = true, refused = new Set()) {
   const sources = phoneSources(headers, mapping);
   const primary = Object.keys(mapping).find((h) => mapping[h] === 'phone');
   const checked = primary !== undefined && headerKey(primary) === 'contact';
@@ -257,14 +267,14 @@ export function planPhones(rows, raw, headers, mapping, fill = true) {
   const skipped = new Set();
   const people = new Set();
   const personColumns = checked
-    ? headers.filter((h) => !mapping[h] && PERSON_HEADERS.includes(headerKey(h)))
+    ? headers.filter((h) => !mapping[h] && !refused.has(h) && isPersonColumn(h))
     : [];
   const out = rows.map((row, i) => {
     let next = row;
     const cell = String(row.phone ?? '').trim();
     let phone = cell;
     if (checked) {
-      const column = personColumns.find((h) => String(raw[i]?.[h] ?? '').trim());
+      const column = personColumns.find((h) => !isNobody(String(raw[i]?.[h] ?? '').trim()));
       if (column) people.add(column);
       let person = column ? String(raw[i][column]).trim() : '';
       if (cell) {
@@ -274,7 +284,7 @@ export function planPhones(rows, raw, headers, mapping, fill = true) {
         person = person || name;
         next = { ...row, phone };
         // Text that is neither the number nor a name is shown, never saved.
-        if (rest && !name && /[\p{L}\d]/u.test(rest)) {
+        if (rest && !name && /[\p{L}\d]/u.test(rest) && !NOBODY.test(rest)) {
           skipped.add(i);
           next.skipped = cell;
         }

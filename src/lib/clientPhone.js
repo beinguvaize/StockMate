@@ -13,6 +13,9 @@ const MOBILE = /^(?:\+91|91|0)?[6-9]\d{9}$/;
 /** Three groups of four is how a 12-digit ID is written, not a phone. */
 const ID_GROUPS = /^\D*\d{4}[\s.-]+\d{4}[\s.-]+\d{4}\D*$/;
 
+/** A written date: "09-12-2026 930" would otherwise pass as 0 and a mobile. */
+const DATE = /\d{1,2}[-./]\d{1,2}[-./](19|20)\d\d/;
+
 /**
  * The one mobile number written in a free-text field ("Mob: 9000000001",
  * "9000000001 Ravi"), or ''. It feeds WhatsApp links, so it is never a guess
@@ -21,7 +24,7 @@ const ID_GROUPS = /^\D*\d{4}[\s.-]+\d{4}[\s.-]+\d{4}\D*$/;
  */
 export const phoneIn = (value) => {
   const runs = (String(value ?? '').match(/[\d\s()+.-]+/g) || []).filter((r) => /\d/.test(r));
-  if (runs.length !== 1 || ID_GROUPS.test(runs[0])) return '';
+  if (runs.length !== 1 || ID_GROUPS.test(runs[0]) || DATE.test(runs[0])) return '';
   if (!MOBILE.test(runs[0].replace(/[\s().-]/g, ''))) return '';
   let run = runs[0].replace(/^[^\d+(]+|\D+$/g, '');
   // "(9000000001)" loses its closing bracket above: drop the one left open.
