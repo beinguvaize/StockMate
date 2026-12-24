@@ -16,6 +16,11 @@ const ANCHOR = { id: 'DB', date: '2026-12-01', is_closed: true, closing_balance:
 const held = [];      // reads not answered yet: { key, resolve }
 const fail = new Set();
 let hold = true;
+// The saved copy (on for every web shop): a failed or slow read does not throw,
+// it answers with the copy (empty here: the day is not in it) AND an error.
+let saved = false;
+let slow = false;
+let failOne = null;   // one read of the day that fails, by table or ref_type
 
 // Every money read gets one row whose id says which day's read it came from.
 const rowsFor = (table, q) => {
@@ -28,7 +33,7 @@ const answerFor = (table, q) => {
   if (table === 'day_book') return fail.has('book') ? { data: null, error: { message: 'no book' } } : { data: [ANCHOR] };
   if (table === 'sales' && q.in) return { data: [] };
   const key = q.eq.date || q.lt.date;
-  const res = () => (fail.has(key) ? { data: null, error: { message: 'no answer' } } : { data: rowsFor(table, q) });
+  const res = () => (fail.has(key) || failOne === (q.eq.ref_type || table) ? { data: null, error: { message: 'no answer' } } : { data: rowsFor(table, q) });
   if (!hold) return res();
   return new Promise((resolve) => held.push({ key, resolve: () => resolve(res()) }));
 };
@@ -43,9 +48,17 @@ const builder = (table) => {
   return b;
 };
 vi.mock('../lib/supabase', () => ({ supabase: { from: (t) => builder(t) } }));
-// As the web does: the query runs, and a failed one throws.
+// Without the saved copy the query runs and a failed one throws.
 vi.mock('../lib/offline/hookAdapter', () => ({
-  fetchWithCache: async (_, run) => { const r = await run(); if (r.error) throw r.error; return { data: r.data, error: null }; },
+  fetchWithCache: async (_, run) => {
+    const sent = run();
+    // Timed out: the copy is handed back while the query is still on its way.
+    if (saved && slow) return { data: [], error: new Error('timed out') };
+    const r = await sent;
+    if (r.error && saved) return { data: [], error: r.error };
+    if (r.error) throw r.error;
+    return { data: r.data, error: null };
+  },
 }));
 vi.mock('./useRefetchOnFocus', () => ({ default: () => {} }));
 vi.mock('./usePageRead', () => ({ usePageRead: () => {} }));
@@ -68,7 +81,7 @@ const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPaym
 const onScreen = () => [...new Set(LISTS.flatMap((k) => [...seen.data[k], ...(seen.data.gap[k] || [])]).map((r) => r.id.split('@')[1].replace('between:', '')))];
 
 beforeEach(async () => {
-  held.length = 0; fail.clear(); hold = true;
+  held.length = 0; fail.clear(); hold = true; saved = false; slow = false; failOne = null;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -175,5 +188,67 @@ describe('a day that could not be read', () => {
     fail.add('book');
     await show(A);
     expect(seen.data.unread).toBe(true);
+  });
+});
+
+describe('with the saved copy, a read that returns rows and an error', () => {
+  beforeEach(() => { saved = true; hold = false; });
+  const retry = () => act(async () => { await seen.data.refetch(); });
+
+  it('leaves a newly picked day unread when one read fails', async () => {
+    failOne = 'SALE';
+    await show(A);
+    expect(seen.data.unread).toBe(true);
+    expect(seen.data.loading).toBe(false);
+    expect(seen.data.error).toBe('no answer');
+    failOne = null;
+    await retry();
+    expect(seen.data.unread).toBe(false);
+    expect(onScreen()).toEqual([A]);
+  });
+
+  it('is unread when only the days behind the carried opening failed', async () => {
+    fail.add(A);                       // the key of the gap reads is the day's too
+    await show(A);
+    expect(seen.data.unread).toBe(true);
+  });
+
+  it('is unread after a timeout until the late answer, which corrects it', async () => {
+    hold = true; slow = true;
+    await show(A);
+    expect(seen.data.unread).toBe(true);
+    expect(onScreen()).toEqual([]);
+    await answer(A);
+    expect(onScreen()).toEqual([A]);
+    expect(seen.data.unread).toBe(false);
+    expect(seen.data.error).toBe(null);
+  });
+
+  it('stays unread when the late answer is a failure too', async () => {
+    hold = true; slow = true;
+    await show(A);
+    fail.add(A);
+    await answer(A);
+    expect(seen.data.unread).toBe(true);
+    expect(onScreen()).toEqual([]);
+  });
+
+  it('ignores a late answer for a day already left', async () => {
+    hold = true; slow = true;
+    await show(A);
+    await show(B);
+    await answer(A);
+    expect(onScreen()).toEqual([]);
+    expect(seen.data.unread).toBe(true);
+    await answer(B);
+    expect(onScreen()).toEqual([B]);
+  });
+
+  it('keeps the figures of a read day when its refresh answers from the copy', async () => {
+    await show(A);
+    fail.add(A);
+    await retry();
+    expect(onScreen()).toEqual([A]);
+    expect(seen.data.unread).toBe(false);
   });
 });

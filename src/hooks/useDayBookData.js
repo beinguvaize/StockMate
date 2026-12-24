@@ -41,7 +41,7 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 
 // What is shown until the day on screen has been read.
 const UNREAD = {
-  key: null, sales: [], expenses: [], purchases: [], clientPayments: [],
+  key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
   supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {},
 };
 
@@ -127,29 +127,48 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
       // One read of every money table for the dates `on` picks: `q` narrows
       // the server query, `test` the same range again over cached rows.
+      // With the saved copy on (every web shop), fetchWithCache does not throw:
+      // on an error, or after 3 seconds, it answers with the browser's copy AND
+      // an error. So each query is also kept here: the server's own answer,
+      // however late, is what corrects the screen (`late`).
       const readRows = async (q, test) => {
-        const [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes] = await Promise.all([
-          fetchWithCache('sales', () => q(supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId))),
-          fetchWithCache('expenses', () => q(supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId))),
-          fetchWithCache('purchases', () => q(supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId))),
-          fetchWithCache('client_payments', () => q(supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId))),
-          fetchWithCache('supplier_payments', () => q(supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null))),
-          fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE'))),
-          fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'CLIENT_REFUND'))),
+        const sent = [];
+        const read = (i, table, query) => fetchWithCache(table, () => {
+          sent[i] = Promise.resolve(q(query()));
+          sent[i].catch(() => {}); // awaited below only when the read fails
+          return sent[i];
+        });
+        const answers = await Promise.all([
+          read(0, 'sales', () => supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId)),
+          read(1, 'expenses', () => supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId)),
+          read(2, 'purchases', () => supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId)),
+          read(3, 'client_payments', () => supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId)),
+          read(4, 'supplier_payments', () => supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null)),
+          read(5, 'account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE')),
+          read(6, 'account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'CLIENT_REFUND')),
         ]);
         const k = keep(test);
-        const failed = [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes].find((r) => r?.error);
-        if (failed) console.error('[daybook] a read of the day failed:', failed.error);
-        return {
-          error: failed ? failed.error : null,
+        const rowsOf = ([sRes, eRes, pRes, cpRes, spRes, stRes, rfRes]) => ({
           sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
           clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
           saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
           clientRefunds: keepTxn(test)(rfRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'CLIENT_REFUND'),
-        };
+        });
+        const failed = answers.find((r) => r?.error);
+        if (!failed) return { ...rowsOf(answers), error: null, late: null };
+        console.error('[daybook] a read of the day failed:', failed.error);
+        // The rows if every failed read is answered well after all, else null.
+        const late = Promise.all(answers.map(async (r, i) => {
+          if (!r.error) return r;
+          const answer = sent[i] ? await sent[i] : null;
+          return answer && !answer.error ? answer : null;
+        })).then((all) => (all.every(Boolean) ? rowsOf(all) : null), () => null);
+        return { ...rowsOf(answers), error: failed.error, late };
       };
 
       const books = await fetchDayBookRecords();
+      // Stepped on meanwhile: the newest date reads, this one need not.
+      if (!current()) return;
       const drawer = (books || []).filter(d => (d.location_id || ALL_STORES) === (locationId || ALL_STORES));
       const anchor = carryAnchor(selectedDate, drawer);
       const from = anchor ? String(anchor.date).slice(0, 10) : null;
@@ -161,23 +180,37 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           : Promise.resolve({}),
       ]);
       if (!current()) return;
-      setRead({
-        key,
-        sales: day.sales, expenses: day.expenses, purchases: day.purchases,
-        clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
-        saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
-        gap: between,
-      });
-      // Not awaited: the page does not wait for a label.
-      // A failed one (null) leaves what is already known for the day.
-      const asked = billIdsToCheck(day.saleReceipts, day.sales);
-      if (asked.length) {
-        readVoidedBillIds(supabase, tenantId, asked).then((ids) => {
-          if (ids) setVoided((v) => ({ ...v, [`${tenantId}|${selectedDate}`]: ids }));
+
+      // Puts an answer for the day on screen there. `complete` is false when a
+      // read failed and these rows are the saved copy's: a day first read so is
+      // shown as not read, and a day already read keeps the figures it has.
+      const show = (day, between, readError) => {
+        const complete = !day.error && !between.error;
+        setRead((prev) => (!complete && prev.key === key && prev.complete ? prev : {
+          key, complete,
+          sales: day.sales, expenses: day.expenses, purchases: day.purchases,
+          clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
+          saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
+          gap: between,
+        }));
+        // Not awaited: the page does not wait for a label.
+        // A failed one (null) leaves what is already known for the day.
+        const asked = billIdsToCheck(day.saleReceipts, day.sales);
+        if (asked.length) {
+          readVoidedBillIds(supabase, tenantId, asked).then((ids) => {
+            if (ids) setVoided((v) => ({ ...v, [`${tenantId}|${selectedDate}`]: ids }));
+          });
+        }
+        setFailed({ key, message: readError ? (readError.message || String(readError)) : null, book: !!bookError.current });
+      };
+      show(day, between, bookError.current || day.error || between.error || null);
+
+      if (day.error || between.error) {
+        Promise.all([day.late || day, between.late || between]).then(([lateDay, lateBetween]) => {
+          if (!lateDay || !lateBetween || !current()) return;
+          show({ ...lateDay, error: null }, { ...lateBetween, error: null }, bookError.current);
         });
       }
-      const readErr = bookError.current || day.error || between.error || null;
-      setFailed({ key, message: readErr ? (readErr.message || String(readErr)) : null, book: !!bookError.current });
     } catch (err) {
       console.error('useDayBookData error:', err);
       if (current()) setFailed({ key, message: err?.message || 'The server did not answer.', book: !!bookError.current });
@@ -186,9 +219,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
   const mineNow = read.key === key ? read : UNREAD;
   const error = failed.key === key ? failed.message : null;
-  // Nothing trustworthy to show: this day's rows never arrived, or the day
-  // book (opening, count, closed) could not be read.
-  const unread = error !== null && (read.key !== key || failed.book);
+  // Nothing trustworthy to show: this day's rows never arrived from the server,
+  // or the day book (opening, count, closed) could not be read.
+  const unread = (read.key === key && !read.complete) || (error !== null && (read.key !== key || failed.book));
   // Loading until this day has been read or has failed.
   const loading = !!(tenantId && selectedDate) && read.key !== key && failed.key !== key;
 
