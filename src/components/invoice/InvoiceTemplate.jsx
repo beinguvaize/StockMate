@@ -21,6 +21,7 @@ import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
 import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
 import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
+import { clientPhone } from '../../lib/clientPhone';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 import { invoiceDiscountTotals } from '../../lib/invoiceBillDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
@@ -393,7 +394,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 <div className="text-[11px] font-bold">{safeClient.name}</div>
                 {invOpts.clientAddr && safeClient.address && <div className="text-[10px] text-slate-700 leading-snug mt-0.5">{safeClient.address}</div>}
                 <div className="text-[10px] mt-1 space-y-0.5">
-                  {invOpts.phone && (safeClient.contact || safeClient.phone) && <div><span className="text-slate-500">Ph:</span> {safeClient.contact || safeClient.phone}</div>}
+                  {invOpts.phone && clientPhone(safeClient) && <div><span className="text-slate-500">Ph:</span> {clientPhone(safeClient)}</div>}
                   {safeClient.state && <div><span className="text-slate-500">State:</span> <b>{safeClient.state}</b></div>}
                   <div><span className="text-slate-500">GSTIN:</span> <b>{safeClient.gst_no || safeClient.gstin || 'URD'}</b></div>
                 </div>
