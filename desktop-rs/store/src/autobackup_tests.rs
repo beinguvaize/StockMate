@@ -457,7 +457,55 @@ fn two_tills_share_one_drive() {
     assert_eq!(copies(&p.dir, &p.src, &r.folder(), true).unwrap().iter().filter(|c| c.state.is_ok()).count(), MOST);
 }
 
+/// The Tester's case: the till is closed during the clean-up every evening.
+#[test]
+fn a_clean_up_that_never_ended_is_done_at_the_next_start() {
+    let _alone = alone();
+    let (p, mut s) = place("auto-tidy");
+    let r = rig(&p);
+    let h = r.host(&p);
+    for n in 0..45 {
+        sell(&mut s);
+        // closed as soon as the new copy has its name
+        let made = AtomicBool::new(false);
+        let see = |step| if step == Step::Renamed { made.store(true, SeqCst) };
+        let knobs = Knobs { at: &see, stop: &|| made.load(SeqCst), max_pages: &|| None };
+        backup::run(&p.dir, &p.src, &r.folder(), day(n), &knobs).unwrap();
+    }
+    assert_eq!(r.copies().len(), 45);
+    // the next morning: nothing is due, and a bill comes first
+    let done = Done { unix: day(44).unix, file: r.copies()[44].clone(), unchanged: false };
+    write_state(&p.dir, &State::from([(r.plan.places[0].name(), done)])).unwrap();
+    r.now.store(day(44).unix + 60, SeqCst);
+    r.sale.store(true, SeqCst);
+    let a = AutoBackup::start(h, r.plan.clone()).unwrap();
+    a_few_looks();
+    assert_eq!(r.copies().len(), 45);
+    r.sale.store(false, SeqCst);
+    until("the clean-up", || r.copies().len() == MOST && !first(&a).running);
+    assert_eq!(first(&a).last, None, "no copy was made");
+    ends(a);
+    assert_eq!(copies(&p.dir, &p.src, &r.folder(), true).unwrap().iter().map(|c| c.number).collect::<Vec<_>>(), (16..=45).rev().collect::<Vec<_>>());
+}
+
 // ---- kills ----
+
+/// What the backup of this process does now, for the child below.
+static STEP: Mutex<Option<Step>> = Mutex::new(None);
+
+pub(super) fn note_step(step: Option<Step>) {
+    *STEP.lock().unwrap() = step;
+}
+
+fn doing() -> String {
+    // the name of a step is what was done last
+    match *STEP.lock().unwrap() {
+        None => "no-backup".into(),
+        Some(Step::Copied) => "flushing".into(),
+        Some(Step::Flushed) => "reading-back".into(),
+        Some(s) => format!("after-{s:?}"),
+    }
+}
 
 /// Not a test: a till that sells and backs up by its schedule, for the test below to kill.
 #[test]
@@ -467,16 +515,16 @@ fn child_of_the_autobackup_tests() {
     let (dir, key) = (root.join("data"), KeySource::TestFile(root.join("data").join("test.key")));
     let mut s = open_till_store(&dir, &key, 0).unwrap();
     let plan = Plan::load(&s);
-    let (t, usb) = (Instant::now(), root.join("usb"));
+    let (began, usb) = (Instant::now(), root.join("usb"));
     // a day lasts 20 ms, so a copy is always due
-    let clock = move || Stamp::from_unix(day(from).unix + t.elapsed().as_millis() as i64 / 20 * 86_400, 330);
+    let clock = move || Stamp::from_unix(day(from).unix + began.elapsed().as_millis() as i64 / 20 * 86_400, 330);
     let host = Host { dir, key, clock: Box::new(clock), drives: Box::new(move || vec![usb.clone()]), sale: Box::new(sale_going_on) };
     let _a = AutoBackup::start(host, plan).unwrap();
     loop {
         note_sale(true);
         std::thread::sleep(Duration::from_millis(1));
-        let t = Instant::now();
-        let line = format!("\nBILL {} {}\n", sell(&mut s), t.elapsed().as_millis());
+        let (t, before) = (Instant::now(), doing());
+        let line = format!("\nBILL {} {} at {} ms, backup {before} to {}\n", sell(&mut s), t.elapsed().as_millis(), (t - began).as_millis(), doing());
         note_sale(false);
         let mut o = std::io::stdout();
         let _ = o.write_all(line.as_bytes()).and_then(|()| o.flush());
@@ -502,7 +550,8 @@ fn killed_during_a_scheduled_backup_while_selling() {
         longest = longest.max(t.elapsed());
     }
     drop(s);
-    let (mut parts, mut over, mut bills, mut slowest, mut before) = (0, 0, 0, 0, MOST);
+    let (mut parts, mut over, mut bills, mut before) = (0, 0, 0, MOST);
+    let mut saves: Vec<(u64, String)> = Vec::new();
     let mut good = std::collections::HashSet::new();
     for i in 0..kills {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -516,9 +565,10 @@ fn killed_during_a_scheduled_backup_while_selling() {
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut said = Vec::new();
         let mut hear = |line: &str| {
-            if let Some((n, ms)) = line.trim_end().strip_prefix("BILL ").and_then(|b| b.split_once(' ')) {
+            let mut w = line.trim_end().splitn(4, ' ');
+            if let (Some("BILL"), Some(n), Some(ms), Some(what)) = (w.next(), w.next(), w.next(), w.next()) {
                 said.push(number(n));
-                slowest = slowest.max(ms.parse::<u64>().unwrap());
+                saves.push((ms.parse().unwrap(), format!("kill {i}, {what}")));
             }
         };
         let mut line = String::new();
@@ -556,8 +606,11 @@ fn killed_during_a_scheduled_backup_while_selling() {
         }
     }
     let made: u64 = r.copies().last().unwrap().split('-').nth(3).unwrap().parse().unwrap();
-    println!("{kills} kills: {bills} bills, copy number {made}, {} there; {parts} times a .part was left, {over} times more than 30 copies; slowest save {slowest} ms", r.copies().len());
+    println!("{kills} kills: {bills} bills, copy number {made}, {} there; {parts} times a .part was left, {over} times more than 30 copies", r.copies().len());
     // the kills did land in backups
+    saves.sort();
+    println!("saves: median {} ms, 99% {} ms; the slowest:", saves[saves.len() / 2].0, saves[saves.len() * 99 / 100].0);
+    saves.iter().rev().take(5).for_each(|(ms, what)| println!("  {ms} ms: {what}"));
     assert!(parts > 0 && made as usize > MOST + kills / 4);
     // and the next start catches up
     r.now.store(day(kills as i64 * 1000 + 100).unix, SeqCst);
@@ -689,25 +742,22 @@ fn a_real_drive_moves_fills_up_is_pulled_out_and_is_write_protected() {
     assert_eq!(on(&d.at, ".db").len(), 2);
     d.pull_out();
 
-    // full: the old ones stay
+    // too small for 30: the oldest goes for the new one
     d.plug_in(0, false);
-    let mut n = 3;
-    let e = loop {
+    let mut gave = 0;
+    for n in 3..12 {
         sell(&mut s);
-        match go(&d.at, n) {
-            Ok(_) => n += 1,
-            Err(e) => break e,
-        }
-        assert!(n < 20);
-    };
-    println!("full after {} copies: {e:?}", on(&d.at, ".db").len());
-    assert_eq!(e, BackupFail::Full);
+        let Ok(Outcome::Made { made_room, .. }) = go(&d.at, n) else { panic!("day {n}") };
+        gave += made_room;
+    }
     let kept = on(&d.at, ".db");
-    assert!(kept.len() > 3 && on(&d.at, ".part").is_empty());
+    println!("a full drive keeps {} copies, {gave} were given up", kept.len());
+    assert!(gave > 2 && kept.len() > 3 && kept.len() + gave == 11 && on(&d.at, ".part").is_empty());
     let whole = |at: &Path, names: &[String]| names.iter().for_each(|n| drop(check(&at.join(usb::FOLDER).join(n), &p.key()).unwrap()));
     whole(&d.at, &kept);
 
     // room again, and pulled out in the middle of a copy
+    sell(&mut s);
     for n in &kept[..2] {
         std::fs::remove_file(d.at.join(usb::FOLDER).join(n)).unwrap();
     }
@@ -728,5 +778,18 @@ fn a_real_drive_moves_fills_up_is_pulled_out_and_is_write_protected() {
     whole(&d.at, &kept[2..]);
     go(&d.at, 41).unwrap();
     assert_eq!((on(&d.at, ".db").len(), on(&d.at, ".part").len()), (kept.len() - 1, 0));
+
+    // one copy left and other files on all the rest: that one stays
+    let all = on(&d.at, ".db");
+    for n in &all[..all.len() - 1] {
+        std::fs::remove_file(d.at.join(usb::FOLDER).join(n)).unwrap();
+    }
+    let mut other = std::fs::File::create(d.at.join("other files")).unwrap();
+    while other.write_all(&[1; 65_536]).is_ok() {}
+    drop(other);
+    sell(&mut s);
+    assert_eq!(go(&d.at, 42), Err(BackupFail::Full));
+    assert_eq!(on(&d.at, ".db"), all[all.len() - 1..]);
+    whole(&d.at, &all[all.len() - 1..]);
     d.pull_out();
 }

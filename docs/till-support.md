@@ -173,8 +173,12 @@ top of the drive. Several tills can share one drive.
 | `drive-<id>.id` | Empty. The till knows the drive by this name, not by its letter. Without it the till says that the drive is not plugged in: choose the drive again. |
 | `bookledger-till-<till>-<number>-<date>-<time>.db` | One copy, encrypted with that till's key. Up to 30 for each till, and any damaged ones, which do not count. |
 | the same with `.part` | A copy that was cut off. It is not a backup. The next backup removes it. |
-| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it. |
+| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it. If it is lost or damaged, the next backup makes it again from the copies that pass the full check. |
 
+- A drive that is too small for 30 copies keeps fewer: the oldest goes to make room for the new one, but
+  never the newest good one. If the old copies together would not make enough room, none is removed and
+  the till says that the disk is full: other files on the drive take the room.
+- More than 30 copies: the till was closed during the clean-up. It goes on with it at the next start.
 - "Two drives look like the backup USB drive": one was copied from the other. Take one out, or choose
   the drive again.
 - A copy opens only with the key of the till that made it. If that PC is gone, the key is gone from it

@@ -11,8 +11,9 @@
 //!   `bookledger-till-<till>-<number>-<yyyymmdd>-<hhmmss>.db`, the same with `.part`, and
 //!   `bookledger-till-<till>.made`. `<till>` is the start of the file's salt, which is public
 //!   and stays the same in the copies.
-//! * The `.made` file is our mark on the folder: the names of the copies made there. Only a
-//!   file whose name is in it is ever removed.
+//! * The `.made` file lists the names of the copies made there. Only a file whose name is in it
+//!   is ever removed. A list that is lost or damaged is mended: a file with a copy's exact name
+//!   that passes the full check with this till's key is a copy of this till, and is listed again.
 
 use crate::clock::Stamp;
 use crate::secret::{wipe_string, SecretBytes};
@@ -43,7 +44,9 @@ pub struct Moment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// `bad`: copies that fail their check. They count for nothing and are left as they are.
-    Made { file: PathBuf, moment: Moment, removed: usize, not_removed: Vec<String>, bad: Vec<PathBuf> },
+    /// `made_room`: good copies, the oldest ones, that had to go first because the disk was full:
+    /// it is too small for all that should stay.
+    Made { file: PathBuf, moment: Moment, removed: usize, made_room: usize, not_removed: Vec<String>, bad: Vec<PathBuf> },
     /// The newest good copy and holds the same data: nothing was written.
     Unchanged { file: PathBuf, moment: Moment },
 }
@@ -59,10 +62,13 @@ pub enum BackupFail {
     Target(String),
     /// Another backup of this till is writing to this folder now.
     Busy,
-    /// The target disk (or its quota) is full. No new copies until someone makes room: the
-    /// old ones are never given up for a new one that is not there yet. For the screen, with
-    /// [`last_good`].
+    /// The target disk (or its quota) is full, and removing old copies would not make enough
+    /// room: the newest good one is never given up for one that is not there yet. For the
+    /// screen, with [`last_good`].
     Full,
+    /// Full, and it stayed so although this many of the oldest copies were removed. Something
+    /// else takes the room, so no more were.
+    StillFull { removed: usize },
     /// The target is write-protected.
     ReadOnly,
     /// The chosen USB drive is not plugged in, or was taken out during the copy (`usb`).
@@ -89,6 +95,7 @@ impl std::fmt::Display for BackupFail {
             BackupFail::Target(why) => write!(f, "the backup folder cannot be used: {why}"),
             BackupFail::Busy => write!(f, "another backup to this folder is running"),
             BackupFail::Full => write!(f, "the backup disk is full, so backups have stopped. The old copies are kept. Make room on it, or choose another disk"),
+            BackupFail::StillFull { removed } => write!(f, "the backup disk is full, so backups have stopped. Old copies removed to make room: {removed}, but the room was taken by something else. The other copies are kept. Make room on it, or choose another disk"),
             BackupFail::ReadOnly => write!(f, "the backup disk is write-protected. The old copies are kept"),
             BackupFail::NoDrive => write!(f, "the backup USB drive is not plugged in"),
             BackupFail::TwoDrives => write!(f, "two drives look like the backup USB drive. Take one out, or choose the drive again"),
@@ -114,6 +121,10 @@ impl From<rusqlite::Error> for BackupFail {
 
 pub(crate) fn io(what: &Path, e: std::io::Error) -> BackupFail {
     use std::io::ErrorKind::*;
+    // Windows: a part of the file is locked. Only the list is, by a backup that runs now.
+    if cfg!(windows) && e.raw_os_error() == Some(33) {
+        return BackupFail::Busy;
+    }
     match e.kind() {
         StorageFull | QuotaExceeded => BackupFail::Full,
         ReadOnlyFilesystem => BackupFail::ReadOnly,
@@ -286,7 +297,10 @@ fn rows_hash(c: &Connection, table: &str) -> rusqlite::Result<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     Copying,
+    /// Now it is flushed to the disk,
     Copied,
+    /// and now it is read back.
+    Flushed,
     Checked,
     Renamed,
     /// Before each old copy that is read, to see whether it counts.
@@ -295,17 +309,18 @@ pub(crate) enum Step {
 }
 
 /// `at` is called at every step: `autobackup` waits there while a bill is being made, the
-/// tests break things there. `stop`: give up now. `max_pages` makes the target "full" (tests).
+/// tests break things there. `stop`: give up now. `max_pages`, asked before
+/// every try, makes the target "full" (tests).
 pub(crate) struct Knobs<'a> {
     pub at: &'a dyn Fn(Step),
     pub stop: &'a dyn Fn() -> bool,
-    pub max_pages: Option<u32>,
+    pub max_pages: &'a dyn Fn() -> Option<u32>,
 }
 
 /// Makes a copy of the till in `dir` in the folder `to`, then removes the copies that the
 /// keep rule lets go. Slow (it reads the whole file): call it through [`start`].
 pub fn back_up(dir: &Path, src: &KeySource, to: &Path, at: Stamp) -> Result<Outcome, BackupFail> {
-    run(dir, src, to, at, &Knobs { at: &|_| {}, stop: &|| false, max_pages: None })
+    run(dir, src, to, at, &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None })
 }
 
 /// [`back_up`] on its own thread.
@@ -372,13 +387,10 @@ pub fn last_good(dir: &Path, src: &KeySource, to: &Path) -> Result<Option<(PathB
     moment(&source)?;
     let (till, _) = salt(&source)?;
     drop(source);
-    let list_file = made_file(&to, &till);
-    let names = match std::fs::read(&list_file) {
-        Ok(text) => names(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io(&list_file, e)),
-    };
-    let mut copies = list(&to, &till, &names)?.copies;
+    let found = list(&to, &till, &read_list(&to, &till)?)?;
+    // the check below is the full one, so it does not matter whether a file is in the list
+    let mut copies = found.copies;
+    copies.extend(found.unlisted);
     copies.sort_by_key(|c| std::cmp::Reverse(c.0.number));
     Ok(copies.into_iter().find_map(|(_, file)| check(&file, &key).ok().map(|m| (file, m))))
 }
@@ -396,7 +408,8 @@ pub struct Copy {
     pub state: Result<Moment, BackupFail>,
 }
 
-/// The copies of this till in `to`, newest first. Changes nothing. What a copy holds is read
+/// The copies of this till in `to`, newest first. Changes nothing. A file that is missing from
+/// the list file is read in full, and shown only if it is good. What a copy holds is read
 /// from the copy itself, which is encrypted: the list file beside it names files only, so that
 /// a drive that is lost tells nothing about the shop. `whole`: read every page of every copy
 /// (slow). Without it only a copy that is cut off or damaged near its start is seen; [`check`]
@@ -408,24 +421,30 @@ pub fn copies(dir: &Path, src: &KeySource, to: &Path, whole: bool) -> Result<Vec
     moment(&source)?;
     let (till, _) = salt(&source)?;
     drop(source);
-    let list_file = made_file(&to, &till);
-    let names = match std::fs::read(&list_file) {
-        Ok(text) => names(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(io(&list_file, e)),
-    };
-    let mut found = list(&to, &till, &names)?.copies;
-    found.sort_by_key(|c| std::cmp::Reverse(c.0.number));
-    let one = |(name, file): (CopyName, PathBuf)| {
+    let found = list(&to, &till, &read_list(&to, &till)?)?;
+    let one = |name: CopyName, file: PathBuf, listed: bool| {
         let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
-        let state = if whole { check(&file, &key) } else { open_copy(&file, &key).and_then(|c| not_cut_off(&c, bytes).and_then(|()| moment(&c))) };
+        let state = if whole || !listed { check(&file, &key) } else { open_copy(&file, &key).and_then(|c| not_cut_off(&c, bytes).and_then(|()| moment(&c))) };
         let text = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         // parse_name has seen that it ends in -yyyymmdd-hhmmss.db
         let t = &text[text.len() - 18..];
         let made = format!("{}-{}-{} {}:{}", &t[..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13]);
         Copy { file, number: name.number, made, bytes, state }
     };
-    Ok(found.into_iter().map(one).collect())
+    let mut all: Vec<Copy> = found.copies.into_iter().map(|(n, f)| one(n, f, true)).collect();
+    all.extend(found.unlisted.into_iter().map(|(n, f)| one(n, f, false)).filter(|c| c.state.is_ok()));
+    all.sort_by_key(|c| std::cmp::Reverse(c.number));
+    Ok(all)
+}
+
+/// The list file, only read. Not there = empty.
+fn read_list(to: &Path, till: &str) -> Result<HashSet<String>, BackupFail> {
+    let file = made_file(to, till);
+    match std::fs::read(&file) {
+        Ok(text) => Ok(names(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(io(&file, e)),
+    }
 }
 
 fn not_cut_off(c: &Connection, bytes: u64) -> Result<(), BackupFail> {
@@ -453,96 +472,191 @@ impl Drop for Reading {
     }
 }
 
+/// What a run knows of each copy it has read in full. None = it does not pass its check.
+type Known = HashMap<PathBuf, Option<Moment>>;
+
+fn is_good(file: &Path, key: &SecretBytes, known: &mut Known) -> bool {
+    known.entry(file.to_path_buf()).or_insert_with(|| check(file, key).ok()).is_some()
+}
+
+/// Our copies in the folder, newest first, and the list mended (see the top).
+fn ours(to: &Path, till: &str, made_here: &mut MadeHere, key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Result<Found, BackupFail> {
+    let mut found = list(to, till, &made_here.names)?;
+    for (name, file) in std::mem::take(&mut found.unlisted) {
+        if (knobs.stop)() {
+            return Err(BackupFail::Stopped);
+        }
+        (knobs.at)(Step::Looking);
+        if is_good(&file, key, known) {
+            // cannot be written: it counts in this run, and the next one mends the list
+            let _ = made_here.add(&file.file_name().unwrap_or_default().to_string_lossy());
+            found.copies.push((name, file));
+        }
+    }
+    found.copies.sort_by_key(|c| std::cmp::Reverse(c.0.number));
+    Ok(found)
+}
+
 pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Outcome, BackupFail> {
     let to = usable_target(dir, to)?;
     let db = dir.join(DB_FILE);
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
-    let reading = Reading::new();
-    let source = open_source(&db, &key)?;
-    let now = moment(&source)?;
-    let (till, whole_salt) = salt(&source)?;
+    let (till, whole_salt) = {
+        let c = open_source(&db, &key)?;
+        moment(&c)?;
+        salt(&c)?
+    };
 
     // locked until the end: one backup of this till per target folder at a time
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
-    let mut found = list(&to, &till, &made_here.names)?;
+    let mut known = Known::new();
+    let found = ours(&to, &till, &mut made_here, &key, &mut known, knobs)?;
     for part in &found.parts {
         let _ = std::fs::remove_file(part); // left by a backup that was cut off
     }
-    found.copies.sort_by_key(|c| std::cmp::Reverse(c.0.number));
-    // what this run knows of each copy, by number
-    let mut good: HashMap<u64, bool> = HashMap::new();
-    for (name, copy) in &found.copies {
-        let checked = check(copy, &key);
-        good.insert(name.number, checked.is_ok());
-        if let Ok(m) = checked {
-            if m == now && same_data(&source, &open_copy(copy, &key)?)? {
-                return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
-            }
-            break; // the newest good one
+
+    // the fixed moment to copy; from here on the -wal grows
+    let open = || -> Result<_, BackupFail> {
+        let reading = Reading::new();
+        let source = open_source(&db, &key)?;
+        let now = moment(&source)?;
+        Ok((source, reading, now))
+    };
+    let (source, reading, mut now) = open()?;
+    let newest = found.copies.iter().map(|c| &c.1).find(|f| is_good(f, &key, &mut known)).cloned();
+    if let Some(copy) = &newest {
+        if known[copy].as_ref() == Some(&now) && same_data(&source, &open_copy(copy, &key)?)? {
+            return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
         }
     }
 
     let name = file_name(&till, found.highest + 1, &at);
     let (file, part) = (to.join(&name), to.join(format!("{name}.part")));
-    made_here.add(&name)?;
-    let made = write_part(&source, &part, &key, &whole_salt, knobs).and_then(|()| {
-        // the till's -wal can be reused again
-        drop(source);
-        drop(reading);
-        (knobs.at)(Step::Copied);
-        // Windows flushes only through a handle that may write
-        File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| io(&part, e))?;
-        let copy = check(&part, &key)?;
-        if copy != now {
-            return Err(BackupFail::Damaged(format!("the copy holds {copy:?}, the till held {now:?}")));
+    let need = source.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get::<_, i64>(0))? as u64;
+    let mut held = Some((source, reading));
+    let mut copies = found.copies;
+    let (mut made_room, mut listed) = (0, false);
+    // how much of the last try fitted, and what was removed after it
+    let mut last_try: Option<(u64, u64)> = None;
+    loop {
+        if held.is_none() {
+            let (source, reading, moment) = open()?;
+            now = moment;
+            held = Some((source, reading));
         }
-        (knobs.at)(Step::Checked);
-        // a rename would replace a file; the number is new, so there is none
-        if file.symlink_metadata().is_ok() {
-            return Err(BackupFail::Io(format!("{} is already there", file.display())));
-        }
-        std::fs::rename(&part, &file).map_err(|e| io(&file, e))
-    });
-    if let Err(e) = made {
+        let made = (|| {
+            if !listed {
+                made_here.add(&name)?;
+                listed = true;
+            }
+            write_part(&held.as_ref().expect("opened above").0, &part, &key, &whole_salt, knobs)?;
+            // the till's -wal can be reused again
+            held = None;
+            (knobs.at)(Step::Copied);
+            // Windows flushes only through a handle that may write
+            File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| io(&part, e))?;
+            (knobs.at)(Step::Flushed);
+            let copy = check(&part, &key)?;
+            if copy != now {
+                return Err(BackupFail::Damaged(format!("the copy holds {copy:?}, the till held {now:?}")));
+            }
+            (knobs.at)(Step::Checked);
+            // a rename would replace a file; the number is new, so there is none
+            if file.symlink_metadata().is_ok() {
+                return Err(BackupFail::Io(format!("{} is already there", file.display())));
+            }
+            std::fs::rename(&part, &file).map_err(|e| io(&file, e))
+        })();
+        let Err(e) = made else { break };
+        let fitted = std::fs::metadata(&part).map_or(0, |m| m.len());
         let _ = std::fs::remove_file(&part);
-        return Err(e);
+        if e != BackupFail::Full {
+            return Err(e);
+        }
+        let full = if made_room == 0 { BackupFail::Full } else { BackupFail::StillFull { removed: made_room } };
+        // the room that the last one left did not come to us
+        if last_try.is_some_and(|(before, freed)| fitted < before + freed / 2) {
+            return Err(full);
+        }
+        // The oldest good copy goes, never the newest good one; and none at all if even all of
+        // them would not make enough room.
+        let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
+        let may_go: Vec<PathBuf> = copies.iter().rev().map(|c| c.1.clone()).filter(|f| newest.as_ref().is_some_and(|n| n != f) && known.get(f) != Some(&None)).collect();
+        if fitted + may_go.iter().map(|f| size(f)).sum::<u64>() < need {
+            return Err(full);
+        }
+        let Some(oldest) = may_go.into_iter().find(|f| is_good(f, &key, &mut known)) else { return Err(full) };
+        last_try = Some((fitted, size(&oldest)));
+        (knobs.at)(Step::Removing);
+        if std::fs::remove_file(&oldest).is_err() {
+            return Err(full);
+        }
+        copies.retain(|c| c.1 != oldest);
+        made_room += 1;
     }
     (knobs.at)(Step::Renamed);
     #[cfg(unix)]
     File::open(&to).and_then(|f| f.sync_all()).map_err(|e| io(&to, e))?;
 
-    good.insert(found.highest + 1, true);
-    let mut all = found.copies;
-    all.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
-    // Before anything is removed, every copy that is to stay is checked. A bad one counts for
-    // nothing, so an older one stays in its place.
+    known.insert(file.clone(), Some(now.clone()));
+    copies.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
+    let Cleaned { removed, not_removed, bad } = clean(&copies, &key, &mut known, knobs);
+    Ok(Outcome::Made { file, moment: now, removed, made_room, not_removed, bad })
+}
+
+/// What the keep rule did in a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    pub removed: usize,
+    pub not_removed: Vec<String>,
+    pub bad: Vec<PathBuf>,
+}
+
+/// Before anything is removed, every copy that is to stay is checked. A bad one counts for
+/// nothing, so an older one stays in its place.
+fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Cleaned {
     let due = loop {
         if (knobs.stop)() {
-            // the new copy is in place; the next backup removes what is due
+            // `tidy` goes on with it at the next start
             break Vec::new();
         }
-        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| good.get(&c.0.number) != Some(&false)).collect();
+        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| known.get(&c.1) != Some(&None)).collect();
         let stay = keep(&live.iter().map(|c| c.0).collect::<Vec<_>>());
         let due: Vec<PathBuf> = live.iter().zip(&stay).filter(|(_, stay)| !**stay).map(|(c, _)| c.1.clone()).collect();
-        let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !good.contains_key(&c.0.number));
+        let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !known.contains_key(&c.1));
         match unchecked {
             Some((c, _)) if !due.is_empty() => {
                 (knobs.at)(Step::Looking);
-                good.insert(c.0.number, check(&c.1, &key).is_ok());
+                is_good(&c.1, key, known);
             }
             _ => break due,
         }
     };
-    let bad = all.iter().filter(|c| good.get(&c.0.number) == Some(&false)).map(|c| c.1.clone()).collect();
-    let (mut removed, mut not_removed) = (0, Vec::new());
+    let mut done = Cleaned { bad: all.iter().filter(|c| known.get(&c.1) == Some(&None)).map(|c| c.1.clone()).collect(), ..Cleaned::default() };
     for old in &due {
         (knobs.at)(Step::Removing);
         match std::fs::remove_file(old) {
-            Ok(()) => removed += 1,
-            Err(e) => not_removed.push(format!("{}: {e}", old.display())),
+            Ok(()) => done.removed += 1,
+            Err(e) => done.not_removed.push(format!("{}: {e}", old.display())),
         }
     }
-    Ok(Outcome::Made { file, moment: now, removed, not_removed, bad })
+    done
+}
+
+/// Only the keep rule, for the start of the till: a till that is closed right after its
+/// evening copy never gets to the end of it. Reads no copy if there are not too many.
+pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, knobs: &Knobs) -> Result<Cleaned, BackupFail> {
+    let to = usable_target(dir, to)?;
+    let key = database_key(dir, src).map_err(BackupFail::Key)?;
+    let (till, _) = {
+        let c = open_source(&dir.join(DB_FILE), &key)?;
+        moment(&c)?;
+        salt(&c)?
+    };
+    let mut made_here = MadeHere::open(made_file(&to, &till))?;
+    let mut known = Known::new();
+    let found = ours(&to, &till, &mut made_here, &key, &mut known, knobs)?;
+    Ok(clean(&found.copies, &key, &mut known, knobs))
 }
 
 fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
@@ -553,7 +667,7 @@ fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, k
     // No undo file beside it and no flush at every step: a .part that is cut off is thrown
     // away, and `run` flushes the whole file once.
     c.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
-    if let Some(n) = knobs.max_pages {
+    if let Some(n) = (knobs.max_pages)() {
         c.query_row(&format!("PRAGMA max_page_count = {n}"), [], |_| Ok(()))?;
     }
     {
@@ -612,17 +726,19 @@ impl MadeHere {
 
 struct Found {
     copies: Vec<(CopyName, PathBuf)>,
+    /// A copy's exact name, but not in the list: not ours unless it passes the full check.
+    unlisted: Vec<(CopyName, PathBuf)>,
     parts: Vec<PathBuf>,
     highest: u64,
 }
 
 /// This till's files in the folder: real files with an exact name that is in the list. Any
-/// other with such a name is not ours, but its number is not used again if it is a likely one
+/// other with such a name may not be ours, but its number is not used again if it is a likely one
 /// (a till makes far fewer than `LIKELY` copies): one stray name must not use up the numbers.
 fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, BackupFail> {
     const LIKELY: u64 = 10_000_000;
     let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).filter(|n| *n <= LIKELY).max().unwrap_or(0);
-    let mut f = Found { copies: Vec::new(), parts: Vec::new(), highest };
+    let mut f = Found { copies: Vec::new(), unlisted: Vec::new(), parts: Vec::new(), highest };
     for e in std::fs::read_dir(to).map_err(|e| io(to, e))? {
         let e = e.map_err(|e| io(to, e))?;
         let name = e.file_name();
@@ -633,8 +749,8 @@ fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, Bac
                 continue;
             }
             f.highest = f.highest.max(n.number);
-            if is_file && made_here.contains(name) {
-                f.copies.push((n, e.path()));
+            if is_file {
+                (if made_here.contains(name) { &mut f.copies } else { &mut f.unlisted }).push((n, e.path()));
             }
         } else if is_file && name.strip_suffix(".part").is_some_and(|n| parse_name(n, till).is_some() && made_here.contains(n)) {
             f.parts.push(e.path());

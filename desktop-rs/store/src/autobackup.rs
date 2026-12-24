@@ -186,6 +186,16 @@ const GAP: Duration = Duration::from_millis(20);
 /// The next try after a failure. A drive that is not there is looked for often: that is cheap.
 const SOON: Duration = Duration::from_secs(60);
 const LATER: Duration = Duration::from_secs(30 * 60);
+/// Each such try may cost one old copy.
+const TOMORROW: Duration = Duration::from_secs(24 * 3600);
+
+fn pause_after(e: &BackupFail) -> Duration {
+    match e {
+        BackupFail::NoDrive | BackupFail::TwoDrives | BackupFail::Busy => SOON,
+        BackupFail::StillFull { .. } => TOMORROW,
+        _ => LATER,
+    }
+}
 
 /// What it needs from the PC.
 pub struct Host {
@@ -296,10 +306,12 @@ impl Drop for AutoBackup {
 fn work(host: &Host, shared: &Shared) {
     // after a failure: when to try again
     let mut wait: BTreeMap<String, Instant> = BTreeMap::new();
+    // the clean-up at the start (`backup::tidy`), by place: None = done, or when to try again
+    let mut tidy: BTreeMap<String, Option<Instant>> = BTreeMap::new();
     while !shared.stop.load(SeqCst) {
         let now = (host.clock)();
         let sale = (host.sale)();
-        let next = {
+        let (next, untidy) = {
             let mut i = shared.lock();
             let turn = |p: &&Place| {
                 let held_off = wait.get(&p.name()).is_some_and(|until| Instant::now() < *until);
@@ -315,8 +327,20 @@ fn work(host: &Host, shared: &Shared) {
                 i.asked.retain(|a| a != p);
                 i.running = next.clone();
             }
-            next
+            // a copy that is due comes first
+            let untidy = i.plan.places.iter().find(|p| tidy.get(&p.name()).is_none_or(|t| t.is_some_and(|t| Instant::now() >= t)));
+            let untidy = untidy.filter(|_| next.is_none() && !sale).cloned();
+            if untidy.is_some() {
+                i.running = untidy.clone();
+            }
+            (next, untidy)
         };
+        if let Some(place) = untidy {
+            let r = on_place(host, &place, &shared.stop, |to, knobs| backup::tidy(&host.dir, &host.key, to, knobs));
+            tidy.insert(place.name(), r.err().map(|e| Instant::now() + pause_after(&e)));
+            shared.lock().running = None;
+            continue;
+        }
         let Some(place) = next else {
             let i = shared.lock();
             if !shared.stop.load(SeqCst) {
@@ -338,8 +362,7 @@ fn work(host: &Host, shared: &Shared) {
                 i.done.insert(name.clone(), Done { unix: now.unix, file, unchanged });
             }
             Err(e) => {
-                let soon = matches!(e, BackupFail::NoDrive | BackupFail::TwoDrives | BackupFail::Busy);
-                wait.insert(name.clone(), Instant::now() + if soon { SOON } else { LATER });
+                wait.insert(name.clone(), Instant::now() + pause_after(e));
             }
         }
         let state = r.is_ok().then(|| i.done.clone());
@@ -354,18 +377,27 @@ fn work(host: &Host, shared: &Shared) {
 }
 
 fn one(host: &Host, place: &Place, now: Stamp, stop: &AtomicBool) -> Result<Outcome, BackupFail> {
+    on_place(host, place, stop, |to, knobs| backup::run(&host.dir, &host.key, to, now, knobs))
+}
+
+/// Does `job` in the folder of this place, bills first.
+fn on_place<T>(host: &Host, place: &Place, stop: &AtomicBool, job: impl FnOnce(&Path, &Knobs) -> Result<T, BackupFail>) -> Result<T, BackupFail> {
     let Place::Usb(id) = place;
     let to = usb::find(id, &(host.drives)())?;
     let stopping = || stop.load(SeqCst);
     let at = |step| {
+        #[cfg(test)]
+        tests::note_step(Some(step));
         while matches!(step, Step::Copying | Step::Looking) && (host.sale)() && !stopping() {
             std::thread::sleep(GAP);
         }
     };
-    let knobs = Knobs { at: &at, stop: &stopping, max_pages: None };
+    let knobs = Knobs { at: &at, stop: &stopping, max_pages: &|| None };
     // a fault in here must not end the daily backups without a word
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| backup::run(&host.dir, &host.key, &to, now, &knobs)))
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&to, &knobs)))
         .unwrap_or_else(|_| Err(BackupFail::Io("the backup stopped unexpectedly".into())));
+    #[cfg(test)]
+    tests::note_step(None);
     match r {
         Err(BackupFail::Stopped | BackupFail::Busy | BackupFail::Key(_) | BackupFail::NoTill(_)) | Ok(_) => r,
         // whatever the system called it
