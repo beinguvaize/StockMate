@@ -175,25 +175,13 @@ ClientPaymentsCompanion clientPaymentFromServer(Map<String, dynamic> i) =>
       forSaleId: Value(i['for_sale_id'] as String?),
     );
 
+/// Names only. The other columns of the local table stay empty.
 EmployeesCompanion employeeFromServer(Map<String, dynamic> i) => EmployeesCompanion.insert(
       id: i['id'] as String,
       tenantId: i['tenant_id'] as String,
       name: Value(i['name'] as String?),
-      role: Value(i['role'] as String?),
       position: Value(i['position'] as String?),
-      department: Value(i['department'] as String?),
       status: Value(i['status'] as String?),
-      payType: Value(i['pay_type'] as String?),
-      salary: Value(_dn(i['salary'])),
-      dailyRate: Value(_dn(i['daily_rate'])),
-      daysWorked: Value(_dn(i['days_worked'])),
-      amountPaid: Value(_dn(i['amount_paid'])),
-      phone: Value(i['phone'] as String?),
-      email: Value(i['email'] as String?),
-      bankAccount: Value(i['bank_account'] as String?),
-      employmentType: Value(i['employment_type'] as String?),
-      joiningDate: Value(i['joining_date'] as String?),
-      notes: Value(i['notes'] as String?),
       userId: Value(i['user_id'] as String?),
       updatedAt: Value(_ts(i['updated_at'])),
     );
@@ -354,10 +342,9 @@ const mirrorSpecs = <DeltaSpec>[
           'updated_at,deleted_at',
       key: 'm.client_payments', hardDelete: true,
       mirror: MirrorOps(_clientPayments, clientPaymentFromServer)),
-  DeltaSpec('employees',
-      'id,tenant_id,name,role,position,department,status,pay_type,salary,daily_rate,days_worked,amount_paid,'
-          'phone,email,bank_account,employment_type,joining_date,notes,user_id,updated_at,deleted_at',
-      key: 'm.employees', mirror: MirrorOps(_employees, employeeFromServer)),
+  // Staff pickers read names only.
+  DeltaSpec('employees', 'id,tenant_id,name,position,status,user_id,updated_at,deleted_at',
+      from: 'staff_names', key: 'm.employees', mirror: MirrorOps(_employees, employeeFromServer)),
   DeltaSpec('inventory_locations', 'id,tenant_id,name,type,reference_id,updated_at,deleted_at',
       key: 'm.inventory_locations', mirror: MirrorOps(_inventoryLocations, inventoryLocationFromServer)),
   DeltaSpec('inventory_balances', 'id,tenant_id,product_id,location_id,quantity,updated_at,deleted_at',

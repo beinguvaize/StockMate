@@ -20,7 +20,7 @@ const Mini = ({ left, right }) => (
  * here, loaded from the Fleet tab.
  */
 export default function DispatchScreen({
-  vehicles, employees, pending, deliveryInvoices, vanStockFor, today, sym, onDispatch, onClose, onDone, onReread,
+  vehicles, employees, staffError, pending, deliveryInvoices, vanStockFor, today, sym, onDispatch, onClose, onDone, onReread,
 }) {
   const [form, setForm] = useState({ vehicleId: vehicles[0]?.id || '', driverId: '', location: '' });
   const [selected, setSelected] = useState(() => pending.map((i) => i.id));
@@ -75,7 +75,7 @@ export default function DispatchScreen({
                 {vehicles.map((v) => <option key={v.id} value={v.id}>{v.name}{v.plate ? ` · ${v.plate}` : ''}</option>)}
               </select>
             </Field>
-            <Field label="Driver" req hint="Any staff member from Payroll" className="mb-3">
+            <Field label="Driver" req hint={staffError && !employees.length ? 'Staff names could not be read. Check the internet and open this again.' : 'Any staff member from Payroll'} className="mb-3">
               <select className={cn(inputCls(problem?.field === 'driver'), 'appearance-none')} value={form.driverId} onChange={set('driverId')}>
                 <option value="">Pick a driver</option>
                 {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}{emp.position ? ` · ${emp.position}` : ''}</option>)}

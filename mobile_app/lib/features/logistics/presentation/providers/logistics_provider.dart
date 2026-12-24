@@ -31,7 +31,7 @@ final fleetDriverNamesProvider =
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return const {};
   final rows = await supabase
-      .from('employees')
+      .from('staff_names')
       .select('id, name')
       .eq('tenant_id', ctx.tenantId)
       .isFilter('deleted_at', null);

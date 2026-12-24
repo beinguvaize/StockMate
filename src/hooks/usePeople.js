@@ -43,7 +43,9 @@ const EMPLOYEE_NUMERIC = ['dailyRate', 'monthlySalary', 'balance'];
 
 // `suppliers: false` skips the suppliers read for a screen that never shows
 // them (the web Dashboard: You owe comes from the server). Default: read.
-export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) => {
+// `employees: true` reads the staff records; a screen that only needs a name
+// uses useStaffNames. Default: not read.
+export const usePeople = (tenantId, { suppliers: withSuppliers = true, employees: withStaff = false } = {}) => {
   const { currentUser } = useAuth();
   const [clients, setClients] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -59,7 +61,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   tenantRef.current = tenantId;
   const owner = useReadOwner();
   const [lateCopy] = useState(() => createLateCopyGuard());
-  const peopleKeys = withSuppliers ? ['clients', 'suppliers', 'employees', 'users'] : ['clients', 'employees', 'users'];
+  const peopleKeys = ['clients', ...(withSuppliers ? ['suppliers'] : []), ...(withStaff ? ['employees'] : []), 'users'];
   const freshness = useFreshness(tenantId, peopleKeys);
   // A client payment starts from the client's balance only: a failed re-check
   // of staff or users must not hold it (lib/moneyGate CLIENT_PAYMENT_PEOPLE_KEYS).
@@ -94,12 +96,14 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
             shared('suppliers'),
           )
           : Promise.resolve([]),
-        readCacheThenRevalidate(
-          'employees',
-          () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
-          mine(load.server('employees', (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)))),
-          shared('employees'),
-        ),
+        withStaff
+          ? readCacheThenRevalidate(
+            'employees',
+            () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
+            mine(load.server('employees', (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)))),
+            shared('employees'),
+          )
+          : Promise.resolve([]),
         readCacheThenRevalidate(
           'users',
           () => fetchAllPages(() => supabase.from('users').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'users' }),
@@ -121,7 +125,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withSuppliers, owner, lateCopy]);
+  }, [tenantId, withSuppliers, withStaff, owner, lateCopy]);
 
   fetchRef.current = fetchPeopleData;
 

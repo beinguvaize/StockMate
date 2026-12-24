@@ -14,7 +14,8 @@ vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useOperations', () => ({ useOperations: () => state.ops }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => state.inv }));
-vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ employees: [{ id: 'd1', name: 'Driver A', position: 'Driver' }], clients: [{ id: 'c1', name: 'Client A' }] }) }));
+vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'c1', name: 'Client A' }] }) }));
+vi.mock('../hooks/useStaffNames', () => ({ useStaffNames: () => ({ staff: [{ id: 'd1', name: 'Driver A', position: 'Driver' }], error: null }) }));
 
 globalThis.React = React;
 const { default: Vehicles } = await import('./Vehicles.jsx');

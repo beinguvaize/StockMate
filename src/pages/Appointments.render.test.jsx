@@ -14,7 +14,8 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1' }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ products: [] }) }));
-vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ clients: [], employees: [{ id: 's1', name: 'Staff One' }], addClient: async () => ({}) }) }));
+vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ clients: [], addClient: async () => ({}) }) }));
+vi.mock('../hooks/useStaffNames', () => ({ useStaffNames: () => ({ staff: [{ id: 's1', name: 'Staff One' }], error: null }) }));
 vi.mock('../hooks/useAppointments', () => ({ useAppointments: () => state.appts }));
 vi.mock('../hooks/useKOT', async (orig) => ({ ...(await orig()), useKDS: () => state.kds }));
 

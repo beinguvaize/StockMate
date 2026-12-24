@@ -4,6 +4,7 @@ import { Check, Ban, X, Trash2, ChevronLeft, ChevronRight, CalendarDays, List, C
 import { useTenant } from '../context/TenantContext';
 import { useAppointments } from '../hooks/useAppointments';
 import { usePeople } from '../hooks/usePeople';
+import { useStaffNames } from '../hooks/useStaffNames';
 import { useInventory } from '../hooks/useInventory';
 import { useNotifications } from '../context/NotificationContext';
 import { Button } from '../components/ui/button';
@@ -36,7 +37,8 @@ const Appointments = () => {
   const { appointments, loading, error: loadError, refresh, book, update, complete, setStatus, remove } = useAppointments(currentTenantId);
   // Staff are EMPLOYEES, not app logins, so a barber or tutor without an
   // account can still be assigned the work.
-  const { clients = [], employees = [], addClient } = usePeople(currentTenantId);
+  const { clients = [], addClient } = usePeople(currentTenantId);
+  const { staff: employees } = useStaffNames(currentTenantId);
   const { products = [] } = useInventory(currentTenantId);
   const { addNotification } = useNotifications();
 
