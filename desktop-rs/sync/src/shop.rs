@@ -57,22 +57,20 @@ pub struct Table {
 
 const PLAIN: Table = Table { name: "", day: None, deletions: false, probed: false, lines: None, whole_every: None };
 
-/// In the order they are read: what a bill needs first.
+/// In the order they are read. First what the counter needs: the shop, its staff, products, customers
+/// and stock; the long history of bills last.
 pub const TABLES: &[Table] = &[
     Table { name: "business_profile", deletions: true, probed: true, ..PLAIN },
     Table { name: "users", deletions: true, probed: true, ..PLAIN },
-    // a handful of rows, often without an `updated_at`: whole every time
-    Table { name: "accounts", whole_every: Some(0), ..PLAIN },
     Table { name: "inventory_locations", probed: true, ..PLAIN },
     Table { name: "products", probed: true, ..PLAIN },
     Table { name: "price_lists", whole_every: Some(6 * HOUR), ..PLAIN },
     Table { name: "clients", probed: true, ..PLAIN },
-    Table { name: "suppliers", probed: true, ..PLAIN },
-    Table { name: "product_batches", deletions: true, probed: true, ..PLAIN },
     Table { name: "inventory_balances", deletions: true, probed: true, ..PLAIN },
-    Table { name: "sales", day: Some("date"), probed: true, lines: Some(Lines { name: "sale_items", of: "sale_id" }), ..PLAIN },
-    Table { name: "sales_returns", day: Some("date"), deletions: true, lines: Some(Lines { name: "sales_return_items", of: "return_id" }), ..PLAIN },
-    Table { name: "invoices", day: Some("date"), probed: true, ..PLAIN },
+    Table { name: "product_batches", deletions: true, probed: true, ..PLAIN },
+    Table { name: "suppliers", probed: true, ..PLAIN },
+    // a handful of rows, often without an `updated_at`: whole every time
+    Table { name: "accounts", whole_every: Some(0), ..PLAIN },
     Table { name: "client_payments", day: Some("date"), deletions: true, probed: true, ..PLAIN },
     Table { name: "purchases", day: Some("date"), probed: true, ..PLAIN },
     Table { name: "purchase_returns", day: Some("date"), deletions: true, probed: true, ..PLAIN },
@@ -83,6 +81,9 @@ pub const TABLES: &[Table] = &[
     Table { name: "day_book", day: Some("date"), deletions: true, probed: true, ..PLAIN },
     Table { name: "estimates", day: Some("created_at"), whole_every: Some(6 * HOUR), ..PLAIN },
     Table { name: "orders", day: Some("created_at"), whole_every: Some(6 * HOUR), ..PLAIN },
+    Table { name: "sales_returns", day: Some("date"), deletions: true, lines: Some(Lines { name: "sales_return_items", of: "return_id" }), ..PLAIN },
+    Table { name: "sales", day: Some("date"), probed: true, lines: Some(Lines { name: "sale_items", of: "sale_id" }), ..PLAIN },
+    Table { name: "invoices", day: Some("date"), probed: true, ..PLAIN },
     Table { name: "movement_log", day: Some("date"), ..PLAIN },
 ];
 
@@ -102,6 +103,9 @@ pub struct Mark {
     pub whole: Whole,
     /// When the last whole read began (server time). What changed since then is read after it.
     pub whole_unix: Option<i64>,
+    /// Of the running or last whole read: rows it has brought, and all there were when it began.
+    pub seen: i64,
+    pub total: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,8 +152,15 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn other(e: impl std::fmt::Display) -> StoreError {
+fn bad(e: impl std::fmt::Display) -> StoreError {
     StoreError::Db(e.to_string())
+}
+
+fn other(e: rusqlite::Error) -> StoreError {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DiskFull) => StoreError::DiskFull,
+        _ => bad(e),
+    }
 }
 
 /// Writes rows of one table, ready made for its columns.
@@ -173,7 +184,7 @@ impl<'a> Writer<'a> {
     fn put(&self, row: &Value, gen: i64) -> Result<(), StoreError> {
         let mut values = Vec::with_capacity(self.columns.len() + 1);
         for c in &self.columns {
-            values.push(to_sql(c, row.get(&c.0)).map_err(|e| other(format!("{} {}: {e}", self.table, str_of(row, "id"))))?);
+            values.push(to_sql(c, row.get(&c.0)).map_err(|e| bad(format!("{} {}: {e}", self.table, str_of(row, "id"))))?);
         }
         values.push(Sql::Integer(gen));
         self.tx.prepare_cached(&self.sql).and_then(|mut s| s.execute(params_from_iter(values))).map_err(other)?;
@@ -193,7 +204,7 @@ pub fn columns(s: &SqlStore, table: &str) -> Result<Vec<String>, StoreError> {
 pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
     let found = s
         .conn()
-        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix FROM shop_marks WHERE tbl = ?1", [table], |r| {
+        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix, seen, total FROM shop_marks WHERE tbl = ?1", [table], |r| {
             Ok(Mark {
                 since: r.get(0)?,
                 cursor: r.get::<_, Option<String>>(1)?.zip(r.get(2)?),
@@ -204,6 +215,8 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
                     _ => Whole::No,
                 },
                 whole_unix: r.get(5)?,
+                seen: r.get(6)?,
+                total: r.get(7)?,
             })
         })
         .optional()
@@ -213,7 +226,7 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
 
 fn put_mark(tx: &Transaction, table: &str, m: &Mark) -> rusqlite::Result<()> {
     let (upd, id) = m.cursor.as_ref().map(|(u, i)| (u, i)).unzip();
-    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix])?;
+    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix, seen, total) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix, m.seen, m.total])?;
     Ok(())
 }
 
@@ -230,7 +243,7 @@ pub fn read_whole(s: &mut SqlStore, tables: &[&Table], now: i64) -> Result<(), S
     let mut marks = Vec::new();
     for t in tables {
         let m = mark(s, t.name)?;
-        marks.push((t.name, Mark { cursor: None, gen: m.gen + 1, whole: Whole::Reading, whole_unix: Some(now), ..m }));
+        marks.push((t.name, Mark { cursor: None, gen: m.gen + 1, whole: Whole::Reading, whole_unix: Some(now), seen: 0, total: None, ..m }));
     }
     write(s, |tx| marks.iter().try_for_each(|(t, m)| put_mark(tx, t, m)).map_err(other))
 }
@@ -242,7 +255,7 @@ pub fn save_page(s: &mut SqlStore, t: &'static Table, rows: &[Value], lines: &[V
         let w = Writer::new(tx, t.name).map_err(other)?;
         for r in rows {
             if str_of(r, "id").is_empty() {
-                return Err(other(format!("{}: a row without an id", t.name)));
+                return Err(bad(format!("{}: a row without an id", t.name)));
             }
             w.put(r, next.gen)?;
         }
@@ -306,6 +319,33 @@ pub fn held(s: &SqlStore, t: &Table, ids: &[&str]) -> Result<Vec<String>, StoreE
 /// nothing may be worked out from it.
 pub fn as_of(s: &SqlStore, table: &str) -> Option<String> {
     mark(s, table).ok()?.since
+}
+
+/// How far a table has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// All of it is here, as the server had it at this time.
+    Here { as_of: String },
+    /// The first read goes on, or stands still: some rows are here, in no order of time. Nothing
+    /// may be added up from it. `of`: all there are, if the server said so.
+    Arriving { rows: i64, of: Option<i64> },
+    /// Nothing yet.
+    Waiting,
+}
+
+/// Every table in the order they come. Read from the file: right after a start too.
+pub fn arrivals(s: &SqlStore) -> Result<Vec<(&'static str, Arrival)>, StoreError> {
+    TABLES
+        .iter()
+        .map(|t| {
+            let m = mark(s, t.name)?;
+            Ok((t.name, match m.since {
+                Some(as_of) => Arrival::Here { as_of },
+                None if m.cursor.is_some() => Arrival::Arriving { rows: m.seen, of: m.total },
+                None => Arrival::Waiting,
+            }))
+        })
+        .collect()
 }
 
 /// The first day that is kept: the start of the last financial year, and one day more, because

@@ -58,7 +58,10 @@ struct Round {
 }
 
 fn db(e: crate::store::StoreError) -> PullError {
-    PullError::Other(format!("the data file on this PC: {e:?}"))
+    match e {
+        crate::store::StoreError::DiskFull => PullError::DiskFull,
+        e => PullError::Other(format!("the data file on this PC: {e:?}")),
+    }
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -212,7 +215,10 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
     let filter = page_filter(t, &m, &round.first_day);
     let order = if m.whole == Whole::Reading { "id.asc" } else { "updated_at.asc,id.asc" };
     let q = format!("{}?select={select}&tenant_id=eq.{}&{filter}&order={order}&limit={page}", t.name, enc(tenant));
-    let rows = rows_of(answer(api.get(token, &q).await)?)?;
+    // Once, with the first page: counting is work for the server.
+    let (reply, total) = if m.whole == Whole::Reading && m.cursor.is_none() { api.get_counted(token, &q).await } else { (api.get(token, &q).await, m.total) };
+    let rows = rows_of(answer(reply)?)?;
+    let seen = m.seen + rows.len() as i64;
     let (old, keep): (Vec<Value>, Vec<Value>) = rows.iter().cloned().partition(|r| too_old(t, r, &round.first_day));
     let lines = match &t.lines {
         Some(l) => read_lines(api, token, store, tenant, l, &keep).await?,
@@ -227,10 +233,12 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
             gen: m.gen,
             whole: if m.whole == Whole::Reading { Whole::Sweeping } else { Whole::No },
             whole_unix: m.whole_unix,
+            seen,
+            total,
         }
     } else {
         let last = &rows[rows.len() - 1];
-        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), ..m }
+        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, ..m }
     };
     let sweeping = next.whole == Whole::Sweeping;
     // first: a stop between the two reads this page again

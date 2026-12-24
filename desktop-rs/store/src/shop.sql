@@ -13,6 +13,9 @@ CREATE TABLE shop_marks (
   gen        INTEGER NOT NULL DEFAULT 0,
   -- 0 = only changes, 1 = every row is being read again, 2 = what the server has no more goes
   whole      INTEGER NOT NULL DEFAULT 0,
+  -- the first read: rows that are here, and all there are (NULL = the server did not say)
+  seen       INTEGER NOT NULL DEFAULT 0,
+  total      INTEGER,
   -- server time when the last whole read began
   whole_unix INTEGER
 );

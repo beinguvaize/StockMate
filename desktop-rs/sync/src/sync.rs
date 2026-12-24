@@ -143,6 +143,10 @@ pub struct SyncStatus {
     /// Finished rounds of the shop's copy (`shop`) in this run, and what could not be read.
     pub shop_rounds: u64,
     pub shop_problems: Vec<String>,
+    /// Why the copy stands still now ("" = it does not). How far it is: `shop::arrivals`.
+    pub shop_stopped: String,
+    /// It stands still because this PC's disk is full.
+    pub shop_disk_full: bool,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
     /// The thread has read the file (the fields below mean something).
@@ -696,7 +700,7 @@ impl Worker {
                 Err(Burst::Offline(format!("reading the shop's data: {w}")))
             }
             Err(PullError::Transport(w)) => Err(Burst::Offline(format!("reading the shop's data: {w}"))),
-            Err(PullError::Other(w)) => {
+            Err(w @ (PullError::Other(_) | PullError::DiskFull)) => {
                 // Not a reason to stop sending: try again at the next pull.
                 self.last_pull = Some(Instant::now());
                 set(&self.st, |s| s.error = format!("reading the shop's data: {w}"));
@@ -718,7 +722,9 @@ impl Worker {
         let token = self.token().await?;
         let tenant = self.link.tenant_id.clone();
         let today = crate::clock::Stamp::from_unix(now_unix(), self.spec.offset_minutes);
-        match self.shop.slice(&self.api, &token, &mut self.store, &tenant, self.spec.knobs.page, &today).await {
+        let r = self.shop.slice(&self.api, &token, &mut self.store, &tenant, self.spec.knobs.page, &today).await;
+        self.shop_stop(r.as_ref().err());
+        match r {
             Ok(Slice::More) => Ok(()),
             Ok(Slice::Done { problems }) => {
                 self.last_shop = Some(Instant::now());
@@ -733,12 +739,19 @@ impl Worker {
                 Err(Burst::Offline(format!("reading the shop's data: {w}")))
             }
             Err(PullError::Transport(w)) => Err(Burst::Offline(format!("reading the shop's data: {w}"))),
-            Err(PullError::Other(w)) => {
+            Err(PullError::Other(_) | PullError::DiskFull) => {
                 // not a reason to stop sending
                 self.last_shop = Some(Instant::now());
-                set(&self.st, |s| s.shop_problems = vec![w]);
                 Ok(())
             }
+        }
+    }
+
+    /// Says why the copy stands still, or that it goes on.
+    fn shop_stop(&self, why: Option<&PullError>) {
+        let (text, full) = (why.map(PullError::to_string).unwrap_or_default(), matches!(why, Some(PullError::DiskFull)));
+        if self.st.lock().is_ok_and(|s| s.shop_stopped != text || s.shop_disk_full != full) {
+            set(&self.st, |s| (s.shop_stopped, s.shop_disk_full) = (text, full));
         }
     }
 

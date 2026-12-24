@@ -280,7 +280,7 @@ fn an_edit_during_a_long_read_is_there_when_it_ends() {
     let mut t = shop("during");
     t.fill(20);
     while t.ids("sales").len() < 10 {
-        t.slice().unwrap();
+        assert_eq!(t.slice().unwrap(), Slice::More);
     }
     t.copy = ShopCopy::default();
     t.clock(3600);
@@ -456,4 +456,50 @@ fn bills_go_first_while_the_copy_is_written() {
     println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
     assert_eq!(refused, 0);
     assert!(writes > 4 && times.len() > 20);
+}
+
+/// Billing begins while the old bills still come: what the counter needs is complete first, and a
+/// table that is not complete says so, with how far it is, after a new start too.
+#[test]
+fn what_the_counter_needs_comes_first_and_the_rest_says_how_far_it_is() {
+    use shop::Arrival::*;
+    let mut t = shop("order");
+    t.fill(30);
+    let at = |t: &Shop, name: &str| shop::arrivals(&t.s).unwrap().into_iter().find(|a| a.0 == name).unwrap().1;
+    assert!(shop::arrivals(&t.s).unwrap().iter().all(|a| a.1 == Waiting));
+    while !matches!(at(&t, "sales"), Arriving { rows: 14.., .. }) {
+        assert_eq!(t.slice().unwrap(), Slice::More);
+    }
+    t.copy = ShopCopy::default();
+    assert_eq!(at(&t, "sales"), Arriving { rows: 14, of: Some(30) });
+    for name in ["business_profile", "users", "products", "clients", "inventory_balances"] {
+        assert!(matches!(at(&t, name), Here { .. }), "{name}");
+    }
+    assert_eq!(at(&t, "invoices"), Waiting);
+    t.round();
+    assert!(shop::arrivals(&t.s).unwrap().iter().all(|a| matches!(a.1, Here { .. })));
+}
+
+/// The disk is full in the middle: said as what it is, nothing lost, and it goes on from there.
+#[test]
+fn a_full_disk_is_said_and_the_copy_goes_on_when_there_is_room() {
+    let mut t = shop("full");
+    t.fill(200);
+    t.page = 100;
+    let pages: i64 = t.s.conn().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    t.s.conn().pragma_update(None, "max_page_count", pages + 20).unwrap();
+    let mut full = 0;
+    for _ in 0..200 {
+        match t.slice() {
+            Err(PullError::DiskFull) => full += 1,
+            r => assert!(matches!(r, Ok(Slice::More)), "{r:?}"),
+        }
+        if full == 3 {
+            break;
+        }
+    }
+    assert_eq!(full, 3);
+    t.s.conn().pragma_update(None, "max_page_count", 1_000_000).unwrap();
+    t.round();
+    t.same();
 }

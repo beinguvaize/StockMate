@@ -196,6 +196,8 @@ pub struct State {
     pub restored_at: Option<String>,
     /// This login reads nothing any more, as one that was switched off.
     pub switched_off: bool,
+    /// Rows the last read would have given without its limit.
+    last_total: usize,
     /// Requests for rows, by table.
     pub reads: HashMap<String, u64>,
     tick: u64,
@@ -808,6 +810,7 @@ impl State {
         } else {
             rows.sort_by(|a, b| (us(a["updated_at"].as_str().unwrap_or("")), a["id"].as_str().unwrap_or("").to_string()).cmp(&(us(b["updated_at"].as_str().unwrap_or("")), b["id"].as_str().unwrap_or("").to_string())));
         }
+        self.last_total = rows.len();
         if let Some(l) = q.get("limit").and_then(|l| l.parse::<usize>().ok()) {
             rows.truncate(l);
         }
@@ -991,6 +994,11 @@ fn read_req(s: &mut TcpStream) -> Option<Req> {
 }
 
 fn write_resp(s: &mut TcpStream, code: u16, body: &Value, cut: bool) {
+    write_page(s, code, body, cut, None)
+}
+
+/// `total`: the count that `Prefer: count=exact` asked for.
+fn write_page(s: &mut TcpStream, code: u16, body: &Value, cut: bool, total: Option<usize>) {
     let text = if body.is_null() { String::new() } else { body.to_string() };
     let reason = match code {
         200 => "OK",
@@ -1003,7 +1011,8 @@ fn write_resp(s: &mut TcpStream, code: u16, body: &Value, cut: bool) {
         503 => "Service Unavailable",
         _ => "Status",
     };
-    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
+    let range = total.map(|t| format!("Content-Range: 0-{}/{t}\r\n", body.as_array().map_or(0, Vec::len).saturating_sub(1))).unwrap_or_default();
+    let head = format!("HTTP/1.1 {code} {reason}\r\n{range}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
     let _ = s.write_all(head.as_bytes());
     if cut {
         let _ = s.write_all(&text.as_bytes()[..text.len() / 2]);
@@ -1206,16 +1215,20 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     }
     let slow = st.faults.slow_ms;
+    let total = req.headers.get("prefer").filter(|p| p.contains("count=exact") && code == 200).map(|_| st.last_total);
+    if total.is_some_and(|t| t > out.as_array().map_or(0, Vec::len)) {
+        code = 206; // as PostgREST: this is a part of it
+    }
     drop(st);
     match fault {
         Fault::DropAfter => {}
         Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),
-        Fault::CutAfter => write_resp(&mut s, code, &out, true),
+        Fault::CutAfter => write_page(&mut s, code, &out, true, total),
         Fault::SlowAfter => {
             std::thread::sleep(Duration::from_millis(slow));
-            write_resp(&mut s, code, &out, false)
+            write_page(&mut s, code, &out, false, total)
         }
-        _ => write_resp(&mut s, code, &out, false),
+        _ => write_page(&mut s, code, &out, false, total),
     }
 }
 
