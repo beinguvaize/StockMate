@@ -47,7 +47,7 @@ const DayBook = () => {
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
-    loading: dbLoading, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
+    loading: dbLoading, unread, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
@@ -79,7 +79,8 @@ const DayBook = () => {
   const isFuture   = selectedDate > today;
   // Every Day Book write (opening, count, close, bank matches) needs the
   // Day Book edit permission; the server enforces the same rule.
-  const canEdit    = hasPermission('daybook', 'edit');
+  // A day that could not be read is read-only: closing it would save zeros.
+  const canEdit    = hasPermission('daybook', 'edit') && !unread;
 
   // Load saved physical cash when date changes
   React.useEffect(() => {
@@ -245,7 +246,7 @@ const DayBook = () => {
             onClick={() => setSelectedDate(d => shiftDay(d, 1))}><ChevronRight /></Button>
           {selectedDate !== today && <Button variant="outline" size="sm" onClick={() => setSelectedDate(today)}>Today</Button>}
           <Button variant="outline" size="sm" onClick={() => setShowHistory(true)}><History /> History</Button>
-          <Button variant="dark" size="sm" onClick={() => setShowReport(true)}><FileText /> Report</Button>
+          <Button variant="dark" size="sm" disabled={unread} onClick={() => setShowReport(true)}><FileText /> Report</Button>
         </div>
       </div>
 
@@ -256,6 +257,15 @@ const DayBook = () => {
           <Badge key={p.label} tone={p.tone}>{p.label}</Badge>
         ))}
       </div>
+
+      {unread && (
+        <div role="alert">
+          <Banner tone="amber" className="mb-3.5">
+            <b className="font-semibold">Could not read this day.</b> The figures below are not complete, so it cannot be closed or changed.{' '}
+            <button type="button" className="font-semibold underline" onClick={() => refetch?.()}>Try again</button>
+          </Banner>
+        </div>
+      )}
 
       {/* ── Balance tiles ─────────────────────────────────────────────────── */}
       <Tiles className="m-rise" style={{ '--i': 2 }}>

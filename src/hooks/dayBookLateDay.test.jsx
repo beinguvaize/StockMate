@@ -25,7 +25,7 @@ const rowsFor = (table, q) => {
   return [{ id: `${ref || table}@${date}`, tenant_id: 't1', date: rowDate, ref_type: ref }];
 };
 const answerFor = (table, q) => {
-  if (table === 'day_book') return { data: [ANCHOR] };
+  if (table === 'day_book') return fail.has('book') ? { data: null, error: { message: 'no book' } } : { data: [ANCHOR] };
   if (table === 'sales' && q.in) return { data: [] };
   const key = q.eq.date || q.lt.date;
   const res = () => (fail.has(key) ? { data: null, error: { message: 'no answer' } } : { data: rowsFor(table, q) });
@@ -146,5 +146,34 @@ describe('the rows already on screen', () => {
     await show(B);
     await act(async () => { await old(); });
     expect(onScreen()).toEqual([B]);
+  });
+});
+
+describe('a day that could not be read', () => {
+  it('says so for a newly picked day, until a retry reads it', async () => {
+    hold = false;
+    await show(A);
+    expect(seen.data.unread).toBe(false);
+    fail.add(B);
+    await show(B);
+    expect(seen.data.unread).toBe(true);
+    fail.delete(B);
+    await act(async () => { await seen.data.refetch(); });
+    expect(seen.data.unread).toBe(false);
+  });
+
+  it('does not say so when only a refresh of a read day fails', async () => {
+    hold = false;
+    await show(A);
+    fail.add(A);
+    await act(async () => { await seen.data.refetch(); });
+    expect(seen.data.unread).toBe(false);
+  });
+
+  it('says so when the day book itself could not be read', async () => {
+    hold = false;
+    fail.add('book');
+    await show(A);
+    expect(seen.data.unread).toBe(true);
   });
 });

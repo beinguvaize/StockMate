@@ -61,7 +61,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   // The server's reason when a read of the day failed. It used to be dropped
   // (a failed read showed as a day with no transactions); now Refresh now in
   // the top bar can say it.
-  const [failed, setFailed]                   = useState({ key: null, message: null });
+  const [failed, setFailed]                   = useState({ key: null, message: null, book: false });
   const bookError = useRef(null);
   const fetchRef = useRef(null);
 
@@ -170,15 +170,18 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       readVoidedBillIds(supabase, tenantId, billIdsToCheck(day.saleReceipts, day.sales))
         .then((ids) => setVoided({ date: selectedDate, ids }));
       const readErr = bookError.current || day.error || between.error || null;
-      setFailed({ key, message: readErr ? (readErr.message || String(readErr)) : null });
+      setFailed({ key, message: readErr ? (readErr.message || String(readErr)) : null, book: !!bookError.current });
     } catch (err) {
       console.error('useDayBookData error:', err);
-      if (current()) setFailed({ key, message: err?.message || 'The server did not answer.' });
+      if (current()) setFailed({ key, message: err?.message || 'The server did not answer.', book: !!bookError.current });
     }
   }, [tenantId, selectedDate, locationId, fetchDayBookRecords, key]);
 
   const mineNow = read.key === key ? read : UNREAD;
   const error = failed.key === key ? failed.message : null;
+  // Nothing trustworthy to show: this day's rows never arrived, or the day
+  // book (opening, count, closed) could not be read.
+  const unread = error !== null && (read.key !== key || failed.book);
   // Loading until this day has been read or has failed.
   const loading = !!(tenantId && selectedDate) && read.key !== key && failed.key !== key;
 
@@ -222,6 +225,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     voidedBillIds: voided.date === selectedDate ? voided.ids : undefined,
     loading,
     error,
+    unread,
     refetch: fetchDay,
     updateDayBook, getDayBookForDate, getPrevDayBook,
   };
