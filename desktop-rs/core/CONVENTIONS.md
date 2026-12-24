@@ -6,7 +6,8 @@ The core repeats rules that already exist. It never makes one up. Where the serv
 | What | Type | Unit |
 |---|---|---|
 | Money | `i64` | paise (minor units; `money::Currency` holds the decimals) |
-| Quantity | `i64`, `_milli` | thousandths |
+| Quantity on a bill or estimate | `i64`, `_milli` | thousandths |
+| Quantity on a return | `i64`, `_micro` | millionths |
 | Unit price | `i64`, `_e4` | 1/10,000 rupee |
 | Longer price, percent, fee | `wide::Dec` | exact decimal, up to 18 places |
 | GST rate | `u32`, `_bp` | basis points (5% = 500) |
@@ -35,6 +36,11 @@ The core reads no database, network, clock or settings. The caller settles first
 - which shop, which rows (deleted and voided ones handled as the server function does), which dates; the day already in the shop's time zone (`clock::Clock` for "now");
 - the tax mode as an exact code, and whether a bill carries the `gst_after_discount` mark;
 - numbers already in the units above. A value that does not fit exactly is refused or skipped with a reason, never rounded on the way in.
+
+**Quantities.** The server keeps a quantity exactly as sent, on a bill and on a return: any number of decimals through the web's functions, up to 6 through the till's (`_till_num`; more is `TILL_BILL_INVALID`). It rounds only the money worked out from it. (Seen on DEV, 24 Dec 2026: 0.3335 sold and 0.1235 returned are stored as such.) So:
+- a return carries up to 6 decimals exactly;
+- a bill or an estimate takes up to 3, which is all the till can type. One with more is refused, not rounded: `parse_qty` gives `None`, the browser skips it with the reason `quantity`;
+- a shop copy that keeps millionths passes them as they are. Going down to thousandths is allowed only when nothing is lost (`micro % 1000 == 0`).
 
 No names, phone numbers or real ids: a row number is enough to match two lists. Bad input is an error, not a panic.
 
