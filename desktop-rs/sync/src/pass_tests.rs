@@ -292,6 +292,7 @@ fn a_changed_pass_in_the_file_is_no_pass() {
 /// after a contact than the pass is long, and a clock that nobody touched is never stopped.
 #[test]
 fn whatever_is_done_with_the_clock() {
+    let _alone = crate::alone();
     let mut seed = 7u64;
     let mut any = |n: i64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
