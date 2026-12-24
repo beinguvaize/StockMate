@@ -20,6 +20,7 @@
 //!
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
+use crate::staff::{self, By, Staff, StaffFail};
 use crate::bill::{refund_share, Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
 use crate::receipt::{DocKind, DocLine, Receipt, Shop};
@@ -276,11 +277,25 @@ pub trait TillStore {
     /// Short code of this till, used in bill numbers ("C1").
     fn till_code(&self) -> String;
 
+    /// Who can bill on this PC: of a linked shop the people who have a PIN here and may make
+    /// sales, else the sample cashiers.
     fn cashiers(&self) -> Vec<Cashier>;
-    /// Checked on this PC so the till opens without internet (sample PINs only here).
-    fn check_pin(&self, cashier_id: u32, pin: &str) -> bool;
-    /// The supervisor (owner role) with this PIN, if any.
-    fn supervisor_for_pin(&self, pin: &str) -> Option<Cashier>;
+    /// The till is linked to a shop: its own people use it, and no sample PIN opens anything.
+    fn has_shop(&self) -> bool;
+    /// The shop's people, switched-off ones too. Empty: the list did not come yet.
+    fn people(&self) -> Vec<Staff>;
+    /// Checked on this PC so the till opens without internet.
+    fn check_person(&mut self, id: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail>;
+    /// Whose PIN is it, of those who may approve a void or "No sale"? `asker` is signed in.
+    fn check_approval(&mut self, asker: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail>;
+    fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail>;
+    fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail>;
+    fn clear_pin(&mut self, id: u32, by: By, at: Stamp) -> Result<(), StaffFail>;
+    /// Minutes to wait after too many wrong PINs.
+    fn pin_wait(&self) -> i64;
+    /// The person at the till now: bills and returns from here on are theirs, also in a shift that
+    /// somebody else opened. None = the one who opened the shift.
+    fn set_biller(&mut self, id: Option<u32>);
 
     fn product_count(&self) -> usize;
     fn product(&self, id: u32) -> Option<Product>;
@@ -648,6 +663,7 @@ CREATE TABLE drawer_opens (
     (4, "-- nothing"),
     (5, include_str!("shop.sql")),
     (6, include_str!("staff.sql")),
+    (7, include_str!("staff2.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -851,6 +867,8 @@ pub struct SqlStore {
     /// The server link's connection: lets the cashier's write first (`turn`).
     bills_first: bool,
     cashiers: Vec<(Cashier, String)>,
+    /// See [`TillStore::set_biller`].
+    biller: Option<u32>,
     /// The numbers kept outside the database. None in memory, or when it cannot be used.
     pub(crate) last_bill: Option<crate::lastbill::LastBill>,
     /// Why `last_bill` cannot be used.
@@ -875,6 +893,10 @@ impl MemoryStore {
         s.set_setting("last_close_cash", "584000").expect("setting");
         s
     }
+}
+
+fn cashier_of(p: &Staff) -> Cashier {
+    Cashier { id: p.id, name: p.name.clone(), role: if p.rights.owner() { Role::Owner } else { Role::Cashier } }
 }
 
 fn new_id() -> String {
@@ -909,7 +931,7 @@ impl SqlStore {
     pub fn from_connection(mut conn: Connection) -> SqlStore {
         // cannot fail: it only registers two functions
         let _ = crate::turn::set(&mut conn, false);
-        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
+        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), biller: None, last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -1332,13 +1354,45 @@ impl TillStore for SqlStore {
         self.setting("till_prefix").filter(|p| !p.is_empty()).unwrap_or_else(|| format!("C{}", self.till_no()))
     }
     fn cashiers(&self) -> Vec<Cashier> {
+        if self.has_shop() {
+            return self.people().iter().filter(|p| p.on && p.has_pin && p.may_bill()).map(cashier_of).collect();
+        }
         self.cashiers.iter().map(|c| c.0.clone()).collect()
     }
-    fn check_pin(&self, cashier_id: u32, pin: &str) -> bool {
-        self.cashiers.iter().any(|(c, p)| c.id == cashier_id && p == pin)
+    fn has_shop(&self) -> bool {
+        self.setting("link_tenant").is_some_and(|t| !t.is_empty())
     }
-    fn supervisor_for_pin(&self, pin: &str) -> Option<Cashier> {
-        self.cashiers.iter().find(|(c, p)| c.role == Role::Owner && p == pin).map(|c| c.0.clone())
+    fn people(&self) -> Vec<Staff> {
+        staff::people(self).unwrap_or_default()
+    }
+    fn check_person(&mut self, id: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail> {
+        if self.has_shop() {
+            let who = staff::check(self, id, pin, at)?;
+            // a right that was taken away since the PIN was given
+            return if who.may_bill() { Ok(cashier_of(&who)) } else { Err(StaffFail::NotAllowed) };
+        }
+        self.cashiers.iter().find(|(c, p)| c.id == id && p == pin).map(|c| c.0.clone()).ok_or(StaffFail::WrongPin { left: 0 })
+    }
+    fn check_approval(&mut self, asker: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail> {
+        if self.has_shop() {
+            return staff::approver(self, asker, pin, at).map(|who| cashier_of(&who));
+        }
+        self.supervisor_for_pin(pin).ok_or(StaffFail::WrongPin { left: 0 })
+    }
+    fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail> {
+        staff::check_owner(self, id, pin, at)
+    }
+    fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail> {
+        staff::set_pin(self, id, pin, by, at)
+    }
+    fn clear_pin(&mut self, id: u32, by: By, at: Stamp) -> Result<(), StaffFail> {
+        staff::clear_pin(self, id, by, at)
+    }
+    fn pin_wait(&self) -> i64 {
+        staff::wait(self)
+    }
+    fn set_biller(&mut self, id: Option<u32>) {
+        self.biller = id;
     }
 
     fn product_count(&self) -> usize {
@@ -1526,7 +1580,10 @@ impl TillStore for SqlStore {
             return Err(StoreError::Payments);
         }
         let shift_id = self.open_shift_id().ok_or(StoreError::NoShift)?;
-        let shift_cashier: i64 = self.conn.query_row("SELECT cashier_id FROM shifts WHERE id = ?1", [&shift_id], |r| r.get(0)).map_err(db_err)?;
+        let shift_cashier: i64 = match self.biller {
+            Some(id) => id.into(),
+            None => self.conn.query_row("SELECT cashier_id FROM shifts WHERE id = ?1", [&shift_id], |r| r.get(0)).map_err(db_err)?,
+        };
         let series = self.till_code();
         let fy = at.fy();
         let id = new_id();
@@ -1799,12 +1856,13 @@ impl TillStore for SqlStore {
         let series = format!("{code}R");
         let fy = at.fy();
         let id = new_id();
+        let biller = self.biller;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         let n = next_number(&tx, &series, &fy).map_err(db_err)?;
         let number = format!("{code}/{fy}/R{n}");
         tx.execute(
-            "INSERT INTO returns (id, number, series, fy, n, bill_id, shift_id, at_unix, offset_min, line_count, amount, method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![id, number, series, fy, n, bill_id, shift_id, at.unix, offset_of(&at), lines.len() as i64, amount, method.code()],
+            "INSERT INTO returns (id, number, series, fy, n, bill_id, shift_id, at_unix, offset_min, line_count, amount, method, cashier_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![id, number, series, fy, n, bill_id, shift_id, at.unix, offset_of(&at), lines.len() as i64, amount, method.code(), biller],
         )
         .map_err(db_err)?;
         let mut lj = Vec::new();
@@ -1879,7 +1937,16 @@ impl TillStore for SqlStore {
 
 impl SqlStore {
     fn cashier_name(&self, id: i64) -> String {
-        self.cashiers.iter().find(|c| c.0.id as i64 == id).map(|c| c.0.name.clone()).unwrap_or_default()
+        let sample = self.cashiers.iter().find(|c| c.0.id as i64 == id).map(|c| c.0.name.clone());
+        sample.or_else(|| self.conn.query_row("SELECT name FROM staff WHERE id = ?1", [id], |r| r.get(0)).ok()).unwrap_or_default()
+    }
+    /// A sample cashier's PIN. Of no use once the till is linked to a shop.
+    pub fn check_pin(&self, cashier_id: u32, pin: &str) -> bool {
+        !self.has_shop() && self.cashiers.iter().any(|(c, p)| c.id == cashier_id && p == pin)
+    }
+    /// The sample owner, by PIN.
+    pub fn supervisor_for_pin(&self, pin: &str) -> Option<Cashier> {
+        self.cashiers.iter().find(|(c, p)| !self.has_shop() && c.role == Role::Owner && p == pin).map(|c| c.0.clone())
     }
     fn customer_name(&self, id: Option<i64>) -> Option<String> {
         let id = id?;
@@ -1952,7 +2019,7 @@ impl SqlStore {
         let h: Head = self
             .conn
             .query_row(
-                "SELECT r.number, r.bill_id, r.at_unix, r.offset_min, r.amount, r.method, b.number, b.customer_id, b.tax_mode, s.cashier_id
+                "SELECT r.number, r.bill_id, r.at_unix, r.offset_min, r.amount, r.method, b.number, b.customer_id, b.tax_mode, COALESCE(r.cashier_id, s.cashier_id)
                  FROM returns r JOIN bills b ON b.id = r.bill_id JOIN shifts s ON s.id = r.shift_id WHERE r.id = ?1",
                 [return_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
@@ -2363,7 +2430,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8"],
             "make a new data version instead"
         );
     }

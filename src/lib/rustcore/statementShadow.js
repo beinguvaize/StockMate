@@ -21,6 +21,7 @@ import { browserStorage } from './flag';
 import { allocationsOf, isLiveBill, isSettledAtCounter, counterPaid } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
 import { isCountableSale } from '../../components/reports/reportUtils';
+import { invoiceDay } from '../../components/reports/clientStatementFigures';
 
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 const same = (a, b) => String(a ?? '') === String(b);
@@ -141,7 +142,7 @@ export function toCoreReport(clientId, sales, invoices) {
         from: 0,
         sales: [
           ...alone.map((s) => row(s, s.totalAmount, s.paidAmount, 1)),
-          ...bills.map((i) => row(i, i.grand_total, paidOn(i), live(i) ? 1 : 0)),
+          ...bills.map((i) => row({ date: invoiceDay(i) }, i.grand_total, paidOn(i), live(i) ? 1 : 0)),
         ],
         invoices: [], returns: [], receipts: [], refunds: [],
       },
