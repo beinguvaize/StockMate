@@ -1,6 +1,10 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/sync/money_actions.dart' show isUnclearFailure, serverReason;
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart' show newAdjustOpId;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 /// The server was busy (a deadlock among the causes) and wrote nothing of this
@@ -16,10 +20,71 @@ enum VanLine { moved, already, busy, refused, unsure }
 
 typedef VanLineResult = ({VanLine line, String text});
 
-/// The ids of moves the server has not answered yet, by product, places and
-/// quantity. They outlive the screen, so a load sent again after a lost answer is
-/// made once even when the screen was left (p_op_id, 20270276).
-final Map<String, String> _openMoves = {};
+/// The ids of moves the server has not answered yet, by shop, product, places and
+/// quantity. They are kept on the phone too, so a load sent again after a lost answer
+/// is made once even when the screen was left or the app was started again (p_op_id,
+/// 20270276). After [keepFor] the same numbers are a new load, not the old one again.
+class OpenVanMoves {
+  static const keepFor = Duration(hours: 12);
+  static const _disk = 'open_van_moves_v1';
+
+  /// Replaced only by tests.
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  static Map<String, ({String id, DateTime at})>? _moves;
+
+  /// As after the app was started again.
+  @visibleForTesting
+  static void restart() => _moves = null;
+
+  static Future<Map<String, ({String id, DateTime at})>> _read() async {
+    final had = _moves;
+    if (had != null) return had;
+    final moves = <String, ({String id, DateTime at})>{};
+    try {
+      final kept = (await SharedPreferences.getInstance()).getString(_disk);
+      for (final MapEntry(:key, :value) in (jsonDecode(kept ?? '{}') as Map).entries) {
+        moves['$key'] = (id: value['id'] as String, at: DateTime.parse(value['at'] as String));
+      }
+    } catch (e) {
+      debugPrint('[load-van] the kept moves could not be read: $e');
+    }
+    return _moves ??= moves;
+  }
+
+  static Future<void> _write(Map<String, ({String id, DateTime at})> moves) async {
+    try {
+      final text = jsonEncode({
+        for (final MapEntry(:key, :value) in moves.entries)
+          key: {'id': value.id, 'at': value.at.toIso8601String()}
+      });
+      if (!await (await SharedPreferences.getInstance()).setString(_disk, text)) {
+        debugPrint('[load-van] the open moves were not kept on the phone');
+      }
+    } catch (e) {
+      debugPrint('[load-van] the open moves could not be kept on the phone: $e');
+    }
+  }
+
+  /// The id to send [key] with: the one not answered yet, or a new one, kept
+  /// before it is sent.
+  static Future<String> idFor(String key) async {
+    final moves = await _read();
+    moves.removeWhere((_, m) => clock().difference(m.at) >= keepFor);
+    final open = moves[key];
+    if (open != null) return open.id;
+    final id = newAdjustOpId();
+    moves[key] = (id: id, at: clock());
+    await _write(moves);
+    return id;
+  }
+
+  static Future<void> answered(String key) async {
+    final moves = await _read();
+    if (moves.remove(key) != null) await _write(moves);
+  }
+}
 
 /// One product from the warehouse to the van, in one server call: both places
 /// change or neither does. (Until 20270276 this was three calls: out, in, and put
@@ -32,7 +97,7 @@ Future<VanLineResult> moveOntoVan(
   required int quantity,
   required String tenantId,
 }) async {
-  final key = '$productId|$fromLocationId|$toLocationId|$quantity';
+  final key = '$tenantId|$productId|$fromLocationId|$toLocationId|$quantity';
   try {
     final movedNow = await rpc('transfer_inventory_atomic', {
       'p_product_id': productId,
@@ -41,9 +106,9 @@ Future<VanLineResult> moveOntoVan(
       'p_qty': quantity,
       'p_tenant_id': tenantId,
       'p_note': 'Van load',
-      'p_op_id': _openMoves.putIfAbsent(key, newAdjustOpId),
+      'p_op_id': await OpenVanMoves.idFor(key),
     });
-    _openMoves.remove(key);
+    await OpenVanMoves.answered(key);
     return (line: movedNow == false ? VanLine.already : VanLine.moved, text: '');
   } catch (e) {
     // Refused: the server kept no trace of the id, so it can be used again.

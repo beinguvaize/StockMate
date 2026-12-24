@@ -13,6 +13,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/logistics/data/van_load_words.dart';
 import 'package:mobile_app/features/logistics/presentation/load_van_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -164,6 +165,33 @@ void main() {
     await pick(t, 2);
     await load(t);
     expect((warehouse, van), (6, 4));
+  });
+
+  testWidgets('a lost answer and the app started again: still once', (t) async {
+    next = ['lost'];
+    await open(t);
+    await pick(t, 4);
+    await load(t);
+    OpenVanMoves.restart();
+    await open(t);
+    await pick(t, 4);
+    await load(t);
+    expect((warehouse, van), (6, 4));
+    expect(find.textContaining('had already moved on the first try'), findsOneWidget);
+  });
+
+  testWidgets('the same numbers the next day are a new load', (t) async {
+    next = ['lost'];
+    await open(t);
+    await pick(t, 1);
+    await load(t);
+    final now = DateTime.now();
+    OpenVanMoves.clock = () => now.add(OpenVanMoves.keepFor);
+    addTearDown(() => OpenVanMoves.clock = DateTime.now);
+    await open(t);
+    await pick(t, 1);
+    await load(t);
+    expect((warehouse, van), (8, 2));
   });
 
   testWidgets('refused: nothing moves, the reason is shown, the number stays', (t) async {

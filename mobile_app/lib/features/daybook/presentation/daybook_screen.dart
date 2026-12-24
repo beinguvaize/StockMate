@@ -43,6 +43,15 @@ String dayBookFailureWords(Object e) {
         : 'A bill, a payment, an expense or a cash count was saved while you were closing, '
             'so the day was not closed. Check the figures and press Close again.';
   }
+  if (e is LastClosingChanged) {
+    final now = e.now;
+    return now == null
+        ? 'There is no closing balance before this day any more, so nothing was saved. Enter the opening balance.'
+        : 'The last closing balance is now ${dayBookMoney(now)}, so nothing was saved. Check it and press it again.';
+  }
+  if (e is LastClosingNotRead) {
+    return 'The last closing balance could not be checked, so nothing was saved. Try again, or enter the amount.';
+  }
   final r = classifyError(e);
   return switch (r.outcome) {
     ErrorOutcome.mayHaveSaved =>
@@ -176,10 +185,11 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     }
   }
 
-  Future<void> _saveOpening(String date, double amount) async {
-    final ok = await _write(() => ref
-        .read(daybookMutationsProvider.notifier)
-        .saveOpening(date: date, amount: amount));
+  Future<void> _saveOpening(String date, double amount, {bool lastClosing = false}) async {
+    final book = ref.read(daybookMutationsProvider.notifier);
+    final ok = await _write(() => lastClosing
+        ? book.useLastClosing(date: date, shown: amount)
+        : book.saveOpening(date: date, amount: amount));
     if (ok && mounted) {
       _openingController.clear();
       setState(() => _editingOpening = false);
@@ -357,7 +367,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               child: BlTap(
                 onTap: _busy
                     ? null
-                    : () => _saveOpening(date, ledger.prevClosing!),
+                    : () => _saveOpening(date, ledger.prevClosing!, lastClosing: true),
                 child: CustomPaint(
                   foregroundPainter: _DashedBorder(),
                   child: Container(
@@ -542,10 +552,14 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         Align(
           alignment: Alignment.centerLeft,
           child: BlTap(
-            onTap: () => setState(() {
-              _openingController.clear();
-              _editingOpening = true;
-            }),
+            onTap: () {
+              // The closing offered in the form is the one of now.
+              ref.invalidate(dayLedgerProvider(ledger.date));
+              setState(() {
+                _openingController.clear();
+                _editingOpening = true;
+              });
+            },
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
               child: Text('Edit opening balance',
@@ -717,9 +731,11 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             Expanded(
               child: Text(
                   verdict?.$1 ??
-                      (ledger.isLocked
-                          ? 'No cash count was saved for this day.'
-                          : 'Count the drawer and type the total.'),
+                      (ledger.countUnread
+                          ? 'The saved count could not be read yet.'
+                          : ledger.isLocked
+                              ? 'No cash count was saved for this day.'
+                              : 'Count the drawer and type the total.'),
                   style: verdict == null
                       ? Bl.inter(12.5, c: Bl.body)
                       : Bl.tight(13.5, w: FontWeight.w600, c: tone)),
@@ -995,7 +1011,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     // nothing.
                     if (!ledger.refundsRead)
                       _notice('Refunds could not be read',
-                          'Money paid back to clients today is not in these totals. Check your internet and open the day again before counting the till.'),
+                          'Money paid back to clients today is not in these totals yet. The day is read again by itself; wait for it before counting the till.'),
                     if (ledger.fromCache)
                       _notice('Showing the last synced data',
                           "Anything recorded since the last sync is missing, so these totals may be short. Don't reconcile the till against this."),
@@ -1016,7 +1032,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                       ),
                     if (ledger.dayUnknown)
                       _notice('Could not check this day',
-                          'Its opening cash could not be read, so no balance is shown. Check your internet and open the day again.')
+                          'Its opening cash could not be read, so no balance is shown. Check your internet: the day is read again by itself.')
                     else if (showForm)
                       ..._openingForm(ledger, selectedDate)
                     else ...[
@@ -1039,7 +1055,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: ledger.fromCache
                     ? Text(
-                        'Reconnect to close this day. Closing locks it and records a cash difference, which needs the complete day.',
+                        'Reconnect to close this day: it is read again by itself. Closing locks it and records a cash difference, which needs the complete day.',
                         textAlign: TextAlign.center,
                         style: Bl.inter(12.5, c: Bl.body, h: 1.45))
                     : BlSlide('Slide to lock day',

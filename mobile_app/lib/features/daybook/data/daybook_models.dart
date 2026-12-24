@@ -130,6 +130,13 @@ class DayBookLedger {
   /// be open or closed, so neither is offered and no opening is shown.
   final bool dayUnknown;
 
+  /// True when this day's own row could not be read: whether a cash count is
+  /// saved, and which, is not known.
+  final bool countUnread;
+
+  /// Some of the day could not be read: worth reading again by itself.
+  bool get incomplete => fromCache || dayUnknown || countUnread || !refundsRead;
+
   DayBookLedger({
     required this.date,
     required this.openingBal,
@@ -153,6 +160,7 @@ class DayBookLedger {
     this.unsyncedEntries = 0,
     this.stamp,
     this.dayUnknown = false,
+    this.countUnread = false,
   });
 
   int get txCount => entries.length;
