@@ -352,6 +352,9 @@ fn of_a_shop_only_its_own_people_use_the_till() {
     assert_eq!((name(&s, &first.id), name(&s, &second.id)), ("MEERA".into(), "ANIL".into()));
     let back = s.save_return(at(3), &first.id, &[1000], Method::Cash).unwrap();
     assert_eq!(s.return_receipt(&back.id).unwrap().cashier, "ANIL");
+    s.close_shift(0, "", at(3)).unwrap();
+    let who: (u32, u32) = s.conn().query_row("SELECT cashier_id, closed_by FROM shifts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(who, (meera, anil), "opened by one, closed by the other");
 
     // no longer allowed to make sales
     let mut list = shop();
