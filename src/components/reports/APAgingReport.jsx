@@ -3,6 +3,7 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import { useTenant } from '../../context/TenantContext';
+import { sharedNames } from '../../lib/supplierMatch';
 import { shadowSupplierAgeing } from '../../lib/rustcore/ageingShadow';
 import { ageCreditBills, bySupplierName, DEFAULT_PAYMENT_TERMS_DAYS } from './apAgingFigures';
 import {
@@ -65,6 +66,7 @@ const APAgingReport = () => {
     // Fallback path — use `suppliers.balance`
     // Latest purchase date per supplier is the best aging anchor we have.
     const lastPurchaseBySupplier = {};
+    const shared = sharedNames(suppliers); // a shared name is no anchor
     (purchases || []).forEach((p) => {
       const key = p.supplier_id || p.supplier_name;
       if (!key || !p.date) return;
@@ -76,7 +78,7 @@ const APAgingReport = () => {
     return (suppliers || [])
       .filter((s) => Number(s.balance || 0) > 0)
       .map((s) => {
-        const lastDate = lastPurchaseBySupplier[s.id] || lastPurchaseBySupplier[s.name] || s.created_at;
+        const lastDate = lastPurchaseBySupplier[s.id] || (!shared.has(s.name) && lastPurchaseBySupplier[s.name]) || s.created_at;
         const parsed = lastDate ? new Date(lastDate) : null;
         const impliedDue = parsed && !isNaN(parsed.getTime())
           ? new Date(parsed.getTime() + DEFAULT_PAYMENT_TERMS_DAYS * 86400000)
