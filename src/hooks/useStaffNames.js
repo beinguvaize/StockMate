@@ -22,7 +22,7 @@ export const useStaffNames = (tenantId) => {
   const owner = useReadOwner();
   const [lateCopy] = useState(() => createLateCopyGuard());
   const shop = useRef(tenantId);
-  shop.current = tenantId;
+  useEffect(() => { shop.current = tenantId; }, [tenantId]);   // before the read below
 
   const read = useCallback(async (opts) => {
     if (!tenantId) return;
