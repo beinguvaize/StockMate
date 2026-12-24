@@ -224,6 +224,11 @@ export function buildDayLedger({
   // list): a voided bill only while the cash book still holds money for it.
   // That money is in the totals, so the bill stays.
   const shownSales = daySales.filter(s => !isVoidedBill(s) || tillBySale.has(String(s.id)));
+  // Lines of a voided bill are marked, so the owner sees why cash moved for a
+  // bill that is no longer in sales. Only today's bills are read, so only
+  // theirs can be known here.
+  const voidedIds = new Set(daySales.filter(isVoidedBill).map(s => String(s.id)));
+  const voidedMark = (billId) => (voidedIds.has(String(billId ?? '')) ? { voided: true } : {});
   const entries = [
     ...shownSales.map(s => {
       const tot = Number(s.totalAmount) || 0;
@@ -239,6 +244,7 @@ export function buildDayLedger({
       const noBook = !isCredit && !inBook && got > 0;
       return {
         id:        s.id,
+        ...voidedMark(s.id),
         type:      isCredit ? 'CREDIT_SALE' : 'INCOME',
         category:  'Sale',
         title:     s.customerInfo?.name ? `Sale — ${s.customerInfo.name}` : 'Sale (Walk-in)',
@@ -263,7 +269,7 @@ export function buildDayLedger({
     // collection (any bill), money on a bill raised another day, a row with
     // no bill.
     ...dayLedger.filter(r => !isCollectionReversal(r) && !isTill(r)).map(r => ({
-      id: r.id, type: 'INCOME', category: 'Collection', title: 'Payment received',
+      id: r.id, type: 'INCOME', category: 'Collection', title: 'Payment received', ...voidedMark(r.ref_id),
       note: r.ref_id ? `Bill #${String(r.ref_id).split('-').pop()} · collected later` : 'Sale money',
       method: r.mode || 'CASH',
       amount: signed(r),
@@ -307,7 +313,7 @@ export function buildDayLedger({
     })),
     // A later collection taken back off a bill (20270230): money out.
     ...dayReversals.map(r => ({
-      id: r.id, type: 'REVERSAL', category: 'Collection reversed', title: 'Collection reversed',
+      id: r.id, type: 'REVERSAL', category: 'Collection reversed', title: 'Collection reversed', ...voidedMark(r.ref_id),
       note: r.ref_id ? `Bill #${String(r.ref_id).split('-').pop()} · taken back off the bill` : 'Taken back off the bill',
       method: r.mode || 'CASH',
       amount: Number(r.amount) || 0, cash: isCashRow(r) ? -amt(r) : 0,
