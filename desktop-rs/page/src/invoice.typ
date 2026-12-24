@@ -27,12 +27,17 @@
     grid(columns: (1fr, auto), d.number, [Page #counter(page).display() of #counter(page).final().first()])
   },
 )
-#set document(title: d.title + " " + d.number, author: d.shop.name)
+#set document(title: d.title + " " + d.file_title, author: d.file_author)
 #set text(font: ("Inter",) + noto, size: 10.5 * px, fill: ink, lang: "en", hyphenate: false, top-edge: 0.95em, bottom-edge: -0.25em)
 #set par(leading: 0.2em, spacing: 0.2em)
 #set table.cell(breakable: false)
 
 #let some(s) = s != ""
+// Smaller if it is wider than its place: very large figures. `free` = the same without a width.
+#let fit(free, body) = layout(place => {
+  let wide = measure(free).width
+  if wide > place.width { scale(place.width / wide * 100%, reflow: true, origin: top + left, free) } else { body }
+})
 #let nmb(s, weight: 500, ..a) = text(font: figures, weight: weight, ..a, s)
 #let strong-ink = state("strong", ink)
 #let bold(s) = context text(weight: 600, fill: strong-ink.get(), s)
@@ -61,9 +66,9 @@
   let cols = (
     (w: ix * px, a: center, h: "#"),
     (w: 1fr, a: left, h: "Description"),
-    if d.hsn { (w: auto, a: left, h: "HSN/SAC") },
+    if d.hsn { (w: if d.wide_hsn { 80 * px } else { auto }, a: left, h: "HSN/SAC") },
     (w: auto, a: right, h: "Qty"),
-    if d.unit { (w: auto, a: left, h: "Unit") },
+    if d.unit { (w: if d.wide_unit { 80 * px } else { auto }, a: left, h: "Unit") },
     (w: auto, a: right, h: "Rate"),
     if d.discount { (w: auto, a: right, h: "Discount") },
     ..if d.tax { ((w: auto, a: right, h: "Taxable value"), (w: auto, a: right, h: "GST")) } else { ((w: auto, a: right, h: "Amount"),) },
@@ -84,6 +89,7 @@
       bottom: if r == 0 { head.at("rule", default: none) } else if r == n { if edge { none } else { ruled } } else { 1 * px + if edge { hair } else { rgb("#C9CCD0") } }),
     table.header(..cols.map(c => text(font: tight, size: 8.5 * px, weight: 600, tracking: 0.05em, fill: head.at("ink", default: grey), upper(c.h)))),
     ..d.lines.enumerate().map(((i, l)) => {
+      let row = if l.long { c => table.cell(breakable: true, c) } else { c => c }
       let small(s) = text(size: (size - 1) * px, fill: grey, s)
       (
         text(size: size * px, fill: grey, str(i + 1)),
@@ -96,7 +102,7 @@
           nmb(size: size * px, if some(l.discount) { l.discount + if some(l.pct) { if inline { h(6 * px) } else { linebreak() } + small(l.pct) } } else if some(l.pct) { l.pct } else { "–" })
         },
         ..if d.tax { (nmb(size: size * px, l.taxable), nmb(size: size * px, l.tax)) } else { (nmb(size: size * px, l.total),) },
-      ).filter(c => c != none)
+      ).filter(c => c != none).map(row)
     }).flatten(),
   )
 }
@@ -106,15 +112,16 @@
   let head(s) = text(font: tight, size: 8.5 * px, weight: 600, tracking: 0.04em, fill: grey, upper(s))
   let cell(s, w: 500) = nmb(size: 9.5 * px, weight: w, s)
   let n = d.rates.len()
-  block(above: 0pt, below: 10 * px, table(
-    columns: (1fr,) + (auto,) * (d.heads.len() + 2),
+  let of(first) = table(
+    columns: (first,) + (auto,) * (d.heads.len() + 2),
     align: (c, _) => if c == 0 { left } else { right },
     inset: (c, _) => (left: if c == 0 { 0pt } else { 6 * px }, right: if c == d.heads.len() + 2 { 0pt } else { 6 * px }, y: 4 * px),
     stroke: (_, r) => (bottom: if r == 0 or r == n { 1 * px + ink } else if r < n { 1 * px + hair }),
     table.header(head("GST rate"), head("Taxable value"), ..d.heads.map(head), head("Total tax")),
     ..d.rates.map(r => (cell(r.pct), cell(r.taxable), ..r.tax.map(cell), cell(r.total))).flatten(),
     cell("Total", w: 600), cell(d.taxes.taxable, w: 600), ..d.taxes.tax.map(cell.with(w: 600)), cell(d.taxes.total, w: 600),
-  ))
+  )
+  block(above: 0pt, below: 10 * px, fit(of(auto), of(1fr)))
 }
 
 // ---- the totals
@@ -198,7 +205,7 @@
     if custom != none { block(width: 100%, stroke: (bottom: rule), cell(custom)) }
     items(size: 10, y: 6, ruled: rule, head: (top: 7, bottom: 7, fill: paper, rule: rule, ink: ink), last: 34)
     two({ if d.table != "off" { lb("Tax summary") } ; tax-table; in-words(); pay-to() }, totals(due-fill: paper, bleed: 12))
-    block(width: 100%, breakable: false, grid(columns: (1fr, 1fr), stroke: (c, _) => (left: if c > 0 { rule }), cell(terms), cell(sign())))
+    block(width: 100%, breakable: d.long_terms, grid(columns: (1fr, 1fr), stroke: (c, _) => (left: if c > 0 { rule }), cell(terms), cell(sign())))
   })
   foot
 }
@@ -220,7 +227,7 @@
   let kv(k, v) = lb(k) + v
   let val(s) = text(font: tight, size: 13 * px, weight: 600, s)
   block(width: 100%, above: 24 * px, below: 18 * px, stroke: (top: 1.5 * px + acc, bottom: 1 * px + hair), inset: (y: 14 * px), grid(columns: (1.5fr, 1fr, 1fr, 1fr), column-gutter: 16 * px,
-    kv("Balance due", nmb(size: 26 * px, weight: 600, d.balance)), kv("Due date", val(text-or(d.due, other: "—"))), kv(no-label, val(d.number)), kv(date-label, val(d.date))))
+    lb("Balance due") + { let b = nmb(size: 26 * px, weight: 600, d.balance); fit(b, b) }, kv("Due date", val(text-or(d.due, other: "—"))), kv(no-label, val(d.number)), kv(date-label, val(d.date))))
   {
     set text(size: 10 * px, fill: soft)
     grid(columns: (1.5fr, 1fr, 1fr), column-gutter: 16 * px,
@@ -233,7 +240,7 @@
   items(ix: 20, head: (top: 0, bottom: 8, rule: 1.5 * px + ink))
   lower(totals(due-size: 15))
   if d.qr or bank or d.terms.len() > 0 or d.sign {
-    block(width: 100%, breakable: false, above: 24 * px, stroke: (top: 1 * px + hair), inset: (top: 16 * px), grid(columns: (1.1fr, 1.2fr, .9fr), column-gutter: 20 * px, align: (bottom, top, bottom), pay-to(), terms, sign()))
+    block(width: 100%, breakable: d.long_terms, above: 24 * px, stroke: (top: 1 * px + hair), inset: (top: 16 * px), grid(columns: (1.1fr, 1.2fr, .9fr), column-gutter: 20 * px, align: (bottom, top, bottom), pay-to(), terms, sign()))
   }
   foot
 }
@@ -265,7 +272,7 @@
   items(bands: true, head: (top: 8, bottom: 8, fill: acc, ink: white))
   lower(totals(boxed: true), pay-to())
   if d.terms.len() > 0 or d.sign {
-    block(width: 100%, breakable: false, above: 24 * px, stroke: (top: 1 * px + hair), inset: (top: 14 * px), grid(columns: (1.4fr, 1fr), column-gutter: 24 * px, align: bottom, terms, sign()))
+    block(width: 100%, breakable: d.long_terms, above: 24 * px, stroke: (top: 1 * px + hair), inset: (top: 14 * px), grid(columns: (1.4fr, 1fr), column-gutter: 24 * px, align: bottom, terms, sign()))
   }
   foot
 }
@@ -291,7 +298,7 @@
   if custom != none { block(above: 5 * px, below: 0pt, text(size: 9.5 * px, fill: soft, custom)) }
   v(4 * px, weak: true)
   items(size: 9.5, y: 4.5, x: 4, ix: 18, inline: true, head: (top: 6, bottom: 6, rule: 1 * px + ink))
-  block(width: 100%, breakable: false, above: 8 * px, stroke: (top: 1 * px + ink), inset: (top: 7 * px), grid(columns: (1fr, 230 * px), column-gutter: 24 * px, {
+  block(width: 100%, breakable: d.long_terms, above: 8 * px, stroke: (top: 1 * px + ink), inset: (top: 7 * px), grid(columns: (1fr, 230 * px), column-gutter: 24 * px, {
     set text(size: 9 * px, fill: soft)
     if d.table != "off" {
       block(below: 7 * px, text(font: tight, size: 8.5 * px, weight: 600, tracking: 0.09em, fill: grey, upper("Tax by rate")) + h(6 * px)

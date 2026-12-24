@@ -1,6 +1,7 @@
 //! Browser binding for `bookledger-core`. JSON in and JSON out:
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
-//! see [`return_totals_json`]) and `estimate_totals` (see [`estimate_totals_json`]). It only converts and calls the core; there is no
+//! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]) and `purchase_totals`
+//! (see [`purchase_totals_json`]). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -40,6 +41,7 @@
 use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::money::halves;
+use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{hold_to_bill, refund, refund_limit, BillLeft, ReturnLine, Returned};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
@@ -112,6 +114,43 @@ struct EstimateOut {
     grand: String,
     round_off: String,
     total: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurchaseLineIn {
+    amount_paise: i64,
+    #[serde(default)]
+    gst_bp: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurchaseIn {
+    prices_include_gst: bool,
+    interstate: bool,
+    claimable: bool,
+    #[serde(default)]
+    round_off_paise: i64,
+    lines: Vec<PurchaseLineIn>,
+}
+
+#[derive(Serialize)]
+struct FiguresOut {
+    taxable: String,
+    cgst: String,
+    sgst: String,
+    igst: String,
+    claimable: String,
+    round_off: String,
+    total: String,
+    stock: String,
+}
+
+#[derive(Serialize)]
+struct PurchaseOut {
+    bill: FiguresOut,
+    lines: Vec<FiguresOut>,
 }
 
 #[derive(Serialize)]
@@ -196,6 +235,7 @@ enum Reply {
     Ok { ok: bool, totals: TotalsOut },
     Refund { ok: bool, refund: RefundOut },
     Estimate { ok: bool, estimate: EstimateOut },
+    Purchase { ok: bool, purchase: PurchaseOut },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -430,6 +470,51 @@ pub fn estimate_totals_json(input: &str) -> String {
     write(&convert_estimate(input).unwrap_or_else(|e| e))
 }
 
+fn figures(f: &PurchaseFigures) -> FiguresOut {
+    FiguresOut {
+        taxable: f.taxable.to_string(),
+        cgst: f.cgst.to_string(),
+        sgst: f.sgst.to_string(),
+        igst: f.igst.to_string(),
+        claimable: f.claimable.to_string(),
+        round_off: f.round_off.to_string(),
+        total: f.total.to_string(),
+        stock: f.stock.to_string(),
+    }
+}
+
+fn convert_purchase(input: &str) -> Result<Reply, Reply> {
+    let p: PurchaseIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    if p.lines.len() > MAX_LINES || !(-ROUND_OFF_MAX..=ROUND_OFF_MAX).contains(&p.round_off_paise) {
+        return Err(err("BAD_INPUT", format!("more than {MAX_LINES} lines, or a round-off above {ROUND_OFF_MAX} paise")));
+    }
+    if let Some(i) = p.lines.iter().position(|l| !(0..=MAX_PAISE).contains(&l.amount_paise) || l.gst_bp.is_some_and(|bp| bp > 10_000)) {
+        return Err(err("BAD_INPUT", format!("line {i}: amount_paise or gst_bp out of range")));
+    }
+    let lines: Vec<PurchaseLine> = p.lines.iter().map(|l| PurchaseLine { amount: l.amount_paise, gst_bp: l.gst_bp }).collect();
+    let terms = PurchaseTerms { prices_include_gst: p.prices_include_gst, interstate: p.interstate, claimable: p.claimable, round_off: p.round_off_paise };
+    let (lines, bill) = purchase_bill(&lines, terms);
+    Ok(Reply::Purchase { ok: true, purchase: PurchaseOut { bill: figures(&bill), lines: lines.iter().map(figures).collect() } })
+}
+
+/// The figures of a purchase bill (`bookledger_core::purchase`). In:
+/// ```json
+/// { "prices_include_gst": false, "interstate": false, "claimable": true, "round_off_paise": -40,
+///   "lines": [ { "amount_paise": 100000, "gst_bp": 1800 } ] }
+/// ```
+/// A line without `gst_bp` records no GST. Out: `{ "ok": true, "purchase": { "bill": F,
+/// "lines": [F] } }`, F = `{ "taxable", "cgst", "sgst", "igst", "claimable", "round_off",
+/// "total", "stock" }`, paise as strings. `stock` is what the line's stock is costed on.
+pub fn purchase_totals_json(input: &str) -> String {
+    write(&convert_purchase(input).unwrap_or_else(|e| e))
+}
+
+/// `purchase_totals(json) -> json`. See [`purchase_totals_json`].
+#[wasm_bindgen]
+pub fn purchase_totals(input: &str) -> String {
+    purchase_totals_json(input)
+}
+
 /// `estimate_totals(json) -> json`. See [`estimate_totals_json`].
 #[wasm_bindgen]
 pub fn estimate_totals(input: &str) -> String {
@@ -491,6 +576,19 @@ mod tests {
             let out = return_totals_json(&format!(r#"{{"tax_mode":"{mode}","after_discount":true,"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}]}}"#));
             assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_purchase() {
+        let ask = |rest: &str, line: &str| purchase_totals_json(&format!(r#"{{"prices_include_gst":false,"interstate":false,"claimable":true{rest},"lines":[{{"amount_paise":100000{line}}}]}}"#));
+        let f = r#"{"taxable":"100000","cgst":"9000","sgst":"9000","igst":"0","claimable":"18000","round_off":"-40","total":"117960","stock":"100000"}"#;
+        assert_eq!(ask(r#","round_off_paise":-40"#, r#","gst_bp":1800"#), format!(r#"{{"ok":true,"purchase":{{"bill":{f},"lines":[{f}]}}}}"#));
+        for (rest, line) in [(r#","round_off_paise":101"#, ""), (r#","round_off_paise":-9223372036854775808"#, ""), (r#","x":1"#, ""), ("", r#","gst_bp":10001"#), ("", r#","gst_bp":-1"#), ("", r#","qty":1"#)] {
+            assert!(ask(rest, line).starts_with(r#"{"ok":false"#), "{rest}{line}");
+        }
+        assert!(purchase_totals_json(r#"{"prices_include_gst":true,"interstate":true,"claimable":true,"lines":[{"amount_paise":-1}]}"#).contains("BAD_INPUT"));
+        let big = vec![format!(r#"{{"amount_paise":{MAX_PAISE},"gst_bp":10000}}"#); MAX_LINES].join(",");
+        assert!(purchase_totals_json(&format!(r#"{{"prices_include_gst":false,"interstate":true,"claimable":true,"lines":[{big}]}}"#)).contains(r#""total":"40000000000000000""#));
     }
 
     #[test]
