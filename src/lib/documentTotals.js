@@ -68,3 +68,37 @@ export const panelBalance = (total, received) => Math.max(0, total - (Number(rec
 
 /** One line's Amount cell (display only). */
 export const lineAmount = (l) => (Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - (Number(l.disc) || 0) / 100);
+
+/** A price after its line discount, to 4 decimals (what the bill line stores). */
+const priceAfterLineDiscount = (l) => {
+  const rate = Number(l.rate) || 0;
+  const pct = Number(l.disc) || 0;
+  return pct ? Math.round(rate * (1 - pct / 100) * 10000) / 10000 : rate;
+};
+
+/**
+ * What a SALES INVOICE sends to process_sale besides its total. The total
+ * itself is documentFinalTotal, unchanged.
+ *
+ *   - items: each price is after the line's discount. The server keeps
+ *     quantity x price only, so a price before the discount made its GST, and
+ *     the refund of a return, too big.
+ *   - gstAfterDiscount: the till's mark (migrations 20270170 and 20270171).
+ *     With it a return gives back what was paid for the goods, GST included;
+ *     without it, quantity x price with no GST. The mark also says a bill
+ *     discount came off BEFORE GST. This page takes it off after GST, so an
+ *     invoice with a bill discount is not marked and stays as it was. A shop
+ *     with no GST is not marked, as on the till.
+ */
+export const documentSale = (lines, taxMode, billDiscount) => {
+  const discount = Number(billDiscount) || 0;
+  const items = lines.map((l) => {
+    const price = priceAfterLineDiscount(l);
+    const qty = Number(l.qty) || 0;
+    return {
+      productId: l.productId, id: l.productId, name: l.name, quantity: qty, qty,
+      price, rate: price, taxRate: Number(l.taxRate) || 0, cess_rate: Number(l.cess) || 0, hsn_code: l.hsn,
+    };
+  });
+  return { items, discount, gstAfterDiscount: discount === 0 && String(taxMode || 'EXCLUSIVE').toUpperCase() !== 'NONE' };
+};
