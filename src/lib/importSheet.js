@@ -24,7 +24,7 @@
  * if the same code produces it that performs the write.
  */
 
-import { isOnePhone } from './clientPhone';
+import { isOnePhone, phoneIn } from './clientPhone';
 import { isValidGstin } from './purchaseLineTax';
 
 /** Strip everything that varies between people writing the same header. */
@@ -183,4 +183,31 @@ export function resolveHeaders(headers = [], columns = ITEM_COLUMNS, labels = []
 
   const missingRequired = labels.filter((c) => c.required && !taken.has(c.key)).map((c) => c.label);
   return { headerToKey, ignored, missingRequired };
+}
+
+/**
+ * The other columns that can hold a client's number, for rows whose Phone
+ * cell is empty: unmapped columns with a phone heading, "Contact" last. None
+ * unless some column is mapped to Phone; a column the user gave to another
+ * field is not used.
+ */
+export function phoneSources(headers = [], mapping = {}) {
+  if (!Object.values(mapping).includes('phone')) return [];
+  const free = headers.filter((h) => !mapping[h] && PARTY_COLUMNS.phone.includes(headerKey(h)));
+  return [...free.filter((h) => headerKey(h) !== 'contact'), ...free.filter((h) => headerKey(h) === 'contact')];
+}
+
+/**
+ * Fill the empty phones of mapped rows (`rows` and `raw` line up) from those
+ * columns: the one plain number in the cell, or nothing (phoneIn).
+ */
+export function fillPhones(rows, raw, sources) {
+  return rows.map((row, i) => {
+    if (String(row.phone ?? '').trim()) return row;
+    for (const h of sources) {
+      const phone = phoneIn(raw[i]?.[h]);
+      if (phone) return { ...row, phone };
+    }
+    return row;
+  });
 }

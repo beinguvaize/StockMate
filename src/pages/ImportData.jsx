@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import { useTenant } from '../context/TenantContext';
 import { restInsert, restRpc } from '../lib/supabase';
 import { normalizeHsn } from '../lib/hsn';
-import { resolveHeaders, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
+import { resolveHeaders, fillPhones, phoneSources, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { applyMapping, caseImportRows, defaultMapping, mappingProblems } from '../lib/importMapping';
 import { getShopTextStyle } from '../lib/shopTextStyle';
@@ -257,10 +257,15 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
     return { ...s, mapping };
   });
 
+  // Clients only: a row with an empty Phone takes the number from another
+  // phone column or Contact (lib/importSheet). Said on the matching screen.
+  const sourcesFor = (s) => (type === 'clients' && s ? phoneSources(s.headers, s.mapping) : []);
+  const mappedRows = (s) => fillPhones(applyMapping(s.raw, s.mapping), s.raw, sourcesFor(s));
+
   const checkRows = () => {
     // Name-like columns take the shop's Text style here, so the preview shows
     // exactly what goes in (and the import below sends the same values).
-    const cased = caseImportRows(applyMapping(sheet.raw, sheet.mapping), CASED_COLS[type] || [], getShopTextStyle());
+    const cased = caseImportRows(mappedRows(sheet), CASED_COLS[type] || [], getShopTextStyle());
     setValidated(validate(cased, cols));
     setStatus('previewing');
   };
@@ -418,6 +423,10 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const mapped = sheet ? Object.values(sheet.mapping).filter(Boolean).length : 0;
   const problems = sheet ? mappingProblems(sheet.mapping, cols) : [];
   const firstRow = sheet?.raw[0] || {};
+  const phoneFrom = sourcesFor(sheet);
+  const filledPhones = phoneFrom.length
+    ? mappedRows(sheet).filter((r, i) => r.phone && !String(applyMapping([sheet.raw[i]], sheet.mapping)[0].phone ?? '').trim()).length
+    : 0;
   const field = 'h-[34px] w-full appearance-none rounded-[10px] bg-surface pl-3 pr-8 text-[13px] shadow-[inset_0_0_0_1px_var(--color-line)] outline-none focus:shadow-[inset_0_0_0_2px_var(--color-ink)]';
 
   return (
@@ -498,6 +507,11 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
             <Note tone="n" className="mt-3">
               {sheet.headers.length - mapped} {sheet.headers.length - mapped === 1 ? 'column is' : 'columns are'} not read:{' '}
               {sheet.headers.filter(h => !sheet.mapping[h]).join(', ')}. Pick a field for any you want brought in.
+            </Note>
+          )}
+          {filledPhones > 0 && (
+            <Note tone="n" className="mt-3">
+              {filledPhones} {filledPhones === 1 ? 'row has' : 'rows have'} no number in Phone: it is taken from {phoneFrom.join(', ')}. Check it in the next step.
             </Note>
           )}
           {problems.length > 0 && (
