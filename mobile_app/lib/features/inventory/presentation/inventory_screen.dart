@@ -17,6 +17,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/widgets/motion/motion_refresh.dart';
+import 'package:mobile_app/core/sync/money_actions.dart';
 
 class InventoryScreen extends ConsumerStatefulWidget {
   /// Whether this screen supplies its own Add button.
@@ -711,7 +712,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
       if (mounted) {
         setState(() => _isDeleting = false);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Could not delete. $e'),
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the product list') : 'Could not delete: ${writeFailureText(e)}')),
           backgroundColor: Bl.redDeep,
           behavior: SnackBarBehavior.floating,
         ));

@@ -15,14 +15,15 @@ import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
 import { dateBounds, dateProblem } from '../lib/billDate';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import {
   money, clientFacts, clientSummary, daysSince, ageWords, creditWords, rangeStartFor, ledgerWindow,
 } from '../lib/clientView';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
-import WriteFailure from '../components/invoices/WriteFailure';
+import PaymentFailure from '../components/clients/PaymentFailure';
+import { checkedText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -67,7 +68,7 @@ const ClientSettlement = () => {
   const { hasPermission, currentUser, isOwner } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, unsurePayment, checkClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
   const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
   // The balance and the bills on screen: while either is a saved copy,
   // recording, editing and deleting payments wait (lib/moneyGate). Only the
@@ -92,10 +93,14 @@ const ClientSettlement = () => {
     paymentMethod: 'CASH'
   });
   const [paymentError, setPaymentError] = useState('');
-  const [paymentFailure, setPaymentFailure] = useState(null);
+  const [failedPayment, setPaymentFailure] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  // One that may have saved is remembered when the page is left and opened
+  // again. This page's own payment on its way is not in doubt.
+  const paymentFailure = failedPayment || (!isSubmitting && unsurePayment?.(id)) || null;
+  const [checkedNote, setCheckedNote] = useState(''); // what "Check again" found
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
@@ -336,8 +341,11 @@ const ClientSettlement = () => {
   const startSubmit = (e) => {
     e?.preventDefault();
     if (!client) return;
+    // The last payment may have saved: no second one until it is checked.
+    if (paymentFailure && classifyWrite(paymentFailure).maySaved) return;
     setPaymentError('');
     setPaymentFailure(null);
+    setCheckedNote('');
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
     const badDate = dateProblem(paymentData.date, { what: 'payment' });
@@ -359,7 +367,7 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.error || 'The server gave no reason.');
+        setPaymentFailure(res.cause || res.error || 'The server gave no reason.');
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
@@ -402,7 +410,7 @@ const ClientSettlement = () => {
   const oldestAge = outstanding > 0 ? daysSince(facts?.oldestUnpaid) : null;
   const reminderRow = { ...client, _out: outstanding, _facts: facts };
   const amt = parseFloat(paymentData.amount);
-  const unconfirmed = paymentFailure && classifyWriteFailure(paymentFailure).maySaved;
+  const unconfirmed = paymentFailure && classifyWrite(paymentFailure).maySaved;
   const th = 'px-3 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap';
   const td = 'px-3 py-2.5 border-b border-sep align-middle';
   const balance = knownBalance(client);
@@ -458,7 +466,7 @@ const ClientSettlement = () => {
   const clientDeleted = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
-      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
     }
     addNotification(res?.queued
@@ -752,8 +760,15 @@ const ClientSettlement = () => {
             </div>
             <p className="mt-2.5 text-[12px] text-mute">Goes to the oldest bills first, as today.</p>
             {paymentError && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{paymentError}</p>}
-            <WriteFailure error={paymentFailure} noun="payment" className="mt-3"
-              onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); setPaymentFailure(null); }} />
+            <PaymentFailure error={paymentFailure} className="mt-3" onCheck={() => checkClientPayment(client.id)}
+              onChecked={(result) => {
+                setPaymentFailure(null);
+                setCheckedNote(checkedText(result, cur));
+                if (result.state === 'missing') return;
+                setPaymentData((d) => ({ ...d, amount: '' }));
+                refetchSales?.(); loadHistory();
+              }} />
+            {checkedNote && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedNote}</p>}
             {success && <p role="status" className="mt-3 rounded-[10px] bg-good-soft px-3 py-2 text-[12.5px] font-semibold text-good-text">Payment recorded.</p>}
             {confirming ? (
               <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3">

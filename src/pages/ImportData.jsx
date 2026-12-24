@@ -5,7 +5,7 @@ import { useTenant } from '../context/TenantContext';
 import { restInsert, restRpc } from '../lib/supabase';
 import { normalizeHsn } from '../lib/hsn';
 import { resolveHeaders, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted } from '../lib/serverReach';
 import { applyMapping, caseImportRows, defaultMapping, mappingProblems } from '../lib/importMapping';
 import { getShopTextStyle } from '../lib/shopTextStyle';
 import { Button } from '../components/ui/button';
@@ -289,7 +289,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
         const id = generateId();
         let payload;
         const rowName = String(row.name || '').trim();
-        const miss = (error) => notImported.push({ index, name: rowName, row, reason: String(error?.message || error || '').trim(), unsure: isTransportFailure(error) });
+        const miss = (error) => notImported.push({ index, name: rowName, row, reason: String(error?.message || error || '').trim(), unsure: mayHaveCommitted(error) });
 
         if (type === 'clients') {
           payload = {
@@ -381,8 +381,8 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
                 badStock.push(`${payload.name} (${opening})`);
                 notes.push({
                   index, name: rowName,
-                  why: isTransportFailure(stockErr)
-                    ? `Could not confirm its opening stock of ${opening} (connection dropped). Check the stock in Inventory before setting it`
+                  why: mayHaveCommitted(stockErr)
+                    ? `Could not confirm its opening stock of ${opening} (the server did not answer). Check the stock in Inventory before setting it`
                     : `Imported without its opening stock of ${opening}. Set it in Inventory (${stockErr.message || 'no reason given'})`,
                 });
               }

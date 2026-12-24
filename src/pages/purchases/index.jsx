@@ -19,7 +19,8 @@ import { monthSummary, monthEnd } from './lib/monthSummary';
 import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
-import { classifyWriteFailure, withTimeLimit } from '../../lib/writeOutcome';
+import { withTimeLimit } from '../../lib/writeOutcome';
+import { classifyWrite, mayHaveCommitted, withStatus } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
@@ -232,9 +233,11 @@ const PurchasesPage = () => {
       // connection may still have recorded the last slice, so it is not
       // reported as unsaved.
       console.error('[purchases] payment failed after', done, failure);
-      const outcome = classifyWriteFailure(failure, { noun: 'payment' });
+      const outcome = classifyWrite(failure, { noun: 'payment' });
       const head = done > 0 ? `${formatCurrency(done)} of ${formatCurrency(amt)} was recorded. ` : '';
-      addNotification(`${head}${outcome.title}: ${outcome.detail}`, 'error');
+      addNotification(outcome.maySaved
+        ? `${head}${outcome.title}. It may have been recorded: check the bill's payments before paying again. (${outcome.detail})`
+        : `${head}${outcome.title}: ${outcome.detail}`, 'error', outcome.maySaved ? 0 : undefined);
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
@@ -272,6 +275,7 @@ const PurchasesPage = () => {
     setAddLoading(true);
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
     let failed = 0;
+    let unsure = 0;     // no answer, or only the gateway's: may have saved
     let firstError = '';
     const expiryMissed = [];
 
@@ -323,6 +327,7 @@ const PurchasesPage = () => {
         console.error('[purchase] save failed for', item.linked_product_id, error);
         if (!firstError) firstError = error.message || String(error);
         failed++;
+        if (mayHaveCommitted(error)) unsure++;
         continue;
       }
       // Expiry: process_purchase has already created this line's batch. Stamp
@@ -371,7 +376,16 @@ const PurchasesPage = () => {
       const many = expiryMissed.length > 1;
       addNotification(`Purchase saved, but the expiry date was not recorded for ${expiryMissed.join(', ')}. ${many ? 'These batches' : 'This batch'} will show no expiry; keep a note of the ${many ? 'dates' : 'date'}.`, 'error', 0); // stays until closed
     }
-    if (failed > 0) {
+    if (unsure > 0) {
+      // A new purchase id is made on every Save, so saving again after a
+      // line that may have gone through could book it twice: check first.
+      refetchPurchases?.();
+      alert(`${unsure} item(s) could not be confirmed: the server did not answer, so they may have been saved.`
+        + (failed > unsure ? ` ${failed - unsure} more were refused.` : '')
+        + `${firstError ? `\n\nReason: ${firstError}` : ''}`
+        + '\n\nCheck the Purchases list before saving again, or the bill may be booked twice.'
+        + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
+    } else if (failed > 0) {
       alert(`${failed} item(s) failed to save.${firstError ? `\n\nReason: ${firstError}` : ''}`
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
@@ -612,9 +626,9 @@ const PurchasesPage = () => {
               // just under its own heading, which is recoverable in a way
               // that losing it would not be.
               const { supabase } = await import('../../lib/supabase');
-              const { error: joinErr } = await supabase.from('purchases')
+              const { error: joinErr } = withStatus(await supabase.from('purchases')
                 .update({ bill_id: billId })
-                .eq('id', newId).eq('tenant_id', currentTenantId);
+                .eq('id', newId).eq('tenant_id', currentTenantId));
               if (joinErr) {
                 addNotification(
                   `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,
@@ -662,7 +676,7 @@ const PurchasesPage = () => {
             closeEdit();
           } catch (e) {
             console.error('[purchases] bill edit failed at', stage, e);
-            const f = classifyWriteFailure(e, { noun: stage === 'bill' ? 'bill' : 'line' });
+            const f = classifyWrite(e, { noun: stage === 'bill' ? 'bill' : 'line' });
             if (f.maySaved) {
               // A dropped connection may have saved: never "nothing was
               // changed". Read the bill again and say so.

@@ -15,7 +15,7 @@
  * allocatePayment.
  */
 import { allocatePayment } from './register';
-import { classifyWriteFailure } from '../../../lib/writeOutcome';
+import { classifyWrite } from '../../../lib/serverReach';
 import { formatCurrency } from '../../../lib/utils';
 
 /**
@@ -54,7 +54,7 @@ export const billEditPaymentSlices = (formLines, originalLines, addedIds, amount
  * been read again from the server; a refusal gives the server's reason.
  */
 export function billPaymentFailure(error, { done = 0, amount = 0 } = {}) {
-  const f = classifyWriteFailure(error, { noun: 'payment' });
+  const f = classifyWrite(error, { noun: 'payment' });
   const head = `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded.` : 'The payment was not recorded.'}`;
   if (f.maySaved) {
     return {

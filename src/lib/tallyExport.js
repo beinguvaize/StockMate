@@ -194,7 +194,8 @@ const envelope = (reportName, inner) => [
 ].join('\n');
 
 /**
- * The whole file.
+ * The whole file. A party's `group` says which Tally group its ledger goes
+ * under: Sundry Debtors (the default) or Sundry Creditors.
  *
  * Throws rather than returns on an unbalanced voucher. Tally would reject that
  * voucher at the end of a long import, after everything before it had already
@@ -214,7 +215,7 @@ export function buildTallyXml({ vouchers = [], parties = [] } = {}) {
   }
 
   const messages = [
-    ...parties.map((p) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${ledgerXml(p)}\n  </TALLYMESSAGE>`),
+    ...parties.map((p) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${ledgerXml(p, { group: p.group })}\n  </TALLYMESSAGE>`),
     ...vouchers.map((v) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${voucherXml(v)}\n  </TALLYMESSAGE>`),
   ].join('\n');
 

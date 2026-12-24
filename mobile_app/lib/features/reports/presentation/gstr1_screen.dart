@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -18,8 +19,8 @@ class Gstr1Screen extends ConsumerStatefulWidget {
 }
 
 class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
-  int _year = DateTime.now().year;
-  int _month = DateTime.now().month;
+  int _year = shopNow().year;
+  int _month = shopNow().month;
   int _tab = 0;
 
   DateTime get _from => DateTime(_year, _month, 1);

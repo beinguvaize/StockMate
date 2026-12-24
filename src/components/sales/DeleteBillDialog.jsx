@@ -6,7 +6,7 @@ import WriteFailure from '../invoices/WriteFailure';
 import { formatDate } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { METHOD_LABEL } from '../../lib/clientStatement';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { billDeleteEffect, billRef } from '../../lib/billDelete';
 import { runPaymentWrite } from '../clients/paymentActions';
 
@@ -56,7 +56,7 @@ const methodName = (m) => METHOD_LABEL[m] || (m ? m.charAt(0) + m.slice(1).toLow
 /** The dialog itself, all state passed in (so its wiring can be tested without a browser). */
 export function DeleteBillView({ sale, clientName, cur, balance, store, busy, failure, onConfirm, onClose, onReread }) {
   const e = billDeleteEffect(sale, clientName ? balance : null);
-  const unconfirmed = !!failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = !!failure && classifyWrite(failure).maySaved;
   const refused = !!failure && !unconfirmed;
   const ref = billRef(sale.id);
   const date = formatDate(String(sale.date || sale.created_at || '').slice(0, 10));
@@ -113,7 +113,7 @@ export function DeleteBillView({ sale, clientName, cur, balance, store, busy, fa
       {refused && (
         <div role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">
           <b className="block font-tight font-semibold">Not deleted</b>
-          <span className="block break-words">{classifyWriteFailure(failure, { noun: 'delete' }).detail}</span>
+          <span className="block break-words">{classifyWrite(failure, { noun: 'delete' }).detail}</span>
         </div>
       )}
       {unconfirmed && <WriteFailure error={failure} noun="delete" className="mt-3" onReread={onReread} />}
