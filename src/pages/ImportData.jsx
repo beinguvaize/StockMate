@@ -113,7 +113,7 @@ const readSheet = (file, cols, kind) =>
         const aliasTable = kind === 'products' ? ITEM_COLUMNS
           : kind === 'suppliers' ? SUPPLIER_COLUMNS : PARTY_COLUMNS;
         const fileHeaders = raw.length > 0 ? Object.keys(raw[0]) : [];
-        const { headerToKey, missingRequired } = resolveHeaders(fileHeaders, aliasTable, cols);
+        const { headerToKey, missingRequired } = resolveHeaders(fileHeaders, aliasTable, cols, raw);
 
         if (missingRequired.length > 0) {
           reject(new Error(`HEADER_MISMATCH:${missingRequired.map(m => `"${m}"`).join(', ')}`));
