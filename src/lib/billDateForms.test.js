@@ -11,7 +11,7 @@ import { join } from 'path';
  */
 const read = (p) => readFileSync(join(process.cwd(), p), 'utf8');
 const FORMS = {
-  'src/pages/documents/CreateDocument.jsx': /const badDate = dateProblem\(date\);\n\s+if \(badDate\) return fail\(badDate\);/,
+  'src/pages/documents/CreateDocument.jsx': /const badDate = cfg\.save === 'estimate' && !date \? null : dateProblem\(date\);\n\s+if \(badDate\) return fail\(badDate\);/,
   'src/pages/sales/components/SalesReturnForm.jsx': /dateProblem\(date, \{ what: 'return' \}\)/,
   'src/components/clients/CollectPaymentDialog.jsx': /dateProblem\(date, \{ what: 'payment' \}\)/,
   'src/components/clients/EditPaymentDialog.jsx': /dateProblem\(form\.date, \{ what: 'payment' \}\)/,

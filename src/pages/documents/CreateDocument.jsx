@@ -240,8 +240,9 @@ const CreateDocument = () => {
       setSaving(false);
     };
     // The server refuses a date that is not real (20270223): say so here,
-    // before anything is saved or queued.
-    const badDate = dateProblem(date);
+    // before anything is saved or queued. An emptied date on a quotation,
+    // proforma or challan is not refused: it means today (saved below).
+    const badDate = cfg.save === 'estimate' && !date ? null : dateProblem(date);
     if (badDate) return fail(badDate);
     // The same id came back as a duplicate and reading it back found it: the
     // earlier, unclear try saved it. Say so; never "Not saved: duplicate key".

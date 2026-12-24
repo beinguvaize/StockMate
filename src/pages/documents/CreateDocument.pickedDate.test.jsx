@@ -54,12 +54,15 @@ const click = (el) => act(async () => { await props(el).onClick({ preventDefault
 const dateBox = () => find((n) => n.getAttribute?.('aria-label') === 'Date');
 
 /** Client and line from a duplicated invoice, this document type, this date, Save. */
-const save = async (chip, date) => {
+const pressSave = async (chip, date) => {
   await act(async () => { root.render(<MemoryRouter initialEntries={['/documents/new?type=SALES_INVOICE&duplicate=inv1']}><CreateDocument /></MemoryRouter>); });
   await click(find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === chip));
   expect(props(dateBox()).value).toBe(TODAY);
   if (date !== undefined) await act(async () => { props(dateBox()).onChange({ target: { value: date } }); });
   await click(find((n) => n.nodeName === 'BUTTON' && n.getAttribute('aria-disabled') != null));
+};
+const save = async (chip, date) => {
+  await pressSave(chip, date);
   expect(saved).toHaveLength(1);
   expect(saved[0][0]).toBe('estimates');
   return saved[0][1];
@@ -84,7 +87,21 @@ describe('the date picked on New document', () => {
     expect(await printed(row)).toContain('Date 10 Dec 2026');
   });
 
-  it('emptied: the shop\'s day, not the UTC day', async () => {
-    expect((await save('Quotation', '')).estimate_date).toBe(TODAY);
+  for (const chip of ['Quotation', 'Proforma', 'Delivery challan']) {
+    it(`${chip}, emptied: the shop's day, not the UTC day`, async () => {
+      expect((await save(chip, '')).estimate_date).toBe(TODAY);
+    });
+
+    it(`${chip}, a date that is not real: refused, nothing saved`, async () => {
+      await pressSave(chip, '0002-12-10');
+      expect(saved).toHaveLength(0);
+      expect(dom.document.body.textContent).toContain('date is not a real date');
+    });
+  }
+
+  it('a bill with its date emptied is refused, nothing placed', async () => {
+    await pressSave('Sales invoice', '');
+    expect(state.sales.placeSale).not.toHaveBeenCalled();
+    expect(dom.document.body.textContent).toContain('date is not a real date');
   });
 });
