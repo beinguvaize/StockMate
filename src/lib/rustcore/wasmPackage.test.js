@@ -29,10 +29,13 @@ describe('the checked-in Rust core package', () => {
     expect(text('src/lib/rustcore/pkg/BUILD_INFO.txt')).toContain(`source_commit=${source.commit}`);
   });
 
-  it('stays small: at most 220,000 bytes, 97,000 gzipped', () => {
+  // A budget for the planned rules, not a line just above today's size: gzip gives
+  // about 1,000 bytes more on the build server's Node than on a Mac. Going over it
+  // means splitting the file, not raising the number.
+  it('stays small: at most 310,000 bytes, 120,000 gzipped', () => {
     const wasm = readFileSync(join(root, 'src/lib/rustcore/pkg/bookledger_core_wasm_bg.wasm'));
-    expect(wasm.length).toBeLessThanOrEqual(220_000);
-    expect(gzipSync(wasm, { level: 9 }).length).toBeLessThanOrEqual(97_000);
+    expect(wasm.length).toBeLessThanOrEqual(310_000);
+    expect(gzipSync(wasm, { level: 9 }).length).toBeLessThanOrEqual(120_000);
   });
 
   it('is loaded in one place, on demand: never part of a page', () => {
