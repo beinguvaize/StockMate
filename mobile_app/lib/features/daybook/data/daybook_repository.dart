@@ -263,10 +263,10 @@ DayBookLedger computeDayBookLedger({
     // (its own mode), so the running balance adds each once.
     if (isCollectionReversal(r) || isLaterCollection(r)) continue;
     final id = (r['ref_id'] ?? '').toString();
-    ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
+    ledgerBySale[id] = addUp([ledgerBySale[id] ?? 0, signedLedgerAmount(r)]);
     ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
     if (ledgerModeBySale[id] == 'CASH') {
-      ledgerCashBySale[id] = (ledgerCashBySale[id] ?? 0) + signedLedgerAmount(r);
+      ledgerCashBySale[id] = addUp([ledgerCashBySale[id] ?? 0, signedLedgerAmount(r)]);
     }
   }
   bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
@@ -293,21 +293,21 @@ DayBookLedger computeDayBookLedger({
     // A voided bill is owed by nobody and was not a sale.
     if (method == 'CREDIT' && isVoidedBill(s)) continue;
     if (method == 'CREDIT') {
-      creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
+      creditSales = addUp([creditSales, (s['totalAmount'] as num?)?.toDouble() ?? 0]);
       continue;
     }
     if (saleLedger != null && !pendingSale(s)) continue; // counted above
     final amt = takings(s);
-    if (bankMethods.contains(method)) { bankSales += amt; }
-    else { cashSales += amt; }
+    if (bankMethods.contains(method)) { bankSales = addUp([bankSales, amt]); }
+    else { cashSales = addUp([cashSales, amt]); }
   }
 
   double cashCollect = 0, bankCollect = 0;
   for (final p in collections) {
     final method = ((p['payment_method'] as String?) ?? '').toUpperCase();
     final amt = (p['amount'] as num?)?.toDouble() ?? 0;
-    if (bankMethods.contains(method)) { bankCollect += amt; }
-    else { cashCollect += amt; }
+    if (bankMethods.contains(method)) { bankCollect = addUp([bankCollect, amt]); }
+    else { cashCollect = addUp([cashCollect, amt]); }
   }
 
   // Only CASH expenses leave the drawer; UPI/bank ones are listed but do not
@@ -315,9 +315,9 @@ DayBookLedger computeDayBookLedger({
   double totalExpenses = 0, cashExpenses = 0;
   for (final e in expenses) {
     final amt = (e['amount'] as num?)?.toDouble() ?? 0;
-    totalExpenses += amt;
+    totalExpenses = addUp([totalExpenses, amt]);
     final m = ((e['payment_method'] as String?) ?? 'CASH').toUpperCase();
-    if (m == 'CASH') cashExpenses += amt;
+    if (m == 'CASH') cashExpenses = addUp([cashExpenses, amt]);
   }
 
   // The web's rule (dayBookView.js): a purchase is cash or bank by its payment
@@ -325,16 +325,16 @@ DayBookLedger computeDayBookLedger({
   double cashPurchPaid = 0, bankPurchPaid = 0;
   for (final p in purchases) {
     final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-    if (_isCash(p['payment_type'])) { cashPurchPaid += amt; }
-    else if (isBankMethod(p['payment_type'] as String?)) { bankPurchPaid += amt; }
+    if (_isCash(p['payment_type'])) { cashPurchPaid = addUp([cashPurchPaid, amt]); }
+    else if (isBankMethod(p['payment_type'] as String?)) { bankPurchPaid = addUp([bankPurchPaid, amt]); }
   }
 
   // Money paid to suppliers: cash, else bank.
   double cashSupPay = 0, bankSupPay = 0;
   for (final p in supplierPayments) {
     final amt = (p['amount'] as num?)?.toDouble() ?? 0;
-    if (_isCash(p['payment_method'])) { cashSupPay += amt; }
-    else { bankSupPay += amt; }
+    if (_isCash(p['payment_method'])) { cashSupPay = addUp([cashSupPay, amt]); }
+    else { bankSupPay = addUp([bankSupPay, amt]); }
   }
 
   // Refunds: cash ones leave the drawer; UPI and bank ones do not.
@@ -342,17 +342,17 @@ DayBookLedger computeDayBookLedger({
   for (final r in refunds ?? const <Map<String, dynamic>>[]) {
     final amt = (r['amount'] as num?)?.toDouble() ?? 0;
     if (((r['method'] as String?) ?? 'CASH').toUpperCase() == 'CASH') {
-      cashRefunds += amt;
+      cashRefunds = addUp([cashRefunds, amt]);
     } else {
-      bankRefunds += amt;
+      bankRefunds = addUp([bankRefunds, amt]);
     }
   }
 
-  final cashIn = cashSales + cashCollect;
-  final bankIn = bankSales + bankCollect;
-  final cashOut = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds + cashReversed;
-  final totalPurchPaid = cashPurchPaid + bankPurchPaid + cashSupPay + bankSupPay;
-  final closingBal = openingBal + cashIn - cashOut;
+  final cashIn = addUp([cashSales, cashCollect]);
+  final bankIn = addUp([bankSales, bankCollect]);
+  final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed]);
+  final totalPurchPaid = addUp([cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay]);
+  final closingBal = addUp([openingBal, cashIn, -cashOut]);
 
   // Lines of a voided bill are marked (the web's rule, dayBookView.js).
   final voidedIds = <String>{
@@ -573,8 +573,8 @@ DayBookLedger computeDayBookLedger({
   // add up, so the last balance is the closing on every day.
   double running = openingBal;
   for (final e in entries) {
-    running += effect[e] ?? 0;
-    e.runningBalance = (running * 100).roundToDouble() / 100;
+    running = addUp([running, effect[e] ?? 0]);
+    e.runningBalance = running;
   }
 
   return DayBookLedger(
