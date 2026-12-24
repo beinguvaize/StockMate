@@ -29,6 +29,7 @@ import { useKOT } from '../../hooks/useKOT';
 import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { shadowCounterInvoice } from '../../lib/rustcore/savedShadow';
 import { serverWroteInvoice } from '../../lib/serverInvoice';
 import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
 import { editMetaOf } from './lib/editMeta';
@@ -202,6 +203,7 @@ const SalesPage = () => {
         clientState: client?.state || '',
         taxMode: businessProfile?.tax_mode || 'EXCLUSIVE',
       });
+      shadowCounterInvoice(currentTenantId, saleData, businessProfile?.tax_mode, gst);
 
       await createInvoice({
         sale_id:         result.id,
