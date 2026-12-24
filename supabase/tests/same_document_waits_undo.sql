@@ -2,6 +2,9 @@
 -- 20270272 without 20270274 is worse than neither, so there is no undo of 20270274 alone. Run the
 -- whole file in one transaction. Every body goes back byte for byte (md5). Refuses anything else.
 -- The second part is supabase/tests/stock_rows_in_one_order_2_undo.sql, word for word.
+--
+-- THE ONE ORDER to undo the set: this file (20270274 and 20270272), then
+-- stock_rows_in_one_order_undo.sql (20270265), then first_stock_at_once_undo.sql (20270262).
 
 SET LOCAL lock_timeout = '10s';
 
@@ -186,6 +189,16 @@ $new$  -- same_document_waits (20270274): a void that was running has finished. 
   END IF;
 
   IF EXISTS (SELECT 1 FROM public.sales_returns WHERE sale_id = p_id AND tenant_id = v_tenant_id) THEN
+$new$),
+    (12, 'delete_sale', 'ea1e0c20fecac9a31ab3e82a7e01171a', '7f890d7c0fab7b92bbaa41b8918785c5',
+$was$  SELECT id, tenant_id, deleted_at, invoice_id INTO v_sale
+$was$,
+$new$  -- same_document_waits (20270274): the bill's customer before the bill, as in void_sale, which this
+  -- calls below: a void of the same bill at the same instant held the customer and waited for the bill.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || s.tenant_id || ':' || s."shopId", 0))
+     FROM public.sales s WHERE s.id = p_id AND s.tenant_id = p_tenant_id;
+
+  SELECT id, tenant_id, deleted_at, invoice_id INTO v_sale
 $new$)
   ) f(n, fn, before, after, was, becomes) ORDER BY n LOOP
     SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = r.fn;

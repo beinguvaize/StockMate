@@ -38,6 +38,9 @@
 -- with the same items, or a write-off beside a purchase return, locked each other out (one is
 -- refused, nothing of it is written). They now take the stock rows first and in that order.
 --
+-- delete_sale held the bill and then called void_sale, which takes the customer first: a delete
+-- and a void of one customer bill at once locked each other out. It takes the customer first too.
+--
 -- ONE CHANGE a single call can see: edit_sale refuses a voided bill ("This bill is cancelled.
 -- Restore it first, then edit.", hint BILL_NOT_LIVE), the words and the rule of 20270234 (not
 -- applied). Until now a void and an edit of one bill at the same instant deadlocked, so one was
@@ -50,7 +53,8 @@
 -- changes: stock that an earlier double call moved stays as it is.
 --
 -- Undo: supabase/tests/same_document_waits_undo.sql. It undoes this one AND 20270272, in one
---       go, so that 20270272 is never left alone; then 20270265 and 20270262 as before.
+--       go, so that 20270272 is never left alone. THE ONE ORDER: that file, then
+--       stock_rows_in_one_order_undo.sql (20270265), then first_stock_at_once_undo.sql (20270262).
 --       20270272's own undo refuses while this one is in.
 -- Test: supabase/tests/same_document_waits_local.sh
 -- ============================================================================
@@ -238,6 +242,16 @@ $new$  -- same_document_waits (20270274): a void that was running has finished. 
   END IF;
 
   IF EXISTS (SELECT 1 FROM public.sales_returns WHERE sale_id = p_id AND tenant_id = v_tenant_id) THEN
+$new$),
+    (12, 'delete_sale', 'ea1e0c20fecac9a31ab3e82a7e01171a', '7f890d7c0fab7b92bbaa41b8918785c5',
+$was$  SELECT id, tenant_id, deleted_at, invoice_id INTO v_sale
+$was$,
+$new$  -- same_document_waits (20270274): the bill's customer before the bill, as in void_sale, which this
+  -- calls below: a void of the same bill at the same instant held the customer and waited for the bill.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || s.tenant_id || ':' || s."shopId", 0))
+     FROM public.sales s WHERE s.id = p_id AND s.tenant_id = p_tenant_id;
+
+  SELECT id, tenant_id, deleted_at, invoice_id INTO v_sale
 $new$)
   ) f(n, fn, before, after, was, becomes) ORDER BY n LOOP
     SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = r.fn;

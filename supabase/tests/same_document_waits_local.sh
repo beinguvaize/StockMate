@@ -16,14 +16,15 @@
 #      customer's balance
 #   6. 20270272's 95 pairs of kinds, and 85 more with the purchase edit and delete, the
 #      write-off, the bulk add and van damage: no deadlock
-#   7. undone together with 20270272, and never without it
+#   7. undone together with 20270272, and never without it; the undo of 20270265 and of
+#      20270262 refuse until then, and go in that order
 #
 #   supabase/tests/same_document_waits_local.sh     (about 8 minutes)
 #
 # Env: PG_BIN (default Postgres.app 17), PG_TEST_PORT (default 54363).
 eval "$(awk '/^# ---- 2 and 3\. before/ { exit } /^eval / { on = 1 } on' "$(dirname "$0")/stock_rows_in_one_order_2_local.sh")"
 N="$MIG/20270274_same_document_waits.sql"
-TEN="'void_sale', 'unvoid_sale', 'reverse_sales_return', 'complete_production_order', 'process_sales_return', 'process_purchase_return', 'delete_purchase', 'edit_purchase_bill', 'edit_purchase', 'write_off_batch', 'edit_sale'"
+TEN="'void_sale', 'unvoid_sale', 'reverse_sales_return', 'complete_production_order', 'process_sales_return', 'process_purchase_return', 'delete_purchase', 'edit_purchase_bill', 'edit_purchase', 'write_off_batch', 'edit_sale', 'delete_sale'"
 
 # ---- the purchase side
 $PSQL -v j="$(cat "$REF/prod-tables.json")" <<'SQL'
@@ -46,13 +47,14 @@ SQL
   def purchase_paid_at_counter 20270108_purchase_posts_what_was_paid.sql
   def reconcile_purchase_money 20270112_purchase_edit_posts_once.sql
   def recost_purchase_batches 20260722_recost_refreshes_product_cost.sql
+  def delete_sale 20270134_delete_sale_refusals.sql | sed "s/IF NOT (is_global_admin() OR p_tenant_id = current_tenant_id())/IF NOT (is_global_admin() OR COALESCE(p_tenant_id = current_tenant_id(), false))/"   # 20270141
   awk '/FUNCTION public.record_van_damage/ { on = 1 } on { print } on && /^\$\$;/ { exit }' "$MIG/20260521_vehicle_inventory_management.sql"   # production adds the shop check
 } > "$DIR/buy_bodies.sql"
 $PSQL -f "$DIR/buy_bodies.sql" -f "$HERE/same_document_waits_bodies.sql" 2> "$DIR/err" || die "1. $(cat "$DIR/err")"
 LIVE5="SELECT string_agg(md5(prosrc), ' ' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('bulk_add_products', 'delete_purchase', 'edit_purchase', 'edit_purchase_bill', 'edit_sale', 'recost_purchase_batches', 'resync_purchase_batch', 'write_off_batch')"
 [ "$($PSQL -c "$LIVE5")" = "7c3da9e38d996eae6df3a283b83c5237 1c5feed90d8044efaff87877450ab387 1c79a08cf0706e77f5af764c9bf029d5 556345d17ff2d7b999bd3ee2df70a947 b33024bd3a670eaf4909477ea6724c04 831e1c902f32cbb44d8012b0c1ec1819 3856c0732062525a120ad6841be8bcbd 992959b6511fb4f625c7d396798cd912" ] || die "1. the purchase side is not production's: $($PSQL -c "$LIVE5")"
 echo "ok 1  so are edit_sale and the seven of the purchase side"
-DEFS=$(echo "$DEFS" | sed "s/proname IN (/proname IN ($TEN, /")
+DEFS=$(echo "$DEFS" | sed "s/proname IN (/proname IN ($TEN, /; s/proacl::text/COALESCE(proacl::text, 'none')/")
 $PSQL <<'SQL'
 -- a purchase bill of two lines, 5 of each; b1 and b2 name its items
 CREATE FUNCTION buy(p_bill text, p_items jsonb, p_supplier text DEFAULT NULL, p_type text DEFAULT 'CASH') RETURNS void LANGUAGE plpgsql AS $$ DECLARE e jsonb; o bigint; BEGIN
@@ -155,6 +157,8 @@ CREATE FUNCTION act(p_what text, e bigint, n bigint) RETURNS text LANGUAGE plpgs
     WHEN 'writeoff B' THEN IF (write_off_batch((SELECT id::text FROM product_batches WHERE purchase_id = 'B' || e || '-1'), t(), 'x') ->> 'written_off')::numeric = 0 THEN RETURN 'already'; END IF;
     -- one customer, four credit bills of 100 with 250 paid on account
     WHEN 'void K1' THEN PERFORM void_sale('K1-' || e, 'x', u());
+    WHEN 'delete K1' THEN PERFORM delete_sale('K1-' || e, t(), u());
+    WHEN 'delete X' THEN PERFORM delete_sale('X' || e, t(), u());
     WHEN 'void K2' THEN PERFORM void_sale('K2-' || e, 'x', u());
     WHEN 'unvoid K4' THEN PERFORM unvoid_sale('K4-' || e, 0, u());
     WHEN 'undo K3' THEN PERFORM reverse_sales_return('KR-' || e, t());
@@ -245,6 +249,8 @@ void U|unvoid U|unvoid:unvoid|live
 edit X|edit X|void:void|-1200
 return V|edit V|return:return|edits
 void X|edit X|void:void|600
+delete X|delete X|void:void|600
+delete X|void X|void:void|600
 sale N|sale N|sale:sale0|-600
 damage|damage|sale:sale0|-600|0
 delete B|delete B|buy:buy|one
@@ -260,11 +266,12 @@ LIST
 }
 off() { awk -F'|' '$2 != $4 || $2 != $5 || $3 != $6 { print }' "$1"; }
 customers() { $PSQL -c "CALL clients_on(true)"
-  for p in "void K1:void K2" "void K1:pay K" "void K1:sale K" "void K1:undo K3" "void K1:unvoid K4" "unvoid K4:pay K" "unvoid K4:sale K" "undo K3:pay K" "undo K3:sale K" "void K1:edit K2" "void K1:pay K2" "unvoid K4:edit K2" "unvoid K4:pay K2" "undo K3:edit K2" "undo K3:pay K2" "undo K3:unvoid K4" "sale K:edit K2" "sale K:pay K2"; do
+  for p in "delete K1:void K1" "delete K1:delete K1" "delete K1:void K2" "delete K1:unvoid K4" "delete K1:undo K3" "void K1:void K2" "void K1:pay K" "void K1:sale K" "void K1:undo K3" "void K1:unvoid K4" "unvoid K4:pay K" "unvoid K4:sale K" "undo K3:pay K" "undo K3:sale K" "void K1:edit K2" "void K1:pay K2" "unvoid K4:edit K2" "unvoid K4:pay K2" "undo K3:edit K2" "undo K3:pay K2" "undo K3:unvoid K4" "sale K:edit K2" "sale K:pay K2"; do
     at_once "${p%:*}" "${p#*:}" sale:sale
     echo "$p|$($PSQL -c "SELECT count(*) FROM failed")"
     [ "$($PSQL -c "SELECT count(*) FROM answers WHERE answer NOT IN ('ok', 'deadlock')")" = 0 ] || die "5. $p: $($PSQL -c "SELECT DISTINCT what, answer FROM answers WHERE answer NOT IN ('ok', 'deadlock') LIMIT 3")"
     [ "$1" = 0 ] || [ "$($PSQL -c "SELECT count(*) FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)")" = 0 ] || die "5. $p: a customer's balance is off"
+    case "$1 $p" in "1 delete K1:"*) [ "$($PSQL -c "SELECT count(*) FROM failed")" = 0 ] || die "5. $p locked each other out";; esac
   done; $PSQL -c "CALL clients_on(false)"; }
 
 # ---- 2. with 20270272 alone
@@ -293,10 +300,10 @@ $PSQL -c "$DEFS" | cmp -s - "$DIR/defs.other" || die "3. a refused run changed s
 $PSQL -c "DO \$x\$ BEGIN EXECUTE replace(pg_get_functiondef('process_sales_return'::regproc), 'The bill is voided', 'This bill is voided'); END \$x\$"
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs1" || die "3. not put back"
 $PSQL -1 -f "$N" 2> "$DIR/notes" || die "3. $(cat "$DIR/notes")"
-[ "$(grep -c 'held first' "$DIR/notes")" = 11 ] || die "3. $(cat "$DIR/notes")"
+[ "$(grep -c 'held first' "$DIR/notes")" = 12 ] || die "3. $(cat "$DIR/notes")"
 $PSQL -c "$DEFS" > "$DIR/defs2"
 $PSQL -1 -f "$N" 2> "$DIR/notes" || die "3. $(cat "$DIR/notes")"
-[ "$(grep -c 'already has it' "$DIR/notes")" = 11 ] || die "3. $(cat "$DIR/notes")"
+[ "$(grep -c 'already has it' "$DIR/notes")" = 12 ] || die "3. $(cat "$DIR/notes")"
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs2" || die "3. a second run changed something"
 [ "$($PSQL <<'SQL'
 SELECT count(*) FROM (VALUES
@@ -312,7 +319,7 @@ SQL
 )" = 7 ] || die "3. a text that a waiting migration looks for is gone"
 # they also ask by their own number whether they are in already: no body may name one of them
 [ "$($PSQL -c "SELECT count(*) FROM pg_proc WHERE proname IN ($TEN) AND prosrc ~ '202702(2[0-9]|3[0-57-9]|4[0-9]|5[0-9])'")" = 0 ] || die "3. a body names a waiting migration by its number"
-echo "ok 3  eleven functions, one place each; wants 20270272 first and its bodies; run twice; grants kept"
+echo "ok 3  twelve functions, one place each; wants 20270272 first and its bodies; run twice; grants kept"
 
 # ---- 4. nothing else changed
 six after
@@ -339,7 +346,7 @@ echo "ok 2  each document done once; the second call gets the answer it gets whe
 customers 1 > "$DIR/c1"
 echo "      one customer, 300 pairs, deadlocks: 20270272 alone | with 20270274"
 paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '{ printf "      %-22s %4d %4d\n", $1, $2, $4 }'
-echo "ok 5  every customer's balance is what the bills say; the deadlocks left are those of today (20270233 and 20270237 end them)"
+echo "ok 5  every customer's balance is what the bills say; a delete and a void of one bill take turns; the deadlocks left are those of today (20270233 and 20270237 end them)"
 
 # ---- 6. 20270272's pairs
 PAIRS="$OLDPAIRS $BUYPAIRS";  all_pairs > "$DIR/p1"
@@ -351,11 +358,19 @@ echo "ok 6  no deadlock in $(wc -l < "$DIR/p1" | tr -d ' ') pairs of kinds"
 # ---- 7. undone
 $PSQL -1 -f "$HERE/stock_rows_in_one_order_2_undo.sql" > "$DIR/err" 2>&1 && die "7. 20270272 was undone alone"
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs2" || die "7. a refused undo changed something"
-U="$HERE/same_document_waits_undo.sql"
+U="$HERE/same_document_waits_undo.sql";  U265="$HERE/stock_rows_in_one_order_undo.sql";  U262="$HERE/first_stock_at_once_undo.sql"
+refused() { $PSQL -1 -f "$1" > "$DIR/err" 2>&1 && die "7. $1 ran too early"; grep -q 'still in: undo them first' "$DIR/err" || die "7. $(cat "$DIR/err")"; $PSQL -c "$DEFS" | cmp -s - "$DIR/$2" || die "7. a refused undo changed something"; }
+refused "$U265" defs2;  refused "$U262" defs2
 $PSQL -1 -f "$U" 2> "$DIR/err" || die "7. $(cat "$DIR/err")"
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "7. undo is not exact"
 $PSQL -1 -f "$U" 2> "$DIR/err" || die "7. $(cat "$DIR/err")"
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "7. a second undo changed something"
 $PSQL -c "$BODIES" | cmp -s - "$DIR/live" || die "7. not production's bodies"
-echo "ok 7  undone exactly, together with 20270272, whose own undo refuses alone; run twice"
+refused "$U262" defs0
+$PSQL -1 -f "$M" 2> "$DIR/err" || die "7. $(cat "$DIR/err")";  $PSQL -c "$DEFS" > "$DIR/defs272"
+refused "$U265" defs272;  refused "$U262" defs272        # 20270272 alone
+$PSQL -1 -f "$HERE/stock_rows_in_one_order_2_undo.sql" 2> "$DIR/err" || die "7. $(cat "$DIR/err")"
+$PSQL -1 -f "$U265" 2> "$DIR/err" || die "7. $(cat "$DIR/err")";  $PSQL -1 -f "$U262" 2> "$DIR/err" || die "7. $(cat "$DIR/err")"
+[ "$($PSQL -c "SELECT count(*) FROM pg_proc WHERE prosrc ~ '202702(62|65|72|74)'")" = 0 ] || die "7. a part of the set is left"
+echo "ok 7  undone exactly, together with 20270272, whose own undo refuses alone; run twice; then 20270265, then 20270262, which refuse any earlier"
 echo "ALL OK"
