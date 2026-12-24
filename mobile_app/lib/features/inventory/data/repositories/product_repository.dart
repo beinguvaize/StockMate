@@ -3,13 +3,54 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/delta_sync.dart' show DeltaStore;
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/ids.dart' show newId;
+
+/// Why a "Set to" was not done. Nothing was changed; the text is for the user.
+class StockCountRefused implements Exception {
+  final String message;
+  const StockCountRefused(this.message);
+  @override
+  String toString() => message;
+}
+
+/// A product's stock as the server has it now, by the web's rule
+/// (src/lib/stockCount.js): the sum of its balance rows, else the figure on
+/// the product. Read only. Throws when it cannot be read.
+Future<double> readStockFromServer(String tenantId, String productId) async {
+  const wait = Duration(seconds: 6);
+  final rows = await supabase
+      .from('inventory_balances')
+      .select('quantity')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .timeout(wait);
+  if (rows.isNotEmpty) {
+    return rows.fold<double>(
+        0, (sum, r) => sum + double.parse('${r['quantity']}'));
+  }
+  final product = await supabase
+      .from('products')
+      .select('stock')
+      .eq('tenant_id', tenantId)
+      .eq('id', productId)
+      .single()
+      .timeout(wait);
+  return double.tryParse('${product['stock']}') ?? 0;
+}
 
 class ProductRepository {
   final AppDatabase db;
   final SyncService syncService;
 
-  ProductRepository({required this.db, required this.syncService});
+  /// Where "Set to" reads the server's stock; a test hands in its own.
+  final Future<double> Function(String tenantId, String productId)
+      readServerStock;
+
+  ProductRepository(
+      {required this.db,
+      required this.syncService,
+      this.readServerStock = readStockFromServer});
 
   /// Fetch from cloud and cache locally. Uses the targeted
   /// pullProductsOnly so post-sale stock refreshes don't pay for a
@@ -115,51 +156,91 @@ class ProductRepository {
     );
   }
 
-  /// Update the stock value of a product (manual adjustment).
-  ///
-  /// IMPORTANT: goes through inventory_balances, never products.stock directly.
-  /// inventory_balances is the source of truth — a DB trigger
-  /// (sync_product_stock_sum) keeps products.stock = SUM(balances). Writing
-  /// products.stock directly bypasses that trigger and drifts the two stores
-  /// apart (the list showed one number, the detail another). The atomic RPC
-  /// also records the movement so Stock History reflects the adjustment.
-  ///
-  /// [opId] names this one adjustment for the server's resend guard
-  /// (`p_op_id`). It is made here, once, when the user confirms; the queued
-  /// job stores it, so every replay and the owner's Retry send the same id
-  /// and the server applies the adjustment once.
-  Future<void> updateStock(String productId, double newStock,
-      {String reason = 'Manual adjustment', double? unitCost, String? opId}) async {
+  /// Add (change > 0) or remove (change < 0) units. What the user typed is
+  /// what is sent: the phone's own stock figure plays no part, so an old copy
+  /// cannot change the difference. Offline it waits in the queue and is applied
+  /// once (p_op_id). Returns true when it is waiting to be sent.
+  Future<bool> adjustStock(String productId, double change,
+      {String reason = 'Manual adjustment',
+      double? unitCost,
+      String? opId}) async {
     final row = await (db.select(db.products)
           ..where((t) => t.id.equals(productId)))
         .getSingleOrNull();
-    final delta = newStock - (row?.stock ?? newStock);
+    if (row == null || change == 0) return false;
+    return _sendAdjust(row, _to4(row.stock + change), change,
+        reason: reason, unitCost: unitCost, opId: opId);
+  }
 
-    // Local update for instant UI; the server value reconciles on next pull.
-    await (db.update(db.products)..where((t) => t.id.equals(productId)))
-        .write(ProductsCompanion(stock: Value(newStock)));
-    if (row != null) {
-      await DeltaStore(db).markDirty(row.tenantId, 'products', productId);
+  /// "Set to": the count is turned into a difference from the SERVER's stock,
+  /// read just before. Throws [StockCountRefused] and changes nothing when that
+  /// cannot be read, or when this phone still holds unsent work for the
+  /// product (the server's figure does not include it yet). A difference is
+  /// never worked out from the phone's own copy.
+  Future<({bool queued, bool unchanged})> setStock(
+      String productId, double count,
+      {String reason = 'Manual adjustment',
+      double? unitCost,
+      String? opId}) async {
+    final row = await (db.select(db.products)
+          ..where((t) => t.id.equals(productId)))
+        .getSingleOrNull();
+    if (row == null) {
+      throw const StockCountRefused('This product is not on this phone.');
     }
+    if (await _hasUnsent(productId)) {
+      throw const StockCountRefused(
+          'This phone has a bill or change for this product that is not sent. '
+          'Open the sync sheet (tap the sync status) and tap Sync now or Send '
+          'now. If it was refused, retry or discard it under Sync '
+          'diagnostics. Then set the count.');
+    }
+    final double server;
+    try {
+      server = await readServerStock(row.tenantId, productId);
+    } catch (e) {
+      debugPrint('[inventory] server stock read failed: $e');
+      throw const StockCountRefused(
+          'Could not read the current stock from the server. Set the count '
+          'when there is a connection, or use the minus and plus buttons.');
+    }
+    final change = _to4(count - server);
+    if (change == 0) {
+      await (db.update(db.products)..where((t) => t.id.equals(productId)))
+          .write(ProductsCompanion(stock: Value(count)));
+      return (queued: false, unchanged: true);
+    }
+    final queued = await _sendAdjust(row, count, change,
+        reason: reason, unitCost: unitCost, opId: opId);
+    return (queued: queued, unchanged: false);
+  }
 
-    if (delta == 0 || row?.tenantId == null) return;
+  /// To 4 places: a sum of two decimals is not left with a long tail.
+  static double _to4(double v) => (v * 1e4).round() / 1e4;
 
-    // Apply the delta to the warehouse balance (p_location_id null → the
-    // tenant's WAREHOUSE). delta = newStock − current total, so the total
-    // lands on newStock even across multiple locations. Offline-queued.
-    await syncService.rpcOnlineOrQueue('adjust_inventory_atomic', {
+  Future<bool> _hasUnsent(String productId) async {
+    final jobs = await (db.select(db.syncMutations)
+          ..where((t) => t.status.isIn([...JobStatus.owed, JobStatus.failed])))
+        .get();
+    return jobs.any((j) => j.payload.contains('"$productId"'));
+  }
+
+  Future<bool> _sendAdjust(dynamic row, double localStock, double change,
+      {required String reason, double? unitCost, String? opId}) async {
+    final String productId = row.id;
+    // Local update for instant UI
+    await (db.update(db.products)..where((t) => t.id.equals(productId)))
+        .write(ProductsCompanion(stock: Value(localStock)));
+    await DeltaStore(db).markDirty(row.tenantId, 'products', productId);
+    return syncService.rpcOnlineOrQueue('adjust_inventory_atomic', {
       'p_product_id': productId,
       'p_location_id': null,
-      'p_amount': delta,
+      'p_amount': change,
       'p_reason': reason,
-      'p_tenant_id': row!.tenantId,
-      // Manual stock-down consumes FIFO cost batches so qty_remaining stays
-      // in step with physical stock (no-op on positive adjustments).
+      'p_tenant_id': row.tenantId,
       'p_consume_batches': true,
-      // Manual stock-add with a known price → creates a real cost batch
-      // (ignored on reductions / when null).
       'p_unit_cost':
-          (delta > 0 && unitCost != null && unitCost > 0) ? unitCost : null,
+          (change > 0 && unitCost != null && unitCost > 0) ? unitCost : null,
       'p_op_id': opId ?? newAdjustOpId(),
     });
   }
