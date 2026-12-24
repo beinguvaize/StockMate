@@ -72,7 +72,7 @@ describe('the books around it', () => {
   });
   it('the migration: one new RPC signature, grants, no-cash interest, 2300 credit', () => {
     const sql = read('supabase', 'migrations', '20270220_pay_loan_emi.sql');
-    expect(sql).toMatch(/CREATE FUNCTION public\.pay_loan_emi\(\s*p_key text, p_loan_id text, p_from_account_id text,/);
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION public\.pay_loan_emi\(\s*p_key text, p_loan_id text, p_from_account_id text,/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.pay_loan_emi\(text, text, text, numeric, date, text\) TO authenticated, service_role;/);
     expect(sql).toMatch(/IF v_method = ''LOAN_EMI'' THEN RETURN NEW; END IF;/);
     expect(sql).toMatch(/WHEN ''LOAN_EMI'' THEN ''2300''/);
@@ -152,5 +152,16 @@ describe('Undo this payment goes through reverse_loan_emi', () => {
     expect(fin).toMatch(/expenses: 'expenses', dayBook: 'day_book'/);
     expect(payEMI).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
     expect(rev).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
+  });
+});
+
+describe('the server works out interest as the web does (monthInterest, PR 571)', () => {
+  const SQL = read('supabase', 'migrations', '20270220_pay_loan_emi.sql');
+  it('multiplies first and divides once, in the replay and in the payment', () => {
+    // 13 / 12 is cut short: 75,000 at 13% came to 812 instead of 813.
+    expect(SQL.match(/v_int := round\([^;]*;/g)).toEqual([
+      'v_int := round(v_bal * COALESCE(v_loan.loan_rate, 0) / 1200);',
+      'v_int := round(v_out * COALESCE(v_loan.loan_rate, 0) / 1200);',
+    ]);
   });
 });
