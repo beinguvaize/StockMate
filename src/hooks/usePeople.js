@@ -13,6 +13,7 @@ import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment } from '../lib/clientPaymentCheck';
+import { keepSending } from '../lib/unsurePayments';
 
 const EMPTY = Object.freeze([]);
 // A balance that could not be read after a payment is asked for again this often.
@@ -528,6 +529,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         return { success: true, queued: true };
       }
       const payId = prior?.id || newId;
+      const sent = { id: payId, amount: Number(amount), method: paymentMethod, date };
+      // Known to every tab from before it leaves until the server has answered.
+      const refused = keepSending(tenantId, clientId, sent);
       try {
         setLoading(true);
 
@@ -575,7 +579,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         // and without the status it reads as "Not saved" when it may have saved.
         const cause = err.cause || err;
         if (classifyWrite(cause).maySaved) {
-          keepPending(tenantId, clientId, { id: payId, amount: Number(amount), method: paymentMethod, date, error: cause });
+          keepPending(tenantId, clientId, { ...sent, error: cause });
+        } else {
+          refused();
         }
         return { success: false, error: err.message, cause };
       } finally {

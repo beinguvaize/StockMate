@@ -14,7 +14,7 @@
  */
 import { withTimeLimit } from './writeOutcome';
 import { money } from './clientView';
-import { pendingPayment, keepPending, clearPending, unsurePayment } from './unsurePayments';
+import { pendingPayment, keepPending, clearPending, mayStillArrive, unsurePayment } from './unsurePayments';
 
 export { pendingPayment, keepPending, clearPending, unsurePayment };
 
@@ -28,8 +28,8 @@ export { pendingPayment, keepPending, clearPending, unsurePayment };
  *                                                with the same id
  *   { state: 'failed',  error }                  not known: the block stays
  */
-export async function checkPayment(client, tenantId, clientId) {
-  const pending = pendingPayment(tenantId, clientId);
+export async function checkPayment(client, tenantId, clientId, again = null) {
+  const pending = again || pendingPayment(tenantId, clientId);
   try {
     const read = async (table, columns, id) => {
       const { data, error } = await client.from(table).select(columns).eq('tenant_id', tenantId).in('id', [id]);
@@ -46,7 +46,13 @@ export async function checkPayment(client, tenantId, clientId) {
       clearPending(tenantId, clientId);
       return { state: paid.deleted_at ? 'deleted' : 'found', amount: Number(paid.amount), balance, row };
     }
-    if (pending) keepPending(tenantId, clientId, { ...pending, checked: true });
+    if (pending) {
+      const now = pendingPayment(tenantId, clientId);
+      // Its own tab had the answer while this one was asking: look once more.
+      if (!now && !again) return checkPayment(client, tenantId, clientId, pending);
+      if (mayStillArrive(now)) throw new Error('It may still be on its way. Check again in a moment.');
+      if (now?.id === pending.id) keepPending(tenantId, clientId, { ...now, sending: false, checked: true });
+    }
     return { state: 'missing', balance, row };
   } catch (error) {
     console.error('[payments] could not check whether the payment saved:', error);

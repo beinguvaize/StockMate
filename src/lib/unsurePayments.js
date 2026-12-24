@@ -1,6 +1,6 @@
 /**
- * Client payments whose answer was lost and which have not been checked yet
- * (lib/clientPaymentCheck asks the server about them).
+ * Client payments on their way to the server, and those whose answer was lost
+ * and which have not been checked yet (lib/clientPaymentCheck asks about them).
  *
  * Kept on the device, one entry per shop and client, so another tab, a reload
  * or a browser opened again next week all see it. It has no expiry: only the
@@ -16,7 +16,11 @@ const keyOf = (tenantId, clientId) => `${PREFIX}${tenantId}:${clientId}`;
 // tab still knows it, and signing out still clears it.
 const unstored = new Map();
 
-/** { id, amount, method, date, error, checked } of the payment still in doubt, or null. */
+/**
+ * { id, amount, method, date, ... } of the payment still in doubt, or null.
+ * `sending` (with `at`, when it was sent): no answer yet. `error`: the answer
+ * was lost. `checked`: asked, and not there.
+ */
 export function pendingPayment(tenantId, clientId) {
   const key = keyOf(tenantId, clientId);
   if (unstored.has(key)) return unstored.get(key);
@@ -45,6 +49,32 @@ export function keepPending(tenantId, clientId, payment) {
   }
 }
 
+/**
+ * Written BEFORE a payment is sent, so another tab, or this one after a
+ * reload, knows of it in the seconds before the answer. Returns the way back
+ * for a refusal: nothing was saved, so the entry becomes what it was before
+ * (nothing, or an earlier try that was looked for and not found, whose id is
+ * still to be used). Another tab's later try is left alone.
+ */
+export function keepSending(tenantId, clientId, payment) {
+  const before = pendingPayment(tenantId, clientId);
+  const at = Date.now();
+  keepPending(tenantId, clientId, { ...payment, sending: true, at });
+  return () => {
+    const now = pendingPayment(tenantId, clientId);
+    if (now?.id !== payment.id || now.at !== at) return;
+    if (before) keepPending(tenantId, clientId, before);
+    else clearPending(tenantId, clientId);
+  };
+}
+
+/** Sent so short a time ago that "not there" may only mean "not there yet". */
+const ARRIVING_MS = 30_000;
+export function mayStillArrive(payment) {
+  const age = Date.now() - payment?.at;
+  return !!payment?.sending && age >= 0 && age < ARRIVING_MS;
+}
+
 export function clearPending(tenantId, clientId) {
   const key = keyOf(tenantId, clientId);
   unstored.delete(key);
@@ -66,6 +96,10 @@ export function clearAllPending() {
 export function unsurePayment(tenantId, clientId) {
   const p = clientId == null ? null : pendingPayment(tenantId, clientId);
   if (!p || p.checked) return null;
+  if (p.sending) {
+    // 408: no answer in time, which every screen reads as "may have been saved".
+    return Object.assign(new Error('A payment to this client was sent and has no answer yet.'), { status: 408 });
+  }
   return Object.assign(new Error(p.error?.message || 'The server did not answer.'), {
     name: p.error?.name || 'Error', status: p.error?.status, code: p.error?.code,
   });

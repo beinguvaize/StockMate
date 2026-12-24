@@ -477,3 +477,127 @@ describe('Collect Payments: a payment in doubt is known to the whole device', ()
     expect(ids[1][0]).not.toBe('other-tab');
   });
 });
+
+describe('Collect Payments: a payment on its way, before any answer', () => {
+  const stored = () => JSON.parse(window.localStorage.getItem('sm:unsure-payment:t1:c1'));
+  /** Pressed Confirm; the server has not answered. `answer()` lets it. */
+  const sendAndWait = async (amount = 1000) => {
+    await open('Kaveri Caterers');
+    await type('amount-c1', String(amount));
+    await press(button('Record payment'));
+    let go; server.gate = new Promise((r) => { go = r; });
+    let saving;
+    await act(async () => { saving = props(button('Confirm ₹')).onClick(); await Promise.resolve(); });
+    return async () => { await act(async () => { go(); await saving; }); server.gate = null; };
+  };
+  /** The tab is reloaded: nothing left but what the device stored. */
+  const reload = async () => {
+    await act(async () => root.unmount());
+    vi.resetModules();
+    ({ act } = await import('react'));
+    ({ default: CashCollection } = await import('./CashCollection.jsx'));
+    await mount();
+  };
+  const held = () => {
+    expect(text()).toContain("Couldn't confirm this payment");
+    expect(text()).toContain('was sent and has no answer yet');
+    expect(props(button('Record payment')).disabled).toBe(true);
+  };
+
+  it('another tab sees it before the answer; this tab does not doubt itself; the answer clears it', async () => {
+    const answer = await sendAndWait();
+    expect(server.payments).toEqual([]);
+    vi.resetModules();
+    const other = await import('../lib/unsurePayments');
+    expect(other.unsurePayment('t1', 'c1')).toBeTruthy();
+    expect(other.unsurePayment('t1', 'c2')).toBe(null);
+    expect(text()).toContain('Recording…');
+    expect(text()).not.toContain("Couldn't confirm");
+    await answer();
+    expect([...server.ids.keys()]).toHaveLength(1);
+    expect(stored()).toBe(null);
+  });
+
+  it('a refusal clears it: the next payment goes', async () => {
+    server.answer = 'refused';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(stored()).toBe(null);
+    server.answer = 'ok';
+    await press(button('Record payment'));
+    await press(button('Confirm ₹'));
+    expect(server.payments).toEqual([['c1', 1000]]);
+  });
+
+  it('a refused retry keeps the id of the try that was never found', async () => {
+    server.answer = 'lost';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    await press(button('Check again'));
+    const { id } = stored();
+    server.answer = 'refused';
+    await press(button('Record payment'));
+    await press(button('Confirm ₹'));
+    expect(stored()).toMatchObject({ id, checked: true });
+    settle({ p_id: id, p_client_id: 'c1', p_amount: 1000 });   // the first try lands after all
+    server.answer = 'ok';
+    await press(button('Record payment'));
+    await press(button('Confirm ₹'));
+    expect(server.payments).toEqual([['c1', 1000]]);
+  });
+
+  it('a refusal here leaves alone what another tab has sent since', async () => {
+    server.answer = 'refused';
+    const answer = await sendAndWait();
+    const theirs = { ...stored(), at: stored().at + 5, amount: 400 };
+    window.localStorage.setItem('sm:unsure-payment:t1:c1', JSON.stringify(theirs));
+    await answer();
+    expect(stored()).toEqual(theirs);
+  });
+
+  it('reloaded before the answer: held; not there yet is not "not saved"; found once it lands', async () => {
+    await sendAndWait();
+    const { id } = stored();
+    await reload();
+    await open('Kaveri Caterers');
+    held();
+    await press(button('Check again'));
+    expect(text()).toContain('It may still be on its way');
+    expect(text()).not.toContain('No payment found');
+    held();
+    settle({ p_id: id, p_client_id: 'c1', p_amount: 1000 });
+    await press(button('Check again'));
+    expect(text()).toContain('Payment found: ₹1,000 was saved. Balance now ₹2,000.');
+    expect(stored()).toBe(null);
+  });
+
+  it('reloaded, and half a minute later it is still not there: it can be sent again, with the same id', async () => {
+    await sendAndWait();
+    const { id, at } = stored();
+    await reload();
+    server.gate = null;
+    await open('Kaveri Caterers');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 31_000);
+    await press(button('Check again'));
+    clock.mockRestore();
+    expect(text()).toContain('No payment found');
+    await type('amount-c1', '1000');
+    await press(button('Record payment'));
+    await press(button('Confirm ₹'));
+    expect([...server.ids.keys()]).toEqual([id]);
+  });
+
+  it('answered in its own tab while this one is asking: looked for once more, and found', async () => {
+    const { keepSending, clearPending } = await import('../lib/unsurePayments');
+    const { checkPayment } = await import('../lib/clientPaymentCheck');
+    keepSending('t1', 'c1', { id: 'p1', amount: 1000, method: 'CASH', date: '2026-12-01' });
+    let asked = 0;
+    const client = { from: (table) => ({ select: () => ({ eq: () => ({ in: async () => {
+      if (table === 'clients') return { data: [{ id: 'c1', outstanding_balance: 2000 }], error: null };
+      asked += 1;
+      if (asked > 1) return { data: [{ id: 'p1', amount: 1000, deleted_at: null }], error: null };
+      clearPending('t1', 'c1');                               // saved just after this read
+      return { data: [], error: null };
+    } }) }) }) };
+    expect(await checkPayment(client, 't1', 'c1')).toMatchObject({ state: 'found', amount: 1000 });
+    expect(stored()).toBe(null);
+  });
+});

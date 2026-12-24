@@ -93,12 +93,13 @@ const ClientSettlement = () => {
   });
   const [paymentError, setPaymentError] = useState('');
   const [failedPayment, setPaymentFailure] = useState(null);
-  // One that may have saved is remembered when the page is left and opened again.
-  const paymentFailure = failedPayment || unsurePayment?.(id) || null;
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  // One that may have saved is remembered when the page is left and opened
+  // again. This page's own payment on its way is not in doubt.
+  const paymentFailure = failedPayment || (!isSubmitting && unsurePayment?.(id)) || null;
   const [checkedNote, setCheckedNote] = useState(''); // what "Check again" found
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
