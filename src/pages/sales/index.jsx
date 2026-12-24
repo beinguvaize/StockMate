@@ -8,7 +8,9 @@ import { useInventory } from '../../hooks/useInventory';
 import { usePeople } from '../../hooks/usePeople';
 import { useNotifications } from '../../context/NotificationContext';
 import { ChevronLeft } from 'lucide-react';
-import { generateRef, formatCurrency, todayISOInAppTZ } from '../../lib/utils';
+import { generateRef, formatCurrency } from '../../lib/utils';
+import { daySales } from '../../lib/daySales';
+import { useBusinessToday } from '../../hooks/useDashboardReads';
 import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
@@ -265,7 +267,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -419,14 +421,8 @@ const SalesPage = () => {
   const isLoading = salesLoading || productsLoading;
 
   // Today's stats
-  const todayStats = React.useMemo(() => {
-    const today = todayISOInAppTZ();
-    const todaySales = (sales || []).filter(s => (s.created_at || '').startsWith(today));
-    const revenue = todaySales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
-    const count = todaySales.length;
-    const avg = count > 0 ? revenue / count : 0;
-    return { revenue, count, avg };
-  }, [sales]);
+  const today = useBusinessToday();
+  const todayStats = React.useMemo(() => daySales(sales, today), [sales, today]);
 
   // Timeout guard: if loading for >10s, break out and render with whatever data is available
   const [loadTimeout, setLoadTimeout] = React.useState(false);
@@ -557,6 +553,12 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              unsurePayment={unsurePayment}
+              onCheckPayment={async (clientId) => {
+                const result = await checkClientPayment(clientId);
+                refetchSales();   // the register's own client list, behind the answer
+                return result;
+              }}
               onCheckoutChange={setCheckoutOpen}
               onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
               onMakeInvoice={(id) => {

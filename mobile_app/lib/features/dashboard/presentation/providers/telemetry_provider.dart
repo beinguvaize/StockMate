@@ -5,10 +5,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/core/supabase/client.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, SupabaseClient;
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart'
     show isCountableSale;
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/sales/data/models/sale.dart';
+import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart'
+    show salesOnThisPhone;
+import 'package:mobile_app/features/sales/presentation/sales_view.dart'
+    show countsAsSale, saleDay;
 
 class DayTotals {
   final DateTime date;
@@ -28,7 +35,7 @@ class DashboardMetrics {
   final int todayBillCount;
 
   /// Today's takings split into the twelve trading hours 09:00-20:59, in the
-  /// device's own timezone -- a shop reads its day in its own clock.
+  /// shop's own clock (India).
   ///
   /// Twelve because that is the window the bills actually fall in: over the
   /// last 60 days 614 of 619 landed between 09:00 and 20:59, and the peak is
@@ -54,6 +61,9 @@ class DashboardMetrics {
 
   final bool fromCache; // true = sourced from local DB
 
+  /// False when today's sales could not be read from the server.
+  final bool salesRead;
+
   DashboardMetrics({
     this.todaySales = 0,
     this.todayExpenses = 0,
@@ -67,6 +77,7 @@ class DashboardMetrics {
     this.expenseCount = 0,
     this.purchaseCount = 0,
     this.fromCache = false,
+    this.salesRead = true,
   });
 
   /// Yesterday against today, as a percentage. Null when there is nothing to
@@ -96,12 +107,15 @@ const int kTradingHours = 12;
 /// Sums only what had been rung by this time of day. Rows with no timestamp
 /// cannot be placed in the day, so they are left out of the comparison rather
 /// than counted as if they happened this morning.
-double _takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now) {
+DateTime _phoneClock(DateTime t) => t.toLocal();
+
+double _takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now,
+    DateTime Function(DateTime) clock) {
   final cutoff = Duration(hours: now.hour, minutes: now.minute);
   var sum = 0.0;
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final local = ts.toLocal();
+    final local = clock(ts);
     if (Duration(hours: local.hour, minutes: local.minute) <= cutoff) {
       sum += amount;
     }
@@ -109,11 +123,12 @@ double _takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now) {
   return sum;
 }
 
-List<double> _bucketByHour(Iterable<(DateTime?, double)> rows) {
+List<double> _bucketByHour(
+    Iterable<(DateTime?, double)> rows, DateTime Function(DateTime) clock) {
   final buckets = List<double>.filled(kTradingHours, 0);
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final slot = (ts.toLocal().hour - kFirstTradingHour)
+    final slot = (clock(ts).hour - kFirstTradingHour)
         .clamp(0, kTradingHours - 1);
     buckets[slot] += amount;
   }
@@ -155,7 +170,10 @@ Future<List<Map<String, dynamic>>> _countableSales(
             status: r['status']?.toString(),
             paymentStatus: r['paymentStatus']?.toString()))
         .toList();
-  } catch (_) {
+  } on PostgrestException catch (e) {
+    // Only for a missing column: these rows cannot be told apart, so a voided
+    // bill counts. Any other failure is a failed read.
+    if (e.code != '42703') rethrow;
     return run(cols);
   }
 }
@@ -198,14 +216,15 @@ Future<DashboardMetrics> fetchOnlineMetrics(
   String tenantId,
   DateTime now, {
   int maxConcurrent = kTelemetryConcurrency,
+  DateTime Function(DateTime) clock = _phoneClock,
 }) async {
   final today = DateTime(now.year, now.month, now.day);
   final todayStr = _ymdOf(today);
-  final tomorrowStr = _ymdOf(today.add(const Duration(days: 1)));
+  final tomorrowStr = _ymdOf(DateTime(now.year, now.month, now.day + 1));
 
   double salesSum = 0, expensesSum = 0, purchasesSum = 0, cashBal = 0;
   int billCount = 0, expenseCount = 0, purchaseCount = 0;
-  bool hasDayBook = false;
+  bool hasDayBook = false, salesRead = false;
   double yesterdaySoFar = 0;
   List<double> hourly = const [];
   final List<DayTotals> weekly = [];
@@ -233,15 +252,16 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       }
       salesSum = sum;
       billCount = salesData.length;
-      hourly = _bucketByHour(rows);
+      salesRead = true;
+      hourly = _bucketByHour(rows, clock);
     }),
     // Weekly sales
     guarded('weekly sales', () async {
       final Map<String, double> byDate = {};
       for (int i = 6; i >= 0; i--) {
-        byDate[_ymdOf(today.subtract(Duration(days: i)))] = 0;
+        byDate[_ymdOf(DateTime(now.year, now.month, now.day - i))] = 0;
       }
-      final fromStr = _ymdOf(today.subtract(const Duration(days: 6)));
+      final fromStr = _ymdOf(DateTime(now.year, now.month, now.day - 6));
       final rawRows = await _countableSales(
           client, 'date, totalAmount', tenantId, fromStr,
           through: todayStr);
@@ -253,13 +273,13 @@ Future<DashboardMetrics> fetchOnlineMetrics(
         }
       }
       for (int i = 6; i >= 0; i--) {
-        final d = today.subtract(Duration(days: i));
+        final d = DateTime(now.year, now.month, now.day - i);
         weekly.add(DayTotals(date: d, amount: byDate[_ymdOf(d)] ?? 0));
       }
     }),
     // Yesterday, up to this same clock time -- the only fair comparison.
     guarded('yesterday sales', () async {
-      final yStr = _ymdOf(today.subtract(const Duration(days: 1)));
+      final yStr = _ymdOf(DateTime(now.year, now.month, now.day - 1));
       final yRows = await _countableSales(
           client, 'totalAmount, created_at, sold_at', tenantId, yStr,
           before: todayStr);
@@ -269,6 +289,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
           double.tryParse(r['totalAmount']?.toString() ?? '0') ?? 0,
         )),
         now,
+        clock,
       );
     }),
     guarded('expenses', () async {
@@ -316,7 +337,46 @@ Future<DashboardMetrics> fetchOnlineMetrics(
     expenseCount: expenseCount,
     purchaseCount: purchaseCount,
     fromCache: false,
+    salesRead: salesRead,
   );
+}
+
+typedef SalesFigures = ({
+  double today,
+  int bills,
+  List<double> hourly,
+  double yesterdayToDate,
+  List<DayTotals> weekly,
+});
+
+/// The dashboard's sales figures from a list of bills, by the server's rule:
+/// each counted on its own date; voided, cancelled, refunded and refused ones
+/// not at all. [now] is the shop's clock.
+SalesFigures salesFigures(Iterable<Sale> sales, DateTime now) {
+  DateTime day(int back) => DateTime(now.year, now.month, now.day - back);
+  final byDay = <DateTime?, List<(DateTime?, double)>>{};
+  for (final s in sales.where(countsAsSale)) {
+    (byDay[saleDay(s)] ??= []).add((s.createdAt, s.totalAmount ?? 0));
+  }
+  double sum(int back) =>
+      (byDay[day(back)] ?? const []).fold(0.0, (a, r) => a + r.$2);
+  final today = byDay[day(0)] ?? const [];
+  return (
+    today: sum(0),
+    bills: today.length,
+    hourly: _bucketByHour(today, shopNow),
+    yesterdayToDate: _takingsUpToNow(byDay[day(1)] ?? const [], now, shopNow),
+    weekly: [
+      for (var i = 6; i >= 0; i--) DayTotals(date: day(i), amount: sum(i))
+    ],
+  );
+}
+
+Future<SalesFigures> _salesOnPhone(
+    Ref ref, AppDatabase db, String tenantId, DateTime now) async {
+  final from = _ymdOf(DateTime(now.year, now.month, now.day - 6));
+  return salesFigures(
+      await salesOnThisPhone(ref, db, tenantId, from, _ymdOf(now)), now);
 }
 
 final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
@@ -330,14 +390,32 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
   if (ctx == null) return DashboardMetrics();
   final tenantId = ctx.tenantId;
 
-  final now = DateTime.now();
+  final now = shopNow();
   final today = DateTime(now.year, now.month, now.day);
-  final tomorrow = today.add(const Duration(days: 1));
+  final tomorrow = DateTime(now.year, now.month, now.day + 1);
 
   // ── Try Supabase (online path) ─────────────────────────────────────────────
   if (isOnline) {
     try {
-      return await fetchOnlineMetrics(supabase, tenantId, now);
+      final m = await fetchOnlineMetrics(supabase, tenantId, now, clock: shopNow);
+      if (m.salesRead) return m;
+      // The server did not answer (a connection without internet): the sales
+      // figures from this phone, never a zero that reads as "no bills".
+      final s = await _salesOnPhone(ref, ref.read(databaseProvider), tenantId, now);
+      return DashboardMetrics(
+        todaySales: s.today,
+        todayExpenses: m.todayExpenses,
+        todayPurchases: m.todayPurchases,
+        currentCashBalance: m.currentCashBalance,
+        weeklySales: s.weekly,
+        todayBillCount: s.bills,
+        hourlySales: s.hourly,
+        yesterdayToDate: s.yesterdayToDate,
+        hasDayBook: m.hasDayBook,
+        expenseCount: m.expenseCount,
+        purchaseCount: m.purchaseCount,
+        fromCache: true,
+      );
     } catch (e) {
       debugPrint('[telemetry] online read failed, using local DB: $e');
       // Fall through to local DB
@@ -348,20 +426,7 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
   try {
     final db = ref.read(databaseProvider);
 
-    // Today's sales from local DB
-    final todaySalesRows = await (db.select(db.sales)
-          ..where((t) =>
-              t.tenantId.equals(tenantId) &
-              t.date.isBiggerOrEqualValue(today) &
-              t.date.isSmallerThanValue(tomorrow)))
-        .get();
-    final salesSum = todaySalesRows.fold(0.0, (s, r) => s + r.totalAmount);
-    // createdAt is nullable on the local table, so a row that predates it
-    // still counts toward the total and the bill count -- it just cannot be
-    // placed in an hour. See _bucketByHour.
-    final hourly = _bucketByHour(
-      todaySalesRows.map((r) => (r.createdAt, r.totalAmount)),
-    );
+    final sales = await _salesOnPhone(ref, db, tenantId, now);
 
     // Today's expenses
     final todayExpRows = await (db.select(db.expenses)
@@ -372,55 +437,18 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
         .get();
     final expensesSum = todayExpRows.fold(0.0, (s, r) => s + r.amount);
 
-    final yesterday = today.subtract(const Duration(days: 1));
-    final yesterdayRows = await (db.select(db.sales)
-          ..where((t) =>
-              t.tenantId.equals(tenantId) &
-              t.date.isBiggerOrEqualValue(yesterday) &
-              t.date.isSmallerThanValue(today)))
-        .get();
-    final yesterdaySoFar = _takingsUpToNow(
-      yesterdayRows.map((r) => (r.createdAt, r.totalAmount)),
-      now,
-    );
-
-    // Weekly sales from local DB
-    final sevenAgo = today.subtract(const Duration(days: 6));
-    final weeklySalesRows = await (db.select(db.sales)
-          ..where((t) =>
-              t.tenantId.equals(tenantId) &
-              t.date.isBiggerOrEqualValue(sevenAgo) &
-              t.date.isSmallerOrEqualValue(today)))
-        .get();
-    final Map<String, double> byDate = {};
-    for (int i = 6; i >= 0; i--) {
-      final d = today.subtract(Duration(days: i));
-      final key = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      byDate[key] = 0;
-    }
-    for (final row in weeklySalesRows) {
-      final d = row.date;
-      final key = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      if (byDate.containsKey(key)) byDate[key] = (byDate[key] ?? 0) + row.totalAmount;
-    }
-    final weekly = <DayTotals>[];
-    for (int i = 6; i >= 0; i--) {
-      final d = today.subtract(Duration(days: i));
-      final key = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      weekly.add(DayTotals(date: d, amount: byDate[key] ?? 0));
-    }
-
     return DashboardMetrics(
-      todaySales: salesSum,
+      todaySales: sales.today,
       todayExpenses: expensesSum,
-      weeklySales: weekly,
-      todayBillCount: todaySalesRows.length,
-      hourlySales: hourly,
-      yesterdayToDate: yesterdaySoFar,
+      weeklySales: sales.weekly,
+      todayBillCount: sales.bills,
+      hourlySales: sales.hourly,
+      yesterdayToDate: sales.yesterdayToDate,
       expenseCount: todayExpRows.length,
       fromCache: true,
     );
-  } catch (_) {
+  } catch (e) {
+    debugPrint('[telemetry] local read failed: $e');
     return DashboardMetrics();
   }
 });

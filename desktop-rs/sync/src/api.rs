@@ -218,6 +218,22 @@ impl Api {
         self.send(self.with_keys(rb, Some(token))).await
     }
 
+    /// `get`, and how many rows there are in all, beyond the `limit` too (None = not told).
+    pub async fn get_counted(&self, token: &str, path_and_query: &str) -> (Reply, Option<i64>) {
+        let rb = self.http.get(format!("{}/rest/v1/{path_and_query}", self.base)).header("Prefer", "count=exact");
+        match self.with_keys(rb, Some(token)).send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let total = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('/').next()).and_then(|n| n.parse().ok());
+                match resp.text().await {
+                    Ok(body) => (Reply::Http(status, body), total),
+                    Err(e) => (Reply::Lost(format!("HTTP {status}, answer cut off: {}", e.without_url())), None),
+                }
+            }
+            Err(e) => (lost_or_noconnect(e), None),
+        }
+    }
+
     /// Insert one row; a row whose id is already there is left alone (idempotent).
     pub async fn insert_ignore(&self, token: &str, table: &str, body: &str) -> Reply {
         let rb = self
