@@ -14,6 +14,7 @@ import { formatCurrency, cn } from '../../../lib/utils';
 import { productPill, dayMonth } from '../../../lib/inventoryView';
 import { ProductAvatar } from './parts';
 import { fetchAllPages } from '../../../lib/fetchAllPages';
+import { inPageOrder } from '../../../lib/pageOrder';
 
 /**
  * The product panel (approved inventory-07, -08): figures, stock by
@@ -78,8 +79,8 @@ const ItemDetailView = ({
         supabase.from('product_batches').select('id, unit_cost, qty_remaining, qty_received, received_date, expiry_date, supplier_id, purchase_id, note')
           .eq('product_id', pid).eq('tenant_id', tenantId).is('deleted_at', null)
           .order('received_date', { ascending: false }),
-        fetchAllPages(() => supabase.from('sales').select('"shopId", items, date, "totalAmount"')
-          .eq('tenant_id', tenantId).is('deleted_at', null).order('id'), { label: 'sales (item history)' }),
+        fetchAllPages(() => inPageOrder(supabase.from('sales').select('"shopId", items, date, "totalAmount"')
+          .eq('tenant_id', tenantId).is('deleted_at', null), 'sales'), { label: 'sales (item history)' }),
         supabase.from('clients').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),
         supabase.from('price_lists').select('*').eq('product_id', pid).eq('tenant_id', tenantId),
         supabase.from('suppliers').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),

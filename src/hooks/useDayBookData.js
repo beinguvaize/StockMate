@@ -7,6 +7,7 @@
 // payload is a single day, not 500 rows. The day_book table itself is small and
 // fetched in full (needed for opening-balance lookups + previous-day closing).
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { inPageOrder } from '../lib/pageOrder';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
@@ -137,7 +138,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
         const read = (i, table, query) => fetchWithCache(table, () => {
           // A page at a time: the server answers 1,000 rows a request, and the
           // days since the drawer was last counted can hold more.
-          sent[i] = fetchAllPages(() => q(query()).order('id'), { label: table })
+          sent[i] = fetchAllPages(() => inPageOrder(q(query()), table), { label: table })
             .then((res) => (res.complete || res.error ? res : { ...res, error: new Error(`${table}: too many rows to read`) }));
           sent[i].catch(() => {}); // awaited below only when the read fails
           return sent[i];

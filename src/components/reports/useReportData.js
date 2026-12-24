@@ -4,10 +4,8 @@ import { useTenant } from '../../context/TenantContext';
 import { realtimeEnabled } from '../../lib/realtime';
 import { usePageRead } from '../../hooks/usePageRead';
 import { fetchAllPages } from '../../lib/fetchAllPages';
+import { inPageOrder } from '../../lib/pageOrder';
 import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
-
-// Pages need a stable order: `id`, except where a table has none.
-const PAGE_ORDER = { inventory_balances: ['product_id', 'location_id'], stock_unverified_cost: ['batch_id'] };
 
 /**
  * useReportData - Custom hook for premium report data fetching with Database Sync (Realtime)
@@ -107,7 +105,7 @@ const useReportData = ({
       // The server answers at most 1,000 rows a request, whatever is asked:
       // every report read goes a page at a time to the end.
       const res = await fetchAllPages(
-        () => (PAGE_ORDER[table] || ['id']).reduce((q, col) => q.order(col), build()),
+        () => inPageOrder(build(), table),
         { label: table, ceiling: REPORT_CEILING },
       );
       if (res.error && !res.data.length) throw res.error;

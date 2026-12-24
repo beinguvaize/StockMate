@@ -35,7 +35,7 @@ const ARAgingReport = () => {
     // One row a bill, and the server answers 1,000 rows a request: page it.
     const ask = () => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
     const { data, error, complete } = await fetchAllPages(() => {
-      const q = ask().order('sale_id');
+      const q = ask().order('sale_date').order('sale_id');
       return { range: async (from, to) => withStatus(await q.range(from, to)) };
     }, { label: 'unpaid bills', ceiling: REPORT_CEILING, part: true });
     if (!complete && data.length) {

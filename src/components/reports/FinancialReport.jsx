@@ -11,6 +11,7 @@ import { useTenant } from '../../context/TenantContext';
 import { iso, compareRange, shortDate, COMPARE } from '../../lib/reportPeriods';
 import { useLinkedRange } from '../../lib/linkedRange';
 import { fetchAllPages } from '../../lib/fetchAllPages';
+import { inPageOrder } from '../../lib/pageOrder';
 import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 
 
@@ -74,7 +75,7 @@ const FinancialReport = () => {
     const expenseQuery = (options) => supabase.from('expenses').select('amount, category, date', options)
       .eq('tenant_id', currentTenantId).is('deleted_at', null)
       .gte('date', range.from).lte('date', range.to);
-    const readExpenses = () => fetchAllPages(() => expenseQuery().order('id'), { label: 'expenses', ceiling: REPORT_CEILING });
+    const readExpenses = () => fetchAllPages(() => inPageOrder(expenseQuery(), 'expenses'), { label: 'expenses', ceiling: REPORT_CEILING });
     const run = async () => {
       if (!currentTenantId) return;
       setLoading(true);

@@ -8,7 +8,7 @@
  *   pg.requests  // [{ method, table, params, url }]
  *
  * Understands only what the sales hooks use: eq / in / gt / is.null, like,
- * `or` of `in` lists and of `and(...)` groups, a one-column order (with Postgres' NULLS default), and the
+ * `or` of `in` lists and of `and(...)` groups, an order (with Postgres' NULLS default), and the
  * offset/limit paging supabase-js sends for .range(). An embedded
  * `sale_items(...)` select returns each sale's `sale_items` array as stored.
  */
@@ -119,17 +119,22 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
       return test(row, k, v);
     }));
     if (params.order) {
-      // order=col.desc.nullslast -- one column, as the hooks use it.
-      const [col, dir = 'asc', nulls] = params.order.split(',')[0].split('.');
-      const desc = dir === 'desc';
-      const nullsFirst = nulls ? nulls === 'nullsfirst' : desc;   // Postgres' default
+      // order=col.desc.nullslast,col2.asc -- each column in turn.
+      const by = params.order.split(',').map((part) => {
+        const [col, dir = 'asc', nulls] = part.split('.');
+        const desc = dir === 'desc';
+        return { col, desc, nullsFirst: nulls ? nulls === 'nullsfirst' : desc };   // Postgres' default
+      });
       rows = rows.slice().sort((a, b) => {
-        const x = a[col]; const y = b[col];
-        if (x == null && y == null) return 0;
-        if (x == null) return nullsFirst ? -1 : 1;
-        if (y == null) return nullsFirst ? 1 : -1;
-        const c = String(x) < String(y) ? -1 : String(x) > String(y) ? 1 : 0;
-        return desc ? -c : c;
+        for (const { col, desc, nullsFirst } of by) {
+          const x = a[col]; const y = b[col];
+          if (x == null && y == null) continue;
+          if (x == null) return nullsFirst ? -1 : 1;
+          if (y == null) return nullsFirst ? 1 : -1;
+          const c = String(x) < String(y) ? -1 : String(x) > String(y) ? 1 : 0;
+          if (c) return desc ? -c : c;
+        }
+        return 0;
       });
     }
     const offset = Number(params.offset || 0);
