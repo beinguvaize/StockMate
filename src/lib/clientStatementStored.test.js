@@ -98,3 +98,30 @@ describe('the Client Statement report', () => {
     }
   });
 });
+
+describe('the report: a bill paid at the counter whose invoice carries nothing', () => {
+  const cash = bill('S9', 640, 640, 'CASH');
+  const inv = invoiceOf(cash, { paid_amount: 0 });
+  const figures = (sales, invoices) => clientStatementRows(C, sales, invoices).kpis;
+
+  it('is settled, as the stored balance and the account page have it', () => {
+    const shop = { sales: [cash], invoices: [inv] };
+    expect([stored(shop), close(shop)]).toEqual([0, 0]);
+    expect(figures([cash], [inv])).toEqual({ billed: 640, paid: 640, outstanding: 0 });
+  });
+
+  it('is settled too when the bill is outside the dates read', () => {
+    expect(figures([], [inv])).toEqual({ billed: 640, paid: 640, outstanding: 0 });
+  });
+
+  it('a part-paid counter bill credits only what the bill holds', () => {
+    const part = bill('S9', 640, 200, 'CASH');
+    const paidMark = invoiceOf(part, { paid_amount: 0, payment_status: 'PAID' });
+    expect(figures([part], [paidMark]).outstanding).toBe(440);
+  });
+
+  it('an unpaid invoice is still owed', () => {
+    const owed = bill('S9', 640, 0, 'CREDIT');
+    expect(figures([owed], [invoiceOf(owed)]).outstanding).toBe(640);
+  });
+});

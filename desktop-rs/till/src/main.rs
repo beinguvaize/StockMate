@@ -9,6 +9,7 @@
 //!   bookledger-till --chaos N [DIR] crash test: kill a saving child N times, check the file
 //!   bookledger-till --sync-chaos N [DIR]  sync crash test against the local mock server
 //!   bookledger-till --status        linked shop, till series, waiting counts, last sync (no secrets)
+//!   bookledger-till --since-start   seconds since this PC was started, and its clock (opens no data)
 //!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!   bookledger-till --spool-check NAME FILE  send a sample receipt RAW to Windows printer NAME
 //!   bookledger-till --motion-frames DIR  (debug builds only) a few frames of each animation as PNGs
@@ -103,6 +104,10 @@ const BACKUP_WAIT: Duration = Duration::from_secs(5);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--since-start") {
+        println!("{} s since this PC was started; its clock says {}", bookledger_sync::uptime::since_start().as_secs(), SystemClock { offset_minutes: 330 }.now().unix);
+        return;
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(till::drive::selftest());
     }
