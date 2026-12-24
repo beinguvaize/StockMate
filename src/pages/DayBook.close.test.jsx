@@ -114,4 +114,14 @@ describe('closing the day', () => {
     expect(posted.size).toBe(1);
     expect(said.at(-1)).toBe('Day closed & locked');
   });
+
+  it('the answer is lost and another count is pressed: the first close stands, posted once', async () => {
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await close('90');
+    answer = null;
+    await close('95');
+    expect(said.at(-1)).toBe(`Close failed: ${CLOSED}`);
+    expect([...posted.values()]).toEqual([-10]);
+    expect(text()).toContain('Day Closed');
+  });
 });
