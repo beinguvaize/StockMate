@@ -22,6 +22,23 @@ function typed(v, maxIntDigits) {
   return m && m[1].length <= maxIntDigits ? t : null;
 }
 
+/**
+ * The price of one piece out of a pack is made by dividing: 926.50 for 3 is kept
+ * as 308.8333333333333. The web multiplies that back to what the shop means; the
+ * core, on exact digits, falls a hair short. So it is given the pack:
+ * { paise, per }, the smallest pack that divides back to this very number, or
+ * null: use the digits. Documents only. A bill's digits go as they are, because
+ * the server multiplies those.
+ */
+export function packPriceOf(price) {
+  if (!/\.\d{5,}$/.test(String(price))) return null; // typed, or a pack that divides evenly
+  for (let per = 2; per <= 1000; per += 1) {
+    const paise = Math.round(price * per * 100);
+    if (Number.isSafeInteger(paise) && paise / 100 / per === Number(price)) return { paise, per };
+  }
+  return null;
+}
+
 /** The builder's lines as the core's JSON, or { skip: reason }. */
 export function toCoreEstimate(lines, { gstOn = true, taxMode = 'EXCLUSIVE', charges = 0, billDiscount = 0 } = {}) {
   const mode = gstOn ? String(taxMode || 'EXCLUSIVE').toUpperCase() : 'NONE';
@@ -33,7 +50,8 @@ export function toCoreEstimate(lines, { gstOn = true, taxMode = 'EXCLUSIVE', cha
     if (qty === 0) continue; // a line of nothing adds nothing
     const bp = mode === 'NONE' ? 0 : exactScaled(l?.taxRate || 0, 100);
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
-    const price = corePrice(l?.rate || 0);
+    const pack = packPriceOf(l?.rate || 0);
+    const price = pack ? { price: (pack.paise / 100).toFixed(2), price_per: pack.per } : corePrice(l?.rate || 0);
     if (!price) return { skip: 'price' };
     const pct = typed(l?.disc, 3);
     if (pct === null || Number(pct) > 100) return { skip: 'line-discount' };
