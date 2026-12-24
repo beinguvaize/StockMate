@@ -4,11 +4,13 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import useDateWindow from './useDateWindow';
 import PremiumReportView from './PremiumReportView';
+import { shopDayOf, shopToday } from '../../lib/gstPeriod';
 import {
   ArrowDownCircle, ArrowUpCircle, Wallet, Briefcase,
   Building2, Droplets, TrendingUp, Calendar
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
+import { isSalaryExpense } from './salaryLines';
 import { supplierCashOut, addSupplierOutByMonth } from './supplierCashOut';
 
 /**
@@ -26,7 +28,7 @@ const CashFlowReport = () => {
   const { data: salesRaw, loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales', select: 'totalAmount, paymentMethod, date, voided_at, status, paymentStatus', dateColumn: 'date', filters: win.filters });
   // Voided and cancelled sales are not revenue and were being counted here.
   const sales = useMemo(() => (salesRaw || []).filter(isCountableSale), [salesRaw]);
-  const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: 'amount, category, date', dateColumn: 'date', filters: win.filters });
+  const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: 'amount, category, date, payroll_id', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: 'amount, processed_at', dateColumn: 'processed_at', filters: win.filters });
   // Money handed to suppliers, from the cash/bank ledger (supplierCashOut.js):
   // bills paid at the counter and later supplier payments, as posted.
@@ -56,8 +58,11 @@ const CashFlowReport = () => {
       .reduce((a, s) => a + (Number(s.totalAmount) || 0), 0);
 
     // --- Operating outflows ---
-    const totalExpenses = expenses.reduce((a, e) => a + (Number(e.amount) || 0), 0);
-    const totalPayroll = payroll.reduce((a, p) => a + (Number(p.amount) || 0), 0);
+    // Salaries sit in the expenses (a pay run writes them there): they are
+    // taken out of operating expenses and shown as paid to employees.
+    const sumOf = (rows) => rows.reduce((a, r) => a + (Number(r.amount) || 0), 0);
+    const totalExpenses = sumOf(expenses.filter((e) => !isSalaryExpense(e)));
+    const totalPayroll = sumOf(expenses.filter(isSalaryExpense)) + sumOf(payroll);
 
     const supplierTxns = [...(billOut || []), ...(payOut || [])];
     const paidPurchases = supplierCashOut(supplierTxns);
@@ -69,17 +74,17 @@ const CashFlowReport = () => {
 
     // --- Monthly breakdown ---
     const monthly = {};
-    const now = new Date();
+    // Months are those of the shop's days, not of the browser's clock.
+    const monthName = (ym) => new Date(`${ym}-01T00:00:00Z`)
+      .toLocaleString('default', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+    const [year, month] = shopToday().split('-').map(Number);
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = d.toLocaleString('default', { month: 'short', year: '2-digit' });
+      const key = monthName(new Date(Date.UTC(year, month - 1 - i, 1)).toISOString().slice(0, 7));
       monthly[key] = { name: key, Inflow: 0, Outflow: 0, Net: 0 };
     }
     const getKey = (date) => {
-      if (!date) return null;
-      const d = new Date(date);
-      if (isNaN(d.getTime())) return null;
-      return d.toLocaleString('default', { month: 'short', year: '2-digit' });
+      const day = shopDayOf(date);
+      return day ? monthName(day.slice(0, 7)) : null;
     };
 
     sales.forEach((s) => {

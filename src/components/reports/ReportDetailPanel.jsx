@@ -1,3 +1,5 @@
+import { formatDay } from '../../lib/formatDay';
+import { formatTime } from '../../lib/utils';
 import React from 'react';
 import { useDialogClose } from '../../hooks/useDialogClose';
 import { X, Copy, Share2, Info, Calendar, User, Tag, CreditCard, Hash, FileText } from 'lucide-react';
@@ -34,13 +36,10 @@ const ReportDetailPanel = ({
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '—';
-    return new Date(dateStr).toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
+    const day = formatDay(dateStr) || dateStr;
+    // A plain date has no time of its own to show.
+    const time = formatTime(dateStr);
+    return time ? `${day}, ${time}` : day;
   };
 
   const renderValue = (field, val) => {

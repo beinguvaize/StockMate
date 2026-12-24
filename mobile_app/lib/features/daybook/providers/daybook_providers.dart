@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
@@ -91,8 +92,8 @@ class DaybookMutations extends AsyncNotifier<void> {
     final payload = <String, dynamic>{
       'opening_balance': ledger.openingBal,
       'closing_balance': ledger.closingBal,
-      'total_sales': ledger.cashSales + ledger.bankSales + ledger.creditSales,
-      'total_expenses': ledger.totalExpenses + ledger.totalPurchPaid,
+      'total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
+      'total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
       'is_closed': true,
       'closed_at': DateTime.now().toUtc().toIso8601String(),
     };
