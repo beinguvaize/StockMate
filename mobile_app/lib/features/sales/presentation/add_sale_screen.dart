@@ -334,8 +334,28 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
     );
     if (result != null && mounted) {
       final hits = ref.read(productCodesProvider).find(result);
+      // A van sells what it carries: its own quantities, as the list shows
+      // them. Null until the van's stock has been read.
+      final stock = widget.isVanSale
+          ? ref.read(vanStockProvider(widget.vehicleId!)).valueOrNull
+          : null;
+      final onVan = {
+        for (final v in stock ?? const []) if (v.quantity > 0) v.productId: v.quantity,
+      };
       if (hits.length == 1) {
-        _showProductDetail(hits.single);
+        final p = hits.single;
+        if (!widget.isVanSale) {
+          _showProductDetail(p);
+        } else if (onVan.containsKey(p.id)) {
+          _showProductDetail(p.copyWith(stock: onVan[p.id]!));
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(stock == null ? "Your van's stock has not loaded" : 'Not on your van'),
+              backgroundColor: AppColors.danger,
+            ),
+          );
+        }
       } else if (hits.length > 1) {
         // Never pick: the search box lists every product on the code.
         _searchController.text = result;
@@ -344,11 +364,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         // the same, or one listed product looks like the only one.
         var next = 'Choose one.';
         if (widget.isVanSale) {
-          final onVan = {
-            for (final v in ref.read(vanStockProvider(widget.vehicleId!)).valueOrNull ?? [])
-              if (v.quantity > 0) v.productId,
-          };
-          final listed = hits.where((p) => onVan.contains(p.id)).length;
+          final listed = hits.where((p) => onVan.containsKey(p.id)).length;
           if (listed == 0) {
             next = 'None is on your van.';
           } else if (listed < hits.length) {
