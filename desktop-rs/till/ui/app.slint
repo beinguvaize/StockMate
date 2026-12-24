@@ -166,10 +166,11 @@ export component TillWindow inherits Window {
             animate a { duration: S.toast ? Motion.toast-in : Motion.toast-out; easing: Ease.out; enabled: Motion.on; }
             level: self.a;
             shown: S.toast;
-            tick: S.toast-kind == 0;
+            tick: S.toast-kind != 1;
             x: parent.width - self.width - 24px;
-            y: parent.height - self.height - 24px + (1 - self.a) * (S.toast ? 16px : 8px);
-                good: S.toast-kind == 0;
+            // above the footer of the list of PINs, which has "Done" there
+            y: parent.height - self.height - (S.screen == 7 ? 88px : 24px) + (1 - self.a) * (S.toast ? 16px : 8px);
+                good: S.toast-kind != 1;
                 text: S.toast-kind == 0
                     ? (S.toast-has-change
                         ? @tr("{} saved · {} · change {}", S.toast-bill, S.toast-total, S.toast-change)

@@ -2,7 +2,7 @@
 //! copies state into the `S` global after every event, keeps focus where it belongs,
 //! and runs the 4-second toast timer.
 
-use crate::app::{Banner, Dialog, Key, Mods, NetView, PayResult, Screen, SyncDemo, Till, Toast};
+use crate::app::{Banner, Dialog, Key, Mods, NetView, PayResult, Msg, Screen, SyncDemo, Till, Toast};
 use crate::bill::{format_qty, MILLI};
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
@@ -769,7 +769,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
         Some(Toast::Msg(m, arg)) => {
             s.set_toast(true);
-            s.set_toast_kind(1);
+            s.set_toast_kind(if matches!(m, Msg::PinSaved | Msg::PinGone) { 2 } else { 1 });
             s.set_toast_msg(*m as i32);
             s.set_toast_arg(arg.clone().into());
         }

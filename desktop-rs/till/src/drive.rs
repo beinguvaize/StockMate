@@ -7,6 +7,7 @@
 
 use crate::app::Till;
 use crate::clock::{Clock, FixedClock, Stamp};
+use crate::fitcheck::{on_the_border, SIZES};
 use crate::headless;
 use crate::money::{GST, INR};
 use crate::secure::{open_till_store, probe_os_store, KeySource, OpenFail};
@@ -561,6 +562,7 @@ pub fn selftest() -> i32 {
 
     busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
     people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -1063,6 +1065,12 @@ pub fn shots(dir: PathBuf) -> i32 {
             bad = 1;
         }
     });
+    crate::fitcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
 
     println!("shots: done ({})", headless::mem_line());
     bad
@@ -1089,24 +1097,36 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
         take_list(&mut m, list, sample_clock().now()).expect("people");
         m
     };
+    let mut seen: Vec<(String, String)> = Vec::new();
     let mut d = start(Box::new(store(&people)), sample_clock());
-    let shot = |d: &Driver, name: &str| {
-        if let Some(dir) = dir {
-            d.shot(dir, name);
-        }
-    };
     let net = |d: &Driver, v| {
         d.h.till.borrow_mut().set_net(v);
         d.h.after();
     };
+    let mut shot = |d: &mut Driver, name: &str| {
+        // the menu and a message have their shadow on the border
+        if name != "66-user-menu" && d.h.till.borrow().toast.is_none() {
+            let was = (d.w, d.h_px);
+            for (w, h) in SIZES {
+                d.size(w, h);
+                if let Some(why) = on_the_border(d) {
+                    seen.push((format!("{w} x {h}, {name}"), why));
+                }
+            }
+            d.size(was.0, was.1);
+        }
+        if let Some(dir) = dir {
+            d.shot(dir, name);
+        }
+    };
     net(&d, linked(None, 1));
-    shot(&d, "50-nobody-has-a-pin");
+    shot(&mut d, "60-nobody-has-a-pin");
     d.key(SK::F8);
     check("F8 opens the sign-in for a PIN", d.s().get_screen() == 5, format!("screen={}", d.s().get_screen()));
-    shot(&d, "50b-sign-in-for-a-pin");
+    shot(&mut d, "60b-sign-in-for-a-pin");
     net(&d, linked(Some("u1"), 1));
     check("the owner's sign-in opens the list of PINs", d.s().get_screen() == 7, format!("screen={}", d.s().get_screen()));
-    shot(&d, "51-people-and-pins");
+    shot(&mut d, "61-people-and-pins");
     let set = |d: &Driver, pin: &str| {
         d.key(SK::Return);
         d.typ(pin);
@@ -1119,26 +1139,26 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
     d.typ("5820");
     d.key(SK::Return);
     d.typ("582");
-    shot(&d, "52-choose-a-pin");
+    shot(&mut d, "62-choose-a-pin");
     d.typ("1");
     d.key(SK::Return);
-    shot(&d, "52b-pins-differ");
+    shot(&mut d, "62b-pins-differ");
     d.typ("5820");
     d.key(SK::Return);
     set(&d, "482913");
     let set_now = d.s().get_people().iter().filter(|p| p.has_pin).count();
     check("three PINs are set", set_now == 3, format!("{set_now}"));
-    shot(&d, "53-pins-are-set");
+    shot(&mut d, "63-pins-are-set");
     d.key(SK::Delete);
-    shot(&d, "53b-take-a-pin-away");
+    shot(&mut d, "63b-take-a-pin-away");
     d.key(SK::Escape);
     d.key(SK::Escape);
     check("and then the sign-in screen", d.s().get_screen() == 0 && d.s().get_cashiers().row_count() == 3, format!("screen={}", d.s().get_screen()));
-    shot(&d, "54-sign-in");
+    shot(&mut d, "64-sign-in");
     d.text("1");
     d.typ("9999");
     d.key(SK::Return);
-    shot(&d, "54b-wrong-pin");
+    shot(&mut d, "64b-wrong-pin");
     d.typ("4071");
     d.key(SK::Return);
     d.key(SK::Escape);
@@ -1147,10 +1167,10 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
     }
     d.ctrl("l");
     check("Ctrl L asks who is there", d.s().get_dialog() == 14, format!("dialog={}", d.s().get_dialog()));
-    shot(&d, "55-switch-person");
+    shot(&mut d, "65-switch-person");
     d.typ("111111");
     d.key(SK::Return);
-    shot(&d, "55b-switch-wrong-pin");
+    shot(&mut d, "65b-switch-wrong-pin");
     d.key(SK::Escape);
     d.ctrl("l");
     d.typ("5820");
@@ -1161,31 +1181,34 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
     drop(t);
     d.ctrl("l");
     d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
     d.typ("482913");
     d.key(SK::Return);
     d.ctrl("u");
     check("Ctrl U opens the menu", d.s().get_dialog() == 15, format!("dialog={}", d.s().get_dialog()));
-    shot(&d, "56-user-menu");
+    shot(&mut d, "66-user-menu");
     d.key(SK::DownArrow);
     d.key(SK::DownArrow);
     d.key(SK::Return);
     d.typ("482913");
     d.key(SK::Return);
     d.typ("7703");
-    shot(&d, "57-change-my-pin");
+    shot(&mut d, "67-change-my-pin");
     d.key(SK::Escape);
     d.ctrl("u");
-    d.key(SK::UpArrow);
+    for _ in 0..3 {
+        d.key(SK::DownArrow);
+    }
     d.key(SK::Return);
     check("the list asks for the owner's PIN", d.s().get_ask_open(), String::new());
     d.typ("482");
-    shot(&d, "58-open-the-list");
+    shot(&mut d, "68-open-the-list");
     d.key(SK::Escape);
 
     // the smallest window
     d.size(1280, 720);
     d.ctrl("l");
-    shot(&d, "55c-switch-person-1280x720");
+    shot(&mut d, "65c-switch-person-1280x720");
     d.key(SK::Escape);
 
     // ten people in pages, and an owner alone
@@ -1198,10 +1221,11 @@ fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, 
     }
     *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
     net(&d, linked(None, 1));
-    shot(&d, "59-sign-in-many-1280x720");
+    shot(&mut d, "69-sign-in-many-1280x720");
     *d.h.till.borrow_mut() = Till::new(Box::new(store(&people[..1])), d.clock.clone(), INR, GST);
     net(&d, linked(Some("u1"), 1));
-    shot(&d, "59b-only-the-owner-1280x720");
+    shot(&mut d, "69b-only-the-owner-1280x720");
+    check("the screens for people fit in every size", seen.is_empty(), format!("{seen:?}"));
 }
 
 /// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved

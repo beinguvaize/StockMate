@@ -1,5 +1,5 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
 import { PayPanel, PayWords } from "paypanel.slint";
@@ -46,6 +46,8 @@ export component ErrorLine inherits UiText {
 // ------------------------------------------------------------------ 1 sign in
 
 export component SignInScreen inherits Rectangle {
+    // a linked till where nobody has a PIN yet: there is nothing to type here
+    property <bool> nobody: S.staff-real && S.cashier-count == 0;
     VerticalLayout {
         alignment: center;
         spacing: 14px;
@@ -78,7 +80,7 @@ export component SignInScreen inherits Rectangle {
                     Rectangle { height: 8px; }
                     if S.staff-real && S.cashier-count == 0: UiText {
                         text: S.can-shop-sign-in
-                            ? @tr("Nobody has a PIN on this PC yet. The owner signs in once with their bookledger password (F8) and sets the PINs.")
+                            ? @tr("Nobody has a PIN on this PC yet. The owner signs in once with their bookledger password and sets the PINs.")
                             : @tr("Nobody has a PIN on this PC yet. The owner has to sign in once, and that needs the internet.");
                         font-size: 14px;
                         color: Tok.ink2;
@@ -112,31 +114,33 @@ export component SignInScreen inherits Rectangle {
                         }
                     }
                     if S.cashier-count > S.cashiers.length: UiText { height: 20px; vertical-alignment: bottom; text: @tr("{} to {} of {} people · ↑ ↓ for the others", S.cashier-first + 1, S.cashier-first + S.cashiers.length, S.cashier-count); font-size: 12px; color: Tok.mute; }
-                    Rectangle { height: 14px; }
-                    Eyebrow { text: @tr("PIN").to-uppercase(); }
-                    Rectangle { height: 8px; }
-                    // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
-                    Rectangle {
-                      height: 56px;
-                      HorizontalLayout {
-                        x: S.shake-x;
-                        animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
-                        spacing: 10px;
-                        alignment: start;
-                        for k in S.pin-boxes: Rectangle {
-                            // eight of them fit too
-                            width: min(56px, (396px - (S.pin-boxes - 1) * 10px) / S.pin-boxes);
-                            height: 56px;
-                            border-radius: Tok.r-big;
-                            border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
-                            border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
-                            if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                    if !root.nobody: VerticalLayout {
+                        Rectangle { height: 14px; }
+                        Eyebrow { text: @tr("PIN").to-uppercase(); }
+                        Rectangle { height: 8px; }
+                        // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
+                        Rectangle {
+                          height: 56px;
+                          HorizontalLayout {
+                            x: S.shake-x;
+                            animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
+                            spacing: 10px;
+                            alignment: start;
+                            for k in S.pin-boxes: Rectangle {
+                                // eight of them fit too
+                                width: min(56px, (396px - (S.pin-boxes - 1) * 10px) / S.pin-boxes);
+                                height: 56px;
+                                border-radius: Tok.r-big;
+                                border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
+                                border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
+                                if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                            }
+                          }
                         }
-                      }
                     }
                     Rectangle { height: S.msg != 0 ? 10px : 0; }
                     ErrorLine { code: S.msg; }
-                    if S.staff-real && S.can-shop-sign-in: VerticalLayout {
+                    if S.staff-real && S.can-shop-sign-in && !root.nobody: VerticalLayout {
                         padding-top: 10px;
                         HorizontalLayout {
                             spacing: 6px;
@@ -146,21 +150,22 @@ export component SignInScreen inherits Rectangle {
                                 width: f8-text.preferred-width;
                                 mouse-cursor: pointer;
                                 clicked => { S.press("F8"); }
-                                f8-text := UiText { text: S.cashier-count == 0 ? @tr("Sign in with your password") : @tr("No PIN yet, or forgotten? Sign in with your password"); font-size: 12.5px; color: f8.has-hover ? Tok.ink : Tok.body; }
+                                f8-text := UiText { text: @tr("No PIN yet, or forgotten? Sign in with your password"); font-size: 12.5px; color: f8.has-hover ? Tok.ink : Tok.body; }
                             }
                         }
                     }
                     Rectangle { height: S.staff-real ? 16px : 22px; }
                     Btn {
-                        text: @tr("Open till");
-                        key: @tr("Enter");
+                        text: root.nobody ? @tr("Sign in with your password") : @tr("Open till");
+                        key: root.nobody ? "F8" : @tr("Enter");
                         size: 3;
                         radius: Tok.r-auth;
-                        clicked => { S.press("Enter"); }
+                        disabled: root.nobody && !S.can-shop-sign-in;
+                        clicked => { S.press(root.nobody ? "F8" : "Enter"); }
                     }
                     Rectangle { height: 14px; }
                     UiText {
-                        text: @tr("PIN is checked on this PC, so the till opens without internet.");
+                        text: root.nobody ? @tr("After that everybody uses their PIN, also without internet.") : @tr("PIN is checked on this PC, so the till opens without internet.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -691,8 +696,7 @@ export component BillingScreen inherits Rectangle {
                     spacing: 10px;
                     Rectangle { height: 1px; background: Tok.sep; }
                     // paying: the payment keys
-                    if root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if root.locked: HintRow {
                         HorizontalLayout {
                             spacing: 4px;
                             VerticalLayout { alignment: center; Kbd { text: @tr("Alt 1"); } }
@@ -705,8 +709,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         if root.lines-above > 0: Hint { key: "PgUp"; label: @tr("{} lines above", root.lines-above); }
                     }
-                    if !root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if !root.locked: HintRow {
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
                         Hint { key: "Tab"; label: @tr("qty"); }
