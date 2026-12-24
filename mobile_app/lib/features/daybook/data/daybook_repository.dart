@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
+import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
 
@@ -151,7 +152,14 @@ class DaybookRepository {
       }
     }
 
+    // A row collected today can belong to a bill voided on an earlier day,
+    // which the day's sales do not hold. For the "Voided" label only.
+    final voidedBillIds = saleLedger == null
+        ? const <String>{}
+        : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
+
     return computeDayBookLedger(
+      voidedBillIds: voidedBillIds,
       date: date,
       openingBal: openingBal,
       isLocked: isLocked,
@@ -167,6 +175,27 @@ class DaybookRepository {
       servedFromCache: servedFromCache,
       unsynced: unsynced,
     );
+  }
+
+  /// The voided ones among [ids]. Read straight from the server and never
+  /// cached; nothing read here feeds a total. A failed read marks nothing.
+  Future<Set<String>> _readVoidedBillIds(String tenantId, List<String> ids) async {
+    const perRead = 100; // keeps the request address short
+    final found = <String>{};
+    try {
+      for (var i = 0; i < ids.length; i += perRead) {
+        final data = await _client
+            .from('sales')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .eq('paymentStatus', 'VOIDED')
+            .inFilter('id', ids.sublist(i, i + perRead > ids.length ? ids.length : i + perRead));
+        found.addAll((data as List).map((s) => '${(s as Map)['id']}'));
+      }
+    } catch (e) {
+      debugPrint('[daybook] could not check for voided bills: $e');
+    }
+    return found;
   }
 
   Future<void> upsertDayBook({
@@ -211,6 +240,7 @@ DayBookLedger computeDayBookLedger({
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
+  Set<String> voidedBillIds = const {},
 }) {
   const bankMethods = dayBookBankMethods;
 
@@ -307,6 +337,13 @@ DayBookLedger computeDayBookLedger({
   final totalPurchPaid = cashPurchPaid + bankPurchPaid;
   final closingBal = openingBal + cashIn - cashOut;
 
+  // Lines of a voided bill are marked (the web's rule, dayBookView.js).
+  final voidedIds = <String>{
+    for (final s in sales)
+      if (isVoidedBill(s)) '${s['id']}',
+    ...voidedBillIds,
+  };
+
   // Build entries list sorted by createdAt. Each line's drawer effect (cash
   // in +, cash out −) is kept beside it by the same rule as the totals, so
   // the running balance ends at the closing on every day.
@@ -334,14 +371,24 @@ DayBookLedger computeDayBookLedger({
         : inBook
             ? (ledgerCashBySale[s['id']] ?? 0)
             : (bankMethods.contains(method) ? 0.0 : takings(s));
+    // Nobody owes the rest of a voided bill: what was paid, and no due.
+    final voided = isVoidedBill(s);
+    final got = isCredit
+        ? (saleLedger != null ? (ledgerBySale[s['id']] ?? 0) : 0.0)
+        : takings(s);
+    final paidOf = voided && amt - got > 0.004
+        ? 'Paid ${Money.inr(got)} of ${Money.inr(amt)}'
+        : null;
+    final noteParts = [s['_note'], itemSummary, paidOf]
+        .whereType<String>()
+        .where((p) => p.isNotEmpty);
     add(DayBookEntry(
       id: s['id'] as String? ?? '',
+      voided: voided,
       type: isCredit ? EntryType.creditSale : EntryType.income,
       category: 'Sale',
       title: custName != null ? 'Sale to $custName' : 'Sale',
-      note: s['_note'] != null
-          ? [s['_note'], itemSummary].whereType<String>().join(' · ')
-          : itemSummary,
+      note: noteParts.isEmpty ? null : noteParts.join(' · '),
       method: methodKindFromString(method),
       methodLabel: method,
       amount: isCredit ? amt : takings(s),
@@ -373,6 +420,7 @@ DayBookLedger computeDayBookLedger({
     if (paidOnCredit.abs() > 0.004) {
       add(DayBookEntry(
         id: '${s['id']}-paid',
+        voided: voided,
         type: EntryType.income,
         category: 'Sale',
         title: custName != null ? 'Paid by $custName' : 'Paid on credit bill',
@@ -397,6 +445,7 @@ DayBookLedger computeDayBookLedger({
     if (isCollectionReversal(r)) {
       add(DayBookEntry(
         id: (r['id'] ?? id).toString(),
+        voided: voidedIds.contains(id),
         type: EntryType.refund,
         category: 'Collection reversed',
         title: 'Collection reversed',
@@ -413,6 +462,7 @@ DayBookLedger computeDayBookLedger({
     if (todaysSaleIds.contains(id) && !isLaterCollection(r)) continue;
     add(DayBookEntry(
       id: (r['id'] ?? id).toString(),
+      voided: voidedIds.contains(id),
       type: EntryType.income,
       category: 'Collection',
       title: 'Payment Received',
@@ -517,6 +567,17 @@ DayBookLedger computeDayBookLedger({
     prevClosing: prevClosing,
     entries: entries,
   );
+}
+
+/// Bill ids the day's cash-book rows name that the day's sales do not.
+List<String> billIdsToCheck(
+    List<Map<String, dynamic>> saleRows, List<Map<String, dynamic>> sales) {
+  final have = {for (final s in sales) '${s['id']}'};
+  return {
+    for (final r in saleRows)
+      if ('${r['ref_id'] ?? ''}'.isNotEmpty && !have.contains('${r['ref_id']}'))
+        '${r['ref_id']}',
+  }.toList();
 }
 
 double _amount(dynamic v) =>

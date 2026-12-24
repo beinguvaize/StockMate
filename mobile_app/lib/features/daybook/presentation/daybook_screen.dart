@@ -780,10 +780,20 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(e.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Bl.tight(14.5, w: FontWeight.w600)),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(e.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Bl.tight(14.5, w: FontWeight.w600)),
+                    ),
+                    if (e.voided) ...const [
+                      SizedBox(width: 6),
+                      BlPill('Voided', tone: BlPillTone.warn),
+                    ],
+                  ],
+                ),
                 const SizedBox(height: 1),
                 Text(
                     [
@@ -791,7 +801,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                       method,
                       if ((e.note ?? '').trim().isNotEmpty) e.note!.trim(),
                     ].join(' · '),
-                    maxLines: 1,
+                    // A voided line keeps its "Paid x of y" in view.
+                    maxLines: e.voided ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: Bl.inter(12, c: _grey)),
               ],

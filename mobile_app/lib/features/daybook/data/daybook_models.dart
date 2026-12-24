@@ -57,12 +57,14 @@ class DayBookEntry {
   final double amount;
   final DateTime createdAt;
   double runningBalance;
+  /// The line belongs to a voided bill: shown as "Voided". A label only.
+  final bool voided;
 
   DayBookEntry({
     required this.id, required this.type, required this.category,
     required this.title, this.note, required this.method,
     required this.methodLabel, required this.amount,
-    required this.createdAt, this.runningBalance = 0,
+    required this.createdAt, this.runningBalance = 0, this.voided = false,
   });
 }
 
