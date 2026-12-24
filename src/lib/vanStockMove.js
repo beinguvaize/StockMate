@@ -1,80 +1,58 @@
 import { classifyError } from './errorCodes';
-import { mayHaveCommitted } from './serverReach';
+import { mayHaveCommitted, messageOf } from './serverReach';
+import { stockMoveKey } from './resendKeys';
 
 /**
- * Van load / unload: move each line from one location to another.
+ * Van load / unload: move each line from one location to another with
+ * transfer_inventory_atomic, one transaction per product that locks the source
+ * row and refuses (TRANSFER_SHORT) instead of clamping at 0.
  *
- * Preferred path: transfer_inventory_atomic, one transaction per product that
- * locks the source row and refuses (TRANSFER_SHORT) instead of clamping at 0.
+ * Each line carries an id (p_op_id, 20270276) that is kept until the server
+ * answers: sending the line again after a lost answer moves it once. The server
+ * answers false when the first try had already moved it.
  *
- * Fallback: a database without transfer_inventory_atomic (PostgREST answers
- * PGRST202 before running anything) gets the calls the web made before
- * Nov 2026: adjust_inventory_atomic out, adjust_inventory_atomic in, and a
- * compensating add back if the second one fails. Same behaviour as today's
- * live app, so a preview pointed at an older database is no worse.
+ * There is no second way to move: the old pair of adjust_inventory_atomic calls
+ * (out, in, put back) could leave the goods in both places when an answer was lost.
  *
- * Errors keep the 'Deduct error (<id>): ...' / 'Add error (<id>): ...' shape
- * that vehiclesView.transferOutcome reads per line.
+ * rpc:  (name, params) => Promise<{ data, error }>, error with its HTTP status
+ * keys: createResendKeys(), living as long as the screen
  *
- * rpc: (name, params) => Promise<{ error }>
- * reasons: { out, in, rollback } for the fallback's movement_log rows.
+ * Returns { transferred, errors, unconfirmed, already }. Errors are
+ * 'Deduct error (<id>): ...', which vehiclesView.transferOutcome reads per line;
+ * unconfirmed / already are product ids, left out when there are none.
  */
-export const isMissingRpcFunction = (error) =>
-  !!error && (error.code === 'PGRST202' || error.code === '42883'
-    || /could not find the function/i.test(String(error.message || '')));
 
 /** Why a line did not move. A busy server (a deadlock among them) refused it whole: said in plain words, with the support code. */
 const why = (error) => (classifyError(error).code === 'SRV-02' && !mayHaveCommitted(error)
-  ? 'The server was busy, so this did not move. Try again. (SRV-02)' : error.message);
+  ? 'The server was busy, so this did not move. Try again. (SRV-02)' : messageOf(error) || 'The server did not answer.');
 
-async function legacyMove(rpc, { productId, quantity, fromLocId, toLocId, tenantId, reasons }) {
-  const { error: deductErr } = await rpc('adjust_inventory_atomic', {
-    p_product_id: productId, p_location_id: fromLocId, p_amount: -quantity,
-    p_reason: reasons.out, p_tenant_id: tenantId,
-  });
-  if (deductErr) return `Deduct error (${productId}): ${why(deductErr)}`;
-  const { error: addErr } = await rpc('adjust_inventory_atomic', {
-    p_product_id: productId, p_location_id: toLocId, p_amount: +quantity,
-    p_reason: reasons.in, p_tenant_id: tenantId,
-  });
-  if (addErr) {
-    const { error: backErr } = await rpc('adjust_inventory_atomic', {
-      p_product_id: productId, p_location_id: fromLocId, p_amount: +quantity,
-      p_reason: reasons.rollback, p_tenant_id: tenantId,
-    });
-    if (backErr) console.error('[vanStockMove] rollback failed:', productId, backErr);
-    return `Add error (${productId}): ${backErr ? addErr.message : why(addErr)}`;
-  }
-  return null;
-}
-
-export async function moveVanStock(rpc, { items, fromLocId, toLocId, tenantId, userId = null, note, reasons }) {
+export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenantId, userId = null, note }) {
   let transferred = 0;
-  let atomic = true;
   const errors = [];
+  const unconfirmed = [];
+  const already = [];
   for (const { productId, quantity } of items || []) {
     if (!quantity || quantity <= 0) continue;
-    if (atomic) {
-      const { error } = await rpc('transfer_inventory_atomic', {
-        p_product_id:       productId,
-        p_from_location_id: fromLocId,
-        p_to_location_id:   toLocId,
-        p_qty:              quantity,
-        p_tenant_id:        tenantId,
-        p_user_id:          userId,
-        p_note:             note,
-      });
-      if (!error) { transferred++; continue; }
-      if (!isMissingRpcFunction(error)) {
-        console.error('[vanStockMove] transfer_inventory_atomic failed:', productId, error);
-        errors.push(`Deduct error (${productId}): ${why(error)}`);
-        continue;
-      }
-      atomic = false;   // nothing ran; this database has the old path only
+    const key = stockMoveKey({ productId, fromLocId, toLocId, quantity });
+    const { data, error } = await rpc('transfer_inventory_atomic', {
+      p_product_id:       productId,
+      p_from_location_id: fromLocId,
+      p_to_location_id:   toLocId,
+      p_qty:              quantity,
+      p_tenant_id:        tenantId,
+      p_user_id:          userId,
+      p_note:             note,
+      p_op_id:            keys.take(key),
+    });
+    if (error) {
+      console.error('[vanStockMove] transfer_inventory_atomic failed:', productId, error);
+      errors.push(`Deduct error (${productId}): ${why(error)}`);
+      if (mayHaveCommitted(error)) unconfirmed.push(productId);
+      continue;
     }
-    const err = await legacyMove(rpc, { productId, quantity, fromLocId, toLocId, tenantId, reasons });
-    if (err) { console.error('[vanStockMove]', err); errors.push(err); continue; }
+    keys.done(key);
     transferred++;
+    if (data === false) already.push(productId);
   }
-  return { transferred, errors };
+  return { transferred, errors, ...(unconfirmed.length && { unconfirmed }), ...(already.length && { already }) };
 }

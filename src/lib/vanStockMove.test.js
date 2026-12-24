@@ -1,75 +1,71 @@
 import { describe, it, expect, vi } from 'vitest';
-import { moveVanStock, isMissingRpcFunction } from './vanStockMove';
+import { moveVanStock } from './vanStockMove';
+import { createResendKeys } from './resendKeys';
 import { transferOutcome } from './vehiclesView';
 
-const reasons = { out: 'Van load to vehicle V1', in: 'Van load from warehouse', rollback: 'Rollback failed van load' };
-const base = { fromLocId: 'WH', toLocId: 'VAN', tenantId: 'T', userId: 'U', note: 'Van load to vehicle V1', reasons };
-const MISSING = { code: 'PGRST202', message: 'Could not find the function public.transfer_inventory_atomic' };
+const base = { fromLocId: 'WH', toLocId: 'VAN', tenantId: 'T', userId: 'U', note: 'Van load to vehicle V1' };
+const line = (productId, quantity) => ({ productId, quantity, name: productId });
+const keysOf = () => { let n = 0; return createResendKeys(() => `id-${n += 1}`); };
+const move = (rpc, items, keys = keysOf()) => moveVanStock(rpc, keys, { ...base, items });
 
 describe('moveVanStock', () => {
-  it('uses transfer_inventory_atomic, one call per line', async () => {
-    const rpc = vi.fn(async () => ({ error: null }));
-    const out = await moveVanStock(rpc, { ...base, items: [{ productId: 'A', quantity: 2 }, { productId: 'B', quantity: 0 }] });
-    expect(out).toEqual({ transferred: 1, errors: [] });
-    expect(rpc).toHaveBeenCalledTimes(1);
-    expect(rpc.mock.calls[0][0]).toBe('transfer_inventory_atomic');
-    expect(rpc.mock.calls[0][1]).toMatchObject({ p_product_id: 'A', p_from_location_id: 'WH', p_to_location_id: 'VAN', p_qty: 2 });
-  });
-
-  it('a real refusal is reported, not retried the old way', async () => {
-    const rpc = vi.fn(async () => ({ error: { code: 'P0001', message: 'TRANSFER_SHORT: only 1 in stock' } }));
-    const out = await moveVanStock(rpc, { ...base, items: [{ productId: 'A', quantity: 2 }] });
-    expect(out.transferred).toBe(0);
-    expect(out.errors).toEqual(['Deduct error (A): TRANSFER_SHORT: only 1 in stock']);
-    expect(rpc).toHaveBeenCalledTimes(1);
-  });
-
-  it('falls back to the old adjust_inventory_atomic pair when the function is absent', async () => {
-    const rpc = vi.fn(async (name) => ({ error: name === 'transfer_inventory_atomic' ? MISSING : null }));
-    const out = await moveVanStock(rpc, { ...base, items: [{ productId: 'A', quantity: 3 }, { productId: 'B', quantity: 1 }] });
+  it('uses transfer_inventory_atomic, one call per line, each with its own id', async () => {
+    const rpc = vi.fn(async () => ({ data: true, error: null }));
+    const out = await move(rpc, [line('A', 2), line('B', 0), line('C', 2)]);
     expect(out).toEqual({ transferred: 2, errors: [] });
-    const names = rpc.mock.calls.map((c) => c[0]);
-    // probed once, then the old path for every line
-    expect(names).toEqual(['transfer_inventory_atomic', 'adjust_inventory_atomic', 'adjust_inventory_atomic',
-      'adjust_inventory_atomic', 'adjust_inventory_atomic']);
-    expect(rpc.mock.calls[1][1]).toMatchObject({ p_product_id: 'A', p_location_id: 'WH', p_amount: -3, p_reason: reasons.out });
-    expect(rpc.mock.calls[2][1]).toMatchObject({ p_product_id: 'A', p_location_id: 'VAN', p_amount: 3, p_reason: reasons.in });
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['transfer_inventory_atomic', 'transfer_inventory_atomic']);
+    expect(rpc.mock.calls[0][1]).toMatchObject({ p_product_id: 'A', p_from_location_id: 'WH', p_to_location_id: 'VAN', p_qty: 2, p_op_id: 'id-1' });
+    expect(rpc.mock.calls[1][1].p_op_id).toBe('id-2');
   });
 
-  it('fallback puts stock back when the add fails', async () => {
-    let n = 0;
-    const rpc = vi.fn(async (name) => {
-      if (name === 'transfer_inventory_atomic') return { error: MISSING };
-      n += 1;
-      return { error: n === 2 ? { message: 'boom' } : null };
-    });
-    const out = await moveVanStock(rpc, { ...base, items: [{ productId: 'A', quantity: 3 }] });
-    expect(out.errors).toEqual(['Add error (A): boom']);
-    expect(rpc.mock.calls[3][1]).toMatchObject({ p_location_id: 'WH', p_amount: 3, p_reason: reasons.rollback });
+  it('a real refusal is reported', async () => {
+    const rpc = vi.fn(async () => ({ error: { code: 'P0001', message: 'TRANSFER_SHORT: only 1 in stock' } }));
+    const out = await move(rpc, [line('A', 2)]);
+    expect(out).toEqual({ transferred: 0, errors: ['Deduct error (A): TRANSFER_SHORT: only 1 in stock'] });
+    expect(rpc).toHaveBeenCalledTimes(1);
   });
 
-  const DEADLOCK = { code: '40P01', message: 'deadlock detected' };
+  it('the answer was lost: the line is not confirmed, and sending it again moves the goods once', async () => {
+    // A server that keeps the ids it has seen, and loses its first answer.
+    const seen = new Set(); let van = 0; let lose = true;
+    const rpc = async (_fn, p) => {
+      const fresh = !seen.has(p.p_op_id);
+      if (fresh) { seen.add(p.p_op_id); van += p.p_qty; }
+      if (lose) { lose = false; return { data: null, error: { message: '', status: 504 } }; }
+      return { data: fresh, error: null };
+    };
+    const keys = keysOf(); const items = [line('A', 5)];
+    const first = await move(rpc, items, keys);
+    expect(transferOutcome(items, { success: false, ...first }).unconfirmed).toHaveLength(1);
+    const again = await move(rpc, items, keys);
+    expect(van).toBe(5);
+    expect(transferOutcome(items, { success: true, ...again }).lines).toMatchObject([{ status: 'moved', already: true }]);
+    // confirmed: the same move made later is another move
+    const later = await move(rpc, items, keys);
+    expect(van).toBe(10);
+    expect(later).toEqual({ transferred: 1, errors: [] });
+  });
+
+  it('never moves the goods in separate steps, whatever the server says', async () => {
+    const rpc = vi.fn(async () => ({ error: { code: 'PGRST202', message: 'Could not find the function public.transfer_inventory_atomic' } }));
+    const out = await move(rpc, [line('A', 3)]);
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['transfer_inventory_atomic']);
+    expect(transferOutcome([line('A', 3)], { success: false, ...out }).failed).toHaveLength(1);
+  });
+
   const BUSY = 'The server was busy, so this did not move. Try again. (SRV-02)';
   it('a busy server: plain words and the support code, and the line reads as not moved', async () => {
-    for (const error of [DEADLOCK, { code: '57014', message: 'canceling statement due to statement timeout' }]) {
-      const out = await moveVanStock(async () => ({ error }), { ...base, items: [{ productId: 'A', quantity: 2 }] });
+    for (const error of [{ code: '40P01', message: 'deadlock detected' }, { code: '57014', message: 'canceling statement due to statement timeout' }]) {
+      const out = await move(async () => ({ error }), [line('A', 2)]);
       expect(out.errors).toEqual([`Deduct error (A): ${BUSY}`]);
-      expect(transferOutcome([{ productId: 'A', quantity: 2 }], { success: false, errors: out.errors }).failed).toMatchObject([{ reason: BUSY }]);
+      expect(transferOutcome([line('A', 2)], { success: false, ...out }).failed).toMatchObject([{ reason: BUSY }]);
     }
   });
 
-  it('never says "did not move" when it may have: a connection that broke, or stock not put back', async () => {
+  it('never says "did not move" when it may have: a connection that broke during the move', async () => {
     const broke = { code: 'PGRST001', message: 'Database client error. Retrying the connection.' };
-    expect((await moveVanStock(async () => ({ error: broke }), { ...base, items: [{ productId: 'A', quantity: 2 }] })).errors).toEqual([`Deduct error (A): ${broke.message}`]);
-    let n = 0;
-    const rpc = async (name) => { if (name === 'transfer_inventory_atomic') return { error: MISSING }; n += 1; return { error: n > 1 ? DEADLOCK : null }; };
-    expect((await moveVanStock(rpc, { ...base, items: [{ productId: 'A', quantity: 2 }] })).errors).toEqual(['Add error (A): deadlock detected']);
-  });
-
-  it('isMissingRpcFunction', () => {
-    expect(isMissingRpcFunction(MISSING)).toBe(true);
-    expect(isMissingRpcFunction({ code: '42883', message: 'x' })).toBe(true);
-    expect(isMissingRpcFunction({ code: 'P0001', message: 'no' })).toBe(false);
-    expect(isMissingRpcFunction(null)).toBe(false);
+    const out = await move(async () => ({ error: broke }), [line('A', 2)]);
+    expect(out.errors).toEqual([`Deduct error (A): ${broke.message}`]);
+    expect(transferOutcome([line('A', 2)], { success: false, ...out }).unconfirmed).toHaveLength(1);
   });
 });

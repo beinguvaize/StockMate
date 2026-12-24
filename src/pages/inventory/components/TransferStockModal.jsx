@@ -86,7 +86,7 @@ export default function TransferStockModal({
     if (!canSubmit) return;
     setSaving(true);
     setProblem(null);
-    const { error } = await onTransfer(product.id, fromId, toId, qtyNum, { note, userId });
+    const { error, already } = await onTransfer(product.id, fromId, toId, qtyNum, { note, userId });
     setSaving(false);
     if (error) {
       // The form is left exactly as it was: a refusal is one number away from
@@ -94,7 +94,7 @@ export default function TransferStockModal({
       setProblem(describeTransferError(error));
       return;
     }
-    setDone({ name: product.name, qty: qtyNum, unit, from: locName(fromId), to: locName(toId) });
+    setDone({ already, name: product.name, qty: qtyNum, unit, from: locName(fromId), to: locName(toId) });
     setProductId(''); setQty(''); setNote(''); setSearch('');
   };
 
@@ -131,6 +131,7 @@ export default function TransferStockModal({
             <b className="font-tight font-semibold">{done.name}</b> moved from{' '}
             <b className="font-tight font-semibold">{done.from}</b> to{' '}
             <b className="font-tight font-semibold">{done.to}</b>.
+            {done.already && ' It had already moved on the first try, so it was not moved again.'}
           </p>
         </div>
       </Dialog>
@@ -259,7 +260,11 @@ export default function TransferStockModal({
             <b className="flex items-center gap-1.5 font-tight text-[13px] font-semibold"><AlertCircle size={13} /> {problem.title}</b>
             {problem.detail && <span className="mt-1 block leading-relaxed">{problem.detail}</span>}
             {!problem.refused && (
-              <Hint className="text-current opacity-80">Check the stock at both places before trying again.</Hint>
+              <Hint className="text-current opacity-80">
+                {problem.unconfirmed
+                  ? 'It may have moved. Press Move stock again with the same amount: it will not be moved twice.'
+                  : 'Check the stock at both places before trying again.'}
+              </Hint>
             )}
           </div>
         )}

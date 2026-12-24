@@ -340,7 +340,9 @@ export const returnedStockOf = (loaded, returnedMap) => loaded
  *
  * A line named in an error did not move. An error that names no product
  * (no warehouse, no van location) stopped every line. A dropped connection
- * proves nothing either way, so such a line is 'unconfirmed', never 'failed'.
+ * proves nothing either way, so such a line is 'unconfirmed', never 'failed':
+ * named in result.unconfirmed, or known by its words. A line in result.already
+ * had moved on an earlier try whose answer was lost; nothing moved this time.
  *
  *   status: 'moved' | 'failed' | 'unconfirmed'
  */
@@ -356,9 +358,9 @@ export const transferOutcome = (items, result) => {
   const stopped = result?.success === false && general.length > 0 && Object.keys(byProduct).length === 0;
   const lines = items.map((it) => {
     const reasons = byProduct[it.productId] || (stopped ? general : null);
-    if (!reasons) return { ...it, status: 'moved', reason: '' };
+    if (!reasons) return { ...it, status: 'moved', reason: '', ...(result?.already?.includes(it.productId) && { already: true }) };
     const reason = reasons.join(' · ');
-    return { ...it, status: reasons.some((r) => mayHaveCommitted(r)) ? 'unconfirmed' : 'failed', reason };
+    return { ...it, status: result?.unconfirmed?.includes(it.productId) || reasons.some((r) => mayHaveCommitted(r)) ? 'unconfirmed' : 'failed', reason };
   });
   const moved = lines.filter((l) => l.status === 'moved');
   return {

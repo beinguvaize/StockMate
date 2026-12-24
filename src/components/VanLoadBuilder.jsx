@@ -147,7 +147,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
               {full
                 ? `${plural(all, 'product')} moved ${unload ? `from ${vanPlate || vanName} back to the warehouse` : `from the warehouse to ${vanPlate || vanName}`}`
                 : [o.failed.length > 0 && `${o.failed.map((l) => l.name).join(', ')} did not move.`,
-                  o.unconfirmed.length > 0 && `${o.unconfirmed.map((l) => l.name).join(', ')} could not be confirmed: check the van stock before trying again.`].filter(Boolean).join(' ')}
+                  o.unconfirmed.length > 0 && `${o.unconfirmed.map((l) => l.name).join(', ')} could not be confirmed. Send it again: what already moved is not moved twice.`].filter(Boolean).join(' ')}
             </p>
           </div>
           {full && <Button variant="dark" onClick={onClose}>Done</Button>}
@@ -160,7 +160,9 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
               <div key={l.productId} className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-t border-sep px-4 py-[11px] text-[13px] first:border-t-0', l.status === 'failed' && 'bg-[#FFFBFB]')}>
                 <div className="min-w-0">
                   <b className="block font-tight text-[13.5px] font-semibold">{l.name}</b>
-                  {moved
+                  {l.already
+                    ? <small className="block text-[12px] text-mute">It had already moved on the first try, so it was not moved again.</small>
+                    : moved
                     ? <small className="text-[12px] text-mute tabular-nums">{f !== undefined && `${L.from} ${f} → ${f - l.quantity} · `}{L.to} {t} → {t + l.quantity}</small>
                     : <small className={cn('block break-words text-[12px]', l.status === 'failed' ? 'text-bad-text' : 'text-amber-text')}>{l.reason || 'The server did not say why.'}</small>}
                 </div>
@@ -173,6 +175,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
         {o.general.length > 0 && <p className="mt-2.5 text-[12.5px] text-bad-text break-words">{o.general.join(' · ')}</p>}
         {!full && (
           <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2.5">
+            {o.unconfirmed.length > 0 && <Button disabled={submitting} onClick={() => send(o.unconfirmed)}>{submitting ? 'Working…' : 'Send again'}</Button>}
             {o.unconfirmed.length > 0 && onRecheck && <Button variant="secondary" onClick={onRecheck}>Check stock again</Button>}
             <Button variant="secondary" onClick={onClose}>Done</Button>
             {retry.length > 0 && <Button disabled={submitting} onClick={() => send(retry)}>{submitting ? 'Working…' : retryLabel}</Button>}

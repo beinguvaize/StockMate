@@ -15,6 +15,8 @@
  * is broken.
  */
 
+import { mayHaveCommitted, messageOf } from './serverReach';
+
 /** Every marker the function can raise, and the heading that goes with it. */
 export const TRANSFER_MARKERS = [
   ['TRANSFER_SHORT', 'Not enough stock at the source'],
@@ -26,14 +28,14 @@ export const TRANSFER_MARKERS = [
  *
  * `refused: true` means the shop's own rule declined it and the form should
  * stay exactly as it is so the user can change one field and retry.
- * `refused: false` is everything else — a dropped connection, a missing
- * function, an RLS denial — and those keep their original text rather than
+ * `unconfirmed: true` means no answer came: the goods may have moved. Sending the
+ * same move again is safe (it carries the same id, 20270276).
+ * Everything else (a missing function, an RLS denial) keeps its original text rather than
  * being dressed up as a stock problem, because the real reason is the only
  * thing that makes them fixable.
  */
 export function describeTransferError(error) {
-  const raw = String(error?.message || error || '').trim();
-  if (!raw) return { title: 'Transfer failed', detail: '', refused: false };
+  const raw = messageOf(error);
 
   for (const [marker, title] of TRANSFER_MARKERS) {
     const at = raw.indexOf(`${marker}:`);
@@ -42,8 +44,11 @@ export function describeTransferError(error) {
     }
   }
 
-  // Not a refusal. Say so plainly and hand over the server's own words: a
-  // transfer that failed for an unknown reason may or may not have moved
-  // stock, and hiding why is how an outage looks like a user error.
+  if (mayHaveCommitted(error)) {
+    return { title: "Couldn't confirm this move", detail: raw || 'The server did not answer.', refused: false, unconfirmed: true };
+  }
+
+  // Not a refusal. Say so plainly and hand over the server's own words:
+  // hiding why is how an outage looks like a user error.
   return { title: 'Transfer failed', detail: raw, refused: false };
 }
