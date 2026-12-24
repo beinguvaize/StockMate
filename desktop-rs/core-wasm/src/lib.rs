@@ -603,12 +603,15 @@ fn texts(v: &[i64]) -> Vec<String> {
     v.iter().map(|n| n.to_string()).collect()
 }
 
+fn is_day(d: i64) -> bool {
+    (10_000_101..=99_991_231).contains(&d) && (1..=12).contains(&(d / 100 % 100)) && (1..=31).contains(&(d % 100))
+}
+
 /// A list in bounds: not too many rows, each at least `len` long (exactly, unless pairs may
 /// follow), first a day, then numbers the core can add up.
 fn rows_ok(rows: &[Vec<i64>], len: usize, pairs: bool) -> Result<(), Reply> {
-    let day = |d: i64| (10_000_101..=99_991_231).contains(&d) && (1..=12).contains(&(d / 100 % 100)) && (1..=31).contains(&(d % 100));
     let long = |n: usize| n == len || pairs && n > len && n <= MAX_LINES && (n - len) % 2 == 0;
-    if rows.len() > MAX_ROWS || rows.iter().any(|r| !long(r.len()) || !day(r[0]) || r.iter().any(|v| v.abs() > MAX_PAISE)) {
+    if rows.len() > MAX_ROWS || rows.iter().any(|r| !long(r.len()) || !is_day(r[0]) || r.iter().any(|v| v.abs() > MAX_PAISE)) {
         return Err(err("BAD_INPUT", "a row is too long, too short or out of range, or there are too many"));
     }
     Ok(())
@@ -636,6 +639,9 @@ fn convert_customer(input: &str) -> Result<Reply, Reply> {
     let c: CustomerIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
     rows_ok(&c.sales, 6, true)?;
     rows_ok(&c.invoices, 6, false)?;
+    if !c.sales.iter().all(|s| s[6..].iter().step_by(2).all(|d| is_day(*d))) {
+        return Err(err("BAD_INPUT", "a payment's day is not a day"));
+    }
     let sales: Vec<Sale> = c.sales.iter()
         .map(|s| Sale { day: s[0], total: s[1], paid: s[2], on_receipts: s[3], credit: s[4] == 1, live: s[5] == 1, taken: pairs(&s[6..]) })
         .collect();
