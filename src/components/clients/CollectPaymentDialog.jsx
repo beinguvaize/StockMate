@@ -36,11 +36,14 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
   const [problem, setProblem] = useState('');
   const [failure, setFailure] = useState(null);
   const inFlight = useRef(false);
+  // { [clientId]: error }: a payment that may have saved. Closing the dialog
+  // and opening it again must not forget it.
+  const unsure = useRef({});
 
   useEffect(() => {
     if (!open) return;
     setAmount(''); setDate(todayISOInAppTZ()); setNotes(''); setMethod('CASH');
-    setProblem(''); setFailure(null); setBusy(false); inFlight.current = false;
+    setProblem(''); setFailure(unsure.current[client.id] || null); setBusy(false); inFlight.current = false;
   }, [open, client?.id]);
 
   if (!open) return null;
@@ -51,26 +54,36 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
   // A dropped connection may have saved it: no second press until re-read.
   const unconfirmed = failure && classifyWrite(failure).maySaved;
 
+  const failed = (error) => {
+    if (classifyWrite(error).maySaved) unsure.current[client.id] = error;
+    setFailure(error);
+  };
+  // Closing on a payment that may have saved: read the balances again.
+  const close = () => {
+    if (unconfirmed) onReread?.();
+    onClose();
+  };
+
   const submit = async (e) => {
     e?.preventDefault();
-    if (inFlight.current || busy) return;
+    if (inFlight.current || busy || unconfirmed) return;
     if (!valid) { setProblem('Enter a valid payment amount.'); return; }
     setProblem(''); setFailure(null);
     inFlight.current = true; setBusy(true);
     try {
       const res = await recordClientPayment(client.id, amt, date, notes, [], method);
-      if (res?.success === false) { setFailure(res.error || 'The server gave no reason.'); return; }
+      if (res?.success === false) { failed(res.cause || res.error || 'The server gave no reason.'); return; }
       onDone?.({ amount: amt, method, queued: !!res?.queued });
     } catch (err) {
       console.error('[clients] collect payment failed:', err);
-      setFailure(err);
+      failed(err);
     } finally {
       inFlight.current = false; setBusy(false);
     }
   };
 
   return (
-    <Dialog open={open} onClose={busy ? () => {} : onClose} width={540} label="Collect payment"
+    <Dialog open={open} onClose={busy ? () => {} : close} width={540} label="Collect payment"
       header={(
         <div className="flex items-center gap-3">
           <ClientAvatar name={client.name} size="lg" />
@@ -113,9 +126,9 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
           </div>
         </div>
         {problem && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{problem}</p>}
-        <WriteFailure error={failure} noun="payment" className="mt-3" onReread={onReread ? async () => { await onReread(); setFailure(null); onClose(); } : undefined} />
+        <WriteFailure error={failure} noun="payment" className="mt-3" onReread={onReread ? async () => { await onReread(); delete unsure.current[client.id]; setFailure(null); onClose(); } : undefined} />
         <div className="mt-5 flex gap-2">
-          <Button variant="secondary" onClick={onClose} disabled={busy} className="flex-none px-5">Cancel</Button>
+          <Button variant="secondary" onClick={close} disabled={busy} className="flex-none px-5">Cancel</Button>
           <HeldButton held={!!hold?.held} reason={hold?.reason} className="flex-1">
             <Button type="submit" disabled={busy || !valid || unconfirmed} className="w-full">
               {busy ? 'Recording…' : valid ? `Record ${money(amt, cur)} from ${client.name}` : 'Record payment'}

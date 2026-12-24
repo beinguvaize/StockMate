@@ -557,6 +557,7 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              onRereadBalances={refetchSales}
               onCheckoutChange={setCheckoutOpen}
               onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
               onMakeInvoice={(id) => {

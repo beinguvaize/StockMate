@@ -335,6 +335,8 @@ const ClientSettlement = () => {
   const startSubmit = (e) => {
     e?.preventDefault();
     if (!client) return;
+    // The last payment may have saved: no second one until it is checked.
+    if (paymentFailure && classifyWrite(paymentFailure).maySaved) return;
     setPaymentError('');
     setPaymentFailure(null);
     const amt = parseFloat(paymentData.amount);
@@ -354,7 +356,7 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.error || 'The server gave no reason.');
+        setPaymentFailure(res.cause || res.error || 'The server gave no reason.');
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).

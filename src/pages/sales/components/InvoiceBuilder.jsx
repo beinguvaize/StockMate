@@ -61,7 +61,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   // this component keeps taking its vertical context from its caller rather
   // than reaching for the tenant itself.
   scaleOn = false,
-  editId = null, editMeta = null, onEditDone = null, onRecordPayment = null,
+  editId = null, editMeta = null, onEditDone = null, onRecordPayment = null, onRereadBalances = null,
   // Layout only: tells the page when the payment step opens and closes.
   onCheckoutChange = null,
   // Saved step: open the bill in History, or make the GST invoice from it.
@@ -1166,6 +1166,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         {...outstandingPrompt}
         currency={currency}
         onRecordPayment={onRecordPayment}
+        onReread={onRereadBalances}
         onClose={() => { setOutstandingPrompt(null); setLastSaved(s => (s ? { ...s, prompt: null } : s)); }}
       />
     )}

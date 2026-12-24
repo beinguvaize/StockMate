@@ -378,6 +378,8 @@ const CreateDocument = () => {
           const blocked = clientSettlementBlocker(party, open[0]);
           if (blocked) return fail(blocked);
           const r = await recordClientPayment(party.id, Number(payAmount), date, notes, [], payMethod);
+          // The error itself, with its status: a bare 504 may have saved.
+          if (r?.cause) return fail(r.cause);
           if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
           addNotification(r.queued
             ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
