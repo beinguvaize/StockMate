@@ -141,4 +141,49 @@ void main() {
       expect(find.textContaining('not found'), findsNothing);
     });
   }
+
+  // Nothing stops two products carrying one barcode (the same soap at two
+  // prices). The phone must never choose between them.
+  final twins = [
+    row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894'),
+    row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894'),
+    row('P3', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+  ];
+
+  void expectBothToChooseFrom() {
+    expect(find.text('Soap 40'), findsOneWidget);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Rice'), findsNothing);
+    // Neither was opened for them.
+    expect(find.textContaining('SKU: '), findsNothing);
+  }
+
+  testWidgets('New sale search: a code two products carry shows both', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await t.enterText(find.byType(TextField).first, '8901234567894');
+    await pumps(t);
+    expectBothToChooseFrom();
+  });
+
+  testWidgets('New sale scan: a code two products carry lets the person choose', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  test('the code lookup is kept until the product list changes', () async {
+    var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];
+    final c = ProviderContainer(overrides: [productsProvider.overrideWith((ref) async => list)]);
+    addTearDown(c.dispose);
+    final sub = c.listen(productCodesProvider, (_, _) {});
+    await c.read(productsProvider.future);
+    final first = c.read(productCodesProvider);
+    c.read(searchQueryProvider.notifier).state = 'so';
+    expect(identical(c.read(productCodesProvider), first), isTrue);
+    list = [...list];
+    c.invalidate(productsProvider);
+    await c.read(productsProvider.future);
+    expect(identical(c.read(productCodesProvider), first), isFalse);
+    sub.close();
+  });
 }

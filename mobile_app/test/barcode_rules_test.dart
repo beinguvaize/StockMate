@@ -7,6 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/utils/barcode.dart';
 
+/// The one product on a code, or null. Several is asserted where it is meant.
+Product? findByCode(List<Product> list, String code) {
+  final hits = ProductCodes(list).find(code);
+  expect(hits.length, lessThan(2), reason: 'one product expected for $code');
+  return hits.isEmpty ? null : hits.single;
+}
+
 Product p(String id, {String? barcode, String? sku}) => Product(
     id: id, tenantId: 'T1', name: id, sku: sku, barcode: barcode,
     costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0);
@@ -58,5 +65,17 @@ void main() {
     expect(findByCode([p('a', barcode: typed)], full)?.id, 'a');
     expect(findByCode([p('a', barcode: typed), p('b', barcode: full)], full)?.id, 'b');
     expect(findByCode([p('a', barcode: typed)], bad), isNull);
+  });
+
+  test('every product on a code is returned, in any list order', () {
+    final a = p('a', barcode: '8901'), b = p('b', barcode: '08901'), c = p('c', sku: 'X'), d = p('d', sku: 'x');
+    for (final list in [
+      [a, b, c, d],
+      [d, c, b, a],
+    ]) {
+      final codes = ProductCodes(list);
+      expect(codes.find('8901').map((e) => e.id).toSet(), {'a', 'b'});
+      expect(codes.find('X').map((e) => e.id).toSet(), {'c', 'd'});
+    }
   });
 }

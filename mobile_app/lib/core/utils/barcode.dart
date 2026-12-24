@@ -57,31 +57,39 @@ List<String> _barcodeKeys(String? raw) {
   return keys.toList()..sort();
 }
 
-/// The product a scanned (or typed) [code] means, or null. Barcode first, then
-/// SKU; the first product wins when two share a code.
-Product? findByCode(List<Product> products, String code) {
-  final byBarcode = <String, Product>{};
-  final bySku = <String, Product>{};
-  for (final p in products) {
-    for (final key in _barcodeKeys(p.barcode)) {
-      byBarcode.putIfAbsent(key, () => p);
+/// Which products a scanned (or typed) code means. Barcode first, then SKU,
+/// the web till's order. EVERY product on the code is returned: nothing stops
+/// two carrying one, and the list's order changes with each sync, so "the
+/// first" would be a different product from one customer to the next.
+///
+/// Built once for a product list; [find] is then a lookup.
+class ProductCodes {
+  ProductCodes(Iterable<Product> products) {
+    for (final p in products) {
+      for (final key in _barcodeKeys(p.barcode)) {
+        (_byBarcode[key] ??= []).add(p);
+      }
+      final sku = _norm(p.sku);
+      if (sku.isNotEmpty) (_bySku[sku] ??= []).add(p);
     }
-    final sku = _norm(p.sku);
-    if (sku.isNotEmpty) bySku.putIfAbsent(sku, () => p);
   }
-  for (final key in _barcodeKeys(code)) {
-    final hit = byBarcode[key];
-    if (hit != null) return hit;
-  }
-  final bySkuHit = bySku[_norm(code)];
-  if (bySkuHit != null) return bySkuHit;
-  // Labels printed from 12 digits carry a 13th, the check digit. Last, so a
-  // product carrying the scanned code itself always comes first.
-  final text = code.trim();
-  if (isValidEan13(text)) {
+
+  final _byBarcode = <String, List<Product>>{};
+  final _bySku = <String, List<Product>>{};
+
+  List<Product> find(String code) {
+    final byBarcode = <Product>{for (final key in _barcodeKeys(code)) ...?_byBarcode[key]};
+    if (byBarcode.isNotEmpty) return byBarcode.toList();
+    final bySku = _bySku[_norm(code)];
+    if (bySku != null) return bySku;
+    // Labels printed from 12 digits carry a 13th, the check digit. Last, so a
+    // product carrying the scanned code itself always comes first.
+    final text = code.trim();
+    if (!isValidEan13(text)) return const [];
     final head = text.substring(0, 12);
-    final hit = byBarcode[head];
-    if (hit != null && _norm(hit.barcode) == head) return hit;
+    return [
+      for (final p in _byBarcode[head] ?? const <Product>[])
+        if (_norm(p.barcode) == head) p,
+    ];
   }
-  return null;
 }
