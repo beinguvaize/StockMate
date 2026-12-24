@@ -37,7 +37,7 @@ class DaybookRepository {
   /// in between is noticed. Null when it did not answer.
   Future<String?> readStamp(String tenantId, String date) async {
     try {
-      return await _client.rpc('day_book_stamp', params: {
+      return await _client.rpc('day_book_stamp', get: true, params: {
         'p_tenant_id': tenantId,
         'p_date': date,
         'p_location_id': allStoresLocationId,
