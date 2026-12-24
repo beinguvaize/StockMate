@@ -249,6 +249,8 @@ pub enum Msg {
     TestRuns = 93,
     /// More digits than a PIN may have: a barcode, or a slip.
     PinTooLong = 94,
+    /// The digits of a PIN came as fast as a scanner sends them.
+    PinScanned = 95,
     /// Only an owner puts another backup drive in the place of the one there is.
     OwnersDrive = 92,
     /// One refused entry goes to the server again.
@@ -668,8 +670,12 @@ pub struct Till {
     pub setup: Option<setup::Step>,
     /// The end was seen, and one thing that was left is done now.
     setup_left: bool,
-    /// Where a test slip was sent on the printer step.
+    /// Where the last test slip was sent, and its number.
     pub setup_tested: Option<(Target, u64)>,
+    /// Tells the time between two keys, for a scanner on a PIN field. Only the real till has it.
+    pub key_time: Option<Box<dyn Fn() -> std::time::Duration>>,
+    /// When the last digit came, and how many came one right after the other.
+    quick: (std::time::Duration, usize),
     /// Setup: the PINs were set in this run, after a sign-in with the password.
     setup_fresh: bool,
     /// The shop's lists are wanted now (taken once by the UI).
@@ -812,6 +818,8 @@ impl Till {
             setup: None,
             setup_left: false,
             setup_tested: None,
+            key_time: None,
+            quick: Default::default(),
             setup_fresh: false,
             read_now: false,
             backup: None,
@@ -834,7 +842,7 @@ impl Till {
 
     /// How the daily backup stands now.
     pub fn set_backup(&mut self, v: BackupView) {
-        let ended = !v.running && self.backup.as_ref().is_some_and(|was| was.running);
+        let ended = self.backup.as_ref().is_some_and(|was| was.ended != v.ended);
         self.backup = Some(v);
         // a copy was made, or a try ended: what is on the drive has changed
         if self.screen == Screen::Backups && ended {
@@ -1065,18 +1073,13 @@ impl Till {
     /// Handles one key press. Returns true if the till used it; false lets the focused
     /// search box type it (only ever false on the billing screen with no dialog open).
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
+        self.note_speed(&k);
         let used = self.key_inner(k, m);
         self.leave_if_gone();
         self.persist_cart();
         self.note_outbox();
         self.note_store_problem();
         used
-    }
-
-    /// A start-up problem (server settings unusable ...): shown, never swallowed.
-    pub fn note_problem(&mut self, why: &str) {
-        eprintln!("bookledger till: {why}");
-        self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
     }
 
     /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
@@ -1140,15 +1143,20 @@ impl Till {
             self.leave_if_gone();
         }
         let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
-        if v.phase == Phase::Failed && !was_failed && self.setup != Some(setup::Step::Link) {
-            // the network thread could not start: say why (bills still save on this PC). On the first
-            // page of the setup the page itself says it
+        if v.phase == Phase::Failed && !was_failed && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
+            // the network thread could not start: say why (bills still save on this PC). In the
+            // setup the page for the password says it itself
             self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
         }
         let seen = v.signed_in.clone();
         self.net = Some(v);
         self.follow_sign_in(seen);
         self.follow_setup();
+    }
+
+    /// The setup asks for a password that nobody can check: the network thread did not start.
+    pub fn sign_in_dead(&self) -> bool {
+        self.setup.is_some() && self.screen == Screen::ShopSignIn && self.net.as_ref().is_some_and(|n| n.phase == crate::sync::Phase::Failed)
     }
 
     /// The first page, and nobody there to sign in with: the network thread did not start.
@@ -1159,7 +1167,7 @@ impl Till {
     fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
         use crate::sync::Phase;
         let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn || n.confirming).unwrap_or(false);
-        if busy || self.never_linked_and_dead() {
+        if busy || self.sign_in_dead() {
             return;
         }
         match k {
@@ -3313,7 +3321,7 @@ impl Till {
                     let paper = s.paper;
                     self.spool.set_settings(s);
                     let rows = crate::receipt::test_rows(&self.store.shop(), &self.spool.words(), &self.cur, paper);
-                    self.spool.test(rows);
+                    self.setup_tested = self.spool.test(rows).map(|n| (self.spool.settings().target, n));
                     self.set_msg(Msg::TestSent, "");
                 }
                 Ok(_) => self.set_msg(Msg::NoPrinter, ""),
@@ -3456,7 +3464,10 @@ mod tests {
         t.set_backup(BackupView { chosen: true, running: true, ..none.clone() });
         press(&mut t, Key::F(5));
         assert!(t.bk_ask.is_empty(), "one is running");
-        t.set_backup(BackupView { chosen: true, fail: Some(BackupFail::NoDrive), alarm: true, ..none });
+        t.set_backup(BackupView { chosen: true, ended: 1, fail: Some(BackupFail::NoDrive), alarm: true, ..none.clone() });
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Look]);
+        // one that began and ended between two looks was never seen running
+        t.set_backup(BackupView { chosen: true, ended: 2, fail: Some(BackupFail::NoDrive), alarm: true, ..none });
         assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Look]);
         press(&mut t, Key::F(5));
         assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Now]);

@@ -290,6 +290,8 @@ pub trait TillStore {
     /// Whose PIN is it, of those who may approve a void or "No sale"? `asker` is signed in.
     fn check_approval(&mut self, asker: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail>;
     fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail>;
+    /// Nobody is signed in: is it the PIN of one of the owners? Whose.
+    fn check_any_owner(&mut self, pin: &str, at: Stamp) -> Result<u32, StaffFail>;
     fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail>;
     fn clear_pin(&mut self, id: u32, by: By, at: Stamp) -> Result<(), StaffFail>;
     /// Minutes to wait after too many wrong PINs.
@@ -1386,6 +1388,9 @@ impl TillStore for SqlStore {
     }
     fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail> {
         staff::check_owner(self, id, pin, at)
+    }
+    fn check_any_owner(&mut self, pin: &str, at: Stamp) -> Result<u32, StaffFail> {
+        staff::check_any_owner(self, pin, at)
     }
     fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail> {
         staff::set_pin(self, id, pin, by, at)

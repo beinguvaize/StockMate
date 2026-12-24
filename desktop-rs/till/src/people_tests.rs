@@ -471,3 +471,20 @@ fn another_backup_drive_needs_the_owners_pin() {
     drives(&mut t, true);
     assert_eq!((t.bk_pick, t.bk_pin.is_some()), (false, true));
 }
+
+/// Something is scanned while a PIN is asked for: no wrong try, or five of them lock a person out.
+#[test]
+fn a_scanned_barcode_is_no_wrong_pin() {
+    let mut t = till(store(true));
+    t.key_time = Some(Box::new(|| std::time::Duration::from_secs(9)));
+    typ(&mut t, "2");
+    for _ in 0..7 {
+        typ(&mut t, "96385074");
+        press(&mut t, Key::Enter);
+        assert_eq!((t.msg.0, t.cashier.is_none(), t.pin.as_str()), (Msg::PinScanned, true, ""));
+    }
+    t.key_time = None;
+    typ(&mut t, MEERA);
+    press(&mut t, Key::Enter);
+    assert!(t.cashier.is_some(), "{:?}", t.msg);
+}
