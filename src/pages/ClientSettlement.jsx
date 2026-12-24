@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { buildClientStatement, unpaidBills, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
+import { readSaleReceipts } from '../lib/saleReceipts';
 import { shadowCustomerStatement } from '../lib/rustcore/statementShadow';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -249,17 +250,13 @@ const ClientSettlement = () => {
       .filter(Boolean);
     if (!saleIds.length) { setSaleReceipts([]); return; }
     let alive = true;
-    supabase
-      .from('account_transactions')
-      .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
-      .eq('tenant_id', currentTenantId)
-      .eq('ref_type', 'SALE')
-      .in('ref_id', saleIds)
-      .then(({ data, error }) => {
-        if (!alive) return;
-        if (error) { console.error('sale receipts fetch error:', error); setSaleReceipts([]); return; }
-        setSaleReceipts(data || []);
-      });
+    readSaleReceipts(supabase, currentTenantId, saleIds).then((data) => {
+      if (alive) setSaleReceipts(data);
+    }).catch((error) => {
+      if (!alive) return;
+      console.error('sale receipts fetch error:', error);
+      setSaleReceipts([]);
+    });
     return () => { alive = false; };
   }, [id, currentTenantId, sales, success]);
 

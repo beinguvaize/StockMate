@@ -3,6 +3,9 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { realtimeEnabled } from '../../lib/realtime';
 import { usePageRead } from '../../hooks/usePageRead';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { inPageOrder } from '../../lib/pageOrder';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 
 /**
  * useReportData - Custom hook for premium report data fetching with Database Sync (Realtime)
@@ -33,18 +36,22 @@ const useReportData = ({
   params = {}, // Additional static equality params
   nullFilters = {}, // Columns that must be NULL e.g. { deleted_at: null }
   skipTenantFilter = false, // Opt-out for global/admin reports
-  rowLimit = 5000 // Hard cap; nothing in the report layer was bounded before
 }) => {
   const { currentTenantId } = useTenant();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [short, setShort] = useState(null); // not every row could be read
   const [lastUpdated, setLastUpdated] = useState(null);
 
   // Ref to track if component is mounted to prevent state updates on unmount
   const isMounted = useRef(true);
+  // Only the latest read is shown: an earlier, slower one must not land over it.
+  const asked = useRef(0);
 
   const fetchData = useCallback(async (isSilent = false) => {
+    const mine = ++asked.current;
+    const current = () => isMounted.current && mine === asked.current;
     // Wait for tenant context to resolve before firing any query. Skipping
     // this guard lets the report briefly fetch across all tenants before
     // RLS kicks in — a defence-in-depth regression we avoid here.
@@ -55,8 +62,8 @@ const useReportData = ({
     if (!isSilent) setLoading(true);
     if (isMounted.current) setError(null);
 
-    try {
-      let query = supabase.from(table).select(select);
+    const build = (options) => {
+      let query = supabase.from(table).select(select, options);
 
       // Tenant scoping (defence-in-depth; RLS still enforces at DB level).
       if (!skipTenantFilter && currentTenantId) {
@@ -91,36 +98,40 @@ const useReportData = ({
       if (SOFT_DELETE_TABLES.has(table) && !('deleted_at' in nullFilters)) {
         query = query.is('deleted_at', null);
       }
+      return query;
+    };
 
-      // Nothing in the report layer was bounded, so a report over a wide date
-      // range could ask for the entire table. Cap it, and surface truncation
-      // rather than silently showing a partial total as if it were complete.
-      const { data: result, error: fetchError } = await query.limit(rowLimit);
+    try {
+      // The server answers at most 1,000 rows a request, whatever is asked:
+      // every report read goes a page at a time to the end.
+      const res = await fetchAllPages(
+        () => inPageOrder(build(), table),
+        { label: table, ceiling: REPORT_CEILING },
+      );
+      if (res.error && !res.data.length) throw res.error;
 
-      if (fetchError) throw fetchError;
-
-      if (result && result.length === rowLimit) {
-        console.warn(
-          `[useReportData] ${table} hit the ${rowLimit}-row cap — figures on this report may be incomplete. Narrow the date range or raise rowLimit.`
-        );
-      }
-
-      if (isMounted.current) {
-        setData(result || []);
-        setLastUpdated(new Date().toISOString());
+      // Part of the rows is not an answer: none are handed to the report.
+      const problem = res.complete ? null
+        : shortMessage(table, res.data.length, await countRows(build));
+      if (current()) {
+        setShort(problem);
+        setError(problem);
+        setData(problem ? [] : res.data);
+        if (!problem) setLastUpdated(new Date().toISOString());
       }
 
     } catch (err) {
       console.error(`[Matrix-Sync] Error synchronizing ${table}:`, err);
-      if (isMounted.current) {
+      if (current()) {
+        setShort(null);
         setError(err.message || 'Synchronization conflict. Please check terminal connection.');
       }
     } finally {
-      if (isMounted.current) {
+      if (current()) {
         setLoading(false);
       }
     }
-  }, [table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter, rowLimit]);
+  }, [table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter]);
 
   // Initial Fetch on Perspective Change
   useEffect(() => {
@@ -174,6 +185,9 @@ const useReportData = ({
     // long as the page stayed open.
     return () => { supabase.removeChannel(channel); };
   }, [table, currentTenantId, skipTenantFilter]);
+
+  const retry = useCallback(() => fetchDataRef.current?.(), []);
+  useShortRead(short, retry);
 
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
   usePageRead(fetchData, { loading, error, enabled: skipTenantFilter || !!currentTenantId });
