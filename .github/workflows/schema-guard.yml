@@ -31,11 +31,11 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci
-      # Fails on ESLint no-undef errors — the undefined-reference class
-      # (missing import / out-of-scope helper) that vite build misses and
-      # that only shows up as a runtime white-screen.
-      - name: No undefined references
-        run: bash scripts/check-no-undef.sh
+      # The whole of ESLint: any error fails the job, warnings do not. main is
+      # at 0 errors; this keeps it there. (no-undef, the white-screen class the
+      # job was first added for, is one of the errors.)
+      - name: Lint
+        run: npm run lint
 
   guard:
     runs-on: ubuntu-latest

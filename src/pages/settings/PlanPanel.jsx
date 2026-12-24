@@ -63,7 +63,7 @@ const NotRead = ({ what, onRetry, busy }) => (
 
 export default function PlanPanel() {
   const { currentTenant, reloadTenant } = useTenant();
-  const { userCount, maxUsers, invoiceCount, maxInvoices, userCountKnown, billCountKnown, loading, refetch } = usePlanLimits();
+  const { planLabel, userCount, maxUsers, invoiceCount, maxInvoices, userCountKnown, billCountKnown, loading, refetch } = usePlanLimits();
   const [retrying, setRetrying] = useState(false);
   const retry = async () => { setRetrying(true); try { await refetch(); } finally { setRetrying(false); } };
   const [upgrade, setUpgrade] = useState(false);
@@ -99,6 +99,19 @@ export default function PlanPanel() {
   };
   const paidUntil = currentTenant?.status !== 'TRIAL' ? shortDate(currentTenant?.plan_paid_until) : null;
   const plan = currentTenant?.plan || 'STARTER';
+  // Over a number (a plan that now includes less than the shop has): say what
+  // the plan includes and what the shop has. planLabel is the plan whose
+  // numbers these are.
+  const loginsOver = !loading && userCountKnown !== false && maxUsers > 0 && userCount > maxUsers;
+  const billsOver = !loading && billCountKnown !== false && maxInvoices > 0 && invoiceCount > maxInvoices;
+  const inr = (v) => Number(v).toLocaleString('en-IN');
+  const loginsHint = maxUsers === -1 ? 'This plan has no login limit.'
+    : loginsOver ? `${planLabel} includes ${maxUsers} login${maxUsers === 1 ? '' : 's'}. You have ${userCount}, and they keep working. Adding another needs a plan with more logins.`
+      : maxUsers > 0 ? `This plan allows ${maxUsers} login${maxUsers === 1 ? '' : 's'}.` : undefined;
+  const billsHint = !(maxInvoices > 0) ? undefined
+    : `${billsOver
+      ? `${planLabel} includes ${inr(maxInvoices)} bills a month. You have made ${inr(invoiceCount - maxInvoices)} more this month.`
+      : `This plan includes ${inr(maxInvoices)} bills a month.`} Counter bills and invoices both count.`;
   const daysLeft = trialDaysLeft(currentTenant?.trial_end_date);
 
   return (
@@ -128,12 +141,12 @@ export default function PlanPanel() {
               )}
             </FormRow>
           )}
-          <FormRow label="Logins used" hint={maxUsers === -1 ? 'This plan has no login limit.' : maxUsers > 0 ? `This plan allows ${maxUsers} login${maxUsers === 1 ? '' : 's'}.` : undefined} text>
+          <FormRow label="Logins used" hint={loginsHint} text>
             {loading ? '—' : userCountKnown === false
               ? <NotRead what="logins" onRetry={retry} busy={retrying} />
               : <Used label="Logins used" used={userCount} max={maxUsers} />}
           </FormRow>
-          <FormRow label="Bills this month" hint={maxInvoices > 0 ? `This plan includes ${maxInvoices.toLocaleString('en-IN')} bills a month. Counter bills and invoices both count.` : undefined} text>
+          <FormRow label="Bills this month" hint={billsHint} text>
             {loading ? '—' : !(maxInvoices > 0) ? 'This plan has no bill limit.' : billCountKnown === false
               ? <NotRead what="bills" onRetry={retry} busy={retrying} />
               : <Used label="Bills this month" used={invoiceCount} max={maxInvoices} />}

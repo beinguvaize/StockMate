@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { buildClientStatement, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
+import { shadowCustomerStatement } from '../lib/rustcore/statementShadow';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
@@ -271,6 +272,12 @@ const ClientSettlement = () => {
   // ── Period window, as before: a window plus a brought-forward row ──
   const rangeStart = useMemo(() => rangeStartFor(range, today), [range, today]);
   const win = useMemo(() => ledgerWindow(statementRows, rangeStart), [statementRows, rangeStart]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
+  const statementRead = !!client && !loading && historyLoaded && refundsLoaded;
+  useEffect(() => {
+    if (statementRead) shadowCustomerStatement(currentTenantId, { client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }, rangeStart, statementRows, win);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementRead, win]);
   const ledgerInRange = win.inRange;
   const ledgerHiddenBefore = win.hiddenBefore;
   const ledgerOpening = win.opening;

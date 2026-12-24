@@ -7,7 +7,7 @@ import { counterInvoiceGst } from '../counterInvoice';
 import {
   toCoreCounterInvoice, compareEstimateEdit, compareCounterInvoice, compareExpense, shadowEstimateEdit, shadowCounterInvoice, shadowExpense,
 } from './savedShadow';
-import { shadowEstimate } from './estimateShadow';
+import { shadowEstimate, packPriceOf } from './estimateShadow';
 import { shadowStats, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int, genPrice, genQty, genDiscount, genBill, genStage2, RATES, MODES } from './genBills';
 import * as core from './pkg/bookledger_core_wasm.js';
@@ -21,6 +21,8 @@ const of = (v) => { // a number as the text it is sent and stored as
   const [i, f = ''] = String(Number(v) || 0).split('.');
   return F(BigInt(i + f), 10n ** BigInt(f.length));
 };
+/** A document's price: the pack's price over its size when it was divided out of a pack. */
+const priceOf = (v) => { const p = packPriceOf(v); return p ? F(BigInt(p.paise), 100n * BigInt(p.per)) : of(v); };
 const add = (a, b) => F(a.n * b.d + b.n * a.d, a.d * b.d);
 const sub = (a, b) => add(a, F(-b.n, b.d));
 const mul = (a, b) => F(a.n * b.n, a.d * b.d);
@@ -55,6 +57,8 @@ function tally() {
       const k = c.status === 'different' ? c.cls : c.status;
       n[k] = (n[k] || 0) + 1;
       if (!c.core) { odd.push({ input, c }); return; }
+      // The core's one known miss (sameAnswer.test.js): a whole bill given away says -0.01, not 0.
+      if (k === 'whole-bill-discount-half-paisa') { expect([c.core.total, c.web.total, want.taxable]).toEqual([-1, 0, -1]); return; }
       if (Object.keys(want).some((f) => c.core[f] !== want[f])) coreWrong.push({ input, c, want });
       if (Object.keys(want).some((f) => c.web[f] !== want[f])) webWrong += 1;
       if (c.status === 'different' && !k.startsWith('float-half')) odd.push({ input, c });
@@ -114,7 +118,27 @@ describe('the invoice the counter writes', () => {
     }
     expect(t.coreWrong.slice(0, 2)).toEqual([]);
     expect(t.odd.slice(0, 2)).toEqual([]);
-    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2971, 'float-half-paisa': 29, webWrong: 29 });
+    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2967, 'float-half-paisa': 20, 'whole-bill-discount-half-paisa': 13, webWrong: 20 });
+  }, 60000);
+
+  it('a shop with no GST: 3,000 made-up bills, with and without a discount, whatever rate a product carries', () => {
+    const r = rng(20261229); const t = tally(); let minusOne = 0;
+    for (let i = 0; i < 3000; i += 1) {
+      const b = r() < 0.7 ? genBill(r) : genStage2(r);
+      const sale = { items: b.cart, discount: b.discount, gstAfterDiscount: pick(r, [true, false, undefined]) };
+      const c = compareCounterInvoice(core, sale, 'NONE', counterInvoiceGst(sale, { taxMode: 'NONE' }));
+      const goods = sum(b.cart.map((l) => mul(of(l.price), of(l.quantity))));
+      const left = sub(goods, F(BigInt(paisa(of(b.discount))), 100n));
+      const taxable = left.n > 0n ? paisa(left) : 0; // a discount of the whole bill, or more, leaves nothing
+      minusOne += c.web.total === -1;
+      t.add(c, { taxable, gst: 0, total: taxable, round_off: 0 }, sale);
+    }
+    expect(t.coreWrong.slice(0, 2)).toEqual([]);
+    expect(t.odd.slice(0, 2)).toEqual([]);
+    // The core is right on all. The web is a paisa off on goods that end in half a
+    // paisa. A bill given away whole is 0 in both.
+    expect(minusOne).toBe(0);
+    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2958, 'float-half-paisa': 42, webWrong: 42 });
   }, 60000);
 
   it('3,000 made-up bills of the old rule', () => {
@@ -123,12 +147,12 @@ describe('the invoice the counter writes', () => {
       const { cart } = r() < 0.7 ? genBill(r) : genStage2(r);
       const sale = { items: cart, discount: '' };
       const c = compareCounterInvoice(core, sale, 'EXCLUSIVE', counterInvoiceGst(sale));
-      const j = judge(cart.map((l) => ({ net: mul(of(l.price), of(l.quantity)), rate: l.taxRate })), 'INCLUSIVE');
+      const j = judge(cart.map((l) => ({ net: mul(priceOf(l.price), of(l.quantity)), rate: l.taxRate })), 'INCLUSIVE');
       t.add(c, { taxable: j.taxable, gst: j.gst, total: j.grand, round_off: j.round_off }, sale);
     }
     expect(t.coreWrong.slice(0, 2)).toEqual([]);
     expect(t.odd.slice(0, 2)).toEqual([]);
-    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2942, 'float-half-paisa': 55, 'float-half-rupee': 3, webWrong: 58 });
+    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2947, 'float-half-paisa': 53, webWrong: 53 });
   }, 60000);
 });
 

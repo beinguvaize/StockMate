@@ -13,6 +13,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
 import { withStatus } from '../lib/serverReach';
+import { billIdsToCheck, readVoidedBillIds } from '../lib/voidedBills';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
@@ -49,6 +50,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   // rows the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
   const [clientRefunds, setClientRefunds]     = useState([]);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
+  // Voided bills of OTHER days that today's cash rows belong to: a label only.
+  // Kept per shop and day, so an answer only ever lands on the day it was asked
+  // for: a late one cannot wipe the labels of the day now on screen.
+  const [voided, setVoided]                   = useState({});
   // Money rows of the days between the drawer's last count and selectedDate,
   // so a carried opening adds every one of them (not only days with a row).
   const [gap, setGap]                         = useState({});
@@ -150,6 +155,14 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setSaleReceipts(day.saleReceipts);
       setClientRefunds(day.clientRefunds);
       setGap(between);
+      // Not awaited: the page does not wait for a label.
+      // A failed one (null) leaves what is already known for the day.
+      const asked = billIdsToCheck(day.saleReceipts, day.sales);
+      if (asked.length) {
+        readVoidedBillIds(supabase, tenantId, asked).then((ids) => {
+          if (ids) setVoided((v) => ({ ...v, [`${tenantId}|${selectedDate}`]: ids }));
+        });
+      }
       const readErr = bookError.current || day.error || between.error || null;
       setError(readErr ? (readErr.message || String(readErr)) : null);
     } catch (err) {
@@ -195,6 +208,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
   return {
     sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
+    voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,
     refetch: fetchDay,

@@ -6,7 +6,8 @@
  *                    edited (lib/estimateEdit), against estimate.rs
  *   counter-invoice  the GST invoice the counter writes when the server did not
  *                    (lib/counterInvoice), against the bill rule for a bill with
- *                    GST after the discount, and estimate.rs for any other
+ *                    GST after the discount and in a shop with no GST, and
+ *                    estimate.rs for any other
  *   expense          the GST inside an expense's amount (ExpenseForm), against
  *                    estimate.rs with one line and prices that hold the GST
  *
@@ -58,11 +59,11 @@ export function shadowEstimateEdit(tenantId, lines, basis, edit, deps = {}) {
 
 // ── The counter's GST invoice ───────────────────────────────────────────────
 
-/** The bill as the core takes it: { bill } (GST after the discount), { est } (any other) or { skip }. */
+/** The bill as the core takes it: { bill } (GST after the discount, or no GST), { est } (any other) or { skip }. */
 export function toCoreCounterInvoice(sale, taxMode = 'EXCLUSIVE') {
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   const items = Array.isArray(sale?.items) ? sale.items : [];
-  if (sale?.gstAfterDiscount === true && mode !== 'NONE') {
+  if (sale?.gstAfterDiscount === true || mode === 'NONE') {
     return toCoreBill(items.map((i) => ({ price: i?.price, quantity: i?.quantity, taxRate: i?.taxRate || 0 })), { taxMode: mode, discount: sale.discount });
   }
   // The invoice reads these prices as holding their GST, whatever the shop's mode.
@@ -77,10 +78,14 @@ export function compareCounterInvoice(core, sale, taxMode, gst) {
   const ans = mapped.bill ? coreAnswer(core, mapped.bill) : documentFigures(core, mapped.est);
   if (!ans.figures) return { status: 'core-error', error: ans.error };
   const f = ans.figures;
+  // With no GST the core names no taxable value: it is the total.
+  const taxable = f.taxable ?? f.total;
   const rust = mapped.bill
-    ? { taxable: f.taxable, gst: f.gst, total: f.taxable + f.gst, round_off: 0 }
+    ? { taxable, gst: f.gst, total: taxable + f.gst, round_off: 0 }
     : { taxable: f.taxable, gst: f.gst, total: f.grand, round_off: f.round_off };
   return outcome(web, rust, (fields) => {
+    // The whole bill given away: the core can say -0.01 where the invoice, like the till, says 0.
+    if (mapped.bill && rust.total < 0 && web.total === 0) return 'whole-bill-discount-half-paisa';
     // Taxable value and GST each half a paisa off: their sum can be two paise off.
     if (mapped.bill) return fields.every((k) => Math.abs(web[k] - rust[k]) <= (k === 'total' ? 2 : 1)) ? 'float-half-paisa' : 'unexplained';
     return classOf(fields, web, rust);
