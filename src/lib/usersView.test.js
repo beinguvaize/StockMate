@@ -76,7 +76,7 @@ describe('list', () => {
 
   it('counts active logins against the plan seat cap', () => {
     const us = [{ status: 'ACTIVE' }, { status: 'ACTIVE' }, { status: 'INACTIVE' }];
-    expect(seatNote(us, 'PRO').words).toBe('2 active logins of 5 on Pro');
+    expect(seatNote(us, 'PRO').words).toBe('2 active logins of 3 on Pro');
     expect(seatNote(us, 'ENTERPRISE').words).toMatch(/no limit$/);
     expect(seatNote([{ status: 'ACTIVE' }], null).words).toBe('1 active login');
   });

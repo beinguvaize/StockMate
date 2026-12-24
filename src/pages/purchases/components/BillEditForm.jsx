@@ -8,6 +8,7 @@ import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import { gstFieldsShown, buildPurchaseBill, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
 import { billMissingGst, lineHasGst } from '../../../lib/bills';
 import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NewBadge } from './PurchaseGstParts';
@@ -186,6 +187,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const save = () => {
     setPriceFlags(null);
     const b = billFor(lines);
+    shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, b);
     const anyRoundOffBefore = lines.some((l) => l.hadRoundOff);
     onSave({
       billId: bill.bill_id || bill.id,
