@@ -695,6 +695,8 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::Return);
     c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
     d.key(SK::F10);
+    // the copy is made after the clock of this test stood still
+    d.clock.set(Stamp::from_unix(unix + 120, 330));
     let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
     c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
     let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
