@@ -219,6 +219,10 @@ is "5. other money does not matter" "$(page 2026-02-13) $(page 2026-02-12)" "$P 
 q "INSERT INTO expenses (id, tenant_id, date, amount) VALUES ('E5', $T, '2026-02-11', 10)"
 is "5. an opened day has its own entries only" "$(page 2026-02-13)" "$P"
 refused "$(close 2026-02-12 g1 50 50 50 "$R")" DAY_CHANGED
+# nobody had opened it and the page showed 40 carried; another device then opens it, also with 40
+P=$(page 2026-02-11);  opening 2026-02-11 g3 40;  B=$(snap)
+refused "$(close 2026-02-11 g4 40 30 30 "$P")" DAY_CHANGED
+is "5. nothing written (opened meanwhile)" "$(snap)" "$B"
 is "5. a day nobody opened, read again" "$(close 2026-02-12 g2 40 40 40 "$(page 2026-02-12)") $(day 2026-02-12)" "difference none 40|40|t|40|0"
 # a count saved earlier, and a close that sends none
 for d in 15 16 17; do opening "2026-02-$d" "k$d" 500;  as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-$d', 'n$d', p_opening => 500, p_closing => 500, p_physical => 510)" > /dev/null; done

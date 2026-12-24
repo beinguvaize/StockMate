@@ -56,8 +56,9 @@
 SET LOCAL lock_timeout = '10s';
 
 -- What a day's cash figures are made of, as one short text: it is another one as soon as
--- a row is added, removed or changed. A day nobody opened starts from the last closed day
--- and every day since, so those days are in it too.
+-- a row is added, removed or changed. The opening the page read is in it, or that there was
+-- none: the page then shows one carried from the last closed day over every day since, so
+-- that closing and those days are in it too.
 CREATE OR REPLACE FUNCTION public.day_book_stamp(
   p_tenant_id   uuid,
   p_date        date,
@@ -73,16 +74,25 @@ DECLARE
   v_loc  uuid := COALESCE(p_location_id, '00000000-0000-0000-0000-000000000000');
   v_to   text := to_char(p_date, 'YYYY-MM-DD');
   v_from text := v_to;
+  v_open boolean := COALESCE(p_opened, EXISTS (SELECT 1 FROM public.day_book
+        WHERE tenant_id = p_tenant_id AND date = to_char(p_date, 'YYYY-MM-DD') AND location_id = v_loc AND deleted_at IS NULL));
+  v_last public.day_book;
 BEGIN
   IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied' USING ERRCODE = '42501';
   END IF;
-  IF NOT COALESCE(p_opened, EXISTS (SELECT 1 FROM public.day_book
-        WHERE tenant_id = p_tenant_id AND date = v_to AND location_id = v_loc AND deleted_at IS NULL)) THEN
-    SELECT COALESCE(to_char(max(date)::date + 1, 'YYYY-MM-DD'), v_to) INTO v_from FROM public.day_book
-     WHERE tenant_id = p_tenant_id AND location_id = v_loc AND date < v_to AND is_closed AND deleted_at IS NULL;
+  IF NOT v_open THEN
+    SELECT * INTO v_last FROM public.day_book
+     WHERE tenant_id = p_tenant_id AND location_id = v_loc AND date < v_to AND is_closed AND deleted_at IS NULL
+     ORDER BY date DESC LIMIT 1;
+    v_from := COALESCE(to_char(v_last.date::date + 1, 'YYYY-MM-DD'), v_to);
   END IF;
-  RETURN (SELECT md5(COALESCE(string_agg(x, E'\n' ORDER BY x COLLATE "C"), '')) FROM (
+  RETURN (SELECT md5(string_agg(x, E'\n' ORDER BY x COLLATE "C")) FROM (
+    SELECT CASE WHEN v_open
+             THEN (SELECT jsonb_build_array('opened', opening_balance)::text FROM public.day_book
+                    WHERE tenant_id = p_tenant_id AND date = v_to AND location_id = v_loc)
+             ELSE jsonb_build_array('not opened', v_last.id, v_last.closing_balance, v_last.physical_cash)::text END
+    UNION ALL
     SELECT jsonb_build_array('sale', id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", location_id)::text
       FROM public.sales WHERE tenant_id = p_tenant_id AND date BETWEEN v_from AND v_to AND deleted_at IS NULL
     UNION ALL
