@@ -208,7 +208,7 @@ component RefusedCard inherits Box {
         }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: @tr("Try again"); key: root.cur ? "F10" : ""; kind: root.cur ? 2 : 1; size: 1; clicked => { S.pick("sync-again", root.r.seq); } }
+            Btn { text: @tr("Try again"); key: root.cur ? "F10" : ""; kind: root.cur ? 2 : 1; size: 1; disabled: S.sy-line == 4; clicked => { S.pick("sync-again", root.r.seq); } }
             // the server's own words, not translated
             UiText {
                 horizontal-stretch: 1;

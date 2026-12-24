@@ -496,8 +496,8 @@ pub struct NetView {
     pub read_problem: String,
     /// The sending stands still for a reason that trying again does not put right.
     pub stopped: String,
-    /// When it tries again by itself, 0 = nothing failed.
-    pub next_try_unix: i64,
+    /// When it tries again by itself. None: nothing failed.
+    pub next_try: Option<std::time::Instant>,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -1239,7 +1239,7 @@ impl Till {
         }
         if m.ctrl && m.shift && is_char(&k, "r") {
             // the owner has the refused items sent again (contract: only when asked)
-            if self.may_send_again() && self.store.waiting().refused > 0 {
+            if self.may_send_again() && self.can_send_again() && self.store.waiting().refused > 0 {
                 self.retry_refused = true;
                 self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
             }

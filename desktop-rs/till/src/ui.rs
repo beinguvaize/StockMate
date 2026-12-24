@@ -953,7 +953,7 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
             MomentRow { when, day, mon, min }
         })
     };
-    s.set_sy_next(when(Some(net.next_try_unix)));
+    s.set_sy_next(when(t.next_try_unix()));
     s.set_sy_tab(t.sy_tab as i32);
     let page = t.centre();
     s.set_sy_unread(page.as_ref().err().map(crate::app::not_saved_reason).unwrap_or_default().into());
@@ -1069,6 +1069,8 @@ pub struct Ui {
     pub sync: Option<crate::sync::SyncHandle>,
     sync_timer: slint::Timer,
     sync_seq: Cell<u64>,
+    /// The minute the sync centre was looked at last, 0 = it is not on the screen.
+    centre_minute: Cell<i64>,
     /// The daily backup (None: tests, screenshots, the blocked screen).
     pub backups: Option<Rc<Backups>>,
     backup_timer: slint::Timer,
@@ -1165,10 +1167,19 @@ impl Ui {
 
     /// Copies the daily backup's state in; redraws if it changed.
     pub fn poll_sync(self: &Rc<Self>) {
-        let Some(st) = self.sync.as_ref().map(|h| h.status()) else { return };
-        if st.seq == self.sync_seq.get() {
+        let minute = {
+            let t = self.till.borrow();
+            if t.screen == Screen::SyncCentre { t.clock.now().unix.div_euclid(60) } else { 0 }
+        };
+        // its times are beside today's, and the next try follows the PC's clock when that is set
+        let later = self.centre_minute.replace(minute) != minute && minute != 0;
+        let news = self.sync.as_ref().map(|h| h.status()).filter(|st| st.seq != self.sync_seq.get());
+        let Some(st) = news else {
+            if later {
+                self.after();
+            }
             return;
-        }
+        };
         self.sync_seq.set(st.seq);
         self.till.borrow_mut().set_net(NetView {
             phase: st.phase,
@@ -1184,7 +1195,7 @@ impl Ui {
             confirming: st.confirming,
             pulls: st.pulls,
             stopped: st.stopped,
-            next_try_unix: st.next_try_unix,
+            next_try: st.next_try,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
         self.after();
@@ -1328,6 +1339,7 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
         sync,
         sync_timer: slint::Timer::default(),
         sync_seq: Cell::new(u64::MAX),
+        centre_minute: Cell::new(0),
         backups,
         backup_timer: slint::Timer::default(),
         print_timer: slint::Timer::default(),

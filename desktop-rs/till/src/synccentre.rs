@@ -50,6 +50,17 @@ impl Till {
         self.net.is_some() && self.cashier.is_some() && here && self.dialog == Dialog::None && self.qty_edit.is_none()
     }
 
+    /// Not while the server has ended this PC's sign-in: nothing goes until somebody signs in (F8).
+    pub(super) fn can_send_again(&self) -> bool {
+        self.net.as_ref().is_some_and(|n| n.line() != Line::SignedOut)
+    }
+
+    /// The next try by itself, by the PC's clock as it is now.
+    pub fn next_try_unix(&self) -> Option<i64> {
+        let left = self.net.as_ref()?.next_try?.saturating_duration_since(std::time::Instant::now());
+        Some(self.clock.now().unix + (left.as_secs_f64().round() as i64))
+    }
+
     /// Not from the sign-in screen: the list names customers and amounts, so somebody has to be
     /// signed in.
     pub(super) fn open_centre(&mut self) {
@@ -105,7 +116,7 @@ impl Till {
             }
             Key::Up => self.centre_move(-1),
             Key::Down => self.centre_move(1),
-            Key::F(10) if self.sy_tab == SendTab::Refused => {
+            Key::F(10) if self.sy_tab == SendTab::Refused && self.can_send_again() => {
                 if self.centre().is_ok_and(|c| self.centre_row(&c.rows).is_some()) {
                     self.retry_one = self.sy_seq;
                     self.show_toast(Toast::Msg(Msg::RetryOne, String::new()));

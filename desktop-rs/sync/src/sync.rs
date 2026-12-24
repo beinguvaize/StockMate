@@ -169,8 +169,9 @@ pub struct SyncStatus {
     pub confirming: bool,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
-    /// When it tries again by itself after a failure, 0 = nothing failed.
-    pub next_try_unix: i64,
+    /// When it tries again by itself after a failure. Not a time of day: the PC's clock may be set
+    /// meanwhile, and the wait does not follow it.
+    pub next_try: Option<Instant>,
     /// The thread has read the file (the fields below mean something).
     pub ready: bool,
     /// This file is linked to a shop.
@@ -451,9 +452,9 @@ impl Worker {
                 Burst::Stop(_) => w.spec.knobs.backoff_max,
                 Burst::SignedOut(_) => continue,
             };
-            let next = if matches!(outcome, Burst::Done) { 0 } else { now_unix() + delay.as_secs() as i64 };
-            if w.st.lock().is_ok_and(|s| s.next_try_unix != next) {
-                set(&w.st, |s| s.next_try_unix = next);
+            let next = (!matches!(outcome, Burst::Done)).then(|| Instant::now() + delay);
+            if w.st.lock().is_ok_and(|s| s.next_try != next) {
+                set(&w.st, |s| s.next_try = next);
             }
             // While the server cannot be reached, look for the network coming back.
             let reach = matches!(outcome, Burst::Offline(_));

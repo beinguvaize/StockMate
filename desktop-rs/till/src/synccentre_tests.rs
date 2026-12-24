@@ -163,6 +163,42 @@ fn all_are_sent_again_only_when_somebody_is_signed_in() {
     assert_eq!((t.screen, all(&mut t)), (Screen::SignIn, (false, false)));
 }
 
+/// The server has ended this PC's sign-in: nothing can go, so nothing says that it goes.
+#[test]
+fn nothing_is_sent_again_while_the_server_has_signed_this_pc_out() {
+    let mut t = till();
+    open_page(&mut t);
+    for (phase, goes) in [(Phase::SignedOut, false), (Phase::LinkRefused, false), (Phase::Linked, true)] {
+        t.set_net(NetView { phase, ..linked() });
+        t.toast = None;
+        press(&mut t, Key::F(10));
+        assert_eq!((t.retry_one.take().is_some(), t.toast.is_some()), (goes, goes), "F10 {phase:?}");
+        t.pick("sync-again", t.sy_seq.unwrap() as usize);
+        assert_eq!(t.retry_one.take().is_some(), goes, "a click {phase:?}");
+        t.toast = None;
+        t.key(Key::Char("R".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+        assert_eq!((std::mem::take(&mut t.retry_refused), t.toast.is_some()), (goes, goes), "Ctrl Shift R {phase:?}");
+    }
+}
+
+#[test]
+fn the_next_try_follows_the_clock_of_the_pc() {
+    let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 24, 10, 52, 330)));
+    let mut t = Till::new(Box::new(shop(true)), clock.clone(), INR, GST);
+    t.net = Some(linked());
+    assert_eq!(t.next_try_unix(), None);
+    let now = std::time::Instant::now();
+    t.net = Some(NetView { next_try: Some(now + std::time::Duration::from_secs(600)), ..linked() });
+    for at in [Stamp::civil(2026, 12, 24, 10, 52, 330), Stamp::civil(2026, 12, 25, 3, 0, 330), Stamp::civil(2026, 12, 24, 8, 0, 330)] {
+        clock.set(at);
+        let left = t.next_try_unix().unwrap() - at.unix;
+        assert!((590..=600).contains(&left), "{left}");
+    }
+    // it is due: now, never a time that is past
+    t.net = Some(NetView { next_try: Some(now), ..linked() });
+    assert_eq!(t.next_try_unix(), Some(t.clock.now().unix));
+}
+
 #[test]
 fn f5_asks_the_server_now() {
     let mut t = till();

@@ -96,7 +96,8 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     };
     let net = |d: &Driver, v: NetView| d.h.till.borrow_mut().set_net(v);
     let good = NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() };
-    let next = Stamp::civil(2026, 12, 24, 10, 56, 330).unix;
+    // four minutes from now: 10:56
+    let next = || Some(std::time::Instant::now() + std::time::Duration::from_secs(290));
     let begin = |s: SqlStore| {
         let d = start(Box::new(s), clock());
         net(&d, good.clone());
@@ -113,11 +114,18 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     look(&mut d, "01-waiting");
     net(&d, NetView { sending: Some((1, 25)), ..good.clone() });
     look(&mut d, "02-sending");
-    net(&d, NetView { online: false, error: "could not connect".into(), next_try_unix: next, ..good.clone() });
+    net(&d, NetView { online: false, error: "could not connect".into(), next_try: next(), ..good.clone() });
     look(&mut d, "03-no-contact");
-    net(&d, NetView { error: "HTTP 503: upstream connect error or disconnect/reset before headers".into(), next_try_unix: next, ..good.clone() });
+    let shown = |d: &Driver| (d.s().get_sy_next().when, d.s().get_sy_next().min);
+    let before = shown(&d);
+    d.clock.set(Stamp::civil(2026, 12, 24, 12, 52, 330));
+    d.h.poll_sync();
+    let after = shown(&d);
+    d.clock.set(Stamp::civil(2026, 12, 24, 10, 52, 330));
+    check("the PC's clock is set two hours on: so is the time of the next try", before == (0, 10 * 60 + 56) && after == (0, 12 * 60 + 56), format!("{before:?} {after:?}"));
+    net(&d, NetView { error: "HTTP 503: upstream connect error or disconnect/reset before headers".into(), next_try: next(), ..good.clone() });
     look(&mut d, "04-busy");
-    net(&d, NetView { error: "till_sale: Access denied".into(), stopped: "till_sale: Access denied".into(), next_try_unix: next, ..good.clone() });
+    net(&d, NetView { error: "till_sale: Access denied".into(), stopped: "till_sale: Access denied".into(), next_try: next(), ..good.clone() });
     look(&mut d, "05-stopped");
     net(&d, NetView { phase: Phase::SignedOut, ..good.clone() });
     look(&mut d, "06-signed-out");
@@ -131,6 +139,9 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     look(&mut d, "09-refused");
     d.key(SK::DownArrow);
     look(&mut d, "10-refused-the-second");
+    net(&d, NetView { phase: Phase::SignedOut, ..good.clone() });
+    look(&mut d, "10-refused-and-signed-out");
+    net(&d, good.clone());
     d.key(SK::F2);
     look(&mut d, "11-held-back");
     d.h.till.borrow_mut().set_backup(BackupView { at: crate::autobackup::DEFAULT_AT, alarm: true, ..Default::default() });
