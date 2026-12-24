@@ -421,3 +421,61 @@ fn a_printer_is_kept_only_after_a_test_and_what_was_left_can_be_chosen_at_the_en
     drop(t);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The setup was closed on the PINs' page, and the network part does not start: the page for the
+/// password says so. It took the password before, and nothing came of it.
+#[test]
+fn no_password_is_asked_for_that_nobody_can_check() {
+    let mut t = open(Box::new(store()));
+    t.set_net(new_pc());
+    t.set_net(signed_in("u1"));
+    press(&mut t, Key::F(10));
+    assert_eq!(at(&t), (Some(Step::Pins), Screen::People));
+    let mut t = again(t);
+    t.set_net(NetView { phase: Phase::Failed, error: "no credential store".into(), ..Default::default() });
+    assert_eq!((at(&t), t.sign_in_dead(), t.never_linked_and_dead()), ((Some(Step::Pins), Screen::ShopSignIn), true, false));
+    assert!(t.toast.is_none(), "the page says it already");
+    typ(&mut t, "a@b.example");
+    press(&mut t, Key::Enter);
+    typ(&mut t, "secret");
+    press(&mut t, Key::Enter);
+    assert!(t.si_email.is_empty() && t.si_password.is_empty() && t.si_submit.is_none());
+    // it starts again: the password as always
+    let mut t = again(t);
+    t.set_net(linked(1));
+    assert_eq!((at(&t), t.sign_in_dead()), ((Some(Step::Pins), Screen::ShopSignIn), false));
+}
+
+/// Like a scanner: `gap` ms from one key to the next, Enter too.
+fn scan(t: &mut Till, now: &std::rc::Rc<std::cell::Cell<u64>>, code: &str, gap: u64) {
+    now.set(now.get() + 1000);
+    for c in code.chars() {
+        typ(t, &c.to_string());
+        now.set(now.get() + gap);
+    }
+    press(t, Key::Enter);
+}
+
+#[test]
+fn a_barcode_as_short_as_a_pin_sets_none() {
+    let mut t = open(Box::new(store()));
+    let now = std::rc::Rc::new(std::cell::Cell::new(0));
+    let c = now.clone();
+    t.key_time = Some(Box::new(move || std::time::Duration::from_millis(c.get())));
+    t.set_net(new_pc());
+    t.set_net(signed_in("u1"));
+    press(&mut t, Key::F(10));
+    press(&mut t, Key::Enter);
+    for gap in [0, 8, 30] {
+        for _ in 0..2 {
+            scan(&mut t, &now, "96385074", gap);
+            assert_eq!(t.msg.0, Msg::PinScanned);
+            let f = t.staff.form.as_ref().unwrap();
+            assert_eq!((f.new.as_str(), f.field, t.cashiers.len()), ("", 1, 0));
+        }
+    }
+    // a quick hand
+    scan(&mut t, &now, "96385074", 70);
+    scan(&mut t, &now, "96385074", 70);
+    assert_eq!(t.cashiers.len(), 1, "{:?}", t.msg);
+}

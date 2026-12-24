@@ -21,6 +21,8 @@ pub struct BackupView {
     /// A place is chosen.
     pub chosen: bool,
     pub running: bool,
+    /// How often one ended: see [`crate::autobackup::Status`].
+    pub ended: u64,
     /// When there was last a good copy that held everything.
     pub done: Option<i64>,
     /// The last try failed.
@@ -130,7 +132,7 @@ impl Backups {
             }
             // one place: choosing another drive takes the place of the first
             Ok(a) => if let Some(s) = a.status().into_iter().next() {
-                v.running = s.running;
+                (v.running, v.ended) = (s.running, s.ended);
                 v.done = s.done.map(|d| d.unix);
                 v.fail = s.last.and_then(Result::err);
                 v.good = s.good.map(|g| g.made);
