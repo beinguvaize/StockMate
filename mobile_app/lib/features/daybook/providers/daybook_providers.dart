@@ -33,16 +33,30 @@ final dayLedgerProvider = FutureProvider.autoDispose
   );
 });
 
+/// A write refused because the day is already closed.
+class DayAlreadyClosed implements Exception {
+  const DayAlreadyClosed();
+  @override
+  String toString() => 'This day is already closed. Nothing was changed.';
+}
+
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
 
   DaybookRepository get _repo => ref.read(daybookRepositoryProvider);
 
+  /// The server's row for [date] before a write on it; a closed day is never
+  /// written again. A read that fails stops the write.
+  Future<DayBookRecord?> _openRow(String tenantId, String date) async {
+    final row = await _repo.readDay(tenantId, date);
+    if (row?.isClosed ?? false) throw const DayAlreadyClosed();
+    return row;
+  }
+
   Future<void> saveOpening({required String date, required double amount}) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     await _repo.upsertDayBook(
       tenantId: ctx.tenantId, date: date, existingId: existing?.id,
       payload: {'opening_balance': amount},
@@ -56,8 +70,7 @@ class DaybookMutations extends AsyncNotifier<void> {
   }) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     final variance = ((physical - closingBal) * 100).round() / 100.0;
     await _repo.upsertDayBook(
       tenantId: ctx.tenantId, date: date, existingId: existing?.id,
@@ -75,8 +88,7 @@ class DaybookMutations extends AsyncNotifier<void> {
   }) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     final payload = <String, dynamic>{
       'opening_balance': ledger.openingBal,
       'closing_balance': ledger.closingBal,
