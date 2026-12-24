@@ -6,6 +6,7 @@ import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
 import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
+import { BackupScreen } from "backups.slint";
 import { ReturnScreen, ReturnConfirmDialog } from "returnmode.slint";
 import { RcptWords } from "receipt.slint";
 import { PayWords } from "paypanel.slint";
@@ -124,6 +125,7 @@ export component TillWindow inherits Window {
                     if S.screen == 3: CloseShiftScreen { }
                     if S.screen == 4: BlockedScreen { }
                     if S.screen == 5: ShopSignInScreen { }
+                    if S.screen == 6: BackupScreen { }
                     if S.screen == 7: PeopleScreen { }
                 }
             }
