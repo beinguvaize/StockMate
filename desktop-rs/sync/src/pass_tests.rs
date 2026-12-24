@@ -55,6 +55,7 @@ struct Pc {
     key: Ed25519KeyPair,
     clock: i64,
     up: Duration,
+    this_pc: i64,
     dir: std::path::PathBuf,
 }
 
@@ -73,8 +74,8 @@ fn pc(name: &str) -> Pc {
     s.conn().pragma_update(None, "synchronous", "OFF").unwrap();
     let (key, public) = key(1);
     let beside = Beside::default();
-    let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D);
-    Pc { s, beside, k, public, key, clock: NOW, up: Duration::ZERO, dir }
+    let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D, 1);
+    Pc { s, beside, k, public, key, clock: NOW, up: Duration::ZERO, this_pc: 1, dir }
 }
 
 impl Pc {
@@ -101,7 +102,7 @@ impl Pc {
     }
     fn opened(&mut self, clock: i64) {
         self.clock += clock;
-        self.k = Keeper::open(&self.s, Box::new(self.beside.clone()), &[("k1", &self.public)], T, D);
+        self.k = Keeper::open(&self.s, Box::new(self.beside.clone()), &[("k1", &self.public)], T, D, self.this_pc);
         self.k.tick(&mut self.s, self.clock, self.up);
     }
     fn at(&self) -> Standing {
@@ -274,7 +275,7 @@ fn an_old_copy_of_the_file_brings_no_old_time() {
     assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY });
     // what another file on this PC wrote there says nothing about this one
     p.off(25 * DAY);
-    p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW, Duration::ZERO).write())).unwrap();
+    p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW, Duration::ZERO, 1).write())).unwrap();
     p.off(0);
     assert_eq!(p.days(), 5);
     assert_eq!(p.k.problem, None);
@@ -288,7 +289,7 @@ fn an_edited_note_is_refused() {
     p.off(25 * DAY);
     let ours = p.beside.load().unwrap().unwrap();
     let words: Vec<&str> = ours.split(' ').collect();
-    let forged = Times::at_contact(NOW + 25 * DAY, NOW, Duration::ZERO).write();
+    let forged = Times::at_contact(NOW + 25 * DAY, NOW, Duration::ZERO, 1).write();
     let another = hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]);
     let edited = [
         format!("{T} {D} {forged}"),
@@ -311,7 +312,7 @@ fn an_edited_note_is_refused() {
     p.off(0);
     assert_eq!(p.k.problem, None);
     // the true note still brings the time back when the file is an old one
-    p.s.set_setting(TIMES, &Times::at_contact(NOW, NOW, Duration::ZERO).write()).unwrap();
+    p.s.set_setting(TIMES, &Times::at_contact(NOW, NOW, Duration::ZERO, 1).write()).unwrap();
     p.off(-25 * DAY);
     assert!(matches!(p.at(), Standing::ClockBehind { .. }));
     // and the key of the seal is not in the note
@@ -327,7 +328,7 @@ fn kill_dir() -> Option<std::path::PathBuf> {
 fn kill_keeper(dir: &std::path::Path) -> (SqlStore, Keeper, Ed25519KeyPair) {
     let s = crate::secure::open_till_store(dir, &crate::synccheck::key_source(dir), 0).unwrap();
     let (key, public) = key(1);
-    let k = Keeper::open(&s, Box::new(crate::auth::FileSecret(dir.join("beside"))), &[("k1", &public)], T, D);
+    let k = Keeper::open(&s, Box::new(crate::auth::FileSecret(dir.join("beside"))), &[("k1", &public)], T, D, 1);
     (s, k, key)
 }
 
@@ -556,5 +557,80 @@ fn whatever_is_done_with_the_clock() {
                 assert_eq!(p.at().may_write(AFTER_END), left > 0, "{:?} with {left} s left", p.at());
             }
         }
+    }
+}
+
+/// Somebody puts a wrong clock right by hand, a little slow or fast. It is seen, whether the PC was
+/// shut down, asleep or on (the second Tester of #600: two seconds slow stopped the shop for good).
+#[test]
+fn a_clock_put_right_by_hand_need_not_be_exact() {
+    for wrong in [12 * 3600, 30 * DAY, -8 * DAY, -30 * DAY] {
+        for pc_was in ["shut down", "asleep", "on"] {
+            for off_by in [-300, -2, 0, 60] {
+                let mut p = pc("byhand");
+                p.clock += wrong;
+                p.up = Duration::from_secs(5000);
+                p.contact(NOW, 30);
+                p.run(3600);
+                let corrected = off_by - wrong;
+                match pc_was {
+                    "shut down" => p.off(2 * DAY + corrected),
+                    "asleep" => p.closed(2 * DAY, 2 * DAY + corrected),
+                    _ => {
+                        p.run(2 * DAY);
+                        p.clock += corrected;
+                        p.run(60);
+                    }
+                }
+                let what = format!("{wrong} s wrong, PC {pc_was}, put right {off_by} s off");
+                // up to half a day more: 12 hours ahead and shut down may as well be a clock that is
+                // still ahead, and the shorter time counts
+                let near = |days: i64| (days..=days + 1).contains(&p.days());
+                assert!(near(28), "{what}: {:?}", p.at());
+                for _ in 0..5 {
+                    p.closed(DAY, DAY);
+                }
+                assert!((23..=24).contains(&p.days()), "{what}, five days on: {:?}", p.at());
+            }
+        }
+    }
+}
+
+/// The other way round: a clock that stays wrong, and goes a little wrong in its sleep, is not
+/// taken for one that was put right. That would cost a shop with a clock a year ahead its pass.
+#[test]
+fn a_clock_that_drifts_is_not_put_right() {
+    for wrong in [365 * DAY, 12 * 3600, -30 * DAY] {
+        let mut p = pc("drifts");
+        p.clock += wrong;
+        p.contact(NOW, 30);
+        p.run(3600);
+        for _ in 0..10 {
+            p.closed(DAY, DAY - 3);
+        }
+        assert_eq!(p.days(), 20, "{wrong}");
+    }
+}
+
+/// The data of a broken PC goes on another one, which has been on for 40 days: they are not days of
+/// the pass. There the counting begins, and goes on with that PC's counter.
+#[test]
+fn another_pcs_counter_is_not_time() {
+    for note in [true, false] {
+        let mut p = pc("moved");
+        p.up = Duration::from_secs(5 * 3600);
+        p.contact(NOW, 30);
+        p.run(3600);
+        if !note {
+            p.beside.clear().unwrap();
+        }
+        p.this_pc = 2;
+        p.up = Duration::from_secs(40 * DAY as u64);
+        p.opened(DAY);
+        assert_eq!((p.days(), p.k.times.unwrap().ran), (29, 3600));
+        // asleep there with the clock standing still: seen
+        p.closed(2 * DAY, 0);
+        assert_eq!(p.k.times.unwrap().ran, 2 * DAY + 3600);
+        assert_eq!(p.at(), Standing::ClockBehind { secs: DAY });
     }
 }
