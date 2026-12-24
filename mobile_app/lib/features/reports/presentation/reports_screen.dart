@@ -289,7 +289,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         icon: BlIcons.lock,
                         title: 'Upgrade required',
                         message:
-                            'Reports are available on the PRO plan and above.',
+                            'Reports are available on the Growth plan and above.',
                       ),
                     );
                   }
