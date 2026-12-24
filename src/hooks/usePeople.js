@@ -3,8 +3,8 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
-import { mayHaveCommitted, withStatus } from '../lib/serverReach';
-import { readBackInto, byName } from '../lib/recordMerge';
+import { classifyWrite, mayHaveCommitted, withStatus } from '../lib/serverReach';
+import { readBackInto, mergeRecords, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { generateUUID } from '../lib/utils';
@@ -12,8 +12,12 @@ import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
+import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment } from '../lib/clientPaymentCheck';
+import { keepSending } from '../lib/unsurePayments';
 
 const EMPTY = Object.freeze([]);
+// A balance that could not be read after a payment is asked for again this often.
+const BALANCE_RETRY_MS = 20_000;
 const alive = (r) => !r.deleted_at;
 
 const DEFAULT_PERMISSIONS = {
@@ -140,6 +144,46 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     compare: byName, cache: { put: upsertCachedRows, remove: removeCachedRows },
     onFail: fetchPeopleData,
   });
+
+  // After a payment: that client's row, from the server. When the read fails the
+  // payment still stands, so the row is asked for again -- every 20 s, when the
+  // tab comes back into view and when the connection returns -- until it lands.
+  const staleBalances = useRef(new Set());
+  const retryTimer = useRef(null);
+  const refreshBalance = async (id, { first = false } = {}) => {
+    const asked = tenantId;
+    const res = await readBackInto({
+      client: supabase, table: 'clients', tenantId, ids: [id],
+      setRows: (fn) => { if (tenantRef.current === asked) setClients(fn); },
+      prepare: (rows) => normalizeNumericRows(rows, CLIENT_NUMERIC),
+      compare: byName, cache: { put: upsertCachedRows, remove: removeCachedRows },
+    });
+    if (tenantRef.current !== asked) return;
+    if (res.ok) {
+      // The server answers again: the other rows still owed a read, too.
+      if (staleBalances.current.delete(id) || first) retryRef.current();
+    } else {
+      staleBalances.current.add(id);
+      clearTimeout(retryTimer.current);
+      if (retryTimer.current !== false) retryTimer.current = setTimeout(() => retryRef.current(), BALANCE_RETRY_MS);
+    }
+  };
+  const retryRef = useRef(null);
+  retryRef.current = () => { for (const id of [...staleBalances.current]) refreshBalance(id); };
+  useEffect(() => {
+    retryTimer.current = null;
+    const stale = staleBalances.current;
+    const again = () => { if (document.visibilityState !== 'hidden') retryRef.current(); };
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('online', again);
+    return () => {
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('online', again);
+      clearTimeout(retryTimer.current);
+      retryTimer.current = false;      // gone: no new timer from a read still out
+      stale.clear();
+    };
+  }, [tenantId]);
 
   const addSupplier = async (rawSupplier) => {
     const supplier = caseRow(rawSupplier, NAME_FIELDS.suppliers);
@@ -431,6 +475,10 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
       if (paymentGate.held) return heldResult(paymentGate);
+      // Looked up now, not when the form opened: another tab may have left a
+      // payment to this client in doubt since. Nothing is sent until it is checked.
+      const inDoubt = unsurePayment(tenantId, clientId);
+      if (inDoubt) return { success: false, error: inDoubt.message, cause: inDoubt };
       // Bills ticked on Collect payment (20270132, p_bills): the server puts
       // the receipt on them first, in this order. Sent only when there are
       // some, so an untargeted call stays the 8-parameter call every server
@@ -444,8 +492,15 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       // Local write failed: offline -> "Not saved"; online -> the server
       // path below, exactly as the web runs it.
       let queuedPayment = false;
+      // A payment still in doubt keeps its id, so trying again cannot save it
+      // twice (lib/clientPaymentCheck).
+      const prior = pendingPayment(tenantId, clientId);
+      const samePayment = !prior || (prior.amount === Number(amount) && prior.method === paymentMethod && prior.date === date);
+      const newId = generateUUID();
       if (isElectron()) {
-        const payId = generateUUID();
+        // A queued payment gets no answer to read, so another amount never
+        // goes under the old id: the server would drop it as a repeat.
+        const payId = (samePayment && prior?.id) || newId;
         const q = await queueFirst({
           table: 'settle_client_payment', type: 'rpc',
           payload: {
@@ -459,6 +514,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         queuedPayment = q.queued;
       }
       if (queuedPayment) {
+        if (prior) clearPending(tenantId, clientId, prior.id);
         // Optimistic: reflect the collection on the client's balance locally —
         // BOTH React state and the IDB cache, otherwise an app reload/offline
         // read serves the stale cached balance and the number "jumps back".
@@ -472,6 +528,10 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           : c));
         return { success: true, queued: true };
       }
+      const payId = prior?.id || newId;
+      const sent = { id: payId, amount: Number(amount), method: paymentMethod, date };
+      // Known to every tab from before it leaves until the server has answered.
+      const refused = keepSending(tenantId, clientId, sent);
       try {
         setLoading(true);
 
@@ -481,8 +541,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         // advance). The browser writes no bill, invoice or receipt row.
         // Ticked bills go to the server as p_bills; the browser no longer
         // writes a bill's or an invoice's paid amount itself.
-        const { error: rpcErr } = await restRpc('settle_client_payment', {
-          p_id: generateUUID(),
+        const { data: answer, error: rpcErr } = await restRpc('settle_client_payment', {
+          p_id: payId,
           p_tenant_id: tenantId,
           p_client_id: clientId,
           p_amount: Number(amount),
@@ -492,16 +552,58 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           p_recorded_by: currentUser?.id || null,
           ...billsParam,
         });
-        if (rpcErr) throw new Error(rpcErr.message || 'Settlement failed');
-        await fetchPeopleData();
+        if (rpcErr) throw Object.assign(new Error(rpcErr.message || 'Settlement failed'), { cause: rpcErr });
+        clearPending(tenantId, clientId, payId);
+        // Not held up by a slow read: the payment is in, the row follows.
+        await withTimeLimit(refreshBalance(clientId, { first: true }), 2000).catch(() => {});
+        // Then everyone else's, not waited for: another device may have taken
+        // money from another client since this list was read.
+        fetchPeopleData();
+        if (answer?.duplicate) {
+          // The earlier try had saved after all; this one wrote nothing.
+          const saved = Number(answer.payment_row_amount) || 0;
+          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true };
+          return {
+            success: false, duplicate: true,
+            error: saved
+              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. Look at the balance, then record it if it is still needed.`
+              : 'The earlier payment was saved and has been deleted since, so this one was not recorded. Look at the balance, then record it if it is still needed.',
+          };
+        }
         // clients.outstanding_balance is recomputed by DB triggers, never here.
         return { success: true };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
-        return { success: false, error: err.message };
+        // `error` stays the words other screens print. `cause` is the error
+        // itself, with its status and code: a bare 504 has no telling words,
+        // and without the status it reads as "Not saved" when it may have saved.
+        const cause = err.cause || err;
+        if (classifyWrite(cause).maySaved) {
+          keepPending(tenantId, clientId, { ...sent, error: cause });
+        } else {
+          refused();
+        }
+        return { success: false, error: err.message, cause };
       } finally {
         setLoading(false);
       }
+    },
+
+    /** The error of a payment to this client that may have saved, until it is checked. */
+    unsurePayment: (clientId) => unsurePayment(tenantId, clientId),
+
+    /** Did it save? Asks the server and waits: see lib/clientPaymentCheck checkPayment. */
+    checkClientPayment: async (clientId) => {
+      const result = await checkPayment(supabase, tenantId, clientId);
+      if (result.row && tenantRef.current === tenantId) {
+        const [row] = normalizeNumericRows([result.row], CLIENT_NUMERIC);
+        setClients((prev) => mergeRecords(prev, [row], { tenantId, compare: byName }).rows);
+        staleBalances.current.delete(clientId);
+        try { await upsertCachedRows('clients', [result.row]); }
+        catch (err) { console.error('[clients] the balance was read but not kept on this device:', err); }
+      }
+      if (result.state !== 'failed') fetchPeopleData();   // everyone else's, not waited for
+      return result;
     },
 
     // Soft-delete a client payment and recompute all credit sales FIFO so

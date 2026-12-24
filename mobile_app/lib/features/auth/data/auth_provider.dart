@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -83,6 +84,8 @@ String loginErrorMessage(AuthException e) {
   if (e is AuthRetryableFetchException) {
     return 'Could not sign in. Check your internet and try again.';
   }
+  // A login the shop switched off (login-access bans it).
+  if (isBannedError(e)) return loginOffWords;
   if (e.message.toLowerCase().contains('invalid login credentials')) {
     return 'Wrong email or password. Please try again.';
   }
