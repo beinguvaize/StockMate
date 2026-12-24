@@ -492,13 +492,16 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           p_recorded_by: currentUser?.id || null,
           ...billsParam,
         });
-        if (rpcErr) throw new Error(rpcErr.message || 'Settlement failed');
+        if (rpcErr) throw Object.assign(new Error(rpcErr.message || 'Settlement failed'), { cause: rpcErr });
         await fetchPeopleData();
         // clients.outstanding_balance is recomputed by DB triggers, never here.
         return { success: true };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
-        return { success: false, error: err.message };
+        // `error` stays the words other screens print. `cause` is the error
+        // itself, with its status and code: a bare 504 has no telling words,
+        // and without the status it reads as "Not saved" when it may have saved.
+        return { success: false, error: err.message, cause: err.cause || err };
       } finally {
         setLoading(false);
       }

@@ -1,0 +1,232 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { installMiniDom } from '../test/miniDom.js';
+
+/**
+ * Collect Payments, mounted with the REAL usePeople over a small pretend
+ * server. A client who pays part of what they owe stays in the list with the
+ * new balance; the total falls by what was collected and nothing more.
+ * Invented names and figures only.
+ */
+const server = {
+  clients: [], payments: [], answer: 'ok', readsFail: false, stamp: 0, gate: null,
+};
+const stamp = () => new Date(Date.UTC(2026, 11, 1) + (server.stamp += 1) * 1000).toISOString();
+const settle = ({ p_client_id: id, p_amount: amount }) => {
+  server.payments.push([id, amount]);
+  const c = server.clients.find((x) => x.id === id);
+  c.outstanding_balance = Math.round((c.outstanding_balance - amount) * 100) / 100;
+  c.updated_at = stamp();
+};
+
+vi.mock('../lib/supabase', () => ({
+  supabase: { from: (table) => ({ table }) },
+  restInsert: vi.fn(), restUpdate: vi.fn(),
+  restRpc: async (fn, params) => {
+    if (fn !== 'settle_client_payment') throw new Error(`unexpected ${fn}`);
+    if (server.gate) await server.gate;
+    if (server.answer === 'refused') return { data: null, error: Object.assign(new Error('Amount is more than the client owes'), { code: 'P0001', status: 400 }) };
+    if (server.answer === 'dropped') { settle(params); return { data: null, error: new TypeError('Failed to fetch') }; }
+    // A gateway page with no JSON: restRpc's own fallback sentence, and the status.
+    if (server.answer === 'gateway') { settle(params); return { data: null, error: Object.assign(new Error('settle_client_payment failed (504)'), { status: 504 }) }; }
+    settle(params);
+    return { data: null, error: null };
+  },
+}));
+// The device's copy: what the screen last had, until a read gets through.
+const copy = {};
+vi.mock('../lib/offline/hookAdapter', () => ({
+  readCacheThenRevalidate: async (table) => {
+    if (table !== 'clients') return [];
+    if (!server.readsFail) copy.clients = server.clients.map((c) => ({ ...c }));
+    return copy.clients.map((c) => ({ ...c }));
+  },
+  isElectron: () => desktop.on,
+  queueFirst: async (op) => { desktop.queue.push(op); return { queued: true, opIds: [1] }; },
+  upsertCachedRow: async () => {}, upsertCachedRows: async () => {}, removeCachedRows: async () => {},
+  fetchWithCache: async () => [], queueAfterTransportFailure: async () => false, isOfflineError: () => false,
+}));
+const desktop = { on: false, queue: [] };
+vi.mock('../hooks/useFreshness', () => ({
+  useFreshness: () => ({ savedCopy: false, updating: false, error: null, savedAt: null, freshIds: [], retry: () => {} }),
+  useReadOwner: () => null,
+  useReadStatus: () => ({ state: 'ok' }),
+}));
+vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹' } }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }));
+
+let dom; let root; let act; let CashCollection;
+beforeAll(async () => {
+  globalThis.React = React;
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+const mount = async () => {
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(dom.container);
+  await act(async () => { root.render(<CashCollection />); });
+};
+beforeEach(async () => {
+  Object.assign(server, {
+    payments: [], answer: 'ok', readsFail: false, stamp: 0, gate: null,
+    clients: [
+      { id: 'c1', tenant_id: 't1', name: 'Kaveri Caterers', phone: '9000000001', outstanding_balance: 3000, updated_at: '2026-11-01T00:00:00Z' },
+      { id: 'c2', tenant_id: 't1', name: 'Sri Ganesh Stores', outstanding_balance: 860.5, updated_at: '2026-11-02T00:00:00Z' },
+      { id: 'c3', tenant_id: 't1', name: 'Paid Up Traders', outstanding_balance: 0, updated_at: '2026-11-03T00:00:00Z' },
+    ],
+  });
+  Object.assign(desktop, { on: false, queue: [] });
+  dom = installMiniDom();
+  ({ act } = await import('react'));
+  ({ default: CashCollection } = await import('./CashCollection.jsx'));
+  await mount();
+});
+afterEach(async () => { await act(async () => root?.unmount()); root = null; dom.cleanup(); });
+
+const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.childNodes || []) walk(c, pred, out); return out; };
+const all = (pred) => walk(dom.document.body, pred);
+const text = () => dom.document.body.textContent;
+const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+const press = async (el) => act(async () => { await props(el).onClick({ preventDefault() {}, stopPropagation() {} }); });
+const button = (starts) => all((n) => n.nodeName === 'BUTTON' && n.textContent.trim().startsWith(starts))[0];
+const type = async (id, value) => act(async () => { props(all((n) => n.getAttribute?.('id') === id)[0]).onChange({ target: { value } }); });
+const search = async (value) => act(async () => { props(all((n) => n.getAttribute?.('aria-label') === 'Search clients')[0]).onChange({ target: { value } }); });
+
+/** The list row (closed) of a client: the bordered card with the name and a Collect button. */
+const row = (name) => all((n) => n.nodeName === 'DIV' && /border-line/.test(n.getAttribute('class') || '') && n.textContent.includes(name)
+  && walk(n, (b) => b.nodeName === 'BUTTON' && b.textContent.trim() === 'Collect').length === 1).pop();
+const open = async (name) => press(walk(row(name), (b) => b.nodeName === 'BUTTON')[0]);
+const pay = async (id, name, amount) => {
+  await open(name);
+  await type(`amount-${id}`, String(amount));
+  await press(button('Record payment'));
+  // The server takes a moment: the screen draws while the payment is on its way.
+  let answer; server.gate = new Promise((r) => { answer = r; });
+  let saving;
+  await act(async () => { saving = props(button('Confirm ₹')).onClick(); await Promise.resolve(); });
+  await act(async () => { answer(); await saving; });
+  server.gate = null;
+};
+/** "Owes you" at the top of the page: the first balance figure. */
+const top = () => /Owes you\s*(₹[\d,.]+)|(₹[\d,.]+)\s*Owes you/.exec(text())?.slice(1).find(Boolean);
+
+describe('Collect Payments: part payments', () => {
+  it('a part payment: the client stays with the new balance, the total falls by the amount', async () => {
+    expect(top()).toBe('₹3,860.50');
+    await pay('c1', 'Kaveri Caterers', 1);
+    expect(text()).toContain('Outstanding · 2');
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,999');
+    expect(row('Kaveri Caterers').textContent).toContain('₹1 collected on this visit');
+    expect(row('Sri Ganesh Stores').textContent).not.toContain('collected');
+    expect(top()).toBe('₹3,859.50');
+    expect(text()).toContain('₹1 from 1 client on this visit');
+  });
+
+  it('a full payment: the client leaves, the total falls by exactly that', async () => {
+    await pay('c2', 'Sri Ganesh Stores', 860.5);
+    expect(text()).toContain('Outstanding · 1');
+    expect(row('Sri Ganesh Stores')).toBeUndefined();
+    expect(top()).toBe('₹3,000');
+    expect(text()).toContain('₹860.50 from 1 client on this visit');
+    expect(text()).toContain('Collected on this visit · 1');
+  });
+
+  it('two payments from one client in one visit add up, as one client', async () => {
+    await pay('c1', 'Kaveri Caterers', 1000);
+    await pay('c1', 'Kaveri Caterers', 500);
+    expect(server.payments).toEqual([['c1', 1000], ['c1', 500]]);
+    expect(row('Kaveri Caterers').textContent).toContain('₹1,500 collected on this visit');
+    expect(text()).toContain('₹1,500 from 1 client on this visit');
+    expect(top()).toBe('₹2,360.50');
+  });
+
+  it('saved, but the list could not be read again: never the balance from before the payment', async () => {
+    server.readsFail = true;
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    expect(top()).toBe('₹2,860.50');
+    await pay('c1', 'Kaveri Caterers', 500);
+    expect(row('Kaveri Caterers').textContent).toContain('₹1,500');
+    // The server's row is in at last, with a bill added elsewhere: it wins.
+    server.readsFail = false;
+    server.clients[0].outstanding_balance += 700;
+    server.clients[0].updated_at = stamp();
+    await pay('c2', 'Sri Ganesh Stores', 60.5);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,200');
+  });
+
+  it('keeps to the search while it is on, and the total stays the whole shop', async () => {
+    await search('kaveri');
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(text()).toContain('Outstanding · 1');
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    expect(row('Sri Ganesh Stores')).toBeUndefined();
+    expect(top()).toBe('₹2,860.50');
+  });
+
+  it('opening the page again shows the new balance and a new visit', async () => {
+    await pay('c1', 'Kaveri Caterers', 1000);
+    await act(async () => root.unmount());
+    await mount();
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    expect(text()).toContain('₹0 from 0 clients on this visit');
+    expect(text()).not.toContain('collected on this visit');
+  });
+
+  it('desktop, waiting to be sent: the balance falls once, and stays down when old rows come back', async () => {
+    desktop.on = true;
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+    await pay('c1', 'Kaveri Caterers', 500);
+    expect(desktop.queue).toHaveLength(2);
+    expect(row('Kaveri Caterers').textContent).toContain('₹1,500');
+    expect(top()).toBe('₹2,360.50');
+  });
+});
+
+describe('Collect Payments: a payment that did not go through, or might have', () => {
+  it('refused: the form stays with the amount and the reason, no figure moves', async () => {
+    server.answer = 'refused';
+    await pay('c1', 'Kaveri Caterers', 1000);
+    expect(text()).toContain('Not saved');
+    expect(text()).toContain('Amount is more than the client owes');
+    expect(props(all((n) => n.getAttribute?.('id') === 'amount-c1')[0]).value).toBe('1000');
+    expect(top()).toBe('₹3,860.50');
+    expect(text()).toContain('₹0 from 0 clients on this visit');
+  });
+
+  for (const answer of ['dropped', 'gateway']) {
+    it(`unconfirmed (${answer}): never "Not saved", and no second payment until checked`, async () => {
+      server.answer = answer;
+      await pay('c1', 'Kaveri Caterers', 1000);
+      expect(text()).toContain("Couldn't confirm this payment");
+      expect(text()).not.toContain('Not saved');
+      expect(props(button('Record payment')).disabled).toBe(true);
+      // Closed and opened again: still unconfirmed, still no second payment.
+      await press(button('Cancel'));
+      expect(row('Kaveri Caterers').textContent).toContain('₹2,000');   // read again on closing
+      await open('Kaveri Caterers');
+      expect(text()).toContain("Couldn't confirm this payment");
+      expect(props(button('Record payment')).disabled).toBe(true);
+      await press(button('Check again'));
+      expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+      expect(top()).toBe('₹2,860.50');
+      await open('Kaveri Caterers');
+      expect(text()).not.toContain("Couldn't confirm this payment");
+      expect(server.payments).toHaveLength(1);
+    });
+  }
+
+  it('the list and the form stay on screen while the payment is being saved', async () => {
+    let done; server.gate = new Promise((r) => { done = r; });
+    await open('Kaveri Caterers');
+    await type('amount-c1', '1000');
+    await press(button('Record payment'));
+    let saving;
+    await act(async () => { saving = props(button('Confirm ₹')).onClick(); await Promise.resolve(); });
+    expect(text()).toContain('Recording…');
+    expect(text()).toContain('Sri Ganesh Stores');
+    await act(async () => { done(); await saving; });
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
+  });
+});
