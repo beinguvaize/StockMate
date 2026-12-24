@@ -18,7 +18,7 @@ describe('a save that may have gone through holds Save', () => {
     // Save comes back only once "Check if it saved" found nothing.
     // once after "Check if it saved" found nothing, once when the type is switched.
     expect(s.match(/setUnsure\(false\)/g)).toHaveLength(2);
-    expect(s).toMatch(/setUnsure\(false\);\n      setCheckNote\('It did not save/);
+    expect(s).toMatch(/setUnsure\(false\);\n {6}setCheckNote\('It did not save/);
   });
 
   it('Users: Create login held on an unclear answer; one id per opened form', () => {

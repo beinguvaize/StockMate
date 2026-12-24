@@ -4,7 +4,7 @@ import { documentGst, documentFinalTotal, documentDiscountTotal } from './docume
 
 describe('who an edited estimate is for', () => {
   const typed = { client_id: null, client_name: 'Asha Stores', client_gstin: '32ABCDE1234F1Z5', client_phone: '9000000000', place_of_supply: 'Karnataka' };
-  const clients = [{ id: 'c1', name: 'Bala', gst_no: 'G', contact: '1', state: 'Kerala' }];
+  const clients = [{ id: 'c1', name: 'Bala', gstin: 'G', phone: '1', contact: 'Ravi', state: 'Kerala' }];
 
   it('a customer typed by hand stays (was saved as Walk-in, without GSTIN and state)', () => {
     expect(estimateParty(typed, '', clients)).toEqual({ party: typed, keptName: 'Asha Stores', state: 'Karnataka' });
@@ -14,7 +14,7 @@ describe('who an edited estimate is for', () => {
     expect(estimateParty(e, 'gone', clients)).toMatchObject({ party: e, keptName: 'Asha Stores' });
   });
   it('another client chosen: that client; no client chosen instead of one: Walk-in', () => {
-    expect(estimateParty(typed, 'c1', clients).party).toEqual({ client_id: 'c1', client_name: 'Bala', client_gstin: 'G', client_phone: '1', place_of_supply: 'Kerala' });
+    expect(estimateParty(typed, 'c1', clients).party).toEqual({ client_id: 'c1', client_name: 'Bala', client_gstin: 'G', client_phone: '1', client_address: null, place_of_supply: 'Kerala' });
     expect(estimateParty({ ...typed, client_id: 'c1' }, '', clients).party).toMatchObject({ client_id: null, client_name: 'Walk-in', client_gstin: null, place_of_supply: null });
     expect(estimateParty(null, '', clients).party.client_name).toBe('Walk-in');
   });
@@ -60,5 +60,32 @@ describe('the rows between the goods and the total', () => {
       const e = est(...a);
       expect(addsUp(e)).toBe(e.grand_total);
     }
+  });
+});
+
+describe('another client: the address, GSTIN, phone and state are theirs', () => {
+  // As the clients table names them.
+  const clients = [
+    { id: 'a', name: 'Anil', gstin: '32AAAAA0000A1Z5', phone: '9000000001', address: 'Market Road', state: 'Kerala' },
+    { id: 'b', name: 'Bose', gstin: '29BBBBB0000B1Z5', phone: '9000000002', address: 'Hill Road', state: 'Karnataka' },
+    { id: 'c', name: 'Cyril' },
+  ];
+  const saved = {
+    client_id: 'a', client_name: 'Anil', client_gstin: '32AAAAA0000A1Z5', client_phone: '9000000001',
+    client_address: 'Market Road', place_of_supply: 'Kerala',
+  };
+
+  it('takes every detail from the client chosen', () => {
+    expect(estimateParty(saved, 'b', clients)).toMatchObject({
+      party: { client_id: 'b', client_name: 'Bose', client_gstin: '29BBBBB0000B1Z5', client_phone: '9000000002', client_address: 'Hill Road', place_of_supply: 'Karnataka' },
+      state: 'Karnataka',
+    });
+  });
+  it('a client with no details gets none of the last one\'s', () => {
+    expect(estimateParty(saved, 'c', clients).party).toEqual({ client_id: 'c', client_name: 'Cyril', client_gstin: null, client_phone: null, client_address: null, place_of_supply: null });
+  });
+  it('the same client keeps what only the estimate holds', () => {
+    const bare = [{ id: 'a', name: 'Anil' }];
+    expect(estimateParty(saved, 'a', bare).party).toEqual({ ...saved, client_name: 'Anil' });
   });
 });

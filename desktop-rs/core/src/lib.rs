@@ -6,6 +6,7 @@
 pub mod bill;
 pub mod clock;
 pub mod estimate;
+pub mod loan;
 pub mod method;
 pub mod money;
 pub mod purchase;
