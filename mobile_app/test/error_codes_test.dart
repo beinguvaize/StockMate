@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 PostgrestException pg(String code, [String message = 'x', Object? details]) =>
@@ -29,6 +30,25 @@ final airplane = AuthRetryableFetchException(
         "grant_type=refresh_token");
 
 void main() {
+  // Run with --dart-define=DISTRIBUTION=play for the Play build's own answer.
+  group('SRV-03 says where this build gets its update', () {
+    const screen = 'Update the app from the Update screen, then try again.';
+    const store = 'Update the app from the Play Store, then try again.';
+    String advice(Distribution d) =>
+        errorCatalogueFor(d).singleWhere((c) => c.code == 'SRV-03').advice;
+
+    test('GitHub build: the Update screen', () => expect(advice(Distribution.github), screen));
+    test('Play build: the Play Store', () => expect(advice(Distribution.play), store));
+    test('the build being run', () {
+      expect(errorCodeInfo('SRV-03').advice, kDistribution == Distribution.play ? store : screen);
+    });
+    test('nothing else differs', () {
+      final g = errorCatalogueFor(Distribution.github);
+      final p = errorCatalogueFor(Distribution.play);
+      expect([for (var i = 0; i < g.length; i++) if (g[i].advice != p[i].advice) g[i].code], ['SRV-03']);
+    });
+  });
+
   group('catalogue', () {
     test('has the 27 codes, unique, in the published order', () {
       expect(kErrorCatalogue.map((c) => c.code).toList(), [
