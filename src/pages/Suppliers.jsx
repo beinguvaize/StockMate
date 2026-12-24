@@ -6,16 +6,17 @@ import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
-import { decoratedSupplierBills, supplierRows, supplierKpis } from '../lib/supplierView';
+import { decoratedSupplierBills, supplierRows, supplierKpis, goneSupplierBills } from '../lib/supplierView';
 import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
-import { HoldConfirmDialog, WarnBox, money, rupees } from '../components/suppliers/parts';
+import { HoldConfirmDialog, DeleteSupplierWarning, UncheckedNote, rupees } from '../components/suppliers/parts';
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -29,8 +30,10 @@ export default function Suppliers() {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
+  const people = usePeople(currentTenantId);
+  const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = people;
+  const buys = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -48,12 +51,19 @@ export default function Suppliers() {
     [rows, suppliers, purchases, supplierPayments]);
 
   const unplaced = useMemo(() => unplacedRows(purchases, suppliers), [purchases, suppliers]);
+  // Only from the server's answer for both lists: beside an empty saved copy
+  // every bill would look like one of these.
+  const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
+  const gone = useMemo(() => (answer === 'answered' ? goneSupplierBills(decorated, suppliers) : []),
+    [answer, decorated, suppliers]);
+  const readAgain = () => { people.refetch?.(); refetch?.(); };
 
   const [panelId, setPanelId] = useState(null);
   const [form, setForm] = useState(null);          // { supplier|null }
-  const [deleting, setDeleting] = useState(null);  // row
+  const [deleting, setDeleting] = useState(null);  // { id, name }; the row is looked up, so it is the one now on the list
   const [paying, setPaying] = useState(null);      // row
   const panelRow = rows.find((r) => r.id === panelId) || null;
+  const deletingRow = deleting ? rows.find((r) => r.id === deleting.id) : null;
 
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
@@ -62,7 +72,8 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} cur={cur}
+      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} cur={cur}
+        onReadAgain={answer === 'failed' ? readAgain : null}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
@@ -100,11 +111,16 @@ export default function Suppliers() {
         title={deleting ? `Delete ${deleting.name}?` : ''}
         text="Purchase history is kept; the supplier record is removed."
         holdLabel="Hold to delete supplier"
+        held={answer === 'waiting' ? { held: true, reason: 'Reading their bills first, to say what is unpaid.' }
+          : answer === 'failed' ? { held: true, reason: 'Delete waits until their bills can be read.' }
+            : deleting && !deletingRow ? { held: true, reason: `${deleting.name} is not on the suppliers list any more.` } : null}
         onConfirm={async () => {
           let res;
           try { res = await deleteSupplier(deleting.id); } catch (e) { res = { success: false, error: e }; }
           if (res?.success) {
             if (panelId === deleting.id) setPanelId(null);
+            // Nobody left on the list: only a new answer from the server can say "none".
+            if (suppliers.length <= 1) people.refetch?.();
             addNotification(res.queued ? `${deleting.name} removed on this computer; it will sync when you are online.` : `${deleting.name} was removed.`, 'success');
             return null;
           }
@@ -114,13 +130,8 @@ export default function Suppliers() {
             ? { tone: 'warn', message: `${f.title}. It may have gone through: reload the list to check. (${f.detail})` }
             : { tone: 'bad', message: `Not deleted: ${f.detail}` };
         }}>
-        {deleting && deleting._payable > 0.01 && (
-          <WarnBox>
-            You still owe them {money(deleting._payable, cur)}
-            {deleting._due?.unpaidCount ? ` on ${deleting._due.unpaidCount} ${deleting._due.unpaidCount === 1 ? 'bill' : 'bills'}` : ''}.
-            {' '}{deleting._due?.unpaidCount === 1 ? 'That bill stays' : 'Those bills stay'} in Purchases, but this list will no longer show {deleting._due?.unpaidCount === 1 ? 'it' : 'them'}.
-          </WarnBox>
-        )}
+        {deleting && answer === 'failed' && <UncheckedNote what={`what is unpaid to ${deleting.name}`} onReadAgain={readAgain} />}
+        {answer === 'answered' && deletingRow && <DeleteSupplierWarning row={deletingRow} cur={cur} />}
       </HoldConfirmDialog>
     </>
   );

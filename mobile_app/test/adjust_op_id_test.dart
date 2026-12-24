@@ -64,8 +64,8 @@ void main() {
           id: 'P1', tenantId: 'T1', name: 'Item', stock: const Value(10)));
     });
 
-    test('updateStock sends p_op_id and the queued job keeps it', () async {
-      await repo.updateStock('P1', 7);
+    test('adjustStock sends p_op_id and the queued job keeps it', () async {
+      await repo.adjustStock('P1', -3);
       final job = (await jobs(db)).single;
       final op = payloadOf(job)['p_op_id'] as String;
       expect(op, startsWith('ADJ-'));
@@ -82,8 +82,8 @@ void main() {
     });
 
     test('two adjustments get two ids', () async {
-      await repo.updateStock('P1', 7);
-      await repo.updateStock('P1', 9);
+      await repo.adjustStock('P1', -3);
+      await repo.adjustStock('P1', 2);
       final ops = [for (final j in await jobs(db)) payloadOf(j)['p_op_id']];
       expect(ops, hasLength(2));
       expect(ops.toSet(), hasLength(2));

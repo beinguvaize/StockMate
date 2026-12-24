@@ -407,7 +407,7 @@ export component VoidDialog inherits DialogShell {
         VerticalLayout {
             spacing: 6px;
             width: 170px;
-            Eyebrow { text: @tr("Supervisor PIN").to-uppercase(); }
+            Eyebrow { text: (S.staff-real ? @tr("Owner’s PIN") : @tr("Supervisor PIN")).to-uppercase(); }
             Rectangle {
                 height: 46px;
                 border-radius: Tok.r-input;
@@ -419,8 +419,8 @@ export component VoidDialog inherits DialogShell {
                     x: S.shake-x;
                     animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
                     alignment: center;
-                    spacing: 12px;
-                    for d in 4: VerticalLayout {
+                    spacing: S.staff-real ? 7px : 12px;
+                    for d in max(S.staff-real ? 6 : 4, S.v-pin-len): VerticalLayout {
                         alignment: center;
                         Rectangle { width: 12px; height: 12px; border-radius: 6px; background: d < S.v-pin-len ? Tok.ink : Tok.well; }
                     }
@@ -609,7 +609,7 @@ export component NoSaleDialog inherits DialogShell {
         VerticalLayout {
             spacing: 6px;
             width: 170px;
-            Eyebrow { text: @tr("Supervisor PIN").to-uppercase(); }
+            Eyebrow { text: (S.staff-real ? @tr("Owner’s PIN") : @tr("Supervisor PIN")).to-uppercase(); }
             Rectangle {
                 height: 46px;
                 border-radius: Tok.r-input;
@@ -621,8 +621,8 @@ export component NoSaleDialog inherits DialogShell {
                     x: S.shake-x;
                     animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
                     alignment: center;
-                    spacing: 12px;
-                    for d in 4: VerticalLayout {
+                    spacing: S.staff-real ? 7px : 12px;
+                    for d in max(S.staff-real ? 6 : 4, S.ns-pin-len): VerticalLayout {
                         alignment: center;
                         Rectangle { width: 12px; height: 12px; border-radius: 6px; background: d < S.ns-pin-len ? Tok.ink : Tok.well; }
                     }
