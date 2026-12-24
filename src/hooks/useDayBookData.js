@@ -39,30 +39,40 @@ const SEL_SUPPLIERPAY = 'id, tenant_id, deleted_at, date, amount, payment_method
 // select silently matches nothing offline (selectFilterAgreement.test.js).
 const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note, location_id';
 
+// What is shown until the day on screen has been read.
+const UNREAD = {
+  key: null, sales: [], expenses: [], purchases: [], clientPayments: [],
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {},
+};
+
 export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) {
-  const [sales, setSales]                     = useState([]);
-  const [expenses, setExpenses]               = useState([]);
-  const [purchases, setPurchases]             = useState([]);
-  const [clientPayments, setClientPayments]   = useState([]);
-  const [supplierPayments, setSupplierPayments] = useState([]);
-  const [saleReceipts, setSaleReceipts]       = useState([]); // ledger rows for sales, by day received
-  // Money paid back to customers (cash return and refund): the cash-book
-  // rows the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
-  const [clientRefunds, setClientRefunds]     = useState([]);
+  // The rows of one day, kept with the day they were read for and handed out
+  // only while that is the day on screen. Otherwise a slow answer, or the rows
+  // of the day just left, showed one day's money under another date.
+  //   saleReceipts: ledger rows for sales, by day received.
+  //   clientRefunds: money paid back to customers (cash return and refund),
+  //   the cash-book rows the refund trigger posts, ref_type CLIENT_REFUND.
+  //   gap: money rows of the days between the drawer's last count and this
+  //   day, so a carried opening adds every one of them.
+  const [read, setRead]                       = useState(UNREAD);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
   // Voided bills of OTHER days that today's cash rows belong to: a label only.
   const [voided, setVoided]                   = useState({ date: null, ids: [] });
-  // Money rows of the days between the drawer's last count and selectedDate,
-  // so a carried opening adds every one of them (not only days with a row).
-  const [gap, setGap]                         = useState({});
-  const [loading, setLoading]                 = useState(false);
   // The server's reason when a read of the day failed. It used to be dropped
   // (a failed read showed as a day with no transactions); now Refresh now in
   // the top bar can say it.
-  const [error, setError]                     = useState(null);
+  const [failed, setFailed]                   = useState({ key: null, message: null });
   const bookError = useRef(null);
   const fetchRef = useRef(null);
-  const firstLoad = useRef(true);
+
+  const key = `${tenantId}|${selectedDate}|${locationId}`;
+  const onScreen = useRef(key);
+  onScreen.current = key;
+  const shop = useRef(tenantId);
+  shop.current = tenantId;
+  // The newest read of each kind: an older one answering late is dropped.
+  const dayReads = useRef(0);
+  const bookReads = useRef(0);
 
   // day_book records — one row per day per store, fetched in FULL: History's
   // "All-Time" figures and the carried opening's anchor both need every row.
@@ -75,6 +85,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     // delete looked like it worked and changed nothing.
     const PAGE = 1000;
     const all = [];
+    const mine = ++bookReads.current;
     bookError.current = null;
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await supabase
@@ -85,13 +96,15 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       all.push(...(data || []));
       if (!data || data.length < PAGE) break;
     }
-    setDayBook(all);
+    if (mine === bookReads.current && tenantId === shop.current) setDayBook(all);
     return all;
   }, [tenantId]);
 
   const fetchDay = useCallback(async () => {
-    if (!tenantId || !selectedDate) { setLoading(false); return; }
-    if (firstLoad.current) setLoading(true); // later date-changes refresh silently
+    // A refresh still held for a day already left reads nothing.
+    if (!tenantId || !selectedDate || key !== onScreen.current) return;
+    const mine = ++dayReads.current;
+    const current = () => mine === dayReads.current && key === onScreen.current;
     try {
       // Reads go through the offline cache on desktop. Without this the DayBook
       // was blank with no network -- the same gap that showed Cash Balance as
@@ -145,27 +158,29 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           ? readRows((b) => b.gt('date', from).lt('date', selectedDate), (d) => d > from && d < selectedDate)
           : Promise.resolve({}),
       ]);
-      setSales(day.sales);
-      setExpenses(day.expenses);
-      setPurchases(day.purchases);
-      setClientPayments(day.clientPayments);
-      setSupplierPayments(day.supplierPayments);
-      setSaleReceipts(day.saleReceipts);
-      setClientRefunds(day.clientRefunds);
-      setGap(between);
+      if (!current()) return;
+      setRead({
+        key,
+        sales: day.sales, expenses: day.expenses, purchases: day.purchases,
+        clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
+        saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
+        gap: between,
+      });
       // Not awaited: the page does not wait for a label.
       readVoidedBillIds(supabase, tenantId, billIdsToCheck(day.saleReceipts, day.sales))
         .then((ids) => setVoided({ date: selectedDate, ids }));
       const readErr = bookError.current || day.error || between.error || null;
-      setError(readErr ? (readErr.message || String(readErr)) : null);
+      setFailed({ key, message: readErr ? (readErr.message || String(readErr)) : null });
     } catch (err) {
       console.error('useDayBookData error:', err);
-      setError(err?.message || 'The server did not answer.');
-    } finally {
-      setLoading(false);
-      firstLoad.current = false;
+      if (current()) setFailed({ key, message: err?.message || 'The server did not answer.' });
     }
-  }, [tenantId, selectedDate, locationId, fetchDayBookRecords]);
+  }, [tenantId, selectedDate, locationId, fetchDayBookRecords, key]);
+
+  const mineNow = read.key === key ? read : UNREAD;
+  const error = failed.key === key ? failed.message : null;
+  // Loading until this day has been read or has failed.
+  const loading = !!(tenantId && selectedDate) && read.key !== key && failed.key !== key;
 
   fetchRef.current = fetchDay;
   useEffect(() => { fetchRef.current?.(); }, [tenantId, selectedDate, locationId]);
@@ -200,7 +215,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   };
 
   return {
-    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
+    sales: mineNow.sales, expenses: mineNow.expenses, purchases: mineNow.purchases,
+    clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
+    saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
+    dayBook, gap: mineNow.gap,
     voidedBillIds: voided.date === selectedDate ? voided.ids : undefined,
     loading,
     error,

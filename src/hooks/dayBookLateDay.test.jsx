@@ -1,0 +1,150 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installMiniDom } from '../test/miniDom.js';
+
+/**
+ * The Day Book shows one day. An answer for a day the user has left must never
+ * put that day's rows on screen under another date.
+ */
+
+const A = '2026-12-10';
+const B = '2026-12-09';
+const C = '2026-12-08';
+// A closed day before both, so the days between are read too (the gap).
+const ANCHOR = { id: 'DB', date: '2026-12-01', is_closed: true, closing_balance: 100 };
+
+const held = [];      // reads not answered yet: { key, resolve }
+const fail = new Set();
+let hold = true;
+
+// Every money read gets one row whose id says which day's read it came from.
+const rowsFor = (table, q) => {
+  const date = q.eq.date || `between:${q.lt.date}`;
+  const rowDate = q.eq.date || '2026-12-05';
+  const ref = q.eq.ref_type;
+  return [{ id: `${ref || table}@${date}`, tenant_id: 't1', date: rowDate, ref_type: ref }];
+};
+const answerFor = (table, q) => {
+  if (table === 'day_book') return { data: [ANCHOR] };
+  if (table === 'sales' && q.in) return { data: [] };
+  const key = q.eq.date || q.lt.date;
+  const res = () => (fail.has(key) ? { data: null, error: { message: 'no answer' } } : { data: rowsFor(table, q) });
+  if (!hold) return res();
+  return new Promise((resolve) => held.push({ key, resolve: () => resolve(res()) }));
+};
+const builder = (table) => {
+  const q = { eq: {}, gt: {}, lt: {}, in: null };
+  const b = new Proxy({}, {
+    get: (_, op) => {
+      if (op === 'then') return (ok, no) => Promise.resolve(answerFor(table, q)).then(ok, no);
+      return (col, val) => { if (q[op] && op !== 'in') q[op][col] = val; if (op === 'in') q.in = val; return b; };
+    },
+  });
+  return b;
+};
+vi.mock('../lib/supabase', () => ({ supabase: { from: (t) => builder(t) } }));
+// As the web does: the query runs, and a failed one throws.
+vi.mock('../lib/offline/hookAdapter', () => ({
+  fetchWithCache: async (_, run) => { const r = await run(); if (r.error) throw r.error; return { data: r.data, error: null }; },
+}));
+vi.mock('./useRefetchOnFocus', () => ({ default: () => {} }));
+vi.mock('./usePageRead', () => ({ usePageRead: () => {} }));
+
+globalThis.React = React;
+
+let dom; let root; let act; let useDayBookData; const seen = {};
+const Probe = ({ date }) => { const v = useDayBookData('t1', date); seen.data = v; return null; };
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const show = async (date) => { await act(async () => { root.render(<Probe date={date} />); }); await settle(); };
+/** Answer the day's reads and the gap reads held for `date`. */
+const answer = async (date) => {
+  const mine = held.filter((h) => h.key === date);
+  for (const h of mine) held.splice(held.indexOf(h), 1);
+  await act(async () => { mine.forEach((h) => h.resolve()); });
+  await settle();
+};
+const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPayments', 'saleReceipts', 'clientRefunds'];
+/** The days whose rows are on screen, over every list and the gap. */
+const onScreen = () => [...new Set(LISTS.flatMap((k) => [...seen.data[k], ...(seen.data.gap[k] || [])]).map((r) => r.id.split('@')[1].replace('between:', '')))];
+
+beforeEach(async () => {
+  held.length = 0; fail.clear(); hold = true;
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  dom = installMiniDom();
+  ({ act } = await import('react'));
+  const { createRoot } = await import('react-dom/client');
+  ({ useDayBookData } = await import('./useDayBookData.js'));
+  root = createRoot(dom.container);
+});
+afterEach(async () => { await act(async () => { root.unmount(); }); dom.cleanup(); vi.restoreAllMocks(); });
+
+describe('a slow read for a day already left', () => {
+  it('arriving after the new day\'s answer does not replace it', async () => {
+    await show(A);
+    await show(B);
+    await answer(B);
+    await answer(A);
+    expect(onScreen()).toEqual([B]);
+    expect(seen.data.loading).toBe(false);
+  });
+
+  it('arriving before the new day\'s answer is not shown under the new date', async () => {
+    await show(A);
+    await show(B);
+    await answer(A);
+    expect(onScreen()).toEqual([]);
+    expect(seen.data.loading).toBe(true);
+    await answer(B);
+    expect(onScreen()).toEqual([B]);
+  });
+
+  it('stepping away and back keeps the newest answer', async () => {
+    await show(A);
+    await show(B);
+    await show(C);
+    await answer(C);
+    await answer(B);
+    await answer(A);
+    expect(onScreen()).toEqual([C]);
+  });
+});
+
+describe('the rows already on screen', () => {
+  it('are not left under the next date while it is being read', async () => {
+    hold = false;
+    await show(A);
+    expect(onScreen()).toEqual([A]);
+    hold = true;
+    await show(B);
+    expect(onScreen()).toEqual([]);
+    expect(seen.data.loading).toBe(true);
+  });
+
+  it('are not left under the next date when its read fails', async () => {
+    hold = false;
+    await show(A);
+    fail.add(B);
+    await show(B);
+    expect(onScreen()).toEqual([]);
+    expect(seen.data.loading).toBe(false);
+    expect(seen.data.error).toBe('no answer');
+  });
+
+  it('stay when a refresh of the same day fails', async () => {
+    hold = false;
+    await show(A);
+    fail.add(A);
+    await act(async () => { await seen.data.refetch(); });
+    expect(onScreen()).toEqual([A]);
+    expect(seen.data.error).toBe('no answer');
+  });
+
+  it('a refresh held from the day already left changes nothing', async () => {
+    hold = false;
+    await show(A);
+    const old = seen.data.refetch;
+    await show(B);
+    await act(async () => { await old(); });
+    expect(onScreen()).toEqual([B]);
+  });
+});
