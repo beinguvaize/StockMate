@@ -31,17 +31,19 @@ const today = todayISOInAppTZ();
 const said = [];
 let dom; let root; let act; let pg; let posted; let answer;
 
-const stamp = (_, db) => JSON.stringify([db.sales, db.expenses, db.account_transactions]);
+// Also the day's own opening, so saving one makes the page's last answer old.
+const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.sales, db.expenses, db.account_transactions]);
 const refusal = (p, db) => {
-  const day = db.day_book[0];
+  const day = db.day_book[0] || {};
   if (posted.has(p.p_op_id)) return null;
   if (day.is_closed) return ['DAY_CLOSED', CLOSED];
   if (p.p_action !== 'CLOSE') return null;
-  if (p.p_opening !== day.opening_balance) return ['OPENING_CHANGED', OLD_OPENING];
+  if (day.id && p.p_opening !== day.opening_balance) return ['OPENING_CHANGED', OLD_OPENING];
   return p.p_seen === stamp(p, db) ? null : ['DAY_CHANGED', OLD_ENTRIES];
 };
 const saveDayBook = (sent, db) => {
   const p = { ...sent };
+  if (!db.day_book[0]) db.day_book.push({ id: 'D1', tenant_id: 't1', date: p.p_date, location_id: ALL, is_closed: false, deleted_at: null, opening_balance: p.p_opening });
   if (posted.has(p.p_op_id)) return { duplicate: true, day: db.day_book[0], difference_posted: posted.get(p.p_op_id) };
   const day = db.day_book[0];
   if (p.p_opening != null) day.opening_balance = p.p_opening;
@@ -69,6 +71,15 @@ const close = async (count) => {
   await press(/Confirm & Lock Day/);
 };
 
+const open = async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { default: DayBook } = await import('./DayBook.jsx');
+  root = createRoot(dom.container);
+  await act(async () => { root.render(<MemoryRouter><DayBook /></MemoryRouter>); });
+  await settle(60);
+};
+const reopen = async () => { await act(async () => { root.unmount(); }); await open(); };
+
 beforeEach(async () => {
   said.length = 0; posted = new Map(); answer = null;
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -88,11 +99,7 @@ beforeEach(async () => {
   };
   server.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch } });
   ({ act } = await import('react'));
-  const { createRoot } = await import('react-dom/client');
-  const { default: DayBook } = await import('./DayBook.jsx');
-  root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter><DayBook /></MemoryRouter>); });
-  await settle(60);
+  await open();
 });
 afterEach(async () => {
   // No plain write of the day, and no posting of its own: the server does both.
@@ -165,6 +172,17 @@ describe('closing from an old page', () => {
     await close('70');
     expect(calls().at(-1)).toMatchObject({ p_closing: 70, p_physical: 70 });
     expect([...posted.values()]).toEqual([0]);
+  });
+});
+
+describe('a day nobody opened', () => {
+  it('its own count makes the row; the page reads the day again, so its own close goes through', async () => {
+    pg.db.day_book.length = 0;
+    await reopen();
+    await type(FIELD, '5'); await press(/Save Count/); posted.clear();
+    await close();
+    expect(calls().at(-1)).toMatchObject({ p_action: 'CLOSE', p_opening: 0, p_physical: 5 });
+    expect([day().is_closed, ...posted.values()]).toEqual([true, 5]);
   });
 });
 
