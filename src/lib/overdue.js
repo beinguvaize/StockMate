@@ -45,17 +45,23 @@ function addBill(acc, unpaid, days) {
   if (acc.oldestDays == null || days > acc.oldestDays) acc.oldestDays = days;
 }
 
+/**
+ * Can this bill still be owed? Not once it is voided or deleted, nor when its
+ * UPI payment failed; the stored balance leaves those out too. voided_at and
+ * the status both count: the void function sets the two, an older row may
+ * have one.
+ */
+export const isLiveBill = (s) => !s.voided_at && !s.deleted_at
+  && String(s.status || '').toUpperCase() !== 'VOIDED'
+  && !['VOIDED', 'FAILED'].includes(String(s.paymentStatus || '').toUpperCase());
+
 /** Age bands of what each client owes, keyed by client id (sales' `shopId`). */
 export function clientAgingByBill(sales = [], now = Date.now()) {
   const accs = {};
   for (const s of sales || []) {
     const id = s?.shopId;
     if (id == null) continue;
-    const st = String(s.paymentStatus || '').toUpperCase();
-    if (st === 'PAID' || st === 'VOIDED' || st === 'FAILED') continue;
-    // voided_at too: the void RPC sets it with status VOIDED, so this is the
-    // phone's rule on every real row, and also holds for an older row.
-    if (String(s.status || '').toUpperCase() === 'VOIDED' || s.voided_at) continue;
+    if (String(s.paymentStatus || '').toUpperCase() === 'PAID' || !isLiveBill(s)) continue;
     const due = num(s.totalAmount) - num(s.paidAmount);
     addBill((accs[id] ??= empty()), due, billDaysOld(s.date, now));
   }
