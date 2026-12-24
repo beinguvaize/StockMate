@@ -41,11 +41,12 @@
 
 import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shopCheckEnabled, SHOP_CHECK_ON, browserStorage } from './flag';
 import { quietImport } from './quietLoad';
+import { STATS_KEY, shadowStats, countOutcome } from './counts';
 
 export { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled };
 export const RING_KEY = 'bl.rustShadow.diffs';
 export const RING_MAX = 50;
-export const STATS_KEY = 'bl.rustShadow.stats';
+export { STATS_KEY, shadowStats, countOutcome };
 /** The counts from real shops (flag.js SHOP_CHECK_ON), apart from the demo shop's. */
 export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
 
@@ -367,45 +368,6 @@ export function shadowDifferences(storage = browserStorage()) {
 
 // ── The counts: every outcome, per place ────────────────────────────────────
 
-const emptyCounts = () => ({ compared: 0, same: 0, different: 0, coreError: 0, failed: 0, skipped: {}, classes: {} });
-
-/** { since, where: { [where]: counts } } from storage (never throws). */
-export function shadowStats(storage = browserStorage(), statsKey = STATS_KEY) {
-  try {
-    const v = JSON.parse(storage?.getItem(statsKey) || 'null');
-    if (v && typeof v === 'object' && v.where && typeof v.where === 'object') return v;
-  } catch {
-    // unreadable: start again
-  }
-  return { since: null, where: {} };
-}
-
-/** Counts one outcome. `extra` = { reason } for a skip, { cls } for a difference. */
-export function countOutcome(where, status, extra = {}, storage = browserStorage(), statsKey = STATS_KEY) {
-  try {
-    const st = shadowStats(storage, statsKey);
-    if (!st.since) st.since = new Date().toISOString();
-    const c = { ...emptyCounts(), ...(st.where[where] || {}) };
-    if (status === 'same' || status === 'different') c.compared += 1;
-    if (status === 'same') c.same += 1;
-    if (status === 'different') {
-      c.different += 1;
-      const k = extra.cls || 'unexplained';
-      c.classes = { ...c.classes, [k]: (c.classes[k] || 0) + 1 };
-    }
-    if (status === 'skipped') {
-      const k = extra.reason || 'unknown';
-      c.skipped = { ...c.skipped, [k]: (c.skipped[k] || 0) + 1 };
-    }
-    if (status === 'core-error') c.coreError += 1;
-    if (status === 'failed') c.failed += 1;
-    st.where[where] = c;
-    storage?.setItem(statsKey, JSON.stringify(st));
-  } catch {
-    // storage blocked or full: counting is best effort
-  }
-}
-
 /** Forgets the counts and the differences (the diagnostics page's Clear). */
 export function clearShadowRecord(storage = browserStorage()) {
   ring = [];
@@ -555,7 +517,10 @@ export function runShadow(where, storage, deps, input, compare, countsOnly = fal
         }
       },
       (err) => {
-        broken = true; // off until the page is opened again, so this counts once
+        // Off until the page is opened again. Bills that waited for the same load
+        // all end here: one failure, counted once.
+        if (broken) return { status: 'off' };
+        broken = true;
         countOutcome(where, 'failed', {}, storage, statsKey);
         logOnce('the Rust core did not load', err);
         return { status: 'failed' };
