@@ -113,6 +113,16 @@ describe('supplier ageing: the Rust core against the report', () => {
   it('3,000 with one paisa left on a bill', () => { expect(suppliers(20270305, 3000, { crumbs: true })).toEqual({ same: 785, 'ageing-one-paisa': 2152, 'no-bills': 63 }); }, 120000);
 });
 
+describe('suppliers with one name', () => {
+  it('are two rows for the core too, and a bill that does not say which is a third', () => {
+    const now = +new Date(2026, 11, 24, 9); const buy = (id, who, rupees) => ({ id, supplier_id: who, supplier_name: 'secret', payment_type: 'Credit', date: '2026-11-03', total_amount: rupees, paid_amount: 0 });
+    const s = { now, suppliers: [{ id: 'A', name: 'secret' }, { id: 'B', name: 'secret' }], purchases: [buy('1', 'A', 100), buy('2', 'B', 40), buy('3', null, 7)] };
+    const mapped = toCoreSupplierAgeing(s.purchases, s.suppliers, now);
+    expect(mapped.input.customers).toBe(3);
+    expect(compareSupplierAgeing(core, mapped, ...supplierPage(s))).toEqual({ status: 'same', fields: [] });
+  });
+});
+
 describe('what the core is given', () => {
   const now = +new Date(2026, 11, 24, 9);
   const sale = { shopId: 'C1', date: '2026-11-03', totalAmount: 10.5, paidAmount: 4 };

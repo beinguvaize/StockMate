@@ -64,6 +64,17 @@ describe('Day Book page', () => {
     expect(out).toContain('+₹1,240.00');
   });
 
+  it('a day that could not be read says so and cannot be closed', () => {
+    const dayBook = [{ id: 'DB-1', date: today, opening_balance: 1000 }];
+    state.data = data({ dayBook, unread: true, sales: [], expenses: [], saleReceipts: [] });
+    const out = html();
+    expect(out).toContain('Could not read this day');
+    expect(out).toContain('Try again');
+    expect(out).not.toContain('Close &amp; Lock Day');
+    expect(out).not.toContain('Save Opening Balance');
+    expect(out).toMatch(/disabled=""[^>]*>(<svg.*?<\/svg>)? ?Report</);
+  });
+
   it('marks a day nobody opened', () => {
     const out = html();
     expect(out).toContain('Opening not set');

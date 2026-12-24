@@ -5,7 +5,6 @@ import { buildClientStatement } from '../clientStatement';
 import { ledgerWindow, money } from '../clientView';
 import { supplierLedgerFor } from '../supplierOwed';
 import { clientStatementRows } from '../../components/reports/clientStatementFigures';
-import { isCountableSale } from '../../components/reports/reportUtils';
 import { toCoreReport, compareReport, shadowStatementReport, toCoreCustomer, compareCustomer, shadowCustomerStatement, toCoreSupplier, compareSupplier, shadowSupplierStatement } from './statementShadow';
 import { shadowStats, shadowDifferences, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int } from './genBills';
@@ -65,7 +64,6 @@ function customerCase(r, { voids = false, missing = false, times = false } = {})
     if (bookKnown && counter && !old) book.push({ id: `T${i}`, ref_type: 'SALE', ref_id: id, date: d, amount: rs(counter), note: '' });
     const sale = { id, shopId: cid, date: times && r() < 0.5 ? `${d}T09:30:00` : d, created_at: `${d}T04:00:00Z`, totalAmount: rs(total), paidAmount: rs(paid), paymentMethod: credit ? 'CREDIT' : pick(r, ['CASH', 'UPI', 'BANK']), paymentStatus: paid >= total ? 'PAID' : paid ? 'PARTIAL' : 'UNPAID', status: 'COMPLETED', customer: 'secret' };
     if (dead) Object.assign(sale, { voided_at: `${d}T10:00:00Z`, paymentStatus: 'VOIDED', status: 'VOIDED' });
-    if (credit && !invoiced && !missing) sale.clientId = cid;
     if (!old) sales.push(sale);
     if (invoiced) invoices.push({ id: `INV-${id}`, client_id: cid, sale_id: id, invoice_number: `INV-${i}`, invoice_date: d, created_at: sale.created_at, grand_total: rs(total), paid_amount: old ? 0 : rs(paid), payment_status: sale.paymentStatus === 'VOIDED' ? 'UNPAID' : sale.paymentStatus, status: dead ? 'CANCELLED' : 'DRAFT', sale });
     if (!dead && !old && r() < 0.2) { const back = int(r, 1, total); const on = day(int(r, 171, 185)); it2(on, 'got', back); returns.push({ id: `R${i}`, client_id: cid, sale_id: id, date: on, total_amount: rs(back) }); if (r() < 0.4) { it2(on, 'back', back); refunds.push({ id: `F${i}`, client_id: cid, amount: rs(back), date: on, method: 'CASH' }); } }
@@ -120,11 +118,11 @@ function reportCase(r, { voids = false } = {}) {
     if (mine && !dead) { happened.push({ day: d, kind: 'sold', p: total }); if (paid) happened.push({ day: d, kind: 'got', p: -paid }); }
     const cid = mine ? 'C1' : 'C2';
     sales.push({ id, ...pick(r, [{ shopId: cid }, { shopId: 'x', customerInfo: { id: cid } }]), date: r() < 0.3 ? `${d}T09:30:00` : d, totalAmount: rs(total), paidAmount: rs(paid), customer: 'secret', ...(dead && { voided_at: d, status: 'VOIDED' }) });
-    if (r() < 0.5) invoices.push({ id: `INV-${id}`, client_id: cid, sale_id: id, date: d, grand_total: rs(total), paid_amount: rs(paid) });
+    if (r() < 0.5) invoices.push({ id: `INV-${id}`, client_id: cid, sale_id: id, date: d, grand_total: rs(total), paid_amount: rs(paid), status: dead ? 'CANCELLED' : 'DRAFT' });
   }
   return { happened, sales, invoices };
 }
-const reportPage = ({ sales, invoices }) => { const { ledgerRows, kpis } = clientStatementRows('C1', sales.filter(isCountableSale), invoices); return [ledgerRows, kpis]; };
+const reportPage = ({ sales, invoices }) => { const { ledgerRows, kpis } = clientStatementRows('C1', sales, invoices); return [ledgerRows, kpis]; };
 
 const customerPage = ({ data, from }) => { const rows = buildClientStatement({ ...data, includeSettled: true }); return [rows, ledgerWindow(rows, from)]; };
 function supplierPage({ data, from }) {
@@ -170,14 +168,14 @@ const reports = (seed, count, opts) => { const r = rng(seed); return Array.from(
 describe('statements: the Rust core against the pages', () => {
   it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 19756, 'statement-zero-row': 244, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2132, 'statement-day-order': 846, 'statement-zero-row': 21, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
-  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 932, 'statement-voided-bill': 2056, 'statement-zero-row': 12, rows: 35950, webWrong: 1984, closingOffByUpTo: 21727.03 }); }, 120000);
-  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 1381, 'statement-credit-bill-missing': 1591, 'statement-zero-row': 28, rows: 43296, webWrong: 1591, closingOffByUpTo: 24325.55 }); }, 120000);
+  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 2960, 'statement-zero-row': 39, 'statement-minus-zero': 1, rows: 35950, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 2947, 'statement-zero-row': 52, 'statement-minus-zero': 1, rows: 43296, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('20,000 made-up suppliers', () => { expect(run(suppliers(20270105, 20000))).toEqual({ same: 18971, 'supplier-one-paisa': 993, 'statement-minus-zero': 36, rows: 191689, webWrong: 993, closingOffByUpTo: 0.02 }); }, 120000);
 });
 
 describe('the Client Statement report: the Rust core against the report', () => {
   it('20,000 made-up reports', () => { expect(run(reports(20270106, 20000))).toEqual({ same: 20000, rows: 239479, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
-  it('3,000 with voided bills', () => { expect(run(reports(20270107, 3000, { voids: true }))).toEqual({ same: 1462, 'statement-voided-bill': 1538, rows: 29343, webWrong: 1538, closingOffByUpTo: 25572.67 }); }, 120000);
+  it('3,000 with voided bills', () => { expect(run(reports(20270107, 3000, { voids: true }))).toEqual({ same: 3000, rows: 29343, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('a wrong figure is not explained away; the report asks once all is read', async () => {
     const x = reportCase(rng(2)); const [rows, kpis] = reportPage(x); const mapped = toCoreReport('C1', x.sales, x.invoices);
     expect(compareReport(core, mapped, rows, { ...kpis, paid: kpis.paid + 1 })).toMatchObject({ cls: 'unexplained', fields: ['windowCredit'] });

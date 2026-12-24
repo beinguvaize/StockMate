@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { buildClientStatement, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
+import { buildClientStatement, unpaidBills, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
 import { shadowCustomerStatement } from '../lib/rustcore/statementShadow';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -309,19 +309,7 @@ const ClientSettlement = () => {
   const ledgerTotals = { debit: win.debit, credit: win.credit, paidBack: win.paidBack || 0 };
 
   // Bills not fully paid, as today's "Unpaid" count.
-  const clientInvoices = useMemo(() => {
-    if (!client) return [];
-    const invRows = (invoices || [])
-      .filter(inv => inv.client_id === client.id && inv.payment_status !== 'PAID');
-    const invoicedSaleIds = new Set(invRows.map(i => i.sale_id).filter(Boolean));
-    const saleRows = (sales || [])
-      .filter(s => String(s.shopId) === String(client.id) || String(s.clientId) === String(client.id))
-      .filter(s => (s.paymentMethod || '').toUpperCase() !== 'CREDIT')
-      .filter(s => ['PARTIAL', 'UNPAID', 'PENDING'].includes((s.paymentStatus || s.status || '').toUpperCase()))
-      .filter(s => !invoicedSaleIds.has(s.id))
-      .filter(s => !s.deleted_at);
-    return [...invRows, ...saleRows];
-  }, [client, invoices, sales]);
+  const clientInvoices = useMemo(() => unpaidBills({ client, sales, invoices }), [client, invoices, sales]);
 
   const facts = useMemo(() => (client ? clientFacts([client], sales, paymentHistory)[client.id] : null), [client, sales, paymentHistory]);
   const summary = useMemo(() => (client ? clientSummary(sales, client.id, today) : null), [sales, client, today]);
