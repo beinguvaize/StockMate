@@ -141,4 +141,41 @@ void main() {
     expect(l.entries.where((x) => x.id == 'SAL-8-paid'), isEmpty);
     expect([l.cashIn, l.closingBal - l.openingBal], [100, 100]);
   });
+
+  test('a voided bill: no credit sale and no line; a client payment stays', () {
+    Map<String, dynamic> bill(String id, String method, {double paid = 0, String? shop = 'C1'}) => {
+          'id': id, 'totalAmount': 500, 'paidAmount': paid, 'paymentMethod': method,
+          'paymentStatus': 'VOIDED', 'shopId': shop, 'date': '2026-12-17',
+          'created_at': '2026-12-17T09:00:00Z',
+        };
+    final l = day(sales: [
+      bill('SAL-1', 'CREDIT', paid: 100),
+      bill('SAL-2', 'UPI'),
+      bill('SAL-3', 'CREDIT', paid: 100, shop: null),
+    ], collections: [
+      {'id': 'CP-SAL-1', 'amount': 100, 'payment_method': 'CASH', 'created_at': '2026-12-17T09:00:00Z'},
+    ]);
+    expect([l.creditSales, l.cashSales, l.bankSales, l.closingBal], [0, 0, 0, 100]);
+    expect(l.entries.map((e) => e.id).toList(), ['CP-SAL-1']);
+  });
+
+  test('a voided bill the cash book still holds money for keeps its line', () {
+    final l = day(sales: [
+      {'id': 'SAL-1', 'totalAmount': 500, 'paidAmount': 500, 'paymentMethod': 'CASH',
+       'paymentStatus': 'VOIDED', 'created_at': '2026-12-17T09:00:00Z'},
+    ], ledger: [row('T1', 'SAL-1', 500, 'POS sale')]);
+    expect([l.cashSales, l.closingBal, l.entries.length], [500, 500, 1]);
+  });
+
+  test('cash book unreadable: a voided bill puts nothing in the drawer', () {
+    final l = computeDayBookLedger(
+      date: '2026-12-17', openingBal: 0, isLocked: false, rec: null, hasOpening: true, prevClosing: null,
+      sales: [
+        {'id': 'SAL-1', 'totalAmount': 500, 'paymentMethod': 'CASH', 'paymentStatus': 'VOIDED',
+         'created_at': '2026-12-17T09:00:00Z'},
+      ],
+      expenses: const [], collections: const [], purchases: const [], saleLedger: null, refunds: const [],
+    );
+    expect([l.cashSales, l.closingBal, l.entries.length], [0, 0, 0]);
+  });
 }
