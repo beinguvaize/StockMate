@@ -134,11 +134,13 @@ describe("this device's own bills stay on screen, once", () => {
     expect(ids(store.state.sales)).toEqual(['Q1', ...FIVE]);
   });
 
-  it('saved while the server was answering', async () => {
+  // Without the store: only the fresh read of the device's copy can put the bill
+  // on screen. With it, as the page saves: it must not show twice.
+  it.each([['from the copy alone', false], ['already on screen', true]])('saved while the server was answering, %s', async (_, onScreen) => {
     const release = holdAnswers();
     const store = open();
     await store.loadAll(); await billsAsked();
-    await saveOffline('Q2', store);
+    await saveOffline('Q2', onScreen ? store : undefined);
     release();
     await listArrived(store); await settle();
     expect(shows(store, 'Q2')).toBe(1);
