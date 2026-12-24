@@ -30,6 +30,7 @@ import 'package:mobile_app/features/refunds/data/client_refund.dart';
 import 'package:mobile_app/features/refunds/data/refunds_api.dart';
 import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart'
     show kOut, kOutSoft, kOutIcon, kReturnIcon, dayAndTime, refundTitle, showRefundSheet;
+import 'package:mobile_app/features/clients_suppliers/data/statement_live.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
@@ -769,13 +770,18 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       // 1. Invoice rows (single source of truth for DR).
       //    Credit sales that also appear as invoices must NOT be added as
       //    a separate "Credit Sale" row — that causes double-counting.
-      final invoices = invoicesAsync.valueOrNull ?? const [];
-      for (final inv in invoices) {
-        if (inv.clientId != client.id) continue;
-        if (inv.saleId != null) {
-          invoicedSaleIds.add(inv.saleId!);
+      // Voided bills are not in the stored balance, so neither they nor
+      // their cancelled invoices are rows here (statement_live.dart). A
+      // receipt still names the invoice its money was put on.
+      final allInvoices = invoicesAsync.valueOrNull ?? const <Invoice>[];
+      for (final inv in allInvoices) {
+        if (inv.clientId == client.id && inv.saleId != null) {
           billNames[inv.saleId!] = 'Bill ${inv.displayNumber}';
         }
+      }
+      for (final inv in liveInvoices(allInvoices, sales)) {
+        if (inv.clientId != client.id) continue;
+        if (inv.saleId != null) invoicedSaleIds.add(inv.saleId!);
         final dateStr = inv.invoiceDate ??
             inv.createdAt?.toIso8601String().substring(0, 10) ??
             '';
@@ -836,7 +842,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       //     closing figure are unchanged. Crediting less than the debit here
       //     would invent a debt they do not owe.
       for (final s in sales) {
-        if (s.shopId != client.id) continue;
+        if (s.shopId != client.id || !isLiveBill(s)) continue;
         final method = (s.paymentMethod ?? '').toUpperCase();
         if (invoicedSaleIds.contains(s.id)) continue;
         final saleDate = s.date ?? s.createdAt?.toIso8601String().substring(0, 10) ?? '';

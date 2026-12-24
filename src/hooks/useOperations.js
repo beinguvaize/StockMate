@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { isElectron, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
@@ -84,7 +85,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
           supabase.from('routes').select('*').eq('tenant_id', tenantId).order('date', { ascending: false })),
         !deliveries ? none : fetchWithCache('vehicles', () =>
           supabase.from('vehicles').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name')),
-        !deliveries ? none : fetchWithCache('invoices', () =>
+        !deliveries ? none : fetchWithCache('invoices', () => fetchAllPages(() =>
           supabase.from('invoices')
             // tenant_id is fetched because mine() filters on it. Without it every
             // row compares undefined and the delivery list comes back empty.
@@ -93,7 +94,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
             .eq('tenant_id', tenantId)
             .eq('delivery_required', true)
             .in('delivery_status', ['PENDING', 'IN_TRANSIT'])
-            .order('created_at', { ascending: false })),
+            .order('created_at', { ascending: false }).order('id'), { label: 'invoices (deliveries)' })),
         !deliveries ? none : fetchWithCache('route_stops', () =>
           supabase.from('route_stops').select('*').eq('tenant_id', tenantId).order('sequence')),
       ]);
