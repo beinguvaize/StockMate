@@ -9,6 +9,9 @@
 
 export const LATE_MIN = 15;
 export const POLL_SECONDS = 8;
+// The button changes under the finger as soon as it is pressed, so a second
+// press this soon is the same press, not the next step.
+export const TAP_GAP_MS = 700;
 
 export const KSTATUS = {
   NEW:       { key: 'NEW',       label: 'New',       tone: 'warn', bar: 'var(--color-amber)', next: 'PREPARING', action: 'Start' },

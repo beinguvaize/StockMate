@@ -9,7 +9,7 @@ import { failWords } from '../components/estimates/parts';
 import { getAppTimezone } from '../lib/utils';
 import {
   COLUMNS, LATE_MIN, POLL_SECONDS, ticketStatus, ageMinutes, isLate, ticketNo, tableLine, stationGroups,
-  foodMark, statusCounts, byColumn, liveLine, activeLine, servedTitle, wallClock,
+  foodMark, statusCounts, byColumn, liveLine, activeLine, servedTitle, wallClock, TAP_GAP_MS,
 } from '../lib/kitchenView';
 
 /**
@@ -105,9 +105,20 @@ const KDS = () => {
   const failing = !!error;
   const counts = statusCounts(tickets);
 
+  // A double press moves one step: nothing for a moment after a press (the
+  // ticket may have moved and another button slid under the finger), and
+  // nothing for a ticket whose last change is not yet answered.
+  const lastPress = useRef(0);
+  const saving = useRef(new Set());
+
   const bump = async (tk) => {
+    const now = Date.now();
+    if (saving.current.has(tk.id) || now - lastPress.current < TAP_GAP_MS) return;
+    lastPress.current = now;
+    saving.current.add(tk.id);
     const s = ticketStatus(tk);
     const res = await updateStatus(tk.id, s.next);
+    saving.current.delete(tk.id);
     if (res?.error) { addNotification(failWords(res.error, 'ticket change'), 'error', 9000); return; }
     if (s.next === 'SERVED') {
       clearTimeout(servedTimer.current);
