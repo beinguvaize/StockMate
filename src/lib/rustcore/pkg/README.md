@@ -30,7 +30,7 @@ changes and this folder is not rebuilt, or if the file grows past its limit.
 
 ## What it exposes
 
-`return_totals(json) -> json`: what a return gives back (shapes in `desktop-rs/core-wasm/src/lib.rs`). Its lines take `qty_micro` (millionths), not `qty_milli`. Used only by `../returnShadow.js`.
+`return_totals(json) -> json`: what a return gives back (shapes in `desktop-rs/core-wasm/src/lib.rs`). Its lines take `qty_micro` (millionths), not `qty_milli`. `earlier` (what older returns of the bill took) and `left` (hold the refund to the bill) may be left out; the check in the web leaves out both. Used only by `../returnShadow.js`.
 
 `estimate_totals(json) -> json`: the totals of a quotation, proforma or challan (same place). Used only by `../estimateShadow.js`.
 

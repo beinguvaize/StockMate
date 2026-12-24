@@ -1,6 +1,6 @@
-source_branch=feat/rust-core-estimates
-source_commit=0d8fa4782eed864172c4d6dce53a11c05597138d
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51515001346
+source_branch=feat/rust-core-return-own-rate
+source_commit=fc1efefed5f7b0b5fa0df82f3104b45605fa0553
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51527976891
 build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)

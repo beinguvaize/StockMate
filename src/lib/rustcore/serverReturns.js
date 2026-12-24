@@ -45,13 +45,13 @@ function fine(r) {
  * return on the bill, and the bill's own total and money: the rules of
  * 20270253. `first` is the earlier return; `held` what the refund is held to.
  */
-function twoRates(r) {
+function twoRates(r, least = 2) {
   const taxMode = pick(r, MODES);
   const step = r() < 0.7 ? 1 : 1000;
   const items = [];
   for (let p = 0, n = int(r, 1, 3); p < n; p += 1) {
     const rate = int(r, 100, 99999) / 100;
-    const at = p === 0 || r() < 0.3 ? int(r, 2, 3) : 1;
+    const at = p === 0 || r() < 0.3 ? int(r, least, 3) : 1;
     for (let k = 0; k < at; k += 1) {
       items.push({ id: `p${p}`, quantity: int(r, 1, 6 * step) / step, rate: r() < 0.8 ? rate : int(r, 100, 99999) / 100, taxRate: taxMode === 'NONE' ? 0 : pick(r, RATES) });
     }
@@ -91,7 +91,7 @@ export function serverReturns() {
     ...set('whole-any', 888005, (r) => withReturn(r, genBill(r), { whole: true, exactRate: true })),
     ...set('fine', 888006, (r) => withReturn(r, fine(r), { whole: r() < 0.3, step: 1e6 })),
     ...set('two-rates', 888007, twoRates),
-    ...set('two-rates', 888008, twoRates),
+    ...set('held', 888008, (r) => twoRates(r, 1)),
   ];
 }
 
