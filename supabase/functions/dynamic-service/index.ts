@@ -46,6 +46,16 @@ serve(async (req) => {
         { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+    // A login that is off or removed does nothing here, whatever its role: an
+    // owner and a platform admin too. Same rule as the database (20270212):
+    // deleted_at set, or status INACTIVE in any case or spacing.
+    if (adminProfile.deleted_at
+      || String(adminProfile.status ?? "").replace(/\s/g, "").toUpperCase() === "INACTIVE") {
+      return new Response(
+        JSON.stringify({ error: "This login is switched off." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
     if (!adminProfile.tenant_id && !(adminProfile.roles || []).includes('GLOBAL_ADMIN')) {
       return new Response(
         JSON.stringify({ error: "Your login does not belong to a shop." }),
