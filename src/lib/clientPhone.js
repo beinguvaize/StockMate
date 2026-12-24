@@ -16,7 +16,9 @@ export const isOnePhone = (value) => {
 export const phoneIn = (value) => {
   const runs = (String(value ?? '').match(/[\d\s()+.-]+/g) || []).filter((r) => /\d/.test(r));
   if (runs.length !== 1) return '';
-  const run = runs[0].replace(/^[^\d+(]+|\D+$/g, '');
+  let run = runs[0].replace(/^[^\d+(]+|\D+$/g, '');
+  // "(9000000001)" loses its closing bracket above: drop the one left open.
+  if (run.startsWith('(') && !run.includes(')')) run = run.slice(1);
   return isOnePhone(run) ? run : '';
 };
 

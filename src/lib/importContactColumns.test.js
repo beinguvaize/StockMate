@@ -65,4 +65,11 @@ describe('an old row with a number in contact', () => {
     }
     expect(clientPhone({ contact: 'Meena +91 90000 00002' })).toBe('+91 90000 00002');
   });
+  it('leaves no stray bracket around the number', () => {
+    for (const c of ['Ravi (9000000001)', '(9000000001)', 'Ravi (9000000001']) {
+      expect(clientPhone({ contact: c })).toBe('9000000001');
+    }
+    expect(clientPhone({ contact: 'Meena (+91 90000 00002)' })).toBe('+91 90000 00002');
+    expect(clientPhone({ contact: '(090) 0000 0003' })).toBe('(090) 0000 0003');
+  });
 });
