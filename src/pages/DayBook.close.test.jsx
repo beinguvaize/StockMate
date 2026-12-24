@@ -8,7 +8,8 @@ import { todayISOInAppTZ } from '../lib/utils';
 /**
  * Opening, count and close go through save_day_book (20270269), with the page
  * and its hook as they are. The stand-in server follows the function's rule: a
- * closed day is refused, one request id is written once.
+ * closed day is refused, one request id is written once, a close from an old
+ * page is refused, and a close with no count uses the saved one.
  */
 const server = vi.hoisted(() => ({ client: null }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: (...a) => server.client.from(...a), rpc: (...a) => server.client.rpc(...a) } }));
@@ -24,14 +25,28 @@ globalThis.React = React;
 
 const ALL = '00000000-0000-0000-0000-000000000000';
 const CLOSED = 'This day is already closed. Nothing was changed.';
+const OLD_OPENING = 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.';
+const OLD_ENTRIES = 'The entries of this day changed since this page read them, so the day was not closed. Check the figures and close again.';
 const today = todayISOInAppTZ();
 const said = [];
 let dom; let root; let act; let pg; let posted; let answer;
 
-const saveDayBook = (p, db) => {
+const stamp = (_, db) => JSON.stringify([db.sales, db.expenses, db.account_transactions]);
+const refusal = (p, db) => {
+  const day = db.day_book[0];
+  if (posted.has(p.p_op_id)) return null;
+  if (day.is_closed) return ['DAY_CLOSED', CLOSED];
+  if (p.p_action !== 'CLOSE') return null;
+  if (p.p_opening !== day.opening_balance) return ['OPENING_CHANGED', OLD_OPENING];
+  return p.p_seen === stamp(p, db) ? null : ['DAY_CHANGED', OLD_ENTRIES];
+};
+const saveDayBook = (sent, db) => {
+  const p = { ...sent };
   if (posted.has(p.p_op_id)) return { duplicate: true, day: db.day_book[0], difference_posted: posted.get(p.p_op_id) };
   const day = db.day_book[0];
   if (p.p_opening != null) day.opening_balance = p.p_opening;
+  if (p.p_action === 'CLOSE' && p.p_physical == null) p.p_physical = p.p_count_cleared ? null : day.physical_cash ?? null;
+  if (p.p_action === 'CLOSE' && p.p_physical == null) Object.assign(day, { physical_cash: null, variance: null });
   if (p.p_physical != null) Object.assign(day, { physical_cash: p.p_physical, variance: p.p_physical - p.p_closing });
   if (p.p_action === 'CLOSE') Object.assign(day, { is_closed: true, closing_balance: p.p_closing });
   posted.set(p.p_op_id, p.p_action === 'CLOSE' ? day.variance : null);
@@ -61,14 +76,13 @@ beforeEach(async () => {
   pg = fakePostgrest({
     day_book: [{ id: 'D1', tenant_id: 't1', location_id: ALL, date: today, deleted_at: null, opening_balance: 100, is_closed: false }],
     sales: [], expenses: [], purchases: [], client_payments: [], supplier_payments: [], account_transactions: [],
-  }, { rpc: { save_day_book: saveDayBook } });
+  }, { rpc: { save_day_book: saveDayBook, day_book_stamp: stamp } });
   const { createClient } = await import('@supabase/supabase-js');
-  // Refuses a closed day as PostgREST answers a raised error; `answer` changes the reply after the write.
+  // Refuses as PostgREST answers a raised error; `answer` changes the reply after the write.
   const fetch = async (url, init) => {
     if (!String(url).includes('/rpc/save_day_book')) return pg.fetch(url, init);
-    if (pg.db.day_book[0].is_closed && !posted.has(JSON.parse(init.body).p_op_id)) {
-      return new Response(JSON.stringify({ code: 'P0001', message: CLOSED, hint: 'DAY_CLOSED', details: null }), { status: 400 });
-    }
+    const no = refusal(JSON.parse(init.body), pg.db);
+    if (no) return new Response(JSON.stringify({ code: 'P0001', message: no[1], hint: no[0], details: null }), { status: 400 });
     const res = await pg.fetch(url, init);
     return answer ? answer() : res;
   };
@@ -99,7 +113,7 @@ describe('closing the day', () => {
   it('closed meanwhile on another device: refused, and shown as closed', async () => {
     pg.db.day_book[0].is_closed = true;
     await close('90');
-    expect(said).toEqual([`Close failed: ${CLOSED}`]);
+    expect(said).toEqual(['Close failed: This day is already closed, without a count. The count you entered, ₹90.00, was not used.']);
     expect(text()).toContain('Day Closed');
     expect(posted.size).toBe(0);
   });
@@ -120,8 +134,78 @@ describe('closing the day', () => {
     await close('90');
     answer = null;
     await close('95');
-    expect(said.at(-1)).toBe(`Close failed: ${CLOSED}`);
+    expect(said.at(-1)).toBe('Close failed: This day is already closed, with a count of ₹90.00. The count you entered, ₹95.00, was not used.');
     expect([...posted.values()]).toEqual([-10]);
     expect(text()).toContain('Day Closed');
+  });
+});
+
+const type = (placeholder, value) => act(async () => { props(all(document.body, (e) => props(e)?.placeholder === placeholder)[0]).onChange({ target: { value } }); });
+const field = (placeholder) => props(all(document.body, (e) => props(e)?.placeholder === placeholder)[0]).value;
+const FIELD = 'Enter physical cash count';
+const day = () => pg.db.day_book[0];
+
+describe('closing from an old page', () => {
+  it('the opening was changed on another device: refused, read again, and the next close uses it', async () => {
+    day().opening_balance = 555;
+    await close('555');
+    expect(said).toEqual([`Close failed: ${OLD_OPENING}`]);
+    expect(text()).toContain(OLD_OPENING);
+    expect([day().is_closed, posted.size]).toEqual([false, 0]);
+    await close('555');
+    expect(calls().at(-1)).toMatchObject({ p_opening: 555, p_closing: 555, p_physical: 555 });
+    expect([...posted.values()]).toEqual([0]);
+  });
+
+  it('cash was spent on another device: refused, read again, and the next close counts it', async () => {
+    pg.db.expenses.push({ id: 'E1', tenant_id: 't1', date: today, amount: 30, payment_method: 'CASH', location_id: ALL, deleted_at: null });
+    await close('70');
+    expect(said).toEqual([`Close failed: ${OLD_ENTRIES}`]);
+    expect([day().is_closed, posted.size]).toEqual([false, 0]);
+    await close('70');
+    expect(calls().at(-1)).toMatchObject({ p_closing: 70, p_physical: 70 });
+    expect([...posted.values()]).toEqual([0]);
+  });
+});
+
+describe('a saved count and the close', () => {
+  const saveCount = async () => { await type(FIELD, '90'); await press(/Save Count/); posted.clear(); };
+
+  it('is sent with the close', async () => {
+    await saveCount();
+    await close();
+    expect(calls().at(-1)).toMatchObject({ p_action: 'CLOSE', p_physical: 90, p_count_cleared: false });
+    expect([...posted.values()]).toEqual([-10]);
+  });
+
+  it('taken out in the dialog, it is sent as cleared, and nothing is posted', async () => {
+    await saveCount();
+    await close('');
+    expect(calls().at(-1)).toMatchObject({ p_physical: null, p_count_cleared: true });
+    expect([day().physical_cash, ...posted.values()]).toEqual([null, null]);
+  });
+
+  it('taken out on the page, too', async () => {
+    await saveCount();
+    await type(FIELD, '');
+    await close();
+    expect(calls().at(-1)).toMatchObject({ p_physical: null, p_count_cleared: true });
+  });
+
+  it('saved on another device and not seen here: not cleared, the server uses it', async () => {
+    Object.assign(day(), { physical_cash: 90, variance: -10 });
+    await close();
+    expect(calls().at(-1)).toMatchObject({ p_physical: null, p_count_cleared: false });
+    expect([...posted.values()]).toEqual([-10]);
+  });
+
+  it('saved on another device, it fills the field once the day is read again, but never over typing', async () => {
+    Object.assign(day(), { physical_cash: 90, variance: -10, opening_balance: 101 });
+    await close();   // refused for the opening: the page reads the day
+    expect(field(FIELD)).toBe('90');
+    await type(FIELD, '95');
+    Object.assign(day(), { physical_cash: 80, opening_balance: 102 });
+    await close();
+    expect(field(FIELD)).toBe('95');
   });
 });

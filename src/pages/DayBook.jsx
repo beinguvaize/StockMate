@@ -61,7 +61,7 @@ const DayBook = () => {
   const [isClosing,      setIsClosing]     = useState(false);
   const [showReport,     setShowReport]    = useState(false);
   const [showHistory,    setShowHistory]   = useState(false);
-  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [closeModal,     setCloseModal]    = useState(null); // { count } the saved count shown when it was opened
   const [failure,        setFailure]       = useState(null); // { error, noun }
 
   const record = getDayBookForDate(selectedDate, storeFilter);
@@ -79,11 +79,20 @@ const DayBook = () => {
   // A day that could not be read is read-only: closing it would save zeros.
   const canEdit    = hasPermission('daybook', 'edit') && !unread && !dbLoading;
 
-  // Load saved physical cash when date changes
+  // The field shows the saved count, also one saved on another device, until
+  // someone types in it. `shownCount` is the saved count it was last given.
+  const savedCount = ledger.savedPhysicalCash != null ? String(ledger.savedPhysicalCash) : '';
+  const shownCount = React.useRef('');
+  const countDay = React.useRef(null);
   React.useEffect(() => {
-    setPhysicalCash(ledger.savedPhysicalCash != null ? String(ledger.savedPhysicalCash) : '');
-    setFailure(null);
-  }, [selectedDate, storeFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+    const day = `${selectedDate}|${storeFilter}`;
+    const other = countDay.current !== day;
+    if (other) setFailure(null);
+    countDay.current = day;
+    if (!other && physicalCash !== shownCount.current && parseFloat(physicalCash) !== parseFloat(savedCount)) return;
+    shownCount.current = savedCount;
+    setPhysicalCash(savedCount);
+  }, [selectedDate, storeFilter, savedCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
 
@@ -122,21 +131,27 @@ const DayBook = () => {
     if (res?.error) fail('cash count', res.error);
   };
 
-  const handleCloseDay = async (physicalCount, note) => {
+  // `physicalCount` null: no count in the dialog. `cleared`: there was one, and it was taken out.
+  const handleCloseDay = async (physicalCount, note, cleared) => {
     if (!canEdit || isClosing) return;
     setIsClosing(true);
     setFailure(null);
-    const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
-    const { error } = await saveDayBook('CLOSE', {
+    const res = await saveDayBook('CLOSE', {
       date:          selectedDate,
       locationId:    storeFilter,
       opening:       ledger.openingBal,
       closing:       ledger.closingBal,
-      physical:      isNaN(pc) ? null : pc,
+      physical:      physicalCount,
+      countCleared:  cleared,
       totalSales:    addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
       totalExpenses: addUp(ledger.totalExpenses, ledger.totalPurchPaid),
       note,
     });
+    let { error } = res;
+    if (res.closed && physicalCount !== null && Number(res.closed.physical_cash ?? NaN) !== physicalCount) {
+      const kept = res.closed.physical_cash == null ? 'without a count' : `with a count of ${money(Number(res.closed.physical_cash), cy)}`;
+      error = { ...error, message: `This day is already closed, ${kept}. The count you entered, ${money(physicalCount, cy)}, was not used.` };
+    }
     if (error) {
       fail('day close', error);
       addNotification?.(mayHaveCommitted(error)
@@ -415,7 +430,7 @@ const DayBook = () => {
             </Box>
 
             {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && (
-              <Button size="lg" className="w-full" onClick={() => setShowCloseModal(true)} disabled={isClosing}>
+              <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing}>
                 {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
               </Button>
             )}
@@ -436,15 +451,15 @@ const DayBook = () => {
           canEdit={canEdit}
         />
 
-        {showCloseModal && (
+        {closeModal && (
           <CloseDayDialog open
             date={selectedDate}
             closingBal={ledger.closingBal}
             cy={cy}
             initialPhysical={physicalCash}
             isClosing={isClosing}
-            onCancel={() => setShowCloseModal(false)}
-            onConfirm={(pc, note) => { setShowCloseModal(false); handleCloseDay(pc, note); }}
+            onCancel={() => setCloseModal(null)}
+            onConfirm={(pc, note) => { setCloseModal(null); handleCloseDay(pc, note, pc === null && closeModal.count !== ''); }}
           />
         )}
 

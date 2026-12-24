@@ -45,8 +45,24 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 // What is shown until the day on screen has been read.
 const UNREAD = {
   key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
-  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {},
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {}, seen: null,
 };
+
+// The server's short text for a day's entries as they are now (20270269), or
+// null when it did not answer. Asked before the rows are read and sent with a
+// close, which is refused when they changed since.
+async function readStamp(tenantId, date, locationId) {
+  try {
+    const { data, error } = await supabase.rpc('day_book_stamp', {
+      p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
+    });
+    if (error) throw error;
+    return data;
+  } catch (error) {
+    console.error('[daybook] could not ask what the day holds:', error);
+    return null;
+  }
+}
 
 export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) {
   // The rows of one day, kept with the day they were read for and handed out
@@ -68,6 +84,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   // the top bar can say it.
   const [failed, setFailed]                   = useState({ key: null, message: null, book: false });
   const bookError = useRef(null);
+  const book = useRef([]); // the day_book rows last read
   const fetchRef = useRef(null);
 
   const key = `${tenantId}|${selectedDate}|${locationId}`;
@@ -101,7 +118,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       all.push(...(data || []));
       if (!data || data.length < PAGE) break;
     }
-    if (mine === bookReads.current && tenantId === shop.current) setDayBook(all);
+    if (mine === bookReads.current && tenantId === shop.current) { book.current = all; setDayBook(all); }
     return all;
   }, [tenantId]);
 
@@ -172,6 +189,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
         return { ...rowsOf(answers), error: failed.error, late };
       };
 
+      const seen = await readStamp(tenantId, selectedDate, locationId);
+      if (!current()) return;
       const books = await fetchDayBookRecords();
       // Stepped on meanwhile: the newest date reads, this one need not.
       if (!current()) return;
@@ -197,7 +216,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           sales: day.sales, expenses: day.expenses, purchases: day.purchases,
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
-          gap: between,
+          gap: between, seen,
         }));
         // Not awaited: the page does not wait for a label.
         // A failed one (null) leaves what is already known for the day.
@@ -257,20 +276,31 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
    * server refuses a closed day, and posts a close's cash difference in the
    * same transaction (20270269).
    *   action  'OPENING' | 'COUNT' | 'CLOSE'
+   * A close with physical null uses the count saved on the day, unless
+   * countCleared says the person took it out. It is refused when the opening or
+   * an entry changed since this page read the day.
    */
-  const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note }) => {
+  const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note, countCleared }) => {
+    if (action === 'CLOSE' && !mineNow.seen) {
+      await fetchDay();
+      return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so it was not closed. Close it again.' } };
+    }
     const params = {
       p_tenant_id: tenantId, p_action: action, p_date: date, p_location_id: loc || ALL_STORES,
       p_opening: opening ?? null, p_closing: closing ?? null, p_physical: physical ?? null,
       p_total_sales: totalSales ?? null, p_total_expenses: totalExpenses ?? null, p_note: note || null,
+      ...(action === 'CLOSE' && { p_seen: mineNow.seen, p_count_cleared: !!countCleared }),
     };
     const key = JSON.stringify(params);
     if (lastTry.current?.key !== key) lastTry.current = { key, id: generateUUID() };
     const { data, error } = withStatus(await supabase.rpc('save_day_book', { ...params, p_op_id: lastTry.current.id }));
     if (!error) lastTry.current = null;
-    // Refused as closed: another device closed it, so the page must show that.
-    if (!error || error.hint === 'DAY_CLOSED') await fetchDayBookRecords();
-    return { error, differencePosted: Number(data?.difference_posted) || 0 };
+    // Refused because another device closed or changed the day: the page must show that.
+    if (!error || ['DAY_CLOSED', 'OPENING_CHANGED', 'DAY_CHANGED'].includes(error.hint)) await fetchDay();
+    // Already closed: the row that stands, so the page can say which count was used.
+    const closed = error?.hint === 'DAY_CLOSED'
+      ? book.current.find(d => d.date === date && (d.location_id || ALL_STORES) === (loc || ALL_STORES) && d.is_closed) : null;
+    return { error, closed, differencePosted: Number(data?.difference_posted) || 0 };
   };
 
   return {
