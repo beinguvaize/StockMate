@@ -149,6 +149,44 @@ fn amounts_in_words() {
     ] {
         assert_eq!(words(p), w);
     }
+    // whole tens of paise: the web has lost the zero of these
+    for (i, tens) in ["Ten", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"].iter().enumerate() {
+        assert_eq!(words(1_000 + 10 * (i as i64 + 1)), format!("Rupees Ten and {tens} Paise Only"));
+        assert_eq!(words(10 * (i as i64 + 1)), format!("Rupees Zero and {tens} Paise Only"));
+    }
+}
+
+/// Whatever a shop has saved, now or long ago, it gets one of the four, and it prints.
+#[test]
+fn every_saved_design_prints() {
+    let inv = invoice(&cases()[0]["data"]);
+    for (saved, model) in [
+        ("model-classic", Model::Classic),
+        ("model-modern", Model::Modern),
+        ("model-bold", Model::Bold),
+        ("model-compact", Model::Compact),
+        // LEGACY_TEMPLATE_IDS of src/lib/printSettings.js
+        ("classic", Model::Classic),
+        ("modern", Model::Classic),
+        ("compact", Model::Classic),
+        ("letterhead", Model::Classic),
+        ("emerald", Model::Classic),
+        ("bold", Model::Classic),
+        ("", Model::Classic),
+        ("model-of-next-year", Model::Classic),
+        ("null", Model::Classic),
+        ("\u{0}\u{0d15} \"#", Model::Classic),
+    ] {
+        assert_eq!(Model::for_shop(saved), model, "{saved:?}");
+        assert_eq!(pdf(&inv, Model::for_shop(saved)).unwrap().pages, 1, "{saved:?}");
+    }
+    let web = include_str!("../../../src/lib/printSettings.js");
+    let line = web.lines().find(|l| l.contains("LEGACY_TEMPLATE_IDS = [")).unwrap();
+    for id in line.split('\'').skip(1).step_by(2) {
+        assert_eq!(Model::for_shop(id), Model::Classic, "{id}");
+    }
+    let models: Vec<&str> = web.lines().filter_map(|l| l.trim().strip_prefix("{ id: '")?.split('\'').next()).filter(|id| id.starts_with("model-")).collect();
+    assert_eq!(models, Model::ALL.map(Model::id), "the web has other models now");
 }
 
 /// Told, not judged: machines differ.

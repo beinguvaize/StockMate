@@ -28,9 +28,11 @@ impl Model {
         }
     }
 
-    /// None for the older designs, which only the web prints.
-    pub fn from_id(id: &str) -> Option<Model> {
-        Model::ALL.into_iter().find(|m| m.id() == id)
+    /// The design for what the shop saved on the web (`invoiceTemplate`; "" = never chose). The
+    /// web's six older designs, and any value not known here, get the Classic grid: like the
+    /// web's old "classic", which those shops print now, it is a bordered grid with every GST field.
+    pub fn for_shop(saved: &str) -> Model {
+        Model::ALL.into_iter().find(|m| m.id() == saved.trim()).unwrap_or(Model::Classic)
     }
 }
 

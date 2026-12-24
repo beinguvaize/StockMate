@@ -10,6 +10,7 @@ on:
       - 'desktop-rs/core/src/money.rs'
       - 'desktop-rs/print/fonts/**'
       - 'desktop-rs/Cargo.lock'
+      - 'src/lib/printSettings.js'
       - '.github/workflows/rust-page.yml'
   workflow_dispatch:
 
