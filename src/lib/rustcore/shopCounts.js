@@ -16,6 +16,7 @@
  */
 import { browserStorage } from './flag';
 import { todayISOInAppTZ } from '../utils';
+import { quietImport } from './quietLoad';
 
 export const DAYS_KEY = 'bl.rustCheck.days';
 /** Days not sent yet that are kept; older ones are dropped. */
@@ -58,7 +59,7 @@ export function countShopDay(tenantId, { status, known = false, edited = false }
   }
 }
 
-const sendRow = async (params) => (await import('../supabase')).restRpc('record_rust_check', params);
+const sendRow = async (params) => (await quietImport('supabase', () => import('../supabase'))).restRpc('record_rust_check', params);
 
 /**
  * Sends the shop's finished days, one try a day. A day is forgotten only when
