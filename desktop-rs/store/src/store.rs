@@ -299,6 +299,13 @@ pub struct Elsewhere {
     pub named: bool,
 }
 
+impl Elsewhere {
+    /// The server has another bill than this PC: nothing is paid for it here, whatever else is known.
+    pub fn other_bill(&self) -> bool {
+        self.voided || self.edited || self.named
+    }
+}
+
 /// A line of a bill on the server: the product's id, quantity and price in millionths.
 pub type ServerLine = (String, i64, i64);
 

@@ -331,6 +331,7 @@ It also pays nothing when a bill made here without a customer has one there: the
 server puts the refund on that customer's account, so cash from the drawer would be
 the same money twice. The cashier takes that return in the web app. When the customer
 is taken off the bill again, the till pays as before.
+What the server says of the bill stands also when the earlier returns cannot be read.
 Without an answer, and once more when the pay-out key is pressed, the till goes by
 its copy of the shop's bills.
 

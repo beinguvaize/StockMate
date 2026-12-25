@@ -93,9 +93,27 @@ fn lines_edited_in_copy(store: &SqlStore, bill_id: &str) -> bool {
 pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, bill_id: &str) -> Result<Elsewhere, PullError> {
     let q = format!("sales_returns?select=id,total_amount,deleted_at&tenant_id=eq.{}&sale_id=in.{}&order=id.asc", enc(tenant), list(&[bill_id]));
     let way = format!("sales?select=gst_mode&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
-    let (found, way, lines, head) =
-        tokio::join!(api.get(token, &q), api.get(token, &way), edited(api, token, store, tenant, bill_id), head(api, token, store, tenant, bill_id));
-    let head = Elsewhere { edited: lines || head.edited, ..head };
+    let (head, (found, way)) = {
+        let bill = async {
+            let (lines, head) = (edited(api, token, store, tenant, bill_id), head(api, token, store, tenant, bill_id));
+            tokio::pin!(lines, head);
+            let (lines, head) = tokio::select! {
+                head = &mut head => if head.other_bill() { return head } else { (lines.await, head) },
+                lines = &mut lines => (lines, head.await),
+            };
+            Elsewhere { edited: lines || head.edited, ..head }
+        };
+        let back = async { tokio::join!(api.get(token, &q), api.get(token, &way)) };
+        tokio::pin!(bill, back);
+        tokio::select! {
+            // what the bill itself says stands, also when the other two are late or fail
+            head = &mut bill => if head.other_bill() { return Ok(head) } else { (head, back.await) },
+            back = &mut back => (bill.await, back),
+        }
+    };
+    if head.other_bill() {
+        return Ok(head);
+    }
     let found = rows(answer(found)?)?;
     let closes = match answer(way) {
         // only a list of rows with it says so; anything else says nothing

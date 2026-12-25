@@ -211,6 +211,8 @@ pub struct State {
     pub hidden: HashSet<String>,
     /// Every read of this table fails.
     pub broken: Option<&'static str>,
+    /// Every read of this table is answered so many milliseconds late.
+    pub late: Option<(&'static str, u64)>,
     /// The server has 20270295: `sales.gst_mode` is there, a return goes by the GST way of its bill, and
     /// the last one settles the roundings.
     pub bill_gst_way: bool,
@@ -1568,11 +1570,15 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     }
     let slow = st.faults.slow_ms;
+    let late = st.late.filter(|(t, _)| req.method == "GET" && req.path.trim_start_matches("/rest/v1/") == *t);
     let total = req.headers.get("prefer").filter(|p| p.contains("count=exact") && code == 200).map(|_| st.last_total);
     if total.is_some_and(|t| t > out.as_array().map_or(0, Vec::len)) {
         code = 206; // as PostgREST: this is a part of it
     }
     drop(st);
+    if let Some((_, ms)) = late {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     match fault {
         Fault::DropAfter => {}
         Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),

@@ -368,6 +368,43 @@ fn a_walk_in_bill_that_was_given_a_customer_on_the_web_is_not_paid_in_cash() {
     assert_eq!((t.dialog, t.last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(11_800)));
 }
 
+/// The server says "voided", "another amount" or "a customer", and what came back before it cannot say, or only
+/// after the till has stopped waiting: what it said of the bill stands, and nothing is paid.
+#[test]
+fn what_the_server_said_of_the_bill_stands_when_the_other_reads_fail_or_are_late() {
+    let shop = Shop::new("webhalf");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    // one piece came back elsewhere, so both tables are read
+    elsewhere(&shop, &bill, "other-till-1", "1");
+    let cases = [("voided_at", json!("2026-12-12T12:00:00+05:30"), Msg::VoidedElsewhere), ("totalAmount", json!("236.00"), Msg::BillEdited), ("shopId", json!("client-1"), Msg::NamedElsewhere)];
+    let wait = crate::returned::WAIT;
+    for table in ["sales_returns", "sales_return_items"] {
+        for late in [false, true] {
+            shop.m.with(|s| (s.broken, s.late) = if late { (None, Some((table, wait.as_millis() as u64 + 1_000))) } else { (Some(table), None) });
+            for (field, v, why) in &cases {
+                let put = |v: Value| shop.m.with(|s| std::mem::replace(&mut s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()[*field], v));
+                let was = put(v.clone());
+                let from = Instant::now();
+                open(&mut t);
+                answered(&mut t, &h);
+                assert!(from.elapsed() < wait, "{table} {late} {field}: said at once, not after the other reads");
+                assert_eq!((t.msg.0, t.r_can_pay()), (*why, false), "{table} {late} {field}");
+                pays_nothing(&mut t, &bill, *why);
+                put(was);
+            }
+            // the bill is as it was: as without an answer, the same as before
+            open(&mut t);
+            answered(&mut t, &h);
+            assert_eq!((t.msg.0, t.r_left()), (Msg::None, vec![3 * MILLI]), "{table} {late}");
+            (0..2).for_each(|_| press(&mut t, Key::Esc));
+        }
+    }
+    h.stop();
+}
+
 /// A server that does not give the bill itself, or does not have it yet: the rest of the answer counts.
 #[test]
 fn a_bill_that_is_not_read_is_returned_as_before() {
