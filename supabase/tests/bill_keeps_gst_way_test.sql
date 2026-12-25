@@ -30,7 +30,7 @@ BEGIN IF pg_temp.kept(p_id) IS NOT NULL THEN UPDATE public.sales SET gst_mode = 
 DO $t$
 DECLARE
   t uuid := (SELECT s.t FROM shop s); u uuid := (SELECT s.u FROM shop s); d uuid := (SELECT s.d FROM shop s); w uuid := gen_random_uuid();
-  a text; b text; k int := 0; s text; r jsonb; v numeric; total numeric; lines numeric[]; disc numeric; got numeric; before jsonb;
+  a text; b text; k int := 0; s text; r jsonb; v numeric; total numeric; lines numeric[]; disc numeric; got numeric; lower int := 0; before jsonb;
   at text := to_char(now() - interval '1 hour', 'YYYY-MM-DD"T"HH24:MI:SSOF');
   fy text := right(public.current_indian_fy(((now() - interval '1 hour') AT TIME ZONE 'Asia/Kolkata')::date), 5);
 BEGIN
@@ -127,8 +127,19 @@ BEGIN
   PERFORM pg_temp.eq('4b kept, odd total', pg_temp.back('BGW-QR1', 'BGW-Q1', ARRAY[[1, 100, 18]]), 118.00);
   PERFORM pg_temp.sell('BGW-Q2', 'EXCLUSIVE', ARRAY[[2, 100, 18]], 0, -5); PERFORM pg_temp.forget('BGW-Q2');
   PERFORM pg_temp.eq('4b not kept, odd total: as today', pg_temp.back('BGW-QR2', 'BGW-Q2', ARRAY[[1, 100, 18]]), 118.00);
-  PERFORM pg_temp.sell('BGW-Q5', 'EXCLUSIVE', ARRAY[[2, 100, 18]], 0, -36);   -- the total of GST inside, by hand
-  PERFORM pg_temp.eq('4b kept, the other way''s total', pg_temp.back('BGW-QR5', 'BGW-Q5', ARRAY[[1, 100, 18]]), 118.00);
+  -- 4c. a device that did not know of the change yet, sold after it: the total shows the old way, so none is kept
+  FOREACH a IN ARRAY ARRAY['EXCLUSIVE', 'INCLUSIVE'] LOOP
+    b := CASE a WHEN 'EXCLUSIVE' THEN 'INCLUSIVE' ELSE 'EXCLUSIVE' END;
+    FOREACH disc IN ARRAY ARRAY[0, 13.37] LOOP
+      k := k + 1; PERFORM pg_temp.way(b); total := pg_temp.total(a, ARRAY[[3, 33.33, 18], [2, 7.77, 5]], disc);
+      PERFORM pg_temp.sell('BGW-Y' || k, a, ARRAY[[3, 33.33, 18], [2, 7.77, 5]], disc);
+      PERFORM pg_temp.eq(format('4c sold %s, setting %s: not kept', a, b), pg_temp.kept('BGW-Y' || k), NULL::text);
+      PERFORM pg_temp.eq(format('4c sold %s, setting %s: gives back what was paid', a, b), pg_temp.back('BGW-YR' || k, 'BGW-Y' || k, ARRAY[[3, 33.33, 18], [2, 7.77, 5]]), total);
+    END LOOP;
+  END LOOP;
+  PERFORM pg_temp.way('EXCLUSIVE');
+  PERFORM pg_temp.sell('BGW-Q6', 'EXCLUSIVE', ARRAY[[1, 1000, 18]], 100, 40, true);
+  PERFORM pg_temp.eq('4c a fee on top is no contradiction', pg_temp.kept('BGW-Q6'), 'EXCLUSIVE');
   -- goods without GST: every way is the same money
   PERFORM pg_temp.sell('BGW-Q4', 'EXCLUSIVE', ARRAY[[2, 100, 0]], 10); PERFORM pg_temp.forget('BGW-Q4'); PERFORM pg_temp.way('INCLUSIVE');
   PERFORM pg_temp.eq('4b 0 percent', pg_temp.back('BGW-QR4', 'BGW-Q4', ARRAY[[1, 100, 0]]), 95.00);
@@ -187,5 +198,39 @@ BEGIN
   PERFORM pg_temp.way('INCLUSIVE');
   r := public.till_process_return(jsonb_build_object('return_id', 'BGW-T000001-R1', 'sale_id', 'BGW-T000001', 'client_total', 118, 'lines', jsonb_build_array(jsonb_build_object('product_id', 'BGW-A', 'qty', 1))));
   PERFORM pg_temp.eq('8 till return ' || r::text, (r ->> 'total_amount')::numeric, 118.00);
-  RAISE EXCEPTION 'ALL OK 8 parts';
+
+  -- 9. "Pay back now" with the screen's own figure: the last part return of a bill goes through, a paisa or two
+  --    over or under, and never pays more than is booked; a figure that is no rounding is refused as before
+  INSERT INTO public.clients (id, tenant_id, name) VALUES ('BGW-C', t, 'Named');
+  FOREACH a IN ARRAY ARRAY['EXCLUSIVE', 'INCLUSIVE', 'NONE'] LOOP
+    PERFORM pg_temp.way(a);
+    FOR i IN 1..12 LOOP
+      lines := ARRAY[[3, 33.33 + i * 1.07, 18]]; disc := i * 1.37; s := format('BGW-P%s%s', a, i);
+      total := pg_temp.total(a, lines, disc);
+      PERFORM public.process_sale(p_id => s, p_shop_id => 'BGW-C', p_payment_method => 'CASH', p_payment_status => 'PAID', p_date => current_date::text, p_user_id => u, p_tenant_id => t,
+        p_discount => disc, p_gst_after_discount => a <> 'NONE', p_paid_amount => total, p_total_amount => total, p_items => pg_temp.items(lines));
+      -- each part as the screens work it out: the unit's share of the discount, and its GST
+      v := ROUND(lines[1][2] - disc / 3, 2); IF a = 'EXCLUSIVE' THEN v := v + ROUND((lines[1][2] - disc / 3) * 0.18, 2); END IF;
+      FOR j IN 1..3 LOOP
+        PERFORM public.process_sales_return(p_id => s || '-' || j, p_tenant_id => t, p_sale_id => s, p_invoice_id => NULL, p_client_id => 'BGW-C', p_client_name => 'Named',
+          p_items => pg_temp.items(ARRAY[[1, lines[1][2], 18]]), p_total_amount => v, p_reason => 't', p_date => current_date,
+          p_refund_amount => v, p_refund_method => 'CASH');
+        SELECT x.total_amount INTO got FROM public.sales_returns x WHERE x.id = s || '-' || j;
+        IF (SELECT sum(f.amount) FROM public.client_refunds f WHERE f.return_id = s || '-' || j AND f.deleted_at IS NULL) > got THEN RAISE EXCEPTION 'FAIL 9 paid more than booked'; END IF;
+        IF got < v THEN lower := lower + 1; END IF;
+      END LOOP;
+      PERFORM pg_temp.eq('9 the parts are the bill ' || s, (SELECT sum(x.total_amount) FROM public.sales_returns x WHERE x.sale_id = s), total);
+    END LOOP;
+  END LOOP;
+  IF lower < 5 THEN RAISE EXCEPTION 'FAIL 9 only % returns closed lower than the screen: proves too little', lower; END IF;
+  BEGIN
+    PERFORM public.process_sale(p_id => 'BGW-PX', p_shop_id => 'BGW-C', p_payment_method => 'CASH', p_payment_status => 'PAID', p_date => current_date::text, p_user_id => u, p_tenant_id => t,
+      p_discount => 0, p_gst_after_discount => false, p_paid_amount => 100, p_total_amount => 100, p_items => pg_temp.items(ARRAY[[1, 100, 0]]));
+    PERFORM public.process_sales_return(p_id => 'BGW-PX-1', p_tenant_id => t, p_sale_id => 'BGW-PX', p_invoice_id => NULL, p_client_id => 'BGW-C', p_client_name => 'Named',
+      p_items => pg_temp.items(ARRAY[[1, 100, 0]]), p_total_amount => 100, p_reason => 't', p_date => current_date, p_refund_amount => 100.50, p_refund_method => 'CASH');
+    RAISE EXCEPTION 'FAIL 9 more than the return was paid out';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'Only % of this return can still be paid back%' THEN RAISE; END IF;
+  END;
+  RAISE EXCEPTION 'ALL OK 9 parts';
 END $t$;
