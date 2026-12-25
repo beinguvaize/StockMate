@@ -56,6 +56,17 @@ class _Shop extends FakeSyncTransport {
     return null;
   }
 
+  /// The expiry rows as they arrive; [refuseExpiry] refuses them.
+  bool refuseExpiry = false;
+  final dated = <Map<String, dynamic>>[];
+
+  @override
+  Future<void> upsert(String table, Map<String, dynamic> values) async {
+    expect(table, 'product_batches');
+    if (refuseExpiry) throw const PostgrestException(message: 'this date cannot be used', code: 'P0001');
+    dated.add(values);
+  }
+
   @override
   Future<String?> rowTenant(String table, String id) async =>
       booked[id]?['p_tenant_id'] as String?;
@@ -237,4 +248,35 @@ void main() {
     await save(t);
     expect([for (final p in server.booked.values) '${p['p_bill_no']} ${p['p_supplier_id']}'], ['B-2 S2', 'B-2 S2']);
   });
+
+  for (final (what, change) in [('removed', 'Remove date'), ('changed', 'Change date')]) {
+    testWidgets('an item is saved, its expiry date refused: the next item goes, and the date can be $what', (t) async {
+      await fill(t);
+      await back(t, 1);
+      await tap(t, find.text('Add expiry date').first);
+      await tap(t, find.text('OK'));
+      await tap(t, find.text('Next: payment'));
+      server.refuseExpiry = true;
+      await save(t);
+      expect(server.booked, hasLength(2), reason: 'the second item goes too');
+      expect(find.textContaining('The expiry date of Soap was not: this date cannot be used'), findsOneWidget);
+
+      await t.pump(const Duration(seconds: 7)); // the message leaves the button
+      await back(t, 1);
+      server.refuseExpiry = false;
+      await tap(t, find.text(change));
+      if (what == 'changed') {
+        await tap(t, find.byIcon(Icons.chevron_right));
+        await tap(t, find.text('15'));
+        await tap(t, find.text('OK'));
+      }
+      await tap(t, find.text('Next: payment'));
+      await t.tap(find.textContaining('Save 2 item'));
+      await pumps(t);
+      await pumps(t);
+      expect(server.sent, hasLength(2), reason: 'no item is sent again');
+      expect([for (final d in server.dated) '${d['expiry_date']}'.substring(8)], what == 'changed' ? ['15'] : isEmpty);
+      expect(find.text('Add Purchase'), findsNothing, reason: 'finished');
+    });
+  }
 }
