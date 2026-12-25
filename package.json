@@ -25,6 +25,7 @@
     "electron:publish": "vite build --base=./ && electron-builder --publish always",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
+    "reference:stale": "node scripts/reference-stale.mjs",
     "landing:css": "tailwindcss -i landing-src/tailwind.css -o public/landing/tw.css --minify && node scripts/landing-stamp.mjs",
     "build:payroll-fn": "esbuild src/lib/payRunServer.js --bundle --format=esm --platform=neutral --outfile=supabase/functions/payroll-run/payRun.bundle.js"
   },
