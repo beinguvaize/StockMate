@@ -121,7 +121,7 @@ fn a_crash_says_its_place_and_no_word_that_was_put_together() {
     let bare = "CRASH at till/src/x.rs:7 (thread main)";
     assert_eq!(crash(|| panic!("no customer {} with pin {}", std::hint::black_box("Anu Thomas"), std::hint::black_box(4071))), bare);
     assert_eq!(crash(|| std::hint::black_box(Err::<(), _>(Sale { total: 48_250, pin: [4, 0, 7, 1] })).unwrap()), bare);
-    assert_eq!(crash(|| drop(std::hint::black_box("\u{d30}\u{d2e} Anu").split_at(1))), bare);
+    assert_eq!(crash(|| _ = std::hint::black_box("\u{d30}\u{d2e} Anu").split_at(1)), bare);
     assert_eq!(crash(|| std::panic::panic_any(48_250)), bare);
     // words that stand in the program
     assert_eq!(crash(|| panic!("the list is empty")), format!("{bare}: the list is empty"));
