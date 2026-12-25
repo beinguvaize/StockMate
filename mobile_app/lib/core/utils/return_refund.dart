@@ -12,7 +12,11 @@
 ///
 /// The server works the same figure out from the lines it records
 /// (sales_return_refund_total) and that is the one stored; this copy is what
-/// the person sees before saving. Any other bill keeps the old figure:
+/// the person sees before saving.
+///
+/// A bill of a shop without GST has no such mark, but its order discount was
+/// given all the same: the refund is units x rate less their part by value of
+/// it (20270294; the till's rule too). Any other bill keeps the old figure:
 /// units x rate. The web has the same function (src/lib/returnRefund.js).
 library;
 
@@ -65,6 +69,18 @@ Map<String, ({double qty, double share, double taxRate})> billProductTerms(
   return out;
 }
 
+/// What [value] of goods goes back at in a shop without GST: less its part of
+/// the bill's discount.
+double _withoutGst(List<dynamic> billItems, double billDiscount, double value) {
+  final goods = billItems.fold(0.0, (a, it) {
+    final m = (it as Map).cast<String, dynamic>();
+    return a + _num(m['quantity'] ?? m['qty']) * _rateOf(m);
+  });
+  if (!(goods > 0) || !(billDiscount > 0)) return value;
+  final d = roundPaisa(billDiscount);
+  return value - (d > goods ? goods : d) * value / goods;
+}
+
 /// [billItems] and [billDiscount] are the bill's; [flagged] its
 /// gst_after_discount. [lines]: what is going back (id, quantity, rate).
 ReturnRefund returnRefund({
@@ -96,8 +112,10 @@ ReturnRefund returnRefund({
     out.add(ReturnLine(l.id, l.quantity, l.rate, taxRate, share));
   }
   if (!flagged) {
+    final value = out.fold(0.0, (a, l) => a + l.quantity * l.rate);
     return ReturnRefund(
-        roundPaisa(out.fold(0.0, (a, l) => a + l.quantity * l.rate)), 0, false, out);
+        roundPaisa(mode == 'NONE' ? _withoutGst(billItems, billDiscount, value) : value),
+        0, false, out);
   }
   if (mode == 'NONE') return ReturnRefund(roundPaisa(net), 0, true, out);
   if (mode == 'INCLUSIVE') return ReturnRefund(roundPaisa(net), roundPaisa(inside), true, out);
