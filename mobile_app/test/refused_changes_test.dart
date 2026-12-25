@@ -5,6 +5,7 @@
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -107,6 +108,40 @@ void main() {
     expect(del.discardMessage(done), isNot(contains('stays in your books')));
   });
 
+  test('a paid mark that found no bill: where the money may belong', () {
+    const says = 'If the money came, check the bill in the shop it was made in.';
+    final gone = ZeroRowsException('sales', 'SAL-1').toString();
+    final paid = row('update', 'sales', {'id': 'SAL-1', 'fields': {'paymentStatus': 'PAID'}});
+    expect(paid.refusal(gone).whatToDo, contains(says));
+    expect(paid.discardMessage(gone), contains(says));
+    final other = row('update', 'sales', {'id': 'SAL-1', 'fields': {'notes': 'x'}});
+    expect(other.refusal(gone).whatToDo, isNot(contains('money')));
+    expect(other.discardMessage(gone), isNot(contains('money')));
+  });
+
+  test('after a lost reply, what to look for fits the kind of change', () {
+    String todo(QueuedChange c) => c.refusal(SyncService.kUnconfirmed).whatToDo;
+    expect(todo(rpc('delete_client_payment', {'p_payment_id': 'PAY-1'})),
+        contains('If the payment is gone, tap Discard. If it is still there, tap Retry.'));
+    expect(todo(row('delete', 'products', {'id': 'P1'})),
+        contains('If the product is gone, tap Discard.'));
+    expect(todo(rpc('edit_client_payment', {'p_payment_id': 'PAY-1', 'p_amount': 40})),
+        contains('If the payment shows the change, tap Discard.'));
+    expect(todo(rpc('adjust_inventory_atomic', {'p_amount': 5, 'p_product_id': 'P1'})),
+        contains('If it is there, tap Discard. If it is not, tap Retry.'));
+  });
+
+  test('a login with no shop is told so in plain words', () {
+    const id = '00000000-0000-0000-0000-0000000000b1';
+    final e = err('Tenant Resolution Failed: User $id has no assigned tenant.', 'P0001');
+    for (final (c, _, _, _) in kinds) {
+      final r = c.refusal(e);
+      expect(r.reason, startsWith('This login is not linked to a shop'));
+      expect('${r.title} ${r.reason} ${r.whatToDo}',
+          isNot(anyOf(contains(id), contains('Tenant'), contains('tenant'))));
+    }
+  });
+
   test('a purchase whose own number is taken may be in the books', () {
     final p = rpc('process_purchase', {'p_id': 'x'});
     final e = err('duplicate key value violates unique constraint "purchases_pkey"', '23505');
@@ -174,9 +209,46 @@ void main() {
       await discard(t);
     });
 
+    // A small phone with the text size at its largest.
+    Future<void> small(WidgetTester t, Widget home) async {
+      await pump(t, home);
+      t.view.physicalSize = const Size(320, 640);
+      t.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await settle(t);
+    }
+
+    Future<void> end(WidgetTester t) async {
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    testWidgets('large text, small phone: Sync diagnostics shows what to do', (t) async {
+      await small(t, const SyncDiagnosticsScreen());
+      final note = find.textContaining('nothing left to change, tap Discard.');
+      expect(note, findsOneWidget);
+      expect(t.renderObject<RenderParagraph>(note).didExceedMaxLines, isFalse);
+      await end(t);
+    });
+
+    testWidgets('large text, small phone: the sheet fits', (t) async {
+      await small(t, const Scaffold(body: OfflineSalesBanner()));
+      await t.tap(find.byKey(const Key('offline-sales-banner')));
+      await settle(t);
+      expect(find.text('Marking bill SAL-7 as paid'), findsOneWidget);
+      await end(t);
+    });
+
     testWidgets('and in Sync diagnostics', (t) async {
       await pump(t, const SyncDiagnosticsScreen());
       expect(find.textContaining('UPDATE sales'), findsNothing);
+      // Two small buttons beside each other, at the right.
+      final d = t.getRect(find.bySemanticsLabel('Discard'));
+      final r = t.getRect(find.bySemanticsLabel('Retry'));
+      expect(d.top, r.top);
+      expect(d.right, lessThan(r.left));
+      expect(r.right, 390 - 16 - 14);
       await discard(t);
     });
   });
