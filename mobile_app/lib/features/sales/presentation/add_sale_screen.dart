@@ -481,6 +481,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   final ValueNotifier<(SaveStatus, String?)> _saveState =
       ValueNotifier((SaveStatus.idle, null));
   bool _lastOk = false;
+  // The UPI money never came and the bill was voided: nothing was sold.
+  bool _lastCancelled = false;
   String? _lastErr;
 
   Future<void> _submit(String paymentMethod, double? paidAmountOverride, [double discount = 0]) async {
@@ -489,11 +491,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
     if (await refusedForPhoneDate(context, ref)) return;
     if (!mounted) return;
     _lastOk = false;
+    _lastCancelled = false;
     _lastErr = null;
     _saveState.value = (SaveStatus.saving, null);
     await _submitInner(paymentMethod, paidAmountOverride, discount);
     if (!mounted) return;
-    if (_lastOk) {
+    if (_lastCancelled) {
+      Navigator.of(context, rootNavigator: true).popUntil((r) => r.isFirst);
+      _saveState.value = (SaveStatus.idle, null);
+    } else if (_lastOk) {
       HapticFeedback.lightImpact();
       _saveState.value = (SaveStatus.saved, null);
       final reduce = MediaQuery.maybeDisableAnimationsOf(context) == true;
@@ -741,6 +747,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
+      bool voidWaits = false; // kept on this phone, not on the server yet
       final notDone = <_FollowUpFailure?>[];
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
@@ -757,7 +764,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                       'paidAmount': netTotal,
                     }),
                 action: 'Mark UPI bill paid',
-                tell: _kNotMarkedPaid,
+                tell: paidAmt != null && paidAmt > 0 && paidAmt < netTotal
+                    ? _kRestNotMarkedPaid
+                    : _kNotMarkedPaid,
                 tenantId: tenantId));
           }
         } else {
@@ -766,7 +775,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
           if (!withdrawn) {
             notDone.add(await _followUp(
-                () => sync.rpcOnlineOrQueue('void_sale', {
+                () async => voidWaits = await sync.rpcOnlineOrQueue('void_sale', {
                       'p_id': saleId,
                       'p_reason': 'UPI payment not received',
                       'p_user_id': userId,
@@ -799,6 +808,25 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       if (!mounted) return;
+      // Voided as asked: not a sale, so not the sale's sheet. When the void
+      // failed the sheet below still says so.
+      if (upiVoided && notDone.nonNulls.isEmpty) {
+        _lastCancelled = true;
+        await showBlDialog<void>(
+          context: context,
+          title: voidWaits ? 'Bill not cancelled yet' : 'Bill cancelled',
+          message: voidWaits
+              ? 'No payment was received. The cancellation is kept on this phone '
+                  'and will be sent when the internet is back. Until then the '
+                  'bill still shows in Sales. Do not collect on it.'
+              : 'No payment was received.',
+          actions: (ctx) => [
+            BlButton('OK',
+                kind: BlButtonKind.soft, onTap: () => Navigator.of(ctx).pop()),
+          ],
+        );
+        return;
+      }
       final tendered    = paidAmountOverride ?? netTotal;
       final excessAmt   = (tendered - netTotal).clamp(0.0, double.infinity);
       final outstanding = (_selectedClient?.outstandingBalance ?? 0.0);
@@ -2803,11 +2831,24 @@ const _FollowUpText _kNotVoided = (
 const _FollowUpText _kNotMarkedPaid = (
   refused: 'The UPI payment was received, but this bill could not be marked as '
       'paid. It shows Due in Sales. Press Collect on it there, then Record '
-      'payment and Payment received. The customer does not pay again.',
+      'payment and Payment received, or ask the shop owner. The customer does '
+      'not pay again.',
   unsure: 'The UPI payment was received. It could not be confirmed whether this '
       'bill was marked as paid. Look for it in Sales. If it shows Due there, '
-      'press Collect on it, then Record payment and Payment received. The '
-      'customer does not pay again.',
+      'press Collect on it, then Record payment and Payment received, or ask '
+      'the shop owner. The customer does not pay again.',
+);
+// A part amount was typed: the bill is part paid, and Record payment opens the
+// ordinary payment page for the rest (no QR, no "Payment received").
+const _FollowUpText _kRestNotMarkedPaid = (
+  refused: 'The UPI payment was received, but this bill could not be marked as '
+      'paid. It still shows an amount due in Sales. Press Collect on it there, '
+      'then Record payment, and save the amount due as UPI, or ask the shop '
+      'owner. The customer does not pay again.',
+  unsure: 'The UPI payment was received. It could not be confirmed whether this '
+      'bill was marked as paid. Look for it in Sales. If it still shows an '
+      'amount due there, press Collect on it, then Record payment, and save the '
+      'amount due as UPI, or ask the shop owner. The customer does not pay again.',
 );
 const _FollowUpText _kReceivedNotSaved = (
   refused: 'The amount received was not saved on this bill. If the customer '
@@ -3263,9 +3304,22 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
     }
   }
 
+  /// The bill itself is in order and only the amount received was not saved: the
+  /// old-dues block below is hidden, so say where that money goes.
+  bool get _duesFromClientPage =>
+      widget.client != null &&
+      widget.outstanding > 0 &&
+      widget.notDone.isNotEmpty &&
+      widget.notDone.every((f) =>
+          f.tell == _kReceivedNotSaved.refused || f.tell == _kReceivedNotSaved.unsure);
+
   @override
   Widget build(BuildContext context) {
-    final hasOutstanding = widget.outstanding > 0 && widget.client != null;
+    // Not while a step is not done: money for old dues beside "was not received"
+    // would be recorded on the wrong button.
+    final hasOutstanding = widget.outstanding > 0 &&
+        widget.client != null &&
+        widget.notDone.isEmpty;
     final hasExcess      = widget.excess > 0;
     final excessToDues  = widget.excess <= widget.outstanding ? widget.excess : widget.outstanding;
     final excessAdvance = widget.excess - excessToDues;
@@ -3330,6 +3384,15 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
                         ),
                       ),
                     ]),
+                  ),
+                if (_duesFromClientPage)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                    child: Text(
+                        'Extra money for old dues can be recorded from '
+                        "${widget.client!.name ?? 'the client'}'s page.",
+                        textAlign: TextAlign.center,
+                        style: Bl.inter(12.5, c: Bl.body, h: 1.5)),
                   ),
               ],
             ),

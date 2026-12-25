@@ -9,6 +9,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
@@ -114,10 +115,11 @@ void main() {
   late MemoryErrorQueueStore log;
 
   /// Sells one item. [upi] answers "Did the UPI payment arrive?" (null: a cash
-  /// sale). Runs [check] with the success sheet open.
+  /// sale). [client]: sold to a client who owes 500. [typed]: the amount received
+  /// typed at checkout. Runs [check] with the success sheet open.
   Future<void> sell(WidgetTester t, Set<String> refused, bool? upi,
       Future<void> Function() check,
-      {Object? error, bool fullPhone = false}) async {
+      {Object? error, bool fullPhone = false, bool cancelled = false, bool client = false, String? typed}) async {
     log = MemoryErrorQueueStore();
     ErrorReporter.instance = ErrorReporter(
         store: log, sink: (_) async => throw Exception('kept on the phone'));
@@ -163,6 +165,12 @@ void main() {
     ));
     await pumps();
 
+    if (client) {
+      await t.tap(find.bySemanticsLabel(RegExp('^Customer: ')));
+      await pumps();
+      await t.tap(find.text('Ramesh'));
+      await pumps();
+    }
     await t.tap(find.text('Soap'));
     await pumps();
     await t.tap(find.textContaining('Add to basket'));
@@ -178,6 +186,11 @@ void main() {
         await pumps();
       }
     }
+    if (typed != null) {
+      await t.enterText(
+          find.byWidgetPredicate((w) => w is TextField && w.decoration?.hintText == 'Blank means paid in full'), typed);
+      await pumps();
+    }
     t.widget<BlSlide>(find.byType(BlSlide)).onConfirmed();
     await pumps();
     if (upi != null) {
@@ -189,7 +202,7 @@ void main() {
     // Well past any snackbar: whatever is said must still be there.
     await t.pump(const Duration(seconds: 30));
     await pumps();
-    expect(find.text('Sale recorded!'), findsOneWidget);
+    expect(find.text('Sale recorded!'), cancelled ? findsNothing : findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
     await check();
 
@@ -285,6 +298,62 @@ void main() {
       expect(find.textContaining(notReceived), findsOneWidget);
       expect(log.rows, hasLength(2));
     });
+
+    // A part amount was typed: Record payment opens the payment page there, so the
+    // line must not send the person looking for "Payment received".
+    await sell(t, {'paymentStatus'}, true, () async {
+      expect(find.textContaining('save the amount due as UPI'), findsOneWidget);
+      expect(find.textContaining('and Payment received'), findsNothing);
+    }, typed: '10');
+    await sell(t, {'paymentStatus'}, true, () async {
+      expect(find.textContaining('Record payment and Payment received, or ask the shop owner'), findsOneWidget);
+      expect(find.textContaining('save the amount due as UPI'), findsNothing);
+    });
+
+    // A client with old dues: no Collect for them beside a step that is not done.
+    await sell(t, {'void_sale'}, false, () async {
+      expect(find.textContaining(notVoided), findsOneWidget);
+      expect(find.textContaining('still owes'), findsNothing);
+      expect(find.text('Collect now'), findsNothing);
+    }, client: true);
+    await sell(t, {}, true, () async {
+      expect(find.textContaining('Ramesh still owes'), findsOneWidget);
+      expect(find.text('Collect now'), findsOneWidget);
+    }, client: true);
+
+    // The money never came and the void went through: a cancelled bill, not a sale.
+    await sell(t, {}, false, () async {
+      expect(find.text('Bill cancelled'), findsOneWidget);
+      expect(find.text('No payment was received.'), findsOneWidget);
+      expect(find.byType(BlDoneMark), findsNothing);
+      expect(log.rows, isEmpty);
+      await t.tap(find.text('OK'));
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 200));
+      }
+      expect(find.text('Bill cancelled'), findsNothing);
+      expect(find.text('Sale recorded!'), findsNothing);
+      expect(find.text('Saved'), findsNothing);
+    }, cancelled: true);
+
+    // The internet went just before "Not received": the void only waits on the phone.
+    await sell(t, {'void_sale'}, false, () async {
+      expect(find.text('Bill cancelled'), findsNothing);
+      expect(find.text('Bill not cancelled yet'), findsOneWidget);
+      expect(find.textContaining('will be sent when the internet is back'), findsOneWidget);
+      expect(log.rows, isEmpty);
+    }, error: const SocketException('Failed host lookup'), cancelled: true);
+
+    // Only the amount received was not saved: where money for old dues goes.
+    await sell(t, {'amount_received'}, null, () async {
+      expect(find.textContaining("old dues can be recorded from Ramesh's page"), findsOneWidget);
+      expect(find.text('Collect now'), findsNothing);
+    }, client: true);
+    for (final step in [{'void_sale'}, {'paymentStatus', 'amount_received'}]) {
+      await sell(t, step, step.length == 2, () async {
+        expect(find.textContaining('old dues can be recorded'), findsNothing);
+      }, client: true);
+    }
 
     // Nothing refused: nothing is said.
     await sell(t, {}, true, () async {
