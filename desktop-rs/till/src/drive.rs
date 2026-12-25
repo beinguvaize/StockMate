@@ -824,7 +824,7 @@ fn log_checks(c: &mut Checks) {
     crate::logfile::close();
     let said: String = [crate::logfile::OLD, crate::logfile::FILE].iter().map(|f| std::fs::read_to_string(selftest_dir().join(f)).unwrap_or_default()).collect();
     c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
-    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400\n") && !said.contains("Invalid login"), "");
+    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400 (other)\n") && !said.contains("Invalid login"), "");
     let found = log_secrets(&said);
     c.check("log: no PIN, password, key, customer, phone number or amount in it", found.is_empty(), format!("{found:?}"));
 }

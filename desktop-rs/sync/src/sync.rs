@@ -313,15 +313,17 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
 /// A new fault goes to the log too, once the screens can read the state again.
 fn set(st: &Arc<Mutex<SyncStatus>>, f: impl FnOnce(&mut SyncStatus)) {
     let Ok(mut s) = st.lock() else { return };
-    let before = (s.error.clone(), s.sign_in_error.clone());
+    let faults_of = |s: &SyncStatus| {
+        let named = |what: &str, why: &str| if why.is_empty() { String::new() } else { format!("{what}: {why}") };
+        [s.error.clone(), s.sign_in_error.clone(), named("the shop's people", &s.people_problem), named("the shop's data", &s.pull_problem), named("the shop's copy", &s.shop_stopped)]
+    };
+    let before = faults_of(&s);
     f(&mut s);
     s.seq += 1;
-    let now = (s.error.clone(), s.sign_in_error.clone());
+    let now = faults_of(&s);
     drop(s);
-    faults::note(&before.0, &now.0);
-    // the end of a sign-in stands in both
-    if now.1 != now.0 {
-        faults::note(&before.1, &now.1);
+    for line in faults::new_ones(&before, &now) {
+        log::warn!("network: {line}");
     }
 }
 
@@ -825,6 +827,9 @@ impl Worker {
             Ok(rep) => {
                 self.last_pull = Some(Instant::now());
                 self.touch(rep.server_now);
+                if let Some(line) = faults::not_read(&rep.skipped) {
+                    log::warn!("network: {line}");
+                }
                 if let Err(e) = self.store.set_setting(LAST_READ, &now_unix().to_string()) {
                     // only the sync centre's "Latest data"; the next pull writes it
                     set(&self.st, |s| s.error = format!("the time of the shop's data could not be written down: {e:?}"));
@@ -867,6 +872,9 @@ impl Worker {
             Ok(Slice::More) => Ok(()),
             Ok(Slice::Done { problems }) => {
                 self.last_shop = Some(Instant::now());
+                if let Some(line) = faults::not_read(&problems) {
+                    log::warn!("network: {line}");
+                }
                 set(&self.st, |s| {
                     s.shop_rounds += 1;
                     s.shop_problems = problems;
@@ -1042,6 +1050,7 @@ impl Worker {
                 }
                 Outcome::Refused { code, message, body } => {
                     let st = body.get("server_time").and_then(Value::as_str).and_then(parse_ts);
+                    log::warn!("network: {}", faults::refused(&row.kind, &code));
                     let r = outbox::mark_refused(c, row.seq, &code, &message, &body.to_string(), now_unix());
                     self.touch(st);
                     if r.is_ok() && code == "TILL_DEVICE_UNKNOWN" {
