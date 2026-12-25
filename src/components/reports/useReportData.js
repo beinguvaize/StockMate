@@ -40,8 +40,12 @@ const useReportData = ({
   // (rows) => a promise of a function: what a refresh must read for these rows and
   // show in the same swap.
   withRows = null,
+  // false: there is nothing to ask for yet (no customer chosen). Nothing is read, and
+  // `loading` stays true: no rows is not an answer.
+  enabled = true,
 }) => {
   const { currentTenantId } = useTenant();
+  const ready = enabled && (skipTenantFilter || !!currentTenantId);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -110,7 +114,7 @@ const useReportData = ({
 
   // After "Sync now", together with the report's other reads.
   const alone = useReadTogether(async () => {
-    if (!skipTenantFilter && !currentTenantId) return null;
+    if (!ready) return null;
     const { rows, problem } = await readRows();
     if (problem) throw new Error(problem);
     const showMore = await withRows?.(rows);
@@ -132,8 +136,8 @@ const useReportData = ({
     // Wait for tenant context to resolve before firing any query. Skipping
     // this guard lets the report briefly fetch across all tenants before
     // RLS kicks in — a defence-in-depth regression we avoid here.
-    if (!skipTenantFilter && !currentTenantId) {
-      if (isMounted.current) setLoading(false);
+    if (!ready) {
+      if (isMounted.current && enabled) setLoading(false);
       return;
     }
     if (!isSilent) { setLoading(true); alone(); }
@@ -159,7 +163,7 @@ const useReportData = ({
         setLoading(false);
       }
     }
-  }, [readRows, alone, table, currentTenantId, skipTenantFilter]);
+  }, [readRows, alone, table, ready, enabled]);
 
   // Initial Fetch on Perspective Change
   useEffect(() => {
@@ -169,7 +173,7 @@ const useReportData = ({
     return () => {
       isMounted.current = false;
     };
-  }, [table, select, JSON.stringify(filters), JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter]);
+  }, [table, select, JSON.stringify(filters), JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter, enabled]);
 
   // --- DATABASE SYNC (Realtime) ---
   // Held in a ref so the subscription effect below does NOT depend on
@@ -181,7 +185,7 @@ const useReportData = ({
   useEffect(() => { fetchDataRef.current = fetchData; }, [fetchData]);
 
   useEffect(() => {
-    if (!skipTenantFilter && !currentTenantId) return undefined;
+    if (!ready) return undefined;
 
     // Scoped to this tenant. Previously subscribed with no filter at all, so
     // every write by every tenant in the database was replicated to every
@@ -212,13 +216,13 @@ const useReportData = ({
     // interval re-ran every mounted report's full query every minute for as
     // long as the page stayed open.
     return () => { supabase.removeChannel(channel); };
-  }, [table, currentTenantId, skipTenantFilter]);
+  }, [table, currentTenantId, skipTenantFilter, ready]);
 
   const retry = useCallback(() => fetchDataRef.current?.(), []);
   useShortRead(short, retry);
 
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
-  usePageRead(fetchData, { loading, error, enabled: skipTenantFilter || !!currentTenantId });
+  usePageRead(fetchData, { loading, error, enabled: ready });
   return {
     data,
     loading,
