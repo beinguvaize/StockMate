@@ -2,12 +2,50 @@
 //! it was sent into a file, which is read back and laid over our own drawing.
 
 use bookledger_page::labels::{self, Job, Label, Looks, Price, Sheet};
+use bookledger_page::barcode::Barcode;
 use bookledger_page::Pdf;
+use bookledger_print::pages::{cut, Picture, Reach};
 
 fn sheet(name: &str, dpi: u32) -> Pdf {
     let label = |name: &str, barcode: &str, copies| Label { name: name.into(), code: "SKU-1".into(), barcode: barcode.into(), price: Some(Price::Mrp(12_345_00)), copies };
     let job = Job { shop: "Sample Store".into(), sheet: Sheet::named(name).unwrap(), looks: Looks::default(), dpi, shift: (0, 0), skip: 0 };
     labels::pdf(&[label("Coconut oil വെളിച്ചെണ്ണ 1 L", "4006381333931", 60), label("नमक", "1234", 10)], &job).unwrap()
+}
+
+fn picture(p: &Pdf, page: usize, dpi: u32) -> Picture {
+    let (width, height, dots) = p.draw(page, dpi).unwrap();
+    Picture { width, height, dots }
+}
+
+/// What the barcodes of the first two labels of a sheet hold: 60 labels of one, then 10 of the other.
+const FIRST: &str = "4006381333931";
+
+/// Is `value` there as bars, in the part `left..right` of at least `rows` rows one below the other? As a
+/// scanner sees it: black that is black (200 of 255), white that is white, and each bar and gap as wide
+/// as it should be, to a third of the thinnest one.
+fn scans(dark: &[u8], width: usize, (left, right): (usize, usize), value: &str, rows: usize) -> bool {
+    let want = Barcode::new(value).unwrap();
+    let reads = |row: &[u8]| {
+        let (Some(first), Some(last)) = (row.iter().position(|d| *d > 127), row.iter().rposition(|d| *d > 127)) else { return false };
+        let runs: Vec<&[u8]> = row[first..=last].chunk_by(|a, b| (*a > 127) == (*b > 127)).collect();
+        let one = (last + 1 - first) as f64 / f64::from(want.modules());
+        runs.len() == want.widths.len()
+            && runs.iter().zip(&want.widths).enumerate().all(|(i, (run, w))| {
+                let clear = if i % 2 == 0 { run.iter().max() > Some(&200) } else { run.iter().min() < Some(&55) };
+                clear && (run.len() as f64 / one - f64::from(*w)).abs() < 0.34
+            })
+    };
+    let mut together = 0;
+    dark.chunks_exact(width).any(|row| {
+        together = if reads(&row[left..right]) { together + 1 } else { 0 };
+        together >= rows
+    })
+}
+
+/// Of the first label of A4_65, left and right in dots; and 4 mm in rows.
+fn first_label(dpi: usize) -> ((usize, usize), usize) {
+    let dots = |um: usize| um * dpi / 25_400;
+    ((dots(4_700), dots(42_800)), dots(4_000))
 }
 
 /// How dark each dot is, 0 to 255.
@@ -37,6 +75,47 @@ fn a_page_is_drawn_at_the_printers_dots() {
     let row = |y: usize| &dots[y * w as usize * 4..(y + 1) * w as usize * 4];
     let sharp = (0..h as usize).filter(|y| { let d = dark(row(*y)); d.iter().filter(|d| **d > 250).count() > 200 && d.iter().all(|d| *d < 5 || *d > 250) }).count();
     assert!(sharp > 100, "{sharp} rows of bars");
+}
+
+/// The look at the bars itself: every single bar that is missing, and grey ones, are found.
+#[test]
+fn a_barcode_with_any_bar_missing_does_not_scan() {
+    let dpi = 600;
+    let p = picture(&sheet("A4_65", dpi), 0, dpi);
+    let (all, w) = (dark(&p.dots), p.width as usize);
+    let (part, rows) = first_label(dpi as usize);
+    assert!(scans(&all, w, part, FIRST, rows));
+    assert!(!scans(&all, w, part, "4006381333948", rows), "another product");
+    // a row of the bars
+    let is = |row: &[u8]| scans(row, w, part, FIRST, 1);
+    let bars = all.chunks_exact(w).find(|r| is(r)).unwrap();
+    let mut at = part.0 + bars[part.0..].iter().position(|d| *d > 127).unwrap();
+    let mut n = 0;
+    for run in bars[at..part.1].chunk_by(|a, b| (*a > 127) == (*b > 127)) {
+        if run[0] > 127 {
+            let mut one_less = bars.to_vec();
+            one_less[at..at + run.len()].fill(0);
+            assert!(!is(&one_less), "bar {n}");
+            n += 1;
+        }
+        at += run.len();
+    }
+    assert_eq!(n, 30, "an EAN-13 has thirty bars");
+    assert!(!is(&bars.iter().map(|d| d / 2).collect::<Vec<_>>()), "half as dark");
+}
+
+/// An office printer leaves out 3 to 5 mm on each side. The labels of A4_40 go to the edge of the sheet.
+#[test]
+fn a_sheet_with_ink_at_the_edge_is_told_for_a_printer_with_margins() {
+    let dpi = 300;
+    let mm = |mm: f64| (mm * 300.0 / 25.4).round() as i64;
+    let with = |edge: f64| Reach { dpi: (dpi, dpi), left: mm(edge), top: mm(edge), width: 2480 - 2 * mm(edge), height: 3508 - 2 * mm(edge) };
+    let look = |name, edge| { let p = sheet(name, dpi); cut(0, &picture(&p, 0, dpi), p.size(0).unwrap(), &with(edge)) };
+    assert_eq!(look("A4_40", 0.0), None);
+    let c = look("A4_40", 4.2).unwrap();
+    println!("{c}");
+    assert!((2_500..4_200).contains(&c.top), "{c}");
+    assert_eq!(look("A4_65", 4.2), None, "this one keeps away from the edge");
 }
 
 /// How wrong a printed page may be at its worst place, see [`worst`]. Set before the first run with it:
@@ -75,7 +154,7 @@ fn worst(a: &(usize, usize, Vec<u8>), b: &(usize, usize, Vec<u8>)) -> f64 {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use bookledger_print::pages::{print, Job as Print, Picture};
+    use bookledger_print::pages::{print, HandedToWindows, Job as Print, Stopped};
     use hayro::hayro_syntax::Pdf as File;
 
     const PRINTER: &str = "Microsoft Print to PDF";
@@ -84,16 +163,22 @@ mod windows {
     /// stroke up to half a dot aside.
     const ITS_DPI: usize = 600;
 
-    /// Prints with `draw`, and reads back how dark each square of 0.25 mm of each page is.
-    fn printed(name: &str, pages: usize, dpi: u32, draw: &mut dyn FnMut(usize, u32) -> Picture) -> Vec<(usize, usize, Vec<u8>)> {
+    /// A page read back: how dark each square of 0.25 mm is, and each dot of the printer with the width.
+    struct Read {
+        coarse: (usize, usize, Vec<u8>),
+        dots: (usize, Vec<u8>),
+    }
+
+    /// Prints with `draw`, and reads each page back.
+    fn printed(name: &str, pages: usize, dpi: u32, draw: &mut dyn FnMut(usize, u32) -> Picture) -> Vec<Read> {
         let to = std::env::var_os("PAGE_OUT").map_or_else(std::env::temp_dir, std::path::PathBuf::from).join(format!("printed-{name}.pdf"));
         let _ = std::fs::remove_file(&to);
-        let job = Print { name: "labels", pages, size: (210_000, 297_000), most_dpi: dpi, to_file: Some(&to) };
-        print(PRINTER, &job, &mut |i, at| {
+        let job = Print { name: "labels", pages, size: (210_000, 297_000), most_dpi: dpi, to_file: Some(&to), even_if_cut: false };
+        let done = print(PRINTER, &job, &mut |i, at| {
             assert_eq!(at, dpi);
             Ok(draw(i, at))
-        })
-        .unwrap();
+        });
+        assert_eq!(done, Ok(HandedToWindows));
         // the printer's own program may still be writing
         let read = || std::fs::read(&to).ok().and_then(|b| File::new(b).ok()).filter(|f| f.pages().len() == pages);
         let file = (0..60).find_map(|_| read().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(500)); None })).expect("a whole PDF with all pages");
@@ -101,19 +186,24 @@ mod windows {
         made.iter()
             .map(|m| {
                 let dots: Vec<u8> = m.data().iter().flat_map(|c| [c.b, c.g, c.r, c.a]).collect();
-                coarse(&dark(&dots), m.width().into(), ITS_DPI / 100)
+                let (wide, all) = (m.width().into(), dark(&dots));
+                Read { coarse: coarse(&all, wide, ITS_DPI / 100), dots: (wide, all) }
             })
             .collect()
     }
 
-    fn picture(p: &Pdf, page: usize, dpi: u32) -> Picture {
-        let (width, height, dots) = p.draw(page, dpi).unwrap();
-        Picture { width, height, dots }
+    fn look(made: &Picture, dpi: u32) -> (usize, usize, Vec<u8>) {
+        coarse(&dark(&made.dots), made.width as usize, dpi as usize / 100)
     }
 
     fn drawn(p: &Pdf, page: usize, dpi: u32) -> (usize, usize, Vec<u8>) {
-        let made = picture(p, page, dpi);
-        coarse(&dark(&made.dots), made.width as usize, dpi as usize / 100)
+        look(&picture(p, page, dpi), dpi)
+    }
+
+    /// Does the first barcode of the sheet scan?
+    fn first_scans(m: &Read) -> bool {
+        let (part, rows) = first_label(ITS_DPI);
+        scans(&m.dots.1, m.dots.0, part, FIRST, rows)
     }
 
     /// The picture with each dot taken from elsewhere in it; None: paper.
@@ -152,7 +242,8 @@ mod windows {
             let p = sheet(name, dpi);
             assert_eq!((p.pages, p.size(0)), (2, Some((210_000, 297_000))));
             for (i, m) in printed(name, 2, dpi, &mut |i, at| picture(&p, i, at)).iter().enumerate() {
-                said.push((format!("right: {name}, page {i}"), worst(&drawn(&p, i, dpi), m), true));
+                said.push((format!("right: {name}, page {i}"), worst(&drawn(&p, i, dpi), &m.coarse), true));
+                assert!((name, i) != ("A4_65", 0) || first_scans(m), "the barcode does not scan");
             }
         }
         let dpi = 600;
@@ -169,7 +260,28 @@ mod windows {
         ];
         for (k, (what, made)) in wrong.iter().enumerate() {
             let m = printed(&format!("wrong-{k}"), 1, dpi, &mut |_, _| made.clone());
-            said.push((format!("wrong: {what}"), worst(&right, &m[0]), false));
+            said.push((format!("wrong: {what}"), worst(&right, &m[0].coarse), false));
+        }
+        // what `worst` does not see, the bars do: one thin bar less, and ink half as dark
+        let ((left, end), _) = first_label(dpi as usize);
+        let all = dark(&first.dots);
+        let bars = all.chunks_exact(first.width as usize).find(|r| scans(r, first.width as usize, (left, end), FIRST, 1)).unwrap();
+        // the second bar of an EAN-13 is one of the thinnest
+        let from = (left + 1..end).filter(|x| bars[*x] > 127 && bars[x - 1] <= 127).nth(1).unwrap();
+        let to = (from..end).find(|x| bars[*x] <= 127).unwrap();
+        let (top, bottom) = (10_700 * dpi as usize / 25_400, 31_900 * dpi as usize / 25_400);
+        let mut one_less = first.clone();
+        for y in top..bottom {
+            one_less.dots[(y * first.width as usize + from) * 4..(y * first.width as usize + to) * 4].fill(255);
+        }
+        let mut pale = first.clone();
+        for d in &mut pale.dots {
+            *d = 255 - (255 - *d) / 2;
+        }
+        for (k, (what, made)) in [("one thin bar less", one_less), ("half as dark", pale)].iter().enumerate() {
+            let m = printed(&format!("bars-{k}"), 1, dpi, &mut |_, _| made.clone());
+            println!("bars: {what}: scans {}, worst piece {:.3}", first_scans(&m[0]), worst(&right, &m[0].coarse));
+            assert!(!first_scans(&m[0]), "{what}");
         }
         for (what, at, _) in &said {
             println!("worst piece {at:.3}, limit {LIMIT}: {what}");
@@ -179,10 +291,62 @@ mod windows {
         }
     }
 
+    /// Ink up to all four edges: it is all there, and a printer that leaves out 3 mm on one side is found.
+    #[test]
+    #[ignore]
+    fn windows_prints_up_to_the_edges() {
+        let dpi = 300;
+        let mut page = picture(&sheet("A4_40", dpi), 0, dpi);
+        let (w, h) = (page.width as usize, page.height as usize);
+        let mm = |mm: usize| mm * dpi as usize * 10 / 254;
+        // short strokes, 3 mm long and 1 mm thick, every 20 mm, from the edge inwards
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            let (dx, dy) = (x.min(w - 1 - x), y.min(h - 1 - y));
+            if dx < mm(3) && y % mm(20) < mm(1) || dy < mm(3) && x % mm(20) < mm(1) {
+                page.dots[(y * w + x) * 4..][..3].fill(0);
+            }
+        }
+        let right = look(&page, dpi);
+        let three = mm(3);
+        let mut said = vec![("right: ink up to the edges", page.clone(), true)];
+        for (what, keep) in [
+            ("wrong: 3 mm cut on the left", Box::new(move |x: usize, _: usize| x >= three) as Box<dyn Fn(usize, usize) -> bool>),
+            ("wrong: 3 mm cut at the top", Box::new(move |_, y| y >= three)),
+            ("wrong: 3 mm cut on the right", Box::new(move |x, _| x < w - three)),
+            ("wrong: 3 mm cut at the bottom", Box::new(move |_, y| y < h - three)),
+        ] {
+            said.push((what, moved(&page, |x, y| keep(x, y).then_some((x, y))), false));
+        }
+        let at: Vec<f64> = said.iter().enumerate().map(|(k, s)| worst(&right, &printed(&format!("edges-{k}"), 1, dpi, &mut |_, _| s.1.clone())[0].coarse)).collect();
+        for ((what, ..), at) in said.iter().zip(&at) {
+            println!("worst piece {at:.3}, limit {LIMIT}: {what}");
+        }
+        for ((what, _, good), at) in said.iter().zip(&at) {
+            assert_eq!(*at <= LIMIT, *good, "{what}: {at:.3}");
+        }
+    }
+
+    /// A real job of the driver that fails on its second page.
+    #[test]
+    #[ignore]
+    fn a_fault_on_the_second_page_is_not_called_unprinted() {
+        let to = std::env::temp_dir().join("printed-half.pdf");
+        let p = sheet("A4_65", 300);
+        let mut job = Print { name: "x", pages: 2, size: (210_000, 297_000), most_dpi: 300, to_file: Some(&to), even_if_cut: true };
+        let mut fail_at = |job: &Print, page: usize| print(PRINTER, job, &mut |i, dpi| if i == page { Err("no more".into()) } else { Ok(picture(&p, i, dpi)) });
+        let Err(Stopped::MaybePartlyPrinted(e)) = fail_at(&job, 1) else { panic!("page 2") };
+        assert!(e.detail.contains("no more (page 2 of 2)"), "{e}");
+        assert!(matches!(fail_at(&job, 0), Err(Stopped::NothingPrinted(_))), "page 1");
+        // all pages are looked at before the first is printed
+        job.even_if_cut = false;
+        assert!(matches!(fail_at(&job, 1), Err(Stopped::NothingPrinted(_))), "seen before");
+        let _ = std::fs::remove_file(&to);
+    }
+
     #[test]
     fn a_printer_that_is_not_there_is_said() {
-        let job = Print { name: "x", pages: 1, size: (210_000, 297_000), most_dpi: 300, to_file: None };
-        let e = print("No Such Printer 7", &job, &mut |_, _| Err("asked".into())).unwrap_err();
+        let job = Print { name: "x", pages: 1, size: (210_000, 297_000), most_dpi: 300, to_file: None, even_if_cut: false };
+        let Err(Stopped::NothingPrinted(e)) = print("No Such Printer 7", &job, &mut |_, _| Err("asked".into())) else { panic!() };
         assert_eq!(e.kind, bookledger_print::transport::FaultKind::NotFound, "{e}");
     }
 }
