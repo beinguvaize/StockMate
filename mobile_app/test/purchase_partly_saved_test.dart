@@ -219,6 +219,26 @@ void main() {
     });
   }
 
+  testWidgets('an item in the queue is not called saved', (t) async {
+    await fill(t);
+    server.next['P2'] = 'unbooked';
+    await save(t);
+    expect(find.text('1 item saved · 1 kept on this phone, it will be sent'), findsOneWidget);
+  });
+
+  test('part of the bill has gone: a kept item is not counted as saved', () {
+    expect(purchasePartSavedText(1, 0, 2), '1 of 2 items saved');
+    expect(purchasePartSavedText(0, 1, 2), '1 of 2 items kept on this phone');
+    expect(purchasePartSavedText(1, 1, 3), '1 of 3 items saved · 1 kept on this phone');
+  });
+
+  testWidgets('without the internet every item is kept, none saved', (t) async {
+    await fill(t);
+    server.next.addAll({'P1': 'unbooked', 'P2': 'unbooked'});
+    await save(t);
+    expect(find.text('2 items kept on this phone, they will be sent'), findsOneWidget);
+  });
+
   testWidgets('the refused line is corrected: only it goes, with the rest of the money paid', (t) async {
     await fill(t, paidNow: '100');
     server.next['P2'] = 'refuse';

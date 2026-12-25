@@ -685,6 +685,25 @@ class _AddPurchaseSheet extends ConsumerStatefulWidget {
   ConsumerState<_AddPurchaseSheet> createState() => _AddPurchaseSheetState();
 }
 
+/// What became of a bill's items: [saved] on the server, [kept] in this phone's
+/// queue. A kept one is never called saved.
+@visibleForTesting
+String purchaseSavedText(int saved, int kept) {
+  String items(int n) => '$n item${n == 1 ? '' : 's'}';
+  if (kept == 0) return '${items(saved)} saved';
+  final rest = 'kept on this phone, ${kept == 1 ? 'it' : 'they'} will be sent';
+  return saved == 0 ? '${items(kept)} $rest' : '${items(saved)} saved · $kept $rest';
+}
+
+/// The same while the rest of the bill's [of] items has not gone yet.
+@visibleForTesting
+String purchasePartSavedText(int saved, int kept, int of) {
+  final all = 'of $of item${of == 1 ? '' : 's'}';
+  if (kept == 0) return '$saved $all saved';
+  if (saved == 0) return '$kept $all kept on this phone';
+  return '$saved $all saved · $kept kept on this phone';
+}
+
 class _PurchaseLine {
   String? productId;
   DateTime? expiryDate; // optional — creates a dated batch for expiry tracking
@@ -710,6 +729,7 @@ class _PurchaseLine {
   // phone's queue when the answer was lost). A later Save never sends it again.
   Map<String, dynamic>? sent;
   double sentRoundOff = 0;
+  bool kept = false; // [sent] went into the queue, not to the server
   bool expirySaved = false;
 
   String? _batchFor;
@@ -1331,9 +1351,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   /// Said above the form while [_partSent].
   Widget _partSentNote() {
     final valid = _lines.where((l) => l.isValid).length;
-    final saved = _lines.where((l) => l.sent != null).length;
+    final kept = _lines.where((l) => l.sent != null && l.kept).length;
+    final saved = _lines.where((l) => l.sent != null).length - kept;
     return GstAmberNote(
-      title: '$saved of $valid ${valid == 1 ? 'item' : 'items'} saved',
+      title: purchasePartSavedText(saved, kept, valid),
       text: 'Press Save again to finish this bill. Nothing is saved twice. Its '
           'supplier, bill number, date and payment stay as they were sent.',
     );
@@ -1391,7 +1412,6 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       // One RPC call per line. Offline-first: rpcOnlineOrQueue tries the
       // network and falls back to the local queue on transient failure.
       final svc = ref.read(syncServiceProvider);
-      int queuedCount = 0;
       final undated = <String>[]; // items saved without their expiry date
       Object? undatedWhy;
 
@@ -1455,8 +1475,8 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           line.opId.markSent();
           // Throws only when the server refused it: a lost answer is queued.
           final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
-          if (queued) queuedCount++;
           line.sent = params;
+          line.kept = queued;
           line.sentRoundOff = i == carrier ? roundOff : 0;
         }
         final sent = line.sent!;
@@ -1489,11 +1509,12 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         }
       }
 
+      final kept = validLines.where((l) => l.kept).length;
       if (undated.isNotEmpty) {
         if (!mounted) return;
         final many = undated.length > 1;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Every item is saved. The expiry date${many ? 's' : ''} of '
+          content: Text('Every item is saved${kept == 0 ? '' : ' or kept on this phone to be sent'}. The expiry date${many ? 's' : ''} of '
               '${undated.join(', ')} ${many ? 'were' : 'was'} not: ${writeFailureText(undatedWhy!)}. '
               'In Items, change or remove the date${many ? 's' : ''}, then save again.'),
           backgroundColor: AppColors.danger,
@@ -1505,12 +1526,9 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       if (mounted) {
         Navigator.pop(context);
         widget.onSaved();
-        final n = validLines.length;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(queuedCount > 0
-                ? '$n item${n == 1 ? '' : 's'} saved · $queuedCount queued offline'
-                : '$n item${n == 1 ? '' : 's'} saved'),
+            content: Text(purchaseSavedText(validLines.length - kept, kept)),
             backgroundColor: AppColors.secondary,
             behavior: SnackBarBehavior.floating,
           ),
