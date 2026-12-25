@@ -580,3 +580,18 @@ describe('a collection is one receipt (allocated_to)', () => {
     expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
   });
 });
+
+describe('entries of one day', () => {
+  it('are in one order, whatever order a screen read its rows in', () => {
+    const C = 'C1';
+    const at = (h) => `2026-11-05T${h}:00:00+00:00`;
+    const bills = ['b', 'a', 'c'].map((k, i) => ({ id: `SAL-${k}`, shopId: C, date: '2026-11-05', created_at: at(`0${i + 4}`), totalAmount: 100, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', status: 'COMPLETED' }));
+    const paid = ['z', 'y'].map((k, i) => ({ id: `PAY-${k}`, client_id: C, date: '2026-11-05', created_at: at(`1${i}`), amount: 10, payment_method: 'CASH', notes: '' }));
+    const back = ['q', 'p'].map((k) => ({ id: `RET-${k}`, client_id: C, sale_id: 'SAL-a', date: '2026-11-05', created_at: at('12'), total_amount: 5 }));
+    const ids = (turn) => buildClientStatement({ client: { id: C }, sales: turn(bills), paymentHistory: turn(paid), salesReturns: turn(back) }).map((r) => r.id);
+    const asRead = ids((rows) => rows);
+    expect(asRead).toHaveLength(7);
+    expect(ids((rows) => [...rows].reverse())).toEqual(asRead);
+    expect(asRead.filter((x) => String(x).includes('PAY'))).toEqual(['PAY-z', 'PAY-y']);
+  });
+});

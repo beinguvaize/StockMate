@@ -119,18 +119,29 @@ export function parseItems(v) {
 }
 
 /**
+ * By the time a row was saved, then its id. Each screen reads its rows in an order
+ * of its own; entries of one day follow this one, so every statement of a customer
+ * lists them alike.
+ */
+export const oldestFirst = (rows) => {
+  const key = (r) => `${r?.created_at || ''} ${r?.id ?? ''}`;
+  return [...(rows || [])].sort((a, b) => { const x = key(a); const y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
+};
+
+/**
  * Rows for one client, oldest first, each carrying the balance after it.
  *
  * Returns [] when there is no client, which is what the page renders before
  * one is chosen.
  */
-export function buildClientStatement({
-  client, sales = [], invoices: allInvoices = [], paymentHistory = [], saleReceipts = [],
-  salesReturns = [],
-  refunds = [],
-  includeSettled = false,
-} = {}) {
+export function buildClientStatement({ client, includeSettled = false, ...read } = {}) {
   if (!client) return [];
+  const sales = oldestFirst(read.sales);
+  const allInvoices = oldestFirst(read.invoices);
+  const paymentHistory = oldestFirst(read.paymentHistory);
+  const saleReceipts = oldestFirst(read.saleReceipts);
+  const salesReturns = oldestFirst(read.salesReturns);
+  const refunds = oldestFirst(read.refunds);
   const rows = [];
   const cid = String(client.id);
   // Voided and deleted bills are not in the stored balance, so neither they
