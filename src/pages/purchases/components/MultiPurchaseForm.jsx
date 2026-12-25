@@ -979,6 +979,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             size="lg"
             status={saveState.status}
             savedLabel={onlyHere ? KEPT_HERE : undefined}
+            waiting={onlyHere}
             idleLabel={begun
               ? (left ? `Save again · ${left} item${left !== 1 ? 's' : ''} left`
                 : parts.record > 0 ? `Record ${inr(parts.record)} paid and close`
