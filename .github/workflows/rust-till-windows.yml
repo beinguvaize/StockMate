@@ -35,6 +35,31 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p bookledger-till
 
+      # The runner has the Visual C++ runtime installed, a new shop PC has not: an exe that needs
+      # it passes every other step here and does not start there.
+      - name: The exe needs only what Windows itself has
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          $exe = ".\target\release\bookledger-till.exe"
+          $out = & $dumpbin.FullName /nologo /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed" }
+          $dlls = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[^\s\\:]+\.(dll|drv)$' } | Sort-Object -Unique)
+          if ($dlls -notcontains 'kernel32.dll') { throw "the list of DLLs could not be read" }
+          $dlls | ForEach-Object { "import: $_" }
+          "exe_bytes=$((Get-Item $exe).Length)"
+          $bad = @($dlls | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr|concrt|vcomp|ucrtbase|api-ms-win-crt-)' })
+          if ($bad) { throw "not on a bare Windows: $($bad -join ', ')" }
+
+      # To try on a PC while the tests below still run. The one that passed is
+      # bookledger-till-windows-test, at the end.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bookledger-till-windows-not-tested-yet
+          path: desktop-rs/target/release/bookledger-till.exe
+          if-no-files-found: error
+
       # A small virtual disk that is plugged in under other letters, write-protected, filled
       # up and taken out in the middle of a copy; and the longer kill test of the daily backup.
       - name: Daily backup on a real drive, and 200 kills while selling
