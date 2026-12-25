@@ -195,7 +195,16 @@ export function OfflineProvider({ children }) {
     persistStorage().then((ok) => { if (!cancelled) setStoragePersisted(!!ok); });
     refreshPendingCount();
     const iv = setInterval(refreshPendingCount, 10000);
-    return () => { cancelled = true; clearInterval(iv); };
+    // A row queued or removed, in this tab or another, is counted at once
+    // (outbox.js tellChanged). Without BroadcastChannel the timer still does it.
+    let changes = null;
+    try {
+      changes = new BroadcastChannel('stockmate-outbox');
+      changes.onmessage = () => { refreshPendingCount(); };
+    } catch (err) {
+      console.warn('[OfflineContext] waiting count follows the timer only:', err?.message || err);
+    }
+    return () => { cancelled = true; clearInterval(iv); changes?.close(); };
   }, [refreshPendingCount, localFirstOn]);
 
   useEffect(() => {
