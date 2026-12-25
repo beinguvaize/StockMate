@@ -1527,6 +1527,11 @@ fn new_gst_shots(dir: &std::path::Path) {
     d.shot(dir, "20-gst-setting-changed");
     d.key(SK::Delete);
     d.shot(dir, "20b-gst-setting-changed-cancel");
+    d.key(SK::Delete);
+    d.add("3*sugar 1");
+    d.h.till.borrow_mut().store.save_local_setting("gst_waits", "1").expect("setting");
+    d.add("tea powder 250");
+    d.shot(dir, "20c-gst-prices-not-read");
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully

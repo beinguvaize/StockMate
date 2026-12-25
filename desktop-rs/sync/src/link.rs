@@ -194,7 +194,7 @@ pub fn parse_status(v: &Value) -> Result<Status, LinkError> {
 pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<bool, LinkError> {
     check_tenant(store, &s.tenant_id)?;
     let mode = if s.tax_mode.is_empty() { "INCLUSIVE".to_string() } else { s.tax_mode.to_ascii_uppercase() };
-    let kv: Vec<(&str, String)> = vec![
+    let mut kv: Vec<(&str, String)> = vec![
         ("plan", s.plan.clone()),
         ("plan_offline_days", s.offline_days.to_string()),
         ("offline_banner_after_hours", s.banner_after_hours.to_string()),
@@ -219,6 +219,7 @@ pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<b
         )
         .map_err(db)?;
     let now = !(other && unread);
+    kv.push((bookledger_store::store::GST_WAITS, i32::from(!now).to_string()));
     if now {
         if other {
             crate::pull::price_all(&tx, TaxMode::parse(&mode)).map_err(db)?;
@@ -265,7 +266,7 @@ mod tests {
             r.map(Result::unwrap).collect()
         };
         assert_eq!(apply_status(&mut s, &status("INCLUSIVE"), 0), Ok(false), "not before every price is known");
-        assert_eq!((s.tax_mode(), rates(&s)), (TaxMode::Exclusive, vec![10_000, 10_000, 500]));
+        assert_eq!((s.tax_mode(), rates(&s), s.gst_waits()), (TaxMode::Exclusive, vec![10_000, 10_000, 500], true));
         // in the middle of reading them, still not
         s.conn().execute("INSERT INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES ('products', 'x', 'y', 'b')", []).unwrap();
         assert_eq!(apply_status(&mut s, &status("INCLUSIVE"), 0), Ok(false));
@@ -277,7 +278,7 @@ mod tests {
             ("exclusive", TaxMode::Exclusive, vec![10_000, 10_000, 500]),
         ] {
             assert_eq!(apply_status(&mut s, &status(way), 0), Ok(true));
-            assert_eq!((s.tax_mode(), rates(&s)), (mode, want), "{way}");
+            assert_eq!((s.tax_mode(), rates(&s), s.gst_waits()), (mode, want, false), "{way}");
         }
     }
 

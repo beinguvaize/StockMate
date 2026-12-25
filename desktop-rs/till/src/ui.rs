@@ -446,6 +446,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_discount(f(-tot.discount));
     s.set_has_discount(tot.discount > 0);
     s.set_taxable(f(tot.taxable));
+    s.set_bill_way(t.bill.mode as i32);
     s.set_tax_a(f(tot.tax_halves.0));
     s.set_tax_b(f(tot.tax_halves.1));
     s.set_tax_total(f(tot.tax));

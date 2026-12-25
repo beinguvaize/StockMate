@@ -457,6 +457,8 @@ pub enum Banner {
     Backup = 10,
     /// The server has taken this PC out of the shop although it made something: new bills stopped
     TakenOut = 11,
+    /// The shop's GST way has changed and the prices for it are not read yet: billing goes on in the old one
+    GstWaits = 12,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -1064,6 +1066,8 @@ impl Till {
             Banner::ClockWarn
         } else if signed_out {
             Banner::SignedOut
+        } else if self.store.gst_waits() {
+            Banner::GstWaits // before the refusals: it is why there may be some
         } else if w.refused > 0 {
             Banner::Refused
         } else if sending && w.bills > 0 {

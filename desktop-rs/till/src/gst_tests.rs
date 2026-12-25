@@ -361,13 +361,19 @@ fn the_way_and_the_prices_are_never_apart_when_the_prices_cannot_be_read() {
                 shop.set_way("INCLUSIVE"); // while the till runs
                 shop.m.with(|s| s.touch_product("i0", "unit", "box".into())); // so that there is something to read
             }
-            assert!(wait(&h, LONG, |_| look(&s) == held_back && shop.m.with(|m| m.reads["products"]) >= before + 2), "{:?}", h.status());
+            assert!(wait(&h, LONG, |_| look(&s) == held_back && s.gst_waits() == version_9 && shop.m.with(|m| m.reads["products"]) >= before + 2), "{:?}", h.status());
             assert_eq!(look(&s), held_back, "start {start}");
+            // the standing line: also after the next start, and with no internet
+            let line = if version_9 { Banner::GstWaits } else { Banner::None };
+            assert_eq!(shop.till().offline_view().banner, line);
             h.stop();
+            assert_eq!(shop.till().offline_view().banner, line);
         }
         shop.m.with(|s| s.broken = None);
+        let mut t = shop.till();
         let (s, _h) = (shop.file(), shop.online());
         assert!(wait(&_h, LONG, |_| look(&s) == TaxMode::Inclusive));
+        until(&mut t, |t| t.offline_view().banner == Banner::None);
     }
 }
 

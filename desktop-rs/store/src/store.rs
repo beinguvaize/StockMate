@@ -380,6 +380,9 @@ pub trait TillStore {
     fn offline_clock(&self) -> OfflineClock;
     /// What prices mean on a new bill: the linked shop's tax mode (INCLUSIVE before).
     fn tax_mode(&self) -> TaxMode;
+    /// The shop has another GST way by now, and this till still bills in the old one: the prices for it
+    /// could not all be read yet.
+    fn gst_waits(&self) -> bool;
     /// What the server refused, oldest first ("Needs the owner").
     fn refused(&self) -> Vec<RefusedItem>;
     /// For the sync centre. `midnight`: when today began on the shop's clock.
@@ -976,6 +979,9 @@ fn cashier_of(p: &Staff) -> Cashier {
 fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
+
+/// Setting: see `TillStore::gst_waits`.
+pub const GST_WAITS: &str = "gst_waits";
 
 /// JSON string literal (payloads are built by hand; no serde in the till).
 fn js(s: &str) -> String {
@@ -1825,6 +1831,9 @@ impl TillStore for SqlStore {
     }
     fn tax_mode(&self) -> TaxMode {
         self.setting("tax_mode").map(|m| TaxMode::parse(&m)).unwrap_or_default()
+    }
+    fn gst_waits(&self) -> bool {
+        self.setting(GST_WAITS).is_some_and(|v| v == "1")
     }
     fn outbox_mark(&self) -> i64 {
         self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM outbox", [], |r| r.get(0)).unwrap_or(0)
