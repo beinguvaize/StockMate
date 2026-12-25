@@ -239,6 +239,13 @@ pub fn note(text: &str) {
     }
 }
 
+/// A fault that was said elsewhere already: only for the file, also when it is another till's.
+pub fn fault(text: &str) {
+    if let Some(s) = LOG.sink().as_mut() {
+        s.say(now(), text);
+    }
+}
+
 /// Nothing is written after this.
 pub fn close() {
     if let Some(mut s) = LOG.sink().take() {
