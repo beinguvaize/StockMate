@@ -21,7 +21,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { billPayloads, joinBill, saveLine } from './lib/saveBill';
+import { billPayloads, joinBill, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -272,8 +272,9 @@ const PurchasesPage = () => {
   // ── Multi-item purchase save ─────────────────────────────────────────────────
   // items: the lines to save now. One with `again` is a payload that had no
   // clear answer; it goes out as it was. kept: what this bill's earlier Save
-  // left saved or unanswered. The result says it line by line, by item.key.
-  const handleSaveMultiPurchase = async ({ header, items, kept = [], priceUpdates = [] }) => {
+  // left saved or unanswered; waiting: one of those is still in this computer's
+  // queue. The result says it line by line, by item.key.
+  const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = false, priceUpdates = [] }) => {
     setAddLoading(true);
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
     const { supabase } = await import('../../lib/supabase');
@@ -290,8 +291,8 @@ const PurchasesPage = () => {
 
     for (const item of items) {
       const payload = item.again || fresh.shift();
-      const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase, again: !!item.again });
-      results.push({ key: item.key, state, payload });
+      const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
+      results.push({ key: item.key, state, payload, queued: !!queued });
       if (queued && item.expiry_date) expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
       if (state !== 'saved') {
         // Surface the real reason — swallowing it turned a hard DB error
@@ -316,6 +317,41 @@ const PurchasesPage = () => {
         if (expErr || !count) {
           console.error('[purchase] expiry not recorded for', payload.id, expErr);
           expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
+        }
+      }
+    }
+    // A line of a later Save goes on the bill the first one made.
+    const savedNow = results.filter((r) => r.state === 'saved' && !r.queued).map((r) => r.payload);
+    const savedBefore = kept.filter((p) => !items.some((i) => i.again === p));
+    if (kept.length && savedNow.length) {
+      const joinErr = await joinFirstBill([...savedBefore, ...savedNow], { client: supabase, tenantId: currentTenantId });
+      if (joinErr) {
+        console.error('[purchase] a line did not join its bill:', joinErr);
+        addNotification(`The item is saved, but it may show on the Purchases list as a bill of its own (${joinErr.message || joinErr}).`, 'error', 0);
+      }
+    }
+    // A bill saved in parts: "Paid now" is settled once, against what was
+    // really booked, when every line is in. On the server, as Edit bill does it.
+    const slices = failed === 0 && kept.length
+      ? unplacedPayment([...savedBefore, ...results.map((r) => r.payload)], header) : [];
+    if (slices.length) {
+      const amount = Math.round(slices.reduce((t, x) => t + x.amount, 0) * 100) / 100;
+      if ((waiting || results.some((r) => r.queued)) && !isElectron()) {
+        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: the bill is still waiting to be sent. When it is on the server, open the bill and record the payment there.`, 'error', 0);
+      } else {
+        let done = 0;
+        for (const sl of slices) {
+          // No answer is not a no: never sent a second time from here.
+          const { error } = await payPurchase({ supplierId: header.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: 'CASH', date: header.date })
+            .catch((err) => ({ error: err }));
+          if (error) {
+            console.error('[purchase] the rest of "Paid now" failed after', done, error);
+            const f = billPaymentFailure(error, { done, amount });
+            if (f.maySaved) refetchPurchases?.();
+            addNotification(f.text, 'error', 0);
+            break;
+          }
+          done = Math.round((done + sl.amount) * 100) / 100;
         }
       }
     }
@@ -396,7 +432,7 @@ const PurchasesPage = () => {
       locationId:        data.location_id || null,
     };
     const { supabase } = await import('../../lib/supabase');
-    const { state, error } = await saveLine(payload, { add: addPurchase, client: supabase, again: !!again });
+    const { state, error } = await saveLine(payload, { add: addPurchase, client: supabase });
     setAddLoading(false);
     setDupSent(state === 'unsure' ? payload : null);
     if (state !== 'saved') console.error('[purchase] duplicate not saved:', state, error);
@@ -576,7 +612,7 @@ const PurchasesPage = () => {
               if (error) throw Object.assign(error, { stage: 'join' });
             };
             const send = async (l, sent, again) => {
-              const { state, error, queued } = await saveLine(sent, { add: addPurchase, client: supabase, again });
+              const { state, error, queued } = await saveLine(sent, { add: addPurchase, client: supabase });
               if (state === 'saved') {
                 if (queued) {
                   l.id = sent.id;

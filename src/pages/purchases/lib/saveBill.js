@@ -12,6 +12,8 @@
 import { mayHaveCommitted, withStatus } from '../../../lib/serverReach';
 import { sameIdOutcome } from '../../../lib/sameIdResend';
 import { withTimeLimit } from '../../../lib/writeOutcome';
+import { isCreditType } from '../../../lib/bills';
+import { allocatePayment } from './register';
 
 const paise = (n) => Math.round(n * 100) / 100;
 
@@ -22,16 +24,16 @@ const paise = (n) => Math.round(n * 100) / 100;
  * is settled and what is not.
  *
  * kept: the payloads of this bill's lines that are saved or unanswered. They
- * have taken their share of the money, and they decided whether the bill is
- * part-paid; the lines after them follow.
+ * have taken their share of the money; the lines after them get what is left
+ * of "Paid now", and go as credit when that does not cover them.
  */
 export function billPayloads({ header, items, kept = [], base = {}, newId }) {
   const paidNow = parseFloat(header.paid_now);
   const billTotal = items.reduce((s, i) => s + (Number(i.total_amount) || 0), 0);
-  const partial = kept.length
-    ? kept.some((p) => p.paid_amount !== undefined)
-    : Number.isFinite(paidNow) && paidNow > 0 && paidNow < billTotal - 0.005;
-  let paidLeft = partial ? Math.max(0, paise((paidNow || 0) - kept.reduce((s, p) => s + (Number(p.paid_amount) || 0), 0))) : 0;
+  const typed = Number.isFinite(paidNow) && paidNow > 0;
+  const left = typed ? Math.max(0, paise(paidNow - billMoney(kept).paid)) : 0;
+  const partial = (typed && left < billTotal - 0.005) || kept.some((p) => p.paid_amount !== undefined);
+  let paidLeft = partial ? left : 0;
 
   return items.map((item) => {
     // Blank field: the payment type decides.
@@ -66,6 +68,55 @@ export function billPayloads({ header, items, kept = [], base = {}, newId }) {
   });
 }
 
+/** What a saved line has paid: process_purchase's own rule. */
+const paidOn = (p) => Number(p.paid_amount ?? (isCreditType(p.payment_type) ? 0 : p.total_amount)) || 0;
+
+/** The lines' total, what is paid on them, and what the supplier is owed. */
+export function billMoney(payloads) {
+  const total = paise(payloads.reduce((s, p) => s + (Number(p.total_amount) || 0), 0));
+  const paid = paise(payloads.reduce((s, p) => s + paidOn(p), 0));
+  return { total, paid, owed: paise(total - paid) };
+}
+
+/**
+ * The money of "Paid now" that no saved line has taken, line by line. A bill
+ * saved in parts can end with some: the refused line that had a share of it was
+ * taken off or made smaller. It is recorded as a payment on the lines that
+ * still owe, never more than they owe.
+ */
+export function unplacedPayment(payloads, header) {
+  const typed = parseFloat(header.paid_now);
+  if (!(typed > 0)) return [];
+  return allocatePayment(
+    payloads.map((p) => ({ id: p.id, total_amount: p.total_amount, paid_amount: paidOn(p) })),
+    typed - billMoney(payloads).paid,
+  );
+}
+
+/**
+ * The server puts a new row on a bill of the same supplier, date and payment
+ * type only within ten minutes. A line sent later is put on the first one's, as
+ * Edit bill does for an added line. bill_id only groups the rows: no figure.
+ */
+export async function joinFirstBill([first, ...others], { client, tenantId }) {
+  const mine = others.filter((p) => isCreditType(p.payment_type) === isCreditType(first.payment_type));
+  if (!mine.length) return null;
+  try {
+    const { data, error } = await withTimeLimit(client.from('purchases').select('id, bill_id').in('id', [first.id, ...mine.map((p) => p.id)]));
+    if (error) return error;
+    const billOf = new Map((data || []).map((r) => [r.id, r.bill_id]));
+    const billId = billOf.get(first.id);
+    if (!billId) return null;   // still waiting in this computer's queue
+    for (const p of mine) {
+      if (!billOf.has(p.id) || billOf.get(p.id) === billId) continue;
+      const { error: joinErr } = await withTimeLimit(client.from('purchases')
+        .update({ bill_id: billId }).eq('id', p.id).eq('tenant_id', tenantId));
+      if (joinErr) return joinErr;
+    }
+    return null;
+  } catch (error) { return error; }
+}
+
 /** Is the row there? null: could not be read. */
 async function rowThere(client, id) {
   try {
@@ -75,10 +126,11 @@ async function rowThere(client, id) {
 }
 
 /**
- * again: this payload was sent before and had no clear answer. A refusal now
- * says nothing about that first try, so the row itself is looked up.
+ * A refusal is never taken on its word: an earlier try of this payload may have
+ * been saved without its answer arriving, so the row itself is looked up. If it
+ * cannot be read, the line stays unconfirmed and goes out again as it is.
  */
-export async function saveLine(payload, { add, client, again = false }) {
+export async function saveLine(payload, { add, client }) {
   let res;
   // Thrown: nothing is known about it.
   try { res = await add(payload); } catch (error) { return { state: 'unsure', error }; }
@@ -87,12 +139,9 @@ export async function saveLine(payload, { add, client, again = false }) {
   const own = await withTimeLimit(sameIdOutcome(error, { table: 'purchases', id: payload.id, client })).catch(() => 'unknown');
   if (own === 'saved') return { state: 'saved' };
   if (own === 'unknown' || mayHaveCommitted(error)) return { state: 'unsure', error };
-  if (again) {
-    const there = await rowThere(client, payload.id);
-    if (there) return { state: 'saved' };
-    if (there === null) return { state: 'unsure', error };
-  }
-  return { state: 'refused', error };
+  const there = await rowThere(client, payload.id);
+  if (there) return { state: 'saved' };
+  return { state: there === null ? 'unsure' : 'refused', error };
 }
 
 /**
