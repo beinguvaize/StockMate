@@ -2,156 +2,140 @@
 -- method or a shift, or was flagged: those facts are kept nowhere else.
 DO $chk$
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.till_returns)
-     OR EXISTS (SELECT 1 FROM public.till_bill_exceptions WHERE kind = 'REFUND_NOT_ALLOWED') THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) IS NULL
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('d092c13425961000acdf715b19c70499', 'bbb3146dcc6614c541db916faebdd2d2')  -- the second: with 20270253
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public._till_shift_expected(uuid,uuid,numeric)')) IS DISTINCT FROM '70e3381fb3aa9bb7ae39b01f3d64b6df' THEN
+    RAISE EXCEPTION 'undo 20270291: till_process_return or _till_shift_expected is not the body 20270291 left; nothing changed';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.till_returns WHERE payload ?| ARRAY['refund_method', 'shift_id'])
+     OR EXISTS (SELECT 1 FROM public.till_bill_exceptions WHERE kind IN ('REFUND_NOT_ALLOWED', 'SHIFT_NOT_COUNTED')) THEN
     RAISE EXCEPTION 'undo 20270291: there are till returns with a method or a shift; not undone';
   END IF;
 END $chk$;
-CREATE OR REPLACE FUNCTION public.till_process_return(p_return jsonb)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
+
+-- each change of the migration, back
+DO $patch$
 DECLARE
-  v_uid     text := (auth.uid())::text;
-  v_tenant  uuid := public.current_tenant_id();
-  v_id      text;
-  v_sale_id text;
-  v_ret     record;
-  v_sale    record;
-  v_items   jsonb := '[]'::jsonb;
-  e         jsonb;
-  i         int;
-  v_q       numeric;
-  v_line    record;
-  v_sold    numeric;
-  v_back    numeric;
-  v_value   numeric := 0;
-  v_sub     numeric;
-  v_total   numeric;
-  v_date    date;
-  v_client_total numeric;
-  v_state   text;
-  v_err     text;
-  v_code    text;
-  v_exc     uuid;
-  v_out     jsonb;
-  v_taken   boolean;
-BEGIN
-  IF v_uid IS NULL OR v_tenant IS NULL THEN
-    RAISE EXCEPTION 'Access denied' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF jsonb_typeof(p_return) IS DISTINCT FROM 'object' THEN
-    RAISE EXCEPTION 'TILL_BILL_INVALID: the return must be a JSON object' USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  v_id := p_return ->> 'return_id';
-  IF v_id IS NULL OR v_id !~ '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$' THEN
-    RAISE EXCEPTION 'TILL_BILL_INVALID: return_id must be 8 to 64 letters, digits, - or _' USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('till_return:' || v_id, 0));
-  SELECT id, tenant_id, sale_id, total_amount, deleted_at INTO v_ret FROM public.sales_returns WHERE id = v_id;
-  v_taken := FOUND;
-  IF v_taken AND v_ret.tenant_id = v_tenant THEN
-    RETURN jsonb_build_object('ok', true, 'duplicate', true, 'return_id', v_id, 'sale_id', v_ret.sale_id,
-                              'total_amount', v_ret.total_amount, 'reversed', v_ret.deleted_at IS NOT NULL,
-                              'server_time', now());
-  END IF;
-
-  BEGIN
-    IF v_taken THEN
-      RAISE EXCEPTION 'TILL_SALE_ID_TAKEN: this return id is already used; make a new id' USING ERRCODE = 'unique_violation';
+  v_def text := pg_get_functiondef('public.till_process_return(jsonb)'::regprocedure);
+  i int;
+  a text[][] := ARRAY[
+    [E'  v_taken   boolean;\nBEGIN',
+     $n$  v_taken   boolean;
+  v_client  text;   -- 20270291: NULL = walk-in
+  v_method  text;   -- 20270291: as the till sent it; NULL = not sent
+  v_shift   uuid;   -- 20270291
+  v_flag    boolean := false;  -- 20270291: paid back by a login that may not
+  v_device  uuid;   -- 20270291
+  v_no_shift text;  -- 20270291: why the shift named is not counted
+  v_hash    text := md5(p_return::text);  -- 20270291: as till_process_sale does
+  v_prev    public.till_returns;  -- 20270291
+  v_differs boolean;  -- 20270291
+  v_hint    text;   -- 20270291
+BEGIN$n$],
+    [E'  IF v_taken AND v_ret.tenant_id = v_tenant THEN\n    RETURN jsonb_build_object(''ok'', true, ''duplicate'', true, ''return_id'', v_id, ''sale_id'', v_ret.sale_id,\n',
+     $n$  IF v_taken AND v_ret.tenant_id = v_tenant THEN
+    -- 20270291: is it the same return? One from before has no row: it knew no method and no shift.
+    SELECT * INTO v_prev FROM public.till_returns WHERE tenant_id = v_tenant AND return_id = v_id;
+    v_differs := CASE WHEN FOUND THEN v_prev.payload_hash <> v_hash ELSE p_return ?| ARRAY['refund_method', 'shift_id'] END;
+    IF v_differs THEN
+      PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_ret.sale_id, v_prev.device_id,
+        (SELECT bill_no FROM public.sales WHERE id = v_ret.sale_id AND tenant_id = v_tenant), 'DUPLICATE_DIFFERS', 'DUPLICATE_DIFFERS',
+        'A return with this id was already saved; this copy differs and was not applied',
+        jsonb_build_object('saved_hash', v_prev.payload_hash, 'sent_hash', v_hash), p_return);
     END IF;
-    v_sale_id := p_return ->> 'sale_id';
-    SELECT s.id, s.bill_no, s."shopId" AS client_id, s.discount, s.voided_at, s.deleted_at,
-           COALESCE(s.gst_after_discount, false) AS gad, c.name AS client_name
-      INTO v_sale
-      FROM public.sales s LEFT JOIN public.clients c ON c.id = s."shopId" AND c.tenant_id = s.tenant_id
-     WHERE s.id = v_sale_id AND s.tenant_id = v_tenant;
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'TILL_SALE_UNKNOWN: the server has no bill % for this shop (send the bill first)', COALESCE(v_sale_id, '(none)')
-        USING ERRCODE = 'no_data_found';
+    RETURN jsonb_build_object('ok', true, 'duplicate', true, 'payload_differs', v_differs, 'return_id', v_id, 'sale_id', v_ret.sale_id,
+$n$],
+    [E'    IF jsonb_typeof(p_return -> ''lines'') IS DISTINCT FROM ''array''',
+     $n$    -- 20270291: how the money goes back, and out of which shift
+    v_client := NULLIF(btrim(COALESCE(v_sale.client_id, '')), '');
+    v_method := NULLIF(upper(btrim(COALESCE(p_return ->> 'refund_method', ''))), '');
+    IF v_method NOT IN ('CASH', 'UPI', 'CARD', 'CREDIT') THEN
+      RAISE EXCEPTION 'TILL_BILL_INVALID: refund_method must be CASH, UPI, CARD or CREDIT' USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF v_sale.voided_at IS NOT NULL OR v_sale.deleted_at IS NOT NULL THEN
-      RAISE EXCEPTION 'TILL_RETURN_ON_VOID: bill % is voided or deleted; nothing can be returned against it', COALESCE(v_sale.bill_no, v_sale_id)
-        USING ERRCODE = 'check_violation';
+    IF v_method = 'CREDIT' AND v_client IS NULL THEN
+      RAISE EXCEPTION 'TILL_BILL_INVALID: a return with no customer cannot be kept as credit' USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF jsonb_typeof(p_return -> 'lines') IS DISTINCT FROM 'array' OR jsonb_array_length(p_return -> 'lines') = 0 THEN
-      RAISE EXCEPTION 'TILL_BILL_INVALID: a return needs at least one line' USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    FOR e, i IN SELECT x.it, x.ord FROM jsonb_array_elements(p_return -> 'lines') WITH ORDINALITY AS x(it, ord) LOOP
-      v_q := public._till_num(e -> 'qty');
-      IF v_q IS NULL OR v_q <= 0 THEN
-        RAISE EXCEPTION 'TILL_BILL_INVALID: return line % has a bad quantity', i USING ERRCODE = 'invalid_parameter_value';
+    IF COALESCE(p_return ->> 'shift_id', '') <> '' THEN
+      IF (p_return ->> 'shift_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+        RAISE EXCEPTION 'TILL_BILL_INVALID: shift_id must be a uuid' USING ERRCODE = 'invalid_parameter_value';
       END IF;
-      SELECT si.product_id, si.product_name, si.rate, si.tax_rate, si.hsn_code INTO v_line
-        FROM public.sale_items si
-       WHERE si.sale_id = v_sale_id AND si.tenant_id = v_tenant AND si.deleted_at IS NULL
-         AND si.product_id = e ->> 'product_id'
-       ORDER BY si.line_no LIMIT 1;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'TILL_RETURN_NOT_ON_BILL: product % is not on bill %', e ->> 'product_id', COALESCE(v_sale.bill_no, v_sale_id)
-          USING ERRCODE = 'check_violation';
-      END IF;
-      SELECT COALESCE(sum(si.quantity), 0) INTO v_sold FROM public.sale_items si
-       WHERE si.sale_id = v_sale_id AND si.tenant_id = v_tenant AND si.deleted_at IS NULL AND si.product_id = v_line.product_id;
-      SELECT COALESCE(sum(ri.quantity), 0) INTO v_back
-        FROM public.sales_return_items ri JOIN public.sales_returns r ON r.id = ri.return_id
-       WHERE r.sale_id = v_sale_id AND r.tenant_id = v_tenant AND r.deleted_at IS NULL AND ri.deleted_at IS NULL
-         AND ri.product_id = v_line.product_id;
-      v_back := v_back + COALESCE((SELECT sum((x ->> 'quantity')::numeric) FROM jsonb_array_elements(v_items) x
-                                    WHERE x ->> 'id' = v_line.product_id), 0);
-      IF v_back + v_q > v_sold THEN
-        RAISE EXCEPTION 'TILL_RETURN_TOO_MANY: % sold %, already returned %, this return asks for %',
-          v_line.product_name, v_sold, v_back, v_q USING ERRCODE = 'check_violation';
-      END IF;
-      v_items := v_items || jsonb_build_object('id', v_line.product_id, 'name', v_line.product_name,
-        'quantity', v_q, 'rate', v_line.rate, 'taxRate', v_line.tax_rate, 'cess', 0, 'hsn', v_line.hsn_code);
-      v_value := v_value + v_q * v_line.rate;
-    END LOOP;
-
-    -- The server's refund (see the header); process_sales_return replaces it
-    -- with its own line figure for a GST-after-discount bill.
-    SELECT COALESCE(sum(line_total), 0) INTO v_sub FROM public.sale_items
-     WHERE sale_id = v_sale_id AND tenant_id = v_tenant AND deleted_at IS NULL;
-    v_total := ROUND(v_value - CASE WHEN v_sub > 0 THEN COALESCE(v_sale.discount, 0) * v_value / v_sub ELSE 0 END, 2);
-
-    IF COALESCE(p_return ->> 'returned_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN
-      v_date := ((p_return ->> 'returned_at')::timestamptz AT TIME ZONE 'Asia/Kolkata')::date;
-    ELSE
-      v_date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
+      v_shift := (p_return ->> 'shift_id')::uuid;
     END IF;
-
-    PERFORM public.process_sales_return(
-      v_id, v_tenant, v_sale_id,
-      (SELECT id FROM public.invoices WHERE id = 'INV-' || v_sale_id AND tenant_id = v_tenant),
-      v_sale.client_id, v_sale.client_name, v_items, v_total,
-      NULLIF(left(p_return ->> 'reason', 500), ''), v_date);
+    IF COALESCE(p_return ->> 'device_id', '') <> '' THEN
+      IF (p_return ->> 'device_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+        RAISE EXCEPTION 'TILL_BILL_INVALID: device_id must be the till''s device id' USING ERRCODE = 'invalid_parameter_value';
+      END IF;
+      v_device := (p_return ->> 'device_id')::uuid;
+    END IF;
+    IF v_shift IS NOT NULL THEN
+      SELECT CASE WHEN v_device IS NULL THEN 'NO_DEVICE' WHEN ss.device_id <> v_device THEN 'OTHER_TILL' END INTO v_no_shift
+        FROM public.till_shift_sessions ss WHERE ss.id = v_shift AND ss.tenant_id = v_tenant;
+      IF NOT FOUND THEN v_no_shift := 'UNKNOWN'; END IF;
+      IF v_no_shift IS NOT NULL THEN v_shift := NULL; END IF;
+    END IF;
+    IF v_client IS NOT NULL AND v_method <> 'CREDIT' AND NOT public.can_refund() THEN
+      IF public._till_refund_without_right() <> 'FLAG' THEN
+        RAISE EXCEPTION 'REFUND_NOT_ALLOWED: Only the owner, or a login allowed to edit Sales, can pay money back.' USING ERRCODE = '42501';
+      END IF;
+      v_flag := true;
+    END IF;
+    IF jsonb_typeof(p_return -> 'lines') IS DISTINCT FROM 'array'$n$],
+    [E'      NULLIF(left(p_return ->> ''reason'', 500), ''''), v_date);\n\n'
+     || E'    SELECT total_amount INTO v_total FROM public.sales_returns WHERE id = v_id AND tenant_id = v_tenant;\n',
+     $n$      NULLIF(left(p_return ->> 'reason', 500), ''), v_date,
+      -- 20270291: a walk-in is paid back in full by process_sales_return itself
+      NULL, CASE WHEN v_client IS NULL THEN CASE v_method WHEN 'CARD' THEN 'BANK' ELSE v_method END END);
 
     SELECT total_amount INTO v_total FROM public.sales_returns WHERE id = v_id AND tenant_id = v_tenant;
-    v_client_total := public._till_num(p_return -> 'client_total');
-    IF v_client_total IS NOT NULL AND ROUND(v_client_total, 2) <> v_total THEN
-      PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'TOTAL_DIFFERS', 'TOTAL_DIFFERS',
-        'The till''s refund is not the server''s; the server''s refund was booked',
-        jsonb_build_object('client_total', v_client_total, 'server_total', v_total), NULL);
+
+    -- 20270291: a named customer is paid the server's figure, known only now
+    IF v_client IS NOT NULL AND v_method <> 'CREDIT' AND v_total > 0 THEN
+      BEGIN
+        PERFORM public._client_refund_insert('RFD-' || v_id, v_tenant, v_client, v_id, v_total,
+          CASE v_method WHEN 'CARD' THEN 'BANK' ELSE v_method END, v_date, NULL, NULL, 'RETURN');
+      EXCEPTION WHEN raise_exception THEN
+        GET STACKED DIAGNOSTICS v_code = PG_EXCEPTION_HINT, v_err = MESSAGE_TEXT;
+        RAISE EXCEPTION '%: %', COALESCE(NULLIF(v_code, ''), 'SERVER_REFUSED'), v_err;
+      END;
+      IF v_flag THEN
+        PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'REFUND_NOT_ALLOWED', 'REFUND_NOT_ALLOWED',
+          'Money was paid back by a login that may not pay money back; it was booked',
+          jsonb_build_object('refund_method', v_method, 'amount', v_total, 'login', v_uid), NULL);
+      END IF;
     END IF;
-    UPDATE public.till_bill_exceptions
-       SET status = 'RESOLVED', resolved_at = now(), resolved_by = v_uid, resolution_note = 'Accepted when sent again'
-     WHERE tenant_id = v_tenant AND op = 'RETURN' AND ref_id = v_id AND kind = 'REFUSED' AND status = 'OPEN';
-    v_out := jsonb_build_object('ok', true, 'duplicate', false, 'return_id', v_id, 'sale_id', v_sale_id,
-                                'total_amount', v_total, 'server_time', now());
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_err = MESSAGE_TEXT;
-    IF public._till_retryable(v_state) THEN RAISE; END IF;
-    v_code := public._till_code(v_err, v_state, 'SERVER_REFUSED');
-    v_exc := public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, NULL, 'REFUSED', v_code, v_err,
-      jsonb_build_object('sqlstate', v_state), p_return);
-    RETURN jsonb_build_object('ok', false, 'refused', true, 'return_id', v_id, 'code', v_code,
-                              'message', v_err, 'exception_id', v_exc, 'server_time', now());
-  END;
-  RETURN v_out;
-END
-$function$;
+    v_method := COALESCE(v_method, CASE WHEN v_client IS NULL THEN 'CASH' ELSE 'CREDIT' END);
+    INSERT INTO public.till_returns (tenant_id, return_id, shift_id, device_id, refund_method, payload, payload_hash)
+    VALUES (v_tenant, v_id, v_shift, v_device, v_method, p_return, v_hash)
+    ON CONFLICT (tenant_id, return_id) DO UPDATE   -- a row left behind by a shop restore
+       SET shift_id = EXCLUDED.shift_id, device_id = EXCLUDED.device_id, refund_method = EXCLUDED.refund_method,
+           payload = EXCLUDED.payload, payload_hash = EXCLUDED.payload_hash;
+    IF v_no_shift IS NOT NULL THEN
+      PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, v_device, v_sale.bill_no, 'SHIFT_NOT_COUNTED', 'SHIFT_NOT_COUNTED',
+        CASE v_no_shift WHEN 'OTHER_TILL' THEN 'The return names another till''s shift; it was booked and counts in no shift'
+                        WHEN 'NO_DEVICE' THEN 'The return names a shift but not its till; it was booked and counts in no shift'
+                        ELSE 'The return names a shift this shop does not have; it was booked and counts in no shift' END,
+        jsonb_build_object('reason', v_no_shift, 'shift_id', p_return ->> 'shift_id', 'refund_method', v_method, 'amount', v_total), NULL);
+    END IF;
+$n$],
+    [E'    GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_err = MESSAGE_TEXT;\n',
+     $n$    GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_err = MESSAGE_TEXT, v_hint = PG_EXCEPTION_HINT;
+$n$],
+    [E'    v_code := public._till_code(v_err, v_state, ''SERVER_REFUSED'');\n',
+     $n$    -- 20270291: another return of the bill came in between
+    v_code := CASE WHEN v_hint = 'RETURN_QTY_EXCEEDS_SOLD' THEN 'TILL_RETURN_TOO_MANY' ELSE public._till_code(v_err, v_state, 'SERVER_REFUSED') END;
+$n$]];
+BEGIN
+  FOR i IN REVERSE array_length(a, 1) .. 1 LOOP
+    IF (length(v_def) - length(replace(v_def, a[i][2], ''))) / length(a[i][2]) <> 1 THEN
+      RAISE EXCEPTION 'undo 20270291: change % not found exactly once', i;
+    END IF;
+    v_def := replace(v_def, a[i][2], a[i][1]);
+  END LOOP;
+  EXECUTE v_def;
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.till_process_return(jsonb)'::regprocedure) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'ae5da76ec177e826c1af5091c1d8205d') THEN
+    RAISE EXCEPTION 'undo 20270291: the body from before did not come back; nothing changed';
+  END IF;
+END $patch$;
 CREATE OR REPLACE FUNCTION public._till_shift_expected(p_tenant uuid, p_shift uuid, p_opening numeric)
  RETURNS jsonb
  LANGUAGE sql
@@ -172,10 +156,13 @@ AS $function$
          || COALESCE((SELECT jsonb_object_agg(m, a) FROM pay WHERE m <> 'CASH'), '{}'::jsonb)
 $function$;
 DROP FUNCTION public._till_refund_without_right();
-ALTER TABLE public.till_bill_exceptions DROP CONSTRAINT till_bill_exceptions_kind_check;
-ALTER TABLE public.till_bill_exceptions ADD CONSTRAINT till_bill_exceptions_kind_check CHECK (kind IN (
-  'REFUSED', 'STOCK_BELOW_ZERO', 'CREDIT_LIMIT_PASSED', 'TOTAL_DIFFERS', 'TENDER_BOOKED_DIFFERENTLY',
-  'SALE_TIME_NOT_KEPT', 'DUPLICATE_DIFFERS', 'SHIFT_DIFFERENCE'));
+DO $k$
+DECLARE v_def text := (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.till_bill_exceptions'::regclass AND conname = 'till_bill_exceptions_kind_check');
+BEGIN
+  ALTER TABLE public.till_bill_exceptions DROP CONSTRAINT till_bill_exceptions_kind_check;
+  EXECUTE 'ALTER TABLE public.till_bill_exceptions ADD CONSTRAINT till_bill_exceptions_kind_check '
+    || replace(replace(v_def, ', ''REFUND_NOT_ALLOWED''::text', ''), ', ''SHIFT_NOT_COUNTED''::text', '');
+END $k$;
 DO $p$
 DECLARE v_src text := (SELECT prosrc FROM pg_proc WHERE oid = 'public.shop_backup_excluded()'::regprocedure);
 BEGIN

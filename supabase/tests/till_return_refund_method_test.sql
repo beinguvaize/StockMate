@@ -11,7 +11,8 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION pg_temp.back(p_k text, p_id text, p_sale text, p_qty int, p_more jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $$
   SELECT public.till_process_return(jsonb_build_object('return_id', p_k || p_id, 'sale_id', p_k || p_sale,
-    'lines', jsonb_build_array(jsonb_build_object('product_id', p_k || 'P1', 'qty', p_qty))) || p_more) $$;
+    'lines', jsonb_build_array(jsonb_build_object('product_id', p_k || 'P1', 'qty', p_qty)))
+    || CASE WHEN p_more ? 'shift_id' THEN jsonb_build_object('device_id', current_setting('tr.d')) ELSE '{}' END || p_more) $$;
 -- what the shift should hold, as 'CASH 1300 CARD 100'
 CREATE OR REPLACE FUNCTION pg_temp.holds(p_t uuid, p_shift uuid, p_open numeric) RETURNS text LANGUAGE sql AS $$
   SELECT string_agg(key || ' ' || trim_scale(value::numeric), ' ' ORDER BY key) FROM jsonb_each_text(public._till_shift_expected(p_t, p_shift, p_open)) $$;
@@ -21,6 +22,7 @@ DECLARE
   k  text := 'TR' || substr(md5(gen_random_uuid()::text), 1, 6) || '-';
   t  uuid := gen_random_uuid(); u uuid := gen_random_uuid(); s uuid := gen_random_uuid();
   w  uuid := gen_random_uuid(); d uuid := gen_random_uuid(); sh uuid := gen_random_uuid(); sh2 uuid := gen_random_uuid();
+  d2 uuid := gen_random_uuid(); sh3 uuid := gen_random_uuid(); t2 uuid := gen_random_uuid(); u2 uuid := gen_random_uuid(); d3 uuid := gen_random_uuid(); sh4 uuid := gen_random_uuid();
   at text := to_char(now() - interval '1 hour', 'YYYY-MM-DD"T"HH24:MI:SSOF');
   fy text := right(public.current_indian_fy(((now() - interval '1 hour') AT TIME ZONE 'Asia/Kolkata')::date), 5);
   r  jsonb; n int := 0; x record;
@@ -38,8 +40,16 @@ BEGIN
   INSERT INTO public.products (id, tenant_id, name, "costPrice", "sellingPrice") VALUES (k || 'P1', t, 'thing', 5, 10);
   INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id) VALUES (w, k || 'P1', 1000, t);
   INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'C', t, 'one'), (k || 'D', t, 'owes');
+  INSERT INTO public.tenants (id, name, plan, status) VALUES (t2, 'Another shop', 'PRO', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u2::text, 'owner 2', t2, ARRAY['OWNER']);
+  PERFORM pg_temp.as_user(u2);
+  PERFORM public.till_register(d3, 'Till 9');
+  PERFORM public.till_shift_open(jsonb_build_object('shift_id', sh4, 'device_id', d3, 'opened_at', at, 'opening_cash', 0));
+  PERFORM set_config('tr.d', d::text, true);
   PERFORM pg_temp.as_user(u);
   PERFORM public.till_register(d, 'Till 1');
+  PERFORM public.till_register(d2, 'Till 2');
+  PERFORM public.till_shift_open(jsonb_build_object('shift_id', sh3, 'device_id', d2, 'opened_at', at, 'opening_cash', 200));
   PERFORM public.till_shift_open(jsonb_build_object('shift_id', sh, 'device_id', d, 'opened_at', at, 'opening_cash', 1000));
   PERFORM public.till_shift_open(jsonb_build_object('shift_id', sh2, 'device_id', d, 'opened_at', at, 'opening_cash', 0));
 
@@ -115,5 +125,42 @@ BEGIN
   PERFORM public.delete_client_refund(t, 'RFD-' || k || 'RET-5');
   PERFORM pg_temp.eq('7 deleted refund', pg_temp.holds(t, sh, 1000), 'CARD 70 CASH 1280 UPI -20');
 
-  RAISE EXCEPTION 'ALL OK 7 parts';
+  -- 8. a shift that is not this till's: booked, in no shift, on the owner's list
+  FOR x IN SELECT * FROM (VALUES ('RET-20', sh3, d::text, 'OTHER_TILL'), ('RET-21', gen_random_uuid(), d::text, 'UNKNOWN'), ('RET-22', sh4, d::text, 'UNKNOWN'),
+      ('RET-23', sh4, d3::text, 'UNKNOWN'), ('RET-24', sh, NULL, 'NO_DEVICE'), ('RET-25', sh3, d2::text, NULL)) v(id, shift, dev, why) LOOP
+    r := pg_temp.back(k, x.id, 'PLAIN', 1, jsonb_build_object('refund_method', 'CASH', 'shift_id', x.shift, 'device_id', x.dev));
+    PERFORM pg_temp.eq('8 booked ' || x.id || ' ' || r::text, r ->> 'ok', 'true');
+    PERFORM pg_temp.eq('8 list ' || x.id, (SELECT string_agg(kind || ' ' || (detail ->> 'reason') || ' ' || (detail ->> 'amount')::numeric::int, ',')
+      FROM public.till_bill_exceptions WHERE tenant_id = t AND ref_id = k || x.id), 'SHIFT_NOT_COUNTED ' || x.why || ' 10');
+    PERFORM pg_temp.eq('8 paid back ' || x.id, (SELECT count(*)::text FROM public.client_refunds WHERE id = 'RFD-' || k || x.id AND deleted_at IS NULL), '1');
+  END LOOP;
+  PERFORM pg_temp.eq('8 this till', pg_temp.holds(t, sh, 1000), 'CARD 70 CASH 1280 UPI -20');
+  PERFORM pg_temp.eq('8 the other till: only its own', pg_temp.holds(t, sh3, 200), 'CASH 190');
+  PERFORM pg_temp.eq('8 the other shop', pg_temp.holds(t2, sh4, 0), 'CASH 0');
+  PERFORM pg_temp.eq('8 the other shop''s list', (SELECT count(*)::text FROM public.till_bill_exceptions WHERE tenant_id = t2), '0');
+
+  -- 9. the same return again: said to differ when it does, booked once
+  n := (SELECT count(*) FROM public.sales_returns WHERE tenant_id = t);
+  FOR x IN SELECT * FROM (VALUES
+      (1, 'RET-3', 'WALKIN', 2, jsonb_build_object('refund_method', 'upi', 'shift_id', sh), false),
+      (2, 'RET-3', 'WALKIN', 2, jsonb_build_object('refund_method', 'CASH', 'shift_id', sh), true),
+      (3, 'RET-3', 'WALKIN', 2, jsonb_build_object('refund_method', 'upi', 'shift_id', sh2), true),
+      (4, 'RET-4', 'CARD', 1, jsonb_build_object('refund_method', 'CARD', 'shift_id', sh), true),
+      (5, 'RET-1', 'PLAIN', 1, '{}'::jsonb, false),
+      (6, 'RET-1', 'PLAIN', 1, jsonb_build_object('refund_method', 'CASH', 'shift_id', sh), true)) v(i, id, sale, q, more, dif) ORDER BY i LOOP
+    r := pg_temp.back(k, x.id, x.sale, x.q, x.more);
+    PERFORM pg_temp.eq('9.' || x.i || ' ' || r::text, (r ->> 'duplicate') || ' ' || (r ->> 'payload_differs'), 'true ' || x.dif);
+    PERFORM pg_temp.eq('9.' || x.i || ' list', (EXISTS (SELECT 1 FROM public.till_bill_exceptions WHERE tenant_id = t AND op = 'RETURN' AND ref_id = k || x.id AND kind = 'DUPLICATE_DIFFERS' AND status = 'OPEN'))::text, x.dif::text);
+  END LOOP;
+  PERFORM pg_temp.eq('9 booked once', (SELECT count(*)::text FROM public.sales_returns WHERE tenant_id = t), n::text);
+  PERFORM pg_temp.eq('9 the shift', pg_temp.holds(t, sh, 1000), 'CARD 70 CASH 1280 UPI -20');
+  -- booked before 20270291: no row; sent again with a method and a shift
+  DELETE FROM public.till_returns WHERE tenant_id = t AND return_id = k || 'RET-2';
+  PERFORM pg_temp.eq('9 from before, the same', pg_temp.back(k, 'RET-2', 'NAMED', 1) ->> 'payload_differs', 'false');
+  PERFORM pg_temp.eq('9 from before, with a shift', pg_temp.back(k, 'RET-2', 'NAMED', 1, jsonb_build_object('refund_method', 'CASH', 'shift_id', sh)) ->> 'payload_differs', 'true');
+
+  -- 10. more than is left (two tills at once: the runner)
+  PERFORM pg_temp.eq('10 too many', pg_temp.back(k, 'RET-30', 'PLAIN', 9) ->> 'code', 'TILL_RETURN_TOO_MANY');
+
+  RAISE EXCEPTION 'ALL OK 10 parts';
 END $t$;

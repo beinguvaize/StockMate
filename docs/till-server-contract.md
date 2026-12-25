@@ -303,7 +303,7 @@ Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
 was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
 A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
 
-**Held change (20270291, not applied).** Two optional fields:
+**Held change (20270291, not applied).** Three optional fields:
 
 - `refund_method`: `CASH`, `UPI`, `CARD` or `CREDIT`. A walk-in is paid back
   from that account (`CARD` from the bank account; `CREDIT` is refused). A named
@@ -312,10 +312,28 @@ A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
   with it. With `CREDIT` no money moves.
 - `shift_id`: the open shift. What was paid back comes off what the shift should
   hold, by method.
+- `device_id`: the till. Send it with every `shift_id`. The return counts in the
+  shift only when the shift is of this shop and of this till. If not, the return is
+  booked all the same, counts in no shift and is flagged `SHIFT_NOT_COUNTED`
+  (`detail.reason`: `OTHER_TILL`, `UNKNOWN`, or `NO_DEVICE` when `device_id` is
+  missing). So the shift's open must have been accepted before its first return.
 
-Neither sent: as today. A login that may not pay money back is refused for a
+None sent: as today. A login that may not pay money back is refused for a
 named customer (`REFUND_NOT_ALLOWED`), as on the web. The server can be switched
 to accept and flag it instead (`_till_refund_without_right`).
+
+A repeat is compared with the first copy, as for bills: `payload_differs: true` and
+the flag `DUPLICATE_DIFFERS` when they are not the same (send the very same body
+again). Nothing is booked twice, and the second copy changes nothing. When two tills
+return the same goods at once, the second gets `TILL_RETURN_TOO_MANY`.
+
+Known, not changed:
+
+- A return booked after its shift was closed is not in the stored close until the
+  close is sent again.
+- UPI or card paid back above what the shift took by that method makes the server
+  expect a figure below 0. A close cannot send one (`counted` and `expected` are 0 or
+  more), so the difference is flagged `SHIFT_DIFFERENCE`.
 
 ---
 

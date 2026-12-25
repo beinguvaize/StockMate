@@ -23,8 +23,29 @@ grep -q 'FAIL 2 accounts' "$out" || die "without the migration the test should f
 echo "ok 1  without it: $(grep -m1 -o 'FAIL.*' "$out")"
 q -1 -f "$M"; defs | cmp -s - "$RULES_DB_DIR/with" || die "applied after the undo it is not the same"
 q -f "$T" > "$out" 2>&1 || true
-grep -q 'ALL OK 7 parts' "$out" || die "$(grep -m2 'ERROR' "$out")"
+grep -q 'ALL OK 10 parts' "$out" || die "$(grep -m2 'ERROR' "$out")"
 echo "ok 2  $(grep -m1 -o 'ALL OK.*' "$out")"
+# the undo checks what it changes
+q -c "CREATE TABLE keep AS SELECT pg_get_functiondef('till_process_return(jsonb)'::regprocedure) AS d" -c "DO \$\$ BEGIN EXECUTE replace((SELECT d FROM keep), 'v_taken   boolean;', 'v_taken   boolean;  -- newer'); END \$\$"
+q -1 -f "$U" > "$out" 2>&1 && die "the undo wrote over a newer body"
+grep -q 'is not the body 20270291 left' "$out" || die "$(cat "$out")"
+q -c "DO \$\$ BEGIN EXECUTE (SELECT d FROM keep); END \$\$" -c "DROP TABLE keep"
 q -1 -f "$U"; defs | cmp -s - "$RULES_DB_DIR/without" || die "the second undo differs"
-echo "ok 3  undone exactly"
+echo "ok 3  undone exactly, and not over a newer body"
+
+# two tills return the same goods at the same moment: one books, the other is told why
+q -1 -f "$M"
+# the test's shop with its bills, kept: part 0 only
+sed -n '1,/0 before any return/p' "$T" > "$RULES_DB_DIR/race.sql"
+cat >> "$RULES_DB_DIR/race.sql" <<'SQL'
+  CREATE TABLE race AS SELECT k AS k, u AS u;
+END $t$;
+SQL
+q -f "$RULES_DB_DIR/race.sql"
+one() { q -c "BEGIN" -c "SELECT set_config('request.jwt.claims', jsonb_build_object('sub', u, 'role', 'authenticated')::text, true) || set_config('request.jwt.claim.sub', u::text, true) FROM race" \
+  -c "SELECT 'ANSWER ' || COALESCE(r ->> 'code', 'booked') FROM (SELECT till_process_return(jsonb_build_object('return_id', k || 'RACE-$1', 'sale_id', k || 'PLAIN', 'lines', jsonb_build_array(jsonb_build_object('product_id', k || 'P1', 'qty', 10)))) AS r FROM race) x" -c "SELECT pg_sleep($2)" -c "COMMIT" | grep ANSWER; }
+one 1 2 > "$RULES_DB_DIR/r1" & sleep 0.7; one 2 0 > "$RULES_DB_DIR/r2"; wait
+[ "$(cat "$RULES_DB_DIR/r1" "$RULES_DB_DIR/r2" | tr '\n' ' ')" = "ANSWER booked ANSWER TILL_RETURN_TOO_MANY " ] || die "two at once: $(cat "$RULES_DB_DIR/r1" "$RULES_DB_DIR/r2")"
+[ "$(q -c "SELECT count(*) FROM sales_returns r, race WHERE r.sale_id = race.k || 'PLAIN'")" = 1 ] || die "two at once: booked twice"
+echo "ok 4  two tills at once: one booked, the other TILL_RETURN_TOO_MANY"
 echo "ALL OK"
