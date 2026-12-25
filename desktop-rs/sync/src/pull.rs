@@ -64,6 +64,7 @@ pub struct PullReport {
     /// (table, rows applied)
     pub rows: Vec<(String, usize)>,
     /// Tables that could not be read this round, with the server's reason.
+    /// As `faults::part` says it, for the log.
     pub skipped: Vec<String>,
     pub server_now: Option<i64>,
 }
@@ -340,7 +341,7 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),
             Err(PullError::DiskFull) => return Err(PullError::DiskFull),
             // A table this server does not have (or cannot be read by updated_at): skip it.
-            Err(PullError::Other(m)) => rep.skipped.push(format!("{tbl}: {m}")),
+            Err(PullError::Other(m)) => rep.skipped.push(crate::faults::part(tbl, &m)),
         }
     }
     if stock_changed {
