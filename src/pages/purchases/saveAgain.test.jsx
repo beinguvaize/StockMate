@@ -495,6 +495,41 @@ describe('the form closes a moment after "Saved"', () => {
     expect(server.told).toContain('The purchase you left is saved, except Salt: kept on this computer and will be sent.');
   });
 
+  /** Rice went into this computer's queue at the first Save, Oil was refused; then Oil goes out again and the form is left. */
+  const leaveTheSecondSave = async () => {
+    let answer;
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['rice', 50], ['oil', 200]]); await save();
+    expect(states()).toEqual(['Kept on this computer']);
+    server.hold = new Promise((r) => { answer = r; });
+    await set('Line total', '90', 1); await save();
+    await act(async () => props(button('Bills')).onClick());
+    return async () => { await act(async () => answer()); await wait(); await pause(750); };
+  };
+
+  it('left, and an item of the Save before still waits here: it is named', async () => {
+    const answer = await leaveTheSecondSave(); await answer();
+    expect(server.told).toContain('The purchase you left is saved, except Rice: kept on this computer and will be sent.');
+    expect(server.told).not.toContain('The purchase you left is saved.');
+  });
+
+  it('left, and the item of the Save before has reached the server: "saved" as ever', async () => {
+    const answer = await leaveTheSecondSave();
+    const rice = server.calls[0]; server.rows.set(rice.id, { ...rice, bill_id: rice.id });
+    await answer();
+    expect(server.told).toContain('The purchase you left is saved.');
+  });
+
+  it('left, and now every item waits here: kept, all of it', async () => {
+    const answer = await leaveTheSecondSave(); server.queue = () => true; await answer();
+    expect(server.told).toContain('The purchase you left is kept on this computer and will be sent.');
+  });
+
+  it('left, and refused again: the item that waits here is not counted as only saved', async () => {
+    const answer = await leaveTheSecondSave(); server.refuse = (p) => (p.linked_product_id === 'oil' ? 'too much' : null); await answer();
+    expect(globalThis.alert.mock.calls.at(-1)[0]).toContain('1 item(s) of it are saved, 1 of them only on this computer until sent.');
+  });
+
   it('the next form says why Save waits, and only while it does', async () => {
     const answer = await leaveWhileSaving();
     expect(text()).toContain('The purchase you left is still being saved.');
@@ -546,6 +581,12 @@ describe('an item that only reached this computer is not called saved', () => {
     await fill([['rice', 50]]); await save();
     expect([press(), green()]).toEqual(['Saved', true]);
     expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
+  });
+  it('refused a second time: the item kept at the first Save is still told', async () => {
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['rice', 50], ['oil', 200]]); await save(); await save();
+    expect(alert.mock.calls).toHaveLength(2);
+    for (const [words] of alert.mock.calls) expect(words).toContain('1 item(s) of this bill are saved and marked "Saved" or "Kept on this computer"');
   });
   it('beside its line, when another item was refused', async () => {
     server.queue = (p) => p.linked_product_id === 'salt'; server.refuse = noOil;
