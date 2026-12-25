@@ -65,10 +65,18 @@ pub fn new_ones<const N: usize>(before: &[String; N], now: &[String; N]) -> Vec<
     lines
 }
 
-/// The parts of the shop's data that could not be read, in one line. Without the rows that were left
-/// out: those are named.
+/// A part of the shop's data (a table) that failed, said where it failed. `why` is what
+/// `pull::PullError::Other` holds: `pull::answer` begins it with the status when the server refused.
+pub fn part(name: &str, why: &str) -> String {
+    if why.starts_with("HTTP ") {
+        format!("{name}: {}", for_the_log(why))
+    } else {
+        format!("{name}: an answer that does not fit, or the data file on this PC")
+    }
+}
+
+/// `parts` are [`part`]s. One line, so that the same ones at the next read are counted, not repeated.
 pub fn not_read(parts: &[String]) -> Option<String> {
-    let parts: Vec<String> = parts.iter().filter(|p| p.contains("HTTP ")).map(|p| for_the_log(p)).collect();
     (!parts.is_empty()).then(|| format!("not read: {}", parts.join("; ")))
 }
 
@@ -107,10 +115,13 @@ mod tests {
     }
 
     #[test]
-    fn what_was_not_read_is_one_line_without_named_rows() {
-        let parts = ["clients: HTTP 403: A Name", "products 5f0c is left out: A Name", "bills: HTTP 400: x"].map(String::from);
-        assert_eq!(not_read(&parts).as_deref(), Some("not read: clients: HTTP 403 (other); bills: HTTP 400 (other)"));
-        assert_eq!(not_read(&parts[1..2]), None);
+    fn what_was_not_read_is_one_line_with_every_part() {
+        let parts = [part("clients", "HTTP 403: A Name"), part("bills", "bills: UNIQUE constraint failed at Kumar"), part("products", "no HTTP 400: Kumar")];
+        assert_eq!(
+            not_read(&parts).as_deref(),
+            Some("not read: clients: HTTP 403 (other); bills: an answer that does not fit, or the data file on this PC; products: an answer that does not fit, or the data file on this PC")
+        );
+        assert_eq!(not_read(&[]), None);
     }
 
     #[test]

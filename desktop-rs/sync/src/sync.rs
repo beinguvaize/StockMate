@@ -870,9 +870,9 @@ impl Worker {
         self.shop_stop(r.as_ref().err());
         match r {
             Ok(Slice::More) => Ok(()),
-            Ok(Slice::Done { problems }) => {
+            Ok(Slice::Done { problems, failed }) => {
                 self.last_shop = Some(Instant::now());
-                if let Some(line) = faults::not_read(&problems) {
+                if let Some(line) = faults::not_read(&failed) {
                     log::warn!("network: {line}");
                 }
                 set(&self.st, |s| {
