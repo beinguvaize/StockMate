@@ -32,6 +32,7 @@ use crate::keycopy;
 use crate::outbox;
 use crate::people;
 use crate::pull::{self, PullError};
+use crate::returned::{self, Returned};
 use crate::shopcopy::{ShopCopy, Slice};
 use crate::secure::{self, KeySource};
 use crate::store::SqlStore;
@@ -115,6 +116,8 @@ pub enum Cmd {
     ReadNow,
     /// The owner takes this PC out of the shop (`takeout`).
     TakeOut { email: String, password: String },
+    /// What has come back on this bill elsewhere (`returned`).
+    AskReturned(String),
     Quit,
 }
 
@@ -187,6 +190,8 @@ pub struct SyncStatus {
     /// This file is linked to a shop.
     pub linked: bool,
     pub take_out: TakeOut,
+    /// The answer to the last `ask_returned`. None: it is still being asked.
+    pub returned: Option<Returned>,
 }
 
 impl SyncStatus {
@@ -223,6 +228,11 @@ impl SyncHandle {
         // at once: the answer to an earlier question is not the answer to this one
         set(&self.status, |s| s.take_out = TakeOut::Asking);
         let _ = self.tx.send(Cmd::TakeOut { email, password });
+    }
+    pub fn ask_returned(&self, bill_id: String) {
+        // at once: an earlier answer is not the answer to this question
+        set(&self.status, |s| s.returned = None);
+        let _ = self.tx.send(Cmd::AskReturned(bill_id));
     }
     pub fn read_now(&self) {
         let _ = self.tx.send(Cmd::ReadNow);
@@ -533,6 +543,10 @@ impl Worker {
             Cmd::Wake => {}
             Cmd::TakeOut { email, password } => self.take_out(&email, &password).await,
             Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
+            Cmd::AskReturned(bill_id) => {
+                let others = self.returned(&bill_id).await;
+                set(&self.st, |s| s.returned = Some(Returned { bill_id, others }));
+            }
             Cmd::RetryRefused(one) => {
                 if let Err(e) = outbox::requeue_refused(self.store.conn(), one) {
                     set(&self.st, |s| s.error = format!("could not mark refused items to send again: {e}"));
@@ -650,6 +664,18 @@ impl Worker {
                 Err(Burst::SignedOut(why))
             }
         }
+    }
+
+    /// None: no answer. That is no fault of the sending, so nothing else changes.
+    async fn returned(&mut self, bill_id: &str) -> Option<crate::store::Elsewhere> {
+        if self.link.tenant_id.is_empty() || !self.auth.has_session() {
+            return None;
+        }
+        let ask = async {
+            let token = self.auth.token(&self.api).await.ok()?;
+            returned::ask(&self.api, &token, &mut self.store, &self.link.tenant_id, bill_id).await.map_err(|e| log::warn!("what came back on a bill was not read: {e:?}")).ok()
+        };
+        tokio::time::timeout(returned::WAIT, ask).await.ok().flatten()
     }
 
     /// Status, and the first registration (contract s4).
@@ -1040,7 +1066,7 @@ impl Worker {
 
     /// Sends one row and records the outcome. Done = recorded as confirmed or refused.
     async fn send_row(&mut self, row: &outbox::OutRow) -> Burst {
-        let call = match wire::call_for(self.store.conn(), &self.link, &row.kind, &row.op_id, &row.ref_id, &row.payload) {
+        let call = match wire::call_for(self.store.conn(), &self.link, row) {
             Ok(c) => c,
             Err(why) => {
                 let _ = outbox::note_error(self.store.conn(), row.seq, &why);
@@ -1053,7 +1079,7 @@ impl Worker {
                 Err(b) => return b,
             };
             // Write-ahead: from here on this row may be on the server.
-            if let Err(e) = outbox::mark_sending(self.store.conn(), row.seq) {
+            if let Err(e) = outbox::mark_sending(self.store.conn(), row.seq, call.body()) {
                 return Burst::Stop(format!("marking a bill as sent failed on this PC: {e}"));
             }
             let reply = self.api.waiting_call(&token, &call).await;
