@@ -29,6 +29,7 @@ import { pendingCount as outboxPendingCount, outboxSummary } from '../lib/offlin
 import { persistStorage } from '../lib/offline/db.js';
 import { isElectron } from '../lib/offline/hookAdapter.js';
 import { localFirstEnabled, onLocalFirstChange } from '../lib/offline/mode.js';
+import { sendingSoon } from '../lib/offline/syncLabels.js';
 
 const AUTO_SYNC_LS_KEY = 'ledgr.autoSync';
 
@@ -42,6 +43,7 @@ const OfflineContext = createContext({
   failedCount: 0,
   failedBills: 0,
   pendingBills: 0,
+  sendingSoonCount: 0,
   keptOtherShop: 0,
   storagePersisted: null,
   syncNow: async () => {},
@@ -71,6 +73,9 @@ export function OfflineProvider({ children }) {
   const [failedBills, setFailedBills] = useState(0);
   // This shop's bills still waiting to go (refused ones left out).
   const [pendingBills, setPendingBills] = useState(0);
+  // Of the waiting ones, those queued a moment ago, and when that is over.
+  const [sendingSoonCount, setSendingSoonCount] = useState(0);
+  const [sendingSoonUntil, setSendingSoonUntil] = useState(0);
   const [keptOtherShop, setKeptOtherShop] = useState(0);
   // navigator.storage.persist() result: true / false, null = not asked.
   const [storagePersisted, setStoragePersisted] = useState(null);
@@ -136,12 +141,23 @@ export function OfflineProvider({ children }) {
       setFailedBills(sum.mineFailedBills);
       setPendingBills(Math.max(0, (sum.mineBills || 0) - (sum.mineFailedBills || 0)));
       setKeptOtherShop(sum.otherShop);
+      const soon = sendingSoon(sum.mineRows, { desktop: isElectron() });
+      setSendingSoonCount(soon.count);
+      setSendingSoonUntil(soon.until);
     } catch (err) {
       // Summary needs the database; fall back to the plain count.
       console.error('[OfflineContext] outbox summary failed:', err);
+      setSendingSoonCount(0);
       try { setPendingCount(await outboxPendingCount()); } catch (_) { /* logged above */ }
     }
   }, []);
+
+  // A row that should have gone by now is counted as waiting from then on.
+  useEffect(() => {
+    if (!sendingSoonUntil) return undefined;
+    const t = setTimeout(refreshPendingCount, Math.max(0, sendingSoonUntil - Date.now()));
+    return () => clearTimeout(t);
+  }, [refreshPendingCount, sendingSoonUntil]);
 
   // ── Sync completion callback passed to startSync ──
   const onSyncComplete = useCallback(
@@ -195,7 +211,7 @@ export function OfflineProvider({ children }) {
     persistStorage().then((ok) => { if (!cancelled) setStoragePersisted(!!ok); });
     refreshPendingCount();
     const iv = setInterval(refreshPendingCount, 10000);
-    // A row queued or removed, in this tab or another, is counted at once
+    // A row queued, tried or removed, in this tab or another, is counted at once
     // (outbox.js tellChanged). Without BroadcastChannel the timer still does it.
     let changes = null;
     try {
@@ -264,6 +280,7 @@ export function OfflineProvider({ children }) {
     failedCount,
     failedBills,
     pendingBills,
+    sendingSoonCount,
     keptOtherShop,
     storagePersisted,
     refreshPendingCount,

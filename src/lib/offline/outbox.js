@@ -126,7 +126,7 @@ const byQueueOrder = (a, b) => (a.seq ?? 0) - (b.seq ?? 0)
   || (RANK[a.type] ?? 0) - (RANK[b.type] ?? 0);
 
 /**
- * Tell every open tab, this one included, that a row was queued or removed, so
+ * Tell every open tab, this one included, that a row was queued, tried or removed, so
  * the waiting count in the header (OfflineContext, same channel name) moves at
  * once. It carries nothing and nobody waits for it: a browser without it still
  * has the 10 s count, and it can never make a write fail.
@@ -292,6 +292,7 @@ export async function bumpAttempts(opId, meta = {}) {
       lastCode:  meta.lastCode  ?? op.lastCode  ?? null,
       status:    meta.status    ?? op.status    ?? 'PENDING',
     });
+    tellChanged();
   } catch (err) {
     console.error('[offline/outbox] bumpAttempts error:', err);
   }
@@ -406,7 +407,7 @@ export const isBillOp = (op) => BILL_OPS.has(op?.table);
  * What is waiting in the outbox, in the terms the cashier needs.
  *
  *   { total, failed, bills, failedBills,
- *     mine, mineBills, otherShop, otherShopBills }
+ *     mine, mineBills, otherShop, otherShopBills, mineRows }
  *
  * total/bills/failed count EVERY op on this computer (Clear Local Data deletes
  * all of them). mine* are the signed-in shop's own ops (`owner`, default the
@@ -426,7 +427,7 @@ export async function outboxSummary(owner = _activeOwner) {
   const db = await getDb();
   if (!db) throw new LocalWriteError('no-db');
   const all = await db.getAll('outbox');
-  return summariseOps(all, owner);
+  return { ...summariseOps(all, owner), mineRows: all.filter((op) => opBelongsTo(op, owner)) };
 }
 
 /** The counting behind outboxSummary, for a list already read. */
