@@ -11,16 +11,26 @@
 -- are not there, and editing the purchase is refused ("has 2 batches").
 --
 -- With this trigger, an inserted row that carries an expiry date and names a purchase line
--- which already has its lot puts the date on that lot, and adds nothing.
+-- puts the date on the lot that line has, and adds nothing. process_purchase sends no expiry
+-- date, and opening stock, adjustments, production and returns name no purchase: for them it
+-- is not even called. It stands aside while a restore runs (app.restoring).
 --
--- When it acts. ALL of these must hold; otherwise the insert goes on as it does today:
---   * no restore is running (app.restoring);
---   * the new row names a purchase and has an expiry date (process_purchase sends none, and
---     opening stock, adjustments, production and returns name no purchase);
---   * that purchase line has exactly ONE live lot of the same product and shop, and it was
---     received in the same quantity. None, two or more, or another quantity: not guessed at.
 -- purchase_id is the purchase LINE, not the bill (the bill is purchases.bill_id), so two
 -- lines of one product on one bill each keep their own lot and their own date.
+--
+-- What it does, by the lots that line has:
+--   * one: the date goes on it, whatever its quantity. The phone always sends
+--     the whole line, so another quantity means the purchase was edited meanwhile;
+--   * two or more (from before this file): nothing is added. The date is written only when
+--     exactly one of them has no date and no dated lot has its quantity. Otherwise the
+--     undated one is the twin of a dated one, or it is not clear which lot is meant;
+--   * the purchase was deleted, or is for another product now: nothing is added and nothing
+--     is written. A lot with nothing on the shelf is worse than a lost date;
+--   * the purchase is not there (not saved yet, or being saved at this instant): the same
+--     error the foreign key gives, before the row is written. The foreign key alone looks
+--     later than this trigger, so a purchase saved in between got a second lot. Sent again,
+--     the date lands;
+--   * the purchase is there and never had a lot: the row goes in, as it does today.
 --
 -- Sent again: the date is written again and nothing else, so a lot that was sold from is
 -- not set back to full. If the phone's own lot is already there from before this file (a
@@ -48,41 +58,66 @@ SECURITY INVOKER
 SET search_path TO 'public'
 AS $$
 DECLARE
-  v_lots uuid[];
-  v_same boolean;
+  v_all   int;       -- lots of this purchase line, removed ones too
+  v_own   boolean;   -- this very row is there (it came before this trigger did)
+  v_lots  uuid[];    -- the live ones of this product
+  v_lot   uuid;
+  v_dead  boolean;
+  v_other boolean;
 BEGIN
   -- Called only for a row with a purchase and an expiry date (the trigger's WHEN).
   IF COALESCE(current_setting('app.restoring', true), '') = 'on' THEN
     RETURN NEW;
   END IF;
 
-  -- Sent again, and this very row is there (it came before this trigger did).
-  UPDATE public.product_batches
-     SET expiry_date = NEW.expiry_date,
-         manufacturing_date = COALESCE(NEW.manufacturing_date, manufacturing_date)
-   WHERE id = NEW.id AND tenant_id = NEW.tenant_id
-     AND purchase_id = NEW.purchase_id AND product_id = NEW.product_id;
-  IF FOUND THEN
-    RETURN NULL;
-  END IF;
+  FOR i IN 1..2 LOOP
+    SELECT count(*), COALESCE(bool_or(id = NEW.id), false),
+           array_agg(id) FILTER (WHERE deleted_at IS NULL AND product_id = NEW.product_id)
+      INTO v_all, v_own, v_lots
+      FROM public.product_batches
+     WHERE tenant_id = NEW.tenant_id AND purchase_id = NEW.purchase_id;
+    EXIT WHEN v_all > 0;
 
-  SELECT array_agg(id), bool_and(qty_received = NEW.qty_received)
-    INTO v_lots, v_same
-    FROM public.product_batches
-   WHERE tenant_id = NEW.tenant_id AND purchase_id = NEW.purchase_id
-     AND product_id = NEW.product_id AND deleted_at IS NULL;
-  IF cardinality(v_lots) IS DISTINCT FROM 1 OR v_same IS NOT TRUE THEN
+    SELECT deleted_at IS NOT NULL, linked_product_id IS DISTINCT FROM NEW.product_id
+      INTO v_dead, v_other
+      FROM public.purchases WHERE id = NEW.purchase_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'foreign_key_violation',
+        MESSAGE = 'insert or update on table "product_batches" violates foreign key constraint "product_batches_purchase_id_fkey"',
+        DETAIL  = format('Key (purchase_id)=(%s) is not present in table "purchases".', NEW.purchase_id),
+        SCHEMA = 'public', TABLE = 'product_batches', CONSTRAINT = 'product_batches_purchase_id_fkey';
+    END IF;
+    IF v_dead OR v_other THEN
+      RETURN NULL;
+    END IF;
+    -- The purchase is there: read its lots once more, it may have come just now.
+  END LOOP;
+
+  IF v_all = 0 THEN
     RETURN NEW;
   END IF;
 
+  IF v_own THEN
+    v_lot := NEW.id;
+  ELSIF cardinality(v_lots) = 1 THEN
+    v_lot := v_lots[1];
+  ELSE
+    SELECT min(b.id::text)::uuid INTO v_lot
+      FROM public.product_batches b
+     WHERE b.id = ANY (v_lots) AND b.expiry_date IS NULL
+    HAVING count(*) = 1
+       AND NOT EXISTS (SELECT 1 FROM public.product_batches d
+                        WHERE d.id = ANY (v_lots) AND d.expiry_date IS NOT NULL
+                          AND d.qty_received = min(b.qty_received));
+  END IF;
+
+  -- The conditions again: a delete or an edit may have got there first.
   UPDATE public.product_batches
      SET expiry_date = NEW.expiry_date,
          manufacturing_date = COALESCE(NEW.manufacturing_date, manufacturing_date)
-   WHERE id = v_lots[1];
-  -- Seen but not allowed to be changed: as today.
-  IF NOT FOUND THEN
-    RETURN NEW;
-  END IF;
+   WHERE id = v_lot AND deleted_at IS NULL
+     AND tenant_id = NEW.tenant_id AND purchase_id = NEW.purchase_id AND product_id = NEW.product_id;
   RETURN NULL;
 END;
 $$;

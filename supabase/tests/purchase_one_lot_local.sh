@@ -6,8 +6,10 @@
 #   2. after: buy 10 @5, sell 10, buy 10 @8, sell 10, buy 10 @12 without a date, sell 10:
 #      lots, stock, average cost and cost of sales are the same for phone and web
 #   3. the date sent again after a sale; a changed date; a second lot from before this file
-#   4. the lot before its purchase; two lines of one product on one bill; a GST bill whose
-#      typed price is not the line's cost; an edit of the purchase
+#   4. the lot before its purchase, and beside one that is being saved: the foreign key's own
+#      error, field for field; two lines of one product on one bill; a GST bill whose typed
+#      price is not the line's cost; the purchase edited after the date and before it, deleted,
+#      moved to another product; two or more lots there already
 #   5. every other insert is as before, row for row; a restore puts both old lots back
 #   6. a signed-in user of the shop, and of another shop
 #   7. run twice, undone, the catalog as it was
@@ -102,11 +104,11 @@ INSERT INTO product_batches (id, product_id, tenant_id, unit_cost, qty_received,
 SELECT adjust_inventory_atomic(:'k' || 'A', w(), 5, 'found', u()::text, t(), p_unit_cost => 6);
 SELECT adjust_inventory_atomic(:'k' || 'A', w(), -3, 'lost', u()::text, t(), p_consume_batches => true);
 SELECT buy(:'k' || 'B1', :'k' || 'A', 10, 50);
-SELECT lot(:'k' || 'x', :'k' || 'B1', :'k' || 'A', 4, 5, '2027-06-01');                                                          -- another quantity
 INSERT INTO product_batches (id, product_id, tenant_id, purchase_id, unit_cost, qty_received, qty_remaining) VALUES (md5(:'k' || 'n')::uuid, :'k' || 'A', t(), :'k' || 'B1', 5, 10, 10);   -- no date
+INSERT INTO purchases (id, tenant_id, linked_product_id, quantity, total_amount, date, payment_type) VALUES (:'k' || 'B0', t(), :'k' || 'A', 4, 20, '2026-12-05', 'CASH');
+SELECT lot(:'k' || 'z', :'k' || 'B0', :'k' || 'A', 4, 5, '2027-06-01');                                                          -- a purchase that never had a lot
 SELECT buy(:'k' || 'B2', :'k' || 'A', 10, 50);
 INSERT INTO product_batches (id, product_id, tenant_id, purchase_id, unit_cost, qty_received, qty_remaining) VALUES (md5(:'k' || 'd')::uuid, :'k' || 'A', t(), :'k' || 'B2', 5, 10, 10);
-SELECT lot(:'k' || 'y', :'k' || 'B2', :'k' || 'A', 10, 5, '2027-06-01');                                                         -- two lots there already
 SELECT sell(:'k' || 'S', :'k' || 'A', 12);
 SELECT replace(purchase_id, :'k', ''), n(unit_cost), n(qty_received), n(qty_remaining), expiry_date, note, origin, cost_basis FROM product_batches WHERE product_id = :'k' || 'A' ORDER BY 1, 2, 3, 4, 5, 6;
 SELECT type, n(quantity), replace(reason, :'k', '') FROM movement_log WHERE product_id = :'k' || 'A' ORDER BY 1, 2, 3;
@@ -133,10 +135,14 @@ is "3. old double" "SELECT look('OLD')" "6/10@5!2705+10/10@5 shelf 6 stock 6 cos
 is "3. old double, again" "SELECT lot('OLD1', 'OLD1', 'OLD', 10, 5, '2027-06-01'); SELECT look('OLD')" "6/10@5!2706+10/10@5 shelf 6 stock 6 cost 5"
 echo "ok 3  sent again after a sale: only the date is written, the lot is not set back to full, an old second lot neither"
 
-# ---- 4. order, two lines, GST, edit
+# ---- 4. order, two lines, GST, edit, delete
 $PSQL -c "SELECT item('E')" >/dev/null
-got=$($PSQL -c "SELECT lot('E1', 'E1', 'E', 10, 5, '2027-05-01')" 2>&1) && die "4. a lot without its purchase was taken"
-case "$got" in *product_batches_purchase_id_fkey*) ;; *) die "4. $got";; esac
+FK="DO \$\$ DECLARE a text; b text; c text; d text; e text; f text; BEGIN PERFORM lot('E1', 'E1', 'E', 10, 5, '2027-05-01'); RAISE EXCEPTION 'taken';
+  EXCEPTION WHEN foreign_key_violation THEN GET STACKED DIAGNOSTICS a = RETURNED_SQLSTATE, b = MESSAGE_TEXT, c = PG_EXCEPTION_DETAIL, d = CONSTRAINT_NAME, e = TABLE_NAME, f = SCHEMA_NAME;
+  RAISE NOTICE '%', concat_ws('|', a, b, c, d, e, f); END \$\$"
+$PSQL -c "$FK" 2> "$DIR/fk.new" || die "4. a lot without its purchase was taken: $(cat "$DIR/fk.new")"
+$PSQL -c "ALTER TABLE product_batches DISABLE TRIGGER trg_purchase_one_lot" -c "$FK" -c "ALTER TABLE product_batches ENABLE TRIGGER trg_purchase_one_lot" 2> "$DIR/fk.old"
+grep -q '23503|.*product_batches_purchase_id_fkey' "$DIR/fk.old" && cmp -s "$DIR/fk.old" "$DIR/fk.new" || die "4. another error: $(diff "$DIR/fk.old" "$DIR/fk.new")"
 $PSQL -c "SELECT buy('E1', 'E', 10, 50), lot('E1', 'E1', 'E', 10, 5, '2027-05-01')" >/dev/null
 is "4. order" "SELECT look('E')" "10/10@5!2705 shelf 10 stock 10 cost 5"
 $PSQL -c "SELECT item('L'), buy('L1', 'L', 10, 50), lot('L1', 'L1', 'L', 10, 5, '2027-05-01'), buy('L2', 'L', 10, 60), lot('L2', 'L2', 'L', 10, 6, '2027-09-01')" -c "UPDATE purchases SET bill_id = 'LB' WHERE id IN ('L1', 'L2')" >/dev/null
@@ -150,18 +156,54 @@ $PSQL -c "$(printf "$EDIT" X1 X X)" >/dev/null 2> "$DIR/err" || die "4. edit: $(
 is "4. edited" "SELECT split_part(look('X'), ' ', 1)" "8/8@5!2705"
 got=$($PSQL -c "$(printf "$EDIT" OLD1 OLD OLD)" 2>&1) && die "4. an old double was edited"
 case "$got" in *"has 2 batches"*) ;; *) die "4. $got";; esac
-echo "ok 4  the lot before its purchase is refused (foreign key) and right when sent again; two lines keep two lots; the server's cost stays (11.80, not the 10 typed); the purchase can be edited"
+# the quantity edited before the date comes: 8 left on the shelf, the phone still says 10
+$PSQL -c "SELECT item('Y'), buy('Y1', 'Y', 10, 50)" -c "UPDATE purchases SET bill_id = id WHERE id = 'Y1'" -c "$(printf "$EDIT" Y1 Y Y)" -c "SELECT lot('Y1', 'Y1', 'Y', 10, 5, '2027-05-01')" >/dev/null
+is "4. edited first" "SELECT look('Y')" "8/8@5!2705 shelf 8 stock 8 cost 5"
+# deleted (delete_purchase empties and marks the lot), deleted without a lot, moved to another product
+$PSQL -c "SELECT item('D'), buy('D1', 'D', 10, 50), buy('D2', 'D', 10, 50), item('M'), item('N'), buy('M1', 'M', 10, 50)" >/dev/null
+$PSQL -c "UPDATE product_batches SET qty_remaining = 0, deleted_at = now() WHERE purchase_id = 'D1'; UPDATE purchases SET deleted_at = now() WHERE id IN ('D1', 'D2'); DELETE FROM product_batches WHERE purchase_id = 'D2'; UPDATE purchases SET linked_product_id = 'N' WHERE id = 'M1'; UPDATE product_batches SET product_id = 'N' WHERE purchase_id = 'M1'"
+B="SELECT md5(string_agg(b::text, ',' ORDER BY id)) || count(*) FROM product_batches b"
+B0=$($PSQL -c "$B")
+$PSQL -c "SELECT lot('D1', 'D1', 'D', 10, 5, '2027-05-01'), lot('D2', 'D2', 'D', 10, 5, '2027-05-01'), lot('M1', 'M1', 'M', 10, 5, '2027-05-01')" >/dev/null
+is "4. deleted, moved" "$B" "$B0"
+# two or more there: only a single undated one that is nobody's twin takes the date
+$PSQL -c "SELECT item('T'), buy('T1', 'T', 10, 50), buy('T2', 'T', 10, 50), buy('T3', 'T', 10, 50)" >/dev/null
+$PSQL -c "SET session_replication_role = replica; INSERT INTO product_batches (product_id, tenant_id, purchase_id, unit_cost, qty_received, qty_remaining, expiry_date) VALUES ('T', t(), 'T1', 5, 4, 4, '2027-01-01'), ('T', t(), 'T2', 5, 10, 10, '2027-01-01'), ('T', t(), 'T3', 5, 4, 4, NULL)"
+$PSQL -c "SELECT lot('T1', 'T1', 'T', 10, 5, '2027-05-01'), lot('T2', 'T2', 'T', 10, 5, '2027-05-01'), lot('T3', 'T3', 'T', 10, 5, '2027-05-01')" >/dev/null
+is "4. two there" "SELECT string_agg(purchase_id || ' ' || n(qty_received) || COALESCE(to_char(expiry_date, ' YYMM'), ''), ', ' ORDER BY purchase_id, qty_received, expiry_date) FROM product_batches WHERE product_id = 'T'" "T1 4 2701, T1 10 2705, T2 10 2701, T2 10, T3 4, T3 10"
+# saved in the instant between this trigger and the foreign key: a trigger after it waits there for the purchase
+late() { $PSQL -c "SELECT item('$1')" >/dev/null
+  ( sleep 0.5; $PSQL -c "SELECT buy('$1' || 1, '$1', 10, 50)" >/dev/null ) & $PSQL -c "SELECT lot('$1' || 1, '$1' || 1, '$1', 10, 5, '2027-05-01')" > "$DIR/late" 2>&1 || true; wait; }
+$PSQL -c "CREATE FUNCTION zz() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN IF NEW.expiry_date IS NOT NULL THEN PERFORM pg_sleep(1.5); END IF; RETURN NEW; END \$\$" -c "CREATE TRIGGER trg_zz BEFORE INSERT ON product_batches FOR EACH ROW EXECUTE FUNCTION zz()"
+$PSQL -c "ALTER TABLE product_batches DISABLE TRIGGER trg_purchase_one_lot"; late I0; is "4. instant, without" "SELECT count(*) FROM product_batches WHERE product_id = 'I0'" 2
+$PSQL -c "ALTER TABLE product_batches ENABLE TRIGGER trg_purchase_one_lot"; late I1; grep -q product_batches_purchase_id_fkey "$DIR/late" || die "4. $(cat "$DIR/late")"
+$PSQL -c "DROP TRIGGER trg_zz ON product_batches" -c "DROP FUNCTION zz()"
+is "4. instant" "SELECT lot('I11', 'I11', 'I1', 10, 5, '2027-05-01'); SELECT look('I1')" "10/10@5!2705 shelf 10 stock 10 cost 5"
+# and at random: 2 callers, 1,000 purchases, the phone tries again when refused
+$PSQL -c "SELECT item('RR')" -c "CREATE SEQUENCE turn" -c "CREATE FUNCTION pair_turn() RETURNS void LANGUAGE plpgsql AS \$\$ DECLARE i bigint := nextval('turn') - 1; k text := 'RR' || i / 2; BEGIN
+  WHILE (SELECT last_value FROM turn) < i / 2 * 2 + 2 LOOP EXIT WHEN clock_timestamp() > now() + interval '1 second'; END LOOP;
+  IF i % 2 = 0 THEN PERFORM buy(k, 'RR', 10, 50); ELSE PERFORM pg_sleep(random() * 0.004); PERFORM lot(k, k, 'RR', 10, 5, '2027-05-01'); END IF;
+  EXCEPTION WHEN foreign_key_violation THEN NULL; END \$\$"
+echo "SELECT pair_turn();" > "$DIR/turn.sql"
+"$BIN/pgbench" -n -c 2 -j 2 -t 1000 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 || die "4. $(grep -m3 -i error "$DIR/bench")"
+is "4. random" "SELECT count(DISTINCT purchase_id) || ' ' || count(*) FROM product_batches WHERE product_id = 'RR'" "1000 1000"
+DATED=$($PSQL -c "SELECT count(expiry_date) FROM product_batches WHERE product_id = 'RR'")
+$PSQL -c "SELECT count(lot('RR' || i, 'RR' || i, 'RR', 10, 5, '2027-05-01')) FROM generate_series(0, 999) i" >/dev/null
+is "4. random, again" "SELECT count(*) || ' ' || count(expiry_date) FROM product_batches WHERE product_id = 'RR'" "1000 1000"
+$PSQL -c "DROP FUNCTION pair_turn()"
+echo "ok 4  the lot before its purchase, or in the instant it is saved: the foreign key's own error, right when sent again (1,000 at once: no second lot, $DATED dated at the first try); two lines keep two lots; the server's cost stays; edited, deleted, moved, two lots there: as the header says"
 
 # ---- 5. everything else, and a restore
 $PSQL -v k=QB -f "$DIR/others.sql" > "$DIR/others.1" 2>&1 || die "5. $(tail -3 "$DIR/others.1")"
 [ "$(wc -l < "$DIR/others.0")" -gt 15 ] && cmp -s "$DIR/others.0" "$DIR/others.1" || die "5. $(diff "$DIR/others.0" "$DIR/others.1")"
 is "5. restore" "SET app.restoring = 'on'; SELECT item('Z'), buy('Z1', 'Z', 10, 50), lot('Z1', 'Z1', 'Z', 10, 5, '2027-05-01'); SELECT count(*) FROM product_batches WHERE purchase_id = 'Z1'" "||
 2"
-echo "ok 5  opening stock, production, adjustments, another quantity, no date, two lots already there: row for row as before; a restore writes both lots"
+echo "ok 5  opening stock, production, adjustments, no date, a purchase that never had a lot: row for row as before; a restore writes both lots"
 
 # ---- 6. row level security
 $PSQL > /dev/null <<'SQL'
-GRANT USAGE ON SCHEMA public, auth TO authenticated;  GRANT SELECT, INSERT, UPDATE ON product_batches TO authenticated;
+GRANT USAGE ON SCHEMA public, auth TO authenticated;  GRANT SELECT, INSERT, UPDATE ON product_batches TO authenticated;  GRANT SELECT ON purchases TO authenticated;
+ALTER TABLE purchases ENABLE ROW LEVEL SECURITY;  CREATE POLICY p_read ON purchases FOR SELECT TO authenticated USING (tenant_id = current_tenant_id());
 ALTER TABLE product_batches ENABLE ROW LEVEL SECURITY;
 CREATE POLICY pb_tenant_read ON product_batches FOR SELECT TO authenticated USING (tenant_id = current_tenant_id());
 CREATE POLICY pb_tenant_write ON product_batches FOR INSERT TO authenticated WITH CHECK (tenant_id = current_tenant_id());
@@ -170,9 +212,9 @@ SELECT item('P'), buy('P1', 'P', 10, 50), item('P9'), buy('P91', 'P9', 10, 50);
 SQL
 is "6. own shop" "SET ROLE authenticated; SELECT lot('P1', 'P1', 'P', 10, 5, '2027-05-01'); RESET ROLE; SELECT look('P')" "10/10@5!2705 shelf 10 stock 10 cost 5"
 got=$($PSQL -c "SET request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000b2'; SET ROLE authenticated; SELECT lot('P9', 'P91', 'P9', 10, 5, '2027-05-01')" 2>&1) && die "6. another shop was let in"
-case "$got" in *"row-level security"*) ;; *) die "6. $got";; esac
+case "$got" in *product_batches_purchase_id_fkey*) ;; *) die "6. $got";; esac   # to them that purchase does not exist
 is "6. other shop" "SELECT look('P9')" "10/10@5 shelf 10 stock 10 cost 5"
-$PSQL -c "ALTER TABLE product_batches DISABLE ROW LEVEL SECURITY" -c "DROP POLICY pb_tenant_read ON product_batches" -c "DROP POLICY pb_tenant_write ON product_batches" -c "DROP POLICY pb_tenant_update ON product_batches"
+$PSQL -c "ALTER TABLE purchases DISABLE ROW LEVEL SECURITY" -c "DROP POLICY p_read ON purchases" -c "ALTER TABLE product_batches DISABLE ROW LEVEL SECURITY" -c "DROP POLICY pb_tenant_read ON product_batches" -c "DROP POLICY pb_tenant_write ON product_batches" -c "DROP POLICY pb_tenant_update ON product_batches"
 echo "ok 6  a signed-in user dates a lot of their own shop; another shop's is refused and unchanged"
 
 # ---- 7. twice, undone
