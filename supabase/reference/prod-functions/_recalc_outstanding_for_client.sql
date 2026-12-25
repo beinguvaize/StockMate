@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public._recalc_outstanding_for_client(p_tenant_id uui
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 -- return_credit_in_client_balance (20270102)
 -- The balance is public._client_balance: bills owed, less payments not yet

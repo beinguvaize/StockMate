@@ -8,21 +8,25 @@ import { installMiniDom } from '../../test/miniDom.js';
  */
 const srv = vi.hoisted(() => ({ asked: [], channels: [] }));
 const ROWS = {
-  clients: [{ id: 'C1', name: 'First' }, { id: 'C2', name: 'Second' }],
-  sales: [{ id: 'S1', shopId: 'C1', date: '2026-12-01', totalAmount: 500, paidAmount: 0, paymentStatus: 'PENDING' }],
+  clients: [{ id: 'C1', name: 'First' }, { id: 'C2', name: 'Second' }, { id: 'C3', name: 'Third' }],
+  sales: [{ id: 'S1', shopId: 'C1', date: '2026-12-01', totalAmount: 500, paidAmount: 0, paymentStatus: 'PENDING' },
+    // Made offline on the phone before the other one, and sent after it.
+    { id: 'SAL-noon', shopId: 'C3', date: '2026-12-01', created_at: '2026-12-01T06:30:00Z', sold_at: null, totalAmount: 200, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'PENDING' },
+    { id: 'SAL-early', shopId: 'C3', date: '2026-12-01', created_at: '2026-12-01T11:00:00Z', sold_at: '2026-12-01T03:30:00Z', totalAmount: 100, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'PENDING' }],
 };
 vi.mock('../../lib/realtime', () => ({ realtimeEnabled: () => true }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1' }) }));
 vi.mock('../../lib/supabase', () => {
-  const query = (table) => { const q = { table, eqs: {}, select: () => q, is: () => q, gte: () => q, lte: () => q, eq: (k, v) => { q.eqs[k] = v; return q; } }; return q; };
+  const query = (table) => { const q = { table, eqs: {}, select: (cols) => { q.cols = cols.split(', '); return q; }, is: () => q, gte: () => q, lte: () => q, eq: (k, v) => { q.eqs[k] = v; return q; } }; return q; };
   const channel = (name) => { srv.channels.push(name.split('_t1_')[0]); const c = { on: () => c, subscribe: () => c }; return c; };
   return { supabase: { from: query, channel, removeChannel() {} } };
 });
 vi.mock('../../lib/pageOrder', () => ({ inPageOrder: (q) => q }));
 vi.mock('../../lib/fetchAllPages', () => ({ fetchAllPages: async (build) => {
-  const { table, eqs } = build();
+  const { table, eqs, cols } = build();
   srv.asked.push([table, eqs.client_id ?? eqs.shopId ?? null]);
-  const data = (ROWS[table] || []).filter((r) => !('shopId' in eqs) || r.shopId === eqs.shopId);
+  const data = (ROWS[table] || []).filter((r) => !('shopId' in eqs) || r.shopId === eqs.shopId)
+    .map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => cols.includes(k))));   // as the server: the columns asked for
   return { data, complete: true, error: null };
 } }));
 vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async () => [] }));
@@ -60,6 +64,11 @@ it('a customer chosen: each list of theirs once, and the statement is there', as
   await click('First');
   expect(srv.asked.sort()).toEqual(OF_ONE.map((t) => [t, 'C1']));
   expect(dom.container.textContent).toMatch(/Closing Balance₹500\.00 Dr/);
+});
+
+it('two bills of one day stand in the order they were made, also one made offline', async () => {
+  await click('Third');
+  expect(dom.container.textContent).toMatch(/Credit Sale #early.*Credit Sale #noon.*Closing Balance₹300\.00 Dr/);
 });
 
 it('"Change", then another: nothing is asked in between', async () => {

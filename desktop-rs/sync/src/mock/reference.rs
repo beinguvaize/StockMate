@@ -122,7 +122,7 @@ pub fn refund(sold: &Value, bill_discount: &Value, back: &Value, tax_mode: &str)
         let value = &q * &first.2;
         let of_product = || bill.iter().zip(&shares).filter(|(b, _)| *b.0 == l["product_id"]);
         let (sold, share): (BigRational, BigRational) = (of_product().map(|x| &x.0 .1).sum(), of_product().map(|x| x.1).sum());
-        let share = if none { zero() } else { round(&(&q * share / sold), 2).min(value.clone()) };
+        let share = if none || !share.is_positive() { zero() } else { round(&(&q * share / sold), 2).min(value.clone()) };
         gst += (&value - &share) * &first.3 / r(100);
         net += value - share;
     }

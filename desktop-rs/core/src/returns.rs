@@ -13,7 +13,7 @@
 //! (not that value rounded), and an EXCLUSIVE refund is `ROUND(net, 2) + ROUND(gst, 2)`,
 //! two roundings, where a bill's total is rounded once.
 //!
-//! The till's own returns (`bill::refund_share`) are another rule and are not touched.
+//! The till's own returns (`refund.rs`) are another rule and are not touched.
 
 use crate::bill::TaxMode;
 use crate::wide::{pow10, round_big, Dec};

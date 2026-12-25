@@ -15,7 +15,7 @@ pub const LIST_PAGE: usize = 5;
 const OPEN_FOR: std::time::Duration = OnlineSignIn::LASTS;
 
 /// Keys that follow each other with less than this between them are one run.
-const RUN: Duration = Duration::from_millis(100);
+pub(super) const RUN: Duration = Duration::from_millis(100);
 /// A run that is faster than a hand: (so many keys at least, less than this from key to key, on
 /// average). The shortest barcodes have 8 digits, or 6 (UPC-E); a shop's own codes can have 5.
 const SCANNED: [(u32, Duration); 2] = [(6, Duration::from_millis(50)), (5, Duration::from_millis(20))];

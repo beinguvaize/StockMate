@@ -21,6 +21,7 @@ mod keycopy;
 mod link;
 mod outbox;
 mod people;
+pub mod returned;
 mod pull;
 #[cfg(test)]
 mod realserver_tests;

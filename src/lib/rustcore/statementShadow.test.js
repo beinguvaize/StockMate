@@ -220,3 +220,15 @@ describe('the switch', () => {
     for (const s of ['ledgerRows.forEach(r => { if (String(r.date) < rangeStart) bal = r.balance; });', 'ledgerRows.filter(r => String(r.date) >= rangeStart)', 'debit:  inRange.reduce((s, r) => s + r.debit, 0)', 'credit: inRange.reduce((s, r) => s + r.credit, 0)']) expect(supplier).toContain(s);
   });
 });
+
+it('a bill made offline before a noon bill and sent after it: the core is given the page\'s order', () => {
+  const D = '2026-12-25';
+  const bill = (id, total, sent, made) => ({ id, shopId: 'C1', date: D, created_at: `${D}T${sent}:00:00Z`, sold_at: made && `${D}T${made}:00:00Z`, totalAmount: total, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', status: 'COMPLETED' });
+  const sales = [bill('S1', 200, '06'), bill('S2', 100, '11', '03')];
+  const invoices = sales.map((s) => ({ id: `INV-${s.id}`, client_id: 'C1', sale_id: s.id, invoice_number: s.id, invoice_date: D, created_at: s.created_at, grand_total: s.totalAmount, paid_amount: 0, payment_status: 'UNPAID', status: 'DRAFT' }));
+  for (const data of [{ client: { id: 'C1' }, sales, invoices }, { client: { id: 'C1' }, sales }]) {
+    const rows = buildClientStatement({ ...data, includeSettled: true });
+    expect(rows.map((r) => r.debit)).toEqual([100, 200]);
+    expect(compareCustomer(core, toCoreCustomer(data), rows, ledgerWindow(rows)).status).toBe('same');
+  }
+});
