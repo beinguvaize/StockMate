@@ -483,6 +483,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const saveState = useSaveStatus();
+  const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
   const save = async (valid, chosen) => {
     saveState.start();
     let res;
@@ -494,6 +495,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     if (begun && !rest.length && built.roundOff && !roundOffSent) {
       alert('The round off is not recorded: it was on the item taken off, and the other items are already saved without it. To add it, open the bill and use Edit bill.');
     }
+    setSending(true);
     try { res = await onSave({
       priceUpdates,
       header,
@@ -533,7 +535,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           } : undefined,
         };
       })],
-    }); } catch (e) { saveState.fail(); throw e; }
+    }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
     if (res?.lines) {
       const next = new Map(kept);
       for (const { key, state, payload, queued } of res.lines) {
@@ -587,7 +589,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     };
   })();
   const savedCount = [...kept.values()].length;
-  const mayLeave = useLeaveGuard(begun
+  const mayLeave = useLeaveGuard(sending
+    ? 'This purchase is still being saved. It goes on if you leave, and you are told how it ended. If an item is refused, what you typed here is gone.\n\nLeave this page?'
+    : begun
     ? `${savedCount} item${savedCount === 1 ? '' : 's'} of this bill ${savedCount === 1 ? 'is' : 'are'} saved and will stay on the Purchases list. Anything else on this page is lost if you leave: items not saved yet, and a payment not recorded yet. To add them later, open the bill and use Edit bill.\n\nLeave this page?`
     : null, 'new-purchase');
   const PAY_OPTIONS = [

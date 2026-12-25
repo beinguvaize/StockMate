@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useRef, useState, useMemo, useEffect } from 'react';
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -54,7 +54,13 @@ const PurchasesPage = () => {
   // Closes the form a moment after "Saved". Closed by hand before that, it must
   // not close the next one that is opened.
   const [later, cancelLater] = useLater();
-  useEffect(() => { if (!showAddModal) cancelLater(); }, [showAddModal, cancelLater]);
+  // Which opening of the form this is. A slow answer belongs to the one it was
+  // sent from: it never closes the next, where someone is typing.
+  const formNo = useRef(0);
+  useEffect(() => {
+    if (!showAddModal) return undefined;
+    return () => { formNo.current += 1; cancelLater(); };
+  }, [showAddModal, cancelLater]);
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -281,6 +287,7 @@ const PurchasesPage = () => {
   // queue. The result says it line by line, by item.key.
   const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = false, priceUpdates = [] }) => {
     setAddLoading(true);
+    const mine = formNo.current;
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
     const { supabase } = await import('../../lib/supabase');
     let failed = 0;
@@ -390,27 +397,31 @@ const PurchasesPage = () => {
       const many = expiryMissed.length > 1;
       addNotification(`Purchase saved, but the expiry date was not recorded for ${expiryMissed.join(', ')}. ${many ? 'These batches' : 'This batch'} will show no expiry; keep a note of the ${many ? 'dates' : 'date'}.`, 'error', 0); // stays until closed
     }
+    const left = mine !== formNo.current;   // the form was closed while this was being saved
     const onServer = kept.length - items.filter((i) => i.again).length + items.length - failed;
     if (unsure > 0) {
       refetchPurchases?.();
       alert(`${unsure} item(s) could not be confirmed: the server did not answer, so they may have been saved.`
         + (failed > unsure ? ` ${failed - unsure} more were refused.` : '')
         + `${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + '\n\nPress Save again on this page: an item that was saved is not booked twice. If you leave this page, check the Purchases list before entering the bill again.'
+        + (left ? '\n\nThis is the purchase you left while it was being saved. Check the Purchases list before entering it again.'
+          : '\n\nPress Save again on this page: an item that was saved is not booked twice. If you leave this page, check the Purchases list before entering the bill again.')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (failed > 0) {
       alert(`${failed} item(s) failed to save.${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + (onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved". Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
+        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
+          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved". Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
       alert(`The purchase is saved, but these selling prices were not updated:\n\n${priceFailed.join('\n')}`);
-      setShowAddModal(false);
+      if (!left) setShowAddModal(false);
     } else {
       if (priceUpdates.length) {
         addNotification?.(`Selling price updated for ${priceUpdates.length} item${priceUpdates.length > 1 ? 's' : ''}`, 'success');
       }
       // Let the Save button's "Saved" tick be seen before the dialog closes.
-      later(() => setShowAddModal(false), 700);
+      if (left) addNotification('The purchase you left is saved.', 'success');
+      else later(() => setShowAddModal(false), 700);
     }
     return { ok: failed === 0, lines: results };
   };
