@@ -5,7 +5,7 @@
 #   1. wants 20270282 first, runs twice, keeps grants, refuses another body; 20270282 cannot be undone under it
 #   2. one call: a new customer with the invoice; refused, or an invoice already there: nobody added;
 #      a customer who exists is not touched; the same id again; before it, such an id is refused;
-#      a deleted customer and one not in the shop's list are refused, no number taken
+#      a deleted customer and one not in the shop's list are refused, no number taken; an empty id is none
 #   3. 300 bills each, both at once: the same try twice; the try beside a void, a till void, a delete;
 #      the invoice beside the delete of its customer
 #   4. undone exactly
@@ -115,6 +115,12 @@ $PSQL -c "SELECT * FROM clients WHERE id IN ('GONE', 'ELSE') ORDER BY id" | cmp 
 case "$(make X2 GONE 'New Buyer')" in "$N") ;; *) die "2. the invoice already there, asked for with a deleted customer";; esac
 $PSQL -c "UPDATE clients SET deleted_at = NULL WHERE id = 'GONE'" > /dev/null
 case "$(make X12 GONE ' ')" in INV/*) ;; *) die "2. put back: $(make X12 GONE ' ')";; esac
+T=$($PSQL -c "SELECT count(*) FROM clients")
+for i in "X14:" "X16:  "; do
+  case "$(make "${i%%:*}" "${i#*:}" 'New Buyer')" in INV/*) ;; *) die "2. an empty id: $(make "${i%%:*}" "${i#*:}" 'New Buyer')";; esac
+  [ "$($PSQL -c "SELECT i.client_id IS NULL, i.client_name, s.\"shopId\" IS NULL FROM invoices i JOIN sales s ON s.id = i.sale_id WHERE s.id = '${i%%:*}' AND i.id = s.invoice_id")" = "t|New Buyer|t" ] || die "2. the invoice of an empty id"
+done
+[ "$($PSQL -c "SELECT count(*) FROM clients")" = "$T" ] || die "2. an empty id added a customer"
 echo "ok 2  the new customer comes with the invoice; refused, or an invoice already there: nobody; one who exists is not touched"
 
 # ---- 3.

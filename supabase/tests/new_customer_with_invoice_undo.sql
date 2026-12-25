@@ -27,7 +27,8 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
     ('convert_sale_to_invoice', '5f6115b4637598b4d61f3a24264ccc75 090174a441a52f047715afcdc9966a23 10b6dae02b7b5b31bfd68dc06abeaeff',
 $was$  -- new_customer_with_invoice (20270284): a customer the shop does not have yet is added here, with the
-  -- invoice or not at all. An id that is there already adds nobody.
+  -- invoice or not at all. An id that is there already adds nobody. An empty id is no customer.
+  IF btrim(p_client_id) = '' THEN p_client_id := NULL; END IF;
   IF p_client_id IS NOT NULL AND btrim(COALESCE(p_client_name, '')) <> '' THEN
     INSERT INTO public.clients (id, tenant_id, name, phone, address, gst_no, gstin, state, outstanding_balance)
     VALUES (p_client_id, v_tenant_id, btrim(p_client_name), NULLIF(btrim(p_phone), ''), NULLIF(btrim(p_address), ''),

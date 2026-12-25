@@ -18,6 +18,9 @@
 -- a sentence (until now the invoice was made); so is an id with no name that is not in the list. No number
 -- is taken. A bill that has its GST invoice already answers with it, as before.
 --
+-- An empty or blank id is no customer: the invoice is made from the name and GSTIN in the call and nobody
+-- is added, as with no id at all (until now an empty id was refused by the key).
+--
 -- For apps already in use nothing else changes: they send the id of a customer in their list, or none.
 -- The customer goes into the bill's own shop. No signature, grant or setting changes; one place, checked
 -- by the md5 of the code without comments, without the line of 20270210 and without the part of 20270282.
@@ -60,7 +63,8 @@ BEGIN
 $was$  v_fy       := public.current_indian_fy();
 $was$,
 $new$  -- new_customer_with_invoice (20270284): a customer the shop does not have yet is added here, with the
-  -- invoice or not at all. An id that is there already adds nobody.
+  -- invoice or not at all. An id that is there already adds nobody. An empty id is no customer.
+  IF btrim(p_client_id) = '' THEN p_client_id := NULL; END IF;
   IF p_client_id IS NOT NULL AND btrim(COALESCE(p_client_name, '')) <> '' THEN
     INSERT INTO public.clients (id, tenant_id, name, phone, address, gst_no, gstin, state, outstanding_balance)
     VALUES (p_client_id, v_tenant_id, btrim(p_client_name), NULLIF(btrim(p_phone), ''), NULLIF(btrim(p_address), ''),
