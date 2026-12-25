@@ -4,28 +4,46 @@ import { MemoryRouter } from 'react-router-dom';
 import { installMiniDom } from '../../test/miniDom.js';
 
 /**
- * "Issue GST invoice" for a customer not in the list: the page adds them, then
- * asks for the invoice. A refused invoice must not leave them behind. The real
- * page and list, on a played clients table.
+ * "Issue GST invoice" for a customer not in the list. The server adds them with
+ * the invoice (20270284); one without it needs them added first. Either way one
+ * bill never adds two, and nobody is taken out again by the page. The real page
+ * and list, on a played server.
  */
-const shop = vi.hoisted(() => ({ clients: new Map(), answers: [], asked: [], notes: [], sheet: null, pick: null, refuseDelete: null }));
+const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null }));
 const clientsTable = vi.hoisted(() => () => {
   const q = { where: {} };
+  const run = async () => {
+    if (!q.row) return { data: shop.clients.get(q.where.id) || null, error: null, status: 200 };
+    if (shop.refuseAdd) return { data: null, error: { ...shop.refuseAdd }, status: 403 };
+    if (shop.clients.has(q.row.id)) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "shops_pkey"' }, status: 409 };
+    shop.clients.set(q.row.id, { ...q.row });
+    if (shop.loseAdd > 0) { shop.loseAdd -= 1; throw new TypeError('Failed to fetch'); }
+    return { data: null, error: null, status: 201 };
+  };
   Object.assign(q, {
     insert: (row) => { q.row = row; return q; },
-    update: (patch) => { q.patch = patch; return q; },
+    update: () => { throw new Error('the page changed a customer'); },
     eq: (k, v) => { q.where[k] = v; return q; },
     select: () => q,
-    maybeSingle: async () => {
-      if (q.row) { shop.clients.set(q.row.id, { ...q.row }); return { data: { id: q.row.id }, error: null, status: 201 }; }
-      if (shop.refuseDelete) return { data: null, error: { ...shop.refuseDelete }, status: 400 };
-      const c = shop.clients.get(q.where.id);
-      if (!c || c.tenant_id !== q.where.tenant_id) return { data: null, error: null, status: 200 };
-      Object.assign(c, q.patch);
-      return { data: { id: c.id }, error: null, status: 200 };
-    },
+    maybeSingle: run,
+    then: (ok, no) => run().then(ok, no),
   });
   return q;
+});
+// convert_sale_to_invoice: all of it or nothing
+const convert = vi.hoisted(() => async (_id, { client_id: c }) => {
+  shop.asked.push(c);
+  const lost = shop.lose.shift();
+  const no = (code, message) => ({ error: { code, message, status: 400 } });
+  if (lost === 'before') return { error: new TypeError('Failed to fetch') };
+  if (shop.bill === 'voided') return no('22023', 'This bill was voided, so a GST invoice cannot be made for it.');
+  if (shop.invoice) return { success: true, invoice_number: 'INV/2026-27/0001', already_existed: true };
+  if (c && !shop.clients.has(c)) {
+    if (shop.oldServer) return no('23503', 'insert or update on table "invoices" violates foreign key constraint "invoices_client_id_fkey"');
+    shop.clients.set(c, { id: c, name: 'New Buyer' });
+  }
+  shop.invoice = { client_id: c };
+  return lost === 'after' ? { error: new TypeError('Failed to fetch') } : { success: true, invoice_number: 'INV/2026-27/0001' };
 });
 const any = vi.hoisted(() => new Proxy({}, { get: (_t, k) => (/loading/i.test(String(k)) ? false : /^(is|has|can)/.test(String(k)) ? () => false : []) }));
 vi.mock('../../lib/supabase', () => ({ supabase: { from: clientsTable, rpc: async () => ({ data: [], error: null }) }, restRpc: async () => ({ data: null, error: null }), restInsert: async () => ({}), restUpdate: async () => ({}) }));
@@ -35,7 +53,7 @@ vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({
 vi.mock('../../hooks/useSales', () => ({
   useSales: () => ({
     sales: [], clients: [], invoices: [], salesReturns: [], loading: false, refetch: () => {},
-    convertSaleToInvoice: async (id, opts) => { shop.asked.push(opts.client_id); return shop.answers.shift(); },
+    convertSaleToInvoice: convert,
   }),
 }));
 for (const h of ['useInventory', 'usePeople', 'useTables', 'useKOT', 'useEstimates', 'useOrders']) vi.doMock(`../../hooks/${h}`, () => ({ [h]: () => any }));
@@ -50,16 +68,14 @@ vi.mock('../../components/sales/HeldDeliveryBanner', () => ({ default: none }));
 globalThis.React = React;
 
 const FORM = { client_id: null, name: 'New Buyer', gstin: '32ABCDE1234F1Z5', address: '', phone: '', place_of_supply: 'Kerala', due_days: 30, notes: '' };
-const VOIDED = { error: { code: '22023', hint: 'BILL_IS_VOIDED', message: 'This bill was voided, so a GST invoice cannot be made for it.', status: 400 } };
-const NO_ANSWER = { error: new TypeError('Failed to fetch') };
-const MADE = { success: true, id: 'i', invoice_number: 'INV/2026-27/0001' };
+const VOIDED = 'This bill was voided, so a GST invoice cannot be made for it.';
 const listed = () => [...shop.clients.values()].filter((c) => !c.deleted_at);
 
 let dom, root, act;
 const submit = async (form = FORM) => { let said = null; await act(async () => { try { await shop.sheet(form); } catch (e) { said = e.message; } }); return said; };
 beforeEach(async () => {
-  Object.assign(shop, { clients: new Map(), answers: [], asked: [], notes: [], sheet: null, pick: null, refuseDelete: null });
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
   const { createRoot } = await import('react-dom/client');
@@ -70,44 +86,75 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.restoreAllMocks(); });
 
-describe('Issue GST invoice for a new customer', () => {
-  it('made: the customer stays and is on the invoice', async () => {
-    shop.answers = [MADE];
+describe.each([['a server with 20270284', false], ['a server without it', true]])('Issue GST invoice for a new customer, %s', (_n, oldServer) => {
+  beforeEach(() => { shop.oldServer = oldServer; });
+  it('made: one customer, on the invoice', async () => {
     expect(await submit()).toBe(null);
-    expect(listed().map((c) => c.id)).toEqual(shop.asked);
-    expect(listed()).toHaveLength(1);
+    expect(listed().map((c) => c.id)).toEqual([shop.invoice.client_id]);
+    expect(shop.invoice.client_id).toMatch(/^CLI/);
+    expect(shop.notes.join()).not.toMatch(/was added/);
   });
-  it('refused: the sentence is shown and the customer is not left behind', async () => {
-    shop.answers = [VOIDED];
-    expect(await submit()).toBe(VOIDED.error.message);
-    expect(shop.asked[0]).toMatch(/^CLI/);
+  it('refused: the sentence is shown and nobody is added', async () => {
+    shop.bill = 'voided';
+    expect(await submit()).toBe(VOIDED);
+    expect(listed()).toEqual([]);
+    expect(shop.notes.join()).not.toMatch(/was added/);
+  });
+  it('the bill had its invoice already: nobody is added', async () => {
+    shop.invoice = { client_id: null };
+    expect(await submit()).toBe(null);
     expect(listed()).toEqual([]);
   });
-  it('no answer: it may have been made, so the customer stays, and the next try uses them again', async () => {
-    shop.answers = [NO_ANSWER, { ...MADE, already_existed: true }];
+  it('the answer is lost, before or after the invoice was made: the next try is the same customer', async () => {
+    shop.lose = ['before', 'after', undefined];
+    if (oldServer) shop.lose = ['before', undefined, 'after', undefined];
     expect(await submit()).toMatch(/Failed to fetch/);
-    expect(listed()).toHaveLength(1);
+    expect(await submit()).toMatch(/Failed to fetch/);
     expect(await submit()).toBe(null);
-    expect(shop.asked[1]).toBe(shop.asked[0]);
-    expect(listed()).toHaveLength(1);
+    expect(new Set(shop.asked).size).toBe(1);
+    expect(listed().map((c) => c.id)).toEqual([shop.invoice.client_id]);
   });
-  it('the bill had its invoice already: the customer was not used, so not left behind', async () => {
-    shop.answers = [{ ...MADE, already_existed: true }];
-    expect(await submit()).toBe(null);
-    expect(listed()).toEqual([]);
-  });
-  it('a customer picked from the list is never taken out', async () => {
-    shop.clients.set('C1', { id: 'C1', tenant_id: 'T1' });
-    shop.answers = [VOIDED];
+  it('a customer picked from the list goes as they are', async () => {
+    shop.clients.set('C1', { id: 'C1' });
+    shop.bill = 'voided';
     await submit({ ...FORM, client_id: 'C1' });
     expect(shop.asked).toEqual(['C1']);
     expect(listed()).toHaveLength(1);
   });
-  it('cannot be taken out: it says so, with the refusal still shown', async () => {
-    shop.answers = [VOIDED];
-    shop.refuseDelete = { code: '42501', message: 'not allowed' };
-    expect(await submit()).toBe(VOIDED.error.message);
-    expect(shop.notes.join()).toMatch(/New Buyer was added to your customers, but not used/);
+});
+
+describe('a server without 20270284', () => {
+  beforeEach(() => { shop.oldServer = true; });
+  it('the answer to adding the customer is lost, three times: still one customer', async () => {
+    shop.loseAdd = 3;
+    shop.lose = [undefined, 'before', undefined, undefined];
+    expect(await submit()).toMatch(/Failed to fetch/);
+    expect(await submit()).toBe(null);
+    expect(listed().map((c) => c.id)).toEqual([shop.invoice.client_id]);
+  });
+  it('added, no answer, then refused: the customer stays and the page says so', async () => {
+    shop.lose = [undefined, 'before'];
+    expect(await submit()).toMatch(/Failed to fetch/);
+    expect(shop.notes).toEqual([]);
+    shop.bill = 'voided';
+    expect(await submit()).toBe(VOIDED);
+    expect(listed()).toHaveLength(1);
+    expect(shop.notes.join()).toMatch(/New Buyer was added to your customers, but is not on a GST invoice/);
+  });
+  it('the person deleted that customer meanwhile: the next try does not name them', async () => {
+    shop.lose = [undefined, 'before'];
+    await submit();
+    const [first] = listed();
+    first.deleted_at = '2026-12-24T10:00:00Z';
+    expect(await submit()).toBe(null);
+    expect(shop.invoice.client_id).not.toBe(first.id);
+    expect(listed().map((c) => c.id)).toEqual([shop.invoice.client_id]);
+  });
+  it('the customer may not be added: the invoice is made without one, as before', async () => {
+    shop.refuseAdd = { code: '42501', message: 'not allowed' };
+    expect(await submit()).toBe(null);
+    expect(shop.invoice).toEqual({ client_id: null });
+    expect(listed()).toEqual([]);
   });
 });
 

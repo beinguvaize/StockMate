@@ -1,49 +1,65 @@
 import { mayHaveCommitted } from '../../../lib/serverReach';
 
+/** The server before 20270284: it does not add the customer itself, so the new id is unknown to it. */
+const customerNotThere = (error) => error?.code === '23503' && /invoices_client_id_fkey/.test(error.message || '');
+
 /**
- * "Issue GST invoice" for a customer who is not in the list yet: the customer
- * is added first, so the invoice can name them, then the invoice is asked for.
- * When the server refuses the invoice, the customer added for it is taken out
- * again. When it may have gone through (no answer), the customer stays, because
- * the invoice may name them, and the next try of the same bill uses them again.
+ * "Issue GST invoice" for a customer who is not in the list yet. The server
+ * adds the customer together with the invoice (20270284): it is sent the id
+ * they will have, and a refusal leaves nobody behind.
+ *
+ * A server without that says the id is not there. Then the customer is added
+ * first and the invoice asked for again. If that is refused, the customer
+ * stays and the page says so: only the server could take them out safely, as a
+ * bill may have been made for them meanwhile.
+ *
+ * One bill and customer keep one id over every try, so a lost answer never
+ * adds a second one.
  *
  *   form            what the sheet sent
- *   kept            { current } holding a customer left from a try with no answer
- *   addCustomer     async (form) => id, or null when they could not be added
- *   removeCustomer  async (id) => error or null
+ *   kept            { current } the id of the last try that was not made
+ *   newId           () => id
+ *   wasDeleted      async (id) => is that customer deleted by now
+ *   addCustomer     async (id) => error or null
  *   convert         async (clientId) => { error } or the invoice
- *   onLeftBehind    (error) => void, the customer could not be taken out
+ *   onLeftBehind    () => void, the customer was added and is not on an invoice
  *
  * Returns the invoice; throws the refusal.
  */
-export async function convertWithCustomer({ saleId, form, kept, addCustomer, removeCustomer, convert, onLeftBehind }) {
-  let clientId = form.client_id || null;
-  let added = null;
+export async function convertWithCustomer({ saleId, form, kept, newId, wasDeleted, addCustomer, convert, onLeftBehind }) {
+  const ask = async (clientId) => {
+    try { return await convert(clientId); } catch (error) { return { error }; }
+  };
+  const isNew = !form.client_id && form.name && form.gstin;
+  if (!isNew) {
+    const result = await ask(form.client_id || null);
+    if (result.error) throw result.error;
+    return result;
+  }
+
   const key = JSON.stringify([saleId, form.name, form.gstin]);
-  if (!clientId && form.name && form.gstin) {
-    if (kept.current?.key === key) clientId = kept.current.id;
-    else {
-      added = await addCustomer(form);
-      clientId = added;
+  if (kept.current?.key !== key || (kept.current.added && await wasDeleted(kept.current.id))) {
+    kept.current = { key, id: newId(), added: false };
+  }
+  const mine = kept.current;
+
+  let result = await ask(mine.id);
+  if (customerNotThere(result.error)) {
+    const addError = await addCustomer(mine.id);
+    // Already there: an earlier try added them and its answer was lost.
+    const there = !addError || addError.code === '23505' || mayHaveCommitted(addError);
+    mine.added = there;
+    if (there) result = await ask(mine.id);
+    // Could not be added: the invoice is made without a customer, as before.
+    if (!there || customerNotThere(result.error)) {
+      mine.added = false;
+      result = await ask(null);
     }
   }
-  const takeOut = async () => {
-    if (!added) return;
-    let error;
-    try { error = await removeCustomer(added); } catch (e) { error = e; }
-    if (error) onLeftBehind(error);
-  };
-
-  let result;
-  try { result = await convert(clientId); } catch (e) { result = { error: e }; }
   if (result.error) {
-    if (!mayHaveCommitted(result.error)) await takeOut();
-    else if (added) kept.current = { key, id: added };
+    if (mine.added && !mayHaveCommitted(result.error)) onLeftBehind();
     throw result.error;
   }
-  // The bill had its invoice already, so this one was not used. (A kept one may
-  // be on it: that try may have made the invoice.)
-  if (result.already_existed) await takeOut();
   kept.current = null;
   return result;
 }
