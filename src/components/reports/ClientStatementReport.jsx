@@ -1,6 +1,7 @@
 /**
- * ClientStatementReport — per-client chronological ledger:
- * sales + invoices + payments with running balance.
+ * ClientStatementReport — one customer's account over a period: the balance it
+ * opens with, bills, payments, returns and money paid back, and the balance
+ * after each. The rows and figures are those of the customer's account page.
  */
 import React, { useState, useMemo, useEffect } from 'react';
 import {
@@ -14,14 +15,23 @@ import { KPI, SectionHead } from './ReportBits';
 import { presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useTenant } from '../../context/TenantContext';
-import { shadowStatementReport } from '../../lib/rustcore/statementShadow';
-import { clientStatementRows, statementPeriod } from './clientStatementFigures';
+import { supabase } from '../../lib/supabase';
+import { buildClientStatement } from '../../lib/clientStatement';
+import { ledgerWindow } from '../../lib/clientView';
+import { readSaleReceipts } from '../../lib/saleReceipts';
+import { shadowCustomerStatement } from '../../lib/rustcore/statementShadow';
 
 const TYPE_STYLE = {
   SALE:    { bg: 'bg-good-soft', text: 'text-good-text', label: 'Sale' },
   INVOICE: { bg: 'bg-info-soft',    text: 'text-info-text',    label: 'Invoice' },
   PAYMENT: { bg: 'bg-accent-signature/10',  text: 'text-amber-text',  label: 'Payment' },
+  RETURN:  { bg: 'bg-tile',      text: 'text-ink-2',  label: 'Return' },
+  REFUND:  { bg: 'bg-out-soft',  text: 'text-out',    label: 'Paid back' },
+  OPENING: { bg: 'bg-tile',      text: 'text-ink-2',  label: 'Opening' },
 };
+const LIVE = { deleted_at: null };
+/** 100 owed is "Dr", 100 in the customer's favour "Cr"; nothing either way has neither. */
+const side = (balance) => (balance >= 0.005 ? ' Dr' : balance <= -0.005 ? ' Cr' : '');
 
 // The header and every row share one set of columns. On paper they are narrower,
 // so that all six fit an A4 page upright.
@@ -36,18 +46,36 @@ const ClientStatementReport = () => {
   const [clientId, setClientId]   = useState('');
   const [search,   setSearch]     = useState('');
 
-  const dateFilters = useMemo(() => ({ dateRange: range }), [range]);
-
-  // Every invoice of the client, of any date: the period goes by invoice date
-  // (statementPeriod), and a sale invoiced for another period is left to it.
-  const invoiceFilters = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
+  // Everything of the chosen client and of no other, of every date: a change of
+  // period reads nothing again.
+  const mine = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
+  const bought = useMemo(() => ({ shopId: clientId || 'none' }), [clientId]);
 
   // Data fetching
-  const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
-  const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
-  const { data: invoicesRaw, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',      select: 'id, invoice_number, client_id, client_name, grand_total, paid_amount, payment_status, status, date, invoice_date, sale_id', filters: invoiceFilters });
+  const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
+  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', filters: bought });
+  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', filters: mine });
+  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', filters: mine });
+  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', filters: mine });
+  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', filters: mine, nullFilters: LIVE });
 
-  const loading = cLoading || sLoading || iLoading;
+  // The cash book's rows of those bills: they say on which day money came in.
+  const { currentTenantId } = useTenant();
+  const [taken, setTaken] = useState({ of: null, rows: [], error: null });
+  useEffect(() => {
+    if (!clientId || sLoading || rdErr2) return undefined;
+    let here = true;
+    readSaleReceipts(supabase, currentTenantId, sales.map((s) => s.id))
+      .then((rows) => { if (here) setTaken({ of: sales, rows, error: null }); })
+      .catch((err) => {
+        console.error('[client statement] cash book rows:', err);
+        if (here) setTaken({ of: sales, rows: [], error: err?.message || 'The payments of these bills could not be read.' });
+      });
+    return () => { here = false; };
+  }, [clientId, currentTenantId, sales, sLoading, rdErr2]);
+  const rdErr7 = taken.of === sales ? taken.error : null;
+
+  const loading = cLoading || (!!clientId && (sLoading || iLoading || pLoading || rLoading || fLoading || taken.of !== sales));
 
   const applyPreset = (id) => {
     setPreset(id);
@@ -70,25 +98,38 @@ const ClientStatementReport = () => {
     [clients, clientId]
   );
 
-  // Build ledger rows for selected client
-  const { sales, invoices } = useMemo(() => statementPeriod(salesRaw, invoicesRaw, range), [salesRaw, invoicesRaw, range]);
-  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, sales, invoices), [clientId, sales, invoices]);
+  // The customer's account, worked out where the account page's is
+  // (lib/clientStatement, lib/clientView), up to the period's last day.
+  const account = useMemo(() => ({
+    client: selectedClient, sales, invoices, salesReturns, refunds, saleReceipts: taken.rows,
+    paymentHistory: payments.filter((p) => p.client_id === clientId),
+  }), [selectedClient, sales, invoices, salesReturns, refunds, taken, payments, clientId]);
+  const allRows = useMemo(() => buildClientStatement({ ...account, includeSettled: true }), [account]);
+  const win = useMemo(() => ledgerWindow(allRows, range.start, range.end), [allRows, range]);
+  const ledgerRows = useMemo(() => [
+    ...(win.hiddenBefore > 0 ? [{ id: 'opening', date: range.start, type: 'OPENING', description: 'Opening balance', balance: win.opening }] : []),
+    ...win.inRange.map((r) => ({ ...r, date: String(r.date || '').slice(0, 10), debit: r.debit || r.paidBack || 0 })),
+  ], [win, range]);
+  const receivedNote = [
+    win.inRange.some((r) => r.type === 'RETURN') && 'with returns',
+    win.paidBack > 0 && `paid back ${formatCurrency(win.paidBack)}`,
+  ].filter(Boolean).join(', ');
 
-  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
-  const { currentTenantId } = useTenant();
-  const statementRead = !!clientId && !loading && !rdErr2 && !rdErr3;
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes
+  // nothing. It has no last day, so it is asked about the account from the first day on.
+  const statementRead = !!selectedClient && !loading && !(rdErr1 || rdErr2 || rdErr3 || rdErr4 || rdErr5 || rdErr6 || rdErr7);
   useEffect(() => {
-    if (statementRead) shadowStatementReport(currentTenantId, clientId, sales, invoices, ledgerRows, kpis);
+    if (statementRead) shadowCustomerStatement(currentTenantId, account, range.start, allRows, ledgerWindow(allRows, range.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statementRead, ledgerRows]);
+  }, [statementRead, allRows, range]);
 
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
     const rows = [
       ['Date','Type','Reference','Debit','Credit','Balance'],
-      ...ledgerRows.map(r => [r.date, r.type, r.ref, r.debit || '', r.credit || '', r.balance]),
+      ...ledgerRows.map(r => [r.date, TYPE_STYLE[r.type].label, r.description, r.debit || '', r.credit || '', Math.round(r.balance * 100) / 100]),
     ];
-    const csv  = rows.map(r => r.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
@@ -98,7 +139,7 @@ const ClientStatementReport = () => {
 
   return (
     <div className="client-statement-print space-y-4 pb-16 print:pb-0">
-      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }}
+      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
         preset={preset}
@@ -173,15 +214,15 @@ const ClientStatementReport = () => {
       {selectedClient && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <KPI label="Total Billed"    loading={loading} value={formatCurrency(kpis.billed)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
-            <KPI label="Total Paid"      loading={loading} value={formatCurrency(kpis.paid)}        icon={DollarSign}   color="#10b981" />
-            <KPI label="Outstanding"     loading={loading} value={formatCurrency(kpis.outstanding)}  icon={Clock}        color="#ef4444" />
+            <KPI label="Total Billed"    loading={loading} value={formatCurrency(win.debit)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
+            <KPI label="Total Paid"      loading={loading} value={formatCurrency(win.credit)} sub={receivedNote || undefined}      icon={DollarSign}   color="#10b981" />
+            <KPI label="Outstanding"     loading={loading} value={formatCurrency(win.closing)}  icon={Clock}        color="#ef4444" />
           </div>
 
           {/* Ledger Table */}
           <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible">
             <div className="px-4 pt-3.5 pb-3 border-b border-line flex items-center justify-between">
-              <SectionHead title={`${selectedClient.name} — Ledger`} sub={`${ledgerRows.length} entries`} />
+              <SectionHead title={`${selectedClient.name} — Ledger`} sub={`${win.inRange.length} entries`} />
             </div>
 
             {loading ? (
@@ -202,21 +243,21 @@ const ClientStatementReport = () => {
                     <span key={h} className="font-tight text-[12px] font-semibold text-mute">{h}</span>
                   ))}
                 </div>
-                {ledgerRows.map((row, i) => {
-                  const ts = TYPE_STYLE[row.type] || TYPE_STYLE.SALE;
+                {ledgerRows.map((row) => {
+                  const ts = TYPE_STYLE[row.type];
                   return (
-                    <div key={i} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
+                    <div key={row.id} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
                       <span className="text-xs font-semibold text-ink-2 tabular-nums">{row.date}</span>
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold w-fit ${ts.bg} ${ts.text}`}>{ts.label}</span>
-                      <span className="text-xs font-semibold text-ink truncate tabular-nums print:overflow-visible print:whitespace-normal print:break-words">{row.ref}</span>
+                      <span className="text-xs font-semibold text-ink break-words tabular-nums">{row.description}</span>
                       <span className={`text-xs font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
                         {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                       </span>
                       <span className={`text-xs font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : 'text-body'}`}>
                         {row.credit > 0 ? formatCurrency(row.credit) : '—'}
                       </span>
-                      <span className={`text-xs font-semibold tabular-nums ${row.balance > 0 ? 'text-bad-text' : row.balance < 0 ? 'text-good-text' : 'text-body'}`}>
-                        {formatCurrency(Math.abs(row.balance))}{row.balance < 0 ? ' Cr' : row.balance > 0 ? ' Dr' : ''}
+                      <span className={`text-xs font-semibold tabular-nums ${{ ' Dr': 'text-bad-text', ' Cr': 'text-good-text' }[side(row.balance)] || 'text-body'}`}>
+                        {formatCurrency(Math.abs(row.balance))}{side(row.balance)}
                       </span>
                     </div>
                   );
@@ -226,12 +267,9 @@ const ClientStatementReport = () => {
                 {/* Closing balance */}
                 <div className="flex justify-end gap-8 px-4 py-3.5 print:break-inside-avoid border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
-                  {ledgerRows.length > 0 && (
-                    <span className={`text-sm font-semibold tabular-nums ${ledgerRows[ledgerRows.length-1].balance > 0 ? 'text-bad-text' : 'text-good-text'}`}>
-                      {formatCurrency(Math.abs(ledgerRows[ledgerRows.length-1].balance))}
-                      {ledgerRows[ledgerRows.length-1].balance > 0 ? ' Dr' : ' Cr'}
-                    </span>
-                  )}
+                  <span className={`text-sm font-semibold tabular-nums ${side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text'}`}>
+                    {formatCurrency(Math.abs(win.closing))}{side(win.closing)}
+                  </span>
                 </div>
               </div>
             )}
