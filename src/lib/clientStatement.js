@@ -394,12 +394,20 @@ export function buildClientStatement({
     const n = invoiceNoBySale.get(String(saleId));
     return n ? `Invoice #${n}` : `Sale #${String(saleId).split('-').pop()}`;
   };
+  // Money taken with a credit bill: the server's note is "Paid on bill <id of the
+  // bill>". This is the customer's paper, so the bill is named as on its own row,
+  // and not a second time when the receipt's bills already name it.
+  const noteText = (p) => {
+    const id = /^Paid on bill (\S+)$/.exec(p.notes || '')?.[1];
+    if (id) return allocationsOf(p).some((a) => a.saleId === id) ? '' : ` — Paid on ${billName(id)}`;
+    return p.notes ? ` — ${p.notes}` : '';
+  };
   (paymentHistory || []).forEach((p) => rows.push({
     id: p.id,
     date: p.date,
     created_at: p.created_at,
     description: `Payment (${METHOD_LABEL[p.payment_method] || p.payment_method})`
-      + `${receiptSpreadText(p, billName)}${p.notes ? ' — ' + p.notes : ''}`,
+      + `${receiptSpreadText(p, billName)}${noteText(p)}`,
     debit: 0,
     credit: num(p.amount),
     type: 'PAYMENT',
