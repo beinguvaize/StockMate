@@ -1109,7 +1109,7 @@ impl Till {
 
     /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
     pub fn note_setup_file(&mut self, why: &str) {
-        eprintln!("bookledger till: {why}");
+        log::warn!("{why}");
         self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
     }
 
@@ -1124,7 +1124,7 @@ impl Till {
     /// What the store has to say beside a save that worked (`TillStore::take_problem`).
     pub fn note_store_problem(&mut self) {
         if let Some(why) = self.store.take_problem() {
-            eprintln!("bookledger till: {why}");
+            log::warn!("{why}");
             self.show_toast(Toast::Msg(Msg::BesideTheBill, why));
         }
     }
@@ -1257,7 +1257,7 @@ impl Till {
                         self.screen = Screen::SignIn;
                     }
                     Err(e) => {
-                        eprintln!("bookledger till: {e:?}");
+                        log::warn!("{e:?}");
                         self.last_bill_error = Some(not_saved_reason(&e));
                     }
                 }
@@ -3116,7 +3116,7 @@ impl Till {
             Err(e) => {
                 // nothing was written (one transaction) and nothing paid out (the drawer
                 // opens only after a save): the real reason, logged, the quantities kept
-                eprintln!("bookledger till: return against bill {} not saved: {e:?}", b.number);
+                log::warn!("return against bill {} not saved: {e:?}", b.number);
                 self.set_msg(Msg::ReturnNotSaved, not_saved_reason(&e));
             }
         }

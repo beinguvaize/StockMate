@@ -154,6 +154,7 @@ pub fn selftest() -> i32 {
         Err(e) => c.check("OS credential store: write, read back, delete", false, e),
     }
     let _ = std::fs::remove_dir_all(selftest_dir());
+    crate::logfile::install();
     let clock = sample_clock();
     let store = match open_selftest_store(&clock) {
         Ok(st) => st,
@@ -162,6 +163,7 @@ pub fn selftest() -> i32 {
             return 1;
         }
     };
+    crate::logfile::open(&selftest_dir(), 330);
     let d = start(Box::new(store), clock);
     d.h.till.borrow_mut().demo_keys = false;
     let s = d.s();
@@ -577,6 +579,8 @@ pub fn selftest() -> i32 {
     crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
+    log_checks(&mut c);
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -813,6 +817,19 @@ fn settle_print(d: &Driver) -> bool {
     let idle = d.h.till.borrow().spool.wait_idle(20_000);
     d.h.poll_print();
     idle
+}
+
+/// What the whole self-test left in `till.log`: the faults it made, and nobody's secrets.
+fn log_checks(c: &mut Checks) {
+    use crate::mock;
+    crate::logfile::close();
+    let said = std::fs::read_to_string(selftest_dir().join(crate::logfile::FILE)).unwrap_or_default();
+    c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
+    let mut found: Vec<String> = MemoryStore::sample().customers("").into_iter().map(|p| p.name).filter(|n| said.contains(n.as_str())).collect();
+    found.extend([mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, "wrong-password", "\u{20b9}"].into_iter().filter(|w| said.contains(w)).map(String::from));
+    let words = said.split(|ch: char| !ch.is_alphanumeric() && ch != '-');
+    found.extend(words.filter(|w| ["1111", "2222", "9999", "4071", "5820", "482913"].contains(w) || w.starts_with("at-") || w.starts_with("rt-")).map(String::from));
+    c.check("log: no PIN, password, sign-in key, customer or amount in it", found.is_empty(), format!("{found:?}"));
 }
 
 fn print_flow(d: &Driver, c: &mut Checks) {
