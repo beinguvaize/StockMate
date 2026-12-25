@@ -35,7 +35,7 @@ const side = (balance) => (balance >= 0.005 ? ' Dr' : balance <= -0.005 ? ' Cr' 
 
 // The header and every row share one set of columns. On paper they are narrower,
 // so that all six fit an A4 page upright.
-const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[72px_76px_1fr_96px_96px_116px] print:gap-2 print:px-2';
+const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[84px_76px_1fr_96px_96px_116px] print:gap-2 print:px-2';
 
 const ClientStatementReport = () => {
   const [preset, setPreset]       = useState('TODAY');
