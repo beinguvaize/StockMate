@@ -47,7 +47,10 @@ final outboxSalesProvider = StreamProvider<List<UnsyncedOp>>((ref) {
   return db.select(db.syncMutations).watch().asyncMap((_) async {
     final sales = await unsyncedOps(db, tenantId);
     final pays = await unsyncedOps(db, tenantId, rpcName: 'settle_client_payment');
-    final all = [...sales, ...pays]
+    // Only refused ones: a waiting cancellation goes with its bill by itself.
+    final voids = (await unsyncedOps(db, tenantId, rpcName: 'void_sale'))
+        .where((o) => o.state == UnsyncedState.refused);
+    final all = [...sales, ...pays, ...voids]
       ..sort((a, b) {
         final ra = a.state == UnsyncedState.refused ? 0 : 1;
         final rb = b.state == UnsyncedState.refused ? 0 : 1;
@@ -145,10 +148,17 @@ class _UnsyncedSalesSheetState extends ConsumerState<UnsyncedSalesSheet> {
 
   Future<void> _discard(UnsyncedOp op) async {
     final isSale = op.rpcName == 'process_sale';
+    final isVoid = op.rpcName == 'void_sale';
     final ok = await showBlDialog<bool>(
       context: context,
-      title: isSale ? 'Discard bill ${op.opId}?' : 'Discard this collection?',
-      message: isSale
+      title: isVoid
+          ? cancellationDiscardTitle
+          : isSale
+              ? 'Discard bill ${op.opId}?'
+              : 'Discard this collection?',
+      message: isVoid
+          ? cancellationDiscardBody(op.opId)
+          : isSale
           ? 'This sale will NOT be recorded: no stock moves and the customer\'s '
               'account is not changed. If the customer took the goods, ring the '
               'bill again. The refused bill stays in Sync diagnostics for audit.'
@@ -251,7 +261,11 @@ class _UnsyncedSalesSheetState extends ConsumerState<UnsyncedSalesSheet> {
   }
 }
 
-String _what(UnsyncedOp op) => op.rpcName == 'process_sale' ? 'Bill ${op.opId}' : 'Collection ${op.opId}';
+String _what(UnsyncedOp op) => switch (op.rpcName) {
+      'process_sale' => 'Bill ${op.opId}',
+      'void_sale' => cancellationTitle(op.opId),
+      _ => 'Collection ${op.opId}',
+    };
 
 double _amount(UnsyncedOp op) =>
     ((op.payload['p_total_amount'] ?? op.payload['p_amount']) as num?)?.toDouble() ?? 0;
@@ -283,7 +297,11 @@ Future<void> _openRefusalDetails(BuildContext context, UnsyncedOp op, ErrorResul
     op.lastError ?? 'Refused with no reason stored',
     null,
     screen: 'Sales on this phone',
-    action: op.rpcName == 'process_sale' ? 'Send queued sale' : 'Send queued collection',
+    action: switch (op.rpcName) {
+      'process_sale' => 'Send queued sale',
+      'void_sale' => 'Send queued cancellation',
+      _ => 'Send queued collection',
+    },
     tenantId: op.tenantId,
     userId: _currentUserId(),
     result: r,
@@ -309,6 +327,8 @@ class _RefusedCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final info = describeRefusal(op.lastError, rpcName: op.rpcName);
     final coded = classifyQueued(QueuedState.refused, op.lastError);
+    final isVoid = op.rpcName == 'void_sale';
+    final unsure = coded.outcome == ErrorOutcome.mayHaveSaved;
     return Container(
       key: Key('refused-${op.jobId}'),
       margin: const EdgeInsets.only(top: 8),
@@ -328,9 +348,13 @@ class _RefusedCard extends StatelessWidget {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Expanded(
                   child: Text(
-                      coded.outcome == ErrorOutcome.mayHaveSaved
-                          ? 'May already be recorded'
-                          : 'Refused by the server · not in the books',
+                      isVoid
+                          ? (unsure
+                              ? 'May already be cancelled'
+                              : 'Refused by the server · bill not cancelled')
+                          : unsure
+                              ? 'May already be recorded'
+                              : 'Refused by the server · not in the books',
                       style: Bl.tight(14.5, w: FontWeight.w600, c: Bl.redDeep)),
                 ),
                 const SizedBox(width: 6),
@@ -341,8 +365,9 @@ class _RefusedCard extends StatelessWidget {
                 Expanded(
                     child: Text(_what(op),
                         style: Bl.tight(13.5, w: FontWeight.w600))),
-                Text(Money.inrExact(_amount(op)),
-                    style: Bl.tight(13.5, w: FontWeight.w600)),
+                if (!isVoid)
+                  Text(Money.inrExact(_amount(op)),
+                      style: Bl.tight(13.5, w: FontWeight.w600)),
               ]),
               const SizedBox(height: 2),
               Text(info.title,
@@ -353,7 +378,7 @@ class _RefusedCard extends StatelessWidget {
               Text(info.whatToDo,
                   style: Bl.inter(12, c: const Color(0xFF7A8088), h: 1.4)),
               const SizedBox(height: 2),
-              Text('Rung ${_when(op.createdAt)}',
+              Text('${isVoid ? 'Asked' : 'Rung'} ${_when(op.createdAt)}',
                   style: Bl.inter(12, c: const Color(0xFF7A8088))),
               BlTap(
                 label: 'Details for support',

@@ -141,7 +141,7 @@ String jobNoun(String? rpcName) {
     case 'adjust_inventory_atomic':
       return 'stock adjustment';
     case 'void_sale':
-      return 'void';
+      return 'cancellation';
     case 'process_sale':
     case null:
       return 'sale';
@@ -167,11 +167,66 @@ String _messageOf(String raw) {
   return (m?.group(1) ?? raw).trim();
 }
 
+/// A queued cancellation (void_sale) as it is called on the screens.
+String cancellationTitle(String billNo) => 'Cancellation of bill $billNo';
+
+/// Discarding it drops the cancellation, never the bill.
+const cancellationDiscardTitle = 'Discard this cancellation?';
+String cancellationDiscardBody(String billNo) =>
+    'Bill $billNo stays in your books and is NOT cancelled. Only the '
+    'cancellation waiting on this phone is dropped. To take the bill out '
+    'later, delete it from its menu in Sales.';
+
+RefusalInfo _describeRefusedCancellation(String raw, String msg) {
+  const stays = 'The bill stays in the books and is not cancelled. ';
+  if (raw.contains('Unconfirmed')) {
+    return const RefusalInfo(
+      'May already be cancelled',
+      'The phone lost the reply, so it cannot tell whether the bill was cancelled.',
+      'Open the bill in the sales list. If it is voided, tap Discard. If it is '
+          'not, tap Retry.',
+    );
+  }
+  if (raw.contains('Access denied') || raw.contains('42501') || raw.contains('permission denied')) {
+    return const RefusalInfo(
+      'Not allowed',
+      'This login may not cancel this bill.',
+      '${stays}Sign in as the owner or an allowed staff member, then tap Retry.',
+    );
+  }
+  if (raw.contains('PGRST203') || raw.contains('PGRST202')) {
+    return const RefusalInfo(
+      'App and server out of step',
+      'The server could not match this request.',
+      '${stays}Update the app, then tap Retry.',
+    );
+  }
+  if (RegExp(r'^Sale .* not found$').hasMatch(msg)) {
+    return const RefusalInfo(
+      'Bill not found',
+      'The server does not have this bill, so there is nothing to cancel.',
+      'Look for the bill in the sales list. If it is not there, tap Discard.',
+    );
+  }
+  // A sentence written for the shop is raised as P0001 or 22023; any other
+  // code is the database's own wording, which stays behind Details.
+  final code = RegExp(r'code:\s*([A-Za-z0-9]+)').firstMatch(raw)?.group(1);
+  final ours = msg.isNotEmpty && (code == null || code == 'P0001' || code == '22023');
+  return RefusalInfo(
+    'Server refused the cancellation',
+    ours
+        ? msg.replaceFirst(RegExp(r'^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+:\s*'), '')
+        : 'The server could not cancel it.',
+    '${stays}Fix the cause and tap Retry, or tap Discard to keep the bill.',
+  );
+}
+
 /// [rpcName] is the job's RPC, so a refused purchase is not called a sale.
 RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
   final raw = lastError ?? '';
   final noun = jobNoun(rpcName);
   final msg = _messageOf(raw);
+  if (rpcName == 'void_sale') return _describeRefusedCancellation(raw, msg);
   String after(String marker) =>
       msg.replaceFirst(RegExp('^.*?$marker:\\s*'), '').trim();
 
