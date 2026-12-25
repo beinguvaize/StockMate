@@ -66,3 +66,18 @@ describe('the report dates an invoice by its invoice date', () => {
     expect(src).toContain('statementPeriod(salesRaw, invoicesRaw, range)');
   });
 });
+
+describe('the reference of an invoice', () => {
+  it('is its number, on the bill and on its payment; without a number, the id as before', () => {
+    const inv = [
+      invoice('S1', 100, { id: 'INV-ab12-INV-2026-27-0007', invoice_number: 'INV/2026-27/0007', invoice_date: '2026-12-02', paid_amount: 30 }),
+      invoice('S4', 9, { invoice_number: null, invoice_date: '2026-12-31' }),
+    ];
+    expect(refs(statement([], inv, DEC))).toEqual(['INV/2026-27/0007', 'Paid · INV/2026-27/0007', 'INV-S4']);
+  });
+
+  it('the report reads the number', () => {
+    const src = readFileSync(new URL('./ClientStatementReport.jsx', import.meta.url), 'utf8');
+    expect(src).toMatch(/table: 'invoices',\s+select: 'id, invoice_number,/);
+  });
+});
