@@ -747,6 +747,11 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_shut(model((0..4).map(|m| t.r_shut(Method::from_index(m)).map_or(0, |w| w as i32)).collect()));
             let total = t.r_total();
             s.set_r_total(f(total));
+            // on the account: first off what the customer owes, the rest is credit
+            let (off, kept) = t.r_account();
+            s.set_r_owed(if off == 0 { 0 } else if kept == 0 { 1 } else { 2 });
+            s.set_r_off(f(off));
+            s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
             // what comes back: lines, and units (a weighed line counts as 1)
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
@@ -758,10 +763,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             let now_cash = t.expected_cash();
             s.set_r_drawer_now(f(now_cash));
             s.set_r_drawer_after(f(if t.r_method == Method::Cash { now_cash - total } else { now_cash }));
-            s.set_r_kick(t.r_will_kick());
+            s.set_r_kick(total > 0 && t.r_will_kick());
             let earlier = t.store.returned_amount(&b.id);
-            let earlier_n = t.r_before.iter().any(|q| *q > 0);
-            s.set_r_before_any(earlier_n);
+            s.set_r_before_any(earlier > 0);
             s.set_r_before_amount(f(earlier));
         }
         if t.dialog == Dialog::ReturnDone {
@@ -1214,6 +1218,7 @@ impl Ui {
             take_out: st.take_out,
             stopped: st.stopped,
             next_try: st.next_try,
+            returned: st.returned,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
         self.after();
@@ -1294,6 +1299,9 @@ impl Ui {
                     h.take_out(email, password);
                     let v = NetView { take_out: crate::sync::TakeOut::Asking, ..t.net.clone().unwrap_or_default() };
                     t.set_net(v);
+                }
+                if let Some(bill) = t.to_ask.take() {
+                    h.ask_returned(bill);
                 }
                 if std::mem::take(&mut t.wake) {
                     h.wake();
