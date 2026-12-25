@@ -70,3 +70,7 @@ Four files whose body was compared still lack the line `SET search_path TO 'publ
 20270205 gave them: `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`,
 `_trg_payments_recalc_outstanding` and `sync_product_stock_sum`. The body md5 does not show that
 line; they are left alone until the settings are read on production.
+
+`scripts/rules-db/run.sh` builds today's functions another way as a check: the
+bodies of 5 Dec 2026 and every migration after them must give exactly the text
+of the files here, or it stops.
