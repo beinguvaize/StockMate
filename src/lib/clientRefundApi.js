@@ -129,6 +129,18 @@ export async function readRefundOfReturn({ tenantId, returnId }, client = supaba
   }
 }
 
+/** The value the server booked for a return: it works it out itself, whatever was sent. */
+export async function readReturnValue({ tenantId, returnId }, client = supabase) {
+  try {
+    const { data, error } = await client.from('sales_returns').select('total_amount')
+      .eq('tenant_id', tenantId).eq('id', returnId).maybeSingle();
+    if (error) return { error };
+    return { value: data ? Number(data.total_amount) : null };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
 /** Sum of live refunds per return id. */
 export function paidBackByReturn(rows = []) {
   const m = new Map();

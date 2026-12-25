@@ -43,6 +43,8 @@ export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE') {
   const flagged = billIsFlagged(sale);
   const bill = flagged ? map(Array.isArray(sale?.items) ? sale.items : [], pidOf) : { out: [] };
   if (bill.skip) return bill;
+  // The core does not have the rule for a discounted bill without GST yet (20270294).
+  if (!flagged && mode === 'NONE' && Number(sale?.discount) > 0) return { skip: 'no-gst-discount' };
   const back = map(lines, (l) => l?.id ?? null);
   if (back.skip) return back;
   const d = flagged ? discountPaise(sale?.discount) : 0;

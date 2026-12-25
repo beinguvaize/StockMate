@@ -9,6 +9,7 @@
 
 use crate::api::{classify, Outcome, Reply};
 use crate::mock::{Mock, EMAIL, OTHER_TENANT, PASSWORD, TENANT};
+use crate::bill::TaxMode;
 use crate::store::{Cashier, Role, Shift, TillStore};
 use crate::sync::Phase;
 use crate::synccheck::{fast_knobs, key_source, owed, sell, test_spec, wait};
@@ -153,10 +154,80 @@ impl Both {
         let mock = self.m.with(|s| s.answer(user, func, &body));
         self.compare(what, user, func, &body, mock)
     }
+    fn pg_mode(&self, mode: &str) {
+        self.pg.run(&format!("UPDATE business_profile SET tax_mode = '{mode}' WHERE tenant_id = '{TENANT}'")).unwrap();
+    }
+    fn set_mode(&self, mode: &str) {
+        self.m.with(|s| s.tax_mode = mode.into());
+        self.pg_mode(mode);
+    }
+    /// Two requests that reach the server at the same time: which of them is first is not the same
+    /// every time, so the two answers are compared as a pair, without the ids. Two returns that are
+    /// really there together pass the till function's own look at what is left, and the function below it
+    /// stops the second: refused as well, under another code (SERVER_REFUSED).
+    fn at_once(&mut self, what: &str, func: &str, two: [Value; 2]) {
+        let real = std::thread::scope(|t| {
+            let pg = &self.pg;
+            let calls = two.each_ref().map(|body| t.spawn(move || pg.call(OWNER, func, body)));
+            calls.map(|c| c.join().expect("psql"))
+        });
+        let mock = two.each_ref().map(|body| self.m.with(|s| s.answer(OWNER, func, body)));
+        let pair = |a: &[(u16, Value); 2]| {
+            let mut m = a.each_ref().map(|x| {
+                let mut m = meaning(func, x);
+                if let Some(c) = m.get_mut("confirmed").and_then(Value::as_object_mut) {
+                    c.retain(|k, _| k != "/sale_id" && k != "/return_id");
+                }
+                if func == "till_process_return" && m["refused"] == "SERVER_REFUSED" {
+                    m["refused"] = json!("TILL_RETURN_TOO_MANY");
+                }
+                m.to_string()
+            });
+            m.sort();
+            m
+        };
+        self.asked += 2;
+        let (a, b) = (pair(&mock), pair(&real));
+        if a != b {
+            self.differ.push(format!("{what} ({func}, two at once)\n    mock   {a:?}\n    server {b:?}\n    says   {} / {}", real[0].1["message"], real[1].1["message"]));
+        }
+    }
     fn ask(&mut self, what: &str, func: &str, body: Value) -> Value {
         self.ask_as(OWNER, what, func, body)
     }
 }
+
+/// What of the till's own work the server books otherwise, KNOWN and not yet decided or cured. When one
+/// of these lines changes, one side has changed: look why, then write the new line here.
+///
+/// * the cash of a shift: the server does not take off what was paid back in cash (18.82 + 50.85 = 69.67
+///   in the first), so it reports a difference where there is none;
+/// * a named customer's return has no money back: the server is not told how it went back, so the till
+///   offers credit only (`refund_shut`);
+/// * one refund is a paisa more in the till (60.65) than on the server (60.64): the rule is the owner's
+///   to choose. With GST in the price two paise were seen (15.75 and 15.73).
+///
+/// Two shifts with GST on top of the price, one with GST in it, one without GST.
+const KNOWN: &str = r#"shift: counted {"UPI": 164.71, "CARD": 87.83, "CASH": 1378.98}, till expects {"UPI": 164.71, "CARD": 87.83, "CASH": 1378.98}, server expects {"UPI": 164.71, "CARD": 87.83, "CASH": 1448.65}, difference {"UPI": 0.00, "CARD": 0.00, "CASH": -69.67}
+shift: counted {"UPI": 217.27, "CARD": 91.86, "CASH": 1408.20}, till expects {"UPI": 217.27, "CARD": 91.86, "CASH": 1408.20}, server expects {"UPI": 217.27, "CARD": 91.86, "CASH": 1480.55}, difference {"UPI": 0.00, "CARD": 0.00, "CASH": -72.35}
+shift: counted {"UPI": 260.68, "CARD": 91.30, "CASH": 1425.72}, till expects {"UPI": 260.68, "CARD": 91.30, "CASH": 1425.72}, server expects {"UPI": 260.68, "CARD": 91.30, "CASH": 1497.13}, difference {"UPI": 0.00, "CARD": 0.00, "CASH": -71.41}
+shift: counted {"UPI": 201.81, "CARD": 89.48, "CASH": 1333.83}, till expects {"UPI": 201.81, "CARD": 89.48, "CASH": 1333.83}, server expects {"UPI": 201.81, "CARD": 89.48, "CASH": 1399.46}, difference {"UPI": 0.00, "CARD": 0.00, "CASH": -65.63}
+return: no customer, 18.82, money back: CASH 18.82
+return: no customer, 50.85, money back: CASH 50.85
+return: customer, 63.84, money back: none
+return: no customer, 18.82, money back: CASH 18.82
+return: no customer, 53.53, money back: CASH 53.53
+return: customer, 60.64, money back: none
+return: no customer, 17.88, money back: CASH 17.88
+return: no customer, 53.53, money back: CASH 53.53
+return: customer, 63.84, money back: none
+return: no customer, 16.57, money back: CASH 16.57
+return: no customer, 49.06, money back: CASH 49.06
+return: customer, 60.15, money back: none
+flag: RETURN TOTAL_DIFFERS x1
+flag: SALE TENDER_BOOKED_DIFFERENTLY x12
+flag: SHIFT_CLOSE SHIFT_DIFFERENCE x4
+refunds: ["C1/26-27/21: till \"60.65\" server 60.64"]"#;
 
 fn with(body: &Value, changes: &[(&str, Value)]) -> Value {
     let mut b = body.clone();
@@ -169,6 +240,88 @@ fn with(body: &Value, changes: &[(&str, Value)]) -> Value {
         }
     }
     b
+}
+
+/// 450 bills, 150 for each way of GST, with odd quantities, prices, GST rates, discounts and tenders; some
+/// come twice, some are taken back in parts, some voided. The same seed gives the same bills.
+fn by_chance(b: &mut Both, seed: u64, who: &Value, now: i64, new: &mut dyn FnMut(&[(&str, Value)]) -> Value) {
+    assert_ne!(seed, 0, "0 gives nothing but zeros");
+    let mut x = seed;
+    let mut r = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let milli = |q: i64| format!("{}.{:03}", q / 1000, q % 1000);
+    let pay = |m: &str| json!([{"method": m, "amount": "100000"}]);
+    let before = (b.asked, b.differ.len());
+    let (mut refused, mut returns, mut voids) = (0, 0, 0);
+    b.pg.run("UPDATE inventory_balances SET quantity = 1000000").unwrap();
+    for i in 0..450u64 {
+        let mode = ["EXCLUSIVE", "INCLUSIVE", "NONE"][(i / 150) as usize];
+        if i % 150 == 0 {
+            b.set_mode(mode);
+        }
+        let id = format!("chance-{i:05}");
+        let mut left: std::collections::BTreeMap<String, i64> = Default::default();
+        let mut lines = Vec::new();
+        for _ in 0..1 + r(5) {
+            let product = format!("PRD-{:05}", 1 + r(6));
+            let q = if r(2) == 0 { 1000 * (1 + r(9)) } else { 1 + r(4999) } as i64;
+            let price = match r(3) {
+                0 => format!("{}.{:02}", r(500), r(100)),
+                1 => format!("{}", 1 + r(900)),
+                _ => format!("{}.{:04}", r(90), r(10_000)),
+            };
+            let paise = (price.parse::<f64>().unwrap() * q as f64 / 10.0) as u64;
+            let off = if r(3) == 0 && paise > 2 { r(paise / 2 + 1) } else { 0 };
+            *left.entry(product.clone()).or_default() += q;
+            let gst = [json!(0), json!(5), json!(12), json!(18), json!(28), json!("0.25"), json!(3)][r(7) as usize].clone();
+            lines.push(json!({"product_id": product, "qty": milli(q), "unit_price": price, "line_discount": format!("{}.{:02}", off / 100, off % 100), "gst_rate": gst}));
+        }
+        let off = if r(2) == 0 { "0".to_string() } else { format!("{}.{:02}", r(60), r(100)) };
+        let named = r(3) == 0;
+        let pays = match (named, r(if named { 3 } else { 2 })) {
+            (true, 0) => json!([{"method": "CREDIT", "amount": "1"}]),
+            (true, 1) => json!([{"method": "CASH", "amount": "5"}, {"method": "CREDIT", "amount": "1"}]),
+            (false, 1) => pay("UPI"),
+            _ => pay("CASH"),
+        };
+        let bill = new(&[
+            ("/p_bill/sale_id", json!(id)), ("/p_bill/bill_discount", json!(off)), ("/p_bill/lines", Value::Array(lines)), ("/p_bill/client_total", Value::Null),
+            ("/p_bill/customer_id", if named { who.clone() } else { json!("") }), ("/p_bill/payments", pays),
+        ]);
+        let sold = b.ask(&format!("seed {seed}, {mode}, bill {i}"), "till_process_sale", bill.clone());
+        if sold["ok"] != true {
+            refused += 1;
+            continue;
+        }
+        if r(8) == 0 {
+            b.ask(&format!("seed {seed}, bill {i} again"), "till_process_sale", bill);
+        }
+        for n in 0..r(4) {
+            let mut back = Vec::new();
+            for (product, l) in left.iter_mut().filter(|x| *x.1 > 0) {
+                if r(3) != 0 {
+                    let q = if r(3) == 0 { *l } else { 1 + r(*l as u64) as i64 };
+                    *l -= q;
+                    back.push(json!({"product_id": product, "qty": milli(q)}));
+                }
+            }
+            if !back.is_empty() {
+                returns += 1;
+                b.ask(&format!("seed {seed}, {mode}, bill {i}, return {n}"), "till_process_return", json!({"p_return": {"return_id": format!("{id}-back-{n}"), "sale_id": id, "returned_at": crate::wire::iso(now, 330), "reason": null, "lines": back, "client_total": null}}));
+            }
+        }
+        if r(5) == 0 {
+            voids += 1;
+            for what in ["void", "void again"] {
+                b.ask(&format!("seed {seed}, {mode}, bill {i}, {what}"), "till_void_sale", json!({"p_sale_id": id, "p_reason": null}));
+            }
+        }
+    }
+    println!("seed {seed}: 450 bills ({refused} refused), {returns} returns, {voids} voids: {} requests, {} differ", b.asked - before.0, b.differ.len() - before.1);
 }
 
 #[test]
@@ -208,12 +361,21 @@ fn the_mock_answers_as_the_server_does() {
     let _ = std::fs::remove_dir_all(&dir);
     let now = SystemClock { offset_minutes: 330 }.now();
     let mut s = crate::secure::open_till_store(&dir, &key_source(&dir), now.unix).unwrap();
-    let h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+    let mut h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
     h.sign_in(EMAIL.into(), PASSWORD.into());
     assert!(wait(&h, Duration::from_secs(10), |s| s.phase == Phase::Linked && s.pulls > 0), "{:?}", h.status());
     let owner = Cashier { id: 1, name: "Selftest".into(), role: Role::Owner };
     let mut bills = Vec::new();
-    for round in 0..2u64 {
+    let mut modes = vec![(0, "EXCLUSIVE")];
+    for (round, mode) in (0u64..).zip(["EXCLUSIVE", "EXCLUSIVE", "INCLUSIVE", "NONE"]) {
+        if modes.last().map(|m| m.1) != Some(mode) {
+            // the shop changes its GST way: the till hears of it when it is started again
+            h.stop();
+            modes.push((m.with(|s| { s.tax_mode = mode.into(); s.heard.as_ref().map_or(0, Vec::len) }), mode));
+            h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+            let prices = |s: &crate::store::SqlStore| s.conn().query_row("SELECT count(*) FROM sync_marks WHERE tbl = 'products' AND cur_upd IS NULL", [], |r| r.get::<_, i64>(0)) == Ok(1);
+            assert!(wait(&h, Duration::from_secs(20), |_| s.tax_mode() == TaxMode::parse(mode) && prices(&s)), "{mode}: {:?}", h.status());
+        }
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: now, opening_cash: 100_000, count_skipped: false }).unwrap();
         let c = s.add_customer(&format!("Customer {round}"), &format!("987654321{round}"), "", now).unwrap();
         let ps = s.search_products("Item", 40).0;
@@ -243,14 +405,19 @@ fn the_mock_answers_as_the_server_does() {
     for f in ["till_register", "till_status", "till_shift_open", "till_process_sale", "till_void_sale", "till_process_return", "till_shift_close", "clients"] {
         assert!(kinds.contains_key(f), "{f} was not asked");
     }
-    for (user, func, body, mock) in &heard {
+    for (i, (user, func, body, mock)) in heard.iter().enumerate() {
+        if let Some((_, mode)) = modes.iter().find(|(at, _)| *at == i) {
+            b.pg_mode(mode);
+        }
         b.compare("the till's own", user, func, body, mock.clone());
     }
     // what the server wrote down of the till's own two shifts
     let own = b.pg.run("SELECT 'shift: counted ' || counted::text || ', till expects ' || expected_client::text || ', server expects ' || expected_server::text || ', difference ' || difference::text FROM till_shift_sessions ORDER BY opened_at, id;
         SELECT 'return: ' || CASE WHEN r.client_id IS NULL THEN 'no customer' ELSE 'customer' END || ', ' || r.total_amount || ', money back: ' || COALESCE((SELECT f.method || ' ' || f.amount FROM client_refunds f WHERE f.return_id = r.id), 'none') FROM sales_returns r ORDER BY r.created_at;
         SELECT 'flag: ' || op || ' ' || kind || ' x' || count(*) FROM till_bill_exceptions GROUP BY op, kind ORDER BY 1;").unwrap();
-    println!("{own}\nrefunds that differ: {:?}", b.m.with(|s| s.refund_differs.clone()));
+    let own = format!("{own}\nrefunds: {:?}", b.m.with(|s| s.refund_differs.clone()));
+    println!("{own}");
+    b.set_mode("EXCLUSIVE");
     let one = |f: &str, n: usize| heard.iter().filter(|x| x.1 == f).nth(n).unwrap().2.clone();
     let mut n = 900;
     let fy = now.fy();
@@ -360,8 +527,7 @@ fn the_mock_answers_as_the_server_does() {
     // each way of GST, with a bill discount and one product on two lines, taken back in parts
     let of = |p: &str, q: &str, price: &str, off: &str, gst: u32| json!({"product_id": p, "qty": q, "unit_price": price, "line_discount": off, "gst_rate": gst});
     for mode in ["EXCLUSIVE", "INCLUSIVE", "NONE"] {
-        b.m.with(|s| s.tax_mode = mode.into());
-        b.pg.run(&format!("UPDATE business_profile SET tax_mode = '{mode}' WHERE tenant_id = '{TENANT}'")).unwrap();
+        b.set_mode(mode);
         for (j, off) in ["0", "7.77"].into_iter().enumerate() {
             let id = format!("test-{mode}-{j}");
             let lines = json!([of("PRD-00001", "3", "33.33", "0", 5), of("PRD-00002", "1.255", "47.35", "1.10", 18), of("PRD-00001", "2", "31.17", "0.55", 5), of("PRD-00003", "7", "9.99", "0", 12)]);
@@ -375,8 +541,66 @@ fn the_mock_answers_as_the_server_does() {
             }
         }
     }
-    b.m.with(|s| s.tax_mode = "EXCLUSIVE".into());
-    b.pg.run(&format!("UPDATE business_profile SET tax_mode = 'EXCLUSIVE' WHERE tenant_id = '{TENANT}'")).unwrap();
+    // the shop changes its GST way between the bill and the return
+    for (n, (from, to)) in [("EXCLUSIVE", "INCLUSIVE"), ("INCLUSIVE", "EXCLUSIVE"), ("EXCLUSIVE", "NONE")].into_iter().enumerate() {
+        b.set_mode(from);
+        let id = format!("test-mode-{n}");
+        b.ask(&format!("a bill with GST {from}"), "till_process_sale", new(&[("/p_bill/sale_id", json!(id)), ("/p_bill/lines", json!([of("PRD-00001", "3", "100", "0", 18)])), ("/p_bill/client_total", Value::Null), ("/p_bill/payments", pay("CASH", "1000"))]));
+        b.set_mode(to);
+        b.ask(&format!("its return when the shop has GST {to}"), "till_process_return", json!({"p_return": {"return_id": format!("{id}-back"), "sale_id": id, "returned_at": crate::wire::iso(now.unix, 330), "reason": null, "lines": [{"product_id": "PRD-00001", "qty": "1"}], "client_total": null}}));
+    }
+
+    // goods that end in half a paisa and a discount of the whole: with GST the total is a paisa below
+    // zero and the books refuse it; without GST the discount stops at the exact goods. The till saves
+    // neither (`Msg::NothingToPay`)
+    for (mode, ok) in [("EXCLUSIVE", false), ("INCLUSIVE", false), ("NONE", true)] {
+        b.set_mode(mode);
+        let said = b.ask(&format!("{mode}, all of 0.3 x 10.05 off"), "till_process_sale", new(&[("/p_bill/lines", json!([of("PRD-00001", "0.3", "10.05", "0", 5)])), ("/p_bill/bill_discount", json!("3.02")), ("/p_bill/client_total", Value::Null), ("/p_bill/payments", json!([]))]));
+        assert_eq!(said["ok"] == true, ok, "{mode}: {said}");
+    }
+    // goods in whole paise: a bill of exactly zero is booked, in every way of GST
+    let some = json!([of("PRD-00001", "3", "33.33", "0", 5), of("PRD-00002", "1", "47.35", "0", 18), of("PRD-00003", "7", "9.99", "0", 12)]);
+    for mode in ["EXCLUSIVE", "INCLUSIVE", "NONE"] {
+        b.set_mode(mode);
+        for (what, lines, off) in [("one line", json!([of("PRD-00001", "1", "10", "0", 18)]), "10"), ("three lines", some.clone(), "217.27")] {
+            for customer in [json!(""), who.clone()] {
+                let changes = [("/p_bill/lines", lines.clone()), ("/p_bill/bill_discount", json!(off)), ("/p_bill/client_total", json!("0")), ("/p_bill/payments", json!([])), ("/p_bill/customer_id", customer.clone())];
+                let said = b.ask(&format!("{mode}, all of {what} off"), "till_process_sale", new(&changes));
+                assert!(said["ok"] == true && crate::wire::scaled(&said["total"], 2) == Some(0), "{mode}, {what}: {said}");
+                // it moves the goods and no money
+                let id = quoted(said["sale_id"].as_str().unwrap());
+                let booked = b.pg.run(&format!("SELECT (SELECT count(*) FROM sale_items WHERE sale_id = {id}) || ' ' || (SELECT count(*) FROM account_transactions WHERE ref_id = {id}) || ' ' || (SELECT count(*) FROM movement_log m WHERE m::text LIKE '%' || {id} || '%')")).unwrap();
+                let n = lines.as_array().unwrap().len();
+                assert_eq!(booked, format!("{n} 0 {n}"), "{mode}, {what}: lines, rows in the cash book, stock moves");
+            }
+        }
+    }
+    b.set_mode("EXCLUSIVE");
+    // the till does not round to the rupee; if one did, the server books its own total and flags it
+    let goods = json!([of("PRD-00001", "1", "99.55", "0", 0)]);
+    for (total, paid) in [("100.00", "100.00"), ("99.00", "99.00")] {
+        let changes = [("/p_bill/lines", goods.clone()), ("/p_bill/client_total", json!(total)), ("/p_bill/payments", pay("CASH", paid)), ("/p_bill/customer_id", who.clone())];
+        b.ask(&format!("99.55 rounded to {total}"), "till_process_sale", new(&changes));
+    }
+
+    // ---- two at once
+    for i in 0..4 {
+        let bill = new(&[("/p_bill/sale_id", json!(format!("test-twice-{i}"))), ("/p_bill/lines", json!([with(&line, &[("/qty", json!("3"))])]))]);
+        b.at_once("the same bill", "till_process_sale", [bill.clone(), bill]);
+        let (one, two) = (new(&[]), new(&[]));
+        let two = with(&two, &[("/p_bill/bill_no", one["p_bill"]["bill_no"].clone())]);
+        b.at_once("two bills with one number", "till_process_sale", [one, two]);
+        b.at_once("two bills", "till_process_sale", [new(&[]), new(&[])]);
+        let back = |n: u32, q: &str| json!({"p_return": {"return_id": format!("test-twice-{i}-back-{n}"), "sale_id": format!("test-twice-{i}"), "returned_at": crate::wire::iso(now.unix, 330), "reason": null, "lines": [{"product_id": line["product_id"], "qty": q}], "client_total": null}});
+        b.at_once("the same return", "till_process_return", [back(0, "1"), back(0, "1")]);
+        b.at_once("two returns of more than is left together", "till_process_return", [back(1, "2"), back(2, "2")]);
+    }
+
+    // ---- bills by chance
+    if let Some(seed) = std::env::var("TILL_SEED").ok().filter(|s| !s.is_empty()) {
+        by_chance(&mut b, seed.parse().expect("TILL_SEED is a number above 0"), &who, now.unix, &mut new);
+    }
+    b.set_mode("EXCLUSIVE");
 
     // ---- shifts
     let (open, close) = (one("till_shift_open", 0), one("till_shift_close", 0));
@@ -414,4 +638,5 @@ fn the_mock_answers_as_the_server_does() {
     let _ = std::fs::remove_dir_all(&dir);
     println!("{} requests to both, {} answers differ", b.asked, b.differ.len());
     assert!(b.differ.is_empty(), "\n{}", b.differ.join("\n"));
+    assert_eq!(own, KNOWN, "the known differences are others now: see KNOWN");
 }
