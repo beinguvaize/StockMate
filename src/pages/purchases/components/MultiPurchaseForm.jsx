@@ -4,6 +4,7 @@ import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from 're
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Search, X, TrendingUp, TrendingDown, ArrowLeft, Banknote, Landmark, Clock } from 'lucide-react';
 import Dialog from '../../../components/ui/Dialog';
+import { useLater } from '../../../hooks/useLater';
 import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
@@ -133,6 +134,7 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
   const [query, setQuery] = useState('');
   const [rect, setRect] = useState(null);
   const inputWrapRef = useRef(null);
+  const [later, cancelLater] = useLater();
   const selected = products.find(p => p.id === value);
 
   const filtered = useMemo(() => {
@@ -174,9 +176,9 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
           // blanking the box. Clearing on focus made tabbing through a row look
           // like the product had been wiped, so it got re-entered every time.
           // Text is selected, so typing still replaces it in one keystroke.
-          onFocus={e => { setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
+          onFocus={e => { cancelLater(); setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
           onChange={e => { setQuery(e.target.value); setOpen(true); }}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onBlur={() => later(() => setOpen(false), 150)}
         />
         {selected && !open && (
           <button
@@ -481,6 +483,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const saveState = useSaveStatus();
+  const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
   const save = async (valid, chosen) => {
     saveState.start();
     let res;
@@ -492,6 +495,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     if (begun && !rest.length && built.roundOff && !roundOffSent) {
       alert('The round off is not recorded: it was on the item taken off, and the other items are already saved without it. To add it, open the bill and use Edit bill.');
     }
+    setSending(true);
     try { res = await onSave({
       priceUpdates,
       header,
@@ -531,7 +535,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           } : undefined,
         };
       })],
-    }); } catch (e) { saveState.fail(); throw e; }
+    }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
     if (res?.lines) {
       const next = new Map(kept);
       for (const { key, state, payload, queued } of res.lines) {
@@ -580,12 +584,14 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
       // Less paid than the cash items left cost: all of them go as credit, and
       // the server keeps cash and credit items on separate bills.
       apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type))
-        ? { items: fresh.length, ...billMoney(fresh) } : null,
+        ? { items: fresh.length, ...billMoney(fresh), joins: before.some(p => isCreditType(p.payment_type)) } : null,
       tooLow: paidTyped >= 0 && paidTyped < billMoney(before).paid - 0.005 ? billMoney(before).paid : 0,
     };
   })();
   const savedCount = [...kept.values()].length;
-  const mayLeave = useLeaveGuard(begun
+  const mayLeave = useLeaveGuard(sending
+    ? 'This purchase is still being saved. It goes on if you leave, and you are told how it ended. If an item is refused, what you typed here is gone.\n\nLeave this page?'
+    : begun
     ? `${savedCount} item${savedCount === 1 ? '' : 's'} of this bill ${savedCount === 1 ? 'is' : 'are'} saved and will stay on the Purchases list. Anything else on this page is lost if you leave: items not saved yet, and a payment not recorded yet. To add them later, open the bill and use Edit bill.\n\nLeave this page?`
     : null, 'new-purchase');
   const PAY_OPTIONS = [
@@ -935,7 +941,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
               {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
               {!parts.tooLow && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
-              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved as a separate credit bill: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}, owed {inr(parts.apart.owed)}.</p>}
+              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved {parts.apart.joins ? 'on the credit bill' : 'as a separate credit bill'}: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}{parts.apart.owed > 0 && `, owed ${inr(parts.apart.owed)}`}.</p>}
             </div>
           )}
 
@@ -975,6 +981,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             disabled={loading || !!roundOffMsg || !!parts?.tooLow || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
+          {loading && !sending && <p role="status" className={`${sub} mt-2 text-center`}>The purchase you left is still being saved. You can save this one after that.</p>}
         </aside>
       </form>
 

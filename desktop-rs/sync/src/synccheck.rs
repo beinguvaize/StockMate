@@ -230,6 +230,8 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     check("back online: everything sent, in order, once", done && v.problems.is_empty() && v.held == 0, format!("sent={} refused={} held={} {:?}", v.sent, v.refused, v.held, v.problems.first()));
     let totals_ok = m.with(|s| s.total_differs == 0 && s.sales.len() == 12);
     check("server totals equal the till's (EXCLUSIVE rule)", totals_ok, m.with(|s| format!("sales={} differs={}", s.sales.len(), s.total_differs)));
+    let refunds = m.with(|s| (s.returns.len(), s.refund_differs.clone()));
+    check("server refund equals the till's", refunds.0 == 1 && refunds.1.is_empty(), format!("{refunds:?}"));
     let last = s.offline_clock().last_sync_unix.unwrap_or(0);
     check("last successful sync recorded", last >= now.unix - 5, format!("{last}"));
     let kept = wait(&h, Duration::from_secs(10), |_| s.setting(crate::keycopy::DONE_UNIX).is_some());
