@@ -3,14 +3,17 @@ import { installMiniDom } from '../../test/miniDom';
 import React, { act } from 'react';
 
 /** Client Statement: every column has room on a small screen and on an A4 page. */
+const NONE = [];
 const ROWS = {
   clients: [{ id: 'C1', name: 'Test client', phone: '', outstanding_balance: 100 }],
-  sales: [{ id: 'S1', date: '2026-12-01', totalAmount: 100, paidAmount: 0, paymentMethod: 'CREDIT', shopId: 'C1', status: 'COMPLETED', paymentStatus: 'UNPAID' }],
+  sales: [{ id: 'S1', date: '2026-12-01', totalAmount: 100, paidAmount: 40, paymentMethod: 'CASH', shopId: 'C1', status: 'COMPLETED', paymentStatus: 'PARTIAL' }],
   invoices: [{ id: 'INV-S1', invoice_number: 'INV/2026-27/0001', client_id: 'C1', grand_total: 100, paid_amount: 40, payment_status: 'PARTIAL', status: 'DRAFT', invoice_date: new Date().toLocaleDateString('en-CA'), sale_id: 'S1' }],
 };
-vi.mock('./useReportData', () => ({ default: ({ table }) => ({ data: ROWS[table], loading: false, error: null, refetch: () => {} }) }));
+vi.mock('./useReportData', () => ({ default: ({ table }) => ({ data: ROWS[table] || NONE, loading: false, error: null, refetch: () => {} }) }));
+vi.mock('../../lib/supabase', () => ({ supabase: {} }));
+vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async () => [] }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1' }) }));
-vi.mock('../../lib/rustcore/statementShadow', () => ({ shadowStatementReport: () => {} }));
+vi.mock('../../lib/rustcore/statementShadow', () => ({ shadowCustomerStatement: () => {} }));
 
 const cls = (n) => String(n.getAttribute?.('class') || n.className || '');
 const all = (n, out = []) => { for (const c of n.childNodes || []) { if (c.nodeType === 1) { out.push(c); all(c, out); } } return out; };
