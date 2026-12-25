@@ -47,9 +47,26 @@ describe('returnRefund: a bill made by the GST-after-discount rule', () => {
   });
 });
 
+describe('returnRefund: a shop without GST (20270294)', () => {
+  const noGst = (items, discount) => ({ items: items.map(([quantity, rate], i) => ({ id: 'ABC'[i], quantity, rate })), discount });
+  const back = (...lines) => lines.map(([id, quantity, rate]) => ({ id, quantity, rate }));
+  // the figures of supabase/tests/no_gst_return_discount_test.sql
+  it.each([
+    ['all of it back', noGst([[10, 100]], 100), back(['A', 10, 100]), 900, 100],
+    ['a part', noGst([[3, 100], [1, 200]], 50), back(['A', 1, 100]), 90, 10],
+    ['the rest', noGst([[3, 100], [1, 200]], 50), back(['A', 2, 100], ['B', 1, 200]), 360, 40],
+    ['12.5 percent, saved as money', noGst([[1, 333.33]], 41.67), back(['A', 1, 333.33]), 291.66, 41.67],
+    ['a discount above the goods', noGst([[1, 100]], 120), back(['A', 1, 100]), 0, 100],
+    ['no discount', noGst([[2, 100]], 0), back(['A', 1, 100]), 100, 0],
+    ['no prices on the bill', noGst([[2, 0]], 10), back(['A', 2, 95]), 190, 0],
+  ])('%s', (_what, sale, lines, total, less) => {
+    expect(returnRefund(sale, lines, 'NONE')).toMatchObject({ total, less, gst: 0, flagged: false });
+  });
+});
+
 describe('returnRefund: any other bill keeps the old figure', () => {
   it('units x rate, no share, no GST', () => {
-    for (const mode of ['EXCLUSIVE', 'INCLUSIVE', 'NONE']) {
+    for (const mode of ['EXCLUSIVE', 'INCLUSIVE']) {
       const r = returnRefund(bill(false), oneA, mode);
       expect(r).toMatchObject({ total: 250, gst: 0, flagged: false });
       expect(r.lines[0].share).toBe(0);

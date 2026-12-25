@@ -80,6 +80,7 @@ const SalesReturnForm = ({
   // The refund as the server records it (sales_return_refund_total): on a
   // bill made by the GST-after-discount rule, the units' value less their
   // share of the bill's discount, plus GST when prices were before GST.
+  // In a shop without GST: their value less their part of the discount.
   // Any other bill: units x rate, as before.
   const refund = useMemo(() => returnRefund(
     sale,
@@ -262,9 +263,9 @@ const SalesReturnForm = ({
         <span>Total return value</span>
         <span className="tabular-nums">{formatCurrency(returnTotal)}</span>
       </div>
-      {refund.flagged && returnTotal > 0 && (refund.gst > 0 || refund.lines.some(l => l.share > 0)) && (
+      {refund.lines.length > 0 && (refund.gst > 0 || refund.less > 0) && (
         <small className="block mt-1 text-[12px] text-mute tabular-nums">
-          {refund.lines.some(l => l.share > 0) ? `Less ${formatCurrency(refund.lines.reduce((a, l) => a + l.share, 0))} of the bill's discount. ` : ''}
+          {refund.less > 0 ? `Less ${formatCurrency(refund.less)} of the bill's discount. ` : ''}
           {refund.gst > 0 ? `${String(taxMode).toUpperCase() === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
         </small>
       )}
