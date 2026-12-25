@@ -486,7 +486,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const saveState = useSaveStatus();
-  const [onlyHere, setOnlyHere] = useState(false);   // some of it went into this computer's queue, not to the server
+  const [onlyHere, setOnlyHere] = useState(false);   // some of the bill went into this computer's queue, not to the server
   const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
   const save = async (valid, chosen) => {
     saveState.start();
@@ -540,8 +540,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         };
       })],
     }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
+    const next = new Map(kept);
     if (res?.lines) {
-      const next = new Map(kept);
       for (const { key, state, payload, queued } of res.lines) {
         if (state === 'refused') next.delete(key); else next.set(key, { state, payload, queued });
       }
@@ -554,7 +554,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
       }
       if (!res.ok) setReview(null);   // the lines say which are saved
     }
-    setOnlyHere(!!res?.lines?.some(l => l.queued));
+    setOnlyHere([...next.values()].some(k => k.queued));   // every line of the bill, not only this save's
     // Mirrors the real outcome only: handleSaveMultiPurchase reports ok.
     if (res && res.ok === false) saveState.fail(); else if (res && res.ok) saveState.ok(); else saveState.fail();
   };

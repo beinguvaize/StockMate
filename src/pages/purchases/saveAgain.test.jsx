@@ -529,6 +529,7 @@ describe('an item that only reached this computer is not called saved', () => {
     expect(states()).toEqual(['Saved', 'Kept on this computer']);
     expect(alert.mock.calls[0][0]).toContain('marked "Saved" or "Kept on this computer"');
     await set('Line total', '90', 1); await save();
-    expect(press()).toBe('Saved');
+    expect(server.rows.size).toBe(2);   // the queued one is still only here
+    expect(press()).toBe('Kept on this computer');
   });
 });
