@@ -16,7 +16,7 @@
  */
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
-import { allocationsOf, isLiveBill } from '../clientStatement';
+import { allocationsOf, isLiveBill, oldestFirst } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
 
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
@@ -43,8 +43,10 @@ const timed = (dates) => dates.some((d) => String(d ?? '').length > 10);
  * @param data  { client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }
  * @param from  the first day on screen ('2026-11-01'), or null for all
  */
-export function toCoreCustomer({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }, from = null) {
+export function toCoreCustomer({ client, ...read }, from = null) {
   return mapping(() => {
+    // the page's order within a day: the core keeps the one it is given
+    const [sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds] = ['sales', 'invoices', 'paymentHistory', 'saleReceipts', 'salesReturns', 'refunds'].map((k) => oldestFirst(read[k]));
     const cid = String(client?.id ?? '');
     const isMine = (s) => same(s.shopId, cid) || same(s.clientId, cid);
     const gone = (s) => !isLiveBill(s);

@@ -94,7 +94,7 @@ export default function useReturnRefunds({
     session.close();
     setReturnSale(null); setReturnId(null); setFailure(null);
     const walkIn = !payload.client_id;
-    const gaveBack = walkIn || payload.refund_amount > 0;
+    const gaveBack = (walkIn && payload.total_amount > 0) || payload.refund_amount > 0;
     const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
     const toastOf = (title, text = '', refund = null) => ({ id, title, text, refund, name: walkIn ? '' : name, sale });
     // Saved: said at once, with no amount: what the server booked is read after it, for a few seconds at most.
