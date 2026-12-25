@@ -355,8 +355,8 @@ const PurchasesPage = () => {
       ? unplacedPayment([...savedBefore, ...results.map((r) => r.payload)], header) : [];
     if (slices.length) {
       const amount = Math.round(slices.reduce((t, x) => t + x.amount, 0) * 100) / 100;
-      if (stillHere && !isElectron()) {
-        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: the bill is still waiting to be sent. When it is on the server, open the bill and record the payment there.`, 'error', 0);
+      if ((waiting.length || results.some((r) => r.queued)) && !isElectron()) {
+        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
       } else {
         let done = 0;
         for (const sl of slices) {

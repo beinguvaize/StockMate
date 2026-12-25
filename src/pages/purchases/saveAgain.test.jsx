@@ -630,14 +630,14 @@ describe('an item that only reached this computer is not called saved', () => {
     expect(told()).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
     expect(states()).toEqual(['Saved', 'Kept on this computer']);
   });
-  it.each([[true, [['rice', 40]], 0], [false, [], 1]])('the rest of "Paid now", the waiting item on the server: %s', async (arrives, pays, words) => {
+  it.each([[true, /not recorded yet: open the bill and record/], [false, /not recorded yet: the bill is still waiting to be sent/]])('the rest of "Paid now" is not recorded by itself; the waiting item on the server: %s', async (arrives, words) => {
     server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
     await fill([['oil', 200], ['rice', 50]]); await set('pf-paidnow', '100'); await save();
     const rice = server.calls.find((p) => p.linked_product_id === 'rice');
     if (arrives) server.rows.set(rice.id, { ...rice, bill_id: rice.id });
     await set('Line total', '60', 0); await save();
-    expect(server.pays).toEqual(pays);
-    expect(server.told.filter((t) => /of "Paid now" is not recorded yet/.test(t))).toHaveLength(words);
+    expect(server.pays).toEqual([]);
+    expect(server.told.filter((t) => words.test(t))).toHaveLength(1);
   });
 
   describe('and its new selling price is refused', () => {
