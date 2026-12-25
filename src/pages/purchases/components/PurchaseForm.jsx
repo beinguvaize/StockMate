@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
+import { dateBounds, dateProblem } from '../../../lib/billDate';
 import { lbl, field, footRow } from '../lib/ui';
 import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
@@ -79,6 +80,8 @@ const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, in
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const badDate = dateProblem(formData.date);
+    if (badDate) { alert(badDate); return; }
     const flagged = priceCheck([{
       key: 'single',
       linked_product_id: formData.linked_product_id,
@@ -188,7 +191,7 @@ const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, in
         </label>
         <label className="block">
           <span className={lbl}>Date</span>
-          <input required type="date" className={field} value={formData.date}
+          <input required type="date" className={field} value={formData.date} {...dateBounds()}
             onChange={e => setFormData({ ...formData, date: e.target.value })} />
         </label>
         <label className="block">

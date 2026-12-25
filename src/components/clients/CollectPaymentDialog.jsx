@@ -8,6 +8,7 @@ import PaymentFailure from './PaymentFailure';
 import { checkedText } from '../../lib/clientPaymentCheck';
 import { classifyWrite } from '../../lib/serverReach';
 import { todayISOInAppTZ } from '../../lib/utils';
+import { dateBounds, dateProblem } from '../../lib/billDate';
 import { money } from '../../lib/clientView';
 import { ClientAvatar } from './parts';
 
@@ -66,6 +67,8 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
     e?.preventDefault();
     if (inFlight.current || busy || unconfirmed) return;
     if (!valid) { setProblem('Enter a valid payment amount.'); return; }
+    const badDate = dateProblem(date, { what: 'payment' });
+    if (badDate) { setProblem(badDate); return; }
     setProblem(''); setFailure(null); setChecked('');
     inFlight.current = true; setBusy(true);
     try {
@@ -112,7 +115,7 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
         <div className="mt-3 grid grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Date</span>
-            <Input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input type="date" required value={date} {...dateBounds()} onChange={(e) => setDate(e.target.value)} />
           </label>
           <label className="block">
             <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Notes</span>
