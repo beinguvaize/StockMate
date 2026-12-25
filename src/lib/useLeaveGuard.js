@@ -52,8 +52,10 @@ export function useLeaveGuard(message, key) {
       e.stopImmediatePropagation();
       // An entry the router did not make has no number: an address typed after
       // the #, or an anchor. Such an entry is a new one, so back is one step.
+      // This page itself opened by such an address: where it lies is not known,
+      // so no step is taken. The page stays; only the address is the other one.
       const diff = here - e.state?.idx;
-      const steps = Number.isNaN(diff) ? -1 : diff;
+      const steps = here === undefined || here === null ? 0 : Number.isNaN(diff) ? -1 : diff;
       if (steps) { returning = true; window.history.go(steps); }
     };
     const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };

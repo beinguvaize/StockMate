@@ -17,6 +17,7 @@ const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
 import { todayISOInAppTZ } from '../lib/utils';
 
@@ -43,6 +44,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   tenantRef.current = tenantId;
   const owner = useReadOwner();
   const [lateCopy] = useState(() => createLateCopyGuard());
+  const turns = useRef({ last: 0, shown: {} });
   // purchase_returns (capped at 200) and supplier_payments (not covered by the
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
@@ -55,7 +57,19 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
-    const load = lateCopy.begin();
+    // The server's answers, in the order they were asked: one from before a save
+    // that comes after a newer one is not shown.
+    const no = ++turns.current.last;
+    const inTurn = (list, show) => (rows) => {
+      if (no < (turns.current.shown[list] || 0)) return;
+      if (!reuse) turns.current.shown[list] = no;   // reuse may be the shared copy, not an answer
+      show(rows);
+    };
+    const begun = lateCopy.begin();
+    const load = {
+      server: (list, show) => begun.server(list, inTurn(list, show)),
+      copy: (list, show) => begun.copy(list, localFirstEnabled() ? show : inTurn(list, show)),
+    };
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     try {
