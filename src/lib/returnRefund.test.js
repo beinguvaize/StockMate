@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { returnRefund, billProductTerms } from './returnRefund';
+import { returnRefund, billProductTerms, returnableLines } from './returnRefund';
 
 // The DEV sample bill: 2 x 250 at 18% and 1 x 500 at 5%, order discount 100.
 const bill = (flag) => ({
@@ -107,4 +107,22 @@ describe('returnRefund: the bill\'s own GST way, and the last return closes (202
     expect(returnRefund(sale, back(['A', 100, 10.01]), 'NONE', known('NONE', 900.5)).total).toBe(900.5);
     expect(returnRefund(sold('NONE', 0), back(['A', 5, 90], ['B', 1, 250]), 'NONE', known('NONE', 750)).total).toBe(700);
   });
+});
+
+describe('returnableLines: the prices the return form starts with', () => {
+  const back = (sale) => returnableLines(sale).map((l) => ({ ...l, quantity: l.maxQty }));
+  it('a free line stays free: all of it back is what was paid, not more', () => {
+    const sale = { totalAmount: 900, discount: 100, items: [{ id: 'A', quantity: 10, rate: 100 }, { id: 'B', quantity: 5, rate: 0 }] };
+    expect(returnableLines(sale).map((l) => l.rate)).toEqual([100, 0]);
+    expect(returnRefund(sale, back(sale), 'NONE').total).toBe(900);
+  });
+  it('a price of more than two decimals is not rounded', () => {
+    const sale = { totalAmount: 900.5, discount: 100, items: [{ id: 'A', quantity: 100, rate: 10.005 }] };
+    expect(returnRefund(sale, back(sale), 'NONE').total).toBe(900.5);
+  });
+  it('a bill without any price: the average of its total', () => {
+    const sale = { totalAmount: 900, items: [{ productId: 'A', quantity: 10, productName: 'Rice' }, { id: 'B', quantity: 5 }] };
+    expect(returnableLines(sale)).toMatchObject([{ id: 'A', name: 'Rice', maxQty: 10, rate: 60 }, { id: 'B', name: 'Item', maxQty: 5, rate: 60 }]);
+  });
+  it('nothing on the bill', () => { expect(returnableLines(null)).toEqual([]); });
 });

@@ -9,6 +9,7 @@ import FieldError from '../../../../components/motion/FieldError';
 import PaymentFailure from '../../../../components/clients/PaymentFailure';
 import { checkedText } from '../../../../lib/clientPaymentCheck';
 import { classifyWrite } from '../../../../lib/serverReach';
+import { useLater } from '../../../../hooks/useLater';
 
 // ─── Outstanding Collection Prompt ───────────────────────────────────────────
 // Opened from the saved step's "collect older dues" row when the client has an unpaid balance.
@@ -27,6 +28,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
   const [checked, setChecked]         = useState(null); // the server's answer
   const settled = !!checked && checked.state !== 'missing';
   const collectState = useSaveStatus();
+  const [later] = useLater();
   const fmt   = (v) => `${currency}${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const collect = async (amount) => {
@@ -50,7 +52,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
       return;
     }
     collectState.ok();
-    setTimeout(onClose, 700);
+    later(onClose, 700);
   };
 
   const mayHaveSaved = (
