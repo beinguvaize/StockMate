@@ -1500,7 +1500,7 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.text("+");
     d.shot(dir, "19f-return-second");
     d.alt("2");
-    d.shot(dir, "19k-return-no-upi-yet");
+    d.shot(dir, "19k-return-named-customer-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.key(SK::Return);
@@ -1526,6 +1526,8 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.key(SK::F9);
     d.key(SK::Return);
     d.ctrl("a");
+    d.alt("2");
+    d.shot(dir, "19l-return-walk-in-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.shot(dir, "19i-return-done-offline");
@@ -1548,21 +1550,6 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.key(SK::Return);
     d.shot(dir, "19j-fully-returned-refused");
     d.key(SK::Escape);
-    // a named customer: kept as credit, whatever is asked for
-    d.add("2*sugar 1");
-    let who = d.h.till.borrow().store.customers("")[0].id;
-    d.h.till.borrow_mut().bill.customer_id = Some(who);
-    d.key(SK::F10);
-    d.key(SK::Return);
-    d.key(SK::F9);
-    d.key(SK::Return);
-    d.typ("1");
-    d.alt("1");
-    d.shot(dir, "19l-return-named-customer");
-    d.key(SK::Return);
-    d.shot(dir, "19m-return-named-confirm");
-    d.key(SK::Return);
-    d.key(SK::Return);
 }
 
 /// The payment panel (F10) in the approved mockup's states (payment-rework option E):
