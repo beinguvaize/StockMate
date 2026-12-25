@@ -193,7 +193,8 @@ What the server does:
    exact split is kept on `till_sales.payments` and used for the shift. Any
    CREDIT tender with money still owed → a credit bill (as on web: the part
    paid now becomes a customer payment booked as CASH). No payments and a
-   customer → credit bill. Paid less than the total with no customer →
+   customer → credit bill. A bill of exactly 0.00 has no payments and is
+   booked as paid (CASH, nothing in the cash book). Paid less than the total with no customer →
    refused `TILL_UNPAID_NEEDS_CUSTOMER`.
 4. Posts through `process_sale`, the function web and phone use: stock per
    location, FIFO batch cost, cash book, GL, invoice. Tagged
@@ -479,6 +480,14 @@ Nothing new is needed for these; the till uses what the phone uses.
    `product_aliases` (barcode aliases) has no `updated_at`: re-read it whole
    (it is small) on each refresh.
 4. Plan and offline allowance: `till_status` (section 4).
+5. A column the till keeps before every server has it (`sales.gst_mode`, 20270295):
+   the till asks for it alone once a round (`GET /rest/v1/sales?select=gst_mode&limit=1`)
+   and leaves it out of every other read until the answer is a list of rows with it (an
+   empty list too). Any other answer, or none within 5 seconds, is "not yet" and does not
+   keep the round from going on. Once it is there, all bills of the kept years are read
+   again once. If the bills are then refused because of the column, the till reads them
+   without it and asks for it again a day later. A migration that adds such a column
+   does not have to touch `updated_at`.
 
 Stock on the till = the server's `inventory_balances` for the till's
 location, minus what this till sold since. Deleted products are soft
