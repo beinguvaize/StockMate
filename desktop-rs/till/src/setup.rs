@@ -56,7 +56,7 @@ impl Till {
     fn go_step(&mut self, step: Step) {
         // if it cannot be kept, the next start begins at the step before
         if let Err(e) = self.store.save_local_setting(KEY, step.name()) {
-            eprintln!("bookledger till: the setup step was not kept: {e:?}");
+            log::warn!("the setup step was not kept: {e:?}");
         }
         self.setup = Some(step);
         self.show_step();
@@ -257,7 +257,7 @@ impl Till {
             (Some(Step::Ready), Key::F(3)) if self.backup.as_ref().is_some_and(|b| !b.chosen && b.broken.is_none()) => self.go_step(Step::Backup),
             (Some(Step::Ready), Key::F(1 | 10)) => {
                 if let Err(e) = self.store.save_local_setting(KEY, DONE) {
-                    eprintln!("bookledger till: the end of the setup was not kept: {e:?}");
+                    log::warn!("the end of the setup was not kept: {e:?}");
                 }
                 self.setup = None;
                 self.pin_step = false;
