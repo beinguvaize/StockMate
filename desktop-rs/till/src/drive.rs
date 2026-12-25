@@ -847,9 +847,15 @@ pub(crate) fn log_secrets(said: &str) -> Vec<String> {
     for (i, w) in words.iter().enumerate() {
         // numbers that have a place in the log, by the word before or after them ("ms/frame": "ms")
         let word = |i: Option<usize>| i.and_then(|i| words.get(i)).and_then(|w| w.split(|c: char| !c.is_alphanumeric()).find(|p| !p.is_empty())).unwrap_or_default();
-        let counted = ["ms", "s", "second", "seconds", "minutes", "hours", "days", "more", "times", "bills", "entries", "rows", "tables", "copies", "bytes", "KB", "MB", "GB"];
+        let one = ["ms", "s", "second", "minute", "hour", "day", "time", "bill", "entry", "row", "table", "copy", "byte"];
+        let many = ["seconds", "minutes", "hours", "days", "more", "times", "bills", "entries", "rows", "tables", "copies", "bytes", "KB", "MB", "GB"];
+        let counts = |w: &str| one.contains(&w) || many.contains(&w);
+        // `3 bills`, `2 of 3 tables`; `500 days` is no number of days that the till counts to
+        let next = word(Some(i + 1));
+        let days = ["day", "days"].contains(&next) && w.parse().is_ok_and(|n: u32| n > 366);
+        let counted = counts(next) && !days || next == "of" && word(Some(i + 2)).parse::<u32>().is_ok() && counts(word(Some(i + 3)));
         let id = ["error", "build"].contains(&word(i.checked_sub(1)));
-        let known = ["HTTP", "code", "version"].contains(&word(i.checked_sub(1))) || counted.contains(&word(Some(i + 1)));
+        let known = ["HTTP", "code", "version", "port", "attempt"].contains(&word(i.checked_sub(1))) || counted || w.ends_with('%');
         let core = w.trim_matches(|c: char| !c.is_alphanumeric());
         let n = w.trim_matches(|c: char| !c.is_ascii_digit());
         let digits = n.bytes().filter(u8::is_ascii_digit).count();
@@ -857,12 +863,14 @@ pub(crate) fn log_secrets(said: &str) -> Vec<String> {
         let parts = |at: char| n.split(at).map(str::len).collect::<Vec<_>>();
         let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
         let day = [vec![4, 2, 2], vec![2, 2, 4]].contains(&parts('-'));
-        let address = parts('.').len() == 4 && parts('.').iter().all(|p| (1..=3).contains(p));
+        let address = parts('.').len() == 4 && n.split('.').all(|p| p.parse::<u8>().is_ok());
+        // `phone:98470/12345`
+        let value = w.split_once([':', '=']).filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')).map_or("", |(_, v)| v.trim_matches(|c: char| !c.is_alphanumeric()));
         // a phone number; a bill number (`C1/26-27/123456`) begins with a letter
-        let phone = digits >= 5 && only(b"-") && !day || digits >= 10 && core == n && only(b"-._/") && !address;
+        let phone = digits >= 5 && only(b"-") && !day || digits >= 10 && (core == n || value == n) && only(b"-._/") && !address;
         // `500`, `45.5`, `(500)`, `-500`, `500/-`, `total:500`, `paid=500`, `Rs.500`, `500rs`; not `app.rs:31` or `14:03`
         let (named, last) = (w.split([':', '=']).next().unwrap_or_default(), core.rsplit([':', '=']).next().unwrap_or_default().to_ascii_lowercase());
-        let coin = ["rs", "inr"].iter().any(|c| last.strip_prefix(c).or(last.strip_suffix(c)).is_some_and(|r| r.trim_matches('.') == n));
+        let coin = ["rs", "inr", "rupees", "rupee"].iter().any(|c| last.strip_prefix(c).or(last.strip_suffix(c)).is_some_and(|r| r.trim_matches('.') == n));
         let bare = digits > 0 && only(b".") && n.matches('.').count() < 2 && (coin || last == n && (core == n || named.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')));
         if !id && (amount || phone || bare && !known) {
             found.push(w.to_string());
