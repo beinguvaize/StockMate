@@ -117,4 +117,17 @@ describe.each(KINDS)('leaving a half-saved page, %s', (_n, routerName, start, ad
     expect(confirm).toHaveBeenCalledTimes(2);
     expect([page(), shownAddress()]).toEqual(['the bill', addr('/purchases')]);
   });
+
+  it('the page itself was opened by an address the router did not make: one question, and the page stays', async () => {
+    await act(async () => half(false));
+    if (addr('') === '#') { await act(async () => go('/clients')); await act(async () => tab.typeHash('#/purchases')); } else await act(async () => tab.typeHash('#top'));
+    expect([page(), tab.history.state]).toEqual(['the bill', null]);
+    await act(async () => half(true));
+    await act(async () => tab.history.go(-1));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(page()).toBe('the bill');
+    await act(async () => tab.history.go(-1));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(page()).toBe('the bill');
+  });
 });

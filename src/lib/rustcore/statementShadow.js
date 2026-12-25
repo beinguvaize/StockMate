@@ -8,9 +8,7 @@
  * Taken from the page as given: which purchase rows make one bill, and which
  * payment rows were one payment (lib/bills).
  *
- * And the Client Statement report (components/reports/clientStatementFigures),
- * which has rules of its own: only the bills of the chosen dates, everything paid
- * on a bill on the bill's day, no returns, advances or balance brought forward.
+ * The Client Statement report shows the account page's rows and asks as it does.
  *
  * Same promises and the same switch as shadow.js: the demo shop and the browser
  * flag only, fire and forget, never throws, shows nothing, changes nothing,
@@ -18,10 +16,8 @@
  */
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
-import { allocationsOf, isLiveBill, isSettledAtCounter, counterPaid } from '../clientStatement';
+import { allocationsOf, isLiveBill, oldestFirst } from '../clientStatement';
 import { amountOf, paidOf, paymentRootResolver } from '../bills';
-import { isCountableSale } from '../../components/reports/reportUtils';
-import { invoiceDay } from '../../components/reports/clientStatementFigures';
 
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 const same = (a, b) => String(a ?? '') === String(b);
@@ -47,8 +43,10 @@ const timed = (dates) => dates.some((d) => String(d ?? '').length > 10);
  * @param data  { client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }
  * @param from  the first day on screen ('2026-11-01'), or null for all
  */
-export function toCoreCustomer({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }, from = null) {
+export function toCoreCustomer({ client, ...read }, from = null) {
   return mapping(() => {
+    // the page's order within a day: the core keeps the one it is given
+    const [sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds] = ['sales', 'invoices', 'paymentHistory', 'saleReceipts', 'salesReturns', 'refunds'].map((k) => oldestFirst(read[k]));
     const cid = String(client?.id ?? '');
     const isMine = (s) => same(s.shopId, cid) || same(s.clientId, cid);
     const gone = (s) => !isLiveBill(s);
@@ -121,36 +119,6 @@ export function toCoreSupplier({ bills = [], payments = [], supplierReturns = []
   });
 }
 
-/**
- * What the Client Statement report has read for its dates, as the core's JSON,
- * or { skip: reason }. Each bill is given once, as a sale with nothing on
- * receipts: the report puts all of its paid amount on the bill's day.
- * @param sales  as read, voided ones too: they tell a voided bill's invoice
- */
-export function toCoreReport(clientId, sales, invoices) {
-  return mapping(() => {
-    const dead = new Set((sales || []).filter((s) => !isLiveBill(s)).map((s) => s.id));
-    const live = (i) => upper(i.status) !== 'CANCELLED' && !dead.has(i.sale_id);
-    const invoiced = new Set((invoices || []).filter(live).map((i) => i.sale_id).filter(Boolean));
-    const alone = (sales || []).filter((s) => same(s.customerInfo?.id || s.shopId, clientId) && !invoiced.has(s.id) && isCountableSale(s));
-    const bills = (invoices || []).filter((i) => same(i.client_id, clientId));
-    const saleById = new Map((sales || []).filter(isCountableSale).map((s) => [s.id, s]));
-    const paidOn = (i) => (isSettledAtCounter(i) ? counterPaid(i, saleById.get(i.sale_id)) : i.paid_amount);
-    const row = (r, total, paid, live) => [dayOf(r.date), money(total), money(paid), 0, 0, live];
-    return {
-      input: {
-        from: 0,
-        sales: [
-          ...alone.map((s) => row(s, s.totalAmount, s.paidAmount, 1)),
-          ...bills.map((i) => row({ date: invoiceDay(i) }, i.grand_total, paidOn(i), live(i) ? 1 : 0)),
-        ],
-        invoices: [], returns: [], receipts: [], refunds: [],
-      },
-      noMinusZero: true, // formatCurrency writes a hair below 0 as 0.00
-    };
-  });
-}
-
 const COLUMNS = ['day', 'debit', 'credit', 'paidBack', 'balance'];
 const TOTALS = ['opening', 'closing', 'windowDebit', 'windowCredit', 'windowPaidBack'];
 const MOST = 20; // figures kept of a difference: a statement can be hundreds of rows
@@ -198,7 +166,7 @@ function compare(fn, mapped, rows, win, explain) {
     if (!d.fields.length) {
       // Equal to the paisa. But a balance that should be 0 can be a hair below
       // it, and the page then writes a minus sign in front of the 0.
-      const below = !mapped.noMinusZero && [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
+      const below = [...rows.map((r) => r.balance), win.opening, win.closing].some((b) => b < 0 && paise(b) === 0);
       return below ? { status: 'different', fields: ['minus-zero'], web: { 'minus-zero': 1 }, core: { 'minus-zero': 0 }, cls: 'statement-minus-zero' } : { status: 'same', ...d };
     }
     const why = explain?.();
@@ -229,12 +197,6 @@ export function compareSupplier(core, mapped, rows, win) {
   });
 }
 
-/** @param kpis  the report's { billed, paid, outstanding } */
-export function compareReport(core, mapped, rows, kpis) {
-  const win = { opening: 0, closing: kpis?.outstanding, debit: kpis?.billed, credit: kpis?.paid, paidBack: 0 };
-  return compare(core.customer_statement, mapped, rows, win);
-}
-
 function check(where, tenantId, map, compareWith, deps) {
   try {
     const storage = 'storage' in deps ? deps.storage : browserStorage();
@@ -254,9 +216,4 @@ export function shadowCustomerStatement(tenantId, data, from, rows, win, deps = 
 /** Fire and forget: the supplier page has its ledger (`ledger`) and its window over it. */
 export function shadowSupplierStatement(tenantId, ledger, from, win, deps = {}) {
   return check('supplier-statement', tenantId, () => toCoreSupplier(ledger, from), (core, mapped) => compareSupplier(core, mapped, ledger.rows, win), deps);
-}
-
-/** Fire and forget: the Client Statement report has its rows and its three totals (`kpis`). */
-export function shadowStatementReport(tenantId, clientId, sales, invoices, rows, kpis, deps = {}) {
-  return check('client-statement-report', tenantId, () => toCoreReport(clientId, sales, invoices), (core, mapped) => compareReport(core, mapped, rows, kpis), deps);
 }

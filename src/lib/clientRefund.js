@@ -247,9 +247,9 @@ export const refundToastText = ({ amount, method, name }, cur = '₹') =>
  * '' when they agree. `booked` null: the value could not be read back.
  */
 export function returnValueNote(shown, booked, cur = '₹') {
-  if (booked == null || !Number.isFinite(Number(booked))) return 'Its value could not be read back: check it in the Returns list.';
+  if (booked == null || !Number.isFinite(Number(booked))) return 'The value of the return could not be read back: check it in the Returns list.';
   if (Math.abs(Number(booked) - (Number(shown) || 0)) < 0.005) return '';
-  return `It was booked at ${money(booked, cur)}, not the ${money(shown, cur)} on the form.`;
+  return `The return was booked at ${money(booked, cur)}, not the ${money(shown, cur)} on the form.`;
 }
 
 /** Pay back credit: the "Advance after this" line. */
