@@ -86,6 +86,19 @@ describe('filter, search and order', () => {
   });
 });
 
+describe('same day, by number', () => {
+  const order = (...n) => filterInvoices(n.map((invoice_number, i) => ({ id: `I${i}`, invoice_number, invoice_date: '2026-11-24' }))).map((r) => r.invoice_number);
+  it('10000 stands above 9999, with and without zeros in front', () => {
+    expect(order('INV/26-27/9999', 'INV/26-27/10001', 'INV/26-27/0002', 'INV/26-27/10000'))
+      .toEqual(['INV/26-27/10001', 'INV/26-27/10000', 'INV/26-27/9999', 'INV/26-27/0002']);
+  });
+  it('the date still comes first, and a row without a number comes last', () => {
+    expect(filterInvoices([
+      { id: 'a', invoice_number: 'INV-10000', invoice_date: '2026-11-23' }, { id: 'b', invoice_number: null, invoice_date: '2026-11-24' },
+      { id: 'c', invoice_number: 'INV-2', invoice_date: '2026-11-24' }]).map((r) => r.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
 describe('paging', () => {
   const rows = Array.from({ length: 120 }, (_, i) => ({ id: i }));
   it('pages of fifty with the words under the table', () => {

@@ -50,9 +50,14 @@ def same(exp, got, compare=None):
     return exp == got
 
 
-def derived(r):
-    """Pseudo-columns a fixture may assert: deleted / voided = the timestamp is set."""
+def derived(r, now=None):
+    """Pseudo-columns a fixture may assert: deleted / voided = the timestamp is set;
+    <column>_is_now = a timestamp column holds the transaction's clock (now()),
+    i.e. a rule set it during the fixture, without asserting the value itself."""
     r = dict(r)
+    if now is not None:
+        for k in [k for k in r if k.endswith("_at")]:
+            r[k + "_is_now"] = r[k] == now
     if "deleted_at" in r:
         r["deleted"] = r["deleted_at"] is not None
     if "voided_at" in r:
@@ -91,7 +96,7 @@ def check(fx, res):
     if then.get("returns") is not None and not same_tree(then["returns"], res["returns"]):
         problems.append(f"returns: want {json.dumps(then['returns'], default=str)} got {json.dumps(res['returns'], default=str)}")
     for table, spec in then.get("rows", {}).items():
-        after = [derived(r) for r in res["after"].get(table, [])]
+        after = [derived(r, res.get("now")) for r in res["after"].get(table, [])]
         before = res["before"].get(table, [])
         before_ids = {json.dumps(r.get("id"), sort_keys=True) for r in before} if before and "id" in before[0] else set()
         created = [r for r in after if json.dumps(r.get("id"), sort_keys=True) not in before_ids] if before_ids or not before else after[len(before):]
@@ -119,20 +124,43 @@ def check(fx, res):
     return problems
 
 
+# These folders test migrations after 20270117, which only the replay has.
+NEEDS_TODAY = {"access", "edit-delete", "receipts"}
+
+
+def not_here(fx, path, today, migrated):
+    """Why a fixture does not run in this mode, or None. "runs_on": "captured" = production of
+    6 Dec 2026 before the pending migrations; "migrated" = after them; "today" = the replay only;
+    absent = all. "retired" = a fault fixed since, kept as history, never run."""
+    on = fx.get("runs_on", "both")
+    note = fx.get("superseded_note")
+    if on == "retired":
+        return f"retired. {note}"
+    if today:
+        if on == "captured":
+            return "retired. " + (note or "It records a fault as production had it on 6 Dec 2026; later migrations closed it.")
+        return f"retired. {note}" if note else None
+    if on == "today" or os.path.basename(os.path.dirname(path)) in NEEDS_TODAY:
+        return "needs later migrations: run.sh with no mode runs it"
+    if on == ("captured" if migrated else "migrated"):
+        return "the other mode of 6 Dec 2026"
+    return None
+
+
 def main():
     port, sock = sys.argv[1], sys.argv[2]
     mark = "--mark" in sys.argv
-    migrated = "--migrated" in sys.argv
-    paths = [a for a in sys.argv[3:] if a not in ("--mark", "--migrated")] or sorted(glob.glob(os.path.join(ROOT, "tests/fixtures/rules/**/*.json"), recursive=True))
+    today = "--today" in sys.argv
+    migrated = "--migrated" in sys.argv or today
+    paths = [a for a in sys.argv[3:] if a not in ("--mark", "--captured", "--migrated", "--today")] or sorted(glob.glob(os.path.join(ROOT, "tests/fixtures/rules/**/*.json"), recursive=True))
     failed = 0
     skipped = 0
     t0 = time.time()
     for p in paths:
         fx = json.load(open(p), parse_float=Decimal)
-        # "runs_on": "captured" = today's production only (a fault the pending
-        # migrations fix); "migrated" = only after them; absent = both.
-        # "retired": a fault fixed on production, kept as history, never run.
-        if fx.get("runs_on", "both") in ("retired", "migrated" if not migrated else "captured"):
+        why = not_here(fx, p, today, migrated)
+        if why:
+            print(f"SKIP {fx['id']}: {why}")
             skipped += 1
             continue
         payload = json.dumps(json.load(open(p)))
@@ -158,8 +186,8 @@ def main():
             if new != raw:
                 open(p, "w").write(new)
     ran = len(paths) - skipped
-    print(f"{ran - failed}/{ran} passed ({skipped} skipped: other mode) in {time.time() - t0:.2f}s"
-          f" [{'production today + pending migrations' if migrated else 'production today (captured + applied)'}]")
+    print(f"{ran - failed}/{ran} passed ({skipped} not run, each named above with its reason) in {time.time() - t0:.2f}s"
+          f" [{'every migration in the repo' if today else 'production of 6 Dec 2026' + (' + its pending migrations' if migrated else '')}]")
     sys.exit(1 if failed else 0)
 
 

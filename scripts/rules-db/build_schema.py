@@ -15,6 +15,12 @@ REF = os.path.join(ROOT, "supabase", "reference")
 # The bodies of 2026-12-05 that the reference has replaced since: the files of
 # applied-migrations.txt refuse any other, and the fixtures were recorded on them.
 CAPTURED = os.path.join(ROOT, "scripts", "rules-db", "as_captured")
+# Functions made by a migration since then: applied-migrations.txt and
+# pending-migrations.txt create them here, so they are not there before. (The body of
+# reconcile_vehicle_route before 20270218 is not in the repo as production had it.)
+LATER = {"gl_input_gst_account", "gl_post_sales_return_row", "ledger_account_provision",
+         "purchase_line_input_gst", "purchase_paid_at_counter", "sale_void_for_books",
+         "reconcile_vehicle_route"}
 
 # Everything here differs from production. Keep the list honest.
 STUBS = [
@@ -81,10 +87,14 @@ def main():
     out += fks
     fdir = os.path.join(REF, "prod-functions")
     files = sorted(f for f in os.listdir(fdir) if f.endswith(".sql"))
-    # SQL-language bodies are checked at CREATE time, so tables come first;
-    # plpgsql bodies are not, so order among functions does not matter.
+    if os.path.isdir(CAPTURED):
+        files = [f for f in files if f[:-4] not in LATER]
+    # SQL-language bodies are checked at CREATE time, and one may call a function
+    # whose file comes later: the check is off while they load.
+    out.append("SET check_function_bodies = off;")
     for f in files:
         out.append(f"-- {f}\n" + open(os.path.join(CAPTURED if os.path.exists(os.path.join(CAPTURED, f)) else fdir, f)).read().rstrip("\n") + ";")
+    out.append("RESET check_function_bodies;")
     out += late_defaults
     captured = {f[:-4] for f in files}
     for name, t in tables.items():
