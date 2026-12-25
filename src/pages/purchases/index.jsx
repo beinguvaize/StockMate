@@ -329,6 +329,8 @@ const PurchasesPage = () => {
         console.error('[purchase] a line did not join its bill:', joinErr);
         addNotification(`The item is saved, but it may show on the Purchases list as a bill of its own (${joinErr.message || joinErr}).`, 'error', 0);
       }
+      // The list was read before the join, and would show the line apart.
+      refetchPurchases?.();
     }
     // A bill saved in parts: "Paid now" is settled once, against what was
     // really booked, when every line is in. On the server, as Edit bill does it.
