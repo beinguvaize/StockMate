@@ -19,8 +19,9 @@ import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
-import { classifyWrite, mayHaveCommitted, withStatus } from '../../lib/serverReach';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
+import { billPayloads, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -268,63 +269,37 @@ const PurchasesPage = () => {
   };
 
   // ── Multi-item purchase save ─────────────────────────────────────────────────
-  const handleSaveMultiPurchase = async ({ header, items, priceUpdates = [] }) => {
+  // items: the lines to save now. One with `again` is a payload that had no
+  // clear answer; it goes out as it was. kept: what this bill's earlier Save
+  // left saved or unanswered; waiting: one of those is still in this computer's
+  // queue. The result says it line by line, by item.key.
+  const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = false, priceUpdates = [] }) => {
     setAddLoading(true);
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
+    const { supabase } = await import('../../lib/supabase');
     let failed = 0;
     let unsure = 0;     // no answer, or only the gateway's: may have saved
     let firstError = '';
     const expiryMissed = [];
+    const results = [];
 
-    // A part payment has to be spread across the bill's lines, because each
-    // product becomes its own purchases row. Fill the lines in order until the
-    // money runs out, rather than pro-rating: it keeps every figure a whole
-    // rupee and leaves a clear boundary between what is settled and what is not.
-    const billTotal = items.reduce((s2, i) => s2 + (Number(i.total_amount) || 0), 0);
-    const paidNow   = parseFloat(header.paid_now);
-    const partial   = Number.isFinite(paidNow) && paidNow > 0 && paidNow < billTotal - 0.005;
-    let paidLeft    = partial ? paidNow : 0;
+    const fresh = billPayloads({
+      header, items: items.filter((i) => !i.again), kept,
+      base: { supplier_name: supplierName, userId: currentUser?.id }, newId: () => generateRef('PUR'),
+    });
 
     for (const item of items) {
-      // Blank field: the payment type decides, exactly as before.
-      let linePaid;
-      if (partial) {
-        linePaid = Math.min(paidLeft, Number(item.total_amount) || 0);
-        paidLeft = Math.round((paidLeft - linePaid) * 100) / 100;
-      }
-      const payload = {
-        id:                generateRef('PUR'),
-        linked_product_id: item.linked_product_id,
-        supplier_id:       header.supplier_id,
-        supplier_name:     supplierName,
-        quantity:          item.quantity,
-        unit_cost:         item.unit_price,
-        total_amount:      item.total_amount,
-        // Part-paid means credit terms with money down. Marking it CASH would
-        // keep it out of payables and out of reach of the supplier's Pay flow.
-        payment_type:      partial ? 'CREDIT' : header.payment_type,
-        paid_amount:       partial ? linePaid : undefined,
-        date:              header.date,
-        notes:             header.notes,
-        bill_no:           header.bill_no || null,
-        userId:            currentUser?.id,
-        locationId:        header.location_id || null,
-        // The line's GST (computePurchaseLineTax). Sent only when the
-        // database stores it; see usePurchases.taxColumns.
-        taxParams:         item.taxParams || undefined,
-        // Price choice + round off (20270163); dropped by usePurchases
-        // unless the server has it.
-        billGst:           item.billGst || undefined,
-      };
-      const { error, queued } = await addPurchase(payload);
+      const payload = item.again || fresh.shift();
+      const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
+      results.push({ key: item.key, state, payload, queued: !!queued });
       if (queued && item.expiry_date) expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
-      if (error) {
+      if (state !== 'saved') {
         // Surface the real reason — swallowing it turned a hard DB error
         // ("function is not unique") into a bare "N item(s) failed to save".
         console.error('[purchase] save failed for', item.linked_product_id, error);
-        if (!firstError) firstError = error.message || String(error);
+        if (!firstError) firstError = error?.message || String(error);
         failed++;
-        if (mayHaveCommitted(error)) unsure++;
+        if (state === 'unsure') unsure++;
         continue;
       }
       // Expiry: process_purchase has already created this line's batch. Stamp
@@ -332,7 +307,6 @@ const PurchasesPage = () => {
       // same stock -- 13 purchases at one shop held 134 units in batches for
       // 67 bought, which skews FIFO cost and the average cost.
       if (item.expiry_date && !queued) {
-        const { supabase } = await import('../../lib/supabase');
         // Time-limited: a supabase-js call can wait on the auth session with
         // no fetch started, so nothing else bounds it (see usePurchases.add).
         const { error: expErr, count } = await withTimeLimit(supabase.from('product_batches')
@@ -342,6 +316,41 @@ const PurchasesPage = () => {
         if (expErr || !count) {
           console.error('[purchase] expiry not recorded for', payload.id, expErr);
           expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
+        }
+      }
+    }
+    // A line of a later Save goes on the bill the first one made.
+    const savedNow = results.filter((r) => r.state === 'saved' && !r.queued).map((r) => r.payload);
+    const savedBefore = kept.filter((p) => !items.some((i) => i.again === p));
+    if (kept.length && savedNow.length) {
+      const joinErr = await joinFirstBill([...savedBefore, ...savedNow], { client: supabase, tenantId: currentTenantId });
+      if (joinErr) {
+        console.error('[purchase] a line did not join its bill:', joinErr);
+        addNotification(`The item is saved, but it may show on the Purchases list as a bill of its own (${joinErr.message || joinErr}).`, 'error', 0);
+      }
+    }
+    // A bill saved in parts: "Paid now" is settled once, against what was
+    // really booked, when every line is in. On the server, as Edit bill does it.
+    const slices = failed === 0 && kept.length
+      ? unplacedPayment([...savedBefore, ...results.map((r) => r.payload)], header) : [];
+    if (slices.length) {
+      const amount = Math.round(slices.reduce((t, x) => t + x.amount, 0) * 100) / 100;
+      if ((waiting || results.some((r) => r.queued)) && !isElectron()) {
+        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: the bill is still waiting to be sent. When it is on the server, open the bill and record the payment there.`, 'error', 0);
+      } else {
+        let done = 0;
+        for (const sl of slices) {
+          // No answer is not a no: never sent a second time from here.
+          const { error } = await payPurchase({ supplierId: header.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: 'CASH', date: header.date })
+            .catch((err) => ({ error: err }));
+          if (error) {
+            console.error('[purchase] the rest of "Paid now" failed after', done, error);
+            const f = billPaymentFailure(error, { done, amount });
+            if (f.maySaved) refetchPurchases?.();
+            addNotification(f.text, 'error', 0);
+            break;
+          }
+          done = Math.round((done + sl.amount) * 100) / 100;
         }
       }
     }
@@ -373,17 +382,17 @@ const PurchasesPage = () => {
       const many = expiryMissed.length > 1;
       addNotification(`Purchase saved, but the expiry date was not recorded for ${expiryMissed.join(', ')}. ${many ? 'These batches' : 'This batch'} will show no expiry; keep a note of the ${many ? 'dates' : 'date'}.`, 'error', 0); // stays until closed
     }
+    const onServer = kept.length - items.filter((i) => i.again).length + items.length - failed;
     if (unsure > 0) {
-      // A new purchase id is made on every Save, so saving again after a
-      // line that may have gone through could book it twice: check first.
       refetchPurchases?.();
       alert(`${unsure} item(s) could not be confirmed: the server did not answer, so they may have been saved.`
         + (failed > unsure ? ` ${failed - unsure} more were refused.` : '')
         + `${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + '\n\nCheck the Purchases list before saving again, or the bill may be booked twice.'
+        + '\n\nPress Save again on this page: an item that was saved is not booked twice. If you leave this page, check the Purchases list before entering the bill again.'
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (failed > 0) {
       alert(`${failed} item(s) failed to save.${firstError ? `\n\nReason: ${firstError}` : ''}`
+        + (onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved". Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
       alert(`The purchase is saved, but these selling prices were not updated:\n\n${priceFailed.join('\n')}`);
@@ -395,7 +404,7 @@ const PurchasesPage = () => {
       // Let the Save button's "Saved" tick be seen before the dialog closes.
       setTimeout(() => setShowAddModal(false), 700);
     }
-    return { ok: failed === 0 };
+    return { ok: failed === 0, lines: results };
   };
 
   // Duplicate → create a brand-new purchase from a prefilled single form.
