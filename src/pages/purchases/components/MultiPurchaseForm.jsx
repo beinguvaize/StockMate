@@ -271,6 +271,14 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   // The products a code means, by the till's rule: none, one or several.
   const catalog = useMemo(() => buildCatalogIndex(products), [products]);
 
+  // What an earlier Save of this bill left: line key -> { state, payload }.
+  // 'saved' is done; 'unsure' had no clear answer and goes out again as it was.
+  // Both are locked, and so is what the lines of a bill share (supplier, date,
+  // payment): the other lines must join the same bill.
+  const [kept, setKept] = useState(() => new Map());
+  const begun = kept.size > 0;
+  const chosenPrices = useRef(new Map()); // product id -> its new selling price, until the whole bill is in
+
   // ── Line helpers ─────────────────────────────────────────────────────────────
   const patchLine = (key, patch) => setLines(prev => prev.map(l => l._key !== key ? l : { ...l, ...patch }));
 
@@ -364,9 +372,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const lineTax = (l) => computePurchaseLineTax({
     amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null, business: business || {}, supplierGstin, inclusive: basis,
   });
-  const billFor = (ls) => buildPurchaseBill({
+  const billFor = (ls, withRoundOff = true) => buildPurchaseBill({
     lines: ls.map((l) => ({ amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null })),
-    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? roundOff : 0,
+    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn && withRoundOff ? roundOff : 0,
     serverReady, taxColumns: taxEnabled,
   });
   const shownLines = lines.filter((l) => l.linked_product_id && parseFloat(l.total_amount) > 0);
@@ -416,7 +424,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     const valid = validLines();
     if (!valid.length) return;
     if (roundOffMsg) return;
-    const flagged = priceCheck(valid.map(l => ({ ...costLine(l), key: l._key })), purchases, products);
+    const flagged = priceCheck(valid.filter(l => !kept.has(l._key)).map(l => ({ ...costLine(l), key: l._key })), purchases, products);
     if (flagged.length) { setPriceFlags(flagged); return; }
     proceed(valid);
   };
@@ -433,7 +441,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const proceed = (valid) => {
-    const changes = priceChanges(valid.map(costLine), products);
+    const changes = priceChanges(valid.filter(l => !kept.has(l._key)).map(costLine), products);
     if (changes.length) { setReview(changes); return; }
     save(valid, []);
   };
@@ -442,20 +450,34 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     const priceUpdates = (review || [])
       .map(c => ({ productId: c.productId, name: c.name, sellingPrice: parseFloat(newPrices[c.productId]) }))
       .filter(u => u.sellingPrice > 0 && Math.abs(u.sellingPrice - (review.find(c => c.productId === u.productId)?.sellingPrice || 0)) >= 0.005);
+    for (const c of review || []) chosenPrices.current.delete(c.productId);
     save(validLines(), priceUpdates);
   };
 
   const saveState = useSaveStatus();
-  const save = async (valid, priceUpdates) => {
+  const save = async (valid, chosen) => {
     saveState.start();
     let res;
+    for (const u of chosen) chosenPrices.current.set(u.productId, u);
+    const priceUpdates = [...chosenPrices.current.values()].filter(u => valid.some(l => l.linked_product_id === u.productId));
+    const before = valid.map(l => kept.get(l._key)).filter(Boolean).map(k => k.payload);
+    const rest = valid.filter(l => !kept.has(l._key));
     const built = billFor(valid);
     shadowPurchase(business?.tenant_id, { lines: valid, gstOn, pricesIncludeGst, roundOff, serverReady }, built);
+    // The round off is in one line only: not again if that line has gone out.
+    const roundOffSent = before.some(p => Number(p.billGst?.p_round_off));
+    const toSend = begun ? billFor(rest, !roundOffSent) : built;
+    if (begun && !rest.length && built.roundOff && !roundOffSent) {
+      alert('The round off was on an item that is no longer on this bill, so it is not recorded.');
+    }
     try { res = await onSave({
       priceUpdates,
       header,
-      items: valid.map((l, i) => {
-        const b = built.lines[i];
+      kept: before,
+      items: [...valid.filter(l => kept.get(l._key)?.state === 'unsure').map(l => ({
+        key: l._key, again: kept.get(l._key).payload, linked_product_id: l.linked_product_id, expiry_date: l.expiry_date || null,
+      })), ...rest.map((l, i) => {
+        const b = toSend.lines[i];
         // What the supplier is owed for this line: with GST once the server
         // has 20270163 (plus the round off on the one line carrying it), the
         // typed amount otherwise.
@@ -469,6 +491,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           qty = qty * conv;
         }
         return {
+          key:               l._key,
           linked_product_id: l.linked_product_id,
           quantity:          qty,
           // Informational: the server derives the stock cost itself.
@@ -484,8 +507,16 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             p_round_off: b.params.p_round_off,
           } : undefined,
         };
-      }),
+      })],
     }); } catch (e) { saveState.fail(); throw e; }
+    if (res?.lines) {
+      const next = new Map(kept);
+      for (const { key, state, payload } of res.lines) {
+        if (state === 'refused') next.delete(key); else next.set(key, { state, payload });
+      }
+      setKept(next);
+      if (!res.ok) setReview(null);   // the lines say which are saved
+    }
     // Mirrors the real outcome only: handleSaveMultiPurchase reports ok.
     if (res && res.ok === false) saveState.fail(); else if (res && res.ok) saveState.ok(); else saveState.fail();
   };
@@ -502,6 +533,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
   const supplierName = suppliers.find((x) => x.id === header.supplier_id)?.name || '';
   const productCount = lines.filter(l => l.linked_product_id).length;
+  const left = lines.filter(l => l.linked_product_id && kept.get(l._key)?.state !== 'saved').length;
   const paidTyped = parseFloat(header.paid_now);
   const PAY_OPTIONS = [
     { value: 'CASH', title: 'Cash', hint: 'Paid now, from the cash drawer', icon: Banknote },
@@ -537,7 +569,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           {/* ── 1 Details ───────────────────────────────────────────────── */}
           <div className={`${card} m-rise`} style={{ '--i': 1 }}>
             <h3 className="flex items-center font-tight text-[15px] font-semibold">{stepNo(1)}Details</h3>
-            <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr_1fr]">
+            <fieldset disabled={begun} className="mt-3.5 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr_1fr]">
               <div>
                 <label htmlFor="pf-supplier" className={lbl}>Supplier <span aria-hidden="true">*</span></label>
                 <select id="pf-supplier" required aria-required="true" className={field}
@@ -581,7 +613,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   placeholder="Remarks" aria-label="Notes" value={header.notes}
                   onChange={e => setHeader(h => ({ ...h, notes: e.target.value }))} />
               </div>
-            </div>
+            </fieldset>
+            {begun && <p className="mt-2.5 text-[12px] text-mute">Part of this bill is saved, so its details and payment stay as they are.</p>}
           </div>
 
           {/* ── 2 Items ─────────────────────────────────────────────────── */}
@@ -616,8 +649,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                     const showExpiry = expiryOpen.has(line._key);
                     const last = idx === lines.length - 1;
 
+                    const done = kept.get(line._key)?.state;
                     return (
-                      <div key={line._key} className={`${GRID} items-start py-2.5 ${last ? '' : 'border-b border-sep'}`}>
+                      <fieldset key={line._key} disabled={!!done} className={`${GRID} min-w-0 items-start py-2.5 ${last ? '' : 'border-b border-sep'}`}>
 
                         {/* Barcode */}
                         <div>
@@ -663,6 +697,11 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           {line.barcodeStatus === 'several' && (
                             <SharedCode hits={findByCode(catalog, line.barcodeInput)}
                               onChoose={(id) => updateLine(line._key, { linked_product_id: id, barcodeStatus: 'found' })} />
+                          )}
+                          {done && (
+                            <span data-testid="line-state" className={`${sub} font-semibold ${done === 'saved' ? '!text-good-text' : '!text-amber-text'}`}>
+                              {done === 'saved' ? 'Saved' : 'Not confirmed. Press Save again'}
+                            </span>
                           )}
                           {(product || line.expiry_date || showExpiry) && (
                             <span className={sub}>
@@ -772,7 +811,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           className="m-press grid h-[34px] place-items-center rounded-lg text-mute hover:text-bad-text disabled:opacity-30">
                           <Trash2 size={14} />
                         </button>
-                      </div>
+                      </fieldset>
                     );
                   })}
                 </div>
@@ -800,11 +839,14 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           </span>
 
           {gstOn && (
-            <GstCheckBlock bill={bill} supplierHasGstin={!!bill.supplier.valid}
-              roundOff={serverReady ? roundOff : null} onRoundOff={setRoundOff} roundOffMsg={roundOffMsg} />
+            <fieldset disabled={begun} className="min-w-0">
+              <GstCheckBlock bill={bill} supplierHasGstin={!!bill.supplier.valid}
+                roundOff={serverReady ? roundOff : null} onRoundOff={setRoundOff} roundOffMsg={roundOffMsg} />
+            </fieldset>
           )}
 
           <div className="mb-2 mt-[18px] flex items-center font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">{stepNo(3, true)}Payment</div>
+          <fieldset disabled={begun} className="min-w-0">
           <div role="radiogroup" aria-label="Payment type" className="flex flex-col gap-1.5">
             {PAY_OPTIONS.map((o) => {
               const on = header.payment_type === o.value;
@@ -831,6 +873,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             placeholder={header.payment_type === 'CREDIT' ? 'Nothing paid yet' : grandTotal.toFixed(2)}
             value={header.paid_now}
             onChange={e => setHeader(h => ({ ...h, paid_now: e.target.value }))} />
+          </fieldset>
 
           {(!gstOn || paidTyped > 0) && <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
             {!gstOn && (
@@ -860,7 +903,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             variant="amber"
             size="lg"
             status={saveState.status}
-            idleLabel={`Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ${billTotalLabel(grandTotal)}` : ''}`}
+            idleLabel={begun
+              ? (left ? `Save the other ${left} item${left !== 1 ? 's' : ''}` : 'Finish')
+              : `Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ${billTotalLabel(grandTotal)}` : ''}`}
             disabled={loading || !!roundOffMsg || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
