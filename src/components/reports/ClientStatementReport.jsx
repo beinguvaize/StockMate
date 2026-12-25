@@ -63,7 +63,7 @@ const ClientStatementReport = () => {
   const { currentTenantId } = useTenant();
   const [taken, setTaken] = useState({ of: null, rows: [], error: null });
   useEffect(() => {
-    if (!clientId || sLoading || rdErr2) return undefined;
+    if (!clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
     let here = true;
     readSaleReceipts(supabase, currentTenantId, sales.map((s) => s.id))
       .then((rows) => { if (here) setTaken({ of: sales, rows, error: null }); })
@@ -75,7 +75,9 @@ const ClientStatementReport = () => {
   }, [clientId, currentTenantId, sales, sLoading, rdErr2]);
   const rdErr7 = taken.of === sales ? taken.error : null;
 
-  const loading = cLoading || (!!clientId && (sLoading || iLoading || pLoading || rLoading || fLoading || taken.of !== sales));
+  // Rows of the customer chosen before are never this one's.
+  const ofAnother = sales.some((s) => s.shopId !== clientId) || [invoices, payments, salesReturns, refunds].some((rows) => rows.some((r) => r.client_id !== clientId));
+  const loading = cLoading || (!!clientId && (ofAnother || sLoading || iLoading || pLoading || rLoading || fLoading || taken.of !== sales));
 
   const applyPreset = (id) => {
     setPreset(id);
@@ -102,8 +104,8 @@ const ClientStatementReport = () => {
   // (lib/clientStatement, lib/clientView), up to the period's last day.
   const account = useMemo(() => ({
     client: selectedClient, sales, invoices, salesReturns, refunds, saleReceipts: taken.rows,
-    paymentHistory: payments.filter((p) => p.client_id === clientId),
-  }), [selectedClient, sales, invoices, salesReturns, refunds, taken, payments, clientId]);
+    paymentHistory: payments,
+  }), [selectedClient, sales, invoices, salesReturns, refunds, taken, payments]);
   const allRows = useMemo(() => buildClientStatement({ ...account, includeSettled: true }), [account]);
   const win = useMemo(() => ledgerWindow(allRows, range.start, range.end), [allRows, range]);
   const ledgerRows = useMemo(() => [
@@ -150,7 +152,7 @@ const ClientStatementReport = () => {
         setCustomStart={setCustomStart}
         setCustomEnd={setCustomEnd}
         onApplyCustom={applyCustom}
-        onExport={exportCSV}
+        onExport={statementRead ? exportCSV : undefined}
         exportLabel="Export CSV"
       />
 
@@ -222,7 +224,7 @@ const ClientStatementReport = () => {
           {/* Ledger Table */}
           <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible">
             <div className="px-4 pt-3.5 pb-3 border-b border-line flex items-center justify-between">
-              <SectionHead title={`${selectedClient.name} — Ledger`} sub={`${win.inRange.length} entries`} />
+              <SectionHead title={`${selectedClient.name} — Ledger`} sub={loading ? 'Reading the account' : `${win.inRange.length} entries`} />
             </div>
 
             {loading ? (

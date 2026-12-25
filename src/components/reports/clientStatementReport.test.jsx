@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import accounts from './__fixtures__/customerAccounts.json';
 
 /** The report follows the customer's account: every balance is the one the server keeps. */
-const asked = vi.hoisted(() => ({ reads: [], receipts: [], shadow: [], range: null, fail: null, csv: null }));
+const asked = vi.hoisted(() => ({ reads: [], receipts: [], shadow: [], range: null, fail: null, slow: null, of: null, csv: null }));
 const rowsOf = vi.hoisted(() => new Map());
 vi.mock('./useReportData', () => ({ default: ({ table, filters = {}, nullFilters = {} }) => {
   asked.reads.push([table, filters, nullFilters]);
@@ -13,12 +13,13 @@ vi.mock('./useReportData', () => ({ default: ({ table, filters = {}, nullFilters
     const all = table === 'clients' ? accounts.customers.map((c) => ({ id: c.id, name: `Customer ${c.id}` })) : accounts[table];
     rowsOf.set(key, all.filter((r) => Object.entries(filters).every(([k, v]) => r[k] === v)));
   }
-  return { data: rowsOf.get(key), loading: false, error: asked.fail === table ? 'no answer' : null, refetch: () => {} };
+  return { data: asked.of?.[table] || rowsOf.get(key), loading: asked.slow === table, error: asked.fail === table ? 'no answer' : null, refetch: () => {} };
 } }));
 vi.mock('./reportUtils', async (real) => ({ ...(await real()), presetRange: () => asked.range }));
 vi.mock('../../lib/supabase', () => ({ supabase: {} }));
 vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async (_c, _t, ids) => {
   asked.receipts.push(ids);
+  if (asked.slow === 'cash book') await new Promise(() => {});
   if (asked.fail === 'cash book') throw new Error('no answer');
   return accounts.account_transactions.filter((a) => ids.includes(a.ref_id));
 } }));
@@ -131,6 +132,22 @@ describe('what it reads', () => {
     asked.fail = table;
     try { expect((await open('C13', ALL)).text).toContain('could not load'); } finally { asked.fail = null; }
     expect(asked.shadow).toEqual([]);
+  });
+
+  const nothingShown = async () => {
+    const { rows, text, closing } = await open('C13', ALL);
+    expect([rows, closing, asked.shadow]).toEqual([[], null, []]);
+    expect(text).toContain('Reading the account');
+    expect(text).not.toMatch(/₹|Export CSV|No data/);
+  };
+  it.each(['sales', 'invoices', 'client_payments', 'sales_returns', 'client_refunds', 'cash book'])('no figure, and nothing to export, while %s is still being read', async (table) => {
+    asked.slow = table;
+    try { await nothingShown(); } finally { asked.slow = null; }
+  });
+
+  it.each(['sales', 'invoices', 'client_payments', 'sales_returns', 'client_refunds'])('nor while the %s are still the last customer\'s', async (table) => {
+    asked.of = { [table]: accounts[table].filter((r) => (r.shopId || r.client_id) !== 'C13') };
+    try { await nothingShown(); } finally { asked.of = null; }
   });
 
   it('the second opinion is asked about the account from the first day on', async () => {
