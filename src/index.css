@@ -1418,6 +1418,15 @@ body {
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+    /* no round corner with the grey of the app behind it */
+    border-radius: 0 !important;
+    background: #fff !important;
+  }
+
+  /* a figure is never cut short on paper */
+  .client-statement-print .truncate {
+    overflow: visible !important;
+    font-size: 17px !important;
   }
 
   /* --- Supplier ledger: print as a statement of account ---
