@@ -4,11 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
-import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart' show supabase;
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/errors/bl_error_card.dart';
+import 'package:mobile_app/core/errors/error_capture.dart';
+import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/cash_collection/data/collect_client_payment.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -287,14 +288,15 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       if (out.answer == SettleAnswer.notRecorded) {
         // Another payment already used this id: this money is NOT in the
         // books. Stay on this client; the next try gets a new id.
-        if (mounted) {
-          setState(() => _saving = false);
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text(kSettleNotRecorded),
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 8),
-          ));
-        }
+        await _tellFailure(
+          'settle_client_payment answered duplicate for an id this phone had not sent',
+          StackTrace.current,
+          client: client,
+          tenantId: tenantCtx.tenantId,
+          result: ErrorResult(errorCodeInfo('DB-06'),
+              outcome: ErrorOutcome.notSaved, serverReason: kSettleNotRecorded),
+          message: kSettleNotRecorded,
+        );
         return;
       }
 
@@ -324,22 +326,35 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         setState(() => _saving = false);
         _advance();
       }
-    } catch (e) {
-      debugPrint('[cash collection] payment failed: $e');
-      if (mounted) {
-        setState(() => _saving = false);
-        // A refusal is the server's answer: nothing saved, and it says why.
-        // Anything else may have saved, so it is never called "not saved".
-        final refused = classifyFailure(e) == FailureKind.refused;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(refused
-              ? 'Payment not saved: ${e is PostgrestException ? e.message : e}'
-              : 'May have saved. Check Payment History before trying again. ($e)'),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 8),
-        ));
-      }
+    } catch (e, st) {
+      await _tellFailure(e, st, client: client, tenantId: tenantCtx.tenantId);
     }
+  }
+
+  /// A payment that did not go through, or may have: said on a card that stays
+  /// until it is closed, and logged under the reference on it. The amount stays
+  /// on the screen; nothing is sent again by itself.
+  Future<void> _tellFailure(
+    Object error,
+    StackTrace stack, {
+    required CollectableClient client,
+    required String tenantId,
+    ErrorResult? result,
+    String? message,
+  }) async {
+    final report = await captureError(error, stack,
+        screen: 'Cash Collection',
+        action: 'Record payment',
+        tenantId: tenantId,
+        userId: supabase.auth.currentUser?.id,
+        result: result);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    await showErrorCardDialog(context,
+        report: report,
+        message: message ??
+            plainMessage(report.result,
+                noun: 'payment', checkWhere: "${client.name}'s payments"));
   }
 
   static Widget _line(String label, String value, {Color color = Bl.ink}) =>
