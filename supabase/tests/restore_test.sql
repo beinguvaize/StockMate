@@ -5,13 +5,21 @@
 -- functions the app calls, as the shop's owner:
 --
 --   1. INVARIANT  every trigger that fires on INSERT or DELETE of a shop table
---                 is guarded by is_restoring() or deliberately kept. A trigger
---                 added later without a guard fails here.
+--                 stands aside during a restore or is deliberately kept. The
+--                 guard is either is_restoring() or the setting it reads,
+--                 current_setting('app.restoring', true) = 'on'; a comment that
+--                 only mentions one does not count. A trigger added later
+--                 without a guard fails here.
 --   2. ROUND TRIP back up the shop, change it, restore: every shop table must
---                 be byte-identical to before the change.
+--                 be byte-identical to before the change, invoice counters and
+--                 their times included.
 --   3. UNDO       undo the restore: every table must be byte-identical to the
 --                 changed state the restore replaced.
---   4. REFUSALS   a backup missing a table, and a non-owner, are refused.
+--   4. COUNTERS   an invoice number issued after the backup is never issued
+--                 again: a counter keeps the higher number through the restore
+--                 and the undo, and a series born after the backup survives.
+--                 (Series 'RT-...' made here; left out of the md5 above.)
+--   5. REFUSALS   a backup missing a table, and a non-owner, are refused.
 --
 -- "Byte-identical" is an md5 over each table's rows as JSON, in a stable
 -- order, so a re-posted ledger row, a renumbered bill or a duplicate GL
@@ -70,7 +78,8 @@ BEGIN
    WHERE cl.relname IN (SELECT table_name FROM public.shop_backup_tables())
      AND NOT t.tgisinternal
      AND (t.tgtype & 4 = 4 OR t.tgtype & 8 = 8)
-     AND position('is_restoring()' in p.prosrc) = 0
+     AND regexp_replace(regexp_replace(p.prosrc, '/\*.*?\*/', '', 'g'), '--[^\n]*', '', 'g')
+         !~ '(is_restoring\(\)|current_setting\(''app\.restoring'', *true\) *= *''on'')'
      -- deliberately kept: the GL balance check (deferred to commit, re-verifies
      -- every restored journal) and the cash book's updated_at filler
      -- (20270122: an older backup has no updated_at; it only fills a NULL)
@@ -86,10 +95,16 @@ BEGIN
 
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner, 'role', 'authenticated')::text, true);
 
+    -- one counter nobody touches (its time is old on purpose, and it is part
+    -- of the fingerprint) and one that moves on after the backup
+    INSERT INTO public.invoice_counters (tenant_id, series, fy, last_number, updated_at)
+    VALUES (v_t, 'REST-SAME', 'ALL', 5, '2026-01-01'), (v_t, 'RT-MOVED', 'ALL', 5, '2026-01-01');
+
     -- fingerprint A: the shop as found
     FOR r IN SELECT * FROM public.shop_backup_tables() LOOP
       EXECUTE format('INSERT INTO _fp SELECT ''A'', %L, md5(COALESCE(string_agg(to_jsonb(t)::text, ''|'' ORDER BY to_jsonb(t)::text), ''''))
-                        FROM public.%I t WHERE tenant_id::text = $1', r.table_name, r.table_name) USING v_t::text;
+                        FROM public.%I t WHERE tenant_id::text = $1 AND COALESCE(to_jsonb(t)->>''series'', '''') NOT LIKE ''RT-%%''',
+                     r.table_name, r.table_name) USING v_t::text;
     END LOOP;
 
     -- the backup, through the public API
@@ -110,10 +125,15 @@ BEGIN
      WHERE id = (SELECT id FROM public.clients WHERE tenant_id = v_t ORDER BY id LIMIT 1);
     INSERT INTO public.expenses (id, tenant_id, category, amount, note, date, payment_method)
     VALUES ('EXP-RESTORE-TEST', v_t, 'Misc', 1.00, 'restore_test', to_char(current_date, 'YYYY-MM-DD'), 'CASH');
+    -- two numbers issued in one series, and a new series with one
+    PERFORM public.next_invoice_number(v_t, 'RT-MOVED', 'ALL');
+    PERFORM public.next_invoice_number(v_t, 'RT-MOVED', 'ALL');
+    PERFORM public.next_invoice_number(v_t, 'RT-NEW', 'ALL');
 
     FOR r IN SELECT * FROM public.shop_backup_tables() LOOP
       EXECUTE format('INSERT INTO _fp SELECT ''B'', %L, md5(COALESCE(string_agg(to_jsonb(t)::text, ''|'' ORDER BY to_jsonb(t)::text), ''''))
-                        FROM public.%I t WHERE tenant_id::text = $1', r.table_name, r.table_name) USING v_t::text;
+                        FROM public.%I t WHERE tenant_id::text = $1 AND COALESCE(to_jsonb(t)->>''series'', '''') NOT LIKE ''RT-%%''',
+                     r.table_name, r.table_name) USING v_t::text;
     END LOOP;
     SELECT count(*) INTO v_diff FROM _fp a JOIN _fp b ON a.tbl = b.tbl WHERE a.tag = 'A' AND b.tag = 'B' AND a.md5 <> b.md5;
     IF v_diff = 0 THEN
@@ -124,7 +144,8 @@ BEGIN
     PERFORM public.restore_apply(v_job);
     FOR r IN SELECT * FROM public.shop_backup_tables() LOOP
       EXECUTE format('INSERT INTO _fp SELECT ''C'', %L, md5(COALESCE(string_agg(to_jsonb(t)::text, ''|'' ORDER BY to_jsonb(t)::text), ''''))
-                        FROM public.%I t WHERE tenant_id::text = $1', r.table_name, r.table_name) USING v_t::text;
+                        FROM public.%I t WHERE tenant_id::text = $1 AND COALESCE(to_jsonb(t)->>''series'', '''') NOT LIKE ''RT-%%''',
+                     r.table_name, r.table_name) USING v_t::text;
     END LOOP;
     SELECT string_agg(c.tbl, ', ') INTO v_bad FROM _fp a JOIN _fp c ON a.tbl = c.tbl
      WHERE a.tag = 'A' AND c.tag = 'C' AND a.md5 <> c.md5;
@@ -135,11 +156,29 @@ BEGIN
              (SELECT count(*) FROM _fp a JOIN _fp c ON a.tbl = c.tbl WHERE a.tag='A' AND c.tag='C' AND a.md5 = c.md5),
              (SELECT count(*) FROM _fp WHERE tag='A'), v_diff));
 
+    -- numbers 6 and 7 went to customers after the backup: next is 8, not 6
+    SELECT string_agg(series || '=' || last_number, ' ' ORDER BY series) INTO v_msg
+      FROM public.invoice_counters WHERE tenant_id = v_t AND series LIKE 'RT-%';
+    IF v_msg IS DISTINCT FROM 'RT-MOVED=7 RT-NEW=1' THEN
+      RAISE EXCEPTION 'restore_test: counters after the restore are %', v_msg;
+    END IF;
+    IF public.next_invoice_number(v_t, 'RT-MOVED', 'ALL') <> 8 THEN
+      RAISE EXCEPTION 'restore_test: the next number after a restore is not 8';
+    END IF;
+
     -- ── 3. undo ────────────────────────────────────────────────────────────
     PERFORM public.restore_undo(v_job);
+    SELECT string_agg(series || '=' || last_number, ' ' ORDER BY series) INTO v_msg
+      FROM public.invoice_counters WHERE tenant_id = v_t AND series LIKE 'RT-%';
+    IF v_msg IS DISTINCT FROM 'RT-MOVED=8 RT-NEW=1' THEN
+      RAISE EXCEPTION 'restore_test: counters after the undo are %', v_msg;
+    END IF;
+    v_msg := NULL;
+    v_ok := v_ok || 'counters|OK: a number issued after the backup is not issued again (restore and undo)'::text;
     FOR r IN SELECT * FROM public.shop_backup_tables() LOOP
       EXECUTE format('INSERT INTO _fp SELECT ''D'', %L, md5(COALESCE(string_agg(to_jsonb(t)::text, ''|'' ORDER BY to_jsonb(t)::text), ''''))
-                        FROM public.%I t WHERE tenant_id::text = $1', r.table_name, r.table_name) USING v_t::text;
+                        FROM public.%I t WHERE tenant_id::text = $1 AND COALESCE(to_jsonb(t)->>''series'', '''') NOT LIKE ''RT-%%''',
+                     r.table_name, r.table_name) USING v_t::text;
     END LOOP;
     SELECT string_agg(d.tbl, ', ') INTO v_bad FROM _fp b JOIN _fp d ON b.tbl = d.tbl
      WHERE b.tag = 'B' AND d.tag = 'D' AND b.md5 <> d.md5;
@@ -148,7 +187,7 @@ BEGIN
     END IF;
     v_ok := v_ok || 'undo|OK: every table back to the state the restore replaced'::text;
 
-    -- ── 4. refusals ────────────────────────────────────────────────────────
+    -- ── 5. refusals ────────────────────────────────────────────────────────
     BEGIN
       v_job := public.restore_begin(v_t, '{"source":"restore_test:missing"}');
       PERFORM public.restore_stage(v_job, 'products', 0, '[]'::jsonb);   -- one table only
@@ -180,10 +219,10 @@ BEGIN
   SELECT split_part(x, '|', 1), split_part(x, '|', 2) FROM unnest(v_ok) AS x;
   IF v_msg IS NOT NULL THEN
     INSERT INTO _restore_test_results (check_name, outcome) VALUES ('FAILED', v_msg);
-  ELSIF cardinality(v_ok) <> 4 THEN
-    -- Every check records itself. Fewer than four means one never ran.
+  ELSIF cardinality(v_ok) <> 5 THEN
+    -- Every check records itself. Fewer than five means one never ran.
     INSERT INTO _restore_test_results (check_name, outcome)
-    VALUES ('FAILED', format('only %s of 4 checks reported', cardinality(v_ok)));
+    VALUES ('FAILED', format('only %s of 5 checks reported', cardinality(v_ok)));
   END IF;
 END $test$;
 
