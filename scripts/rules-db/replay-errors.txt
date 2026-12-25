@@ -80,14 +80,11 @@
 20270186_client_refunds_table: relation "client_refunds" already exists
 20270186_client_refunds_table: trigger "trg_set_updated_at" for relation "client_refunds" already exists
 20270186_client_refunds_table: function "public.backup_status(uuid,text[],integer)" does not exist
-20270192_dispatch_costs_the_bill: dispatch_sale is not production's body; re-anchor 20270192
-20270195_dispatch_blocks_negative_stock: dispatch_sale is not production's body (20270192); re-anchor 20270195
 20270197_record_convert_sale_to_invoice: convert_sale_to_invoice differs from the body recorded on 14 Dec 2026 (md5 eef184ea79fdb222c77d9a1b722da73d); re-record it, nothing changed
 20270201_record_access_and_audit_functions: is_admin differs from the body recorded on 14 Dec 2026 (md5 e928c69095f70afb3d8822654499b8b7); re-record it, nothing changed
 20270204_helpers_need_sign_in: public.plan_rank(text) does not exist; nothing changed
 20270204_helpers_need_sign_in: products.tenant_insert (INSERT) not found; nothing changed
 20270204_helpers_need_sign_in: current_indian_fy(date): anon can still execute
-20270205_definer_functions_fixed_search_path: public.dispatch_sale(text,uuid) differs from the body production had on 15 Dec 2026 (md5 ad58fc72a1082f8911899c40116d8b79); nothing changed
 20270206_cashier_names_follow_sales_rep: get_cashier_names differs from production's body of 15 Dec 2026 (md5 bb823ce9a97abce93124d29ab4656cfb); nothing changed
 20270207_plan_limits_server: relation "public.estimates" does not exist
 20270208_platform_admin_only_by_platform_admin: users does not have the three tenant_* write policies; nothing changed

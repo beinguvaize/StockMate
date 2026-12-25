@@ -30,4 +30,8 @@ if '20270140' in f:
     # the migration's own switch for a copy that lacks some tables: skip what is not here
     assert 'v_strict boolean := true;' in s
     s=s.replace('v_strict boolean := true;','v_strict boolean := false;')
+if '20270192' in f:
+    # it writes dispatch_sale whole; the copy holds the body of 20270131 before it, production held another
+    assert s.count("'16b6b6576abaf6f27c837ba30ac60393'")==1
+    s=s.replace("'16b6b6576abaf6f27c837ba30ac60393'","'ad58fc72a1082f8911899c40116d8b79'")
 print(re.sub(r'^\s*(BEGIN|COMMIT)\s*;','',s,flags=re.M))
