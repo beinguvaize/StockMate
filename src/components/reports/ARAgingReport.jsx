@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import useReportData from './useReportData';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 import PremiumReportView from './PremiumReportView';
 import { ReportTitle, ErrorBlock } from './frame';
 import { AlertTriangle, UserCircle, Phone, Calendar, FileWarning } from 'lucide-react';
@@ -8,6 +10,7 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { AGE_BUCKETS, buildAging } from '../../lib/receivableAging';
+import { shadowAgeing } from '../../lib/rustcore/ageingShadow';
 import { withStatus } from '../../lib/serverReach';
 
 /**
@@ -23,22 +26,32 @@ const ARAgingReport = () => {
   const [unpaid, setUnpaid] = useState([]);
   const [unpaidLoading, setUnpaidLoading] = useState(true);
   const [failure, setFailure] = useState('');
+  const [short, setShort] = useState(null);
 
   const load = useCallback(async () => {
     if (!currentTenantId) return;
     setUnpaidLoading(true);
     setFailure('');
-    const { data, error } = withStatus(await supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }));
+    // One row a bill, and the server answers 1,000 rows a request: page it.
+    const ask = () => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
+    const { data, error, complete } = await fetchAllPages(() => {
+      const q = ask().order('sale_date').order('sale_id');
+      return { range: async (from, to) => withStatus(await q.range(from, to)) };
+    }, { label: 'unpaid bills', ceiling: REPORT_CEILING, part: true });
+    if (!complete && data.length) {
+      setShort(shortMessage('sales', data.length, await countRows((o) => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }, o))));
+    } else setShort(null);
     if (error) {
       console.error('[aging] get_unpaid_sales failed', error);
       setFailure(error.message || 'Could not load what customers owe');
       setUnpaid([]);
     } else {
-      setUnpaid(data || []);
+      setUnpaid(complete ? data : []);
     }
     setUnpaidLoading(false);
   }, [currentTenantId]);
   useEffect(() => { load(); }, [load]);
+  useShortRead(short, load);
 
   const { data: clients, loading: cliLoading, error: clientsError, refetch: refetchClients } = useReportData({
     table: 'clients',
@@ -48,6 +61,12 @@ const ARAgingReport = () => {
 
   const loading = unpaidLoading || cliLoading;
   const aging = useMemo(() => buildAging(unpaid, clients, todayISOInAppTZ()), [unpaid, clients]);
+  // The Rust core's second opinion (lib/rustcore/ageingShadow): shows and changes nothing.
+  const agingRead = !loading && !failure && !clientsError;
+  useEffect(() => {
+    if (agingRead) shadowAgeing(currentTenantId, unpaid, clients, todayISOInAppTZ(), aging);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agingRead, aging]);
 
   // Neutral on purpose: bills have no due dates, so nothing here is known to be
   // late, and red or green would claim otherwise. Size and weight carry it.

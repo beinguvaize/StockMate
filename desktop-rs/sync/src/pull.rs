@@ -44,6 +44,8 @@ pub enum PullError {
     Auth(String),
     /// No answer, or a server error: try again next round.
     Transport(String),
+    /// This PC's disk is full: nothing was written.
+    DiskFull,
     /// Anything else, with the reason.
     Other(String),
 }
@@ -52,6 +54,7 @@ impl std::fmt::Display for PullError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PullError::Auth(m) | PullError::Transport(m) | PullError::Other(m) => write!(f, "{m}"),
+            PullError::DiskFull => write!(f, "the disk of this PC is full"),
         }
     }
 }
@@ -61,19 +64,21 @@ pub struct PullReport {
     /// (table, rows applied)
     pub rows: Vec<(String, usize)>,
     /// Tables that could not be read this round, with the server's reason.
+    /// As `faults::part` says it, for the log.
     pub skipped: Vec<String>,
     pub server_now: Option<i64>,
 }
 
-fn answer(reply: Reply) -> Result<Value, PullError> {
+pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
-        Reply::Http(200, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
-        Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
+        // 206: PostgREST's word for a page of a counted list
+        Reply::Http(200 | 206, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
+        Reply::Http(401, b) => Err(PullError::Auth(format!("HTTP 401: {}", reason(&b)))),
         Reply::Http(s, b) if s == 408 || s == 429 || s >= 500 => Err(PullError::Transport(format!("HTTP {s}: {}", reason(&b)))),
         Reply::Http(s, b) => {
             let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
             if v["code"].as_str() == Some("PGRST301") {
-                return Err(PullError::Auth(reason(&b)));
+                return Err(PullError::Auth(format!("HTTP {s}: {}", reason(&b))));
             }
             Err(PullError::Other(format!("HTTP {s}: {}", reason(&b))))
         }
@@ -201,16 +206,8 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
     Ok(())
 }
 
-/// Recomputes the till's stock figures: the server's balance at the till's location
-/// minus what this till sold that the server has not booked yet (plus unsent returns,
-/// and voids of sent bills that are not sent yet).
-pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
-    let loc: Option<String> = store
-        .conn()
-        .query_row("SELECT id FROM stock_locations WHERE type = 'WAREHOUSE' AND deleted = 0 ORDER BY created_at ASC, id LIMIT 1", [], |r| r.get(0))
-        .optional()?;
-    store.conn().execute(
-        "WITH pend(pid, q) AS (
+/// `+`: see `outbox::RECHECKS`.
+pub(crate) const STOCK: &str = "WITH pend(pid, q) AS (
             SELECT l.product_id, l.qty_milli FROM bill_lines l JOIN bills b ON b.id = l.bill_id
               JOIN outbox o ON o.op_id = b.id AND o.kind = 'sale'
              WHERE b.status = 'saved' AND o.state <> 'sent'
@@ -218,7 +215,7 @@ pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
             SELECT l.product_id, -l.qty_milli FROM bill_lines l JOIN bills b ON b.id = l.bill_id
               JOIN outbox o ON o.op_id = b.id AND o.kind = 'sale'
               JOIN outbox v ON v.ref_id = b.id AND v.kind = 'void'
-             WHERE b.status = 'void' AND o.state = 'sent' AND v.state <> 'sent'
+             WHERE b.status = 'void' AND +o.state = 'sent' AND v.state <> 'sent'
             UNION ALL
             SELECT bl.product_id, -rl.qty_milli FROM return_lines rl JOIN returns r ON r.id = rl.return_id
               JOIN bill_lines bl ON bl.bill_id = r.bill_id AND bl.line_no = rl.line_no
@@ -230,7 +227,18 @@ pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
            server_stock_milli = COALESCE((SELECT q FROM srv WHERE srv.sid = products.server_id), 0),
            stock_milli = COALESCE((SELECT q FROM srv WHERE srv.sid = products.server_id), 0)
                        - COALESCE((SELECT SUM(q) FROM pend WHERE pend.pid = products.id), 0)
-         WHERE server_id IS NOT NULL",
+         WHERE server_id IS NOT NULL";
+
+/// Recomputes the till's stock figures: the server's balance at the till's location
+/// minus what this till sold that the server has not booked yet (plus unsent returns,
+/// and voids of sent bills that are not sent yet).
+pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
+    let loc: Option<String> = store
+        .conn()
+        .query_row("SELECT id FROM stock_locations WHERE type = 'WAREHOUSE' AND deleted = 0 ORDER BY created_at ASC, id LIMIT 1", [], |r| r.get(0))
+        .optional()?;
+    store.conn().execute(
+        STOCK,
         params![loc],
     )
 }
@@ -331,8 +339,9 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             Ok(n) => rep.rows.push((tbl.to_string(), n)),
             Err(PullError::Auth(m)) => return Err(PullError::Auth(m)),
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),
+            Err(PullError::DiskFull) => return Err(PullError::DiskFull),
             // A table this server does not have (or cannot be read by updated_at): skip it.
-            Err(PullError::Other(m)) => rep.skipped.push(format!("{tbl}: {m}")),
+            Err(PullError::Other(m)) => rep.skipped.push(crate::faults::part(tbl, &m)),
         }
     }
     if stock_changed {
@@ -354,6 +363,7 @@ mod tests {
     /// the network in between. `TILL_RACE_SECS=60` for a long run.
     #[test]
     fn bills_are_never_refused_while_the_server_link_writes_at_full_speed() {
+        let _alone = crate::alone();
         let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
         let dir = std::env::temp_dir().join(format!("till-pull-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -368,6 +378,7 @@ mod tests {
             .map(|i| serde_json::json!({"id": format!("p{i}"), "name": format!("Item {i}"), "sku": format!("S{i}"), "unit": "pcs", "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"}))
             .collect();
         let stop = AtomicBool::new(false);
+        let short = std::sync::atomic::AtomicU64::new(0);
         let (mut times, mut refused, mut writes, mut longest) = (vec![], vec![], 0u64, Duration::ZERO);
         std::thread::scope(|t| {
             let w = t.spawn(|| {
@@ -386,12 +397,15 @@ mod tests {
                         link.set_setting("last_sync_unix", &n.to_string()).unwrap();
                         n += 1;
                     }
+                    short.store(n, Relaxed);
                     link.fold_in_when_long();
                 }
                 (n, longest)
             });
-            let end = Instant::now() + Duration::from_secs(secs);
-            while Instant::now() < end {
+            // on a slow PC one round of the link can take all of the time: then longer, until
+            // there was something to wait for, but not for ever
+            let began = Instant::now();
+            while began.elapsed().as_secs() < secs || ((short.load(Relaxed) <= 200 || times.len() <= 20) && began.elapsed().as_secs() < 60) {
                 let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
                 let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
                 let total = b.totals().total;
@@ -412,6 +426,8 @@ mod tests {
             times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]
         );
         assert_eq!(refused, Vec::<String>::new());
+        // on Windows runners the longest was 0.5 s
+        assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
         assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
         // The cashier's search, on the connection that was open all the time, finds what a new
         // one finds.

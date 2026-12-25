@@ -14,7 +14,6 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: (m, 
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹', name: 'Sample Shop' } }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ inventoryLocations: state.stores }) }));
-vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [], addTxn: async () => ({ error: null }) }), accountForMethod: () => null }));
 vi.mock('../hooks/useDayBookData', () => ({ useDayBookData: () => state.data }));
 
 globalThis.React = React;
@@ -28,7 +27,7 @@ const data = (over = {}) => {
     expenses: [{ id: 'e1', date: today, amount: 340, payment_method: 'CASH', category: 'Tea and snacks', created_at: `${today}T18:55:00+05:30` }],
     clientPayments: [], purchases: [], supplierPayments: [],
     saleReceipts: [{ id: 't1', date: today, direction: 'IN', amount: 1240, mode: 'CASH', ref_type: 'SALE' }],
-    dayBook, loading: false, refetch() {}, updateDayBook: async () => ({ error: null }),
+    dayBook, loading: false, refetch() {}, saveDayBook: async () => ({ error: null }),
     getDayBookForDate: (d) => dayBook.find((r) => r.date === d),
     getPrevDayBook: () => null,
     ...over,
@@ -50,6 +49,29 @@ describe('Day Book page', () => {
     expect(out).toContain('Close &amp; Lock Day');
     expect(out).toContain('Bank Reconciliation');
     expect(out).not.toContain('Opening not set');
+  });
+
+  it('says "Voided" on the line of a voided bill that still has cash in the book', () => {
+    expect(html()).not.toContain('Voided');
+    const base = data();
+    state.data = data({
+      sales: [{ ...base.sales[0], paymentStatus: 'VOIDED' }],
+      saleReceipts: [{ ...base.saleReceipts[0], ref_id: 's1' }],
+    });
+    const out = html();
+    expect(out).toContain('Voided');
+    expect(out).toContain('+₹1,240.00');
+  });
+
+  it('a day that could not be read says so and cannot be closed', () => {
+    const dayBook = [{ id: 'DB-1', date: today, opening_balance: 1000 }];
+    state.data = data({ dayBook, unread: true, sales: [], expenses: [], saleReceipts: [] });
+    const out = html();
+    expect(out).toContain('Could not read this day');
+    expect(out).toContain('Try again');
+    expect(out).not.toContain('Close &amp; Lock Day');
+    expect(out).not.toContain('Save Opening Balance');
+    expect(out).toMatch(/disabled=""[^>]*>(<svg.*?<\/svg>)? ?Report</);
   });
 
   it('marks a day nobody opened', () => {

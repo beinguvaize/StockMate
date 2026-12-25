@@ -6,6 +6,7 @@ import { Seg } from '../documents/DocParts';
 import { Skeleton } from '../ui/States';
 import { cn } from '../../lib/utils';
 import { usePayRunPreview } from '../../hooks/usePayRunPreview';
+import { usePayRunCheck } from '../../hooks/usePayRunCheck';
 import { fetchPayRun, cleanAdjustments } from '../../lib/payRunClient';
 import { payRun, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import {
@@ -29,7 +30,7 @@ const MODES = [['MONTHLY', 'Monthly'], ['WEEKLY', 'Weekly'], ['CUSTOM', 'Custom'
 const ADJ = [['overtime', 'Overtime / extra'], ['commission', 'Commission'], ['bonus', 'Bonus'], ['deductions', 'Deductions']];
 const selCls = 'h-9 min-w-[150px] rounded-[10px] bg-surface px-3 text-[13.5px] text-ink shadow-[inset_0_0_0_1px_var(--color-line)] focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-ink)]';
 
-export default function RunPayrollDialog({ open, onClose, tenantId, initial, today, pendingAttendance = 0, accountFor, processPayroll, onSaved }) {
+export default function RunPayrollDialog({ open, onClose, tenantId, initial, today, pendingAttendance = 0, accountFor, processPayroll, onSaved, employees = [], records = null }) {
   const [mode, setMode] = useState('MONTHLY');
   const [month, setMonth] = useState(today.slice(0, 7));
   const [weekStart, setWeekStart] = useState(mondayOf(today));
@@ -83,6 +84,7 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
     enabled: open && !problem, debounceMs: 300,
   });
   const data = preview.data;
+  usePayRunCheck(tenantId, data?.run || null, { employees, records });
   const items = data?.run?.items || [];
   const held = data?.run?.held || [];
   const total = Number(data?.run?.totalNet || 0);

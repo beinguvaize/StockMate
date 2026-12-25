@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
@@ -41,15 +42,18 @@ final employeesProvider = FutureProvider<List<Employee>>((ref) async {
 /// into one map per line, keyed the way the card already reads it.
 final payrollRecordsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   final ctx = await requireShop(ref, 'payrollRecordsProvider');
-  final res = await supabase.from('payroll')
-      .select()
-      .eq('tenant_id', ctx.tenantId)
-      .isFilter('deleted_at', null)
-      .order('created_at', ascending: false)
-      .limit(200);
+  final res = await readAllRows(
+      'pay runs',
+      (from, to) => supabase.from('payroll')
+          .select()
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false)
+          .order('id')
+          .range(from, to));
 
   final out = <Map<String, dynamic>>[];
-  for (final run in (res as List).cast<Map<String, dynamic>>()) {
+  for (final run in res) {
     // period is either YYYY-MM (a month) or YYYY-MM-DD/YYYY-MM-DD (a range).
     final period = (run['period'] ?? run['month'] ?? '') as String;
     String start, end;

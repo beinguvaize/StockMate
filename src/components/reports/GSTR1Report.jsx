@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTenant } from '../../context/TenantContext';
 import { useGstr1Outward } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { gstr1FromServer, downloadGSTR1JSON, downloadGSTR1Excel, shareGSTWithCA, rateLabel } from '../../utils/gstReporting';
+import { gstr1Totals } from './gstr1Figures';
+import { shadowGstr1 } from '../../lib/rustcore/gstShadow';
 import { filingPeriod } from '../../lib/gstPeriod';
 
 // ── Export dropdown ──
@@ -111,7 +113,7 @@ const ExportMenu = ({ gstr1, gstin, fp }) => {
  * Compatible with GST Portal JSON schema (can be exported and uploaded).
  */
 const GSTR1Report = () => {
-  const { businessProfile } = useTenant();
+  const { businessProfile, currentTenantId } = useTenant();
   const businessState = businessProfile?.state || businessProfile?.business_state || 'KERALA';
   const businessGSTIN  = businessProfile?.gstin || businessProfile?.gst_no || '';
 
@@ -125,6 +127,15 @@ const GSTR1Report = () => {
   const { gstr1: g1Raw, loading, error: rdErr1, refetch: rdRe1 } = useGstr1Outward(period.range.from, period.range.to);
 
   const gstr1 = useMemo(() => gstr1FromServer(g1Raw), [g1Raw]);
+
+  const totals = useMemo(() => gstr1Totals(gstr1), [gstr1]);
+
+  // The Rust core's silent second opinion (demo shop and switch only); never waited for.
+  const returnRead = !loading && !rdErr1;
+  useEffect(() => {
+    if (returnRead) shadowGstr1(currentTenantId, g1Raw, gstr1, totals);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returnRead, totals]);
 
   // Shared KPIs for all tabs
   const kpis = useMemo(() => {
@@ -148,13 +159,7 @@ const GSTR1Report = () => {
     icon: <Users size={18} />,
     data: gstr1.b2b,
     loading: loading,
-    totals: {
-      taxable: round2(gstr1.b2b.reduce((a, r) => a + r.taxable, 0)),
-      cgst: round2(gstr1.b2b.reduce((a, r) => a + r.cgst, 0)),
-      sgst: round2(gstr1.b2b.reduce((a, r) => a + r.sgst, 0)),
-      igst: round2(gstr1.b2b.reduce((a, r) => a + r.igst, 0)),
-      invoiceValue: round2(gstr1.b2b.reduce((a, r) => a + r.invoiceValue, 0)),
-    },
+    totals: totals.b2b,
     columns: [
       { key: 'gstin', label: 'Recipient GSTIN', sortable: true, width: 170,
         render: (val) => <span className="tabular-nums text-[11.5px] bg-tile px-2 py-0.5 rounded border border-border/60 font-semibold">{val || '—'}</span> },
@@ -193,11 +198,7 @@ const GSTR1Report = () => {
     icon: <Building2 size={18} />,
     data: gstr1.b2cl,
     loading: loading,
-    totals: {
-      taxable: round2(gstr1.b2cl.reduce((a, r) => a + r.taxable, 0)),
-      igst: round2(gstr1.b2cl.reduce((a, r) => a + r.igst, 0)),
-      invoiceValue: round2(gstr1.b2cl.reduce((a, r) => a + r.invoiceValue, 0)),
-    },
+    totals: totals.b2cl,
     columns: [
       { key: 'invoiceNo', label: 'Invoice #', sortable: true, width: 130 },
       { key: 'date', label: 'Date', type: 'date', sortable: true, width: 130 },
@@ -226,12 +227,7 @@ const GSTR1Report = () => {
     icon: <ShoppingBag size={18} />,
     data: gstr1.b2cs,
     loading: loading,
-    totals: {
-      taxable: round2(gstr1.b2cs.reduce((a, r) => a + r.taxable, 0)),
-      cgst: round2(gstr1.b2cs.reduce((a, r) => a + r.cgst, 0)),
-      sgst: round2(gstr1.b2cs.reduce((a, r) => a + r.sgst, 0)),
-      igst: round2(gstr1.b2cs.reduce((a, r) => a + r.igst, 0)),
-    },
+    totals: totals.b2cs,
     columns: [
       { key: 'type', label: 'Type', sortable: true, width: 140,
         render: (val) => (
@@ -268,14 +264,7 @@ const GSTR1Report = () => {
     icon: <Layers size={18} />,
     data: gstr1.hsn,
     loading: loading,
-    totals: {
-      qty: gstr1.hsn.reduce((a, r) => a + r.qty, 0),
-      taxable: round2(gstr1.hsn.reduce((a, r) => a + r.taxable, 0)),
-      cgst: round2(gstr1.hsn.reduce((a, r) => a + r.cgst, 0)),
-      sgst: round2(gstr1.hsn.reduce((a, r) => a + r.sgst, 0)),
-      igst: round2(gstr1.hsn.reduce((a, r) => a + r.igst, 0)),
-      totalValue: round2(gstr1.hsn.reduce((a, r) => a + r.totalValue, 0)),
-    },
+    totals: totals.hsn,
     columns: [
       { key: 'hsn', label: 'HSN / SAC', sortable: true, width: 130,
         render: (val) => <span className="tabular-nums text-[11.5px] bg-tile px-2 py-0.5 rounded border border-border/60 font-semibold">{val}</span> },

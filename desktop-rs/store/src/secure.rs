@@ -165,6 +165,20 @@ fn store_key(src: &KeySource, db: &Path, key: &str) -> Result<(), String> {
     }
 }
 
+/// For [`crate::removal`]: after the data themselves are gone.
+pub(crate) fn forget_key(src: &KeySource, db: &Path) -> Result<(), String> {
+    match src {
+        KeySource::OsStore => match os_entry(db)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("the credential store failed: {e}")),
+        },
+        KeySource::TestFile(p) => match std::fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// 32 random bytes as 64 hex digits (SQLCipher raw key: no slow passphrase stretching).
 fn new_key() -> Result<String, String> {
     let mut b = [0u8; 32];
@@ -585,7 +599,7 @@ fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
     let Ok(all) = std::fs::read_dir(temp) else { return };
     for name in all.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)) {
         if let Err(why) = crate::folder::remove_ours(temp, &name, UNDO_MARKER, &UNDO_FILES, &old, &|| {}) {
-            eprintln!("bookledger till: could not remove {}: {why}", temp.join(name).display());
+            log::warn!("could not remove {}: {why}", temp.join(name).display());
         }
     }
 }

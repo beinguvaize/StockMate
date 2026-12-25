@@ -16,7 +16,7 @@ permissions:
 jobs:
   till:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -35,6 +35,31 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p bookledger-till
 
+      # The runner has the Visual C++ runtime installed, a new shop PC has not: an exe that needs
+      # it passes every other step here and does not start there.
+      - name: The exe needs only what Windows itself has
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          $exe = ".\target\release\bookledger-till.exe"
+          $out = & $dumpbin.FullName /nologo /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed" }
+          $dlls = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[^\s\\:]+\.(dll|drv)$' } | Sort-Object -Unique)
+          if ($dlls -notcontains 'kernel32.dll') { throw "the list of DLLs could not be read" }
+          $dlls | ForEach-Object { "import: $_" }
+          "exe_bytes=$((Get-Item $exe).Length)"
+          $bad = @($dlls | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr|concrt|vcomp|ucrtbase|api-ms-win-crt-)' })
+          if ($bad) { throw "not on a bare Windows: $($bad -join ', ')" }
+
+      # To try on a PC while the tests below still run. The one that passed is
+      # bookledger-till-windows-test, at the end.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bookledger-till-windows-not-tested-yet
+          path: desktop-rs/target/release/bookledger-till.exe
+          if-no-files-found: error
+
       # A small virtual disk that is plugged in under other letters, write-protected, filled
       # up and taken out in the middle of a copy; and the longer kill test of the daily backup.
       - name: Daily backup on a real drive, and 200 kills while selling
@@ -42,7 +67,7 @@ jobs:
           cargo test --release --locked -p bookledger-store --lib a_real_drive -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { throw "drive test failed" }
           $env:TILL_KILLS = 200
-          cargo test --release --locked -p bookledger-store --lib killed_during_a_scheduled -- --nocapture
+          cargo test --release --locked -p bookledger-store --lib killed_during_a_scheduled -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw "kill test failed" }
 
       # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
@@ -57,17 +82,6 @@ jobs:
           cargo test --release --locked -p bookledger-sync bills_are_never_refused -- --nocapture 2>&1 | Tee-Object race.txt | Select-String "refused,|panicked|test result: .* [1-9]\d* passed"
           if ($LASTEXITCODE -ne 0) { Get-Content race.txt -Tail 60; throw "race test failed" }
           if (-not (Select-String -Path race.txt -Pattern "bills beside")) { throw "no save times in the log" }
-
-      # One crate at a time: built together, one crate can lean on a feature that only
-      # another one turns on (Slint did this for the receipt fonts).
-      - name: Each library crate builds and tests on its own
-        run: |
-          foreach ($c in 'bookledger-print', 'bookledger-store', 'bookledger-sync') {
-            cargo build --release --locked -p $c
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            cargo test --release --locked -p $c
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
 
       - name: Self-test (synthetic keys through the real window, software renderer)
         run: |
@@ -123,7 +137,8 @@ jobs:
           $exe = Get-Item .\target\release\bookledger-till.exe
           "exe_bytes=$($exe.Length)  exe_mib=$([math]::Round($exe.Length / 1MB, 2))"
           # working set is printed by the program itself (GetProcessMemoryInfo) at the end of --selftest
-          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:"
+          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:", "^FAIL "
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -142,3 +157,69 @@ jobs:
           name: bookledger-till-windows-test
           path: desktop-rs/target/release/bookledger-till.exe
           if-no-files-found: error
+
+      # The exe for shops. The test build above has a console window; this one is not kept. Last,
+      # because it takes the other one's place in target.
+      - name: Without a console window (built, checked, self-test, thrown away)
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          $exe = ".\target\release\bookledger-till.exe"
+          function Subsystem { (& $dumpbin /nologo /headers $exe | Select-String "subsystem \(").Line.Trim() }
+          "test build: $(Subsystem)"
+          if ((Subsystem) -notmatch 'Windows CUI') { throw "the test build has lost its console" }
+          cargo rustc --release --locked -p bookledger-till --bin bookledger-till -- --cfg no_console
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          "for shops: $(Subsystem)"
+          if ((Subsystem) -notmatch 'Windows GUI') { throw "it has a console window" }
+          $p = Start-Process $exe -ArgumentList '--selftest' -Wait -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Select-String -Path out.txt -Pattern "^FAIL ", "^selftest:", "^PASS log:" | ForEach-Object { $_.Line }
+          if ($p.ExitCode -ne 0) { throw "selftest failed" }
+          # nowhere to write to: it prints all the same, and must not stop because of that
+          $p = Start-Process $exe -ArgumentList '--since-start' -Wait -PassThru
+          "with nowhere to write to: code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "it stops when nobody listens" }
+          # as support does it: in a command window of its own, whose screen is then read
+          $full = (Resolve-Path $exe).Path
+          $dir = Join-Path $env:RUNNER_TEMP "till-status-$(New-Guid)"
+          @"
+          cmd /c start /wait /b $full --status --data-dir $dir
+          `$ui = `$Host.UI.RawUI
+          `$all = New-Object System.Management.Automation.Host.Rectangle 0, 0, (`$ui.BufferSize.Width - 1), `$ui.CursorPosition.Y
+          `$b = `$ui.GetBufferContents(`$all)
+          `$rows = for (`$y = 0; `$y -lt `$b.GetLength(0); `$y++) { (-join (0..(`$b.GetLength(1) - 1) | ForEach-Object { `$b[`$y, `$_].Character })).TrimEnd() }
+          `$rows | Set-Content "$PWD\screen.txt"
+          "@ | Set-Content look.ps1
+          Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'look.ps1' -Wait
+          Get-Content screen.txt | ForEach-Object { "screen: $_" }
+          if (-not (Select-String -Path screen.txt -SimpleMatch "no till data here yet")) { throw "--status cannot be read in a command window" }
+
+  # Beside the till, not after it: together they came to within a minute of the 75.
+  crates:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      # One crate at a time: built together, one crate can lean on a feature that only
+      # another one turns on (Slint did this for the receipt fonts).
+      - name: Each library crate builds and tests on its own
+        run: |
+          foreach ($c in 'bookledger-print', 'bookledger-store', 'bookledger-sync') {
+            cargo build --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            cargo test --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }

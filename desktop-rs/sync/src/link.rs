@@ -107,7 +107,7 @@ pub fn check_tenant(store: &SqlStore, tenant: &str) -> Result<(), LinkError> {
     }
 }
 
-pub fn apply_register(store: &mut SqlStore, r: &Registered, now_unix: i64) -> Result<(), LinkError> {
+pub fn apply_register(store: &mut SqlStore, r: &Registered) -> Result<(), LinkError> {
     check_tenant(store, &r.tenant_id)?;
     let first = linked_tenant(store).is_none();
     let c = store.conn();
@@ -148,7 +148,6 @@ pub fn apply_register(store: &mut SqlStore, r: &Registered, now_unix: i64) -> Re
         )
         .map_err(db)?;
     }
-    tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_sync_unix', ?1)", [now_unix.to_string()]).map_err(db)?;
     tx.commit().map_err(db)?;
     Ok(())
 }
@@ -192,20 +191,22 @@ pub fn parse_status(v: &Value) -> Result<Status, LinkError> {
 pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<(), LinkError> {
     check_tenant(store, &s.tenant_id)?;
     let mode = if s.tax_mode.is_empty() { "INCLUSIVE".to_string() } else { s.tax_mode.to_ascii_uppercase() };
-    let mut kv: Vec<(&str, String)> = vec![
+    let kv: Vec<(&str, String)> = vec![
         ("plan", s.plan.clone()),
         ("plan_offline_days", s.offline_days.to_string()),
         ("offline_banner_after_hours", s.banner_after_hours.to_string()),
         ("clock_back_limit_hours", s.clock_back_limit_hours.to_string()),
         ("clock_warn_minutes", s.clock_warn_minutes.to_string()),
-        ("tax_mode", mode),
+        ("tax_mode", mode.clone()),
         ("refused_open_server", s.refused_open.to_string()),
-        ("last_sync_unix", now_unix.to_string()),
     ];
-    if let Some(t) = s.server_time {
-        kv.push(("server_offset_secs", (t - now_unix).to_string()));
-    }
     let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
+    if let Some(t) = s.server_time {
+        bookledger_store::store::note_contact(&tx, t, now_unix).map_err(db)?;
+    }
+    // Prices are kept as they are billed (pull.rs `billed_price`), so in another GST way every one of them
+    // is another: all products are read again, not only those that changed.
+    tx.execute("DELETE FROM sync_marks WHERE tbl = 'products' AND EXISTS (SELECT 1 FROM settings WHERE key = 'tax_mode' AND value <> ?1)", [&mode]).map_err(db)?;
     for (k, v) in kv {
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v]).map_err(db)?;
     }
@@ -233,46 +234,66 @@ mod tests {
     }
 
     #[test]
+    fn another_gst_way_reads_all_prices_again() {
+        let mut s = fresh();
+        apply_register(&mut s, &reg("C3", "t1", 0)).unwrap();
+        let status = |mode: &str| parse_status(&json!({"tenant_id":"t1","shop":{"tax_mode":mode}})).unwrap();
+        let read = |s: &SqlStore| -> Vec<String> {
+            let mut st = s.conn().prepare("SELECT tbl FROM sync_marks ORDER BY tbl").unwrap();
+            let r = st.query_map([], |r| r.get(0)).unwrap();
+            r.map(Result::unwrap).collect()
+        };
+        apply_status(&mut s, &status("EXCLUSIVE"), 0).unwrap();
+        for tbl in ["clients", "products"] {
+            s.conn().execute("INSERT INTO sync_marks (tbl, since) VALUES (?1, 'x')", [tbl]).unwrap();
+        }
+        apply_status(&mut s, &status("exclusive"), 0).unwrap();
+        assert_eq!(read(&s), ["clients", "products"], "the same way: only what changed is read");
+        apply_status(&mut s, &status("INCLUSIVE"), 0).unwrap();
+        assert_eq!((read(&s), s.tax_mode()), (vec!["clients".to_string()], TaxMode::Inclusive));
+    }
+
+    #[test]
     fn first_link_replaces_the_sample_and_takes_the_series() {
         let mut s = fresh();
-        apply_register(&mut s, &reg("C3", "t1", 194), 1).unwrap();
+        apply_register(&mut s, &reg("C3", "t1", 194)).unwrap();
         assert_eq!(s.product_count(), 0, "sample catalogue removed");
         assert_eq!(s.till_code(), "C3");
         let at = Stamp::civil(2026, 12, 12, 9, 2, 330);
         assert_eq!(s.peek_bill_number(&at), "C3/26-27/195", "never below what the server has");
         // same answer again: nothing changes
-        apply_register(&mut s, &reg("C3", "t1", 10), 2).unwrap();
+        apply_register(&mut s, &reg("C3", "t1", 10)).unwrap();
         assert_eq!(s.peek_bill_number(&at), "C3/26-27/195");
         // another shop: refused
-        assert_eq!(apply_register(&mut s, &reg("C1", "t2", 0), 3), Err(LinkError::OtherShop));
+        assert_eq!(apply_register(&mut s, &reg("C1", "t2", 0)), Err(LinkError::OtherShop));
     }
 
     #[test]
     fn bills_made_before_linking_stop_the_link() {
         let mut s = fresh();
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: Stamp::civil(2026, 12, 12, 9, 0, 330), opening_cash: 0, count_skipped: false }).unwrap();
-        assert!(matches!(apply_register(&mut s, &reg("C1", "t1", 0), 1), Err(LinkError::UnlinkedBills(_))));
+        assert!(matches!(apply_register(&mut s, &reg("C1", "t1", 0)), Err(LinkError::UnlinkedBills(_))));
         assert!(s.product_count() > 0, "nothing changed");
     }
 
     #[test]
     fn a_different_series_with_bills_stops() {
         let mut s = fresh();
-        apply_register(&mut s, &reg("C1", "t1", 0), 1).unwrap();
+        apply_register(&mut s, &reg("C1", "t1", 0)).unwrap();
         s.conn().execute("INSERT INTO products (id, name, code, rate, tax_bp, server_id) VALUES (1, 'Rice', 'R', 6200, 500, 'PRD-1')", []).unwrap();
         let at = Stamp::civil(2026, 12, 12, 9, 2, 330);
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at, opening_cash: 0, count_skipped: false }).unwrap();
         let p = s.product(1).unwrap();
         let b = Bill { lines: vec![Line { product_id: 1, name: p.name, code: p.code, qty: MILLI, loose: false, rate: 6200, tax_bp: 500, cost: 0 }], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         assert_eq!(s.save_bill(at, b, vec![(Method::Cash, 6200)], 0).unwrap().number, "C1/26-27/1");
-        assert_eq!(apply_register(&mut s, &reg("C2", "t1", 0), 2), Err(LinkError::SeriesChanged { old: "C1".into(), new: "C2".into(), bills: 1 }));
+        assert_eq!(apply_register(&mut s, &reg("C2", "t1", 0)), Err(LinkError::SeriesChanged { old: "C1".into(), new: "C2".into(), bills: 1 }));
         assert_eq!(s.till_code(), "C1", "not renumbered");
     }
 
     #[test]
     fn status_sets_plan_mode_and_clock() {
         let mut s = fresh();
-        apply_register(&mut s, &reg("C1", "t1", 0), 1).unwrap();
+        apply_register(&mut s, &reg("C1", "t1", 0)).unwrap();
         let st = parse_status(&json!({"server_time":"2026-12-12T05:11:00Z","tenant_id":"t1","plan":"PRO","offline_days":30,"offline_banner_after_hours":24,
             "clock_back_limit_hours":6,"clock_warn_minutes":10,"shop":{"tax_mode":"EXCLUSIVE"},"device":{"refused_open":2}})).unwrap();
         apply_status(&mut s, &st, st.server_time.unwrap() - 600).unwrap();

@@ -45,6 +45,24 @@ export const blankDocLine = (n) => ({
 export const documentFinalTotal = (gst, charges, billDiscount) =>
   Math.max(0, (Number(gst.grandTotal) || 0) + (Number(charges) || 0) - (Number(billDiscount) || 0));
 
+/** discount_total of an estimates row: the lines' discounts and the bill's. */
+export const documentDiscountTotal = (gst, billDiscount) =>
+  Math.round(((Number(gst.discount) || 0) + (Number(billDiscount) || 0)) * 100) / 100;
+
+/**
+ * discount_total as an estimates row saves it. A total is never below 0, and
+ * the charges have no column of their own: saved whole, a discount that stops
+ * the total at 0 would hide them, and they would be gone on the next edit. So
+ * there the charges are taken off the bill discount first, which leaves the
+ * discount the goods still have to cover. Invoices keep documentDiscountTotal.
+ */
+export const estimateDiscountTotal = (gst, charges, billDiscount) => {
+  const c = Number(charges) || 0;
+  const d = Number(billDiscount) || 0;
+  const stopped = (Number(gst.grandTotal) || 0) + c - d <= 0;
+  return documentDiscountTotal(gst, stopped ? Math.max(0, d - c) : d);
+};
+
 /** What a sales invoice says was paid now. */
 export const documentPaidNow = (markPaid, finalTotal, received) => (markPaid ? finalTotal : (Number(received) || 0));
 

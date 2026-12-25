@@ -24,7 +24,10 @@ const GATEWAY_STATUS = new Set([502, 503, 504, 408, 429]);
 // PostgREST could not reach the database or its pool timed out; the
 // statement was cancelled by its time limit.
 const STALL_CODES = new Set(['PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', '57014']);
-const GATEWAY_WORDS = /upstream request timeout|upstream connect error|bad gateway|gateway time-?out|service unavailable|no healthy upstream|timed out|timeout/i;
+const GATEWAY_WORDS = /upstream request timeout|upstream connect error|bad gateway|gateway time-?out|service unavailable|no healthy upstream|timed out|timeout|error code: 5\d\d/i;
+// The same by its shape: any web page, or a status line ("521: Web server is down").
+const GATEWAY_PAGE = /^\s*(<|5\d\d(:|\s+(service|bad|gateway|internal|web|origin|connection)\b))/i;
+const fromGateway = (words) => GATEWAY_WORDS.test(words) || GATEWAY_PAGE.test(words);
 
 /**
  * True when the server (or the gateway in front of it) did not give its own
@@ -42,7 +45,7 @@ export function isServerUnreachable(err) {
   if (!code && status >= 500) return true;               // Cloudflare 520/524 and the like
   if (STALL_CODES.has(code)) return true;
   // A bare gateway body: supabase-js turns a non-JSON reply into { message: body }.
-  if (!code && GATEWAY_WORDS.test(String(err.message || err))) return true;
+  if (!code && fromGateway(String(err.message || err))) return true;
   return false;
 }
 
@@ -134,7 +137,7 @@ export function mayHaveCommitted(err) {
   if (BROKE_DURING(code)) return true;
   if (isTransportFailure(err)) return true;
   if (!code && (status >= 500 || status === 408)) return true;
-  if (!code && GATEWAY_WORDS.test(messageOf(err))) return true;
+  if (!code && fromGateway(messageOf(err))) return true;
   return false;
 }
 

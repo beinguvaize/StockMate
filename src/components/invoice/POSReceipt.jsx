@@ -236,7 +236,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
           <div className="text-[10px] mt-0.5">{L('billTo', 'Bill To:')} <span className="font-bold">{cli.name}</span></div>
         )}
         {s.show_customer_phone && cli.phone && <div className="text-[10px]">{L('phone', 'Ph:')} {cli.phone}</div>}
-        {s.show_customer_gstin && cli.gstin && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin}</div>}
+        {s.show_customer_gstin && (cli.gstin || cli.gst_no) && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin || cli.gst_no}</div>}
 
         <div className="text-[10px] my-1">{LINE}</div>
 
