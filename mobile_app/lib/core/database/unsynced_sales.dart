@@ -15,6 +15,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import 'database.dart';
+import 'queued_change.dart';
 import 'sync_service.dart' show JobStatus;
 
 enum UnsyncedState {
@@ -46,6 +47,15 @@ class UnsyncedOp {
   });
 
   String get opId => (payload['p_id'] ?? '').toString();
+
+  /// What it is and what discarding it does, in the shop's words.
+  QueuedChange change([Map<String, String> names = const {}]) => QueuedChange.of(
+        action: rpcName == kSalesUpdate ? 'update' : 'rpc',
+        targetTable: rpcName == kSalesUpdate ? 'sales' : '',
+        rpcName: rpcName == kSalesUpdate ? null : rpcName,
+        payload: payload,
+        names: names,
+      );
   String? get tenantId => payload['p_tenant_id'] as String?;
   String? get date => payload['p_date'] as String?;
 
@@ -72,6 +82,48 @@ class UnsyncedOp {
       if (clientName != null) 'customerInfo': {'name': clientName},
     };
   }
+}
+
+/// [UnsyncedOp.rpcName] of a queued column write on a bill (marked paid,
+/// amount received), which has no RPC.
+const kSalesUpdate = 'update:sales';
+
+/// id -> name of the products, customers and suppliers on this phone, to name
+/// a queued change that carries only ids.
+Future<Map<String, String>> queuedNames(AppDatabase db) async {
+  final rows = await db
+      .customSelect('SELECT id, name FROM products '
+          'UNION ALL SELECT id, name FROM clients '
+          'UNION ALL SELECT id, name FROM suppliers')
+      .get();
+  return {for (final r in rows) r.read<String>('id'): r.read<String>('name')};
+}
+
+/// Refused column writes on bills, newest first.
+Future<List<UnsyncedOp>> refusedSaleUpdates(AppDatabase db) async {
+  final rows = await (db.select(db.syncMutations)
+        ..where((t) =>
+            t.action.equals('update') &
+            t.targetTable.equals('sales') &
+            t.status.equals(JobStatus.failed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc)]))
+      .get();
+  final out = <UnsyncedOp>[];
+  for (final r in rows) {
+    try {
+      out.add(UnsyncedOp(
+        jobId: r.id,
+        rpcName: kSalesUpdate,
+        state: UnsyncedState.refused,
+        lastError: r.lastError,
+        createdAt: r.createdAt,
+        payload: Map<String, dynamic>.from(jsonDecode(r.payload) as Map),
+      ));
+    } catch (_) {
+      // Unreadable: Sync diagnostics lists it, and the sheet counts it there.
+    }
+  }
+  return out;
 }
 
 UnsyncedState? _stateOf(String status) {
