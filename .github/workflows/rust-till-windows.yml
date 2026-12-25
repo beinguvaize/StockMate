@@ -179,6 +179,20 @@ jobs:
           $p = Start-Process $exe -ArgumentList '--since-start' -Wait -PassThru
           "with nowhere to write to: code $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "it stops when nobody listens" }
+          # as support does it: in a command window of its own, whose screen is then read
+          $full = (Resolve-Path $exe).Path
+          $dir = Join-Path $env:RUNNER_TEMP "till-status-$(New-Guid)"
+          @"
+          cmd /c start /wait /b $full --status --data-dir $dir
+          `$ui = `$Host.UI.RawUI
+          `$all = New-Object System.Management.Automation.Host.Rectangle 0, 0, (`$ui.BufferSize.Width - 1), `$ui.CursorPosition.Y
+          `$b = `$ui.GetBufferContents(`$all)
+          `$rows = for (`$y = 0; `$y -lt `$b.GetLength(0); `$y++) { (-join (0..(`$b.GetLength(1) - 1) | ForEach-Object { `$b[`$y, `$_].Character })).TrimEnd() }
+          `$rows | Set-Content "$PWD\screen.txt"
+          "@ | Set-Content look.ps1
+          Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'look.ps1' -Wait
+          Get-Content screen.txt | ForEach-Object { "screen: $_" }
+          if (-not (Select-String -Path screen.txt -SimpleMatch "no till data here yet")) { throw "--status cannot be read in a command window" }
 
   # Beside the till, not after it: together they came to within a minute of the 75.
   crates:

@@ -10,7 +10,10 @@ Work on the copy. Never delete, rename or "repair" the original.
 - Key: Windows Credential Manager, Windows Credentials, name containing `bookledger-till` and
   `database-key`. It belongs to one Windows user on one PC. Do not remove it, and never ask
   for its value by phone, chat or mail.
-- `bookledger-till.exe --status` says in words what is wrong. It shows no key.
+- `bookledger-till.exe --status` says in words what is wrong. It shows no key. The till for shops has no
+  console window, so a command window does not wait for it and shows the answer after the next prompt.
+  In `cmd` this waits for it: `start /wait /b bookledger-till.exe --status`. To send the answer:
+  `bookledger-till.exe --status > status.txt`.
 
 ## Files in the folder
 
