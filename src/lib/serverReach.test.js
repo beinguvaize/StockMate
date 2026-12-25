@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isServerUnreachable, readFailureText, accessFailure, isRetryableAuthFailure, UNREACHABLE_TEXT } from './serverReach';
+import { isServerUnreachable, readFailureText, accessFailure, isRetryableAuthFailure, mayHaveCommitted, UNREACHABLE_TEXT } from './serverReach';
 import { storedSignInUserId } from './storedSignIn';
 
 describe('the server did not answer, or said no', () => {
@@ -13,6 +13,25 @@ describe('the server did not answer, or said no', () => {
     expect(isServerUnreachable(Object.assign(new Error('Timed out: profile load'), {}))).toBe(true);
     expect(isServerUnreachable({ kind: 'connection', message: 'x' })).toBe(true);
     expect(isServerUnreachable({ reason: 'read_failed', message: 'x' })).toBe(true);
+  });
+
+  it.each([
+    '<!DOCTYPE html>\n<html><head><title>app | Something else</title></head></html>',
+    '  <html><body><h1>Down</h1></body></html>',
+    '521: Web server is down', '520: Web server is returning an unknown error',
+    '503 Service Temporarily Unavailable', '500 Internal Server Error', 'error code: 521',
+  ])('reads a gateway page or line as unreachable: %s', (message) => {
+    expect(isServerUnreachable({ message })).toBe(true);
+    expect(mayHaveCommitted({ message })).toBe(true);
+  });
+
+  it.each([
+    { message: '<b>5 kg</b> is not a quantity', code: 'P0001' },
+    { message: '521: Web server is down', code: 'P0001' },
+    { message: '500 rows at most in one file' }, { message: 'Invoice 520: not found' },
+  ])('not one: %o', (err) => {
+    expect(isServerUnreachable(err)).toBe(false);
+    expect(mayHaveCommitted(err)).toBe(false);
   });
 
   it('keeps the database\'s own refusals as refusals', () => {

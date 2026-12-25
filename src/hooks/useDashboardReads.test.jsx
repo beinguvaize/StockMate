@@ -55,6 +55,8 @@ describe('why Cash balance and You owe could not be read', () => {
     ['no answer, Safari', true, { ...lost, message: 'TypeError: Load failed' }, 'the server did not answer'],
     ['a gateway\'s page', true, { message: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n</html>' }, 'the server did not answer'],
     ['a gateway\'s code', true, { message: 'error code: 521' }, 'the server did not answer'],
+    ['a page that names no gateway', true, { message: '<!DOCTYPE html><title>Down</title>' }, 'the server did not answer'],
+    ['a gateway\'s line', true, { message: '521: Web server is down' }, 'the server did not answer'],
     ['a gateway\'s time limit', true, { message: 'upstream request timeout' }, 'the server did not answer'],
     ['an empty answer', true, { message: '' }, 'the server did not answer'],
     ['an answer with nothing in it', true, {}, 'the server did not answer'],
