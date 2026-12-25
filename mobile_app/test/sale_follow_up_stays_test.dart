@@ -1,11 +1,13 @@
-// A step after the sale that the server refuses (void the unpaid UPI bill, mark
-// it paid, save the amount received) stays on the sale's success sheet until
-// the person closes it. It used to be a snackbar that left by itself after six
+// A step after the sale that fails (void the unpaid UPI bill, mark it paid, save
+// the amount received) stays on the sale's success sheet until the person closes
+// it. "Could not" is said only when the server refused; when it may have been
+// done, the sheet says it could not be confirmed. It used to be a snackbar that left by itself after six
 // seconds. The server's own words go to the error log, under the reference the
 // sheet shows.
 //
 // The real screen and sync service; only the network is faked.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -40,13 +42,17 @@ String _jwt() {
   return '${part({'alg': 'HS256', 'typ': 'JWT'})}.${part({'sub': 'U1', 'exp': 4102444800})}.sig';
 }
 
-/// Records the sale, then refuses the steps named here: 'void_sale', or a
+PostgrestException refusal() =>
+    PostgrestException(message: 'closed day 2026-03-10', code: 'P0001');
+
+/// Records the sale, then fails with [error] the steps named here: 'void_sale', or a
 /// column of the sales row.
 class _RefuseAfter extends FakeSyncTransport {
   final Set<String> refused;
-  _RefuseAfter(this.refused) : super(online: true);
+  final Object error;
+  _RefuseAfter(this.refused, this.error) : super(online: true);
 
-  Never _no() => throw PostgrestException(message: 'closed day 2026-03-10', code: 'P0001');
+  Never _no() => throw error;
 
   @override
   Future<dynamic> rpc(String name, Map<String, dynamic> params) =>
@@ -57,6 +63,20 @@ class _RefuseAfter extends FakeSyncTransport {
       fields.keys.any(refused.contains) ? Future.sync(_no) : super.update(table, id, fields);
 }
 
+/// A phone with no room left: nothing more can be written to its queue.
+class _FullPhone extends SyncService {
+  _FullPhone(super.db, {super.transport, super.autoStart});
+  @override
+  Future<int> queueMutation(
+          {required String targetTable,
+          required String action,
+          required Map<String, dynamic> payload,
+          String? rpcName,
+          bool fireAndForgetFlush = true}) async =>
+      throw Exception('database or disk is full');
+}
+
+const unsure = 'could not be confirmed whether';
 const notVoided = 'could not be voided';
 const notPaid = 'could not be marked as paid';
 const notReceived = 'The amount received was not saved';
@@ -96,16 +116,19 @@ void main() {
   /// Sells one item. [upi] answers "Did the UPI payment arrive?" (null: a cash
   /// sale). Runs [check] with the success sheet open.
   Future<void> sell(WidgetTester t, Set<String> refused, bool? upi,
-      Future<void> Function() check) async {
+      Future<void> Function() check,
+      {Object? error, bool fullPhone = false}) async {
     log = MemoryErrorQueueStore();
     ErrorReporter.instance = ErrorReporter(
         store: log, sink: (_) async => throw Exception('kept on the phone'));
-    final net = _RefuseAfter(refused);
+    final net = _RefuseAfter(refused, error ?? refusal());
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final db = AppDatabase.connect(NativeDatabase.memory());
-    final svc = SyncService(db, transport: net, autoStart: false);
+    final svc = fullPhone
+        ? _FullPhone(db, transport: net, autoStart: false)
+        : SyncService(db, transport: net, autoStart: false);
     // Not closed: an in-memory database, and drift's close never finishes under
     // the test's fake clock once the screen has watched it.
     final c = ProviderContainer(overrides: [
@@ -189,6 +212,20 @@ void main() {
           expect(find.textContaining(m), m == says ? findsOneWidget : findsNothing,
               reason: '$refused refused');
         }
+        expect(find.textContaining(unsure), findsNothing);
+        // What to do: a bill whose money never came is not collected on.
+        expect(find.textContaining('Do not collect on it. Delete it'),
+            upi == false ? findsOneWidget : findsNothing);
+        expect(find.textContaining('Press Collect on it'),
+            upi == true ? findsOneWidget : findsNothing);
+
+        // A tap outside or a drag does not take the lines away.
+        await t.tapAt(const Offset(5, 5));
+        await t.pump(const Duration(seconds: 1));
+        await t.drag(find.text('Sale recorded!'), const Offset(0, 900), warnIfMissed: false);
+        await t.pump(const Duration(seconds: 1));
+        expect(find.textContaining(says), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
         // The server's words are in the log, not on the sheet.
         expect(find.textContaining('closed day'), findsNothing);
         final row = jsonDecode(log.rows.single) as Map<String, dynamic>;
@@ -206,6 +243,41 @@ void main() {
         expect(find.textContaining('closed day'), findsOneWidget);
       });
     }
+
+    // It may have been done: never "could not".
+    for (final (failed, upi, about) in [
+      ('void_sale', false, 'this bill was voided. Look for it in Sales'),
+      ('paymentStatus', true, 'this bill was marked as paid. Look for it in Sales'),
+      ('amount_received', null, 'the amount received was saved'),
+    ]) {
+      for (final (error, fullPhone) in <(Object, bool)>[
+        (PostgrestException(message: '', code: '404'), false),
+        (PostgrestException(message: 'connection failure', code: '08007'), false),
+        (TimeoutException('no answer'), true),
+      ]) {
+        await sell(t, {failed}, upi, () async {
+          final why = '$failed: $error';
+          expect(find.textContaining('$unsure $about'), findsOneWidget, reason: why);
+          for (final m in [notVoided, notPaid, notReceived]) {
+            expect(find.textContaining(m), findsNothing, reason: why);
+          }
+          final row = jsonDecode(log.rows.single) as Map<String, dynamic>;
+          expect(row['outcome'], 'MAY_HAVE_SAVED', reason: why);
+          if (upi == false) {
+            expect(find.textContaining('do not collect on it'), findsOneWidget);
+          }
+        }, error: error, fullPhone: fullPhone);
+      }
+    }
+
+    // The phone's own Back closes the sheet, as Close does.
+    await sell(t, {'void_sale'}, false, () async {
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining(notVoided), findsNothing);
+      await t.pump(const Duration(seconds: 2));
+    });
 
     // Two steps refused: both are said.
     await sell(t, {'paymentStatus', 'amount_received'}, true, () async {

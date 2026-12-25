@@ -452,11 +452,12 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   /// must not report "Sale failed" -- but it is not swallowed either. The
   /// failure comes back for the success sheet, which keeps it on screen until
   /// the person closes it; the real reason goes to the error log under the
-  /// reference shown there. [tell] says what was not done and what to do.
+  /// reference shown there. [tell] says what was not done, or could not be
+  /// confirmed, and what to do.
   Future<_FollowUpFailure?> _followUp(
     Future<bool> Function() write, {
     required String action,
-    required String tell,
+    required _FollowUpText tell,
     required String? tenantId,
   }) async {
     try {
@@ -468,7 +469,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           action: action,
           tenantId: tenantId,
           userId: supabase.auth.currentUser?.id);
-      return _FollowUpFailure(tell, report);
+      // "Could not" only when the server refused it. Anything else may have
+      // been done (a gateway's answer, a broken connection, a full phone).
+      return _FollowUpFailure(
+          report.result.outcome == ErrorOutcome.notSaved ? tell.refused : tell.unsure,
+          report);
     }
   }
 
@@ -2775,24 +2780,42 @@ class _ClientPickerSheetState extends State<_ClientPickerSheet> {
 
 // ── Post-sale success sheet ────────────────────────────────────────────────────
 
-/// A step after the sale that the server refused. The sale itself is saved.
+/// What the success sheet says of a step after the sale: refused by the
+/// server, or not known to be done.
+typedef _FollowUpText = ({String refused, String unsure});
+
+/// A step after the sale that failed. The sale itself is saved.
 class _FollowUpFailure {
-  /// What was not done, and what to do about it.
+  /// What was not done or is not known, and what to do about it.
   final String tell;
   final ErrorReport report;
   const _FollowUpFailure(this.tell, this.report);
 }
 
-const _kNotVoided =
-    'The UPI payment was not received, but this bill could not be voided. It '
-    'is still in your sales. In Sales, open its menu and press Delete bill.';
-const _kNotMarkedPaid =
-    'The UPI payment was received, but this bill could not be marked as paid. '
-    'It still shows as pending. On the computer, edit the bill in Sales, '
-    'enter the full amount as received and save.';
-const _kReceivedNotSaved =
-    'The amount received was not saved on this bill. If the customer gave more '
-    'than the bill, write the amount and the change on the receipt.';
+const _FollowUpText _kNotVoided = (
+  refused: 'The UPI payment was not received, but this bill could not be '
+      'voided. It is still in your sales. Do not collect on it. Delete it from '
+      'its menu in Sales, or ask the shop owner.',
+  unsure: 'The UPI payment was not received. It could not be confirmed whether '
+      'this bill was voided. Look for it in Sales. If it is not voided there, '
+      'do not collect on it: delete it from its menu, or ask the shop owner.',
+);
+const _FollowUpText _kNotMarkedPaid = (
+  refused: 'The UPI payment was received, but this bill could not be marked as '
+      'paid. It shows Due in Sales. Press Collect on it there, then Record '
+      'payment and Payment received. The customer does not pay again.',
+  unsure: 'The UPI payment was received. It could not be confirmed whether this '
+      'bill was marked as paid. Look for it in Sales. If it shows Due there, '
+      'press Collect on it, then Record payment and Payment received. The '
+      'customer does not pay again.',
+);
+const _FollowUpText _kReceivedNotSaved = (
+  refused: 'The amount received was not saved on this bill. If the customer '
+      'gave more than the bill, write the amount and the change on the receipt.',
+  unsure: 'It could not be confirmed whether the amount received was saved on '
+      'this bill. Look for it in Sales. If the customer gave more than the '
+      'bill, write the amount and the change on the receipt.',
+);
 
 class _SaleSuccessSheet extends StatefulWidget {
   final String  saleId;
@@ -2835,6 +2858,9 @@ class _SaleSuccessSheet extends StatefulWidget {
   }) {
     return showBlSheet<void>(
       context: context,
+      // With something left to do, a stray tap outside or a drag must not
+      // take the lines away: Close does (and the phone's own Back).
+      isDismissible: notDone.isEmpty,
       builder: (_) => _SaleSuccessSheet(
         saleId:        saleId,
         queued:        queued,
@@ -3485,7 +3511,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
           const SizedBox(height: 8),
           BlRise(
             t: part(0.76, 1),
-            child: BlButton('Done', onTap: () => Navigator.of(context).pop()),
+            child: BlButton(widget.notDone.isEmpty ? 'Done' : 'Close',
+                onTap: () => Navigator.of(context).pop()),
           ),
         ],
       ),
