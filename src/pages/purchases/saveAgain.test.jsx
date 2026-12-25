@@ -4,7 +4,7 @@ import { installMiniDom } from '../../test/miniDom';
 
 /** A bill is saved line by line. Save pressed again books no line twice. */
 globalThis.React = React;
-const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null, told: [], pays: null, payAnswer: null, late: false }));
+const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null, told: [], pays: null, payAnswer: null, late: false, reads: null }));
 
 vi.mock('../../lib/supabase', () => ({
   supabase: {
@@ -15,7 +15,7 @@ vi.mock('../../lib/supabase', () => ({
         in: async (_c, ids) => ({ data: ids.filter((id) => server.rows.has(id)).map((id) => ({ id, bill_id: server.rows.get(id).bill_id })), error: null }),
       }),
       update: (v) => ({ eq: (_c, id) => ({ eq: async () => {
-        if (v.bill_id) server.rows.get(id).bill_id = v.bill_id; else server.dated.push([id, v.expiry_date]);
+        if (v.bill_id) { server.rows.get(id).bill_id = v.bill_id; server.reads = 0; } else server.dated.push([id, v.expiry_date]);
         return { error: null, count: 1 };
       } }) }),
     }),
@@ -36,7 +36,7 @@ const paidOn = (r) => r.paid_amount ?? (r.payment_type === 'CREDIT' ? 0 : r.tota
 const LISTS = { purchases: [], purchaseReturns: [], supplierPayments: [], suppliers: [{ id: 'sup', name: 'Supplier' }] };
 vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
   ...LISTS, loading: false,
-  taxColumns: server.gst, billGst: server.gst, refetch() {}, setSupplierGstin: async () => ({}),
+  taxColumns: server.gst, billGst: server.gst, refetch() { server.reads += 1; }, setSupplierGstin: async () => ({}),
   // process_purchase: the id is the row's primary key.
   add: async (p) => {
     server.calls.push(p);
@@ -100,7 +100,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, gst: false, business: {} });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, gst: false, business: {} });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -257,9 +257,20 @@ describe('the money of a bill saved in parts is what the books say', () => {
     await set('Line total', '102.5', 1); await set('pf-paidnow', '320');
     expect(shown('after-save')).toContain('Paid₹320.00');
     expect(shown('after-save')).toContain('Owed to supplier₹2.50');
-    expect(text()).toContain('bill of its own');
+    expect(text()).toContain('The item left is saved as a separate credit bill: ₹102.50, paid ₹100.00, owed ₹2.50.');
     await save();
     expect(books()).toEqual({ paid: 320, owed: 2.5 });
+  });
+
+  it('cash bill, two items left and the money covers only one: both go on the credit bill, and that is said', async () => {
+    server.refuse = (p) => (p.linked_product_id !== 'rice' ? 'no' : null);
+    await fill([['rice', 100], ['oil', 60], ['salt', 120]]); await save();
+    await set('pf-paidnow', '210');
+    expect(text()).toContain('The 2 items left are saved as a separate credit bill: ₹180.00, paid ₹110.00, owed ₹70.00.');
+    server.refuse = null; await save();
+    const credit = [...server.rows.values()].filter((x) => x.payment_type === 'CREDIT');
+    expect(credit.map((x) => [x.linked_product_id, x.total_amount, x.paid_amount])).toEqual([['oil', 60, 60], ['salt', 120, 50]]);
+    expect(new Set(credit.map((x) => x.bill_id)).size).toBe(1);
   });
 
   it('less than what is already paid cannot be typed', async () => {
@@ -321,6 +332,7 @@ describe('one bill, also when the rest comes later', () => {
     await set('Line total', '90', 1); await save();
     expect(server.rows.size).toBe(3);
     expect(bills()).toBe(1);
+    expect(server.reads, 'the list is read again after the join').toBeGreaterThan(0);
   });
 });
 
