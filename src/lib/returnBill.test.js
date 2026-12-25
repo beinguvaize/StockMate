@@ -28,6 +28,20 @@ describe('readReturnBill', () => {
     expect(await read(async () => ({ data: null, error: { code: 'PGRST202' } }))).toBeNull();
     expect(log).not.toHaveBeenCalled();
   });
+  it('a server without the function is answered at once, without the earlier returns', async () => {
+    const asked = { returns: 0 };
+    const never = () => { asked.returns += 1; return new Promise(() => {}); };
+    const q = { select: () => q, eq: () => q, is: never };
+    const known = readReturnBill({ tenantId: 'T', saleId: 'S' }, { from: () => q }, async () => ({ data: null, error: { code: 'PGRST202' } }));
+    expect(await Promise.race([known, new Promise((r) => { setTimeout(r, 50, 'still waiting'); })])).toBeNull();
+    expect(asked.returns).toBe(1); // asked beside the way, not after it
+  });
+  it('the earlier returns fail without an answer: the way counts, the closing does not', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const q = { select: () => q, eq: () => q, is: async () => { throw new Error('no line'); } };
+    expect(await readReturnBill({ tenantId: 'T', saleId: 'S' }, { from: () => q }, async () => ({ data: [{ way: 'NONE', paid: 1 }] })))
+      .toMatchObject({ way: 'NONE', paid: null, unsure: 'failed' });
+  });
   it('any other failure or an empty answer: not sure, and logged', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const unsure = { way: null, paid: null, returned: 0, unsure: 'failed' };

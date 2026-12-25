@@ -24,6 +24,7 @@ vi.mock('../../lib/supabase', () => ({
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: server.business }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.told.push(t) }) }));
+vi.mock('../../lib/offline/hookAdapter', async (real) => ({ ...(await real()), isElectron: () => !!server.desktop }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
 vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
@@ -102,7 +103,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null, desktop: false });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -519,9 +520,32 @@ describe('an item that only reached this computer is not called saved', () => {
     await fill([['rice', 50]]); await save();
     expect(press()).toBe('Kept on this computer');
   });
+  const green = () => String(props(find((p) => p.type === 'submit')[0]).className).includes('save-btn-saved');
+  const KEPT = /kept on this computer and will be sent/;
+  it('no green button, and a message that stays after the form has closed', async () => {
+    server.queue = () => true;
+    await fill([['rice', 50]]); await save();
+    expect(green()).toBe(false);
+    await act(async () => { await new Promise((r) => { setTimeout(r, 750); }); });
+    expect(find((p) => p.type === 'submit')).toEqual([]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual(['The purchase is kept on this computer and will be sent.']);
+  });
+  it('one item of two: the message says a part', async () => {
+    server.queue = (p) => p.linked_product_id === 'salt';
+    await fill([['rice', 50], ['salt', 20]]); await save();
+    expect(green()).toBe(false);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
+  });
+  it('on the desktop app, where everything is queued first: the clock, and no message', async () => {
+    server.desktop = true; server.queue = () => true;
+    await fill([['rice', 50]]); await save();
+    expect([press(), green()]).toEqual(['Kept on this computer', false]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
+  });
   it('all on the server: "Saved"', async () => {
     await fill([['rice', 50]]); await save();
-    expect(press()).toBe('Saved');
+    expect([press(), green()]).toEqual(['Saved', true]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
   });
   it('beside its line, when another item was refused', async () => {
     server.queue = (p) => p.linked_product_id === 'salt'; server.refuse = noOil;
