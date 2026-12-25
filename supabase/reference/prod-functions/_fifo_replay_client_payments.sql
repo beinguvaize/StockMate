@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public._fifo_replay_client_payments(p_tenant_id uuid,
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 -- collections_are_receipts (20270132)
 -- credit_part_payment_is_a_payment (20270101)

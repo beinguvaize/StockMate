@@ -4,7 +4,11 @@
 # runs the comparison in desktop-rs/sync/src/realserver_tests.rs. Never Supabase, and NOT production: the
 # replay has the captured tables only and stand-ins for tenants and auth.users.
 #
-#   supabase/tests/till_mock_local.sh [--seed N] [cargo test options, e.g. --offline --locked]
+#   supabase/tests/till_mock_local.sh [--seed N] [--closing FILE] [cargo test options, e.g. --offline --locked]
+#
+# --closing: a copy of 20270295 while it is not on main. It is applied after main's migrations, and the
+# pretend server and the till then settle the roundings with a bill's last return, as they do once the
+# server has that step.
 #
 # Also some 1200 requests with 450 bills by chance, the same ones for the same --seed N (a number above
 # 0). Without it 1234, which once found a difference: the bill discount takes all of the goods, and the
@@ -15,6 +19,8 @@ PORT=${TILL_PG_PORT:-54417}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SEED=1234
 [ "${1:-}" != --seed ] || { SEED=${2:?a number}; shift 2; }
+CLOSING=
+[ "${1:-}" != --closing ] || { CLOSING=$(cd "$(dirname "${2:?a file}")" && pwd)/$(basename "$2"); shift 2; }
 [ "$PORT" != 5432 ] || { echo "refusing the default port 5432" >&2; exit 2; }
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/tillmock.XXXXXX")
 replay() { RULES_DB_DIR=$DIR sh "$REPO/scripts/rules-db/replay.sh" "$1"; }
@@ -27,5 +33,6 @@ PSQL="$BIN/psql -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $PORT -U postgres -
 # till_status -> get_my_effective_plan -> plan_rank, from before the migrations that are replayed
 sed -n '/FUNCTION public.plan_rank/,/^\$\$;/p' "$REPO/supabase/migrations/20260904_plan_gate_knows_current_plans.sql" | $PSQL
 $PSQL -c "ALTER DATABASE rules SET timezone = 'UTC'" -c "SELECT count(*) || ' till functions' FROM pg_proc WHERE proname LIKE 'till\_%'"
+[ -z "$CLOSING" ] || { $PSQL -1 -f "$CLOSING"; echo "with $(basename "$CLOSING")"; }
 cd "$REPO/desktop-rs"
-TILL_SEED=$SEED TILL_PG_PORT=$PORT TILL_PG_DB=rules TILL_PSQL="$BIN/psql" cargo test "$@" -p bookledger-sync --lib -- --ignored --nocapture the_mock_answers_as_the_server_does
+TILL_CLOSING=$CLOSING TILL_SEED=$SEED TILL_PG_PORT=$PORT TILL_PG_DB=rules TILL_PSQL="$BIN/psql" cargo test "$@" -p bookledger-sync --lib -- --ignored --nocapture the_mock_answers_as_the_server_does
