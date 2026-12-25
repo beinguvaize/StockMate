@@ -36,6 +36,7 @@ beforeEach(async () => {
   const { createRoot } = await import('react-dom/client');
   const { OfflineProvider, useOffline } = await import('../../context/OfflineContext.jsx');
   const { default: useReportData } = await import('./useReportData');
+  const { default: RefreshTogether } = await import('./RefreshTogether');
   const Report = () => {
     const sales = useReportData({ table: 'suppliers', select: 'id', filters: {} });
     const refunds = useReportData({ table: 'client_refunds', select: 'id', filters: {} });
@@ -46,7 +47,7 @@ beforeEach(async () => {
     const v = useOffline();
     const [open, set] = React.useState(true);
     React.useEffect(() => { ctx = v; setOpen = set; }, [v]);
-    return open ? <Report /> : null;
+    return <RefreshTogether>{open ? <Report /> : null}</RefreshTogether>;
   };
   root = createRoot(dom.container);
   await act(async () => root.render(<OfflineProvider><Page /></OfflineProvider>));

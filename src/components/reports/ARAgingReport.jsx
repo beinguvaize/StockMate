@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import useReportData from './useReportData';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
+import { useReadTogether } from './reportRefresh';
 import PremiumReportView from './PremiumReportView';
 import { ReportTitle, ErrorBlock } from './frame';
 import { AlertTriangle, UserCircle, Phone, Calendar, FileWarning } from 'lucide-react';
@@ -28,19 +29,38 @@ const ARAgingReport = () => {
   const [failure, setFailure] = useState('');
   const [short, setShort] = useState(null);
 
-  const load = useCallback(async () => {
-    if (!currentTenantId) return;
-    setUnpaidLoading(true);
-    setFailure('');
-    // One row a bill, and the server answers 1,000 rows a request: page it.
+  // One row a bill, and the server answers 1,000 rows a request: page it.
+  const readUnpaid = useCallback(async () => {
     const ask = () => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
     const { data, error, complete } = await fetchAllPages(() => {
       const q = ask().order('sale_date').order('sale_id');
       return { range: async (from, to) => withStatus(await q.range(from, to)) };
     }, { label: 'unpaid bills', ceiling: REPORT_CEILING, part: true });
-    if (!complete && data.length) {
-      setShort(shortMessage('sales', data.length, await countRows((o) => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }, o))));
-    } else setShort(null);
+    const problem = !complete && data.length
+      ? shortMessage('sales', data.length, await countRows((o) => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }, o)))
+      : null;
+    return { data, error, complete, problem };
+  }, [currentTenantId]);
+
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const { data, error, complete, problem } = await readUnpaid();
+    if (error) throw error;
+    if (!complete) throw new Error(problem || 'Not every unpaid bill could be read.');
+    return () => { turn.current += 1; setShort(null); setFailure(''); setUnpaid(data); setUnpaidLoading(false); };
+  }, !!failure || !!short);
+
+  const load = useCallback(async () => {
+    if (!currentTenantId) return;
+    const mine = ++turn.current;
+    setUnpaidLoading(true);
+    setFailure('');
+    alone();
+    const { data, error, complete, problem } = await readUnpaid();
+    if (mine !== turn.current) return;
+    setShort(problem);
     if (error) {
       console.error('[aging] get_unpaid_sales failed', error);
       setFailure(error.message || 'Could not load what customers owe');
@@ -49,7 +69,7 @@ const ARAgingReport = () => {
       setUnpaid(complete ? data : []);
     }
     setUnpaidLoading(false);
-  }, [currentTenantId]);
+  }, [currentTenantId, readUnpaid, alone]);
   useEffect(() => { load(); }, [load]);
   useShortRead(short, load);
 
