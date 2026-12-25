@@ -213,7 +213,7 @@ mod tests {
         let l = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
         let b = Bill { lines: vec![l], discount: 0, customer_id: Some(who.id), mode: TaxMode::Inclusive };
         let b = s.save_bill(at(), b, vec![(Method::Cash, 4_600)], 0).unwrap();
-        s.save_return(at(), &b.id, &[MILLI], Method::Cash).unwrap();
+        s.save_return(at(), &b.id, &[MILLI], Method::Credit).unwrap();
         let c = s.conn();
         for kind in ["shift_open", "customer"] {
             let r = next(c).unwrap().unwrap();
