@@ -24,6 +24,7 @@ vi.mock('../../lib/supabase', () => ({
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: server.business }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.told.push(t) }) }));
+vi.mock('../../lib/offline/hookAdapter', async (real) => ({ ...(await real()), isElectron: () => !!server.desktop }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
 vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
@@ -102,7 +103,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null, desktop: false });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -534,6 +535,12 @@ describe('an item that only reached this computer is not called saved', () => {
     await fill([['rice', 50], ['salt', 20]]); await save();
     expect(green()).toBe(false);
     expect(server.told.filter((t) => KEPT.test(t))).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
+  });
+  it('on the desktop app, where everything is queued first: the clock, and no message', async () => {
+    server.desktop = true; server.queue = () => true;
+    await fill([['rice', 50]]); await save();
+    expect([press(), green()]).toEqual(['Kept on this computer', false]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
   });
   it('all on the server: "Saved"', async () => {
     await fill([['rice', 50]]); await save();

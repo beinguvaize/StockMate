@@ -428,7 +428,8 @@ const PurchasesPage = () => {
           : `The purchase you left is saved, except ${named((r) => r.queued)}: kept on this computer and will be sent.`, 'success');
       else {
         // The button says it for less than a second: said here for as long as any message.
-        if (inQueue || waiting) addNotification(`${inQueue === results.length && !kept.length ? 'The purchase' : 'Part of the purchase'} is kept on this computer and will be sent.`, 'info');
+        // Not on the desktop app, where every purchase goes to the queue first.
+        if ((inQueue || waiting) && !isElectron()) addNotification(`${inQueue === results.length && !kept.length ? 'The purchase' : 'Part of the purchase'} is kept on this computer and will be sent.`, 'info');
         later(() => setShowAddModal(false), 700);
       }
     }
