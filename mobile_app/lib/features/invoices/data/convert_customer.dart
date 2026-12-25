@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
@@ -6,8 +8,19 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 enum ClientRow { listed, deleted, absent, unknown }
 
 /// The id a new customer has over every try of one bill, by bill and customer.
-/// added: sent to the server. sure: the server said that they are there.
-final _kept = <String, ({String id, bool added, bool sure})>{};
+final _kept = <String, _Kept>{};
+
+class _Kept {
+  _Kept(this.id);
+  final String id;
+  bool added = false; // sent to the server
+  bool sure = false; // the server said that they are there
+  int tries = 0;
+}
+
+/// How long a try waits for the read that says whether the last try's
+/// customer was deleted.
+const _lookFor = Duration(seconds: 3);
 
 /// The server before 20270284: it does not add the customer itself, so the new
 /// id is unknown to it.
@@ -30,7 +43,9 @@ bool _customerNotThere(Object? e) =>
 ///
 /// A customer the bill has already ([clientId]) goes as they are. [look] reads
 /// one customer. [onLeftBehind]: the customer is there and not on an invoice;
-/// not sure: adding them got no answer, and it could not be read either.
+/// not sure: adding them got no answer, and it could not be read either. A
+/// refusal does not wait for that read; it is told later, and not at all when
+/// another try has begun meanwhile.
 Future<Map<String, dynamic>> convertWithCustomer({
   required String saleId,
   required String? clientId,
@@ -50,37 +65,38 @@ Future<Map<String, dynamic>> convertWithCustomer({
 
   final key = '$saleId|$name|$gstin';
   var mine = _kept[key];
-  if (mine == null || (mine.added && await look(mine.id) == ClientRow.deleted)) {
-    mine = (id: makeId(), added: false, sure: false);
+  if (mine != null) mine.tries++; // a read of the last try is not told any more
+  if (mine != null && mine.added) {
+    final row = await look(mine.id).timeout(_lookFor, onTimeout: () => ClientRow.unknown);
+    if (row == ClientRow.listed) mine.sure = true;
+    if (row == ClientRow.deleted) mine = null;
   }
-  final id = mine.id;
-  var added = mine.added;
-  var sure = mine.sure;
-  _kept[key] = mine;
+  final now = mine ?? _Kept(makeId());
+  _kept[key] = now;
+  final thisTry = now.tries;
 
   Future<Object?> ask() async {
     try {
-      return await convert(id);
+      return await convert(now.id);
     } catch (e) {
       if (!_customerNotThere(e)) rethrow;
     }
-    added = true;
+    now.added = true;
     try {
-      await add(id);
-      sure = true;
+      await add(now.id);
+      now.sure = true;
     } catch (e) {
       debugPrint('[convert] client auto-create failed (non-fatal): $e');
       // Already there: an earlier try added them and its answer was lost.
-      final there = e is PostgrestException && e.code == '23505';
-      sure = there;
-      if (!there && classifyFailure(e) != FailureKind.transport) added = false;
+      now.sure = e is PostgrestException && e.code == '23505';
+      if (!now.sure && classifyFailure(e) != FailureKind.transport) now.added = false;
     }
-    if (added) {
+    if (now.added) {
       try {
-        return await convert(id);
+        return await convert(now.id);
       } catch (e) {
         if (!_customerNotThere(e)) rethrow;
-        added = false;
+        now.added = false;
       }
     }
     // Could not be added: the invoice is made without a customer, as before.
@@ -92,11 +108,16 @@ Future<Map<String, dynamic>> convertWithCustomer({
     _kept.remove(key);
     return data;
   } catch (e) {
-    _kept[key] = (id: id, added: added, sure: sure);
-    if (added && classifyFailure(e) == FailureKind.refused) {
-      final row = sure ? ClientRow.listed : await look(id);
-      if (row == ClientRow.listed) onLeftBehind(sure: true);
-      if (row == ClientRow.unknown) onLeftBehind(sure: false);
+    if (now.added && classifyFailure(e) == FailureKind.refused) {
+      if (now.sure) {
+        onLeftBehind(sure: true);
+      } else {
+        unawaited(look(now.id).then((row) {
+          if (!identical(_kept[key], now) || now.tries != thisTry) return;
+          if (row == ClientRow.listed) onLeftBehind(sure: true);
+          if (row == ClientRow.unknown) onLeftBehind(sure: false);
+        }));
+      }
     }
     rethrow;
   }

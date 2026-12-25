@@ -2,6 +2,7 @@
 // invoice (20270284); one without it needs them added first. Either way one bill
 // never adds two, and the phone never takes one out. The real screen, on a
 // played server.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
@@ -37,6 +38,7 @@ final lose = <String?>[]; // per convert call: 'before' or 'after' it was made
 int loseAdd = 0;
 bool addArrives = true; // a lost add: did the server get it
 bool readFails = false;
+Completer<void>? readWaits; // a read that does not answer yet
 final asked = <String?>[]; // the client each call named
 
 http.Response _json(Object? b, http.Request r, [int s = 200]) => http.Response(jsonEncode(b), s,
@@ -80,6 +82,7 @@ Future<http.Response> _server(http.Request r) async {
   }
   if (table == 'clients' && r.method != 'GET') fail('the phone changed a client');
   if (table == 'clients') {
+    if (readWaits != null) await readWaits!.future;
     if (readFails) throw _lost();
     final id = r.url.queryParameters['id']?.substring(3);
     return _json([if (clients[id] != null) {'deleted_at': clients[id]!['deleted_at']}], r);
@@ -127,6 +130,7 @@ void main() {
     loseAdd = 0;
     addArrives = true;
     readFails = false;
+    readWaits = null;
     asked.clear();
     db = AppDatabase.connect(NativeDatabase.memory());
     svc = SyncService(db, transport: FakeSyncTransport(online: true), autoStart: false);
@@ -286,12 +290,80 @@ void main() {
         await pumps(t);
         await issue(t);
         expect(find.textContaining(_voided), findsOneWidget);
+        // what became of the client: with the refusal, or after it
+        final said = <String>{};
+        void read() => said.addAll(find.textContaining('to your clients').evaluate().map((e) => (e.widget as Text).data ?? ''));
+        read();
+        await t.pump(const Duration(seconds: 10));
+        await pumps(t);
+        read();
         expect(listed(), hasLength(arrives ? 1 : 0));
-        expect(find.textContaining('to your clients'), says == null ? findsNothing : findsOneWidget);
-        if (says != null) expect(find.textContaining(says), findsOneWidget);
+        expect(said, says == null ? isEmpty : hasLength(1));
+        if (says != null) expect(said.single, contains(says));
         await close(t);
       });
     }
+
+    group('a client read that does not answer:', () {
+      Future<void> twice(WidgetTester t) async {
+        readWaits = Completer<void>();
+        loseAdd = 1;
+        lose.addAll([null, 'before']);
+        await show(t, walkIn(bill()));
+        await issue(t);
+        voided = true;
+        await t.pump(const Duration(seconds: 10)); // the first message goes
+        await pumps(t);
+        await issue(t);
+        await t.pump(const Duration(milliseconds: 1500)); // 3 seconds at most in all
+        await pumps(t);
+        expect(find.textContaining(_voided), findsOneWidget);
+      }
+
+      testWidgets('the refusal does not wait for it; what became of the client comes after', (t) async {
+        await twice(t);
+        expect(find.textContaining('to your clients'), findsNothing);
+        readWaits!.complete();
+        await t.pump(const Duration(seconds: 10));
+        await pumps(t);
+        expect(find.textContaining('New Buyer was added to your clients'), findsOneWidget);
+        await close(t);
+      });
+
+      testWidgets('the read answers and the next try is made while the refusal still shows: only the success is said', (t) async {
+        await twice(t);
+        readWaits!.complete();
+        await pumps(t); // the late message waits behind the refusal
+        expect(find.textContaining(_voided), findsOneWidget);
+        voided = false; // put back
+        await issue(t);
+        expect(issued, isNotNull);
+        final said = <String>[];
+        for (var i = 0; i < 40; i++) {
+          await t.pump(const Duration(milliseconds: 500));
+          said.addAll(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate().map((e) => (e.widget as Text).data ?? ''));
+        }
+        expect(said.join(), contains('GST Invoice INV/2026-27/0001 created'));
+        expect(said.join(), isNot(contains('to your clients')));
+        await close(t);
+      });
+
+      testWidgets('the next try made the invoice first: nothing is said about them', (t) async {
+        await twice(t);
+        voided = false; // put back
+        await t.pump(const Duration(seconds: 10));
+        await pumps(t);
+        await issue(t);
+        await t.pump(const Duration(milliseconds: 1500));
+        await pumps(t);
+        expect(issued, isNotNull);
+        readWaits!.complete();
+        await t.pump(const Duration(seconds: 10));
+        await pumps(t);
+        expect(find.textContaining('to your clients'), findsNothing);
+        await close(t);
+      });
+    });
 
     testWidgets('the person deleted that client meanwhile: the next try does not name them', (t) async {
       lose.addAll([null, 'before']);

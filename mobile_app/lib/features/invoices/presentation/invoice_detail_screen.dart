@@ -841,6 +841,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
   Future<void> _runConvertRpc(
       BuildContext context, WidgetRef ref, Map<String, String?> form) async {
     var stays = '';
+    var refused = false; // its message is on the screen already
+    final messages = ScaffoldMessenger.of(context)
+      ..clearSnackBars(); // what the last try said, or still waits to say
     try {
       final supabase = Supabase.instance.client;
       final userId = supabase.auth.currentUser?.id;
@@ -887,11 +890,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
             'outstanding_balance': 0,
           });
         },
-        onLeftBehind: ({required sure}) => stays = sure
-            ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
-                'Delete them in Clients if you do not need them.'
-            : ' It could not be confirmed whether ${form['name']} was added to your clients. '
-                'Look in Clients.',
+        onLeftBehind: ({required sure}) {
+          stays = sure
+              ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
+                  'Delete them in Clients if you do not need them.'
+              : ' It could not be confirmed whether ${form['name']} was added to your clients. '
+                  'Look in Clients.';
+          if (refused && messages.mounted) {
+            messages.showSnackBar(SnackBar(
+              content: Text(stays.trim()),
+              duration: const Duration(seconds: 6),
+            ));
+          }
+        },
         convert: (clientId) => supabase.rpc('convert_sale_to_invoice', params: {
           'p_sale_id':         invoice.id,
           'p_user_id':         userId,
@@ -914,7 +925,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
       try { ref.invalidate(clientsProvider); } catch (_) {}
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        messages.clearSnackBars();
+        messages.showSnackBar(SnackBar(
           content: Text(already
               ? 'Already converted: $number'
               : 'GST Invoice $number created'),
@@ -925,6 +937,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         Navigator.of(context).pop(); // close detail; user can re-open via Invoices tab
       }
     } catch (e) {
+      refused = true;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}$stays')),
