@@ -29,7 +29,7 @@ cleanup() { "$BIN/pg_ctl" -D "$DIR/data" -m fast stop >/dev/null 2>&1 || true; r
 trap cleanup EXIT INT TERM
 "$BIN/initdb" -D "$DIR/data" -U postgres -A trust -E UTF8 --locale=C >/dev/null
 "$BIN/pg_ctl" -D "$DIR/data" -l "$DIR/pg.log" -w \
-  -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c TimeZone=UTC -c deadlock_timeout=10ms" start >/dev/null
+  -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c autovacuum=off -c TimeZone=UTC -c deadlock_timeout=10ms" start >/dev/null
 PSQL="$BIN/psql -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $PORT -U postgres -d postgres"
 die() { echo "FAIL $*" >&2; exit 1; }
 
@@ -87,6 +87,7 @@ CHECKED="IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND"
 same_shop() { echo "DO \$x\$ DECLARE d text := pg_get_functiondef('public.$1'::regproc); BEGIN EXECUTE replace(d, '$ONE', '$CHECKED'); END \$x\$;"; }   # 20270141's one line
 closed() { echo "REVOKE ALL ON FUNCTION public.$1 FROM PUBLIC, anon; GRANT EXECUTE ON FUNCTION public.$1 TO authenticated, service_role;"; }
 { echo 'SET client_min_messages = warning;'
+  [ ! -f "$REF/prod-functions/sale_order_discount_shares.sql" ] || ref sale_order_discount_shares   # the recorded write_sales_return_lines calls it since #699
   ref is_restoring sync_product_stock_sum skip_stock_rows_for_services write_sale_lines write_sales_return_lines recompute_product_cost resolve_adjustment_cost \
       tg_product_batches_classify tg_product_batches_log_movement adjust_inventory_atomic
   def process_sale 20270120_device_bill_series.sql
@@ -197,9 +198,10 @@ FNS="'adjust_inventory_atomic', 'edit_sale', 'process_sales_return', 'process_sa
 DEFS="SELECT string_agg(pg_get_functiondef(oid) || proacl::text, E'\n' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($FNS, 'transfer_inventory_atomic', 'unvoid_sale', 'tg_product_batches_log_movement')"
 $PSQL -c "$DEFS" > "$DIR/defs0"
 for f in adjust_inventory_atomic edit_sale process_sales_return; do
-  F=0; i=0; while [ "$F" = 0 ] && [ $i -lt 6 ]; do F=$(race $f); i=$((i + 1)); done
+  F=0; i=0; while [ "$F" = 0 ] && [ $i -lt 6 ]; do race $f > /dev/null; F=$($PSQL -c "SELECT count(*) FROM failed WHERE code = '23505'"); i=$((i + 1)); done
   [ "$F" != 0 ] || die "1. $f: the fault did not show"
-  [ "$($PSQL -c "SELECT count(*) FROM failed WHERE code <> '23505' OR what !~ 'inventory_balances|movement_log'")" = 0 ] || die "1. $f: another failure"
+  # today's edit_sale can, rarely, also end in a deadlock with another edit; section 4 wants none
+  [ "$($PSQL -c "SELECT count(*) FROM failed WHERE NOT (code = '23505' AND what ~ 'inventory_balances|movement_log') AND NOT (code = '40P01' AND '$f' = 'edit_sale')")" = 0 ] || die "1. $f: another failure: $($PSQL -c "SELECT count(*), code, min(what) FROM failed GROUP BY code ORDER BY code" | tr "\n" " ")"
   echo "ok 1  before: $f, 4,000 calls, 8 at once on a product's first row: $F fail with a duplicate key"
 done
 for f in unvoid_sale transfer_inventory_atomic; do
