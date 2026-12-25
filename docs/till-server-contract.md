@@ -123,6 +123,13 @@ Per line: `rate = unit_price` (or, with a line discount,
 GST is rounded only as a whole (`ROUND(Σ, 2)`), never per line. The tax mode
 is the shop's (`till_status.shop.tax_mode`).
 
+**Held change (20270293, not applied).** In every tax mode `d` is capped at the
+exact `subtotal`, not the rounded one, and when `d` equals all the goods the GST
+is 0 and the total 0. Today such a bill can come to -0.01 with GST (goods of
+2.675, discount 2.68), and `till_process_sale` refuses it. The till's own rule
+(`desktop-rs/core/src/bill.rs`, `server_rule`) still does what the table says. It
+follows later, on the owner's word; the server and the till change together.
+
 ```json
 // p_lines: [{"qty":1,"unit_price":100,"gst_rate":18},{"qty":1,"unit_price":50,"gst_rate":5}], 10, 'EXCLUSIVE'
 { "tax_mode": "EXCLUSIVE", "subtotal": 150.00, "discount": 10, "taxable": 140.00,
