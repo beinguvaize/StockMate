@@ -16,7 +16,12 @@
       "prosrc_md5": "f76dd9cdef7d070c5a145e806599f3d6",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270187"
+      "covers": [
+        "20270102_return_credit_in_client_balance.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270187_client_refund_postings.sql"
+      ]
     },
     {
       "name": "_fifo_replay_client_payments",
@@ -31,7 +36,12 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "called by process_sale (credit bills) and the sales/payments triggers; decides sales.paidAmount/paymentStatus of credit bills and calls the balance recompute",
-      "checked_through": "20270140"
+      "covers": [
+        "20261128_a_record_client_payment_settlement_functions.sql",
+        "20270101_credit_part_payment_is_a_payment.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "_recalc_outstanding_for_client",
@@ -44,7 +54,10 @@
       "added_because": "writes clients.outstanding_balance from _client_balance",
       "prosrc_md5": "1bc22ac417ff0bdff6192051dc442c14",
       "prosrc_checked": true,
-      "checked_through": "20270102"
+      "covers": [
+        "20261128_a_record_client_payment_settlement_functions.sql",
+        "20270102_return_credit_in_client_balance.sql"
+      ]
     },
     {
       "name": "_trg_payments_recalc_outstanding",
@@ -59,7 +72,11 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "trigger on client_payments; runs the credit replay",
-      "checked_through": "20270140"
+      "covers": [
+        "20261128_a_record_client_payment_settlement_functions.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "_trg_sales_recalc_outstanding",
@@ -74,7 +91,11 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "trigger on sales; decides when the credit replay or balance recompute runs",
-      "checked_through": "20270140"
+      "covers": [
+        "20270101_credit_part_payment_is_a_payment.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "_trg_sales_returns_recalc_outstanding",
@@ -99,7 +120,19 @@
       "prosrc_md5": "603a93e007941efeb32a435981d6771d",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270141"
+      "covers": [
+        "20260416_stock01_single_source.sql",
+        "20260418_flow_02_helper_functions.sql",
+        "20260521_vehicle_inventory_management.sql",
+        "20260722_adjust_inventory_atomic_batch_cost.sql",
+        "20260730_adjustment_auto_costs_from_last_purchase.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20261128_a_stock_path_parity.sql",
+        "20270105_adjust_inventory_resend_guard.sql",
+        "20270136_delete_purchase.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "apply_supplier_advances",
@@ -174,7 +207,12 @@
       "prosrc_md5": "1c79a08cf0706e77f5af764c9bf029d5",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270163"
+      "covers": [
+        "20260722_edit_purchase_atomic.sql",
+        "20261202_purchase_bill_edit_keeps_tax.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270163_purchase_bill_total_with_gst.sql"
+      ]
     },
     {
       "name": "edit_purchase_bill",
@@ -189,7 +227,13 @@
       "prosrc_md5": "556345d17ff2d7b999bd3ee2df70a947",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270163"
+      "covers": [
+        "20261005_the_remaining_tenant_guards.sql",
+        "20261202_purchase_bill_edit_keeps_tax.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270152_purchase_delete_only_through_delete_purchase.sql",
+        "20270163_purchase_bill_total_with_gst.sql"
+      ]
     },
     {
       "name": "edit_sale",
@@ -204,7 +248,20 @@
       "prosrc_md5": "b33024bd3a670eaf4909477ea6724c04",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270236"
+      "covers": [
+        "20260730_products_stock_single_writer.sql",
+        "20260927_writers_own_the_sale_lines.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270107_edit_sale_costs_like_process_sale.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270170_gst_after_order_discount.sql",
+        "20270176_invoice_for_paid_named_bills.sql",
+        "20270179_unvoid_restores_invoice_status_edit_sale_discount.sql",
+        "20270192_dispatch_costs_the_bill.sql",
+        "20270209_tighten_caller_check_on_sale_functions.sql",
+        "20270236_credit_bill_paid_is_replay_owned.sql"
+      ]
     },
     {
       "name": "edit_supplier_payment",
@@ -258,7 +315,10 @@
       "derived_at": "2026-12-25",
       "prosrc_md5": "6100057e4c930381004900baaffb8c1c",
       "prosrc_checked": true,
-      "checked_through": "20270141"
+      "covers": [
+        "20270103_dashboard_balance_reads.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "gl_account_id",
@@ -344,7 +404,12 @@
       "derived_at": "2026-12-25",
       "prosrc_md5": "0635cc86505079a29927def35ebcb536",
       "prosrc_checked": true,
-      "checked_through": "20270165"
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270108_purchase_posts_what_was_paid.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270165_input_gst_receivable_account.sql"
+      ]
     },
     {
       "name": "gl_post_purchases",
@@ -537,7 +602,13 @@
       "derived_at": "2026-12-25",
       "prosrc_md5": "33f831c37b7ba85037a3048129a49a9e",
       "prosrc_checked": true,
-      "checked_through": "20270136"
+      "covers": [
+        "20260817_post_purchase_to_ledger.sql",
+        "20261007_the_triggers_that_post_money.sql",
+        "20270108_purchase_posts_what_was_paid.sql",
+        "20270110_purchase_ledger_provisions_account.sql",
+        "20270136_delete_purchase.sql"
+      ]
     },
     {
       "name": "post_sale_to_ledger",
@@ -565,7 +636,11 @@
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "prosrc_checked": true,
-      "checked_through": "20270111"
+      "covers": [
+        "20261007_the_triggers_that_post_money.sql",
+        "20270109_ledger_accounts_provisioned_once.sql",
+        "20270111_credit_note_offset_moves_no_cash.sql"
+      ]
     },
     {
       "name": "process_purchase",
@@ -580,7 +655,20 @@
       "prosrc_md5": "85d51ed69a2d3c7d1738c8d7a7b7b2f7",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270209"
+      "covers": [
+        "20260418_flow_atomic_rpcs.sql",
+        "20260419_process_purchase_supplier_link.sql",
+        "20260420_product_batches_fifo.sql",
+        "20260731_cash_purchase_marks_bill_paid.sql",
+        "20260805_process_purchase_partial_payment.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20261201_purchase_lines_save_their_tax.sql",
+        "20270136_delete_purchase.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270163_purchase_bill_total_with_gst.sql",
+        "20270209_tighten_caller_check_on_sale_functions.sql"
+      ]
     },
     {
       "name": "process_purchase_return",
@@ -595,7 +683,14 @@
       "prosrc_md5": "44e36f0fa3bef5b1647e7556e773c753",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270141"
+      "covers": [
+        "20260427_returns.sql",
+        "20260730_products_stock_single_writer.sql",
+        "20260805_supplier_balance_invariant.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20261130_record_supplier_payment_functions.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "process_sale",
@@ -609,7 +704,28 @@
       "prosrc_md5": "d811d71a10538493aea3fb437b300b70",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270261"
+      "covers": [
+        "20260418_flow_atomic_rpcs.sql",
+        "20260418_process_sale_credit_case.sql",
+        "20260419_process_sale_tenant_override.sql",
+        "20260420_product_batches_fifo.sql",
+        "20260425_sale_type_route.sql",
+        "20260730_products_stock_single_writer.sql",
+        "20260926_credit_limit_is_enforced.sql",
+        "20260927_writers_own_the_sale_lines.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20261013_stop_sale_on_negative_stock.sql",
+        "20261126_sales_sold_at.sql",
+        "20270101_credit_part_payment_is_a_payment.sql",
+        "20270120_device_bill_series.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270170_gst_after_order_discount.sql",
+        "20270176_invoice_for_paid_named_bills.sql",
+        "20270184_till_sales.sql",
+        "20270209_tighten_caller_check_on_sale_functions.sql",
+        "20270261_first_sales_at_once.sql"
+      ]
     },
     {
       "name": "process_sales_return",
@@ -624,7 +740,25 @@
       "prosrc_md5": "1857d19624c1cc7603fac873f79918d7",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270198"
+      "covers": [
+        "20260427_returns.sql",
+        "20260730_products_stock_single_writer.sql",
+        "20260730_sales_return_reversal_is_symmetric.sql",
+        "20260730_sales_return_reverses_original_cost.sql",
+        "20260928_writers_own_the_return_lines.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270102_return_credit_in_client_balance.sql",
+        "20270117_return_cost_taken_off_once.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270161_void_restores_only_unreturned.sql",
+        "20270171_gst_discount_followups.sql",
+        "20270189_return_with_refund.sql",
+        "20270191_return_qty_limit.sql",
+        "20270193_return_before_dispatch.sql",
+        "20270194_return_restocks_bill_location.sql",
+        "20270196_return_undo_retires_batch.sql",
+        "20270198_return_goes_back_on_the_van.sql"
+      ]
     },
     {
       "name": "purchases_assign_bill_id",
@@ -660,7 +794,13 @@
       "derived_at": "2026-12-25",
       "prosrc_md5": "0bc31b1797952b5bf331a58d1724dd7d",
       "prosrc_checked": true,
-      "checked_through": "20270163"
+      "covers": [
+        "20260722_reconcile_purchase_money.sql",
+        "20270108_purchase_posts_what_was_paid.sql",
+        "20270112_purchase_edit_posts_once.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270163_purchase_bill_total_with_gst.sql"
+      ]
     },
     {
       "name": "resolve_adjustment_cost",
@@ -673,7 +813,9 @@
       "added_because": "called by adjust_inventory_atomic; decides the cost of a stock-add batch",
       "prosrc_md5": "ec1ea93acd56f2ba0be98fbfcc501444",
       "prosrc_checked": true,
-      "checked_through": "20260730"
+      "covers": [
+        "20260730_adjustment_auto_costs_from_last_purchase.sql"
+      ]
     },
     {
       "name": "restore_fifo",
@@ -697,7 +839,20 @@
       "prosrc_md5": "f810baeac8c50f1b6851215492699b53",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270196"
+      "covers": [
+        "20260730_products_stock_single_writer.sql",
+        "20260730_sales_return_reversal_is_symmetric.sql",
+        "20260925_reverse_sales_return_reads_line_table.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270102_return_credit_in_client_balance.sql",
+        "20270114_reverse_return_takes_from_where_it_put.sql",
+        "20270117_return_cost_taken_off_once.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270161_void_restores_only_unreturned.sql",
+        "20270189_return_with_refund.sql",
+        "20270194_return_restocks_bill_location.sql",
+        "20270196_return_undo_retires_batch.sql"
+      ]
     },
     {
       "name": "sale_gst_amount",
@@ -752,7 +907,15 @@
       "prosrc_md5": "08a42482968c02992649e219a0a21213",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270141"
+      "covers": [
+        "20260722_guard_client_facing_definer_rpcs.sql",
+        "20261116_settle_client_payment_refuses_credit_method.sql",
+        "20261128_a_record_client_payment_settlement_functions.sql",
+        "20261128_b_settle_client_payment_matches_shop_id.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "settle_purchase_payment",
@@ -779,7 +942,15 @@
       "prosrc_md5": "4568aea7b8dddd7ddde805e46d2dda2d",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270141"
+      "covers": [
+        "20260722_guard_client_facing_definer_rpcs.sql",
+        "20261128_a_record_client_payment_settlement_functions.sql",
+        "20270101_credit_part_payment_is_a_payment.sql",
+        "20270104_settle_sale_payment_resend_guard.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "settle_supplier_payment",
@@ -844,7 +1015,9 @@
       "requested": true,
       "prosrc_md5": "1a73bf03177fb50a1bce4f0ba2320716",
       "prosrc_checked": true,
-      "checked_through": "20260416"
+      "covers": [
+        "20260416_stock01_single_source.sql"
+      ]
     },
     {
       "name": "sync_record_delete",
@@ -879,7 +1052,9 @@
       "added_because": "trigger on product_batches; sets origin and cost_basis of every new batch",
       "prosrc_md5": "74c35436ad603391405f7508fda78d3a",
       "prosrc_checked": true,
-      "checked_through": "20260727"
+      "covers": [
+        "20260727_batch_origin_and_cost_basis.sql"
+      ]
     },
     {
       "name": "tg_product_batches_log_movement",
@@ -893,7 +1068,9 @@
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
       "prosrc_checked": true,
-      "checked_through": "20260728"
+      "covers": [
+        "20260728_batch_insert_logs_movement.sql"
+      ]
     },
     {
       "name": "tg_sales_snapshot_customer_info",
@@ -919,7 +1096,17 @@
       "prosrc_md5": "bc595af2d54eba0b6845591b598b6389",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270192"
+      "covers": [
+        "20260730_products_stock_single_writer.sql",
+        "20260924_void_unvoid_read_sale_items.sql",
+        "20270113_void_unvoid_own_location_and_shop.sql",
+        "20270115_unvoid_takes_batches_again.sql",
+        "20270116_sale_lines_never_silently_missing.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270146_close_access_holes_3_six_shop_checks.sql",
+        "20270161_void_restores_only_unreturned.sql",
+        "20270192_dispatch_costs_the_bill.sql"
+      ]
     },
     {
       "name": "void_sale",
@@ -934,7 +1121,19 @@
       "prosrc_md5": "6493f0a759db5005d7aa8da444c21296",
       "prosrc_checked": true,
       "requested": true,
-      "checked_through": "20270192"
+      "covers": [
+        "20260719_void_sales_excluded_from_pl.sql",
+        "20260730_products_stock_single_writer.sql",
+        "20260908_complete_appointment.sql",
+        "20260924_void_unvoid_read_sale_items.sql",
+        "20270113_void_unvoid_own_location_and_shop.sql",
+        "20270116_sale_lines_never_silently_missing.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270146_close_access_holes_3_six_shop_checks.sql",
+        "20270161_void_restores_only_unreturned.sql",
+        "20270189_return_with_refund.sql",
+        "20270192_dispatch_costs_the_bill.sql"
+      ]
     },
     {
       "name": "write_sale_lines",
@@ -949,7 +1148,10 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "called by process_sale/edit_sale; writes sale_items that void_sale/unvoid_sale read back for stock",
-      "checked_through": "20270116"
+      "covers": [
+        "20260926_write_sale_lines_is_one_function.sql",
+        "20270116_sale_lines_never_silently_missing.sql"
+      ]
     },
     {
       "name": "write_sales_return_lines",
@@ -964,7 +1166,10 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "called by process_sales_return; records each returned line's cost_price",
-      "checked_through": "20270171"
+      "covers": [
+        "20260928_writers_own_the_return_lines.sql",
+        "20270171_gst_discount_followups.sql"
+      ]
     },
     {
       "name": "sale_order_discount_shares",
@@ -978,7 +1183,9 @@
       "requested": false,
       "added_because": "called by write_sales_return_lines",
       "prosrc_checked": true,
-      "checked_through": "20270170"
+      "covers": [
+        "20270170_gst_after_order_discount.sql"
+      ]
     },
     {
       "name": "purchase_paid_at_counter",
@@ -1005,7 +1212,10 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "called by the functions that post to the cash book",
-      "checked_through": "20270110"
+      "covers": [
+        "20270109_ledger_accounts_provisioned_once.sql",
+        "20270110_purchase_ledger_provisions_account.sql"
+      ]
     },
     {
       "name": "purchase_line_input_gst",
@@ -1071,7 +1281,13 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "the end of a van trip; its text before 20270218 and 20270221 is not in the repo as production had it",
-      "checked_through": "20270221"
+      "covers": [
+        "20260426_dispatch_reconcile_rpcs.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270218_route_reconcile_once.sql",
+        "20270221_route_reconcile_cancelled_and_item.sql"
+      ]
     },
     {
       "name": "dispatch_sale",
@@ -1085,7 +1301,15 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "dispatch of a delivery bill",
-      "checked_through": "20270261"
+      "covers": [
+        "20260730_products_stock_single_writer.sql",
+        "20270131_close_access_holes.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270146_close_access_holes_3_six_shop_checks.sql",
+        "20270192_dispatch_costs_the_bill.sql",
+        "20270195_dispatch_blocks_negative_stock.sql",
+        "20270261_first_sales_at_once.sql"
+      ]
     },
     {
       "name": "set_inventory_count",
@@ -1099,7 +1323,9 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
-      "checked_through": "20270260"
+      "covers": [
+        "20270260_set_inventory_count.sql"
+      ]
     },
     {
       "name": "save_day_book",
@@ -1113,7 +1339,9 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
-      "checked_through": "20270269"
+      "covers": [
+        "20270269_day_book_close_rule.sql"
+      ]
     },
     {
       "name": "day_book_stamp",
@@ -1127,7 +1355,9 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
-      "checked_through": "20270269"
+      "covers": [
+        "20270269_day_book_close_rule.sql"
+      ]
     },
     {
       "name": "tg_day_book_stays_closed",
@@ -1141,7 +1371,9 @@
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
-      "checked_through": "20270269"
+      "covers": [
+        "20270269_day_book_close_rule.sql"
+      ]
     }
   ]
 }
