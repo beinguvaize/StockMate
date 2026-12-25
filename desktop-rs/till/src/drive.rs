@@ -1281,6 +1281,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     pay_shots(&dir);
     backup_shots(&dir);
     return_refused_shots(&dir);
+    new_gst_shots(&dir);
     people_flow(Some(&dir), &mut |name, ok, detail| {
         if !ok {
             println!("FAIL {name}  {detail}");
@@ -1507,6 +1508,30 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
     d.key(SK::Escape);
+}
+
+/// The shop's GST setting changes under an open bill with a discount: the question, and Del once.
+fn new_gst_shots(dir: &std::path::Path) {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F6);
+    d.typ("10");
+    d.key(SK::Return);
+    d.h.till.borrow_mut().store.save_local_setting("tax_mode", "EXCLUSIVE").expect("setting");
+    d.key(SK::F10);
+    d.shot(dir, "20-gst-setting-changed");
+    d.key(SK::Delete);
+    d.shot(dir, "20b-gst-setting-changed-cancel");
+    d.key(SK::Delete);
+    d.add("3*sugar 1");
+    d.h.till.borrow_mut().store.save_local_setting("gst_waits", "1").expect("setting");
+    d.add("tea powder 250");
+    d.shot(dir, "20c-gst-prices-not-read");
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully

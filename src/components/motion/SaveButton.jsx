@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Loader2, Check } from 'lucide-react';
 import Button from '../../shared/Button';
+import { useLater } from '../../hooks/useLater';
 
 /**
  * Save button that mirrors a REAL save. `status` comes from the caller's
@@ -32,10 +33,9 @@ export default function SaveButton({ status = 'idle', idleLabel, savingLabel = '
  *  rejection or a {error} result puts status to 'error' and is re-thrown / returned. */
 export function useSaveStatus(holdMs = 1500) {
   const [status, setStatus] = useState('idle');
-  const t = useRef(null);
-  useEffect(() => () => clearTimeout(t.current), []);
-  const settle = () => { clearTimeout(t.current); t.current = setTimeout(() => setStatus('idle'), holdMs); };
-  const start = () => { clearTimeout(t.current); setStatus('saving'); };
+  const [later, cancel] = useLater();
+  const settle = () => later(() => setStatus('idle'), holdMs);
+  const start = () => { cancel(); setStatus('saving'); };
   const ok = () => { setStatus('saved'); settle(); };
   const fail = () => { setStatus('error'); settle(); };
   return { status, start, ok, fail };
