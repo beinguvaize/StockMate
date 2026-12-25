@@ -41,10 +41,11 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
 
   const saleById = new Map(sales.map(s => [s.id, s]));
 
-  // Display helpers — IDs already carry a type prefix (e.g. "INV-XXXX",
-  // "SAL-XXXX"), so the table just shows them verbatim. Dates are stored
+  // Display helpers — an invoice shows its number, as printed; only one without
+  // a number, and a sale, shows its id (it carries a type prefix). Dates are stored
   // either as YYYY-MM-DD or as full timestamps; show only the date part.
   const refOf  = (id, fallback) => (id ? String(id).toUpperCase() : fallback);
+  const invRef = (inv) => (inv.invoice_number ? String(inv.invoice_number) : refOf(inv.id, 'INV'));
   const dateOf = (d) => (d ? String(d).slice(0, 10) : '');
 
   // Sales: match by customerInfo.id or shopId
@@ -72,14 +73,14 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
       rows.push({
         date:      invoiceDay(inv),
         type:      'INVOICE',
-        ref:       refOf(inv.id, 'INV'),
+        ref:       invRef(inv),
         debit:     Number(inv.grand_total || 0),
         credit:    0,
         raw:       inv,
       });
       // A counter bill's invoice carries no payment; the account page's rule.
       const atBill = isSettledAtCounter(inv) ? counterPaid(inv, saleById.get(inv.sale_id)) : Number(inv.paid_amount || 0);
-      if (atBill > 0) rows.push({ date: invoiceDay(inv), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
+      if (atBill > 0) rows.push({ date: invoiceDay(inv), type: 'PAYMENT', ref: `Paid · ${invRef(inv)}`, debit: 0, credit: atBill, raw: inv });
     }
   });
 

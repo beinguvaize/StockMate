@@ -3,6 +3,9 @@ CREATE OR REPLACE FUNCTION public.sales_return_gst_amount(p_return_id text, p_te
  LANGUAGE sql
  STABLE
 AS $function$
+  -- gst_discount_followups (20270171): discount_share is the line's part of
+  -- the original bill's order discount (NULL = none), so a return of a
+  -- discounted bill reverses the GST that bill actually charged.
   WITH raw AS (
     SELECT ROUND(COALESCE(SUM(
       CASE WHEN upper(COALESCE(p_tax_mode,'EXCLUSIVE')) = 'NONE' THEN 0
@@ -11,8 +14,9 @@ AS $function$
            -- today and may have changed since the invoice was raised.
            WHEN COALESCE(si.tax_rate,0) > 0 THEN
         CASE WHEN upper(COALESCE(p_tax_mode,'EXCLUSIVE')) = 'INCLUSIVE'
-             THEN si.line_total - si.line_total / (1 + (si.tax_rate / 100.0))
-             ELSE si.line_total * (si.tax_rate / 100.0)
+             THEN (si.line_total - COALESCE(si.discount_share, 0))
+                  - (si.line_total - COALESCE(si.discount_share, 0)) / (1 + (si.tax_rate / 100.0))
+             ELSE (si.line_total - COALESCE(si.discount_share, 0)) * (si.tax_rate / 100.0)
         END
       ELSE 0 END), 0), 2) AS g
     FROM public.sales_return_items si
