@@ -79,4 +79,42 @@ void main() {
     expect(returnValueNote(shown: 900, booked: 900), isNull);
     expect(returnValueNote(shown: 900, booked: null), contains('could not be read back'));
   });
+
+  // The figures of supabase/tests/bill_keeps_gst_way_test.sql, part 1, and the web's test.
+  test('by the bill\'s own GST way, and the last return closes the bill (20270295)', () {
+    final bill = [
+      {'id': 'A', 'quantity': 5, 'rate': 100, 'taxRate': 18},
+      {'id': 'B', 'quantity': 1, 'rate': 250, 'taxRate': 5},
+    ];
+    const ways = ['EXCLUSIVE', 'INCLUSIVE', 'NONE'];
+    for (final way in ways) {
+      for (final shop in ways) {
+        for (final d in [0.0, 50.0]) {
+          final total = way == 'EXCLUSIVE' ? (d > 0 ? 795.67 : 852.5) : 750 - d;
+          ReturnRefund back(List<(String, double, double)> lines, KnownBill k) => returnRefund(
+              billItems: bill, billDiscount: d, flagged: way != 'NONE', taxMode: shop, known: k,
+              lines: [for (final (id, q, r) in lines) (id: id, quantity: q, rate: r, taxRate: 0.0)]);
+          final first = back([('A', 2, 100)], KnownBill(way, total)).total;
+          expect(first, closeTo((200 - 200 * d / 750) * (way == 'EXCLUSIVE' ? 1.18 : 1), 0.02), reason: '$way $shop $d');
+          final rest = back([('A', 3, 100), ('B', 1, 250)], KnownBill(way, total, {'A': 2}, first)).total;
+          expect(first + rest, closeTo(total, 1e-9), reason: '$way $shop $d');
+          // another price is not a rounding: it stays what it is
+          final wrong = back([('A', 5, 50), ('B', 1, 250)], KnownBill(way, total)).total;
+          expect((wrong - total).abs() > 1, isTrue);
+        }
+      }
+    }
+  });
+
+  test('what the server says of a bill', () {
+    final k = KnownBill.fromRows([
+      {'way': 'NONE', 'paid': 750}
+    ], [
+      {'total_amount': 200, 'items': [{'id': 'A', 'quantity': 2}]},
+      {'total_amount': '50.5', 'items': [{'id': 'A', 'quantity': 0.5}]},
+    ])!;
+    expect((k.way, k.paid, k.back['A'], k.returned), ('NONE', 750.0, 2.5, 250.5));
+    expect(KnownBill.fromRows([{'way': 'NONE', 'paid': null}], [])!.paid, isNull);
+    expect(KnownBill.fromRows([], []), isNull);
+  });
 }

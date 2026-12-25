@@ -48,6 +48,9 @@ class _ParsedItem {
   });
 }
 
+double _priceOf(Map<String, dynamic> m) =>
+    double.tryParse('${m['rate'] ?? m['price'] ?? m['unit_price'] ?? m['unitPrice'] ?? m['sellingPrice']}') ?? 0;
+
 List<_ParsedItem> _parseItems(Invoice invoice) {
   final raw = invoice.items;
   if (raw == null || raw.isEmpty) return [];
@@ -60,6 +63,9 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
             (m['quantity'] ?? m['qty'])?.toString() ?? '1') ??
         1;
   }
+
+  // A line without a price on a bill that has prices was free: it stays free.
+  final priced = raw.any((item) => _priceOf(item as Map<String, dynamic>? ?? {}) > 0);
 
   return raw.map((item) {
     final m = item as Map<String, dynamic>? ?? {};
@@ -74,19 +80,10 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
 
     final itemUnit = m['unit']?.toString();
 
-    double rate = double.tryParse(
-          (m['rate'] ??
-                  m['price'] ??
-                  m['unit_price'] ??
-                  m['unitPrice'] ??
-                  m['sellingPrice'])
-              ?.toString() ??
-              '0',
-        ) ??
-        0.0;
+    double rate = _priceOf(m);
 
-    // Proportional fallback when no rate is recorded.
-    if (rate == 0 && invoice.grandTotal > 0 && totalAllQty > 0) {
+    // The bill's average, when no line of it has a price recorded.
+    if (!priced && invoice.grandTotal > 0 && totalAllQty > 0) {
       rate = invoice.grandTotal * (itemQty / totalAllQty) / itemQty;
     }
 
@@ -99,6 +96,61 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
     );
   }).toList();
 }
+
+// ─── The bill, as the server knows it ─────────────────────────────────────────
+
+/// [bill]: the source bill's rule, discount and lines (the phone's saved copy of
+/// a sale does not keep them). [known]: its GST way and earlier returns; null on
+/// a server without sale_gst_way, where the shop's setting counts as before.
+/// [failed]: something could not be read, so the figure can still change.
+typedef ReturnBillAnswer = ({Map<String, dynamic>? bill, KnownBill? known, bool failed});
+
+final returnBillReaderProvider =
+    Provider<Future<ReturnBillAnswer> Function(String saleId)>((ref) => (saleId) async {
+          final tenantId = (await ref.read(tenantContextProvider.future))?.tenantId;
+          final db = Supabase.instance.client;
+          var failed = tenantId == null;
+          Future<T?> tried<T>(String what, Future<T> Function() read) async {
+            try {
+              return await read();
+            } catch (e) {
+              if (e is PostgrestException && e.code == 'PGRST202') rethrow;
+              debugPrint('[return] could not read $what: $e');
+              failed = true;
+              return null;
+            }
+          }
+
+          final bill = tried('the bill', () => db
+              .from('sales')
+              .select('gst_after_discount, discount, items')
+              .eq('id', saleId)
+              .maybeSingle());
+          final before = tried('the earlier returns', () => db
+              .from('sales_returns')
+              .select('items, total_amount')
+              .eq('tenant_id', tenantId ?? '')
+              .eq('sale_id', saleId)
+              .isFilter('deleted_at', null));
+          var hasWay = true;
+          final way = await tried<dynamic>('how the bill was made', () => db.rpc(
+                  'sale_gst_way', params: {'p_sale_id': saleId, 'p_tenant_id': tenantId}))
+              .catchError((Object _) {
+            hasWay = false; // the server does not have the function yet
+            return null;
+          });
+          final row = await bill;
+          final back = await before;
+          if (row == null) failed = true;
+          if (!hasWay) return (bill: row, known: null, failed: row == null);
+          final known = KnownBill.fromRows(way, back ?? const []);
+          return (
+            bill: row,
+            // Without the earlier returns the way counts, the closing does not.
+            known: back == null && known != null ? KnownBill(known.way, null) : known,
+            failed: failed || known == null,
+          );
+        });
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
@@ -298,29 +350,34 @@ class _SalesReturnFormScreenState
 
   double? get _typedAmount => parseRefundAmount(_amount.text);
 
-  // The source bill's rule, discount and lines, read once from the server
-  // (the phone's saved copy of a sale does not keep them). Null until read,
-  // or when it could not be: the preview then shows units x rate, and the
-  // server still records the right refund (sales_return_refund_total).
+  // Read once per opened form (returnBillReaderProvider). Until it is there, or
+  // when it could not be read, the figure can still change: said beside it, and
+  // the slide names no amount. The server books the right one either way.
   Map<String, dynamic>? _bill;
+  KnownBill? _known;
+  bool _billAsked = false;
+  bool _billFailed = false;
+  bool get _unsure => _billAsked || _billFailed;
 
   Future<void> _loadBill() async {
     final saleId = widget.invoice.saleId ??
         (widget.invoice.isSaleSource ? widget.invoice.id : null);
     if (saleId == null) return;
+    _billAsked = true;
+    ReturnBillAnswer? a;
     try {
-      final row = await Supabase.instance.client
-          .from('sales')
-          .select('gst_after_discount, discount, items')
-          .eq('id', saleId)
-          .maybeSingle();
-      if (mounted && row != null) {
-        setState(() => _bill = row);
-        _scheduleLimit();
-      }
+      a = await ref.read(returnBillReaderProvider)(saleId);
     } catch (e) {
       debugPrint('[return] could not read the bill for its refund rule: $e');
     }
+    if (!mounted) return;
+    setState(() {
+      _billAsked = false;
+      _billFailed = a == null || a.failed;
+      _bill = a?.bill;
+      _known = a?.known;
+    });
+    _scheduleLimit();
   }
 
   String? get _taxMode {
@@ -340,6 +397,7 @@ class _SalesReturnFormScreenState
             double.tryParse('${_bill?['discount'] ?? widget.invoice.discount}') ?? 0,
         flagged: _bill?['gst_after_discount'] == true,
         taxMode: _taxMode,
+        known: _known,
         lines: [
           for (int i = 0; i < _parsedItems.length; i++)
             if ((_returnQtys[i] ?? 0) > 0)
@@ -872,7 +930,7 @@ class _SalesReturnFormScreenState
                             child: Text('Goes back to the customer',
                                 style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
                           ),
-                          Text(rupees(_returnTotal),
+                          Text('${_unsure ? 'About ' : ''}${rupees(_returnTotal)}',
                               style: Bl.tight(22, w: FontWeight.w700, ls: -0.02)),
                         ],
                       ),
@@ -1194,16 +1252,18 @@ class _SalesReturnFormScreenState
             ? checkRefundAmount(_typedAmount, _limit!)
             : AmountCheck.empty)
         : AmountCheck.ok;
-    final String? paidBackLine = _walkIn && units > 0
-        ? rupees(_returnTotal)
+    final String? paidBackLine = _walkIn && units > 0 && _returnTotal > 0
+        ? '${_unsure ? 'About ' : ''}${rupees(_returnTotal)}'
         : payNow && _typedAmount != null && _typedAmount! > 0
             ? rupees(_typedAmount!)
             : null;
     final slideOn = units > 0 && (!payNow || check == AmountCheck.ok);
-    final slideLabel = _walkIn && units > 0
-        ? 'Slide to return and pay ${rupees(_returnTotal)}'
+    final slideLabel = _walkIn && units > 0 && _returnTotal > 0
+        ? (_unsure ? 'Slide to return and pay' : 'Slide to return and pay ${rupees(_returnTotal)}')
         : payNow && !_limitFresh && units > 0
             ? 'Checking how much can go back'
+            : payNow && _unsure && units > 0 && check == AmountCheck.ok
+            ? 'Slide to return and pay'
             : returnSlideLabel(
                 units: units,
                 payBack: payNow,
@@ -1504,6 +1564,15 @@ class _SalesReturnFormScreenState
                       ],
                     ),
                   ),
+                  if (_unsure && units > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: RefundReasonLine(
+                          _billAsked
+                              ? 'Checking how this bill was made. The amount may still change.'
+                              : 'This bill could not be checked, so the amount may change. The server works it out when you save.',
+                          key: const ValueKey('return-unsure')),
+                    ),
                   if (paidBackLine != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
