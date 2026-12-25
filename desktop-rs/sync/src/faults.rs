@@ -23,16 +23,17 @@ pub fn for_the_log(why: &str) -> String {
 
 /// The codes that are written down. One that is not here is "other": a word that only looks like a code
 /// can be a name (`KUMAR_STORES`).
-const KNOWN: [&str; 45] = [
+const KNOWN: [&str; 49] = [
     // the till's own functions on the server (migrations 20270184 and later, the key's function)
-    "BILL_NO_INVALID", "BILL_NO_TAKEN", "DEVICE_INVALID", "DEVICE_LIMIT", "DUPLICATE_DIFFERS", "SERVER_REFUSED",
+    "ACCESS_DENIED", "BILL_NO_INVALID", "BILL_NO_TAKEN", "BILL_NO_UNKNOWN_SERIES", "BILL_NO_WRONG_YEAR",
+    "DEVICE_INVALID", "DEVICE_LIMIT", "DUPLICATE_DIFFERS", "SERVER_REFUSED",
     "TILL_BILL_INVALID", "TILL_BILL_SERIES_MISMATCH", "TILL_CUSTOMER_UNKNOWN", "TILL_DEVICE_UNKNOWN",
     "TILL_EXCEPTION_UNKNOWN", "TILL_LOCATION_UNKNOWN", "TILL_PRODUCT_UNKNOWN", "TILL_RETURN_NOT_ON_BILL",
     "TILL_RETURN_ON_VOID", "TILL_RETURN_TOO_MANY", "TILL_SALE_ID_TAKEN", "TILL_SALE_UNKNOWN", "TILL_SHIFT_UNKNOWN",
     "TILL_UNPAID_NEEDS_CUSTOMER", "TOTAL_DIFFERS", "TILL_KEY_BAD_KEY", "TILL_KEY_BAD_REQUEST",
     "TILL_KEY_DEVICE_UNKNOWN", "TILL_KEY_SERVER_ERROR", "TILL_KEY_WRAP_KEY_MISSING",
     // the rules of the shop's plan and of the bills
-    "CREDIT_LIMIT_EXCEEDED", "PLAN_BILL_LIMIT", "PLAN_USER_LIMIT",
+    "CREDIT_LIMIT_EXCEEDED", "NEGATIVE_STOCK_BLOCKED", "PLAN_BILL_LIMIT", "PLAN_USER_LIMIT",
     // the sign-in server
     "bad_jwt", "email_not_confirmed", "email_provider_disabled", "invalid_credentials", "invalid_grant",
     "no_authorization", "over_request_rate_limit", "refresh_token_already_used", "refresh_token_not_found",
