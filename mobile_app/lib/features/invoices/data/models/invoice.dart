@@ -51,6 +51,8 @@ class Invoice {
   /// The bill's sales.fulfillment_status, when known (see Sale). Null on a
   /// row from the invoices table: the screen then reads it from the bill.
   final String? fulfillmentStatus;
+  /// The bill was voided (sale rows only): no GST invoice is offered for it.
+  final bool voided;
 
   Invoice({
     required this.id,
@@ -87,6 +89,7 @@ class Invoice {
     this.saleId,
     this.linkedInvoiceIdFromSale,
     this.fulfillmentStatus,
+    this.voided = false,
   });
 
   /// Amount still owed — matches web's outstandingOf(inv)
@@ -147,6 +150,8 @@ class Invoice {
       // 'View GST Invoice' when the sale has already been promoted.
       linkedInvoiceIdFromSale: s.invoiceId,
       fulfillmentStatus: s.fulfillmentStatus,
+      voided: s.voidedAt != null ||
+          [s.status, s.paymentStatus].any((x) => x?.toUpperCase() == 'VOIDED'),
     );
   }
 
