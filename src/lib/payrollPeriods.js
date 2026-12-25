@@ -590,6 +590,49 @@ export function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
   return out;
 }
 
+/**
+ * PROPOSAL (owner + CA, not decided): statutory is assessed per employee per
+ * calendar month. For each calendar month the run [from, to] touches, the
+ * month-to-date wage is what earlier live runs already paid in that month
+ * plus what this run adds there (its base on those days less the part an
+ * earlier run already paid), and `already` is what earlier runs deducted in
+ * that month, by label. The caller charges, per month,
+ * statutory(month-to-date wage) - already, never below 0.
+ *
+ * `run` is the line being worked out: { basePay, dayPay? }.
+ */
+export function statutoryMonths({ from, to, employeeId, records = [], run = {} } = {}) {
+  if (!from || !to || !employeeId) return [];
+  const f = parseISO(from), t = parseISO(to);
+  if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime()) || from > to) return [];
+  const dayCount = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000) + 1;
+  const iso = (d) => d.toISOString().slice(0, 10);
+
+  const out = [];
+  // Year and month from the text: a Date at local midnight is the previous
+  // day in UTC east of Greenwich (the shop's own zone, IST).
+  let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)) - 1;
+  for (;;) {
+    const mStart = iso(new Date(Date.UTC(y, m, 1)));
+    if (mStart > to) break;
+    const mEnd = iso(new Date(Date.UTC(y, m + 1, 0)));
+    const lo = from > mStart ? from : mStart;
+    const hi = to < mEnd ? to : mEnd;
+    if (lo > hi) { m += 1; if (m > 11) { m = 0; y += 1; } continue; }
+    const thisBase = (Number(run.basePay) || 0) * shareOfDays(run, from, to, lo, hi, dayCount);
+    const inMonth = coveredForWindow({ from: mStart, to: mEnd, employeeId, records });
+    const overlap = coveredForWindow({ from: lo, to: hi, employeeId, records }).base;
+    out.push({
+      month: mStart.slice(0, 7), from: lo, to: hi,
+      wage: Math.max(0, Math.round(inMonth.base + thisBase - overlap)),
+      already: inMonth.statutory,
+    });
+    m += 1;
+    if (m > 11) { m = 0; y += 1; }
+  }
+  return out;
+}
+
 export function paidForWindow(args = {}) {
   return coveredForWindow(args).base;
 }
