@@ -142,9 +142,9 @@ export function buildClientStatement({
    * Money taken against a sale, by the day it actually arrived.
    *
    * The statement used to credit a sale's whole paidAmount on the BILL's date.
-   * That is wrong the moment any of it was collected later: NIHA STORE's
-   * 10 Aug bill showed a 4,960 payment on the 10th, though 1,185 of it was not
-   * handed over until the 31st. The ledger carries one row per payment event
+   * That is wrong the moment any of it was collected later: a bill of
+   * the 10th showed the whole 500 as paid on the 10th, though 100 of it was not
+   * handed over until the end of the month. The ledger carries one row per payment event
    * with its own date (post_sale_to_ledger), so when those rows are supplied
    * they decide the dates.
    *
