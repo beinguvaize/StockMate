@@ -308,6 +308,11 @@ export global S {
     in property <int> v-pin-len;
     in property <string> v-reason;
     in property <int> v-field;
+    // the shop's GST way has changed (dialog 17)
+    in property <string> g-old;
+    in property <string> g-new;
+    in property <string> g-discount;       // "" none
+    in property <int> g-way;               // 0 in the price, 1 on top of it, 2 no GST
     // return mode: the bill
     in property <string> r-number;
     in property <int> r-bill-day;
@@ -575,6 +580,8 @@ export global Words {
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
         if (code == 97) { return @tr("Refund the money from the web app. Here it is kept as credit."); }
         if (code == 99) { return @tr("Nothing is left to pay, and the till cannot save such a bill. Make the discount smaller."); }
+        if (code == 100) { return @tr("The shop's GST setting has changed. New bills have the new prices."); }
+        if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
         if (code == 45) { return @tr("Refused items will be sent to the server again."); }

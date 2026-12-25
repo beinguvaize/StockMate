@@ -218,6 +218,8 @@ pub enum StoreError {
     Empty,
     /// Payments do not add up to the bill total.
     Payments,
+    /// The bill is priced in another GST way than the shop's: the server would book another total.
+    OtherGstWay,
     /// The disk is full: nothing was written.
     DiskFull,
     /// Any other database failure, with SQLite's own words.
@@ -338,6 +340,9 @@ pub trait TillStore {
 
     fn product_count(&self) -> usize;
     fn product(&self, id: u32) -> Option<Product>;
+    /// The shop's GST way and these products as they are priced in it, read in one moment. A product
+    /// that the shop has deleted is there too.
+    fn priced(&self, ids: &[u32]) -> (TaxMode, Vec<Option<Product>>);
     /// Every typed word starts a word of the name or code; if nothing matches, the text
     /// anywhere in the name. Returns up to `limit` products and the total that match.
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
@@ -716,6 +721,21 @@ CREATE TABLE drawer_opens (
 CREATE INDEX outbox_state ON outbox(state, done_unix);
 -- The few closed shifts that are sent once more; looked for in every round.
 CREATE INDEX outbox_recheck ON outbox(seq) WHERE recheck = 1;
+"#,
+    ),
+    (
+        10,
+        r#"
+-- What the prices on a held bill mean (as `bills.tax_mode`). Nobody wrote it down before, so a bill
+-- that is here now has the shop's GST way of this moment.
+ALTER TABLE held ADD COLUMN tax_mode TEXT NOT NULL DEFAULT 'INCLUSIVE';
+UPDATE held SET tax_mode = COALESCE((SELECT value FROM settings WHERE key = 'tax_mode'), 'INCLUSIVE');
+-- The product's price as the shop typed it, and whether GST is in it. `rate` is made of these for the
+-- shop's GST way, so another way changes every rate at once, without the server. NULL = not read
+-- since: all products are read once more.
+ALTER TABLE products ADD COLUMN price INTEGER;
+ALTER TABLE products ADD COLUMN price_inclusive INTEGER NOT NULL DEFAULT 0;
+DELETE FROM sync_marks WHERE tbl = 'products';
 "#,
     ),
 ];
@@ -1286,8 +1306,8 @@ impl SqlStore {
 
     fn insert_held(tx: &rusqlite::Transaction, kind: &str, at: &Stamp, bill: &Bill) -> rusqlite::Result<i64> {
         tx.execute(
-            "INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![kind, at.unix, offset_of(at), bill.customer_id, bill.discount, bill.lines.len() as i64],
+            "INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count, tax_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![kind, at.unix, offset_of(at), bill.customer_id, bill.discount, bill.lines.len() as i64, bill.mode.code()],
         )?;
         let id = tx.last_insert_rowid();
         let mut st = tx.prepare_cached("INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
@@ -1299,15 +1319,15 @@ impl SqlStore {
     }
 
     fn read_held(&self, kind: &str) -> Vec<HeldBill> {
-        let Ok(mut st) = self.conn.prepare_cached("SELECT id, held_unix, offset_min, customer_id, discount FROM held WHERE kind = ?1 ORDER BY id") else { return vec![] };
-        let heads: Vec<(i64, i64, i64, Option<i64>, i64)> =
-            st.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default();
+        let Ok(mut st) = self.conn.prepare_cached("SELECT id, held_unix, offset_min, customer_id, discount, tax_mode FROM held WHERE kind = ?1 ORDER BY id") else { return vec![] };
+        let heads: Vec<(i64, i64, i64, Option<i64>, i64, String)> =
+            st.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default();
         heads
             .into_iter()
-            .map(|(id, at, off, cust, discount)| HeldBill {
+            .map(|(id, at, off, cust, discount, mode)| HeldBill {
                 id: id as u64,
                 held_at: Stamp::from_unix(at, off),
-                bill: Bill { lines: self.read_lines("held_lines", "held_id", &id), discount, customer_id: opt_u32(cust), mode: self.tax_mode() },
+                bill: Bill { lines: self.read_lines("held_lines", "held_id", &id), discount, customer_id: opt_u32(cust), mode: TaxMode::parse(&mode) },
             })
             .collect()
     }
@@ -1457,6 +1477,10 @@ impl TillStore for SqlStore {
     }
     fn product(&self, id: u32) -> Option<Product> {
         self.products_by("WHERE p.id = ?1", &[&id]).pop()
+    }
+    fn priced(&self, ids: &[u32]) -> (TaxMode, Vec<Option<Product>>) {
+        let _one_moment = self.conn.unchecked_transaction();
+        (self.tax_mode(), ids.iter().map(|id| self.product(*id)).collect())
     }
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
         let words: Vec<&str> = q.split_whitespace().collect();
@@ -1649,6 +1673,11 @@ impl TillStore for SqlStore {
 
         // ---- ONE transaction: number, bill, lines, stock, payments, outbox row.
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
+        // In here, so that the server link cannot change it in between.
+        let mode: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = 'tax_mode'", [], |r| r.get(0)).optional().map_err(db_err)?;
+        if mode.map(|m| TaxMode::parse(&m)).unwrap_or_default() != bill.mode {
+            return Err(StoreError::OtherGstWay);
+        }
         let n = next_number(&tx, &series, &fy).map_err(db_err)?;
         let number = format!("{series}/{fy}/{n}");
         tx.execute(
@@ -2484,6 +2513,37 @@ mod tests {
         assert_eq!(offset_of(&Stamp::civil(2026, 1, 1, 0, 0, 240)), 240);
     }
 
+    #[test]
+    fn version_10_gives_the_bills_of_that_moment_the_shops_gst_way_and_reads_all_prices_again() {
+        for (setting, mode) in [(Some("EXCLUSIVE"), TaxMode::Exclusive), (Some("NONE"), TaxMode::None), (None, TaxMode::Inclusive)] {
+            let mut c = Connection::open_in_memory().unwrap();
+            prepare_to(&mut c, 9).unwrap();
+            if let Some(m) = setting {
+                c.execute("INSERT INTO settings (key, value) VALUES ('tax_mode', ?1)", [m]).unwrap();
+            }
+            c.execute_batch(
+                "INSERT INTO products (id, server_id, name, rate, tax_bp) VALUES (7, 'p7', 'Rice', 10000, 1800);
+                 INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count) VALUES ('held', 100, 330, NULL, 500, 1), ('cart', 200, 330, NULL, 0, 1);
+                 INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost) SELECT id, 0, 7, 'Rice', '', 1000, 0, 10000, 1800, 0 FROM held;
+                 INSERT INTO sync_marks (tbl, since) VALUES ('products', 'x'), ('clients', 'x')",
+            )
+            .unwrap();
+            prepare(&mut c).unwrap();
+            let mut s = SqlStore::from_connection(c);
+            let want = |discount| Bill { lines: vec![Line { product_id: 7, name: "Rice".into(), code: String::new(), qty: MILLI, loose: false, rate: 10_000, tax_bp: 1_800, cost: 0 }], discount, customer_id: None, mode };
+            assert_eq!(s.held().into_iter().map(|h| h.bill).collect::<Vec<_>>(), [want(500)], "{setting:?}");
+            assert_eq!(s.load_cart(), Some(want(0)));
+            let marks: Vec<String> = s.conn().prepare("SELECT tbl FROM sync_marks").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            assert_eq!(marks, ["clients"]);
+            // from now on a bill keeps its own, whatever the shop does
+            let other = Bill { mode: TaxMode::None, ..want(1) };
+            s.hold(at(), other.clone()).unwrap();
+            s.save_cart(at(), &other).unwrap();
+            s.set_setting("tax_mode", "INCLUSIVE").unwrap();
+            assert_eq!((s.load_cart(), s.held().last().map(|h| h.bill.mode)), (Some(other), Some(TaxMode::None)));
+        }
+    }
+
     /// A till that has a data version never runs its SQL again: a change to it would reach new tills
     /// only. So a version that is here stays as it is, and every change (a new column of the copy
     /// too) is a new version, with its own line here.
@@ -2496,7 +2556,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771"],
             "make a new data version instead"
         );
     }

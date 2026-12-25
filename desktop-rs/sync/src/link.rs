@@ -13,9 +13,10 @@
 //! * The local counter is raised to the server's `series[].highest` for each year (never
 //!   lowered), so the next number cannot clash with one the server already has.
 
+use crate::bill::TaxMode;
 use crate::store::SqlStore;
 use crate::wire::{parse_ts, scaled};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,7 +189,9 @@ pub fn parse_status(v: &Value) -> Result<Status, LinkError> {
     })
 }
 
-pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<(), LinkError> {
+/// Ok(false): the shop has another GST way, and it waits: a file from before data version 10 has not
+/// read all prices again yet. Ask once more after the next read.
+pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<bool, LinkError> {
     check_tenant(store, &s.tenant_id)?;
     let mode = if s.tax_mode.is_empty() { "INCLUSIVE".to_string() } else { s.tax_mode.to_ascii_uppercase() };
     let kv: Vec<(&str, String)> = vec![
@@ -197,21 +200,36 @@ pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<(
         ("offline_banner_after_hours", s.banner_after_hours.to_string()),
         ("clock_back_limit_hours", s.clock_back_limit_hours.to_string()),
         ("clock_warn_minutes", s.clock_warn_minutes.to_string()),
-        ("tax_mode", mode.clone()),
         ("refused_open_server", s.refused_open.to_string()),
     ];
     let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
     if let Some(t) = s.server_time {
         bookledger_store::store::note_contact(&tx, t, now_unix).map_err(db)?;
     }
-    // Prices are kept as they are billed (pull.rs `billed_price`), so in another GST way every one of them
-    // is another: all products are read again, not only those that changed.
-    tx.execute("DELETE FROM sync_marks WHERE tbl = 'products' AND EXISTS (SELECT 1 FROM settings WHERE key = 'tax_mode' AND value <> ?1)", [&mode]).map_err(db)?;
+    // The rates are kept as they are billed (pull.rs `billed_price`), so in another GST way every one
+    // of them is another: the way and all rates change together, or not yet.
+    let old: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = 'tax_mode'", [], |r| r.get(0)).optional().map_err(db)?;
+    let other = TaxMode::parse(&mode) != old.map(|m| TaxMode::parse(&m)).unwrap_or_default();
+    let unread: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM products WHERE server_id IS NOT NULL AND deleted = 0 AND price IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM sync_marks WHERE tbl = 'products' AND cur_id IS NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let now = !(other && unread);
+    if now {
+        if other {
+            crate::pull::price_all(&tx, TaxMode::parse(&mode)).map_err(db)?;
+        }
+        tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('tax_mode', ?1)", [&mode]).map_err(db)?;
+    }
     for (k, v) in kv {
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v]).map_err(db)?;
     }
     tx.commit().map_err(db)?;
-    Ok(())
+    Ok(now)
 }
 
 #[cfg(test)]
@@ -234,23 +252,33 @@ mod tests {
     }
 
     #[test]
-    fn another_gst_way_reads_all_prices_again() {
+    fn another_gst_way_and_all_its_rates_come_together() {
         let mut s = fresh();
         apply_register(&mut s, &reg("C3", "t1", 0)).unwrap();
         let status = |mode: &str| parse_status(&json!({"tenant_id":"t1","shop":{"tax_mode":mode}})).unwrap();
-        let read = |s: &SqlStore| -> Vec<String> {
-            let mut st = s.conn().prepare("SELECT tbl FROM sync_marks ORDER BY tbl").unwrap();
+        assert_eq!(apply_status(&mut s, &status("EXCLUSIVE"), 0), Ok(true), "no products yet");
+        // 100 without GST and 118 with it, at 18 %; and one of data version 9, whose price nobody kept
+        s.conn().execute_batch("INSERT INTO products (server_id, name, rate, tax_bp, price, price_inclusive) VALUES ('a', 'A', 10000, 1800, 10000, 0), ('b', 'B', 10000, 1800, 11800, 1), ('c', 'C', 500, 0, NULL, 0)").unwrap();
+        let rates = |s: &SqlStore| -> Vec<i64> {
+            let mut st = s.conn().prepare("SELECT rate FROM products ORDER BY server_id").unwrap();
             let r = st.query_map([], |r| r.get(0)).unwrap();
             r.map(Result::unwrap).collect()
         };
-        apply_status(&mut s, &status("EXCLUSIVE"), 0).unwrap();
-        for tbl in ["clients", "products"] {
-            s.conn().execute("INSERT INTO sync_marks (tbl, since) VALUES (?1, 'x')", [tbl]).unwrap();
+        assert_eq!(apply_status(&mut s, &status("INCLUSIVE"), 0), Ok(false), "not before every price is known");
+        assert_eq!((s.tax_mode(), rates(&s)), (TaxMode::Exclusive, vec![10_000, 10_000, 500]));
+        // in the middle of reading them, still not
+        s.conn().execute("INSERT INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES ('products', 'x', 'y', 'b')", []).unwrap();
+        assert_eq!(apply_status(&mut s, &status("INCLUSIVE"), 0), Ok(false));
+        assert_eq!(apply_status(&mut s, &status("EXCLUSIVE"), 0), Ok(true), "the same way needs nothing");
+        s.conn().execute_batch("UPDATE products SET price = 500 WHERE server_id = 'c'; UPDATE sync_marks SET cur_upd = NULL, cur_id = NULL").unwrap();
+        for (way, mode, want) in [
+            ("INCLUSIVE", TaxMode::Inclusive, vec![11_800, 11_800, 500]),
+            ("NONE", TaxMode::None, vec![10_000, 11_800, 500]),
+            ("exclusive", TaxMode::Exclusive, vec![10_000, 10_000, 500]),
+        ] {
+            assert_eq!(apply_status(&mut s, &status(way), 0), Ok(true));
+            assert_eq!((s.tax_mode(), rates(&s)), (mode, want), "{way}");
         }
-        apply_status(&mut s, &status("exclusive"), 0).unwrap();
-        assert_eq!(read(&s), ["clients", "products"], "the same way: only what changed is read");
-        apply_status(&mut s, &status("INCLUSIVE"), 0).unwrap();
-        assert_eq!((read(&s), s.tax_mode()), (vec!["clients".to_string()], TaxMode::Inclusive));
     }
 
     #[test]

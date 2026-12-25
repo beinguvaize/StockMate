@@ -376,6 +376,8 @@ struct Worker {
     st: Arc<Mutex<SyncStatus>>,
     link: Link,
     status_done: bool,
+    /// See `link::apply_status`: its Ok(false).
+    gst_waits: bool,
     last_pull: Option<Instant>,
     shop: ShopCopy,
     last_shop: Option<Instant>,
@@ -436,6 +438,7 @@ impl Worker {
             auth,
             st,
             status_done: false,
+            gst_waits: false,
             last_pull: None,
             shop: ShopCopy::default(),
             last_shop: None,
@@ -684,7 +687,7 @@ impl Worker {
             self.last_shop = None;
             self.last_people = None;
         }
-        link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
+        self.gst_waits = !link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
         self.touch(status.server_time);
         Ok(())
     }
@@ -838,6 +841,11 @@ impl Worker {
                     s.pulls += 1;
                     s.pull_problem.clear();
                 });
+                // The shop's settings changed: its GST way may have, and that is `till_status`'s word.
+                if self.gst_waits || rep.rows.iter().any(|(t, n)| t == "business_profile" && *n > 0) {
+                    self.status_done = false; // asked in the next round if it fails now
+                    self.link().await?;
+                }
                 Ok(())
             }
             Err(PullError::Auth(w)) => {

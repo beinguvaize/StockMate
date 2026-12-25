@@ -131,6 +131,20 @@ fn billed_price(price: i64, bp: i64, price_inclusive: bool, mode: TaxMode) -> i6
     }
 }
 
+/// Every product's rate for another GST way, from the price as the shop typed it. In the transaction
+/// that changes the way, so that no rate of the one way is ever read beside the other.
+pub(crate) fn price_all(tx: &Transaction, mode: TaxMode) -> rusqlite::Result<()> {
+    let mut read = tx.prepare("SELECT id, price, tax_bp, price_inclusive, rate FROM products WHERE price IS NOT NULL")?;
+    let mut write = tx.prepare("UPDATE products SET rate = ?2 WHERE id = ?1")?;
+    let rows: Vec<(i64, i64, i64)> = read
+        .query_map([], |r| Ok((r.get(0)?, billed_price(r.get(1)?, r.get(2)?, r.get(3)?, mode), r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, rate, _) in rows.iter().filter(|(_, new, old)| new != old) {
+        write.execute(params![id, rate])?;
+    }
+    Ok(())
+}
+
 /// Sold by weight or volume (fractional quantities allowed).
 fn loose_unit(unit: &str) -> bool {
     matches!(unit.trim().to_ascii_lowercase().as_str(), "kg" | "kgs" | "g" | "gm" | "gms" | "gram" | "grams" | "l" | "ltr" | "litre" | "liter" | "ml" | "m" | "mtr" | "meter" | "metre")
@@ -148,12 +162,13 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             let cost = v.get("costPrice").and_then(|x| scaled(x, 2)).unwrap_or(0);
             let barcode = s("barcode");
             tx.execute(
-                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10)
+                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted, price, price_inclusive)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (server_id) WHERE server_id IS NOT NULL DO UPDATE SET
                    name = excluded.name, code = excluded.code, barcode = excluded.barcode, rate = excluded.rate,
-                   tax_bp = excluded.tax_bp, cost = excluded.cost, loose = excluded.loose, hsn = excluded.hsn, deleted = excluded.deleted",
-                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose_unit(&s("unit")), s("hsn_code"), deleted],
+                   tax_bp = excluded.tax_bp, cost = excluded.cost, loose = excluded.loose, hsn = excluded.hsn, deleted = excluded.deleted,
+                   price = excluded.price, price_inclusive = excluded.price_inclusive",
+                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose_unit(&s("unit")), s("hsn_code"), deleted, price, incl],
             )?;
         }
         "clients" => {

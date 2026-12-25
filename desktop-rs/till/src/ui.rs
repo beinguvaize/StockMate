@@ -695,6 +695,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_v_reason(t.v_reason.clone().into());
         s.set_v_field(t.v_field as i32);
     }
+    if let (Dialog::NewGst, Some(b)) = (t.dialog, &t.new_gst) {
+        s.set_g_old(f(t.bill.totals().total));
+        s.set_g_new(f(b.totals().total));
+        s.set_g_discount(if b.discount > 0 { f(b.discount) } else { SharedString::new() });
+        s.set_g_way(b.mode as i32);
+    }
     // return mode, its confirm and its done screen
     if matches!(t.dialog, Dialog::Return | Dialog::ReturnConfirm | Dialog::ReturnDone) {
         if let Some(b) = &t.r_bill {
