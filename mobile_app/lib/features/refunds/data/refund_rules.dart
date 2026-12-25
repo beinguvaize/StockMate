@@ -60,6 +60,15 @@ RefundMethod walkInStartMethod(String? billMethod) =>
       _ => RefundMethod.cash,
     };
 
+/// After a return: what to say when the server's value for it is not the
+/// form's; null when they agree. The server works the value out itself.
+/// [booked] null: it could not be read back.
+String? returnValueNote({required double shown, required double? booked}) => booked == null
+    ? 'Its value could not be read back: check it in Returns.'
+    : (booked - shown).abs() < 0.005
+        ? null
+        : 'Booked at ${rupees(booked)}, not the ${rupees(shown)} on the form.';
+
 /// Rupees: whole when whole (₹860), to the paisa when not (₹659.50).
 String rupees(num v) {
   final r = (v * 100).roundToDouble() / 100;

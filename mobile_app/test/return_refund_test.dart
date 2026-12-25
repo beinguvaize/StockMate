@@ -4,6 +4,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/utils/return_refund.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart';
 
 void main() {
   // 2 x 250 at 18% and 1 x 500 at 5%, order discount 100.
@@ -39,12 +40,43 @@ void main() {
   });
 
   test('any other bill: units x rate, as before', () {
-    for (final mode in ['EXCLUSIVE', 'INCLUSIVE', 'NONE']) {
+    for (final mode in ['EXCLUSIVE', 'INCLUSIVE']) {
       final r = returnRefund(
           billItems: items, billDiscount: 100, flagged: false, lines: oneA, taxMode: mode);
       expect(r.total, 250);
       expect(r.gst, 0);
       expect(r.shareTotal, 0);
     }
+  });
+
+  // The figures of supabase/tests/no_gst_return_discount_test.sql and the web's test.
+  test('a shop without GST: less their part by value of the discount (20270294)', () {
+    double back(List<(double, double)> bill, double discount, List<(double, double)> lines) =>
+        returnRefund(
+          billItems: [
+            for (final (i, (q, r)) in bill.indexed) {'id': 'ABC'[i], 'quantity': q, 'rate': r},
+          ],
+          billDiscount: discount,
+          flagged: false,
+          taxMode: 'NONE',
+          lines: [
+            for (final (i, (q, r)) in lines.indexed)
+              if (q > 0) (id: 'ABC'[i], quantity: q, rate: r, taxRate: 0.0),
+          ],
+        ).total;
+    expect(back([(10, 100)], 100, [(10, 100)]), 900);
+    expect(back([(3, 100), (1, 200)], 50, [(1, 100)]), 90);
+    expect(back([(3, 100), (1, 200)], 50, [(2, 100), (1, 200)]), 360);
+    expect(back([(1, 333.33)], 41.67, [(1, 333.33)]), 291.66);
+    expect(back([(1, 100)], 120, [(1, 100)]), 0);
+    expect(back([(2, 100)], 0, [(1, 100)]), 100);
+    expect(back([(2, 0)], 10, [(2, 95)]), 190);
+  });
+
+  test('a value booked at another figure than the form showed is said', () {
+    expect(returnValueNote(shown: 1000, booked: 900),
+        'Booked at ${rupees(900)}, not the ${rupees(1000)} on the form.');
+    expect(returnValueNote(shown: 900, booked: 900), isNull);
+    expect(returnValueNote(shown: 900, booked: null), contains('could not be read back'));
   });
 }

@@ -364,7 +364,8 @@ class _SalesReturnFormScreenState
 
   // What the customer gets back: on a bill made by the GST-after-discount
   // rule, the units less their share of its discount, plus GST when prices
-  // were before GST; any other bill, units x rate (lib/core/utils/
+  // were before GST; in a shop without GST, less their part of the discount;
+  // any other bill, units x rate (lib/core/utils/
   // return_refund.dart, the server's sales_return_refund_total).
   double get _returnTotal => _refund.total;
 
@@ -555,6 +556,7 @@ class _SalesReturnFormScreenState
     // What the server recorded (a replay after an unclear answer may hold
     // the first send's figures). Best effort: the local figures otherwise.
     double value = _returnTotal;
+    double? booked = value; // null: it could not be read back
     ClientRefund? paid;
     double? left;
     try {
@@ -564,11 +566,13 @@ class _SalesReturnFormScreenState
         if (!_walkIn) api.clientBalance(tenantId, widget.invoice.clientId!),
       ]);
       final ret = r[0] as Map<String, dynamic>?;
-      if (ret != null) value = (ret['total_amount'] as num?)?.toDouble() ?? value;
+      value = (ret?['total_amount'] as num?)?.toDouble() ?? value;
+      booked = value;
       paid = r[1] as ClientRefund?;
       if (r.length > 2) left = r[2] as double?;
     } catch (e) {
       debugPrint('[return] read-back failed, showing what was sent: $e');
+      booked = null;
       final ask = _refundAsk;
       // The call that carried the refund succeeded, and the server writes
       // the refund in the same transaction as the return.
@@ -583,9 +587,11 @@ class _SalesReturnFormScreenState
     if (!mounted) return;
     setState(() => _isLoading = false);
 
+    final note = returnValueNote(shown: _returnTotal, booked: booked);
     if (paid == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Return processed. Stock restored.'),
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(['Return processed. Stock restored.', ?note].join(' ')),
+        duration: Duration(seconds: note == null ? 4 : 10),
         behavior: SnackBarBehavior.floating,
       ));
       Navigator.pop(context);
@@ -612,7 +618,7 @@ class _SalesReturnFormScreenState
             value: '$unitsText ${units == 1 ? 'unit' : 'units'}',
             out: false
           ),
-          (label: 'Return value', small: null, value: rupees(value), out: false),
+          (label: 'Return value', small: note, value: rupees(value), out: false),
           (
             label: 'Paid back ${method.phrase}',
             small: null,
