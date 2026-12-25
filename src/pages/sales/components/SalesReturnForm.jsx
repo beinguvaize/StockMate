@@ -57,7 +57,10 @@ const SalesReturnForm = ({
         id:       pid,
         name:     it.name || it.productName || 'Item',
         maxQty:   qty,
-        rate:     Math.round(derivedRate * 100) / 100,
+        // Unrounded: the server records quantity x rate, so a price cut to
+        // the paisa refunds the wrong amount (3 for Rs 100 paid 99.99).
+        // Only the screen shows it to 2 decimals.
+        rate:     derivedRate,
         taxRate:  Number(it.taxRate ?? it.tax_rate ?? 0) || 0,
         returnQty: 0,
       };
