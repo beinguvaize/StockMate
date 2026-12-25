@@ -686,6 +686,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         deliveryFee: fulfillmentType === 'DELIVERY' ? deliveryDetails.fee : 0,
         serviceChargePct: isRestoPOS ? serviceChargePct : 0,
         discount,
+        editing: !!editId,
       }, totals);
     } catch { /* the shadow must never reach the till */ }
   });
