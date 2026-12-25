@@ -93,6 +93,7 @@ export global S {
     in property <int> si-field;
     in property <bool> si-busy;
     in property <string> si-error;     // the server's or the OS's words
+    in property <int> si-why: -1;      // a sign-in that did not work: `SignInNo`; -1 = it is not that
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
     in property <bool> si-confirm;     // only for a PIN: the till stays signed in
     in property <bool> si-dead;            // setting up, and the network part did not start

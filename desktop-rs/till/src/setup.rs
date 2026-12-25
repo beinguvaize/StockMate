@@ -272,4 +272,4 @@ impl Till {
 
 #[cfg(test)]
 #[path = "setup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

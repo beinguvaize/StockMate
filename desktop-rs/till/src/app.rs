@@ -490,6 +490,7 @@ pub struct NetView {
     /// (sent in this burst, owed when it started)
     pub sending: Option<(u32, u32)>,
     pub sign_in_error: String,
+    pub sign_in_no: crate::sync::SignInNo,
     pub link_error: String,
     pub error: String,
     /// The sync thread has read the file; `linked` is known.
@@ -692,7 +693,7 @@ pub struct Till {
     /// Tells the time between two keys, for a scanner on a PIN field. Only the real till has it.
     pub key_time: Option<Box<dyn Fn() -> std::time::Duration>>,
     /// When the last digit came, and how many came one right after the other.
-    quick: (std::time::Duration, usize),
+    run: people::Run,
     /// Setup: the PINs were set in this run, after a sign-in with the password.
     setup_fresh: bool,
     /// The shop's lists are wanted now (taken once by the UI).
@@ -840,7 +841,7 @@ impl Till {
             setup_left: false,
             setup_tested: None,
             key_time: None,
-            quick: Default::default(),
+            run: Default::default(),
             setup_fresh: false,
             read_now: false,
             backup: None,
@@ -1460,7 +1461,7 @@ impl Till {
                         self.pin.clear();
                         self.clear_msg();
                     }
-                } else if self.pin.len() < self.pin_max() {
+                } else if self.pin.len() < self.pin_room() {
                     self.pin.push_str(c);
                     self.clear_msg();
                 }
@@ -2643,8 +2644,8 @@ impl Till {
                 }
             }
             "ret-method" if self.dialog == Dialog::Return => self.select_refund_method(Method::from_index(i as i32)),
-            "void-field" => self.v_field = i.min(1),
-            "ns-field" => self.ns_field = i.min(1),
+            "void-field" if self.void_pin_stands() => self.v_field = i.min(1),
+            "ns-field" if self.no_sale_pin_stands() => self.ns_field = i.min(1),
             // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D), 2 drive icon (backups)
             "device" if i == 2 => self.open_backups(),
             "bk-drive" if self.bk_pick && !self.bk_busy => self.bk_cur = i.min(self.bk_drives().saturating_sub(1)),
@@ -2784,6 +2785,7 @@ impl Till {
         self.v_pin.clear();
         self.v_reason.clear();
         self.v_field = 0;
+        self.forget_keys();
         self.dialog = Dialog::Void;
         self.clear_msg();
     }
@@ -2794,6 +2796,9 @@ impl Till {
     }
 
     fn key_void(&mut self, k: Key, m: Mods) {
+        if matches!(k, Key::Tab | Key::BackTab | Key::Enter) && !self.void_pin_stands() {
+            return;
+        }
         match k {
             Key::Esc => {
                 self.back_to_bills();
@@ -2810,7 +2815,7 @@ impl Till {
             Key::Enter => self.do_void(),
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 if self.v_field == 0 {
-                    if digit(c).is_some() && self.v_pin.len() < self.pin_max() {
+                    if digit(c).is_some() && self.v_pin.len() < self.pin_room() {
                         self.v_pin.push_str(c);
                         if !self.staff.real && self.v_pin.len() == 4 {
                             self.v_field = 1;
@@ -3260,11 +3265,15 @@ impl Till {
         self.ns_pin.clear();
         self.ns_reason.clear();
         self.ns_field = 0;
+        self.forget_keys();
         self.dialog = Dialog::NoSale;
         self.clear_msg();
     }
 
     fn key_no_sale(&mut self, k: Key, m: Mods) {
+        if matches!(k, Key::Tab | Key::BackTab | Key::Enter) && !self.no_sale_pin_stands() {
+            return;
+        }
         match k {
             Key::Esc => {
                 self.ns_pin.clear();
@@ -3282,7 +3291,7 @@ impl Till {
             Key::Enter => self.do_no_sale(),
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 if self.ns_field == 0 {
-                    if digit(c).is_some() && self.ns_pin.len() < self.pin_max() {
+                    if digit(c).is_some() && self.ns_pin.len() < self.pin_room() {
                         self.ns_pin.push_str(c);
                         if !self.staff.real && self.ns_pin.len() == 4 {
                             self.ns_field = 1;

@@ -180,7 +180,7 @@ fn render_people(t: &Till, s: &S) {
         s.set_people_sure(t.staff.sure);
     }
     s.set_ask_open(t.staff.ask.is_some());
-    s.set_ask_len(t.staff.ask.as_ref().map_or(0, String::len) as i32);
+    s.set_ask_len(t.staff.ask.as_ref().map_or(0, |p| p.len().min(8)) as i32);
 }
 
 /// Copies the whole till state into the window.
@@ -310,6 +310,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
         .into(),
     );
+    s.set_si_why(if net.link_error.is_empty() && !net.sign_in_error.is_empty() { net.sign_in_no as i32 } else { -1 });
     s.set_si_relink(net.linked && net.phase.needs_sign_in());
     s.set_si_confirm(t.si_confirm);
     s.set_si_dead(t.sign_in_dead());
@@ -357,7 +358,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     render_people(t, &s);
     render_setup(t, &s);
     s.set_pin_step(t.pin_step);
-    s.set_pin_len(t.pin.len() as i32);
+    s.set_pin_len(t.pin.len().min(t.pin_max()) as i32);
 
     // open shift
     if t.screen == Screen::OpenShift {
@@ -690,7 +691,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_v_number(b.number.clone().into());
             s.set_v_total(f(b.totals.total));
         }
-        s.set_v_pin_len(t.v_pin.len() as i32);
+        s.set_v_pin_len(t.v_pin.len().min(t.pin_max()) as i32);
         s.set_v_reason(t.v_reason.clone().into());
         s.set_v_field(t.v_field as i32);
     }
@@ -795,7 +796,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_pf_motion(p.motion as i32);
     }
     if t.dialog == Dialog::NoSale {
-        s.set_ns_pin_len(t.ns_pin.len() as i32);
+        s.set_ns_pin_len(t.ns_pin.len().min(t.pin_max()) as i32);
         s.set_ns_reason(t.ns_reason.clone().into());
         s.set_ns_field(t.ns_field as i32);
     }
@@ -927,7 +928,7 @@ fn render_backup(t: &Till, s: &S, now: &Stamp) {
     s.set_bk_copies(model(rows));
     // choosing a drive
     s.set_bk_pick(t.bk_pick);
-    s.set_bk_pin(t.bk_pin.as_ref().map_or(-1, |p| p.len() as i32));
+    s.set_bk_pin(t.bk_pin.as_ref().map_or(-1, |p| p.len().min(8) as i32));
     s.set_bk_cur(t.bk_cur as i32);
     s.set_bk_busy(t.bk_busy);
     s.set_bk_looking(v.drives.is_none());
@@ -1192,6 +1193,7 @@ impl Ui {
             online: st.online,
             sending: st.sending,
             sign_in_error: st.sign_in_error,
+            sign_in_no: st.sign_in_no,
             link_error: st.link_error,
             error: st.error,
             ready: st.ready,
@@ -1369,8 +1371,9 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
     ui.till.borrow().spool.set_words(receipt_words(win));
     {
         let me = Rc::downgrade(&ui);
-        ui.print_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(300), move || {
+        ui.print_timer.start(slint::TimerMode::Repeated, crate::app::people::ALIVE, move || {
             if let Some(me) = me.upgrade() {
+                me.till.borrow_mut().alive();
                 me.poll_print();
             }
         });
