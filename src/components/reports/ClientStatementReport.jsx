@@ -48,10 +48,12 @@ const ClientStatementReport = () => {
 
   // Everything of the chosen client and of no other, of every date: a change of
   // period reads nothing again.
-  // "Change" keeps the last one's until another is chosen: nobody has no rows to read.
+  // "Change" keeps the last one's until another is chosen. Before the first is chosen
+  // nothing is asked.
   const [readFor, setReadFor] = useState('');
-  const mine = useMemo(() => ({ client_id: readFor || 'none' }), [readFor]);
-  const bought = useMemo(() => ({ shopId: readFor || 'none' }), [readFor]);
+  const enabled = !!readFor;
+  const mine = useMemo(() => ({ client_id: readFor }), [readFor]);
+  const bought = useMemo(() => ({ shopId: readFor }), [readFor]);
 
   // The cash book's rows of those bills: they say on which day money came in.
   const { currentTenantId, businessProfile } = useTenant();
@@ -64,11 +66,11 @@ const ClientStatementReport = () => {
 
   // Data fetching
   const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
-  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', filters: bought, withRows: withReceipts });
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', filters: mine });
-  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', filters: mine });
-  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', filters: mine });
-  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', filters: mine, nullFilters: LIVE });
+  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', enabled, filters: bought, withRows: withReceipts });
+  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', enabled, filters: mine });
+  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', enabled, filters: mine });
+  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', enabled, filters: mine });
+  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', enabled, filters: mine, nullFilters: LIVE });
 
   useEffect(() => {
     if (taken.of === sales || !clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
