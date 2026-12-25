@@ -629,6 +629,9 @@ impl Worker {
         let token = self.token().await?;
         let body = format!("{{\"p_device_id\":{}}}", wire::js(&self.link.device_id));
         let v = self.rpc_json(&token, "till_status", &body).await.map_err(|b| self.link_stop(b))?;
+        if let Some(b) = self.taken_out_by_now(&token, &v).await {
+            return Err(b);
+        }
         match self.apply_link(&token, &v).await {
             Ok(()) => {}
             Err(Ok(b)) => return Err(self.link_stop(b)),
@@ -1022,6 +1025,12 @@ impl Worker {
                     let st = body.get("server_time").and_then(Value::as_str).and_then(parse_ts);
                     let r = outbox::mark_refused(c, row.seq, &code, &message, &body.to_string(), now_unix());
                     self.touch(st);
+                    if r.is_ok() && code == "TILL_DEVICE_UNKNOWN" {
+                        // taken out of the shop since the start? Then nothing more is sent
+                        if let Err(b) = self.link().await {
+                            return b;
+                        }
+                    }
                     r.map(|_| Burst::Done)
                 }
                 Outcome::Retry(why) => {

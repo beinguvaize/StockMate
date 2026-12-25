@@ -12,7 +12,7 @@ use crate::fitcheck::{on_the_border, pixels, SIZES};
 use crate::mock::{Mock, EMAIL, PASSWORD};
 use crate::money::{GST, INR};
 use crate::secure::open_till_store;
-use crate::store::MemoryStore;
+use crate::store::{MemoryStore, Shift, TillStore};
 use crate::sync::{NotOut, Phase, TakeOut};
 use crate::synccheck::{fast_knobs, key_source, test_spec};
 use bookledger_store::removal::{self, Removal};
@@ -90,7 +90,10 @@ impl Run {
         if let Some(h) = &self.d.h.sync {
             h.shutdown(Duration::from_secs(10));
         }
-        self.backups.stop(Duration::from_secs(20))
+        let ended = self.backups.stop(Duration::from_secs(20));
+        // as main.rs: Windows keeps a file that is open
+        self.d.h.till.borrow_mut().close_data();
+        ended
     }
 }
 
@@ -396,6 +399,19 @@ fn looks(shots: Option<&Path>, check: Check) {
     }
     net(&d, NetView { phase: Phase::Failed, error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..Default::default() });
     look(&mut d, "16-pins-no-network-part");
+    // taken out of the shop although something was made here
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.store.save_local_setting(removal::TAKEN_OUT, "1").expect("setting");
+        t.store.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: Stamp::civil(2026, 12, 24, 10, 0, 330), opening_cash: 0, count_skipped: true }).expect("shift");
+        (t.setup, t.screen) = (None, crate::app::Screen::Billing);
+    }
+    net(&d, linked.clone());
+    look(&mut d, "19-taken-out-billing");
+    check("taken out with a shift open: said on the billing page", d.s().get_banner() == 11, d.s().get_banner().to_string());
+    d.h.till.borrow_mut().screen = crate::app::Screen::OpenShift;
+    d.key(SK::Return);
+    look(&mut d, "19-taken-out-open-shift");
     check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
 }
 
@@ -403,7 +419,6 @@ fn looks(shots: Option<&Path>, check: Check) {
 #[cfg(test)]
 mod kills {
     use super::*;
-    use crate::store::TillStore;
     use std::cell::Cell;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};

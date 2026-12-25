@@ -25,7 +25,7 @@ impl Pc {
         v.sort();
         v
     }
-    fn finish(&self) -> Result<(), String> {
+    fn finish(&self) -> Result<Finished, String> {
         finish(&self.0, &self.key(), NOW, || std::fs::remove_file(self.0.join("session")).or(Ok(())))
     }
 }
@@ -136,10 +136,15 @@ fn a_till_with_a_shift_is_never_emptied() {
     assert!(entries(s.conn()).unwrap() > 0);
     drop(s);
     write(&pc.0, Removal::Done).unwrap();
+    // the file is gone, or the till would never start again; what it says is in the data
+    assert!(matches!(pc.finish(), Ok(Finished::Kept(n)) if n > 0));
+    assert_eq!(read(&pc.0), None);
+    let s = pc.open();
+    assert_eq!(s.setting(TAKEN_OUT).as_deref(), Some("1"));
+    assert!(entries(s.conn()).unwrap() > 0);
+    drop(s);
+    write(&pc.0, Removal::Done).unwrap();
     let before = pc.files();
-    let why = pc.finish().unwrap_err();
-    assert!(why.contains("nothing was deleted"), "{why}");
-    assert_eq!(pc.files(), before);
     // the key does not fit: nobody can look, so nothing goes
     std::fs::write(pc.0.join("test.key"), "00".repeat(32)).unwrap();
     pc.finish().unwrap_err();

@@ -230,6 +230,48 @@ impl Worker {
         }
     }
 
+    /// The PC is out although no removal is going on here: a question that was held up on the way was
+    /// carried out later, or it was done from elsewhere. Some(..): the round ends.
+    pub(super) async fn taken_out_by_now(&mut self, token: &str, v: &Value) -> Option<Burst> {
+        // of another shop, or an answer that cannot be read: what follows says so
+        let ours = link::parse_status(v).is_ok_and(|s| link::check_tenant(&self.store, &s.tenant_id).is_ok());
+        let kind = v.pointer("/device/kind").and_then(Value::as_str);
+        if !ours || kind.is_none() {
+            return None;
+        }
+        let known = self.store.setting(removal::TAKEN_OUT).is_some_and(|v| !v.is_empty());
+        if kind != Some("REMOVED") {
+            // back in the shop
+            if known {
+                if let Err(e) = self.store.set_setting(removal::TAKEN_OUT, "") {
+                    return Some(Burst::Stop(format!("the data file on this PC: {e:?}")));
+                }
+            }
+            return None;
+        }
+        self.status_done = false;
+        let why = || "this PC was taken out of the shop".to_string();
+        match removal::entries(self.store.conn()) {
+            Ok(0) => {
+                self.is_out(token).await;
+                return Some(Burst::Stop(why()));
+            }
+            Ok(_) if known => {}
+            Ok(_) => {
+                if let Err(e) = self.store.set_setting(removal::TAKEN_OUT, "1") {
+                    return Some(Burst::Stop(format!("the data file on this PC: {e:?}")));
+                }
+            }
+            Err(e) => return Some(Burst::Stop(format!("the data file on this PC: {e}"))),
+        }
+        set(&self.st, |s| {
+            s.phase = Phase::Linked;
+            s.linked = true;
+            s.online = true;
+        });
+        Some(Burst::Stop(why()))
+    }
+
     fn may_be_out(&mut self) {
         if let Some(g) = &mut self.going {
             g.asked = true;
@@ -244,7 +286,7 @@ impl Worker {
         }
         // If these do not get through: the sign-in goes from this PC all the same.
         let _ = tokio::time::timeout(SIGN_OUT, async {
-            let own = self.auth.token(&self.api).await.ok();
+            let own = self.auth.token(&self.api).await.ok().filter(|t| t != token);
             for t in own.iter().map(String::as_str).chain([token]) {
                 let _ = self.api.sign_out(t).await;
             }

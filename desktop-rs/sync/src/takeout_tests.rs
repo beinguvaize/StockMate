@@ -34,7 +34,7 @@ impl Pc {
     fn calls(&self) -> u64 {
         self.m.with(|s| s.unregister_calls)
     }
-    fn finish(&self) -> Result<(), String> {
+    fn finish(&self) -> Result<removal::Finished, String> {
         let session = self.dir.join("session.test");
         removal::finish(&self.dir, &key_source(&self.dir), 1_798_000_000, || match std::fs::remove_file(session) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -242,4 +242,97 @@ fn no_contact() {
     std::thread::sleep(Duration::from_millis(600));
     assert!(matches!(h.status().take_out, TakeOut::Waiting(_)) && pc.far() == Some(Removal::Begun), "silence never undoes it");
     h.stop();
+}
+
+fn a_shift(pc: &Pc) -> crate::store::SqlStore {
+    let mut s = crate::secure::open_till_store(&pc.dir, &key_source(&pc.dir), 0).unwrap();
+    s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: crate::clock::Stamp::from_unix(1_798_000_000, 330), opening_cash: 0, count_skipped: true }).unwrap();
+    s
+}
+
+fn taken_out(s: &crate::store::SqlStore) -> bool {
+    s.setting(removal::TAKEN_OUT).is_some_and(|v| !v.is_empty())
+}
+
+/// The till was killed while its question was on the way, asked again, was told "still in the shop", and
+/// then the first question was carried out. Nothing was made here: the removal is ended.
+#[test]
+fn a_question_carried_out_later_is_noticed_at_the_next_start() {
+    let _alone = crate::alone();
+    let (pc, h) = Pc::new("late");
+    h.stop();
+    pc.m.with(|s| s.remove_devices());
+    let h = pc.start();
+    assert!(wait(&h, LIMIT, |s| s.take_out == TakeOut::Out), "{:?}", h.status());
+    assert_eq!((pc.far(), pc.calls()), (Some(Removal::Done), 0));
+    h.stop();
+    assert_eq!(pc.finish(), Ok(removal::Finished::Gone));
+    let h = pc.start();
+    assert!(wait(&h, LIMIT, |s| s.phase == Phase::NeedSignIn), "{:?}", h.status());
+    h.stop();
+}
+
+/// Something was made on it: nothing goes from the PC, nothing more is sent, and it is said. Also after
+/// a restart, and until the server has the PC in the shop again.
+#[test]
+fn a_pc_with_entries_that_is_out_keeps_them_and_says_so() {
+    let _alone = crate::alone();
+    let (pc, h) = Pc::new("kept");
+    h.stop();
+    let s = a_shift(&pc);
+    pc.m.with(|m| m.remove_devices());
+    for _ in 0..2 {
+        let h = pc.start();
+        assert!(wait(&h, LIMIT, |st| !st.stopped.is_empty()), "{:?}", h.status());
+        assert!(h.status().stopped.contains("taken out") && h.status().take_out == TakeOut::None, "{:?}", h.status());
+        assert!(taken_out(&s));
+        assert_eq!((pc.far(), removal::entries(s.conn())), (None, Ok(2)));
+        assert_eq!(pc.m.with(|m| m.shifts.len()), 0);
+        h.stop();
+    }
+    pc.m.with(|m| m.removed.clear());
+    let h = pc.start();
+    assert!(wait(&h, LIMIT, |_| pc.m.with(|m| m.shifts.len()) == 1), "{:?}", h.status());
+    assert!(!taken_out(&s));
+    h.stop();
+}
+
+/// It is carried out while the till runs, with an open shift that the server has: the next entry is
+/// refused, and then the till knows why.
+#[test]
+fn it_is_noticed_while_a_shift_is_open() {
+    let _alone = crate::alone();
+    let (pc, h) = Pc::new("open-shift");
+    let mut s = a_shift(&pc);
+    h.wake();
+    assert!(wait(&h, LIMIT, |_| pc.m.with(|m| m.shifts.len()) == 1), "{:?}", h.status());
+    pc.m.with(|m| m.remove_devices());
+    for _ in 0..2 {
+        let p = s.search_products("", 1).0.remove(0);
+        let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+        let total = b.totals().total;
+        s.save_bill(crate::clock::Stamp::from_unix(1_798_000_100, 330), b, vec![(crate::store::Method::Cash, total)], 0).unwrap();
+    }
+    h.wake();
+    assert!(wait(&h, LIMIT, |_| taken_out(&s)), "{:?}", h.status());
+    assert!(wait(&h, LIMIT, |st| st.stopped.contains("taken out")), "{:?}", h.status());
+    // the second bill was not even tried
+    let states: Vec<String> = s.conn().prepare("SELECT state FROM outbox WHERE kind = 'sale' ORDER BY seq").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+    assert_eq!(states, ["refused", "waiting"]);
+    assert_eq!(pc.m.with(|m| m.sales.len()), 0);
+    h.stop();
+}
+
+/// The server had it out, and in the same moment a shift was opened here: at the end of the program
+/// nothing is deleted.
+#[test]
+fn a_shift_opened_at_the_last_moment_is_kept() {
+    let _alone = crate::alone();
+    let (pc, h) = Pc::new("moment");
+    assert_eq!(ask(&h), TakeOut::Out);
+    let s = a_shift(&pc);
+    h.stop();
+    assert!(matches!(pc.finish(), Ok(removal::Finished::Kept(_))));
+    assert!(taken_out(&s) && pc.far().is_none());
 }

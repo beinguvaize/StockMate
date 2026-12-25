@@ -259,6 +259,8 @@ pub enum Msg {
     OwnersDrive = 92,
     /// One refused entry goes to the server again.
     RetryOne = 91,
+    /// The server has taken this PC out of the shop. arg = entries that it does not have.
+    TakenOut = 96,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -444,6 +446,8 @@ pub enum Banner {
     SignedOut = 9,
     /// The daily backup could not be made (`backups::alarm`). Billing carries on.
     Backup = 10,
+    /// The server has taken this PC out of the shop although it made something: new bills stopped
+    TakenOut = 11,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -665,6 +669,8 @@ pub struct Till {
     pub to_submit: Option<(String, String)>,
     /// From then until the server has said that this PC is still in the shop. No bill is made.
     pub taking_out: bool,
+    /// Why it was not done is from the last time this page was open: not shown again.
+    no_seen: bool,
     /// The program ends (taken once by the UI).
     pub quit: bool,
     /// The password is asked for a PIN only: the till is signed in and stays so.
@@ -822,6 +828,7 @@ impl Till {
             si_submit: None,
             to_submit: None,
             taking_out: false,
+            no_seen: false,
             quit: false,
             si_confirm: false,
             retry_refused: false,
@@ -1027,7 +1034,9 @@ impl Till {
         let signed_out = net.is_some_and(|n| n.linked && n.phase.needs_sign_in());
         let sending = net.and_then(|n| n.sending).is_some();
         let offline = net.map(|n| !n.online).unwrap_or(false);
-        let banner = if behind > CLOCK_STOP_SECS {
+        let banner = if self.taken_out().is_some() {
+            Banner::TakenOut
+        } else if behind > CLOCK_STOP_SECS {
             Banner::ClockStop
         } else if days >= oc.plan_days {
             Banner::HardStop
@@ -1057,6 +1066,7 @@ impl Till {
     pub fn bill_stop(&self) -> Option<(Msg, String)> {
         let v = self.offline_view();
         match v.banner {
+            Banner::TakenOut => Some((Msg::TakenOut, self.taken_out().unwrap_or(0).to_string())),
             Banner::ClockStop => Some((Msg::ClockBehind, String::new())),
             Banner::HardStop => Some((Msg::OfflineTooLong, v.days.to_string())),
             _ => None,
@@ -1539,6 +1549,9 @@ impl Till {
     }
 
     fn start_shift(&mut self, skipped: bool) {
+        if self.stopped_taken_out() {
+            return;
+        }
         let opening = if skipped { 0 } else { self.opening_total() };
         let cashier_id = self.cashier.as_ref().map(|c| c.id).unwrap_or(0);
         let now = self.clock.now();
@@ -2753,6 +2766,10 @@ impl Till {
             self.set_msg(Msg::AlreadyVoid, "");
             return;
         }
+        if self.taken_out().is_some() {
+            self.stopped_taken_out();
+            return;
+        }
         if b.send != SendState::Waiting {
             self.set_msg(Msg::VoidNeedsInternet, "");
             return;
@@ -2839,6 +2856,9 @@ impl Till {
     /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
     fn open_return(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        if self.stopped_taken_out() {
+            return;
+        }
         if b.voided {
             self.set_msg(Msg::BillIsVoid, "");
             return;

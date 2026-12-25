@@ -250,7 +250,10 @@ fn main() {
     }
     // Before another till can start. What does not go now (a part of this one still has the data
     // open) goes at the next start.
-    if instance.is_ok() {
+    if instance.is_ok() && bookledger_store::removal::read(&dir) == Some(bookledger_store::removal::Removal::Done) {
+        if let Some(u) = &ui {
+            u.till.borrow_mut().close_data();
+        }
         if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
             eprintln!("bookledger till: {e}");
         }

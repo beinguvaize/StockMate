@@ -314,6 +314,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_si_confirm(t.si_confirm);
     s.set_si_dead(t.sign_in_dead());
     s.set_si_linked(!t.never_linked_and_dead());
+    s.set_taken_left(t.taken_out().unwrap_or(0).to_string().into());
     let (why, words) = t.take_out_why();
     s.set_to_page(t.take_out_page() as i32);
     s.set_to_why(why);

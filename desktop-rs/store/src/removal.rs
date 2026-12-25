@@ -18,6 +18,10 @@ use rusqlite::Connection;
 use std::io::Write;
 use std::path::Path;
 
+/// The setting that says: the server has taken this PC out although something was made on it. Nothing is
+/// deleted, no new bill is made, and only the server's word that the PC is in the shop ends it.
+pub const TAKEN_OUT: &str = "taken_out";
+
 /// In the data folder only while it goes on.
 pub const FILE: &str = "removal";
 const NEW: &str = "removal.new";
@@ -75,18 +79,29 @@ pub fn entries(c: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finished {
+    /// The next start is a first start.
+    Gone,
+    /// So many entries were made here after all: nothing was deleted, and [`TAKEN_OUT`] is set.
+    Kept(i64),
+}
+
 /// After [`Removal::Done`]: the sign-in (`forget_sign_in`), the data and their key go, and last the file
 /// that says so. Stopped anywhere, it is done again from the start. The next start is a first start.
 /// The settings file for the server stays, and so do copies on a backup drive.
-pub fn finish(dir: &Path, key: &KeySource, now_unix: i64, forget_sign_in: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub fn finish(dir: &Path, key: &KeySource, now_unix: i64, forget_sign_in: impl FnOnce() -> Result<(), String>) -> Result<Finished, String> {
     if read(dir) != Some(Removal::Done) {
         return Err("the server has not taken this PC out".into());
     }
     if std::fs::metadata(dir.join(DB_FILE)).is_ok_and(|m| m.len() > 0) {
-        let s = secure::open_till_store(dir, key, now_unix).map_err(|e| format!("the data could not be looked at: {e:?}"))?;
+        let mut s = secure::open_till_store(dir, key, now_unix).map_err(|e| format!("the data could not be looked at: {e:?}"))?;
         let n = entries(s.conn()).map_err(|e| format!("the data could not be looked at: {e}"))?;
         if n > 0 {
-            return Err(format!("{n} entries were made on this PC: nothing was deleted"));
+            s.set_setting(TAKEN_OUT, "1").map_err(|e| format!("the data could not be written: {e:?}"))?;
+            drop(s);
+            clear(dir).map_err(|e| format!("{FILE}: {e}"))?;
+            return Ok(Finished::Kept(n));
         }
     }
     forget_sign_in()?;
@@ -97,7 +112,8 @@ pub fn finish(dir: &Path, key: &KeySource, now_unix: i64, forget_sign_in: impl F
         gone(dir, name).map_err(|e| format!("{name}: {e}"))?;
     }
     secure::forget_key(key, &dir.join(DB_FILE))?;
-    clear(dir).map_err(|e| format!("{FILE}: {e}"))
+    clear(dir).map_err(|e| format!("{FILE}: {e}"))?;
+    Ok(Finished::Gone)
 }
 
 #[cfg(test)]

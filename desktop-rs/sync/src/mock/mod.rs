@@ -441,6 +441,11 @@ impl State {
 
     /// A bill with `n` lines, as other clients make them. Writing it again throws the old lines
     /// away without a trace, as the server does.
+    /// Every PC is out of its shop from now on, without a question that was answered.
+    pub fn remove_devices(&mut self) {
+        self.removed = self.devices.keys().cloned().collect();
+    }
+
     /// The next `till_unregister` gets a 503 and is not done.
     pub fn unregister_busy(&mut self) {
         self.unregister_script.push_back((503, json!({"message": "upstream"})));
