@@ -24,11 +24,12 @@ import 'support/report_server.dart' show owner;
 
 final _today = DateTime.now().toIso8601String().substring(0, 10);
 
-Map<String, dynamic> _sale(String id, int hour, num total) => {
+Map<String, dynamic> _sale(String id, int hour, num total, {int? madeAt}) => {
       'id': id,
       'shopId': 'C1',
       'date': _today,
       'created_at': '${_today}T0$hour:00:00Z',
+      if (madeAt != null) 'sold_at': '${_today}T0$madeAt:00:00Z',
       'totalAmount': total,
       'paidAmount': 0,
       'paymentMethod': 'CREDIT',
@@ -61,7 +62,7 @@ Map<String, dynamic> _payment(String note, {List<Map<String, dynamic>>? on}) => 
     };
 
 Future<void> _show(WidgetTester t, Widget screen,
-    {required Map<String, dynamic> payment, bool invoices = true}) async {
+    {required Map<String, dynamic> payment, bool invoices = true, bool offline = false}) async {
   t.view.physicalSize = const Size(700, 3000);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
@@ -75,13 +76,15 @@ Future<void> _show(WidgetTester t, Widget screen,
       invoicesProvider.overrideWith((ref) async => [
             if (invoices) ...[
               Invoice.fromJson(_invoice('SAL-bbb2', '12', 2, 200)),
-              Invoice.fromJson(_invoice('SAL-aaa1', '11', 1, 100)),
+              Invoice.fromJson(_invoice('SAL-aaa1', '11', offline ? 5 : 1, 100)),
             ],
           ]),
       recentSalesProvider.overrideWith((ref) async => []),
       clientSalesProvider.overrideWith((ref, _) async => [
             Sale.fromJson(_sale('SAL-bbb2', 2, 200)),
-            Sale.fromJson(_sale('SAL-aaa1', 1, 100)),
+            offline
+                ? Sale.fromJson(_sale('SAL-aaa1', 5, 100, madeAt: 1))
+                : Sale.fromJson(_sale('SAL-aaa1', 1, 100)),
           ]),
       clientPaymentsProvider.overrideWith((ref) async => [p]),
       clientPaymentsForClientProvider.overrideWith((ref, _) async => [p]),
@@ -108,6 +111,17 @@ void main() {
       final a = t.getTopLeft(find.textContaining(first).first).dy;
       final b = t.getTopLeft(find.textContaining(second).first).dy;
       expect(b, lessThan(a)); // the screen has the newest on top, the PDF the oldest
+    });
+  }
+
+  for (final invoices in [true, false]) {
+    testWidgets(
+        'a bill made offline and sent later stands where it was made'
+        '${invoices ? '' : ', without an invoice'}', (t) async {
+      await _show(t, _statement(), payment: _payment(''), invoices: invoices, offline: true);
+      final early = find.textContaining(invoices ? 'Bill 11' : 'Bill #aaa1').first;
+      final noon = find.textContaining(invoices ? 'Bill 12' : 'Bill #bbb2').first;
+      expect(t.getTopLeft(noon).dy, lessThan(t.getTopLeft(early).dy));
     });
   }
 
