@@ -21,6 +21,12 @@
  * it (20270294; the till's rule too). Any other bill keeps the old figure:
  * units x rate, nothing more.
  *
+ * Told what the server knows of the bill (`known`, readReturnBill; 20270295), the
+ * bill's own GST way counts, not the shop's setting today, and a return that
+ * brings back the last of the bill closes on what was paid for its goods less
+ * the returns before it, so the parts add up to the bill. Only a rounding, up to
+ * a rupee: a larger difference is a wrong price and stays, as on the server.
+ *
  * The phone has the same function (return_refund.dart).
  */
 import { orderDiscountShares, roundPaisa } from './orderDiscount';
@@ -87,6 +93,27 @@ function withoutGst(sale, value) {
   return d > 0 && goods > 0 ? value - (d * value) / goods : value;
 }
 
+/** With these lines, is everything on the bill back? */
+function allBack(sale, lines, back) {
+  const left = new Map();
+  for (const it of Array.isArray(sale?.items) ? sale.items : []) {
+    const pid = pidOf(it);
+    if (pid == null) return false;
+    left.set(String(pid), (left.get(String(pid)) || 0) + num(it.quantity));
+  }
+  for (const [pid, q] of back) left.set(pid, (left.get(pid) || 0) - q);
+  for (const l of lines) left.set(String(l.id), (left.get(String(l.id)) || 0) - l.quantity);
+  return lines.length > 0 && left.size > 0 && [...left.values()].every((q) => q <= 0.0005);
+}
+
+/** As `refundOf` below; with `known`, by the bill's own way, and closing on what was paid. */
+export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE', known = null) {
+  const r = refundOf(sale, lines, known?.way || taxMode);
+  if (known?.paid == null || !allBack(sale, r.lines, known.back)) return r;
+  const rest = Math.max(roundPaisa(known.paid - known.returned), 0);
+  return Math.abs(r.total - rest) <= 1 ? { ...r, total: rest } : r;
+}
+
 /**
  * The terms one return line takes (sales_return_line_terms, 20270253): those
  * of the price, then the GST rate it says while they have the units; else the
@@ -110,9 +137,9 @@ function termsFor(t, line, qty, used) {
  *               gst_after_discount
  * @param lines  what is going back: [{id, quantity, rate, taxRate}]
  * @param taxMode the shop's tax mode
- * @returns {{ total, gst, flagged, less, lines: [{id, quantity, rate, taxRate, share}] }}
+ * @returns {{ total, gst, mode, flagged, less, lines: [{id, quantity, rate, taxRate, share}] }}
  */
-export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE') {
+function refundOf(sale, lines, taxMode) {
   const flagged = billIsFlagged(sale);
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   const terms = flagged ? billProductTerms(sale) : new Map();
@@ -137,11 +164,11 @@ export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE') {
   if (!flagged) {
     const value = out.reduce((a, l) => a + l.quantity * l.rate, 0);
     const total = roundPaisa(mode === 'NONE' ? withoutGst(sale, value) : value);
-    return { total, gst: 0, flagged, less: roundPaisa(roundPaisa(value) - total), lines: out };
+    return { total, gst: 0, mode, flagged, less: roundPaisa(roundPaisa(value) - total), lines: out };
   }
   const less = roundPaisa(out.reduce((a, l) => a + l.share, 0));
-  if (mode === 'NONE') return { total: roundPaisa(net), gst: 0, flagged, less, lines: out };
-  if (mode === 'INCLUSIVE') return { total: roundPaisa(net), gst: roundPaisa(gstInside), flagged, less, lines: out };
+  if (mode === 'NONE') return { total: roundPaisa(net), gst: 0, mode, flagged, less, lines: out };
+  if (mode === 'INCLUSIVE') return { total: roundPaisa(net), gst: roundPaisa(gstInside), mode, flagged, less, lines: out };
   const gst = roundPaisa(gstOnTop);
-  return { total: roundPaisa(roundPaisa(net) + gst), gst, flagged, less, lines: out };
+  return { total: roundPaisa(roundPaisa(net) + gst), gst, mode, flagged, less, lines: out };
 }
