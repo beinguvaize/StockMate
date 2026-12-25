@@ -1,0 +1,105 @@
+20270120_device_bill_series: _shop_devices or sales.bill_no already exists: this migration has run
+20270120_device_bill_series: column "bill_no" of relation "sales" already exists
+20270121_entry_device_id: a device_id column already exists: this migration has run
+20270121_entry_device_id: column "device_id" of relation "sales" already exists
+20270121_entry_device_id: column "device_id" of relation "client_payments" already exists
+20270121_entry_device_id: column "device_id" of relation "purchases" already exists
+20270121_entry_device_id: column "device_id" of relation "supplier_payments" already exists
+20270122_cash_book_follows: account_transactions.updated_at already exists: this migration has run
+20270122_cash_book_follows: column "updated_at" of relation "account_transactions" already exists
+20270132_collections_are_receipts: public.audit_sale_ledger(uuid) does not exist. Aborting.
+20270132_collections_are_receipts: column "allocated_to" of relation "client_payments" already exists
+20270132_collections_are_receipts: column "for_sale_id" of relation "client_payments" already exists
+20270132_collections_are_receipts: column "for_bills" of relation "client_payments" already exists
+20270132_collections_are_receipts: column "receipt_paid" of relation "sales" already exists
+20270134_delete_sale_refusals: function "public.delete_sale(text,uuid,uuid)" does not exist
+20270143_resumes_bucket_private: relation "public.job_applications" does not exist
+20270145_job_applications_no_public_insert: relation "public.job_applications" does not exist
+20270145_job_applications_no_public_insert: relation "public.job_applications" does not exist
+20270146_close_access_holes_3_six_shop_checks: _staff_advance_guard(uuid) is missing or not the body this was written against; re-read it before applying
+20270149_gst_inward_and_gstr1_from_bills: ai_owner_tenant() is missing or not the body this was written against; re-read it before applying
+20270150_stray_auto_invoice_gst_repair: relation "_stray_inv" does not exist
+20270150_stray_auto_invoice_gst_repair: relation "_stray_inv" does not exist
+20270150_stray_auto_invoice_gst_repair: relation "_stray_inv" does not exist
+20270150_stray_auto_invoice_gst_repair: relation "snap.stray_auto_invoice_gst_20270150" does not exist
+20270151_owner_only_deletes: auth.role() is not the body production had on 6 Dec 2026 (md5 f718d00523bac31ed53e3b8b61748d15): re-read it before applying
+20270151_owner_only_deletes: relation "public.price_lists" does not exist
+20270151_owner_only_deletes: relation "public.price_lists" does not exist
+20270154_auto_invoice_paid_amount_from_bill: relation "_paid0" does not exist
+20270154_auto_invoice_paid_amount_from_bill: relation "_paid0" does not exist
+20270154_auto_invoice_paid_amount_from_bill: relation "_paid0" does not exist
+20270154_auto_invoice_paid_amount_from_bill: relation "_paid0" does not exist
+20270154_auto_invoice_paid_amount_from_bill: relation "snap.auto_invoice_paid_amount_20270154" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "_rcpt" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "_rcpt" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "_rcpt" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "_rcpt" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "snap.old_receipts_cash_book_20270159" does not exist
+20270159_old_receipts_reach_the_cash_book: relation "_before" does not exist
+20270160_purchase_edit_rows_counted_once: relation "_pe" does not exist
+20270160_purchase_edit_rows_counted_once: relation "_pe" does not exist
+20270160_purchase_edit_rows_counted_once: relation "_pe" does not exist
+20270160_purchase_edit_rows_counted_once: relation "_pe" does not exist
+20270160_purchase_edit_rows_counted_once: relation "_before" does not exist
+20270161_void_restores_only_unreturned: public.void_sale(text,text,uuid) is missing or not the production body this was written against; re-read it before applying
+20270161_void_restores_only_unreturned: relation "void_0161_before" does not exist
+20270162_shop_gst_registration_type: business_profile.gst_registration_type already exists: this migration has run, or something else added it
+20270162_shop_gst_registration_type: column "gst_registration_type" of relation "business_profile" already exists
+20270162_shop_gst_registration_type: the registration type check constraint is missing
+20270163_purchase_bill_total_with_gst: purchase_line_tax_verdict is missing (signature public.purchase_line_tax_verdict(uuid,text,numeric,numeric,numeric,numeric,numeric,numeric,boolean,text))
+20270163_purchase_bill_total_with_gst: column "prices_include_gst" of relation "purchases" already exists
+20270163_purchase_bill_total_with_gst: edit_purchase_bill is callable by PUBLIC or anon
+20270165_input_gst_receivable_account: 20270165: expected one seed_tenant_chart_of_accounts, found 0
+20270165_input_gst_receivable_account: function "public.seed_tenant_chart_of_accounts()" does not exist
+20270165_input_gst_receivable_account: function "public.seed_tenant_chart_of_accounts()" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_c" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_bill" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_old" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_ln" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_ln" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_ln" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_old" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_jr" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_jr" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_old" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_ln" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_ln" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "snap.purchase_bill_gl_lines_20270166" does not exist
+20270166_purchase_bill_cash_and_gl_repair: relation "_before" does not exist
+20270167_void_bill_drops_its_returns: relation "void_0167_before" does not exist
+20270168_double_supplier_payments_cash_book: relation "_cand" does not exist
+20270168_double_supplier_payments_cash_book: relation "_pay" does not exist
+20270168_double_supplier_payments_cash_book: relation "_cand" does not exist
+20270168_double_supplier_payments_cash_book: relation "_tw" does not exist
+20270168_double_supplier_payments_cash_book: relation "_del" does not exist
+20270168_double_supplier_payments_cash_book: relation "_cand" does not exist
+20270168_double_supplier_payments_cash_book: relation "_del" does not exist
+20270168_double_supplier_payments_cash_book: relation "_del" does not exist
+20270168_double_supplier_payments_cash_book: relation "_before" does not exist
+20270177_invoice_only_running_number: relation "public.estimates" does not exist
+20270186_client_refunds_table: relation "client_refunds" already exists
+20270186_client_refunds_table: trigger "trg_set_updated_at" for relation "client_refunds" already exists
+20270186_client_refunds_table: function "public.backup_status(uuid,text[],integer)" does not exist
+20270192_dispatch_costs_the_bill: dispatch_sale is not production's body; re-anchor 20270192
+20270195_dispatch_blocks_negative_stock: dispatch_sale is not production's body (20270192); re-anchor 20270195
+20270197_record_convert_sale_to_invoice: convert_sale_to_invoice differs from the body recorded on 14 Dec 2026 (md5 eef184ea79fdb222c77d9a1b722da73d); re-record it, nothing changed
+20270201_record_access_and_audit_functions: is_admin differs from the body recorded on 14 Dec 2026 (md5 e928c69095f70afb3d8822654499b8b7); re-record it, nothing changed
+20270204_helpers_need_sign_in: public.plan_rank(text) does not exist; nothing changed
+20270204_helpers_need_sign_in: products.tenant_insert (INSERT) not found; nothing changed
+20270204_helpers_need_sign_in: current_indian_fy(date): anon can still execute
+20270205_definer_functions_fixed_search_path: public.dispatch_sale(text,uuid) differs from the body production had on 15 Dec 2026 (md5 ad58fc72a1082f8911899c40116d8b79); nothing changed
+20270206_cashier_names_follow_sales_rep: get_cashier_names differs from production's body of 15 Dec 2026 (md5 bb823ce9a97abce93124d29ab4656cfb); nothing changed
+20270207_plan_limits_server: relation "public.estimates" does not exist
+20270208_platform_admin_only_by_platform_admin: users does not have the three tenant_* write policies; nothing changed
+20270208_platform_admin_only_by_platform_admin: function public.can_manage_users() does not exist
+20270208_platform_admin_only_by_platform_admin: function public.can_manage_users() does not exist
+20270208_platform_admin_only_by_platform_admin: function public.can_manage_users() does not exist
+20270208_platform_admin_only_by_platform_admin: a users write policy lacks the platform admin condition
+20270213_off_login_context_and_last_owner: off login: get_my_tenant_context has 0 caller lookups, expected 1; not changed
+20270216_profiles_attendance_and_billing_owner: relation "public.profiles" does not exist
+20270216_profiles_attendance_and_billing_owner: relation "public.profiles" does not exist
+20270216_profiles_attendance_and_billing_owner: relation "public.profiles" does not exist
+20270218_route_reconcile_once: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
+20270221_route_reconcile_cancelled_and_item: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
+20270246_orders_create_order: 20270246: orders or price_lists is missing; nothing changed
+20270247_off_login_own_row: 20270247: users.tenant_select is not the policy expected ((,,,))
