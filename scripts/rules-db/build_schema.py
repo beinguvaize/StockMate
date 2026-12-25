@@ -12,6 +12,9 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 REF = os.path.join(ROOT, "supabase", "reference")
+# The bodies of 2026-12-05 that the reference has replaced since: the files of
+# applied-migrations.txt refuse any other, and the fixtures were recorded on them.
+CAPTURED = os.path.join(ROOT, "scripts", "rules-db", "as_captured")
 
 # Everything here differs from production. Keep the list honest.
 STUBS = [
@@ -81,7 +84,7 @@ def main():
     # SQL-language bodies are checked at CREATE time, so tables come first;
     # plpgsql bodies are not, so order among functions does not matter.
     for f in files:
-        out.append(f"-- {f}\n" + open(os.path.join(fdir, f)).read().rstrip("\n") + ";")
+        out.append(f"-- {f}\n" + open(os.path.join(CAPTURED if os.path.exists(os.path.join(CAPTURED, f)) else fdir, f)).read().rstrip("\n") + ";")
     out += late_defaults
     captured = {f[:-4] for f in files}
     for name, t in tables.items():
