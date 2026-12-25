@@ -13,6 +13,7 @@ import { allOps, removeOp, bumpAttempts, getActiveOwner, activeShopId, opBelongs
 import { putRecords, getMeta, setMeta, pruneCache } from './cache.js';
 import { DEVICE_TABLES, NO_DELTA } from './tiers.js';
 import { classifyError } from '../errorCodes.js';
+import { readLane } from '../readLane.js';
 
 // Hard ceiling per network call during sync. supabase-js's auth queue can
 // deadlock on a stuck token refresh and hang a .from()/.rpc() call forever —
@@ -415,6 +416,7 @@ export async function isBulkSyncDone() {
  */
 let _running = null;
 let _followUp = false;
+let _wake = null;        // set while the table checks wait for the Dashboard's figures
 
 /**
  * One push + pull. `prev` is the cycle that just ran in the same syncNow, set
@@ -445,10 +447,10 @@ function tellCycleDone() {
   }
 }
 
-async function _cycle(prev = null) {
+async function _cycle(prev = null, alreadyPushed = false) {
   isSyncing = true;
   try {
-    const pushed = await pushOutbox();
+    const pushed = alreadyPushed ? null : await pushOutbox();
     // ...and only if that pull ran start to finish as the shop signed in NOW.
     const pullJustRan = !!(prev?.pull?.ran && prev.pull.ok && prev.pull.owner
       && prev.pull.owner === getActiveOwner());
@@ -498,22 +500,71 @@ export function withSyncLock(fn, locksImpl) {
   });
 }
 
+/** Send what is waiting, now. Screens waiting on a queued write are told. */
+async function _pushOnly() {
+  isSyncing = true;
+  try { await pushOutbox(); } finally { isSyncing = false; tellCycleDone(); }
+}
+
+/** withSyncLock, but wait for another tab to finish instead of giving up. */
+async function whenLockFree(fn) {
+  for (;;) {
+    let got = false;
+    const res = await withSyncLock(() => { got = true; return fn(); });
+    if (got) return res;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/**
+ * The Dashboard is opening: waiting bills go at once, and the table checks
+ * (one request per table) start when its figures have answered.
+ *
+ * Nothing waits for this but the checks. Any call to syncNow meanwhile -- a
+ * bill was saved, the shop signed in, the network came back -- sends the
+ * outbox straight away, sooner than before, when it waited for a round of
+ * checks to end. The cross-tab lock is NOT held while waiting, so another
+ * tab's bills are not kept back either.
+ */
+async function _billsThenChecks(figures) {
+  let open = false;
+  figures.then(() => { open = true; _wake?.(); });
+  let got = false;
+  await withSyncLock(() => { got = true; return _pushOnly(); });
+  if (!got) return null;          // another tab is syncing the same outbox
+  while (!open) {
+    if (_followUp) { _followUp = false; await whenLockFree(_pushOnly); continue; }
+    await new Promise((r) => { _wake = r; });
+    _wake = null;
+  }
+  return whenLockFree(() => {
+    const allSent = !_followUp;   // else a call came since the last push: push again first
+    _followUp = false;
+    return _syncRounds(allSent);
+  });
+}
+
+/** One cycle, and one more for each round of calls that came meanwhile. */
+async function _syncRounds(alreadyPushed = false) {
+  let last = await _cycle(null, alreadyPushed);
+  while (_followUp) {
+    _followUp = false;
+    // A skipped pull carries the earlier pull forward: a third cycle still
+    // knows a complete pull ran moments ago.
+    const next = await _cycle(last);
+    last = next.pull?.reusedPrev ? { ...next, pull: last.pull } : next;
+  }
+  return last.ts;
+}
+
 export async function syncNow() {
   if (_running) {
     _followUp = true;
+    _wake?.();
     return _running;
   }
-  _running = withSyncLock(async () => {
-    let last = await _cycle();
-    while (_followUp) {
-      _followUp = false;
-      // A skipped pull carries the earlier pull forward: a third cycle still
-      // knows a complete pull ran moments ago.
-      const next = await _cycle(last);
-      last = next.pull?.reusedPrev ? { ...next, pull: last.pull } : next;
-    }
-    return last.ts;
-  });
+  const figures = readLane.figures();
+  _running = figures ? _billsThenChecks(figures) : withSyncLock(() => _syncRounds());
   try {
     return await _running;
   } finally {
