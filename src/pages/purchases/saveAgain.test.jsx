@@ -511,3 +511,24 @@ describe('the form closes a moment after "Saved"', () => {
     expect(formOpen()).toBe(false);
   });
 });
+
+describe('an item that only reached this computer is not called saved', () => {
+  const press = () => find((p) => p.type === 'submit')[0].textContent;
+  it('the button after the save, and "Saved" as ever when the server has it', async () => {
+    server.queue = () => true;
+    await fill([['rice', 50]]); await save();
+    expect(press()).toBe('Kept on this computer');
+  });
+  it('all on the server: "Saved"', async () => {
+    await fill([['rice', 50]]); await save();
+    expect(press()).toBe('Saved');
+  });
+  it('beside its line, when another item was refused', async () => {
+    server.queue = (p) => p.linked_product_id === 'salt'; server.refuse = noOil;
+    await fill(THREE); await save();
+    expect(states()).toEqual(['Saved', 'Kept on this computer']);
+    expect(alert.mock.calls[0][0]).toContain('marked "Saved" or "Kept on this computer"');
+    await set('Line total', '90', 1); await save();
+    expect(press()).toBe('Saved');
+  });
+});

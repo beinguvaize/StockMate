@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
@@ -55,4 +56,10 @@ it('the answer comes after the screen is left: no timer is started', async () =>
   const before = vi.getTimerCount();
   save.ok();
   expect(vi.getTimerCount()).toBe(before);
+});
+
+it.each(['InvoiceBuilder', 'pos/OutstandingPromptModal', 'pos/PaymentPane'])('%s (sale) keeps the button\'s own words', (file) => {
+  const code = readFileSync(new URL(`../../pages/sales/components/${file}.jsx`, import.meta.url), 'utf8');
+  expect(code).toMatch(/components\/motion\/SaveButton'/);
+  expect(code).not.toContain('savedLabel');
 });
