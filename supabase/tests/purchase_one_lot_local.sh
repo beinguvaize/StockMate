@@ -180,10 +180,15 @@ $PSQL -c "ALTER TABLE product_batches ENABLE TRIGGER trg_purchase_one_lot"; late
 $PSQL -c "DROP TRIGGER trg_zz ON product_batches" -c "DROP FUNCTION zz()"
 is "4. instant" "SELECT lot('I11', 'I11', 'I1', 10, 5, '2027-05-01'); SELECT look('I1')" "10/10@5!2705 shelf 10 stock 10 cost 5"
 # and at random: 2 callers, 1,000 purchases, the phone tries again when refused
-$PSQL -c "SELECT item('RR')" -c "CREATE SEQUENCE turn" -c "CREATE FUNCTION pair_turn() RETURNS void LANGUAGE plpgsql AS \$\$ DECLARE i bigint := nextval('turn') - 1; k text := 'RR' || i / 2; BEGIN
+$PSQL -c "SELECT item('RR')" -c "CREATE SEQUENCE turn" -c "CREATE FUNCTION pair_turn() RETURNS void LANGUAGE plpgsql AS \$\$ DECLARE i bigint := nextval('turn') - 1; k text := 'RR' || i / 2; con text; BEGIN
   WHILE (SELECT last_value FROM turn) < i / 2 * 2 + 2 LOOP EXIT WHEN clock_timestamp() > now() + interval '1 second'; END LOOP;
-  IF i % 2 = 0 THEN PERFORM buy(k, 'RR', 10, 50); ELSE PERFORM pg_sleep(random() * 0.004); PERFORM lot(k, k, 'RR', 10, 5, '2027-05-01'); END IF;
-  EXCEPTION WHEN foreign_key_violation THEN NULL; END \$\$"
+  LOOP BEGIN
+    IF i % 2 = 0 THEN PERFORM buy(k, 'RR', 10, 50); ELSE PERFORM pg_sleep(random() * 0.004); PERFORM lot(k, k, 'RR', 10, 5, '2027-05-01'); END IF;
+    RETURN;
+    EXCEPTION WHEN foreign_key_violation THEN RETURN;
+      -- the stock movement's short random id was taken by another purchase of this second: again
+      WHEN unique_violation THEN GET STACKED DIAGNOSTICS con = CONSTRAINT_NAME; IF con <> 'movement_log_pkey' THEN RAISE; END IF;
+  END; END LOOP; END \$\$"
 echo "SELECT pair_turn();" > "$DIR/turn.sql"
 "$BIN/pgbench" -n -c 2 -j 2 -t 1000 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 || die "4. $(grep -m3 -i error "$DIR/bench")"
 is "4. random" "SELECT count(DISTINCT purchase_id) || ' ' || count(*) FROM product_batches WHERE product_id = 'RR'" "1000 1000"
@@ -212,7 +217,7 @@ SELECT item('P'), buy('P1', 'P', 10, 50), item('P9'), buy('P91', 'P9', 10, 50);
 SQL
 is "6. own shop" "SET ROLE authenticated; SELECT lot('P1', 'P1', 'P', 10, 5, '2027-05-01'); RESET ROLE; SELECT look('P')" "10/10@5!2705 shelf 10 stock 10 cost 5"
 got=$($PSQL -c "SET request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000b2'; SET ROLE authenticated; SELECT lot('P9', 'P91', 'P9', 10, 5, '2027-05-01')" 2>&1) && die "6. another shop was let in"
-case "$got" in *product_batches_purchase_id_fkey*) ;; *) die "6. $got";; esac   # to them that purchase does not exist
+case "$got" in *product_batches_purchase_id_fkey*) ;; *) die "6. $got";; esac
 is "6. other shop" "SELECT look('P9')" "10/10@5 shelf 10 stock 10 cost 5"
 $PSQL -c "ALTER TABLE purchases DISABLE ROW LEVEL SECURITY" -c "DROP POLICY p_read ON purchases" -c "ALTER TABLE product_batches DISABLE ROW LEVEL SECURITY" -c "DROP POLICY pb_tenant_read ON product_batches" -c "DROP POLICY pb_tenant_write ON product_batches" -c "DROP POLICY pb_tenant_update ON product_batches"
 echo "ok 6  a signed-in user dates a lot of their own shop; another shop's is refused and unchanged"
