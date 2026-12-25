@@ -21,6 +21,7 @@ import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
 import 'package:mobile_app/features/invoices/data/convert_customer.dart';
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart';
+import 'package:mobile_app/features/invoices/data/invoice_names.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
@@ -702,7 +703,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
       bytes ??= await _buildPdf(profile);
       await Printing.sharePdf(
           bytes: bytes,
-          filename: 'invoice-${invoice.id.substring(0, 8)}.pdf');
+          filename: invoicePdfName('invoice', invoice));
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -781,7 +782,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
       bytes ??= await _buildPosReceiptPdf(profile);
       await Printing.sharePdf(
           bytes: bytes,
-          filename: 'receipt-${invoice.id.substring(0, 8)}.pdf');
+          filename: invoicePdfName('receipt', invoice));
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
