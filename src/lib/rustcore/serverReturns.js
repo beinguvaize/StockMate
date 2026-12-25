@@ -139,9 +139,9 @@ DECLARE
   sig text;
   f text;
   n text;
-  names text[] := ARRAY['sale_gst_way', 'sales_return_figures', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
+  names text[] := ARRAY['sale_gst_way', 'sales_return_figures', 'sale_units_back', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
 BEGIN
-  FOREACH sig IN ARRAY ARRAY['public.sale_order_discount_shares(text)', 'public.sales_return_line_terms(text,uuid,text,jsonb)',
+  FOREACH sig IN ARRAY ARRAY['public.sale_order_discount_shares(text)', 'public.sale_units_back(uuid,text,text,text,jsonb)', 'public.sales_return_line_terms(text,uuid,text,jsonb)',
     'public.write_sales_return_lines(text,uuid,text,jsonb)', 'public.sale_gst_way(text,uuid)', 'public.sales_return_figures(text,uuid,text,numeric)',
     'public.sales_return_refund_total(text,uuid,text,numeric)', 'public.sales_return_gst_amount(text,uuid,text,numeric)',
     'public.sales_return_refund_capped(text,uuid,text,text,numeric)', 'public.client_refund_limit(uuid,text,numeric)'] LOOP
@@ -202,7 +202,7 @@ SELECT c.id, c.m, c.t, c.bal, pg_temp.sales_return_refund_total(c.id::text, c.t,
   FROM c_in c WHERE c.held IS NULL;
 SELECT jsonb_build_object(
   'functions', (SELECT jsonb_object_agg(proname, md5(prosrc)) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                 AND proname IN ('sale_gst_way', 'sales_return_figures', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
+                 AND proname IN ('sale_gst_way', 'sales_return_figures', 'sale_units_back', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
   'refund', (SELECT string_agg(concat_ws(',', round(total * 100)::bigint,
                  round(pg_temp.sales_return_gst_amount(id::text, t, m, total) * 100)::bigint,
                  round(pg_temp.client_refund_limit(t, CASE WHEN bal IS NOT NULL THEN id::text END, total) * 100)::bigint), ';' ORDER BY id) FROM a_t),
