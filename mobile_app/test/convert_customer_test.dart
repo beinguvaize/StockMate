@@ -330,6 +330,24 @@ void main() {
         await close(t);
       });
 
+      testWidgets('the read answers and the next try is made while the refusal still shows: only the success is said', (t) async {
+        await twice(t);
+        readWaits!.complete();
+        await pumps(t); // the late message waits behind the refusal
+        expect(find.textContaining(_voided), findsOneWidget);
+        voided = false; // put back
+        await issue(t);
+        expect(issued, isNotNull);
+        final said = <String>[];
+        for (var i = 0; i < 40; i++) {
+          await t.pump(const Duration(milliseconds: 500));
+          said.addAll(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate().map((e) => (e.widget as Text).data ?? ''));
+        }
+        expect(said.join(), contains('GST Invoice INV/2026-27/0001 created'));
+        expect(said.join(), isNot(contains('to your clients')));
+        await close(t);
+      });
+
       testWidgets('the next try made the invoice first: nothing is said about them', (t) async {
         await twice(t);
         voided = false; // put back

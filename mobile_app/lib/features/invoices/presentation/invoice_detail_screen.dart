@@ -842,7 +842,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
       BuildContext context, WidgetRef ref, Map<String, String?> form) async {
     var stays = '';
     var refused = false; // its message is on the screen already
-    final messages = ScaffoldMessenger.of(context);
+    final messages = ScaffoldMessenger.of(context)
+      ..clearSnackBars(); // what the last try said, or still waits to say
     try {
       final supabase = Supabase.instance.client;
       final userId = supabase.auth.currentUser?.id;
@@ -924,7 +925,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
       try { ref.invalidate(clientsProvider); } catch (_) {}
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        messages.clearSnackBars();
+        messages.showSnackBar(SnackBar(
           content: Text(already
               ? 'Already converted: $number'
               : 'GST Invoice $number created'),
