@@ -30,6 +30,9 @@ const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigi
 // A product's GST rate as the text the rate field holds; blank when it has none.
 const rateText = (p) => { const r = productRate(p); return r === null ? '' : String(r); };
 
+// In this computer's queue: not on the server yet.
+const KEPT_HERE = 'Kept on this computer';
+
 /**
  * The step between "Save" and saving, shown only when the bill changes what
  * an item costs. Each changed item can get a new selling price here; leaving
@@ -483,6 +486,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const saveState = useSaveStatus();
+  const [onlyHere, setOnlyHere] = useState(false);   // some of the bill went into this computer's queue, not to the server
   const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
   const save = async (valid, chosen) => {
     saveState.start();
@@ -536,8 +540,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         };
       })],
     }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
+    const next = new Map(kept);
     if (res?.lines) {
-      const next = new Map(kept);
       for (const { key, state, payload, queued } of res.lines) {
         if (state === 'refused') next.delete(key); else next.set(key, { state, payload, queued });
       }
@@ -550,6 +554,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
       }
       if (!res.ok) setReview(null);   // the lines say which are saved
     }
+    setOnlyHere([...next.values()].some(k => k.queued));   // every line of the bill, not only this save's
     // Mirrors the real outcome only: handleSaveMultiPurchase reports ok.
     if (res && res.ok === false) saveState.fail(); else if (res && res.ok) saveState.ok(); else saveState.fail();
   };
@@ -758,8 +763,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                               onChoose={(id) => updateLine(line._key, { linked_product_id: id, barcodeStatus: 'found' })} />
                           )}
                           {done && (
-                            <span data-testid="line-state" className={`${sub} font-semibold ${done === 'saved' ? '!text-good-text' : '!text-amber-text'}`}>
-                              {done === 'saved' ? 'Saved' : 'Not confirmed. Press Save again'}
+                            <span data-testid="line-state" className={`${sub} font-semibold ${done === 'saved' && !kept.get(line._key)?.queued ? '!text-good-text' : '!text-amber-text'}`}>
+                              {done === 'saved' ? (kept.get(line._key)?.queued ? KEPT_HERE : 'Saved') : 'Not confirmed. Press Save again'}
                             </span>
                           )}
                           {(product || line.expiry_date || showExpiry) && (
@@ -973,6 +978,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             variant="amber"
             size="lg"
             status={saveState.status}
+            savedLabel={onlyHere ? KEPT_HERE : undefined}
             idleLabel={begun
               ? (left ? `Save again · ${left} item${left !== 1 ? 's' : ''} left`
                 : parts.record > 0 ? `Record ${inr(parts.record)} paid and close`
