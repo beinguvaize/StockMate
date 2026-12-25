@@ -22,14 +22,24 @@ const FIRST: &str = "4006381333931";
 
 /// Is `value` there as bars, in the part `left..right` of at least `rows` rows one below the other? As a
 /// scanner sees it: black that is black (200 of 255), white that is white, and each bar and gap as wide
-/// as it should be, to a third of the thinnest one.
+/// as it should be, to a third of the thinnest one. And the white that a scanner needs on both sides of
+/// the bars, all of it: only the dot next to a bar may be grey, where a page was read back.
 fn scans(dark: &[u8], width: usize, (left, right): (usize, usize), value: &str, rows: usize) -> bool {
     let want = Barcode::new(value).unwrap();
     let reads = |row: &[u8]| {
         let (Some(first), Some(last)) = (row.iter().position(|d| *d > 127), row.iter().rposition(|d| *d > 127)) else { return false };
         let runs: Vec<&[u8]> = row[first..=last].chunk_by(|a, b| (*a > 127) == (*b > 127)).collect();
+        if runs.len() != want.widths.len() {
+            return false;
+        }
         let one = (last + 1 - first) as f64 / f64::from(want.modules());
-        runs.len() == want.widths.len()
+        // a dot less than it should be: the first bar may have been rounded to the one before. Never below 0,
+        // as every bar and gap has a dot at least
+        let quiet = |modules: u32| (f64::from(modules) * one) as usize - 1;
+        let (before, after) = (quiet(want.quiet().0), quiet(want.quiet().1));
+        let white = |d: &[u8]| d.iter().all(|d| *d < 55);
+        let alone = first >= before && last + after < row.len() && white(&row[first - before..first - 1]) && white(&row[last + 2..=last + after]);
+        alone
             && runs.iter().zip(&want.widths).enumerate().all(|(i, (run, w))| {
                 let clear = if i % 2 == 0 { run.iter().max() > Some(&200) } else { run.iter().min() < Some(&55) };
                 clear && (run.len() as f64 / one - f64::from(*w)).abs() < 0.34
@@ -66,6 +76,23 @@ fn one_bar_less(p: &Picture, dpi: usize) -> Picture {
     let mut out = p.clone();
     for y in 10_700 * dpi / 25_400..31_900 * dpi / 25_400 {
         out.dots[(y * w + from) * 4..(y * w + to) * 4].fill(255);
+    }
+    out
+}
+
+/// The page with a thin line in the white beside the first label's bars, as dark as `ink` of 255.
+fn line_beside(p: &Picture, dpi: usize, before: bool, ink: u8) -> Picture {
+    let ((left, right), _) = first_label(dpi);
+    let w = p.width as usize;
+    let all = dark(&p.dots);
+    let bars = all.chunks_exact(w).find(|r| scans(r, w, (left, right), FIRST, 1)).unwrap();
+    let at = |d: &u8| *d > 127;
+    // 1 mm from the bars, 0.2 mm thick
+    let (one, thick) = (dpi * 10 / 254, dpi * 2 / 254);
+    let from = if before { left + bars[left..right].iter().position(at).unwrap() - one } else { left + bars[left..right].iter().rposition(at).unwrap() + one - thick };
+    let mut out = p.clone();
+    for y in 10_700 * dpi / 25_400..31_900 * dpi / 25_400 {
+        out.dots[(y * w + from) * 4..(y * w + from + thick) * 4].fill(255 - ink);
     }
     out
 }
@@ -113,6 +140,9 @@ fn a_barcode_with_any_bar_missing_does_not_scan() {
     assert!(first_scans(&all, w, 600));
     assert!(!first_scans(&dark(&one_bar_less(&p, 600).dots), w, 600), "the labels below still have theirs");
     assert!(!first_scans(&dark(&half_as_dark(&p).dots), w, 600));
+    for (before, ink) in [(true, 255), (false, 255), (true, 120), (false, 120), (true, 60), (false, 60)] {
+        assert!(!first_scans(&dark(&line_beside(&p, 600, before, ink).dots), w, 600), "a line beside the bars, before {before}, {ink} dark");
+    }
     assert!(!scans(&all, w, part, "4006381333948", rows), "another product");
     // a row of the bars
     let is = |row: &[u8]| scans(row, w, part, FIRST, 1);
@@ -289,7 +319,13 @@ mod windows {
             said.push((format!("wrong: {what}"), worst(&right, &m[0].coarse), false));
         }
         // what `worst` does not see, the bars do: one thin bar less, and ink half as dark
-        for (k, (what, made)) in [("one thin bar less", one_bar_less(&first, dpi as usize)), ("half as dark", half_as_dark(&first))].iter().enumerate() {
+        let bars = [
+            ("one thin bar less", one_bar_less(&first, dpi as usize)),
+            ("half as dark", half_as_dark(&first)),
+            ("a black line in the white before the bars", line_beside(&first, dpi as usize, true, 255)),
+            ("a grey line in the white behind the bars", line_beside(&first, dpi as usize, false, 120)),
+        ];
+        for (k, (what, made)) in bars.iter().enumerate() {
             let m = printed(&format!("bars-{k}"), 1, dpi, &mut |_, _| made.clone());
             println!("bars: {what}: scans {}, worst piece {:.3}", first_reads(&m[0]), worst(&right, &m[0].coarse));
             assert!(!first_reads(&m[0]), "{what}");

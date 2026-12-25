@@ -29,6 +29,26 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const pidOf = (it) => it?.productId ?? it?.product_id ?? it?.id ?? null;
 const rateOf = (it) => num(it?.rate ?? it?.price ?? it?.unitPrice ?? 0);
 
+/**
+ * The bill's lines as the return form starts with them. A line keeps its own price,
+ * unrounded: a free line stays free. Only a bill that has no price on any line (saved
+ * before lines kept one) gets the bill's average, total / units.
+ */
+export function returnableLines(sale) {
+  const raw = Array.isArray(sale?.items) ? sale.items : [];
+  const units = raw.reduce((a, it) => a + num(it.quantity), 0);
+  const priced = raw.some((it) => rateOf(it) > 0);
+  const average = !priced && units > 0 ? roundPaisa(num(sale?.totalAmount ?? sale?.total_amount) / units) : 0;
+  return raw.map((it) => ({
+    id: it.productId || it.id,
+    name: it.name || it.productName || 'Item',
+    maxQty: num(it.quantity),
+    rate: rateOf(it) || average,
+    taxRate: num(it.taxRate ?? it.tax_rate),
+    returnQty: 0,
+  }));
+}
+
 /** True when the bill was made by the GST-after-discount rule. */
 export const billIsFlagged = (sale) => sale?.gst_after_discount === true || sale?.gstAfterDiscount === true;
 
