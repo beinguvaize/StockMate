@@ -47,12 +47,13 @@ $b$;
         'quantity', v_q, 'rate', v_line.rate, 'taxRate', v_line.tax_rate, 'cess', 0, 'hsn', v_line.hsn_code);
       v_value := v_value + v_q * v_line.rate;
 $a$;
-  v_b := $b$      -- return_own_gst_rate (20270253): the bill's lines in order, by what each has left.
+  v_b := $b$      -- return_own_gst_rate (20270253): the bill's line the till names, else its lines in order, by what each has left.
       SELECT v_items || jsonb_agg(jsonb_build_object('id', v_line.product_id, 'name', t.product_name,
                'quantity', t.qty, 'rate', t.rate, 'taxRate', t.tax_rate, 'cess', 0, 'hsn', t.hsn_code)),
              v_value + sum(t.qty * t.rate)
         INTO v_items, v_value
-        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items) t;
+        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items,
+               CASE WHEN e ->> 'line_no' ~ '^[0-9]{1,6}$' THEN (e ->> 'line_no')::int END) t;
 $b$;
   IF position(v_b IN v_def) = 0 THEN RAISE EXCEPTION 'till_process_return is not the 20270253 body; nothing undone'; END IF;
   EXECUTE replace(v_def, v_b, v_a);
@@ -67,6 +68,6 @@ $b$;
   END IF;
 END $undo$;
 DROP FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric);
-DROP FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb);
+DROP FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb, integer);
 DROP FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb);
 NOTIFY pgrst, 'reload schema';

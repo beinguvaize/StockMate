@@ -52,6 +52,11 @@
 --      takes the bill's lines in order, by what each has left
 --      (till_return_split), so returning both lines of a two-rate product
 --      gives back both. A product on one line: exactly as before.
+--      The till pays before the server answers, so it can say which line it paid
+--      for: "line_no", the line's place on the bill it sent, from 1. It counts
+--      when it is a line of that product whose price and rate have the units
+--      left; otherwise, and without it, the order above. sale_items.line_no is
+--      that place (write_sale_lines); an edit of the bill numbers again.
 --
 -- Unchanged: a return with no bill; stock, batches and cost; the profit rule;
 -- rows already stored. No table, column or trigger. Signatures kept.
@@ -106,13 +111,21 @@ BEGIN
              GROUP BY 1, 2) x
       ) s
       LEFT JOIN (
-        SELECT trim_scale(COALESCE(ri.tax_rate, 0)) AS rate, ri.rate AS price, sum(ri.quantity) AS back
+        -- each returned line goes to the bill's price nearest to its own, within half a paisa (a
+        -- form may round the price), and only then are the units added up
+        SELECT m.rate, m.price, sum(ri.quantity) AS back
           FROM public.sales_return_items ri
           JOIN public.sales_returns r ON r.id = ri.return_id AND r.tenant_id = ri.tenant_id
+         CROSS JOIN LATERAL (
+           SELECT trim_scale(COALESCE(si.tax_rate, 0)) AS rate, trim_scale(COALESCE(si.rate, 0)) AS price
+             FROM public.sale_items si
+            WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = l.pid
+              AND COALESCE(si.tax_rate, 0) = COALESCE(ri.tax_rate, 0) AND abs(COALESCE(si.rate, 0) - ri.rate) <= 0.00501
+            ORDER BY abs(COALESCE(si.rate, 0) - ri.rate), si.line_no LIMIT 1) m
          WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id AND r.deleted_at IS NULL
            AND r.id <> p_return_id AND ri.deleted_at IS NULL AND ri.product_id = l.pid
          GROUP BY 1, 2
-      ) b ON b.rate = s.rate AND abs(b.price - s.price) <= 0.00501   -- a form may round the price to the paisa
+      ) b ON b.rate = s.rate AND b.price = s.price
      ORDER BY 9 DESC, (abs(s.price - l.price) <= 0.00501) DESC NULLS LAST, (s.rate = l.said) DESC NULLS LAST, s.first_line
      LIMIT 1;
     CONTINUE WHEN NOT FOUND;
@@ -189,17 +202,18 @@ $function$;
 
 -- Which of the bill's lines a till's "product, quantity" takes: price and rate
 -- groups in bill order, by the units each has left after the standing returns
--- and what this return already took (p_taken, its items so far). The first group
--- with enough left; if none has, the units are spread in order.
+-- and what this return already took (p_taken, its items so far). The group of the
+-- line the till names (p_line) when it has enough left; else the first group with
+-- enough left; if none has, the units are spread in order.
 CREATE OR REPLACE FUNCTION public.till_return_split(
-  p_tenant_id uuid, p_sale_id text, p_product_id text, p_qty numeric, p_taken jsonb)
+  p_tenant_id uuid, p_sale_id text, p_product_id text, p_qty numeric, p_taken jsonb, p_line integer)
 RETURNS TABLE (product_name text, hsn_code text, rate numeric, tax_rate numeric, qty numeric)
 LANGUAGE sql STABLE
 SET search_path TO 'public'
 AS $function$
 -- return_own_gst_rate (20270253)
   WITH g AS (
-    SELECT si.rate AS price, si.tax_rate AS tax, min(si.line_no) AS ln, sum(COALESCE(si.quantity, 0)) AS sold,
+    SELECT si.rate AS price, si.tax_rate AS tax, min(si.line_no) AS ln, sum(COALESCE(si.quantity, 0)) AS sold, array_agg(si.line_no) AS lns,
            (array_agg(si.product_name ORDER BY si.line_no))[1] AS nm, (array_agg(si.hsn_code ORDER BY si.line_no))[1] AS hs
       FROM public.sale_items si
      WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = p_product_id
@@ -212,8 +226,14 @@ AS $function$
     UNION ALL
     SELECT (x->>'rate')::numeric, COALESCE((x->>'taxRate')::numeric, 0), (x->>'quantity')::numeric
       FROM jsonb_array_elements(p_taken) x WHERE x->>'id' = p_product_id
+  ), was AS ( -- each returned line at the bill's price nearest to it, within half a paisa (a form may round the price)
+    SELECT m.ln, sum(b.q) AS q
+      FROM back b CROSS JOIN LATERAL (
+        SELECT g.ln FROM g WHERE abs(g.price - b.price) <= 0.00501 AND COALESCE(g.tax, 0) = b.tax
+         ORDER BY abs(g.price - b.price), g.ln LIMIT 1) m
+     GROUP BY 1
   ), own AS (
-    SELECT g.*, LEAST(g.sold, COALESCE((SELECT sum(b.q) FROM back b WHERE b.price = g.price AND b.tax = COALESCE(g.tax, 0)), 0)) AS used FROM g
+    SELECT g.*, LEAST(g.sold, COALESCE((SELECT was.q FROM was WHERE was.ln = g.ln), 0)) AS used FROM g
   ), spill AS ( -- returned units that match no line (an older return): taken off in order
     SELECT o.*, o.sold - o.used AS free,
            COALESCE((SELECT sum(b.q) FROM back b), 0) - sum(o.used) OVER () AS loose,
@@ -222,7 +242,7 @@ AS $function$
   ), l AS (
     SELECT s.*, GREATEST(s.free - GREATEST(s.loose - s.before, 0), 0) AS lft FROM spill s
   ), one AS (
-    SELECT min(l.ln) AS ln FROM l WHERE l.lft >= p_qty
+    SELECT COALESCE(min(l.ln) FILTER (WHERE p_line = ANY (l.lns)), min(l.ln)) AS ln FROM l WHERE l.lft >= p_qty
   ), w AS (
     SELECT l.*, COALESCE(sum(l.lft) OVER (ORDER BY l.ln ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS gone FROM l
   )
@@ -236,7 +256,7 @@ $function$;
 -- Internal: called by the return writers only (SECURITY DEFINER, as their owner).
 REVOKE ALL ON FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb, integer) FROM PUBLIC, anon, authenticated;
 
 DO $patch$
 DECLARE
@@ -309,12 +329,13 @@ $b$;
         'quantity', v_q, 'rate', v_line.rate, 'taxRate', v_line.tax_rate, 'cess', 0, 'hsn', v_line.hsn_code);
       v_value := v_value + v_q * v_line.rate;
 $a$;
-  v_b := $b$      -- return_own_gst_rate (20270253): the bill's lines in order, by what each has left.
+  v_b := $b$      -- return_own_gst_rate (20270253): the bill's line the till names, else its lines in order, by what each has left.
       SELECT v_items || jsonb_agg(jsonb_build_object('id', v_line.product_id, 'name', t.product_name,
                'quantity', t.qty, 'rate', t.rate, 'taxRate', t.tax_rate, 'cess', 0, 'hsn', t.hsn_code)),
              v_value + sum(t.qty * t.rate)
         INTO v_items, v_value
-        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items) t;
+        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items,
+               CASE WHEN e ->> 'line_no' ~ '^[0-9]{1,6}$' THEN (e ->> 'line_no')::int END) t;
 $b$;
   IF (length(v_def) - length(replace(v_def, v_a, ''))) / length(v_a) <> 1 THEN
     RAISE EXCEPTION 'till_process_return anchor not found exactly once';

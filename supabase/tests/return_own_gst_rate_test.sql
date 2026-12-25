@@ -36,11 +36,12 @@ EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT, m = MESSAGE_TEXT;
   RETURN COALESCE(NULLIF(h, ''), m);
 END $$;
--- the Rust till's call: [[product no, qty], ...] -> '<refund> ok' (or 'differs'), or 'refused <code>'
+-- the Rust till's call: [[product no, qty, line_no if it names one], ...] -> '<refund> ok' (or 'differs'), or 'refused <code>'
 CREATE OR REPLACE FUNCTION pg_temp.till(p_id text, p_sale text, p_lines jsonb, p_client_total numeric) RETURNS text
 LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); o jsonb; BEGIN
   o := public.till_process_return(jsonb_build_object('return_id', k || p_id, 'sale_id', k || p_sale, 'returned_at', '2026-12-05T10:00:00+05:30',
-    'client_total', p_client_total::text, 'lines', (SELECT jsonb_agg(jsonb_build_object('product_id', k || 'P' || (l->>0), 'qty', l->>1) ORDER BY n)
+    'client_total', p_client_total::text, 'lines', (SELECT jsonb_agg(jsonb_build_object('product_id', k || 'P' || (l->>0), 'qty', l->>1)
+                                                                 || CASE WHEN l->2 IS NULL THEN '{}' ELSE jsonb_build_object('line_no', l->2) END ORDER BY n)
                                                       FROM jsonb_array_elements(p_lines) WITH ORDINALITY e(l, n))));
   IF NOT (o->>'ok')::boolean THEN RETURN 'refused ' || (o->>'code'); END IF;
   RETURN (o->>'total_amount') || CASE WHEN EXISTS (SELECT 1 FROM public.till_bill_exceptions x WHERE x.ref_id = k || p_id AND x.code = 'TOTAL_DIFFERS')
@@ -117,6 +118,14 @@ BEGIN
       -- 9e. a price of three places, rounded to the paisa by a form
       PERFORM pg_temp.sell('S9e', '[[1,1,10.005,5],[1,1,0,5],[2,1,1000,5]]', 1060.51);
       PERFORM pg_temp.eqt('9e', pg_temp.ret('R9e', 'S9e', '[[1,1,10.01,5]]'), '10.51/0.50/10.51');
+      -- 9f. the same price by the web (10.01) and then the till (10.005): the web's three count
+      PERFORM pg_temp.sell('S9f', '[[1,5,20,0],[1,5,10.005,0]]', 150.03);
+      PERFORM pg_temp.eqt('9f web', pg_temp.ret('R9f1', 'S9f', '[[1,3,10.01,0]]'), '30.03/0.00/30.03');
+      PERFORM pg_temp.eqt('9f till', pg_temp.till('Q9f2', 'S9f', '[[1,7]]', 120), '120.00 ok');
+      -- 9g. three back at 10.01 and one at 10.005 are four of the four at 10.005: none is left of them
+      PERFORM pg_temp.sell('S9g', '[[1,4,10.005,0],[1,4,20,0]]', 108.02, 12);
+      PERFORM pg_temp.ret('R9g1', 'S9g', '[[1,3,10.01,0]]'), pg_temp.till('Q9g2', 'S9g', '[[1,1]]', 9);
+      PERFORM pg_temp.eqt('9g', (SELECT trim_scale(x.qty) || ' ' || trim_scale(x.share) FROM public.sales_return_line_terms('zz', t, current_setting('rr.k') || 'S9g', pg_temp.its('[[1,1,10.005,0]]')) x), '4 8');
       -- 10. rounding: the bill says 5.38, the lines 5.39: the refund is the bill
       PERFORM pg_temp.sell('S10', '[[1,0.125,41,5]]', 5.38);
       PERFORM pg_temp.eqt('10', pg_temp.ret('R10', 'S10', '[[1,0.125,41,5]]'), '5.38/0.26/5.38');
@@ -147,10 +156,27 @@ BEGIN
       PERFORM pg_temp.sell('T4', '[[1,1,100,5],[1,1,200,18]]', 341);
       PERFORM pg_temp.eqt('14 web', pg_temp.ret('Q4a', 'T4', '[[1,1,100,5]]'), '105.00/5.00/105.00');
       PERFORM pg_temp.eqt('14 web then till', pg_temp.till('Q4b', 'T4', '[[1,1]]', 236), '236.00 ok');
+      -- 15. the till names the bill's line it paid for (line_no, from 1): free first, then paid, and turned round
+      PERFORM pg_temp.sell('T6', '[[1,5,0,0],[1,5,100,0],[2,1,30,0]]', 530);
+      PERFORM pg_temp.eqt('15 without it', pg_temp.till('Q6a', 'T6', '[[1,2]]', 0), '0.00 ok');
+      PERFORM pg_temp.eqt('15 the paid line', pg_temp.till('Q6b', 'T6', '[[1,2,2]]', 200), '200.00 ok');
+      PERFORM pg_temp.eqt('15 and the free one', pg_temp.till('Q6c', 'T6', '[[1,1,1]]', 0), '0.00 ok');
+      PERFORM pg_temp.sell('T7', '[[1,5,100,0],[1,5,0,0],[2,1,30,0]]', 530);
+      PERFORM pg_temp.eqt('15 turned round: free', pg_temp.till('Q7a', 'T7', '[[1,2,2]]', 0), '0.00 ok');
+      PERFORM pg_temp.eqt('15 turned round: paid', pg_temp.till('Q7b', 'T7', '[[1,2,1]]', 200), '200.00 ok');
+      -- a line that is not there, not of this product, or no number: as without it
+      PERFORM pg_temp.eqt('15 no such line', pg_temp.till('Q7c', 'T7', '[[1,1,9]]', 100), '100.00 ok');
+      PERFORM pg_temp.eqt('15 another product''s', pg_temp.till('Q7d', 'T7', '[[1,1,3]]', 100), '100.00 ok');
+      PERFORM pg_temp.eqt('15 no number', pg_temp.till('Q7e', 'T7', '[[1,1,"x"],[2,1,"99999999999"]]', 130), '130.00 ok');
+      -- naming the dear line again and again gives no more than its five: the rest is the free line's
+      PERFORM pg_temp.eqt('15 the dear line is used up', pg_temp.till('Q7f', 'T7', '[[1,1,1],[1,2,1]]', 0), '0.00 ok');
+      PERFORM pg_temp.eqt('15 nothing left', pg_temp.till('Q7g', 'T7', '[[1,1,1]]', 100), 'refused TILL_RETURN_TOO_MANY');
+      PERFORM pg_temp.sell('T8', '[[1,5,0,0],[1,5,100,0]]', 500);
+      PERFORM pg_temp.eqt('15 twice in one return', pg_temp.till('Q8', 'T8', '[[1,3,2],[1,3,2]]', 300), '300.00 ok');
       -- one line, part of it: as before
       PERFORM pg_temp.sell('T5', '[[1,4,100,18],[2,1,50,5]]', 524.50);
       PERFORM pg_temp.eqt('14 plain', pg_temp.till('Q5', 'T5', '[[1,1.5]]', 177), '177.00 ok');
-      ok := ok || 'EXCLUSIVE 1-14; ';
+      ok := ok || 'EXCLUSIVE 1-15; ';
     ELSIF m = 'INCLUSIVE' THEN
       -- the refund was right; the GST taken back is now the bill's too
       PERFORM pg_temp.sell('S1', '[[1,1,100,5],[1,1,100,18]]', 200);
@@ -192,7 +218,7 @@ BEGIN
 
   -- not callable by a signed-in user
   PERFORM pg_temp.eqt('grants', (has_function_privilege('authenticated', 'public.sales_return_line_terms(text,uuid,text,jsonb)', 'EXECUTE')
-    OR has_function_privilege('authenticated', 'public.till_return_split(uuid,text,text,numeric,jsonb)', 'EXECUTE')
+    OR has_function_privilege('authenticated', 'public.till_return_split(uuid,text,text,numeric,jsonb,integer)', 'EXECUTE')
     OR has_function_privilege('anon', 'public.sales_return_refund_capped(text,uuid,text,text,numeric)', 'EXECUTE'))::text, 'false');
   RAISE EXCEPTION 'ALL OK (rolled back): %grants', ok;
 END
