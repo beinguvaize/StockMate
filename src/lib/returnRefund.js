@@ -124,7 +124,9 @@ function termsFor(t, line, qty, used) {
   if (!t || t.byRate.length < 2) return t;
   const said = num(line.taxRate);
   const fits = t.byRate.filter((r) => r.qty - (used.get(r) || 0) >= qty - 0.0005);
-  const near = (r) => Math.abs(r.price - num(line.rate)) <= 0.00501;
+  // The server's limit is 0.00501 in exact decimals. Here 10.00501 - 10 comes out a hair
+  // above it, so the difference is rounded to a billionth of a rupee first.
+  const near = (r) => Math.round(Math.abs(r.price - num(line.rate)) * 1e9) <= 5010000;
   const own = fits.find((r) => near(r) && r.taxRate === said) || fits.find(near)
     || fits.find((r) => r.taxRate === said) || fits[0];
   if (!own) return t;
