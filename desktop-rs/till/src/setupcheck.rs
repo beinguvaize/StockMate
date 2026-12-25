@@ -12,7 +12,7 @@ use crate::fitcheck::{on_the_border, pixels, SIZES};
 use crate::mock::{Mock, EMAIL, PASSWORD};
 use crate::money::{GST, INR};
 use crate::secure::open_till_store;
-use crate::store::{MemoryStore, Shift, TillStore};
+use crate::store::{MemoryStore, Shift};
 use crate::sync::{NotOut, Phase, TakeOut};
 use crate::synccheck::{fast_knobs, key_source, test_spec};
 use bookledger_store::removal::{self, Removal};
@@ -114,7 +114,12 @@ fn flow(check: Check) {
     let open = || Run::open(&dir, &usb, &m.url);
     // a job that is still being written is a .part
     let printed = || std::fs::read_dir(&paper).map_or(0, |d| d.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "bin")).count());
-    // that many, and once nothing waits for the printer any more, still that many
+    // that many, and once nothing waits for the printer any more, still that many; a job done twice
+    // writes the same file again, so the printer's own counts are asked too: (test, jobs on paper, drawer)
+    let counts = |r: &Run| {
+        let st = r.d.h.till.borrow().spool.status();
+        (st.tested, st.printed, st.kicked)
+    };
     let exactly = |r: &Run, n: usize| r.until(|_| printed() >= n) && r.until(|r| r.d.h.till.borrow().spool.status().pending == 0) && printed() == n;
 
     let r = open();
@@ -154,9 +159,9 @@ fn flow(check: Check) {
     r.d.s().invoke_pick("pf-field".into(), 4);
     r.d.typ(&paper.to_string_lossy());
     r.d.key(SK::F5);
-    check("F5 prints a test", exactly(&r, 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
+    check("F5 prints a test", exactly(&r, 1) && counts(&r) == (1, 1, 0), format!("{} {:?} msg={}", printed(), counts(&r), r.d.s().get_msg()));
     r.d.key(SK::F6);
-    check("F6 opens the drawer", exactly(&r, 2), format!("{}", printed()));
+    check("F6 opens the drawer", exactly(&r, 2) && counts(&r) == (1, 1, 1), format!("{} {:?}", printed(), counts(&r)));
     let on = r.until(|r| {
         if r.at().0 == 4 {
             r.d.key(SK::F10);
@@ -426,6 +431,7 @@ fn looks(shots: Option<&Path>, check: Check) {
 #[cfg(test)]
 mod kills {
     use super::*;
+    use crate::store::TillStore;
     use std::cell::Cell;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};

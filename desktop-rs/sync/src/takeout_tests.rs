@@ -306,9 +306,12 @@ fn it_is_noticed_while_a_shift_is_open() {
     let mut s = a_shift(&pc);
     h.wake();
     assert!(wait(&h, LIMIT, |_| pc.m.with(|m| m.shifts.len()) == 1), "{:?}", h.status());
+    pc.m.seed_catalogue(1);
+    h.read_now();
+    assert!(wait(&h, LIMIT, |_| s.search_products("Item", 1).1 > 0), "{:?}", h.status());
     pc.m.with(|m| m.remove_devices());
     for _ in 0..2 {
-        let p = s.search_products("", 1).0.remove(0);
+        let p = s.search_products("Item", 1).0.remove(0);
         let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
         let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
         let total = b.totals().total;

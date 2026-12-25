@@ -560,7 +560,7 @@ impl State {
         let tenant = self.tenant_of(user);
         let dev = b["device_id"].as_str().unwrap_or("");
         let Some((prefix, _, dt)) = self.devices.get(dev).cloned() else { return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till is not registered") };
-        if dt != tenant {
+        if dt != tenant || self.removed.contains(dev) {
             return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till belongs to another shop");
         }
         let no = b["bill_no"].as_str().unwrap_or("").to_string();
@@ -689,6 +689,9 @@ impl State {
         }
         if self.shifts.contains_key(&id) {
             return (200, json!({"ok": true, "duplicate": true, "shift_id": id}));
+        }
+        if b["p_shift"]["device_id"].as_str().is_some_and(|d| self.removed.contains(d)) {
+            return self.refuse("shift_open", &id, "TILL_DEVICE_UNKNOWN", "this till is not registered to this shop");
         }
         self.shifts.insert(id.clone(), (true, None));
         self.applied("shift_open", &id);
