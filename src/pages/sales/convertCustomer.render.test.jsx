@@ -9,10 +9,11 @@ import { installMiniDom } from '../../test/miniDom.js';
  * bill never adds two, and nobody is taken out again by the page. The real page
  * and list, on a played server.
  */
-const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null }));
+const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, readWaits: null, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null }));
 const clientsTable = vi.hoisted(() => () => {
   const q = { where: {} };
   const run = async () => {
+    if (!q.row && shop.readWaits) await shop.readWaits;
     if (!q.row && shop.readFails) return { data: null, error: new TypeError('Failed to fetch') };
     if (!q.row) return { data: shop.clients.get(q.where.id) || null, error: null, status: 200 };
     if (shop.refuseAdd) return { data: null, error: { ...shop.refuseAdd }, status: 403 };
@@ -75,7 +76,7 @@ const listed = () => [...shop.clients.values()].filter((c) => !c.deleted_at);
 let dom, root, act;
 const submit = async (form = FORM) => { let said = null; await act(async () => { try { await shop.sheet(form); } catch (e) { said = e.message; } }); return said; };
 beforeEach(async () => {
-  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
+  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, readWaits: null, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -154,6 +155,53 @@ describe('a server without 20270284', () => {
     expect(listed()).toHaveLength(arrives ? 1 : 0);
     if (says) expect(shop.notes.join()).toMatch(says);
     else expect(shop.notes.join()).not.toMatch(/to your customers/);
+  });
+  describe('a customer read that does not answer', () => {
+    // one try: how long until the sheet says something, on a clock that is moved by hand
+    const timed = async () => {
+      let said, ms = 0;
+      const p = shop.sheet(FORM).then(() => { said = null; }, (e) => { said = e.message; });
+      while (said === undefined && ms < 40000) { await act(async () => { await vi.advanceTimersByTimeAsync(100); }); ms += 100; }
+      if (said === undefined) throw new Error('the sheet said nothing for 40 s');
+      await p;
+      return { said, ms };
+    };
+    let answer;
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      shop.readWaits = new Promise((r) => { answer = r; });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('refused in the same try: said at once, and what became of the customer when the read answers', async () => {
+      Object.assign(shop, { loseAdd: 1, lose: [undefined] });
+      const real = shop.clients.set.bind(shop.clients);
+      shop.clients.set = (k, v) => { shop.bill = 'voided'; return real(k, v); };   // voided while they are added
+      const { said, ms } = await timed();
+      expect(said).toBe(VOIDED);
+      expect(ms).toBeLessThan(300);
+      expect(shop.notes.join()).not.toMatch(/to your customers/);
+      await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+      expect(shop.notes.join()).toMatch(/New Buyer was added to your customers/);
+    });
+    it('refused in the next try: the read before it waits 3 seconds at most', async () => {
+      Object.assign(shop, { loseAdd: 1, lose: [undefined, 'before'] });
+      await timed();
+      shop.bill = 'voided';
+      const { said, ms } = await timed();
+      expect(said).toBe(VOIDED);
+      expect(ms).toBeLessThan(3500);
+    });
+    it('the next try made the invoice before the read answered: nothing is said about them', async () => {
+      Object.assign(shop, { loseAdd: 1, lose: [undefined, 'before'] });
+      await timed();
+      shop.bill = 'voided';
+      await timed();
+      shop.bill = '';   // put back
+      expect((await timed()).said).toBe(null);
+      await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+      expect(shop.notes.join()).not.toMatch(/to your customers/);
+    });
   });
   it('the person deleted that customer meanwhile: the next try does not name them', async () => {
     shop.lose = [undefined, 'before'];
