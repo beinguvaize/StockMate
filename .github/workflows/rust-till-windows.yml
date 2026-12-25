@@ -112,7 +112,8 @@ jobs:
           $exe = Get-Item .\target\release\bookledger-till.exe
           "exe_bytes=$($exe.Length)  exe_mib=$([math]::Round($exe.Length / 1MB, 2))"
           # working set is printed by the program itself (GetProcessMemoryInfo) at the end of --selftest
-          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:"
+          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:", "^FAIL "
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
 
       - uses: actions/upload-artifact@v4
         with:

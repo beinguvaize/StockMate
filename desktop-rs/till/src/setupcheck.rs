@@ -43,8 +43,8 @@ fn at_the_footer(d: &Driver) -> Option<String> {
 }
 
 /// One run of the till on `dir`.
-struct Run {
-    d: Driver,
+pub(crate) struct Run {
+    pub(crate) d: Driver,
     backups: Rc<Backups>,
 }
 
@@ -64,15 +64,19 @@ impl Run {
         (self.d.s().get_setup(), self.d.s().get_screen())
     }
 
-    fn until(&self, ok: impl Fn(&Run) -> bool) -> bool {
+    pub(crate) fn until(&self, ok: impl Fn(&Run) -> bool) -> bool {
         let t = Instant::now();
-        while !ok(self) && t.elapsed() < Duration::from_secs(60) {
+        // asked once more after a yes, it could be a no: files come and go meanwhile
+        while !ok(self) {
+            if t.elapsed() > Duration::from_secs(60) {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
             self.d.h.poll_sync();
             self.d.h.poll_backup();
             self.d.h.poll_print();
         }
-        ok(self)
+        true
     }
 
     fn sign_in(&self) {
@@ -103,7 +107,10 @@ fn flow(check: Check) {
     m.seed_catalogue(5);
     m.seed_people(&[(OWNER, "Meera", "OWNER"), (ANIL, "Anil", "SALES")]);
     let open = || Run::open(&dir, &usb, &m.url);
-    let printed = || std::fs::read_dir(&paper).map_or(0, |d| d.count());
+    // a job that is still being written is a .part
+    let printed = || std::fs::read_dir(&paper).map_or(0, |d| d.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "bin")).count());
+    // that many, and once nothing waits for the printer any more, still that many
+    let exactly = |r: &Run, n: usize| r.until(|_| printed() >= n) && r.until(|r| r.d.h.till.borrow().spool.status().pending == 0) && printed() == n;
 
     let r = open();
     check("a clean data folder begins with the sign-in", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
@@ -142,9 +149,9 @@ fn flow(check: Check) {
     r.d.s().invoke_pick("pf-field".into(), 4);
     r.d.typ(&paper.to_string_lossy());
     r.d.key(SK::F5);
-    check("F5 prints a test", r.until(|_| printed() == 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
+    check("F5 prints a test", exactly(&r, 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
     r.d.key(SK::F6);
-    check("F6 opens the drawer", r.until(|_| printed() == 2), format!("{}", printed()));
+    check("F6 opens the drawer", exactly(&r, 2), format!("{}", printed()));
     let on = r.until(|r| {
         if r.at().0 == 4 {
             r.d.key(SK::F10);
@@ -183,6 +190,7 @@ fn flow(check: Check) {
     check("the first bill is saved", bills == 1, format!("{bills} {:?}", r.at()));
     check("its receipt and the drawer", r.until(|_| printed() >= 3), format!("{}", printed()));
     check("and it reaches the server", r.until(|_| m.with(|s| s.sales.len()) == 1), String::new());
+    crate::synclook::live(&r, &m, check);
     r.close();
 
     let r = open();

@@ -22,6 +22,8 @@ use std::rc::Rc;
 pub mod people;
 #[path = "setup.rs"]
 pub mod setup;
+#[path = "synccentre.rs"]
+pub mod synccentre;
 use people::StaffUi;
 
 /// A key press, already decoded from the UI toolkit's representation.
@@ -65,6 +67,8 @@ pub enum Screen {
     People = 7,
     /// A step of the first start that has no screen of its own (`setup`).
     Setup = 8,
+    /// What waits for the server, what it refused (Ctrl+Shift+S, or the words at the top).
+    SyncCentre = 9,
 }
 
 /// Why an inline quantity is not taken (shown under the cell; the edit stays open).
@@ -249,6 +253,8 @@ pub enum Msg {
     PinScanned = 95,
     /// Only an owner puts another backup drive in the place of the one there is.
     OwnersDrive = 92,
+    /// One refused entry goes to the server again.
+    RetryOne = 91,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -490,6 +496,10 @@ pub struct NetView {
     pub pulls: u64,
     /// Why they, or the people, could not be read.
     pub read_problem: String,
+    /// The sending stands still for a reason that trying again does not put right.
+    pub stopped: String,
+    /// When it tries again by itself. None: nothing failed.
+    pub next_try: Option<std::time::Instant>,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -650,6 +660,12 @@ pub struct Till {
     pub si_confirm: bool,
     /// The owner asked for refused items to be sent again (taken once by the UI).
     pub retry_refused: bool,
+    /// Only this one (its place on the waiting list; taken once by the UI).
+    pub retry_one: Option<i64>,
+    /// The sync centre: where Esc goes back to, which list, which row.
+    pub sy_back: Screen,
+    pub sy_tab: bookledger_store::sending::SendTab,
+    pub sy_seq: Option<i64>,
     /// The first start: at which step (None: it is behind us).
     pub setup: Option<setup::Step>,
     /// The end was seen, and one thing that was left is done now.
@@ -795,6 +811,10 @@ impl Till {
             si_submit: None,
             si_confirm: false,
             retry_refused: false,
+            retry_one: None,
+            sy_back: Screen::Billing,
+            sy_tab: Default::default(),
+            sy_seq: None,
             setup: None,
             setup_left: false,
             setup_tested: None,
@@ -843,7 +863,7 @@ impl Till {
     }
 
     fn open_backups(&mut self) {
-        if self.backup.is_none() || self.dialog != Dialog::None || self.qty_edit.is_some() || !matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Billing) {
+        if self.backup.is_none() || self.dialog != Dialog::None || self.qty_edit.is_some() || !matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Billing | Screen::SyncCentre) {
             return;
         }
         self.bk_back = self.screen;
@@ -1225,10 +1245,12 @@ impl Till {
             }
             return true;
         }
-        if m.ctrl && m.shift && is_char(&k, "r") && self.net.is_some() && self.store.waiting().refused > 0 {
+        if m.ctrl && m.shift && is_char(&k, "r") {
             // the owner has the refused items sent again (contract: only when asked)
-            self.retry_refused = true;
-            self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            if self.may_send_again() && self.can_send_again() && self.store.waiting().refused > 0 {
+                self.retry_refused = true;
+                self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            }
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "p") && self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none() {
@@ -1237,6 +1259,10 @@ impl Till {
         }
         if m.ctrl && m.shift && is_char(&k, "b") {
             self.open_backups();
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "s") {
+            self.open_centre();
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "a") {
@@ -1253,6 +1279,13 @@ impl Till {
                 self.open_menu();
                 return true;
             }
+        }
+        // it lies over every screen, so no screen gets a key under it
+        if self.dialog == Dialog::About {
+            if matches!(k, Key::Esc | Key::Enter) {
+                self.dialog = Dialog::None;
+            }
+            return true;
         }
         match self.screen {
             Screen::SignIn => {
@@ -1286,6 +1319,10 @@ impl Till {
             }
             Screen::Setup => {
                 self.key_setup(k, m);
+                true
+            }
+            Screen::SyncCentre => {
+                self.key_centre(k);
                 true
             }
             Screen::Blocked => true,
@@ -1327,12 +1364,7 @@ impl Till {
                     self.key_discount(k, m);
                     true
                 }
-                Dialog::About => {
-                    if matches!(k, Key::Esc | Key::Enter) {
-                        self.dialog = Dialog::None;
-                    }
-                    true
-                }
+                Dialog::About => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true
@@ -2491,6 +2523,7 @@ impl Till {
         match what {
             "cashier" => self.pick_cashier(i),
             "user" | "menu" | "switch" | "pin-field" | "person" | "person-set" | "person-del" => self.pick_person(what, i),
+            "sync" | "sync-row" | "sync-again" => self.pick_centre(what, i),
             "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
             "count" => {
                 if i < self.counts.len() {
@@ -3067,7 +3100,7 @@ impl Till {
 }
 
 /// Why something was not saved, in the store's own words.
-fn not_saved_reason(e: &StoreError) -> String {
+pub(crate) fn not_saved_reason(e: &StoreError) -> String {
     match e {
         StoreError::DiskFull => "the disk is full".into(),
         StoreError::Db(why) => why.clone(),
