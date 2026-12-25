@@ -23,6 +23,10 @@ const TYPE_STYLE = {
   PAYMENT: { bg: 'bg-accent-signature/10',  text: 'text-amber-text',  label: 'Payment' },
 };
 
+// The header and every row share one set of columns. On paper they are narrower,
+// so that all six fit an A4 page upright.
+const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[84px_76px_1fr_96px_96px_116px] print:gap-2 print:px-2';
+
 const ClientStatementReport = () => {
   const [preset, setPreset]       = useState('TODAY');
   const [range,  setRange]        = useState(() => presetRange('TODAY'));
@@ -93,7 +97,7 @@ const ClientStatementReport = () => {
   };
 
   return (
-    <div className="space-y-4 pb-16">
+    <div className="client-statement-print space-y-4 pb-16 print:pb-0">
       <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
@@ -109,8 +113,8 @@ const ClientStatementReport = () => {
         exportLabel="Export CSV"
       />
 
-      {/* Client Picker */}
-      <div className="bg-surface rounded-[14px] border border-line p-4">
+      {/* Client Picker (not on paper: the table's title names the client) */}
+      <div className="no-print bg-surface rounded-[14px] border border-line p-4">
         <SectionHead title="Select Client" sub="search by name" />
         <div className="relative max-w-sm">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-body" />
@@ -175,7 +179,7 @@ const ClientStatementReport = () => {
           </div>
 
           {/* Ledger Table */}
-          <div className="bg-surface rounded-[14px] border border-line overflow-hidden">
+          <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible">
             <div className="px-4 pt-3.5 pb-3 border-b border-line flex items-center justify-between">
               <SectionHead title={`${selectedClient.name} — Ledger`} sub={`${ledgerRows.length} entries`} />
             </div>
@@ -189,10 +193,11 @@ const ClientStatementReport = () => {
             ) : (
               <div>
                 {/* Small screens scroll the table sideways; on paper it fits the page as before. */}
-                <div role="region" aria-label="Statement entries" tabIndex={0} className="overflow-x-auto print:overflow-visible">
-                <div className="min-w-[720px] print:min-w-0">
+                <div role="region" aria-label="Statement entries" tabIndex={0}
+                  className="overflow-x-auto focus-visible:-outline-offset-2! print:overflow-visible print:outline-none!">
+                <div className="min-w-[770px] print:min-w-0">
                 {/* Table header */}
-                <div className="grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 py-2 bg-tile border-b border-line">
+                <div className={`${COLS} py-2 bg-tile border-b border-line`}>
                   {['Date','Type','Reference','Debit','Credit','Balance'].map(h => (
                     <span key={h} className="font-tight text-[12px] font-semibold text-mute">{h}</span>
                   ))}
@@ -200,10 +205,10 @@ const ClientStatementReport = () => {
                 {ledgerRows.map((row, i) => {
                   const ts = TYPE_STYLE[row.type] || TYPE_STYLE.SALE;
                   return (
-                    <div key={i} className="grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 py-3.5 items-center border-b border-line last:border-0 hover:bg-tile/40 transition-colors">
+                    <div key={i} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
                       <span className="text-xs font-semibold text-ink-2 tabular-nums">{row.date}</span>
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold w-fit ${ts.bg} ${ts.text}`}>{ts.label}</span>
-                      <span className="text-xs font-semibold text-ink truncate tabular-nums">{row.ref}</span>
+                      <span className="text-xs font-semibold text-ink truncate tabular-nums print:overflow-visible print:whitespace-normal print:break-words">{row.ref}</span>
                       <span className={`text-xs font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
                         {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                       </span>
@@ -219,7 +224,7 @@ const ClientStatementReport = () => {
                 </div>
                 </div>
                 {/* Closing balance */}
-                <div className="flex justify-end gap-8 px-4 py-3.5 border-t border-line bg-tile/30">
+                <div className="flex justify-end gap-8 px-4 py-3.5 print:break-inside-avoid border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
                   {ledgerRows.length > 0 && (
                     <span className={`text-sm font-semibold tabular-nums ${ledgerRows[ledgerRows.length-1].balance > 0 ? 'text-bad-text' : 'text-good-text'}`}>
