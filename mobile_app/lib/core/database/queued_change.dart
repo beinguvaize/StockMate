@@ -56,10 +56,15 @@ class QueuedChange {
     }
     if (target != null && _targetMissing(raw)) {
       return 'The server did not find this $target, so there is nothing to '
-          'change there. Discard only clears the entry on this phone.';
+          'change there.${_isPaidMark ? ' $_checkPaid' : ''} Discard only '
+          'clears the entry on this phone.';
     }
     return discardBody;
   }
+
+  bool get _isPaidMark => noun == 'payment mark';
+  static const _checkPaid =
+      'If the money came, check the bill in the shop it was made in.';
 
   /// The first sending may have been recorded: the reply was lost.
   bool mayHaveLanded(String? lastError) => _mayHaveLanded(lastError ?? '');
@@ -302,13 +307,18 @@ class QueuedChange {
   /// Why the server refused it and what to do, without the database's words.
   RefusalInfo refusal(String? lastError) {
     final raw = lastError ?? '';
+    if (raw.contains('has no assigned tenant')) {
+      return const RefusalInfo(
+          'Login has no shop',
+          'This login is not linked to a shop, so the server did not take it.',
+          'Sign in with the login of the shop it was made in, then tap Retry.');
+    }
     if (rpcName == 'void_sale') return describeRefusal(raw, rpcName: rpcName);
     if (_mayHaveLanded(raw)) {
       return RefusalInfo(
         'May already be recorded',
         'The phone lost the reply, so it cannot tell whether the $noun went through.',
-        'Look in $lookIn. If it is there, tap Discard. If it is not, tap '
-            'Retry. It is never sent again on its own.',
+        'Look in $lookIn. $_landedOrNot It is never sent again on its own.',
       );
     }
     // These have their own words, written for a bill or a purchase.
@@ -334,10 +344,22 @@ class QueuedChange {
           'Not found on the server',
           'The server did not find this $target. It may have been deleted, or '
               'this login may not change it.',
-          'Look in $lookIn. If there is nothing left to change, tap Discard.');
+          'Look in $lookIn. ${_isPaidMark ? '$_checkPaid ' : ''}If there is '
+              'nothing left to change, tap Discard.');
     }
     return RefusalInfo('Server refused the $noun', _reason(raw),
         'Fix the cause and tap Retry, or tap Discard.');
+  }
+
+  /// How to tell, after a lost reply, whether it went through.
+  String get _landedOrNot {
+    if (noun == 'deletion') {
+      return 'If the $target is gone, tap Discard. If it is still there, tap Retry.';
+    }
+    if (target != null) {
+      return 'If the $target shows the change, tap Discard. If it does not, tap Retry.';
+    }
+    return 'If it is there, tap Discard. If it is not, tap Retry.';
   }
 
   static final _saleMarker = RegExp(

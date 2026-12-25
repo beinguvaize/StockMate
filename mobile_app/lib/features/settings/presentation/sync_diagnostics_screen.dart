@@ -274,23 +274,26 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
           ),
           const SizedBox(height: 10),
           Text(note,
-              maxLines: refused != null ? 8 : 4,
-              overflow: TextOverflow.ellipsis,
+              // A refusal is never cut: what to do is at its end.
+              maxLines: refused != null ? null : 4,
+              overflow: refused != null ? null : TextOverflow.ellipsis,
               style: Bl.inter(12.5,
                   w: FontWeight.w500, c: failed ? Bl.redDeep : Bl.ink3, h: 1.4)),
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               // Only a change the server refused can be discarded. One that is
               // still waiting may already have been saved, so it is kept and
               // sent again.
-              if (failed) ...[
-                _small('Discard', _busy ? null : () => _discard(j),
-                    danger: true),
-                const SizedBox(width: 8),
-              ],
-              _small('Retry', _busy ? null : () => _retryOne(j)),
+              if (failed)
+                IntrinsicWidth(
+                    child: _small('Discard', _busy ? null : () => _discard(j),
+                        danger: true)),
+              IntrinsicWidth(
+                  child: _small('Retry', _busy ? null : () => _retryOne(j))),
             ],
           ),
         ],

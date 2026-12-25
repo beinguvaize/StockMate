@@ -322,6 +322,7 @@ class _RefusedCard extends StatelessWidget {
     final isMoney =
         op.rpcName == 'process_sale' || op.rpcName == 'settle_client_payment';
     final unsure = change.mayHaveLanded(op.lastError);
+    final large = MediaQuery.textScalerOf(context).scale(10) > 14;
     return Container(
       key: Key('refused-${op.jobId}'),
       margin: const EdgeInsets.only(top: 8),
@@ -348,10 +349,17 @@ class _RefusedCard extends StatelessWidget {
                               : 'May already be recorded',
                       style: Bl.tight(14.5, w: FontWeight.w600, c: Bl.redDeep)),
                 ),
-                const SizedBox(width: 6),
-                BlCodeChip(coded.chip),
+                if (!large) ...[
+                  const SizedBox(width: 6),
+                  BlCodeChip(coded.chip),
+                ],
               ]),
               const SizedBox(height: 4),
+              // Large text: the code has no room beside the headline.
+              if (large) ...[
+                BlCodeChip(coded.chip),
+                const SizedBox(height: 4),
+              ],
               Row(children: [
                 Expanded(
                     child: Text(_what(op),
