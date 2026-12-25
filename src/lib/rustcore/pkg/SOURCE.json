@@ -1,14 +1,14 @@
 {
-  "commit": "8fb54724aff716342462d5c856727e731c47c8a4",
+  "commit": "d4f7a820a0e42e6cb23eceb1695860c3ec507dd7",
   "rule": {
     "desktop-rs/core/src/bill.rs": "3d36a8cdb6a3c19b59ca02f312111352107b392ef35efcc43317301e015782eb",
     "desktop-rs/core/src/wide.rs": "b8a5476e7eb791dc1c9c9eb71500aae221f48271a8df7bda99acf712223098f2",
-    "desktop-rs/core/src/returns.rs": "3236d4b8e671058c04708a298614d97d2b9c9b20ec9d18d765fec525b7c7cd63",
+    "desktop-rs/core/src/returns.rs": "17079735bec4596cef93bf5e72357ca16401ca8e239da32ccb662d55841a0826",
     "desktop-rs/core/src/estimate.rs": "a306b9175368e2cd7d970acd75f8c452c6d046a91755ac5a69c053ceb64c1cff",
     "desktop-rs/core/src/loan.rs": "8b0a3e92bf078fa8328e8bd3014cdc6fcc129d6c952f22d5d337024e188c128d",
     "desktop-rs/core/src/purchase.rs": "3c7d8db55557d6301159122f86b4300e6804ca69d64a2af4c8b27cfa0583250f",
     "desktop-rs/core/src/money.rs": "2cfe0406586e11af7191121e54ef0ea71d6ea79314ec05e6e12c16bb36dbb01e",
-    "desktop-rs/core-wasm/src/lib.rs": "0bfe1e1102664a4df1cefc26785a0cfea72d5d6c9aac32756519e39468c78b50",
+    "desktop-rs/core-wasm/src/lib.rs": "15c9db26c1f9b8561d9678be1e491d3bf4f2cfb265f37b28d1c273af1df38b4b",
     "desktop-rs/core/src/statement.rs": "ef63d0f588922d19e373fd722ce0a9441317c424113aaaaea09bb8d762cbbddd",
     "desktop-rs/core/src/ageing.rs": "1d12f5f4ed8224301bccc738e7faf920bbe13a5a231291c317c408f37c2a8e3e",
     "desktop-rs/core/src/gst_return.rs": "67b4771f3b9129d012ab576be430cad04c7843a69a08818caf4dc71d56f43654",

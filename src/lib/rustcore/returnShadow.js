@@ -14,8 +14,14 @@ import { browserStorage } from './flag';
 const pidOf = (it) => it?.productId ?? it?.product_id ?? it?.id ?? null;
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 
-/** A bill and what goes back, as the core's JSON, or { skip: reason }. */
-export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE') {
+/**
+ * A bill and what goes back, as the core's JSON, or { skip: reason }.
+ * `earlier`: the lines the bill's standing returns took, [{ id, quantity, rate, taxRate }].
+ * The check on a saved return leaves it out, as the web's own refund does. When it is given,
+ * also as an empty list, a shop without GST gets the bill's lines too: its last return closes
+ * on what was paid for them (20270295).
+ */
+export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE', earlier = null) {
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   if (!['INCLUSIVE', 'EXCLUSIVE', 'NONE'].includes(mode)) return { skip: 'tax-mode' };
   if (!Array.isArray(lines) || !lines.length) return { skip: 'empty' };
@@ -41,15 +47,19 @@ export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE') {
     return { out };
   };
   const flagged = billIsFlagged(sale);
-  const bill = flagged ? map(Array.isArray(sale?.items) ? sale.items : [], pidOf) : { out: [] };
+  // A shop without GST takes the discount off by value: it needs the bill's lines too.
+  const lessDiscount = flagged || (mode === 'NONE' && Number(sale?.discount) > 0);
+  const known = earlier && (flagged || mode === 'NONE');
+  const bill = lessDiscount || known ? map(Array.isArray(sale?.items) ? sale.items : [], pidOf) : { out: [] };
   if (bill.skip) return bill;
-  // The core does not have the rule for a discounted bill without GST yet (20270294).
-  if (!flagged && mode === 'NONE' && Number(sale?.discount) > 0) return { skip: 'no-gst-discount' };
   const back = map(lines, (l) => l?.id ?? null);
   if (back.skip) return back;
-  const d = flagged ? discountPaise(sale?.discount) : 0;
+  const before = known ? map(earlier, (l) => l?.id ?? null) : { out: [] };
+  if (before.skip) return before;
+  const d = lessDiscount ? discountPaise(sale?.discount) : 0;
   if (d == null) return { skip: 'discount' };
-  return { ret: { tax_mode: mode, after_discount: flagged, bill_discount_paise: d, bill: bill.out, back: back.out } };
+  return { ret: { tax_mode: mode, after_discount: flagged, bill_discount_paise: d, bill: bill.out, back: back.out,
+    ...(before.out.length ? { earlier: before.out } : {}) } };
 }
 
 /** One return through the core, compared with the web's own refund. */

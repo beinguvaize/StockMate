@@ -1,6 +1,6 @@
-source_branch=feat/rust-core-day-book
-source_commit=8fb54724aff716342462d5c856727e731c47c8a4
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51607297070
-build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
+source_branch=rust/return-terms
+source_commit=d4f7a820a0e42e6cb23eceb1695860c3ec507dd7
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51837425351
+build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.101.0 (4fe83d837 2026-12-22)
