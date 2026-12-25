@@ -32,7 +32,10 @@ export function billPayloads({ header, items, kept = [], base = {}, newId }) {
   const billTotal = items.reduce((s, i) => s + (Number(i.total_amount) || 0), 0);
   const typed = Number.isFinite(paidNow) && paidNow > 0;
   const left = typed ? Math.max(0, paise(paidNow - billMoney(kept).paid)) : 0;
-  const partial = (typed && left < billTotal - 0.005) || kept.some((p) => p.paid_amount !== undefined);
+  // On a credit bill the server takes a line without an amount as not paid, so
+  // the typed money is always sent there, also when it is the whole bill.
+  const partial = (typed && (isCreditType(header.payment_type) || left < billTotal - 0.005))
+    || kept.some((p) => p.paid_amount !== undefined);
   let paidLeft = partial ? left : 0;
 
   return items.map((item) => {

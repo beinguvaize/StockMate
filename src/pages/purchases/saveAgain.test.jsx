@@ -278,6 +278,21 @@ describe('the money of a bill saved in parts is what the books say', () => {
     expect(books()).toEqual({ paid: 320, owed: 0 });
   });
 
+  it('credit bill with the full total typed, saved at the first try: it is recorded as paid', async () => {
+    await fill(FOUR); await act(async () => props(button('Pay the supplier later')).onClick());
+    await set('pf-paidnow', '320'); await save();
+    expect(books()).toEqual({ paid: 320, owed: 0 });
+    expect([...server.rows.values()].map((p) => p.payment_type)).toEqual(['CREDIT', 'CREDIT', 'CREDIT']);
+  });
+
+  it('the same bills without that: credit with nothing typed owes all, cash with the total typed is cash', async () => {
+    await fill(FOUR); await act(async () => props(button('Pay the supplier later')).onClick()); await save();
+    expect(books()).toEqual({ paid: 0, owed: 320 });
+    server.rows.clear();
+    await open(); await fill(FOUR); await set('pf-paidnow', '320'); await save();
+    expect([...server.rows.values()].map((p) => [p.payment_type, p.paid_amount])).toEqual(Array(3).fill(['CASH', undefined]));
+  });
+
   it('the payment gets no answer: it is not sent twice', async () => {
     server.refuse = noOil100; server.payAnswer = { message: 'Failed to fetch' };
     await fill(FOUR); await set('pf-paidnow', '150'); await save();
