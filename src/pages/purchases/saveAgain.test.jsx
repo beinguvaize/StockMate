@@ -273,6 +273,22 @@ describe('the money of a bill saved in parts is what the books say', () => {
     expect(new Set(credit.map((x) => x.bill_id)).size).toBe(1);
   });
 
+  it('a second item later: it goes on the credit bill there is, also after more than ten minutes', async () => {
+    server.refuse = (p) => (p.linked_product_id !== 'rice' ? 'no' : null);
+    await fill([['rice', 100], ['oil', 60], ['salt', 120]]); await save();
+    await set('pf-paidnow', '130');
+    server.refuse = (p) => (p.linked_product_id === 'salt' ? 'no' : null); await save();
+    expect(text()).toContain('The item left is saved on the credit bill: ₹120.00, paid ₹0.00, owed ₹120.00.');
+    await set('pf-paidnow', '280');
+    expect(text()).toContain('The item left is saved on the credit bill: ₹120.00, paid ₹120.00.');
+    server.refuse = null; server.late = true; await save();
+    const credit = [...server.rows.values()].filter((x) => x.payment_type === 'CREDIT');
+    expect(credit.map((x) => x.linked_product_id)).toEqual(['oil', 'salt']);
+    expect(new Set(credit.map((x) => x.bill_id)).size).toBe(1);
+    expect(bills()).toBe(2);
+    expect(books()).toEqual({ paid: 280, owed: 0 });
+  });
+
   it('less than what is already paid cannot be typed', async () => {
     server.refuse = noOil100;
     await fill(FOUR); await save(); await set('pf-paidnow', '50');

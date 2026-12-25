@@ -582,7 +582,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
       // Less paid than the cash items left cost: all of them go as credit, and
       // the server keeps cash and credit items on separate bills.
       apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type))
-        ? { items: fresh.length, ...billMoney(fresh) } : null,
+        ? { items: fresh.length, ...billMoney(fresh), joins: before.some(p => isCreditType(p.payment_type)) } : null,
       tooLow: paidTyped >= 0 && paidTyped < billMoney(before).paid - 0.005 ? billMoney(before).paid : 0,
     };
   })();
@@ -937,7 +937,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
               {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
               {!parts.tooLow && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
-              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved as a separate credit bill: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}, owed {inr(parts.apart.owed)}.</p>}
+              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved {parts.apart.joins ? 'on the credit bill' : 'as a separate credit bill'}: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}{parts.apart.owed > 0 && `, owed ${inr(parts.apart.owed)}`}.</p>}
             </div>
           )}
 
