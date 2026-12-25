@@ -62,24 +62,29 @@ impl Sink {
             return;
         }
         self.count(unix);
-        self.put(unix, &line);
-        self.last = line;
+        // what could not be written was not said yet: the next time it is written in full
+        if self.put(unix, &line) {
+            self.last = line;
+            self.again = 0;
+        }
     }
 
     fn count(&mut self, unix: i64) {
-        if self.again > 0 {
-            let n = std::mem::take(&mut self.again);
-            self.put(unix, &format!("the line before this one, {n} more times"));
+        if self.again > 0 && self.put(unix, &format!("the line before this one, {} more times", self.again)) {
+            self.again = 0;
         }
     }
 
-    fn put(&mut self, unix: i64, line: &str) {
+    /// Was it written?
+    fn put(&mut self, unix: i64, line: &str) -> bool {
         let t = Stamp::from_unix(unix, self.offset_minutes);
         let line = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {line}\n", t.year, t.month, t.day, t.hour, t.minute, unix.rem_euclid(60));
-        if self.write(line.as_bytes()).is_err() {
+        let written = self.write(line.as_bytes()).is_ok();
+        if !written {
             // tried again with the next line
             self.file = None;
         }
+        written
     }
 
     fn write(&mut self, line: &[u8]) -> std::io::Result<()> {
@@ -88,7 +93,11 @@ impl Sink {
         }
         if self.size > 0 && self.size + line.len() as u64 > self.most {
             self.file = None;
-            std::fs::rename(self.dir.join(FILE), self.dir.join(OLD))?;
+            if std::fs::rename(self.dir.join(FILE), self.dir.join(OLD)).is_err() {
+                // the older file is held by another program, or is none: begin again without it, so
+                // that what goes wrong now is kept and the file does not grow
+                File::create(self.dir.join(FILE))?;
+            }
             self.open()?;
         }
         if let Some(f) = &mut self.file {
@@ -155,10 +164,8 @@ pub fn install() {
     log::set_max_level(log::LevelFilter::Info);
     let console = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        let said = p.payload().downcast_ref::<&str>().copied().or_else(|| p.payload().downcast_ref::<String>().map(String::as_str));
         let place = p.location().map_or_else(|| "?".into(), |l| format!("{}:{}", l.file(), l.line()));
-        let thread = std::thread::current().name().unwrap_or("without a name").to_string();
-        crashed(&format!("CRASH at {place} (thread {thread}): {}", unquoted(said.unwrap_or("no words"))));
+        crashed(&crash_line(&place, std::thread::current().name(), p.payload()));
         console(p);
     }));
 }
@@ -181,21 +188,11 @@ fn crashed(line: &str) {
     }
 }
 
-/// Rust's own crash words can quote the text the program was working on, which may be a customer's
-/// name. What stands in quotes is left out; from a quote that does not end, the whole rest.
-fn unquoted(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(at) = rest.find(['"', '`', '\'']) {
-        let quote = &rest[at..at + 1];
-        out.push_str(&rest[..at]);
-        out.push_str("[left out]");
-        match rest[at + 1..].find(quote) {
-            Some(end) => rest = &rest[at + 1 + end + 1..],
-            None => return out,
-        }
-    }
-    out + rest
+/// The words only when they stand in the program as they are: those that were put together while it ran
+/// can hold a name, an amount or a PIN. The place in the code says which ones they were.
+fn crash_line(place: &str, thread: Option<&str>, words: &(dyn std::any::Any + Send)) -> String {
+    let said = words.downcast_ref::<&'static str>().map(|w| format!(": {w}")).unwrap_or_default();
+    format!("CRASH at {place} (thread {}){said}", thread.unwrap_or("without a name"))
 }
 
 /// The till's words are kept in `dir` from now on. Only by the till that holds the folder's lock.
@@ -248,16 +245,17 @@ fn system() -> String {
     std::env::consts::OS.into()
 }
 
-/// The till has no window (any more) to say it in: a box of Windows' own. Waits until it is closed.
+/// The till has no window (any more) to say it in: a box of Windows' own, above all
+/// other windows: a till started again meanwhile only says that one is open. Waits until it is closed.
 pub fn say_in_a_box(text: &str) {
     let _ = writeln!(std::io::stderr(), "bookledger till: {text}");
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
         let wide = |s: &str| s.encode_utf16().filter(|c| *c != 0).chain([0]).collect::<Vec<u16>>();
         let (text, title) = (wide(text), wide("bookledger till"));
         // SAFETY: both texts end with a zero and live until after the call; no window owns the box.
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) };
     }
 }
 

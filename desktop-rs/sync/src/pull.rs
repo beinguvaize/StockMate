@@ -72,12 +72,12 @@ pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
         // 206: PostgREST's word for a page of a counted list
         Reply::Http(200 | 206, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
-        Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
+        Reply::Http(401, b) => Err(PullError::Auth(format!("HTTP 401: {}", reason(&b)))),
         Reply::Http(s, b) if s == 408 || s == 429 || s >= 500 => Err(PullError::Transport(format!("HTTP {s}: {}", reason(&b)))),
         Reply::Http(s, b) => {
             let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
             if v["code"].as_str() == Some("PGRST301") {
-                return Err(PullError::Auth(reason(&b)));
+                return Err(PullError::Auth(format!("HTTP {s}: {}", reason(&b))));
             }
             Err(PullError::Other(format!("HTTP {s}: {}", reason(&b))))
         }
