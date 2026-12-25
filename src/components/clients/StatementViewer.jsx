@@ -15,7 +15,6 @@ import { money, rangeStartFor, ledgerWindow, whatsappUrl } from '../../lib/clien
  * balance due, which is the closing balance across all history.
  *
  * Printing uses the browser's print dialog, which can also save a PDF.
- * The sheet's printed layout was not part of the redesign.
  */
 export const RANGES = [['1M', 'Month'], ['3M', '3 months'], ['FY', 'This FY'], ['ALL', 'All']];
 
@@ -33,17 +32,21 @@ const PRINT_CSS = `@media print{
 
 const n2 = (v) => (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** A balance; what the shop owes the customer reads "120.00 Cr", as on the Client Statement report, not "−120.00". */
+const inCredit = (v) => (Number(v) || 0) <= -0.005;
+const bal = (v, write) => (inCredit(v) ? `${write(-v)} Cr` : write(v));
+
 export function statementShareText({ client, shopName, from, to, w, cur, upi }) {
   const period = from ? `${formatDate(from)} to ${formatDate(to)}` : `up to ${formatDate(to)}`;
   return [
     `Statement of account${shopName ? ` from ${shopName}` : ''}`,
     `${client.name} · ${period}`,
     '',
-    ...(from ? [`Opening balance: ${money(w.opening, cur)}`] : []),
+    ...(from ? [`Opening balance: ${bal(w.opening, (v) => money(v, cur))}`] : []),
     `Billed: ${money(w.debit, cur)}`,
     `Received: ${money(w.credit, cur)}`,
     ...(w.paidBack > 0 ? [`Paid back: ${money(w.paidBack, cur)}`] : []),
-    `Balance due: ${money(w.closing, cur)}`,
+    `Balance due: ${bal(w.closing, (v) => money(v, cur))}`,
     ...(upi ? ['', `UPI: ${upi}`] : []),
   ].join('\n');
 }
@@ -115,14 +118,14 @@ export default function StatementViewer({ open, client, business = {}, rows = []
             </div>
             <div className="text-right">
               <i className="mb-0.5 block not-italic font-tight text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#80868d]">Balance due</i>
-              <b className="font-tight text-[18px] font-semibold text-[#111418] tabular-nums">{money(w.closing, cur, { paise: 'always' })}</b>
+              <b className="font-tight text-[18px] font-semibold text-[#111418] tabular-nums">{bal(w.closing, (v) => money(v, cur, { paise: 'always' }))}</b>
             </div>
           </div>
           <table className="w-full border-collapse tabular-nums">
             <thead><tr><th className={th}>Date</th><th className={th}>Details</th><th className={`${th} text-right`}>Billed</th><th className={`${th} text-right`}>Received</th>{showBack && <th className={`${th} text-right`}>Paid back</th>}<th className={`${th} text-right`}>Balance</th></tr></thead>
             <tbody>
               {from && (
-                <tr><td className={td}>{formatDate(from)}</td><td className={td}>Opening balance</td><td className={td} /><td className={td} />{showBack && <td className={td} />}<td className={`${td} text-right`}>{n2(w.opening)}</td></tr>
+                <tr><td className={td}>{formatDate(from)}</td><td className={td}>Opening balance</td><td className={td} /><td className={td} />{showBack && <td className={td} />}<td className={`${td} text-right`}>{bal(w.opening, n2)}</td></tr>
               )}
               {w.inRange.length === 0 && (
                 <tr><td colSpan={showBack ? 6 : 5} className={`${td} py-4 text-center text-[#80868d]`}>No bills or payments in this period.</td></tr>
@@ -134,24 +137,23 @@ export default function StatementViewer({ open, client, business = {}, rows = []
                   <td className={`${td} text-right`}>{r.debit > 0 ? n2(r.debit) : ''}</td>
                   <td className={`${td} text-right`}>{r.credit > 0 ? n2(r.credit) : ''}</td>
                   {showBack && <td className={`${td} text-right`}>{r.paidBack > 0 ? n2(r.paidBack) : ''}</td>}
-                  <td className={`${td} text-right font-medium`}>{n2(r.balance)}</td>
+                  <td className={`${td} text-right font-medium`}>{bal(r.balance, n2)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           <div className="ml-auto mt-2 w-[52%] tabular-nums">
-            {from && <div className="flex justify-between py-0.5"><span>Opening balance</span><span>{n2(w.opening)}</span></div>}
+            {from && <div className="flex justify-between py-0.5"><span>Opening balance</span><span>{bal(w.opening, n2)}</span></div>}
             <div className="flex justify-between py-0.5"><span>Billed</span><span>{n2(w.debit)}</span></div>
             <div className="flex justify-between py-0.5"><span>Received</span><span>{n2(w.credit)}</span></div>
             {showBack && <div className="flex justify-between py-0.5"><span>Paid back</span><span>{n2(w.paidBack)}</span></div>}
-            <div className="mt-1 flex justify-between border-t border-[#E3E4E6] pt-1.5 font-tight text-[12.5px] font-semibold text-[#111418]"><span>Balance due</span><span>{money(w.closing, cur, { paise: 'always' })}</span></div>
+            <div className="mt-1 flex justify-between border-t border-[#E3E4E6] pt-1.5 font-tight text-[12.5px] font-semibold text-[#111418]"><span>Balance due</span><span>{bal(w.closing, (v) => money(v, cur, { paise: 'always' }))}</span></div>
           </div>
           <div className="mt-[22px] flex justify-between border-t border-[#F0F0F1] pt-2.5 text-[10px] text-[#80868d]">
             <span>{upi ? <>Pay by UPI to {upi}<br /></> : null}{shopName ? `For ${shopName}` : ''}</span>
             <span>Printed {formatDate(today)}</span>
           </div>
         </div>
-        <p className="print-hidden mt-2.5 text-center text-[12px] text-mute">Plain sheet of the statement. Its printed layout is not part of this redesign.</p>
       </div>
     </div>,
     document.body,
