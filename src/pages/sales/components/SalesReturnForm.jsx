@@ -28,7 +28,9 @@ import ReturnSettle from './ReturnSettle';
  *   clientBalance    the client's stored balance (display)
  *   failure          the last failed save (the page keeps the form open)
  *   onReread         re-read after an unconfirmed save
- *   known            what the server knows of the bill (readReturnBill), or null
+ *   known            what the server knows of the bill (readReturnBill), or null; with
+ *                    `unsure` ('asking' | 'failed') the figure can still change: said
+ *                    beside it, and the button names no amount
  */
 const SalesReturnForm = ({
   sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE',
@@ -64,6 +66,7 @@ const SalesReturnForm = ({
     known,
   ), [sale, returnItems, taxMode, known]);
   const returnTotal = refund.total;
+  const unsure = known?.unsure || null;
   const picked = refund.lines.length > 0;
   const walkIn = !client.id;
   const value = Math.round(returnTotal * 100) / 100;
@@ -245,6 +248,13 @@ const SalesReturnForm = ({
         </small>
       )}
 
+      {unsure && picked && (
+        <p role="status" data-testid="figure-unsure" className="mt-2 rounded-[10px] bg-amber-soft px-3 py-2 text-[12.5px] text-amber-text">
+          {unsure === 'asking' ? 'Checking how this bill was made. The amount may still change.'
+            : 'This bill could not be checked, so the amount may change. The server works it out when you save.'}
+        </p>
+      )}
+
       <div className="grid grid-cols-2 gap-3 mt-3.5">
         <div>
           <label htmlFor="ret-date" className={label}>Date</label>
@@ -273,7 +283,7 @@ const SalesReturnForm = ({
       {picked && value === 0 && (
         <p className="mt-3 text-[12.5px] text-body" data-testid="nothing-back">Nothing was paid for these, so nothing goes back. They return to stock.</p>
       )}
-      {!(picked && value === 0) && <ReturnSettle walkIn={walkIn} value={value} cur={cur} state={state} choice={choice}
+      {!(picked && value === 0) && <ReturnSettle walkIn={walkIn} value={value} unsure={!!unsure} cur={cur} state={state} choice={choice}
         onChoice={(c) => setChoice(c)} method={method} onMethod={setMethod}
         amount={amount} onAmount={setAmountTyped} limit={limitNow} owingOn={owingOn}
         clientName={client.name || ''} balance={clientBalance} serverLine={serverLine}
@@ -299,7 +309,7 @@ const SalesReturnForm = ({
             type="submit"
             disabled={loading || !picked || unconfirmed || (giveBack && !walkIn && !!amountProblem)}
           >
-            {returnButtonLabel({ busy: loading, value, giveBack, amount: walkIn ? value : amount, cur })}
+            {returnButtonLabel({ busy: loading, value: unsure ? 0 : value, giveBack, amount: unsure ? '' : walkIn ? value : amount, cur })}
           </Button>
         </div>
       </div>

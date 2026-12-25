@@ -15,6 +15,9 @@ import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
 import RefundSlip from '../../../components/refunds/RefundSlip';
 import { RefundDoneToast } from '../../../components/refunds/RefundParts';
 
+/** What the form is told of its bill until the server has answered. */
+const ASKING = Object.freeze({ way: null, paid: null, unsure: 'asking' });
+
 /** The answer, or { error } when it is not there after 3 seconds. */
 const withinSeconds = (reading) => {
   let timer;
@@ -72,14 +75,15 @@ export default function useReturnRefunds({
     if (error) { console.error('[returns] refunds could not be read:', error); return; }
     setRefunds(rows || []);
   }, [tenantId]);
-  // The opened bill's GST way and earlier returns, for the form's figure.
+  // The opened bill's GST way and earlier returns, for the form's figure. Asked at every
+  // opening; until the answer is there the form is told that its figure is not sure.
   const [known, setKnown] = useState(null);
   const saleId = returnSale?.id;
   useEffect(() => {
     let alive = true;
     if (!tenantId || !saleId) return undefined;
-    readReturnBill({ tenantId, saleId }).then((k) => { if (alive) setKnown(k && { ...k, saleId }); });
-    return () => { alive = false; };
+    readReturnBill({ tenantId, saleId }).then((bill) => { if (alive) setKnown({ saleId, bill }); });
+    return () => { alive = false; setKnown(null); };
   }, [tenantId, saleId]);
   const retKey = (salesReturns || []).map((r) => r.id).join(',');
   useEffect(() => { loadRefunds(); }, [loadRefunds, retKey]);
@@ -208,7 +212,7 @@ export default function useReturnRefunds({
 
   const formProps = {
     readLimit, canRefund, online, owingOn, clientBalance: knownBalance(client), failure,
-    onReread: reread, cur, known: known?.saleId === saleId ? known : null,
+    onReread: reread, cur, known: !saleId ? null : known?.saleId === saleId ? known.bill : ASKING,
   };
 
   const overlays = (

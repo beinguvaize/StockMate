@@ -145,9 +145,10 @@ export async function readReturnValue({ tenantId, returnId }, client = supabase)
  * What the server knows of a bill before a return: { way, paid, back, returned }.
  * way: the GST way it was made in; paid: what was paid for its goods, or null when
  * its lines do not explain its total; back: units already returned per product;
- * returned: their value. Null when it cannot be read (or the server has no
- * sale_gst_way yet): the form then works by the shop's setting, as before, and the
- * figure the server books is said after the save.
+ * returned: their value. Null only when the server has no sale_gst_way yet: the form
+ * then works by the shop's setting, as before. Any other failure, also of the earlier
+ * returns alone, gives `unsure`: the form's figure can differ from the one the server
+ * books, and the form says so.
  */
 export async function readReturnBill({ tenantId, saleId }, client = supabase, rpc = restRpc) {
   try {
@@ -155,13 +156,12 @@ export async function readReturnBill({ tenantId, saleId }, client = supabase, rp
       rpc('sale_gst_way', { p_sale_id: saleId, p_tenant_id: tenantId }),
       client.from('sales_returns').select('items, total_amount').eq('tenant_id', tenantId).eq('sale_id', saleId).is('deleted_at', null),
     ]);
-    const error = bill.error || before.error;
-    if (error) {
-      if (error.code !== 'PGRST202') console.error('[returns] the bill could not be read:', error);
-      return null;
+    if (bill.error?.code === 'PGRST202') return null;
+    const row = bill.error ? null : (bill.data || [])[0];
+    if (!row?.way || before.error) {
+      console.error('[returns] the bill could not be read:', bill.error || before.error || 'no answer for this bill');
+      return { way: row?.way || null, paid: null, back: new Map(), returned: 0, unsure: 'failed' };
     }
-    const row = (bill.data || [])[0];
-    if (!row?.way) return null;
     const back = new Map();
     let returned = 0;
     for (const r of before.data || []) {
@@ -174,7 +174,7 @@ export async function readReturnBill({ tenantId, saleId }, client = supabase, rp
     return { way: row.way, paid: row.paid == null ? null : Number(row.paid), back, returned };
   } catch (err) {
     console.error('[returns] the bill could not be read:', err);
-    return null;
+    return { way: null, paid: null, back: new Map(), returned: 0, unsure: 'failed' };
   }
 }
 

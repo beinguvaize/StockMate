@@ -28,10 +28,17 @@ describe('readReturnBill', () => {
     expect(await read(async () => ({ data: null, error: { code: 'PGRST202' } }))).toBeNull();
     expect(log).not.toHaveBeenCalled();
   });
-  it('any other failure: null, and logged', async () => {
+  it('any other failure or an empty answer: not sure, and logged', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(await read(async () => { throw new Error('no answer'); })).toBeNull();
-    expect(await read(async () => ({ data: [{ way: 'NONE', paid: 1 }] }), null, new Error('no'))).toBeNull();
-    expect(log).toHaveBeenCalledTimes(2);
+    const unsure = { way: null, paid: null, returned: 0, unsure: 'failed' };
+    expect(await read(async () => { throw new Error('no answer'); })).toMatchObject(unsure);
+    for (const code of ['57014', 'PGRST301', '42501', undefined]) expect(await read(async () => ({ data: null, error: { code } }))).toMatchObject(unsure);
+    expect(await read(async () => ({ data: [] }))).toMatchObject(unsure);
+    expect(log).toHaveBeenCalledTimes(6);
+  });
+  it('only the earlier returns cannot be read: the way counts, the closing does not', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await read(async () => ({ data: [{ way: 'NONE', paid: 1 }] }), null, new Error('no'))).toMatchObject({ way: 'NONE', paid: null, unsure: 'failed' });
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });
