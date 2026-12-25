@@ -50,10 +50,15 @@ marked body that a migration changes which is not in the body's `covers` list, w
 file's number, and exits with 1. Then the new body goes in, with its md5s and the file in `covers`, or `prosrc_checked` is set to false. It is not
 part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
 
-It does not see: files in `supabase/manual`; an old migration edited in place, once its name is in
-`covers`; a function named only in a pattern or built from pieces; and `ALTER FUNCTION ... SET`
-(20270205 did that). Such a change leaves the body as it was, so the mark still holds, but it can
-leave the saved copy's header (`SET search_path`) and the md5 of the whole file out of date.
+It does not see, so look by hand:
+- files in `supabase/manual`, and an old migration edited in place once its name is in `covers`;
+- a function named only in a pattern or built from pieces, such as `format('... FUNCTION public.%I', name)`;
+- a quoted schema (`"public".name`);
+- another function renamed INTO the name (only a rename away from it is seen);
+- the second and later functions of one `DROP FUNCTION a(...), b(...)`;
+- `ALTER FUNCTION ... SET` (20270205 did that), `SET SCHEMA` and `SECURITY DEFINER | INVOKER`. `SET` and
+  `SECURITY` leave the body as it was, so the mark still holds, but the saved copy's header and the
+  md5 of the whole file are then out of date. `SET SCHEMA` takes the function away from `public`.
 
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
 on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
