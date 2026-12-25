@@ -705,6 +705,13 @@ class _PurchaseLine {
   // which the server's own key recognises as already saved (not bought twice).
   // A line whose figures changed is a new purchase and gets a new id.
   final ActionId opId = ActionId('PUR');
+
+  // The purchase as it went, once it is saved (on the server, or in this
+  // phone's queue when the answer was lost). A later Save never sends it again.
+  Map<String, dynamic>? sent;
+  double sentRoundOff = 0;
+  bool expirySaved = false;
+
   String? _batchFor;
   String? _batchId;
 
@@ -1317,12 +1324,61 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     return false;
   }
 
+  /// Part of the bill is saved: its supplier, bill number, date and payment,
+  /// and the lines that went, stay as they were sent.
+  bool get _partSent => _lines.any((l) => l.sent != null);
+
+  /// Said above the form while [_partSent].
+  Widget _partSentNote() {
+    final valid = _lines.where((l) => l.isValid).length;
+    final saved = _lines.where((l) => l.sent != null).length;
+    return GstAmberNote(
+      title: '$saved of $valid ${valid == 1 ? 'item' : 'items'} saved',
+      text: 'Press Save again to finish this bill. Nothing is saved twice. Its '
+          'supplier, bill number, date and payment stay as they were sent.',
+    );
+  }
+
+  /// A saved item whose expiry date is not: the date alone can still change.
+  Widget _openExpiry(_PurchaseLine line) => Padding(
+        padding: const EdgeInsets.only(top: 6, left: 12, right: 12),
+        child: Row(children: [
+          Expanded(
+            child: Text('Expiry ${_fmt(line.expiryDate!)} is not saved',
+                style: Bl.inter(12, w: FontWeight.w600, c: Bl.amberDeep)),
+          ),
+          BlTap(
+            onTap: () async {
+              final d = await _pickExpiryDate(context, line.expiryDate);
+              if (d != null && mounted) setState(() => line.expiryDate = d);
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text('Change date', style: Bl.tight(12.5, w: FontWeight.w600)),
+            ),
+          ),
+          BlTap(
+            onTap: () => setState(() => line.expiryDate = null),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text('Remove date', style: Bl.tight(12.5, w: FontWeight.w600)),
+            ),
+          ),
+        ]),
+      );
+
+  /// [child], not to be changed while [locked].
+  Widget _held(bool locked, Widget child) => locked
+      ? ExcludeFocus(child: IgnorePointer(child: Opacity(opacity: .55, child: child)))
+      : child;
+
   Future<void> _save() async {
     final validLines = _lines.where((l) => l.isValid).toList();
     if (_supplierId == null || validLines.isEmpty || _saving) return;
 
     setState(() => _saving = true);
-    if (!await _pricesConfirmed(validLines)) {
+    final unsent = [for (final l in validLines) if (l.sent == null) l];
+    if (!await _pricesConfirmed(unsent)) {
       if (mounted) setState(() => _saving = false);
       return;
     }
@@ -1336,6 +1392,8 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       // network and falls back to the local queue on transient failure.
       final svc = ref.read(syncServiceProvider);
       int queuedCount = 0;
+      final undated = <String>[]; // items saved without their expiry date
+      Object? undatedWhy;
 
       // Money down on a credit bill, spread across the lines oldest-first --
       // the same allocation the web form uses, so a bill entered on either
@@ -1345,70 +1403,103 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           ? (double.tryParse(_paidNowCtrl.text.trim()) ?? 0).clamp(0, _grandTotal)
           : 0.0;
       double paidLeft = paidNow.toDouble();
+      for (final l in validLines) {
+        paidLeft -= (l.sent?['p_paid_amount'] as num?)?.toDouble() ?? 0;
+      }
+      paidLeft = paidLeft <= 0 ? 0 : (paidLeft * 100).round() / 100;
 
       // The round-off rides inside one line's total, as on the web.
-      final roundOff = _roundOff;
+      // Once only: not again when the line that carried it has gone.
+      final roundOff = validLines.any((l) => l.sentRoundOff != 0) ? 0.0 : _roundOff;
       final carrier = roundOff == 0
           ? -1
-          : roundOffCarrier([for (final l in validLines) l.totalVal]);
+          : roundOffCarrier(
+              [for (final l in validLines) l.sent == null ? l.totalVal : 0]);
 
       for (int i = 0; i < validLines.length; i++) {
         final line = validLines[i];
-        // 16 random hex digits, like SAL-: a clock-based id can clash across
-        // phones and shops, and a clash on replay is read as "already landed".
-        // Made once per line (see _PurchaseLine.opId) and set below, after the
-        // figures it stands for are known.
-        final params = <String, dynamic>{
-          'p_product_id':   line.productId,
-          'p_quantity':     line.qtyVal,
-          'p_total_amount': line.totalVal,
-          'p_supplier_id':  _supplierId,
-          'p_payment_type': _paymentType,
-          'p_date':         dateStr,
-          'p_notes':        notes,
-          'p_user_id':      currentUserId,
-          'p_location_id':  null,
-          'p_tenant_id':    widget.tenantId,
-          'p_bill_no':      _billNoCtrl.text.trim().isEmpty ? null : _billNoCtrl.text.trim(),
-        };
-        // The line total and its GST: decided in one place
-        // (PurchaseGstPayload); today's call until the server has 20270163.
-        params.addAll(PurchaseGstPayload.processPurchaseMoney(
-            typedAmount: line.totalVal,
-            tax: _taxFor(line),
-            roundOff: i == carrier ? roundOff : 0));
-        final lineTotal = (params['p_total_amount'] as num).toDouble();
+        if (line.sent == null) {
+          // 16 random hex digits, like SAL-: a clock-based id can clash across
+          // phones and shops, and a clash on replay is read as "already landed".
+          // Made once per line (see _PurchaseLine.opId) and set below, after the
+          // figures it stands for are known.
+          final params = <String, dynamic>{
+            'p_product_id':   line.productId,
+            'p_quantity':     line.qtyVal,
+            'p_total_amount': line.totalVal,
+            'p_supplier_id':  _supplierId,
+            'p_payment_type': _paymentType,
+            'p_date':         dateStr,
+            'p_notes':        notes,
+            'p_user_id':      currentUserId,
+            'p_location_id':  null,
+            'p_tenant_id':    widget.tenantId,
+            'p_bill_no':      _billNoCtrl.text.trim().isEmpty ? null : _billNoCtrl.text.trim(),
+          };
+          // The line total and its GST: decided in one place
+          // (PurchaseGstPayload); today's call until the server has 20270163.
+          params.addAll(PurchaseGstPayload.processPurchaseMoney(
+              typedAmount: line.totalVal,
+              tax: _taxFor(line),
+              roundOff: i == carrier ? roundOff : 0));
+          final lineTotal = (params['p_total_amount'] as num).toDouble();
 
-        if (paidNow > 0) {
-          final linePaid = paidLeft < lineTotal ? paidLeft : lineTotal;
-          // Round to paise as it goes, so the last line cannot inherit a
-          // floating-point remainder and overpay the bill by a fraction.
-          params['p_paid_amount'] = (linePaid * 100).round() / 100;
-          paidLeft = ((paidLeft - linePaid) * 100).round() / 100;
+          if (paidNow > 0) {
+            final linePaid = paidLeft < lineTotal ? paidLeft : lineTotal;
+            // Round to paise as it goes, so the last line cannot inherit a
+            // floating-point remainder and overpay the bill by a fraction.
+            params['p_paid_amount'] = (linePaid * 100).round() / 100;
+            paidLeft = ((paidLeft - linePaid) * 100).round() / 100;
+          }
+          params['p_id'] = line.opId.forAction(jsonEncode(params));
+          line.opId.markSent();
+          // Throws only when the server refused it: a lost answer is queued.
+          final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
+          if (queued) queuedCount++;
+          line.sent = params;
+          line.sentRoundOff = i == carrier ? roundOff : 0;
         }
-        final id = line.opId.forAction(jsonEncode(params));
-        params['p_id'] = id;
-        line.opId.markSent();
-        final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
-        if (queued) queuedCount++;
+        final sent = line.sent!;
+        final id = sent['p_id'] as String;
 
         // Expiry tracking: dated batch per line when an expiry was set.
-        if (line.expiryDate != null) {
+        // Refused: the other items still go, and the date stays open (below).
+        if (line.expiryDate != null && !line.expirySaved) {
           final exp = line.expiryDate!;
-          await svc.upsertOnlineOrQueue('product_batches', {
-            'id': line.batchIdFor(id),
-            'tenant_id': widget.tenantId,
-            'product_id': line.productId,
-            'purchase_id': id,
-            'supplier_id': _supplierId,
-            'received_date': dateStr,
-            'unit_cost': line.unitCost ?? 0,
-            'qty_received': line.qtyVal,
-            'qty_remaining': line.qtyVal,
-            'expiry_date':
-                '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
-          });
+          try {
+            await svc.upsertOnlineOrQueue('product_batches', {
+              'id': line.batchIdFor(id),
+              'tenant_id': widget.tenantId,
+              'product_id': line.productId,
+              'purchase_id': id,
+              'supplier_id': sent['p_supplier_id'],
+              'received_date': sent['p_date'],
+              'unit_cost': line.unitCost ?? 0,
+              'qty_received': line.qtyVal,
+              'qty_remaining': line.qtyVal,
+              'expiry_date':
+                  '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
+            });
+            line.expirySaved = true;
+          } catch (e) {
+            debugPrint('[purchases] expiry date refused: $e');
+            undated.add(_productName(line.productId));
+            undatedWhy ??= e;
+          }
         }
+      }
+
+      if (undated.isNotEmpty) {
+        if (!mounted) return;
+        final many = undated.length > 1;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Every item is saved. The expiry date${many ? 's' : ''} of '
+              '${undated.join(', ')} ${many ? 'were' : 'was'} not: ${writeFailureText(undatedWhy!)}. '
+              'In Items, change or remove the date${many ? 's' : ''}, then save again.'),
+          backgroundColor: AppColors.danger,
+          duration: const Duration(seconds: 6),
+        ));
+        return;
       }
 
       if (mounted) {
@@ -1805,15 +1896,18 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     final n = _lines.where((l) => l.isValid).length;
     return [
       if (_gstOn)
-        GstPricesModeSwitch(
-          includeGst: _pricesIncludeGst,
-          hint: gstPricesHint(_pricesIncludeGst),
-          onChanged: (v) => setState(() => _pricesIncludeGst = v),
+        _held(
+          _partSent,
+          GstPricesModeSwitch(
+            includeGst: _pricesIncludeGst,
+            hint: gstPricesHint(_pricesIncludeGst),
+            onChanged: (v) => setState(() => _pricesIncludeGst = v),
+          ),
         ),
-      for (final entry in _lines.asMap().entries)
+      for (final entry in _lines.asMap().entries) ...[
         Padding(
           padding: const EdgeInsets.only(top: 12),
-          child: _LineItemCard(
+          child: _held(entry.value.sent != null, _LineItemCard(
             index: entry.key,
             line: entry.value,
             products: _products,
@@ -1830,8 +1924,11 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
             }),
             amountLabel: _gstOn ? 'Amount' : 'Total',
             gstRow: _gstRowFor(entry.value),
-          ),
+          )),
         ),
+        if (entry.value.sent != null && entry.value.expiryDate != null && !entry.value.expirySaved)
+          _openExpiry(entry.value),
+      ],
       Padding(
         padding: const EdgeInsets.only(top: 12),
         child: BlTap(
@@ -2104,11 +2201,14 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           1 => 'Next: payment',
           _ => _gstOn ? 'Save purchase' : 'Save $itemCount item purchase',
         },
-        children: switch (_step) {
-          0 => _supplierStep(),
-          1 => _itemsStep(),
-          _ => _paymentStep(),
-        },
+        children: [
+          if (_partSent) _partSentNote(),
+          ...switch (_step) {
+            0 => [for (final w in _supplierStep()) _held(_partSent, w)],
+            1 => _itemsStep(),
+            _ => [for (final w in _paymentStep()) _held(_partSent, w)],
+          },
+        ],
       ),
     );
   }
@@ -2143,6 +2243,14 @@ class _DashedBorder extends CustomPainter {
   bool shouldRepaint(_DashedBorder old) =>
       old.color != color || old.radius != radius || old.width != width;
 }
+
+Future<DateTime?> _pickExpiryDate(BuildContext context, DateTime? now) =>
+    showDatePicker(
+      context: context,
+      initialDate: now ?? DateTime.now().add(const Duration(days: 180)),
+      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+    );
 
 class _LineItemCard extends StatelessWidget {
   final int index;
@@ -2244,13 +2352,7 @@ class _LineItemCard extends StatelessWidget {
   static const _mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
   Future<void> _pickExpiry(BuildContext context) async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate:
-          line.expiryDate ?? DateTime.now().add(const Duration(days: 180)),
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
-    );
+    final picked = await _pickExpiryDate(context, line.expiryDate);
     if (picked != null) onExpiryChange?.call(picked);
   }
 
