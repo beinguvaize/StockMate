@@ -137,7 +137,8 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
     for (final l in d.lines)
       row([
         cell(l.date),
-        cell(l.details),
+        // A refund says its amount in words: the same sign as the big figure.
+        cell(l.details.replaceAll('₹', rupee)),
         cell(l.billed > 0 ? _num(l.billed) : '', right: true),
         cell(l.received > 0 ? _num(l.received) : '', right: true),
         cell(_bal(l.balance), right: true),
