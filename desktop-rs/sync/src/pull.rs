@@ -29,6 +29,8 @@ use crate::bill::TaxMode;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 
+/// Setting: when the shop's settings were last changed, as far as this PC has read them.
+pub const SHOP_ROW_AT: &str = "shop_row_at";
 /// Tables read through the probe, in apply order.
 pub const PROBED: &[&str] = &["business_profile", "inventory_locations", "products", "clients", "inventory_balances"];
 /// Tables read without a probe (contract s11 step 3).
@@ -207,7 +209,7 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             // What the web's receipt prints under the name (CashBillPrint), and its
             // footer text (print_settings.docTexts.rcptFooter). Empty clears.
             let footer = v.pointer("/print_settings/docTexts/rcptFooter").and_then(Value::as_str).unwrap_or("").to_string();
-            for (key, val) in [("shop_address", s("address")), ("shop_phone", s("phone")), ("shop_upi_id", s("upi_id")), ("receipt_footer", footer)] {
+            for (key, val) in [(SHOP_ROW_AT, s("updated_at")), ("shop_address", s("address")), ("shop_phone", s("phone")), ("shop_upi_id", s("upi_id")), ("receipt_footer", footer)] {
                 tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, val])?;
             }
         }

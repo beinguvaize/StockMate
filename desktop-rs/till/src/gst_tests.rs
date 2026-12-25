@@ -2,7 +2,7 @@
 //! against the test server, with the till's own network thread.
 use super::*;
 use crate::clock::SystemClock;
-use crate::mock::{Mock, EMAIL, PASSWORD, TENANT};
+use crate::mock::{Mock, State, EMAIL, PASSWORD, TENANT};
 use crate::money::{GST, INR};
 use crate::secure::open_till_store;
 use crate::store::{Shift, SqlStore};
@@ -27,10 +27,14 @@ impl Drop for Shop {
 impl Shop {
     /// GST on top of the price, one item of 100.00 at 18 %. The till is linked and has a shift open.
     fn new(name: &str) -> Shop {
+        Shop::with(name, |_| {})
+    }
+    fn with(name: &str, more: impl FnOnce(&mut State)) -> Shop {
         let dir = std::env::temp_dir().join(format!("till-gst-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shop = Shop { dir, m: Mock::start(9) };
         shop.m.with(|s| s.add_product("p1", "Rice", "100.00", "18", Some("8900000000017"), "pcs", "100"));
+        shop.m.with(more);
         let mut s = shop.file();
         let h = shop.online();
         h.sign_in(EMAIL.into(), PASSWORD.into());
@@ -45,6 +49,16 @@ impl Shop {
     /// The network thread. Without it the till has no internet.
     fn online(&self) -> SyncHandle {
         crate::sync::start(test_spec(&self.dir, &self.m.url, fast_knobs()).unwrap()).unwrap()
+    }
+    /// The file as data version 9 left it: no GST way on a held bill, no price as the shop typed it.
+    fn as_version_9(&self) {
+        self.file()
+            .conn()
+            .execute_batch(
+                "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive;
+                 DELETE FROM schema_migrations WHERE version = 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
+            )
+            .unwrap();
     }
     /// The till as it starts, with somebody at it.
     fn till(&self) -> Till {
@@ -286,14 +300,7 @@ fn a_file_of_data_version_9() {
     press(&mut t, Key::F(8));
     scan(&mut t);
     drop(t);
-    let s = shop.file();
-    s.conn()
-        .execute_batch(
-            "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive;
-             DELETE FROM schema_migrations WHERE version = 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
-        )
-        .unwrap();
-    drop(s);
+    shop.as_version_9();
     shop.set_way("INCLUSIVE");
     let mut t = shop.till();
     assert_eq!((t.dialog, t.bill.totals().total, t.bill.mode), (Dialog::None, 11_800, TaxMode::Exclusive));
@@ -306,4 +313,100 @@ fn a_file_of_data_version_9() {
     press(&mut t, Key::F(5));
     pay(&mut t);
     assert_eq!(shop.booked(), (1, 0));
+}
+
+/// GST on top to GST in the price, and the products cannot be read: not at the change and not after the
+/// next start. The GST way and the 121 prices are one step, so at every look all prices are of the way
+/// the till bills in: the new one at once where the till has the prices as the shop typed them, and the
+/// old one, until they are read, where it has not (a file of data version 9).
+#[test]
+fn the_way_and_the_prices_are_never_apart_when_the_prices_cannot_be_read() {
+    let items: Vec<(i64, i64, bool)> = (0..120).map(|n| (101 + n * 7_919 % 90_000, [0, 500, 1_200, 1_800, 2_800][n as usize % 5], n % 2 == 1)).collect();
+    for version_9 in [false, true] {
+        let shop = Shop::with(if version_9 { "unread-9" } else { "unread-10" }, |s| {
+            for (n, (price, bp, incl)) in items.iter().enumerate() {
+                let id = format!("i{n}");
+                s.add_product(&id, &format!("Item {n}"), &format!("{}.{:02}", price / 100, price % 100), &(bp / 100).to_string(), None, "pcs", "9");
+                s.touch_product(&id, "price_inclusive", (*incl).into());
+            }
+        });
+        let s = shop.file();
+        let ids: Vec<u32> = (0..items.len())
+            .map(|n| s.conn().query_row("SELECT id FROM products WHERE server_id = ?1", [format!("i{n}")], |r| r.get(0)).unwrap())
+            .collect();
+        drop(s);
+        let look = |s: &SqlStore| {
+            let (mode, now) = s.priced(&ids);
+            for ((price, bp, incl), p) in items.iter().zip(now) {
+                let want = match (mode, incl) {
+                    (TaxMode::Inclusive, false) => (price * (10_000 + bp) + 5_000) / 10_000,
+                    (TaxMode::Exclusive, true) => (price * 10_000 + (10_000 + bp) / 2) / (10_000 + bp),
+                    _ => *price,
+                };
+                assert_eq!(p.unwrap().rate, want, "{price} at {bp}, GST in it: {incl}, {mode:?}, version 9: {version_9}");
+            }
+            mode
+        };
+        assert_eq!(look(&shop.file()), TaxMode::Exclusive);
+        if version_9 {
+            shop.as_version_9();
+        }
+        shop.m.with(|s| s.broken = Some("products"));
+        let held_back = if version_9 { TaxMode::Exclusive } else { TaxMode::Inclusive };
+        for start in 0..2 {
+            let before = shop.m.with(|s| s.reads.get("products").copied().unwrap_or(0));
+            let (s, h) = (shop.file(), shop.online());
+            if start == 0 {
+                assert!(wait(&h, LONG, |st| st.phase == Phase::Linked));
+                shop.set_way("INCLUSIVE"); // while the till runs
+                shop.m.with(|s| s.touch_product("i0", "unit", "box".into())); // so that there is something to read
+            }
+            assert!(wait(&h, LONG, |_| look(&s) == held_back && shop.m.with(|m| m.reads["products"]) >= before + 2), "{:?}", h.status());
+            assert_eq!(look(&s), held_back, "start {start}");
+            h.stop();
+        }
+        shop.m.with(|s| s.broken = None);
+        let (s, _h) = (shop.file(), shop.online());
+        assert!(wait(&_h, LONG, |_| look(&s) == TaxMode::Inclusive));
+    }
+}
+
+/// An item of 21.43 at 18 %: 25.29 with GST on top. A held bill and an open one keep that figure and
+/// the way they were made in, on the PC too, until somebody at the till answers.
+#[test]
+fn a_bill_of_25_29_does_not_become_21_43_by_itself() {
+    let p1 = |s: &mut State| s.add_product("p1", "Rice", "21.43", "18", Some("8900000000017"), "pcs", "100");
+    for (way, mode, new) in [("INCLUSIVE", TaxMode::Inclusive, 2_529), ("NONE", TaxMode::None, 2_143)] {
+        let shop = Shop::with(&format!("figures-{way}"), p1);
+        let mut t = shop.till();
+        scan(&mut t);
+        press(&mut t, Key::F(8));
+        scan(&mut t);
+        shop.set_way(way);
+        let h = shop.online();
+        until(&mut t, |t| t.dialog == Dialog::NewGst);
+        h.stop();
+        let was = (2_529, TaxMode::Exclusive);
+        for again in [false, true] {
+            if again {
+                drop(t);
+                t = shop.till();
+            }
+            assert_eq!((asked(&t), t.new_gst.as_ref().unwrap().mode), ((2_529, new), mode));
+            let (cart, held) = (t.store.load_cart().unwrap(), t.store.held());
+            for b in [&t.bill, &cart, &held[0].bill] {
+                assert_eq!((b.totals().total, b.mode), was, "{way}, after a start: {again}");
+            }
+        }
+        press(&mut t, Key::F(5));
+        assert_eq!((t.bill.totals().total, t.store.held()[0].bill.totals().total), (new, 2_529), "the answer is for the open bill only");
+        let _h = shop.online();
+        pay(&mut t);
+        press(&mut t, Key::F(7));
+        press(&mut t, Key::Enter);
+        assert_eq!(asked(&t), (2_529, new));
+        press(&mut t, Key::F(5));
+        pay(&mut t);
+        assert_eq!(shop.booked(), (2, 0));
+    }
 }
