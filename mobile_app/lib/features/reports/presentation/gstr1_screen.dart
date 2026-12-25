@@ -116,8 +116,9 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
     return ReportPage(
       title: 'GSTR-1',
       range: DateTimeRange(start: _from, end: _to),
-      builder: (context, params) {
-        final gstr1Async = ref.watch(reportGstr1OutwardProvider(params));
+      reads: (p) => [reportGstr1OutwardProvider(p)],
+      builder: (context, params, read) {
+        final gstr1Async = read(reportGstr1OutwardProvider(params));
         final body = gstr1Async.when(
           loading: () => const SizedBox(height: 240, child: ReportLoading()),
           error: (e, _) => SizedBox(height: 240, child: ReportError(e)),

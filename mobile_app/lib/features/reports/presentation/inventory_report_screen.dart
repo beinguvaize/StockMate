@@ -48,10 +48,14 @@ class _InventoryReportScreenState
     return ReportPage(
       title: 'Inventory Report',
       range: last30,
-      builder: (context, salesParams) {
-        final productsAsync = ref
-            .watch(reportProductsProvider(reportProductsKey(salesParams.tenantId)));
-        final salesAsync = ref.watch(reportSalesProvider(salesParams));
+      reads: (p) => [
+        reportProductsProvider(reportProductsKey(p.tenantId)),
+        reportSalesProvider(p),
+      ],
+      builder: (context, salesParams, read) {
+        final productsAsync = read(
+            reportProductsProvider(reportProductsKey(salesParams.tenantId)));
+        final salesAsync = read(reportSalesProvider(salesParams));
         if (productsAsync.hasError && !productsAsync.hasValue) {
           return ReportError(productsAsync.error!);
         }

@@ -24,8 +24,9 @@ class _ArAgingScreenState extends ConsumerState<ArAgingScreen> {
     return ReportPage(
       title: 'Money to Collect',
       range: _range,
-      builder: (context, params) {
-        final invoicesAsync = ref.watch(reportInvoicesProvider(params));
+      reads: (p) => [reportInvoicesProvider(p)],
+      builder: (context, params, read) {
+        final invoicesAsync = read(reportInvoicesProvider(params));
         if (invoicesAsync.hasError && !invoicesAsync.hasValue) {
           return ReportError(invoicesAsync.error!);
         }
