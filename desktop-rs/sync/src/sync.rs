@@ -23,9 +23,11 @@
 //! What the screens see is [`SyncStatus`], polled twice a second.
 
 use crate::api::{classify, Api, Outcome};
+pub use crate::auth::SignInNo;
 use crate::auth::{Auth, AuthError, FileSecret, KeyringSecret, SecretStore};
 use crate::config::Config;
 use crate::link::{self, LinkError};
+use crate::faults;
 use crate::keycopy;
 use crate::outbox;
 use crate::people;
@@ -154,7 +156,9 @@ pub struct SyncStatus {
     pub error: String,
     /// The sender is paused on a call it cannot fix by sending again (shown as it is).
     pub stopped: String,
+    /// "" = none; `sign_in_no` says what kind it is.
     pub sign_in_error: String,
+    pub sign_in_no: SignInNo,
     pub link_error: String,
     /// Completed pull rounds in this run, and why the last one was not ("" = it was).
     pub pulls: u64,
@@ -183,6 +187,13 @@ pub struct SyncStatus {
     /// This file is linked to a shop.
     pub linked: bool,
     pub take_out: TakeOut,
+}
+
+impl SyncStatus {
+    fn not_signed_in(&mut self, e: &AuthError) {
+        self.sign_in_error = e.to_string();
+        self.sign_in_no = SignInNo::of(e);
+    }
 }
 
 pub struct SyncHandle {
@@ -299,10 +310,20 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
     Ok(SyncHandle { tx, status, quit: Mutex::new(Some(quit_tx)), done: Mutex::new(Some(done_rx)), join: Mutex::new(Some(join)) })
 }
 
+/// A new fault goes to the log too, once the screens can read the state again.
 fn set(st: &Arc<Mutex<SyncStatus>>, f: impl FnOnce(&mut SyncStatus)) {
-    if let Ok(mut s) = st.lock() {
-        f(&mut s);
-        s.seq += 1;
+    let Ok(mut s) = st.lock() else { return };
+    let faults_of = |s: &SyncStatus| {
+        let named = |what: &str, why: &str| if why.is_empty() { String::new() } else { format!("{what}: {why}") };
+        [s.error.clone(), s.sign_in_error.clone(), named("the shop's people", &s.people_problem), named("the shop's data", &s.pull_problem), named("the shop's copy", &s.shop_stopped)]
+    };
+    let before = faults_of(&s);
+    f(&mut s);
+    s.seq += 1;
+    let now = faults_of(&s);
+    drop(s);
+    for line in faults::new_ones(&before, &now) {
+        log::warn!("network: {line}");
     }
 }
 
@@ -523,7 +544,7 @@ impl Worker {
                     s.confirming = false;
                     match &r {
                         Ok(who) => s.signed_in = Some(OnlineSignIn::just_now(&who.user_id)),
-                        Err(e) => s.sign_in_error = e.to_string(),
+                        Err(e) => s.not_signed_in(e),
                     }
                 });
                 // somebody the shop added today
@@ -552,7 +573,7 @@ impl Worker {
                         let linked = !self.link.tenant_id.is_empty();
                         set(&self.st, |s| {
                             s.phase = if linked { Phase::SignedOut } else { Phase::NeedSignIn };
-                            s.sign_in_error = e.to_string();
+                            s.not_signed_in(&e);
                             s.online = !matches!(e, AuthError::Transport(_));
                         });
                     }
@@ -617,7 +638,7 @@ impl Worker {
                 let why = e.to_string();
                 set(&self.st, |s| {
                     s.phase = Phase::SignedOut;
-                    s.sign_in_error = why.clone();
+                    s.not_signed_in(&e);
                 });
                 Err(Burst::SignedOut(why))
             }
@@ -709,7 +730,7 @@ impl Worker {
                 set(&self.st, |s| s.online = matches!(reply, crate::api::Reply::Http(..)));
                 Err(Burst::Offline(format!("{func}: {w}")))
             }
-            Err(o) => Err(Burst::Stop(format!("{func}: {o:?}"))),
+            Err(_) => Err(Burst::Stop(format!("{func}: an answer that does not fit the question"))),
         }
     }
 
@@ -806,6 +827,9 @@ impl Worker {
             Ok(rep) => {
                 self.last_pull = Some(Instant::now());
                 self.touch(rep.server_now);
+                if let Some(line) = faults::not_read(&rep.skipped) {
+                    log::warn!("network: {line}");
+                }
                 if let Err(e) = self.store.set_setting(LAST_READ, &now_unix().to_string()) {
                     // only the sync centre's "Latest data"; the next pull writes it
                     set(&self.st, |s| s.error = format!("the time of the shop's data could not be written down: {e:?}"));
@@ -846,8 +870,11 @@ impl Worker {
         self.shop_stop(r.as_ref().err());
         match r {
             Ok(Slice::More) => Ok(()),
-            Ok(Slice::Done { problems }) => {
+            Ok(Slice::Done { problems, failed }) => {
                 self.last_shop = Some(Instant::now());
+                if let Some(line) = faults::not_read(&failed) {
+                    log::warn!("network: {line}");
+                }
                 set(&self.st, |s| {
                     s.shop_rounds += 1;
                     s.shop_problems = problems;
@@ -1023,6 +1050,7 @@ impl Worker {
                 }
                 Outcome::Refused { code, message, body } => {
                     let st = body.get("server_time").and_then(Value::as_str).and_then(parse_ts);
+                    log::warn!("network: {}", faults::refused(&row.kind, &code));
                     let r = outbox::mark_refused(c, row.seq, &code, &message, &body.to_string(), now_unix());
                     self.touch(st);
                     if r.is_ok() && code == "TILL_DEVICE_UNKNOWN" {

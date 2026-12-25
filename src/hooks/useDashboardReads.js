@@ -9,6 +9,7 @@ import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { todayISOInAppTZ } from '../lib/utils';
+import { isTransportFailure } from '../lib/writeOutcome';
 import { usePageRead } from './usePageRead';
 
 /**
@@ -21,8 +22,14 @@ import { usePageRead } from './usePageRead';
  * the rules it always used; the balances come from the server.
  */
 
+// The server's own words; without an answer from it, a plain sentence instead
+// of the browser's ("TypeError: Failed to fetch", in Safari "Load failed", with
+// a stack trace). The console line keeps the error itself.
 const reasonOf = (err) => {
   if (!err) return 'Read failed';
+  if (isTransportFailure(err) || /load failed/i.test(err.message || '')) {
+    return globalThis.navigator?.onLine === false ? 'no internet connection' : 'the server did not answer';
+  }
   const parts = [err.message || String(err)];
   if (err.details) parts.push(err.details);
   if (err.hint) parts.push(err.hint);

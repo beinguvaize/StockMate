@@ -16,6 +16,7 @@ pub mod uptime;
 
 mod api;
 mod auth;
+mod faults;
 mod keycopy;
 mod link;
 mod outbox;

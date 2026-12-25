@@ -92,6 +92,12 @@
      "type": "uuid",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
     }
    ],
    "triggers": [
@@ -494,6 +500,12 @@
      "type": "text",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "gst_registration_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -606,7 +618,13 @@
     },
     {
      "name": "for_bills",
-     "type": "ARRAY",
+     "type": "text[]",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
      "default": null,
      "nullable": true
     }
@@ -1876,7 +1894,7 @@
     },
     {
      "name": "tags",
-     "type": "ARRAY",
+     "type": "text[]",
      "default": null,
      "nullable": true
     },
@@ -2418,6 +2436,12 @@
     {
      "name": "prices_include_gst",
      "type": "boolean",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
      "default": null,
      "nullable": true
     }
@@ -3137,6 +3161,12 @@
      "type": "boolean",
      "default": "false",
      "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -3520,6 +3550,12 @@
      "type": "text",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -3699,7 +3735,7 @@
     },
     {
      "name": "roles",
-     "type": "ARRAY",
+     "type": "text[]",
      "default": null,
      "nullable": true
     },
@@ -4844,5 +4880,5 @@
  },
  "extra_tables_note": "_sync_tombstones, e_invoice_irn, gl_accounts, gl_journals, gl_lines added in step 1b (same capture method; gl_accounts.type and normal_balance are enum types on production, not captured). appointments added in step 4 (void_sale writes it).",
  "generated_columns_note": "sale_items.line_total and sales_return_items.line_total are GENERATED ALWAYS AS (quantity * rate) STORED (information_schema.columns.is_generated, captured step 3).",
- "added_note": "client_payments.allocated_to, for_sale_id, for_bills, sales.receipt_paid (20270132), sales.bill_no (20270120, without its check), sales.gst_after_discount (20270170), sales_return_items.discount_share (20270171), purchases.prices_include_gst (20270163), invoices.status_before_cancel (20270179) and the table client_refunds (20270186, 20270187) were added on 2026-12-25 from those migrations, not read on production. The md5s under verification are of the first capture, without them. sales_returns.restock_location_id, added_batches, refund_amount and refund_mode are still missing here: the local scripts add them themselves."
+ "added_note": "client_payments.allocated_to, for_sale_id, for_bills, sales.receipt_paid (20270132), sales.bill_no (20270120, without its check), sales.gst_after_discount (20270170), sales_return_items.discount_share (20270171), purchases.prices_include_gst (20270163), invoices.status_before_cancel (20270179), device_id on sales, client_payments, purchases and supplier_payments (20270121), account_transactions.updated_at (20270122), business_profile.gst_registration_type (20270162, without its check) and the table client_refunds (20270186, 20270187) were added on 2026-12-25 from those migrations, not read on production. The md5s under verification are of the first capture, without them, and with \"ARRAY\" as the type of products.tags and users.roles: they are text[] and are written so here, so that a table can be built from this file (gl_accounts.type and normal_balance still read USER-DEFINED: the enums account_type and normal_balance). The triggers of 20270121 and 20270122 are not here. sales_returns.restock_location_id, added_batches, refund_amount and refund_mode are still missing here: the local scripts add them themselves."
 }

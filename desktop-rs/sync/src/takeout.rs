@@ -66,7 +66,7 @@ fn read(r: &Reply) -> Answer {
         Err(Outcome::Auth(_)) => return Answer::Expired,
         Err(Outcome::Stop(w)) => return Answer::Refused(w),
         Err(Outcome::Retry(w)) => return Answer::Unclear(w),
-        Err(o) => return Answer::Unclear(format!("{o:?}")),
+        Err(_) => return Answer::Unclear("an answer that does not fit the question".into()),
     };
     let reason = v["reason"].as_str().unwrap_or("");
     match (v["ok"].as_bool(), v["removed"].as_bool(), v["registered"].as_bool()) {
@@ -138,9 +138,11 @@ impl Worker {
 
     /// The owner's access token, once "begun" is on the disk.
     async fn may_take_out(&mut self, email: &str, password: &str) -> Result<String, NotOut> {
-        let (token, _) = self.auth.for_once(&self.api, email, password).await.map_err(|e| match e {
-            AuthError::Transport(w) => NotOut::NoContact(w),
-            e => NotOut::SignIn(e.to_string()),
+        let (token, _) = self.auth.for_once(&self.api, email, password).await.map_err(|e| match SignInNo::of(&e) {
+            SignInNo::Wrong => NotOut::SignIn(e.to_string()),
+            SignInNo::NoAnswer => NotOut::NoContact(e.to_string()),
+            // the server is there, and could not or would not check it: no word about the password
+            _ => NotOut::Other(e.to_string()),
         })?;
         let ok = self.same_shop(&token).await.and_then(|()| self.begin());
         if ok.is_err() {
@@ -161,7 +163,7 @@ impl Worker {
         match classify_plain(&self.api.rpc(token, "till_status", &body).await) {
             Ok(v) => Ok(v),
             Err(Outcome::NeverLeft(w) | Outcome::Retry(w) | Outcome::Stop(w) | Outcome::Auth(w)) => Err(w),
-            Err(o) => Err(format!("{o:?}")),
+            Err(_) => Err("an answer that does not fit the question".into()),
         }
     }
 

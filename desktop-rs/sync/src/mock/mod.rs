@@ -225,6 +225,8 @@ pub struct State {
     pub write_faults: u64,
     pub requests: u64,
     pub password_logins: u64,
+    /// The next sign-ins with a password get this answer, whatever the password is.
+    pub sign_in_answer: Option<(u16, String)>,
     pub refreshes: u64,
     pub revocations: u64,
     pub total_differs: u64,
@@ -1133,7 +1135,12 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         let (code, out, fault) = if grant == "password" {
             let email = b["email"].as_str().unwrap_or("");
             let pw = b["password"].as_str().unwrap_or("");
+            let set = st.sign_in_answer.clone();
             match st.users.iter().find(|u| u.0 == email && u.1 == pw).cloned() {
+                _ if set.is_some() => {
+                    let (code, v) = set.unwrap_or_default();
+                    (code, serde_json::from_str(&v).unwrap_or(Value::Null), Fault::None)
+                }
                 Some(u) => {
                     st.password_logins += 1;
                     st.next_family += 1;

@@ -27,6 +27,8 @@
 //! shows "The till is already open on this computer" and exits with code 2 when its
 //! window is closed, without opening the database (see `instance.rs`).
 //!
+//! What goes wrong is written to `till.log` in the data folder (see `logfile.rs`).
+//!
 //! The database is `till.db` in the per-user app data folder (see `secure.rs`), encrypted;
 //! its key is in the OS credential store.
 //!
@@ -42,6 +44,8 @@ use till::app::{Key, Mods, Till};
 use till::autobackup::Plan;
 use till::backups::Backups;
 use till::clock::{Clock, SystemClock};
+use till::instance::InstanceLock;
+use till::logfile;
 use till::money::{GST, INR};
 use till::opening::{self, Opening, QUICK};
 use till::secure::{default_dir, open_till_store, KeySource, OpenFail};
@@ -102,8 +106,12 @@ fn install_alt_digit_filter(win: &TillWindow, ui: Rc<till::ui::Ui>) {
 /// How long the end of the program waits for a copy that is being written.
 const BACKUP_WAIT: Duration = Duration::from_secs(5);
 
+/// India: UTC+05:30, in minutes. (A GCC build would set its own offset and Currency.)
+const INDIA: i64 = 330;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    logfile::install();
     if args.iter().any(|a| a == "--since-start") {
         println!("{} s since this PC was started; its clock says {}", bookledger_sync::uptime::since_start().as_secs(), SystemClock { offset_minutes: 330 }.now().unix);
         return;
@@ -167,24 +175,52 @@ fn main() {
         std::process::exit(status(&data_dir));
     }
 
-    till::fonts::install();
-    if args.iter().any(|a| a == "--software") {
-        slint::BackendSelector::new().renderer_name("software".into()).select().expect("software renderer");
+    // One till per data folder: take the folder's lock BEFORE the database is touched. Held here until
+    // this process ends (the OS lets go of it on a crash too), so also while the box below is open:
+    // the network thread may still have the data then. Another till already on this folder: said on the
+    // blocking screen, and the file is never opened.
+    let mut instance = till::secure::folder_problem(&data_dir).map_or_else(|| till::instance::acquire(&data_dir), Err);
+    // A crash is written down by `logfile`; here it is said, once the window is gone.
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| window(&args, data_dir, &mut instance)));
+    let details = || logfile::path().map(|p| format!("\n\nThe details are in {}", p.display())).unwrap_or_default();
+    let code = match ended {
+        Ok(Ok(code)) => code,
+        Ok(Err(why)) => {
+            log::warn!("the window failed: {why}");
+            logfile::say_in_a_box(&format!("The till could not show its window. Close this message, then start the till again. If that does not help, restart this PC.{}", details()));
+            1
+        }
+        Err(_) => {
+            logfile::say_in_a_box(&format!("The till stopped because of a fault in the program. Bills that were saved stay saved. Close this message, then start the till again.{}", details()));
+            101
+        }
+    };
+    logfile::note(&format!("end, code {code}"));
+    logfile::close();
+    if code != 0 {
+        std::process::exit(code);
     }
-    let win = TillWindow::new().expect("create window");
-    // India: UTC+05:30. (A GCC build would set its own offset and Currency.)
-    let clock = Rc::new(SystemClock { offset_minutes: 330 });
-    let dir = data_dir;
-    // One till per data folder: take the folder's lock BEFORE the database is touched.
-    // Held until this process ends (the OS lets go of it on a crash too). Another till
-    // already on this folder: say so on the blocking screen, never open the file.
-    let mut instance = till::secure::folder_problem(&dir).map_or_else(|| till::instance::acquire(&dir), Err);
+}
+
+/// The till in its window, until that is closed. The code the program ends with, or why there is no window.
+fn window(args: &[String], dir: std::path::PathBuf, instance: &mut Result<InstanceLock, OpenFail>) -> Result<i32, String> {
+    let software = args.iter().any(|a| a == "--software");
+    if instance.is_ok() {
+        logfile::open(&dir, INDIA);
+        logfile::note(&format!("start: {}, folder {}{}", logfile::about(), dir.display(), if software { ", --software" } else { "" }));
+    }
     let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_) | OpenFail::StillClosing(_)));
-    match &instance {
-        Err(OpenFail::AlreadyOpen(_)) => eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display()),
-        Err(OpenFail::StillClosing(_)) => eprintln!("The till is still closing ({}). Wait a moment and start it again.", dir.display()),
+    match instance {
+        Err(OpenFail::AlreadyOpen(_)) => log::warn!("The till is already open on this computer ({}). Close the other window first.", dir.display()),
+        Err(OpenFail::StillClosing(_)) => log::warn!("The till is still closing ({}). Wait a moment and start it again.", dir.display()),
         _ => {}
     }
+    till::fonts::install();
+    if software {
+        slint::BackendSelector::new().renderer_name("software".into()).select().map_err(|e| format!("software renderer: {e}"))?;
+    }
+    let win = TillWindow::new().map_err(|e| e.to_string())?;
+    let clock = Rc::new(SystemClock { offset_minutes: INDIA });
     till::secure::remove_stale_undo_folders();
     // From the data, once it is open, to a working till.
     let go_on = {
@@ -200,10 +236,10 @@ fn main() {
     // Taken out of its shop, and then stopped before the data were gone: they go now.
     if instance.is_ok() {
         if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
-            instance = Err(OpenFail::Io(format!("This PC was taken out of the shop. {e}")));
+            *instance = Err(OpenFail::Io(format!("This PC was taken out of the shop. {e}")));
         }
     }
-    let opening = match &instance {
+    let opening = match instance {
         Ok(_) => Opening::start(dir.clone(), KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),
     };
@@ -224,11 +260,11 @@ fn main() {
             }
         },
     };
-    win.show().expect("show window");
+    win.show().map_err(|e| e.to_string())?;
     win.invoke_refocus();
-    win.run().expect("event loop");
+    win.run().map_err(|e| e.to_string())?;
     // what follows can take a while, and there is no window any more
-    if let Ok(i) = &mut instance {
+    if let Ok(i) = instance {
         i.closing(&dir);
     }
     drop(looking);
@@ -255,19 +291,21 @@ fn main() {
             u.till.borrow_mut().close_data();
         }
         if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
-            eprintln!("bookledger till: {e}");
+            log::warn!("{e}");
         }
     }
-    drop(instance);
-    if already_open {
-        // the other till keeps running; this copy did nothing
-        std::process::exit(2);
-    }
+    // 2: the other till keeps running; this copy did nothing
+    Ok(if already_open { 2 } else { 0 })
 }
 
 /// The till on its data, or the screen that says why it cannot open it; and the server link.
 fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened: Result<SqlStore, OpenFail>) -> Rc<till::ui::Ui> {
     let ok = opened.is_ok();
+    match &opened {
+        // said already
+        Ok(_) | Err(OpenFail::AlreadyOpen(_) | OpenFail::StillClosing(_)) => {}
+        Err(fail) => log::warn!("the data was not opened: {fail:?}"),
+    }
     // on its own thread: a slow drive never holds up the screens
     let backups = opened.as_ref().ok().map(|store| Rc::new(Backups::start(dir, KeySource::OsStore, Plan::load(store), 330)));
     let mut till = match opened {
@@ -320,7 +358,7 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
 
 /// The network part did not start: the screens show it as they do when it stops at its start.
 fn no_network(till: &mut Till, why: String) {
-    eprintln!("bookledger till: {why}");
+    log::warn!("{why}");
     till.net = Some(till::app::NetView { phase: till::sync::Phase::Failed, error: why, ..Default::default() });
 }
 

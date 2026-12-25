@@ -154,6 +154,7 @@ pub fn selftest() -> i32 {
         Err(e) => c.check("OS credential store: write, read back, delete", false, e),
     }
     let _ = std::fs::remove_dir_all(selftest_dir());
+    crate::logfile::install();
     let clock = sample_clock();
     let store = match open_selftest_store(&clock) {
         Ok(st) => st,
@@ -162,6 +163,7 @@ pub fn selftest() -> i32 {
             return 1;
         }
     };
+    crate::logfile::open(&selftest_dir(), 330);
     let d = start(Box::new(store), clock);
     d.h.till.borrow_mut().demo_keys = false;
     let s = d.s();
@@ -577,6 +579,8 @@ pub fn selftest() -> i32 {
     crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
+    log_checks(&mut c);
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -813,6 +817,45 @@ fn settle_print(d: &Driver) -> bool {
     let idle = d.h.till.borrow().spool.wait_idle(20_000);
     d.h.poll_print();
     idle
+}
+
+/// What the whole self-test left in `till.log`: the faults it made, and nobody's secrets.
+fn log_checks(c: &mut Checks) {
+    crate::logfile::close();
+    let said: String = [crate::logfile::OLD, crate::logfile::FILE].iter().map(|f| std::fs::read_to_string(selftest_dir().join(f)).unwrap_or_default()).collect();
+    c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
+    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400 (other)\n") && !said.contains("Invalid login"), "");
+    let found = log_secrets(&said);
+    c.check("log: no PIN, password, key, customer, phone number or amount in it", found.is_empty(), format!("{found:?}"));
+}
+
+/// What must not stand in the log: the secrets and people of the self-test, and anything that looks
+/// like an amount or a phone number.
+pub(crate) fn log_secrets(said: &str) -> Vec<String> {
+    use crate::mock;
+    let people = MemoryStore::sample().customers("");
+    let names = people.iter().flat_map(|p| [p.name.as_str(), p.gstin.as_str()]).filter(|n| !n.is_empty());
+    let fixed = [mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, mock::ANON, "wrong-password", "\u{20b9}", "[4, 0, 7, 1]"];
+    let mut found: Vec<String> = names.chain(fixed).filter(|w| said.contains(w)).map(String::from).collect();
+    let pins = ["1111", "2222", "9999", "4071", "5820", "482913"];
+    let secret = |w: &str| pins.contains(&w) || people.iter().any(|p| p.phone_last4 == w) || w.starts_with("at-") || w.starts_with("rt-");
+    found.extend(said.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| secret(w)).map(String::from));
+    // numbers that have a place in the log
+    let mut before = "";
+    for w in said.split_whitespace() {
+        let known = before == "error" || before == "build";
+        let n = w.trim_matches(|c: char| !c.is_ascii_digit());
+        let digits = n.bytes().filter(u8::is_ascii_digit).count();
+        let only = |more: &[u8]| n.bytes().all(|b| b.is_ascii_digit() || more.contains(&b));
+        let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
+        // a date has two dashes
+        let long = digits >= 5 && only(b"-") && n.matches('-').count() < 2;
+        if !known && (amount || long) {
+            found.push(w.into());
+        }
+        before = w;
+    }
+    found
 }
 
 fn print_flow(d: &Driver, c: &mut Checks) {
@@ -1147,7 +1190,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shot(&dir, "25-shop-sign-in");
     {
         let mut t = d.h.till.borrow_mut();
-        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), sign_in_no: crate::sync::SignInNo::Wrong, ..Default::default() });
     }
     d.h.after();
     d.shot(&dir, "26-shop-sign-in-refused");
