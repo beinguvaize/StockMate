@@ -189,19 +189,24 @@ fn written(secret: &str) -> [String; 3] {
     [secret.into(), json[1..json.len() - 1].into(), form]
 }
 
-/// `text` as it was before it went through a web page (`&amp;`, `&#38;`, `&#x26;`, also twice) or a form
-/// (`+` for a space), at every step back. A `+` that was one is a space then too, so the secret is
-/// compared like this as well.
+/// `text` as it was before it went through a web page (`&amp;`, `&#38;`, `&#x26;`), JSON (`\u0026`) or a
+/// form (`+` for a space), also up to four times one after the other, in any order: every text on the
+/// way back. A `+` that was one is a space then too, so the secret is compared like this as well.
 fn undone(text: &str) -> Vec<String> {
-    let mut steps = vec![text.to_string()];
-    for _ in 0..3 {
-        let next = without_entities(&steps[steps.len() - 1]);
-        if next == steps[steps.len() - 1] {
-            break;
+    let mut all = vec![text.to_string()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let to = all.len();
+        for i in from..to {
+            for before in [without_entities(&all[i]), without_escapes(&all[i])] {
+                if !all.contains(&before) {
+                    all.push(before);
+                }
+            }
         }
-        steps.push(next);
+        from = to;
     }
-    steps.iter().map(|s| s.replace('+', " ").to_lowercase()).collect()
+    all.iter().map(|s| s.replace('+', " ").to_lowercase()).collect()
 }
 
 fn without_entities(text: &str) -> String {
@@ -209,18 +214,15 @@ fn without_entities(text: &str) -> String {
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
-        rest = &rest[at..];
+        rest = &rest[at + 1..];
         // the longest that is looked for: &#x10FFFF;
         let end = rest.bytes().take(12).position(|b| b == b';');
-        match end.and_then(|e| Some((e, entity(&rest[1..e])?))) {
-            Some((e, c)) => {
+        match end.and_then(|e| Some((entity(&rest[..e])?, e + 1))).or_else(|| open_entity(rest)) {
+            Some((c, len)) => {
                 out.push(c);
-                rest = &rest[e + 1..];
+                rest = &rest[len..];
             }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+            None => out.push('&'),
         }
     }
     out + rest
@@ -232,14 +234,76 @@ fn entity(name: &str) -> Option<char> {
         "lt" => '<',
         "gt" => '>',
         "quot" => '"',
-        "apos" => '\'',
         "nbsp" => ' ',
+        "apos" => '\'',
+        "excl" => '!',
+        "num" => '#',
+        "dollar" => '$',
+        "percnt" => '%',
+        "lpar" => '(',
+        "rpar" => ')',
+        "ast" | "midast" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "period" => '.',
+        "sol" => '/',
+        "colon" => ':',
+        "semi" => ';',
+        "equals" => '=',
+        "quest" => '?',
+        "commat" => '@',
+        "lsqb" | "lbrack" => '[',
+        "bsol" => '\\',
+        "rsqb" | "rbrack" => ']',
+        "hat" => '^',
+        "lowbar" | "underbar" => '_',
+        "grave" => '`',
+        "lcub" | "lbrace" => '{',
+        "verbar" | "vert" => '|',
+        "rcub" | "rbrace" => '}',
         n => {
             let n = n.strip_prefix('#')?;
             let number = n.strip_prefix('x').map_or_else(|| n.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())?;
             char::from_u32(number)?
         }
     })
+}
+
+/// An entity at the start of `text` (after its `&`) that does not end with a `;`, and its length.
+fn open_entity(text: &str) -> Option<(char, usize)> {
+    let digits = |from: usize, ok: fn(&u8) -> bool| from + text.bytes().skip(from).take_while(ok).count();
+    let len = match text.as_bytes() {
+        [b'#', b'x' | b'X', ..] => digits(2, u8::is_ascii_hexdigit),
+        [b'#', ..] => digits(1, u8::is_ascii_digit),
+        _ => ["amp", "lt", "gt", "quot", "nbsp"].iter().find(|n| text.get(..n.len()).is_some_and(|t| t.eq_ignore_ascii_case(n)))?.len(),
+    };
+    Some((entity(&text[..len])?, len))
+}
+
+/// `\u0026`, `\"` and the like, as they stand in JSON.
+fn without_escapes(text: &str) -> String {
+    let mut out: Vec<u16> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.extend(rest[..at].encode_utf16());
+        rest = &rest[at + 1..];
+        let hex = |digits: usize| u16::from_str_radix(rest.get(1..=digits)?, 16).ok().map(|n| (n, digits + 1));
+        let (c, len) = match rest.bytes().next() {
+            Some(b'u' | b'U') => hex(4),
+            Some(b'x') => hex(2),
+            Some(b'n') => Some((10, 1)),
+            Some(b'r') => Some((13, 1)),
+            Some(b't') => Some((9, 1)),
+            Some(b @ (b'"' | b'\'' | b'/' | b'\\')) => Some((b.into(), 1)),
+            _ => None,
+        }
+        .unwrap_or((b'\\'.into(), 0));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.extend(rest.encode_utf16());
+    // a letter beyond \uFFFF is written as two
+    String::from_utf16_lossy(&out)
 }
 
 /// (the server's words, its code) of a refused sign-in or renewal, for the screen. `secret` is what
@@ -432,6 +496,10 @@ mod sign_in_words {
             ("my pass word", vec!["bad my+pass+word", "bad My+Pass word", "bad my&nbsp;pass&#32;word"]),
             ("a+b c", vec!["bad a+b+c", "bad a&#43;b c", "bad a&#x2B;b+c"]),
             ("R&D <\"x\"> 'y'", vec!["bad R&amp;D &lt;&quot;x&quot;&gt; &#39;y&#39;", "bad R&#38;D &#60;&#34;x&#34;&#62; &#x27;y&apos;", "bad R&amp;amp;D &amp;lt;&amp;quot;x&amp;quot;&amp;gt; &amp;#39;y&amp;#39;", "bad R&D+&lt;\"x\"&gt;+'y'"]),
+            ("a&b@c/d", vec!["bad a&amp;b&commat;c&sol;d", "bad a&ampb&#64c&#47d", "bad a&AMPb&#x40;c&#x2F;d", r"bad a\u0026b\u0040c\/d", r"bad a\\u0026b\\u0040c\\/d", r"bad a\u0026amp;b&commat;c/d", r"bad a&amp;b\x40c&sol;d", "bad a&amp;amp;amp;b@c/d"]),
+            ("p\"q\\r", vec![r#"bad p\"q\\r"#, "bad p&quotq&bsol;r", r"bad p\u0022q\u005cr"]),
+            (r"C:\temp&x", vec![r"bad C:\temp&amp;x", r"bad C:\\temp\u0026x"]),
+            ("\u{1f600}x", vec![r"bad \ud83d\ude00x", "bad &#x1F600;x"]),
             ("literal &amp; here", vec!["bad literal &amp; here", "bad literal &amp;amp; here"]),
         ] {
             for t in texts {
@@ -439,7 +507,7 @@ mod sign_in_words {
             }
         }
         // nothing of it there: the words stay, as they came
-        for t in ["Terms & conditions; see &foo; and &#xZZ; and &#99999999; & more", "&", "a+b", "\u{d30}&\u{d2e};"] {
+        for t in ["Terms & conditions; see &foo; and &#xZZ; and &#99999999; & more", "&", "a+b", "\u{d30}&\u{d2e};", r"\u00", r"\ud800 \", r"C:\x4", "\u{d30}\\u\u{d2e}\u{d2e}", "&#", "&#x"] {
             assert_eq!(said(&serde_json::json!({ "msg": t }).to_string(), "my pass word").0, t);
         }
     }

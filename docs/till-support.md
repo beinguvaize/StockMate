@@ -26,6 +26,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
 | `backup-state` | When each backup place last got a copy, and until when (`pause`) no more old copies are given up to make room there. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
+| `till.log`, `till.old.log` | What went wrong on this till and when, in words. No names, amounts, PINs or keys. Ask the shop for both. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
 
