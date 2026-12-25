@@ -325,6 +325,7 @@ export global S {
     in property <bool> r-fresh;
     in property <int> r-bad: -1;           // the red line (more than is left), -1 none
     in property <int> r-method;
+    in property <[int]> r-shut;            // for each method why it is off, 0 = it is not
     in property <string> r-total;
     in property <bool> r-can-pay;
     in property <int> r-items;             // lines coming back
@@ -572,6 +573,9 @@ export global Words {
         if (code == 41) { return @tr("No bills on this PC yet."); }
         if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
+        if (code == 97) { return @tr("Refund the money from the web app. Here it is kept as credit."); }
+        if (code == 99) { return @tr("Nothing is left to pay, and the till cannot save such a bill. Make the discount smaller."); }
+        if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
         if (code == 45) { return @tr("Refused items will be sent to the server again."); }
         if (code == 47) { return @tr("Printer settings saved."); }

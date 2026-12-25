@@ -3,7 +3,12 @@
 //!
 //! The page comes as a picture, drawn at the printer's own dots per inch, so any printer that Windows
 //! can print on will do, and it needs no PDF reader. Nothing is cut in silence: when the printer's paper
-//! is smaller than the page, nothing is printed.
+//! is smaller than the page, or the printer cannot reach so near to the edge as there is ink, nothing is
+//! printed. The caller may show what would be missing, and print with [`Job::even_if_cut`].
+//!
+//! One side of the paper, one copy, 100 %, whatever is set for the printer in Windows: the second page
+//! of a sheet of labels would else come on the back of the first. What a driver keeps in settings of its
+//! own (two pages on one, a watermark) is not seen here.
 
 use crate::transport::{Fault, FaultKind};
 use std::path::Path;
@@ -27,16 +32,118 @@ pub struct Job<'a> {
     pub most_dpi: u32,
     /// For a printer that writes files, such as "Microsoft Print to PDF": where to. None: as set in Windows.
     pub to_file: Option<&'a Path>,
+    /// The person has seen what the printer will leave out at the edges ([`Stopped::Edges`]).
+    pub even_if_cut: bool,
 }
 
-/// Prints all pages as one job, or none: a fault on the way takes the whole job back, as far as the
-/// printer has not begun it. `draw(page, dpi)` is asked for one page at a time. Not for the screens'
-/// thread: a driver may take seconds.
-pub fn print(printer: &str, job: &Job, draw: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<(), Fault> {
+/// Windows has the whole job. NOT that it is printed: a printer that is off, paused or out of paper
+/// gives this too, and the job waits. A screen says "sent to the printer", never "printed".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct HandedToWindows;
+
+/// Why Windows has not got the whole job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Nothing came out of the printer. It can be tried again.
+    NothingPrinted(Fault),
+    /// Nothing came out: the printer would leave this out. See [`Job::even_if_cut`].
+    Edges(Cut),
+    /// Some pages may be out already, or still come. Who prints again may have them twice: a screen
+    /// has to say so.
+    MaybePartlyPrinted(Fault),
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stopped::NothingPrinted(e) => write!(f, "nothing was printed: {e}"),
+            Stopped::Edges(c) => write!(f, "nothing was printed: {c}"),
+            Stopped::MaybePartlyPrinted(e) => write!(f, "some pages may be printed: {e}"),
+        }
+    }
+}
+
+/// Prints all pages as one job. `draw(page, dpi)` is asked for one page at a time, and no two are kept:
+/// first for all of them, to see that nothing is cut (not with `even_if_cut`), then for each again. Not
+/// for the screens' thread: a driver may take seconds.
+pub fn print(printer: &str, job: &Job, draw: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<HandedToWindows, Stopped> {
     if job.pages == 0 {
-        return Err(Fault { kind: FaultKind::Other, detail: "there is no page to print".into() });
+        return Err(Stopped::NothingPrinted(Fault { kind: FaultKind::Other, detail: "there is no page to print".into() }));
     }
     system::print(printer, job, draw)
+}
+
+/// The part of the paper that a printer can print on, in its own dots, from the paper's corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub dpi: (u32, u32),
+    pub left: i64,
+    pub top: i64,
+    pub width: i64,
+    pub height: i64,
+}
+
+/// How much of a page with ink on it lies where the printer cannot print, at each edge, in thousandths
+/// of a millimetre. `page` from 0: the first such page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub page: usize,
+    pub left: i64,
+    pub top: i64,
+    pub right: i64,
+    pub bottom: i64,
+}
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let edges = [("left", self.left), ("top", self.top), ("right", self.right), ("bottom", self.bottom)];
+        let said: Vec<String> = edges.iter().filter(|e| e.1 > 0).map(|(edge, um)| format!("{:.1} mm at the {edge}", *um as f64 / 1000.0)).collect();
+        write!(f, "the printer cannot print so near to the edge of page {}: it would leave out {}", self.page + 1, said.join(", "))
+    }
+}
+
+/// What the printer would leave out of page `page` of this size. One dot of the printer is nothing: the
+/// size of the page itself is rounded to dots.
+pub fn cut(page: usize, p: &Picture, size: (i64, i64), reach: &Reach) -> Option<Cut> {
+    let w = p.width as usize;
+    let inked = |d: &[u8]| d[..3] != [255; 3];
+    let (mut left, mut right, mut top, mut bottom) = (w, 0, None, 0);
+    for (y, row) in p.dots.chunks_exact((w * 4).max(4)).enumerate() {
+        let Some(first) = row.chunks_exact(4).position(inked) else { continue };
+        left = left.min(first);
+        right = right.max(w - row.chunks_exact(4).rev().position(inked).unwrap_or(0));
+        top = top.or(Some(y));
+        bottom = y + 1;
+    }
+    let top = top?;
+    // from a dot of the picture to one of the printer
+    let on = |at: usize, of: u32, um: i64, dpi: u32| at as f64 * dots(um, dpi) as f64 / f64::from(of);
+    let lost = |dots: f64, dpi: u32| if dots > 1.0 { (dots * 25_400.0 / f64::from(dpi)).round() as i64 } else { 0 };
+    let (x, y) = (|at| on(at, p.width, size.0, reach.dpi.0), |at| on(at, p.height, size.1, reach.dpi.1));
+    let c = Cut {
+        page,
+        left: lost(reach.left as f64 - x(left), reach.dpi.0),
+        top: lost(reach.top as f64 - y(top), reach.dpi.1),
+        right: lost(x(right) - (reach.left + reach.width) as f64, reach.dpi.0),
+        bottom: lost(y(bottom) - (reach.top + reach.height) as f64, reach.dpi.1),
+    };
+    (c.left + c.top + c.right + c.bottom > 0).then_some(c)
+}
+
+fn dots(um: i64, dpi: u32) -> i64 {
+    (um * i64::from(dpi) + 12_700) / 25_400
+}
+
+/// A fault after the job was opened. `begun`: a page was. `taken_back`: Windows says so; but it may
+/// send a page to the printer before the next one is there, so a page that was begun may be out.
+#[cfg(any(windows, test))]
+fn stopped(mut e: Fault, page: usize, of: usize, begun: bool, taken_back: bool) -> Stopped {
+    e.detail = format!("{} (page {} of {of})", e.detail, page + 1);
+    if !taken_back {
+        e.detail.push_str(", and Windows did not take the job back");
+    }
+    if begun || !taken_back { Stopped::MaybePartlyPrinted(e) } else { Stopped::NothingPrinted(e) }
 }
 
 /// Thousandths of a millimetre that a printer may have less than the page: sizes in inches are rounded.
@@ -88,8 +195,8 @@ fn band(rows: &[u8], width: usize) -> Band {
 mod system {
     use super::*;
 
-    pub fn print(printer: &str, _: &Job, _: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<(), Fault> {
-        Err(Fault { kind: FaultKind::NotFound, detail: format!("{printer}: Windows printers are only on Windows") })
+    pub fn print(printer: &str, _: &Job, _: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<HandedToWindows, Stopped> {
+        Err(Stopped::NothingPrinted(Fault { kind: FaultKind::NotFound, detail: format!("{printer}: Windows printers are only on Windows") }))
     }
 }
 
@@ -122,6 +229,31 @@ mod system {
         }
     }
 
+    /// One side, one copy, 100 %.
+    fn plain(mode: &mut DEVMODEW) {
+        // SAFETY: a printer's DEVMODE has this half of the union, and any bits are numbers.
+        let paper = unsafe { &mut mode.Anonymous1.Anonymous1 };
+        (paper.dmScale, paper.dmCopies, mode.dmDuplex) = (100, 1, DMDUP_SIMPLEX);
+        // a driver that can scale has set DM_SCALE itself; the other two are asked of every one
+        mode.dmFields |= DM_COPIES | DM_DUPLEX;
+    }
+
+    /// What the driver made of it, if it is something else. A driver that leaves a field empty says nothing.
+    fn not_plain(mode: &DEVMODEW) -> Option<&'static str> {
+        // SAFETY: as in `plain`.
+        let paper = unsafe { &mode.Anonymous1.Anonymous1 };
+        let has = |field| mode.dmFields & field != 0;
+        if has(DM_DUPLEX) && mode.dmDuplex > DMDUP_SIMPLEX {
+            Some("it prints on both sides of the paper, and cannot be told not to")
+        } else if has(DM_COPIES) && paper.dmCopies > 1 {
+            Some("it prints more than one copy, and cannot be told not to")
+        } else if has(DM_SCALE) && ![0, 100].contains(&paper.dmScale) {
+            Some("it makes the page larger or smaller, and cannot be told not to")
+        } else {
+            None
+        }
+    }
+
     /// The printer's own settings, with the paper of this job.
     fn settings(printer: &str, size: (i64, i64)) -> Result<Vec<u64>, Fault> {
         let name = wide(printer);
@@ -142,9 +274,9 @@ mod system {
                 if DocumentPropertiesW(null_mut(), h, name.as_ptr(), mode, null(), DM_OUT_BUFFER) < 0 {
                     return Err(last("DocumentProperties", printer));
                 }
+                plain(&mut *mode);
                 let paper = &mut (*mode).Anonymous1.Anonymous1;
                 paper.dmOrientation = DMORIENT_PORTRAIT as i16;
-                paper.dmScale = 100;
                 (*mode).dmFields |= DM_ORIENTATION | DM_PAPERSIZE;
                 if (size.0 - 210_000).abs() <= LESS && (size.1 - 297_000).abs() <= LESS {
                     paper.dmPaperSize = DMPAPER_A4 as i16;
@@ -160,6 +292,9 @@ mod system {
                 if DocumentPropertiesW(null_mut(), h, name.as_ptr(), mode, mode, DM_IN_BUFFER | DM_OUT_BUFFER) < 0 {
                     return Err(last("DocumentProperties", printer));
                 }
+                if let Some(why) = not_plain(&*mode) {
+                    return Err(Fault { kind: FaultKind::Other, detail: format!("{printer}: {why}") });
+                }
                 Ok(buf)
             })();
             ClosePrinter(h);
@@ -167,9 +302,51 @@ mod system {
         }
     }
 
-    pub fn print(printer: &str, job: &Job, draw: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<(), Fault> {
+    pub fn print(printer: &str, job: &Job, draw: &mut dyn FnMut(usize, u32) -> Result<Picture, String>) -> Result<HandedToWindows, Stopped> {
         let other = |detail: String| Fault { kind: FaultKind::Other, detail: format!("{printer}: {detail}") };
-        let mode = settings(printer, job.size)?;
+        let (dc, reach) = open(printer, job.size).map_err(Stopped::NothingPrinted)?;
+        let mut drawn = |i: usize| {
+            let p = draw(i, drawn_at(reach.dpi.0, job.most_dpi)).map_err(other)?;
+            let whole = p.width > 0 && p.height > 0 && p.dots.len() == p.width as usize * p.height as usize * 4;
+            if whole { Ok(p) } else { Err(other("the page was not drawn whole".into())) }
+        };
+        if !job.even_if_cut {
+            for i in 0..job.pages {
+                if let Some(c) = cut(i, &drawn(i).map_err(Stopped::NothingPrinted)?, job.size, &reach) {
+                    return Err(Stopped::Edges(c));
+                }
+            }
+        }
+        let title = wide(job.name);
+        let file: Option<Vec<u16>> = job.to_file.map(|p| p.as_os_str().encode_wide().chain([0]).collect());
+        let doc = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: title.as_ptr(), lpszOutput: file.as_ref().map_or(null(), |f| f.as_ptr()), lpszDatatype: null(), fwType: 0 };
+        // SAFETY: `doc` and the texts in it live until after the call.
+        if unsafe { StartDocW(dc.0, &doc) } <= 0 {
+            return Err(Stopped::NothingPrinted(last("StartDoc", printer)));
+        }
+        let mut begun = false;
+        for i in 0..job.pages {
+            let made = drawn(i).and_then(|p| {
+                begun = true;
+                page(&dc, &p, job.size, &reach, printer)
+            });
+            if let Err(e) = made {
+                // SAFETY: the DC has a job, which ends here.
+                let taken_back = unsafe { AbortDoc(dc.0) } > 0;
+                return Err(stopped(e, i, job.pages, begun, taken_back));
+            }
+        }
+        // SAFETY: the DC has a job, which ends here.
+        if unsafe { EndDoc(dc.0) } <= 0 {
+            return Err(Stopped::MaybePartlyPrinted(last("EndDoc", printer)));
+        }
+        Ok(HandedToWindows)
+    }
+
+    /// The printer with the settings of this job, and what it can reach of the paper.
+    fn open(printer: &str, size: (i64, i64)) -> Result<(Dc, Reach), Fault> {
+        let other = |detail: String| Fault { kind: FaultKind::Other, detail: format!("{printer}: {detail}") };
+        let mode = settings(printer, size)?;
         let (name, driver) = (wide(printer), wide("WINSPOOL"));
         // SAFETY: the texts end with a zero, and they and `mode` live until after the call.
         let dc = Dc(unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), null(), mode.as_ptr() as *const DEVMODEW) });
@@ -181,29 +358,17 @@ mod system {
             return Err(other("it does not say how many dots it prints".into()));
         }
         let um = |dots: i32, dpi: i32| i64::from(dots) * 25_400 / i64::from(dpi);
-        if let Some(why) = too_small((um(dc.cap(PHYSICALWIDTH), dpi.0), um(dc.cap(PHYSICALHEIGHT), dpi.1)), job.size) {
+        if let Some(why) = too_small((um(dc.cap(PHYSICALWIDTH), dpi.0), um(dc.cap(PHYSICALHEIGHT), dpi.1)), size) {
             return Err(other(why));
         }
-        let title = wide(job.name);
-        let file: Option<Vec<u16>> = job.to_file.map(|p| p.as_os_str().encode_wide().chain([0]).collect());
-        let doc = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: title.as_ptr(), lpszOutput: file.as_ref().map_or(null(), |f| f.as_ptr()), lpszDatatype: null(), fwType: 0 };
-        // SAFETY: `doc` and the texts in it live until after the call.
-        if unsafe { StartDocW(dc.0, &doc) } <= 0 {
-            return Err(last("StartDoc", printer));
-        }
-        let made = (0..job.pages).try_for_each(|i| {
-            let p = draw(i, drawn_at(dpi.0 as u32, job.most_dpi)).map_err(other)?;
-            page(&dc, &p, job.size, dpi, printer)
-        });
-        // SAFETY: the DC has a job, which ends here on either way.
-        unsafe {
-            if made.is_err() {
-                AbortDoc(dc.0);
-            } else if EndDoc(dc.0) <= 0 {
-                return Err(last("EndDoc", printer));
-            }
-        }
-        made
+        let reach = Reach {
+            dpi: (dpi.0 as u32, dpi.1 as u32),
+            left: dc.cap(PHYSICALOFFSETX).into(),
+            top: dc.cap(PHYSICALOFFSETY).into(),
+            width: dc.cap(HORZRES).into(),
+            height: dc.cap(VERTRES).into(),
+        };
+        Ok((dc, reach))
     }
 
     #[repr(C)]
@@ -212,15 +377,11 @@ mod system {
         colours: [u32; 256],
     }
 
-    fn page(dc: &Dc, p: &Picture, size: (i64, i64), dpi: (i32, i32), printer: &str) -> Result<(), Fault> {
+    fn page(dc: &Dc, p: &Picture, size: (i64, i64), reach: &Reach, printer: &str) -> Result<(), Fault> {
         let (w, h) = (p.width as usize, p.height as usize);
-        if w == 0 || h == 0 || p.dots.len() != w * h * 4 {
-            return Err(Fault { kind: FaultKind::Other, detail: "the page was not drawn whole".into() });
-        }
         // where the page's corner is, seen from the first dot the printer can reach
-        let (left, top) = (-dc.cap(PHYSICALOFFSETX), -dc.cap(PHYSICALOFFSETY));
-        let dots = |um: i64, dpi: i32| (um * i64::from(dpi) + 12_700) / 25_400;
-        let (wide, high) = (dots(size.0, dpi.0) as i32, dots(size.1, dpi.1));
+        let (left, top) = (-reach.left as i32, -reach.top as i32);
+        let (wide, high) = (dots(size.0, reach.dpi.0) as i32, dots(size.1, reach.dpi.1));
         let mut info = Info {
             head: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32, biPlanes: 1, biCompression: BI_RGB, ..Default::default() },
             colours: std::array::from_fn(|i| i as u32 * 0x01_01_01),
@@ -265,6 +426,30 @@ mod system {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn one_side_one_copy_and_full_size_whatever_windows_has_set() {
+            let mut set = DEVMODEW { dmFields: DM_SCALE | DM_DUPLEX | DM_COPIES, dmDuplex: DMDUP_VERTICAL, ..Default::default() };
+            (set.Anonymous1.Anonymous1.dmScale, set.Anonymous1.Anonymous1.dmCopies) = (97, 3);
+            assert!(not_plain(&set).unwrap().contains("both sides"));
+            set.dmDuplex = DMDUP_SIMPLEX;
+            assert!(not_plain(&set).unwrap().contains("copy"));
+            set.Anonymous1.Anonymous1.dmCopies = 1;
+            assert!(not_plain(&set).unwrap().contains("smaller"));
+            (set.Anonymous1.Anonymous1.dmCopies, set.dmDuplex) = (3, DMDUP_HORIZONTAL);
+            plain(&mut set);
+            assert_eq!(not_plain(&set), None);
+            // a driver that never spoke of them is asked too, and not about the scale
+            let mut set = DEVMODEW::default();
+            plain(&mut set);
+            assert_eq!(set.dmFields, DM_COPIES | DM_DUPLEX);
+            assert_eq!(not_plain(&set), None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -304,7 +489,52 @@ mod tests {
 
     #[test]
     fn nothing_to_print_is_said() {
-        let job = Job { name: "x", pages: 0, size: (1, 1), most_dpi: 300, to_file: None };
-        assert_eq!(print("p", &job, &mut |_, _| Err("asked".into())).unwrap_err().detail, "there is no page to print");
+        let job = Job { name: "x", pages: 0, size: (1, 1), most_dpi: 300, to_file: None, even_if_cut: false };
+        let Err(Stopped::NothingPrinted(e)) = print("p", &job, &mut |_, _| Err("asked".into())) else { panic!() };
+        assert_eq!(e.detail, "there is no page to print");
+    }
+
+    /// A page of 100 x 200 mm at 254 dots an inch (10 a millimetre), with ink on these dots.
+    fn inked(at: &[(usize, usize)]) -> Picture {
+        let mut p = Picture { width: 1000, height: 2000, dots: vec![255; 1000 * 2000 * 4] };
+        for (x, y) in at {
+            p.dots[(y * 1000 + x) * 4] = 254;
+        }
+        p
+    }
+
+    #[test]
+    fn ink_where_the_printer_cannot_print_is_found_at_each_edge() {
+        let size = (100_000, 200_000);
+        // a printer with twice the dots, and 5 mm on each side that it cannot reach
+        let reach = Reach { dpi: (508, 508), left: 100, top: 100, width: 1800, height: 3800 };
+        let look = |at: &[(usize, usize)]| cut(3, &inked(at), size, &reach);
+        let none = Cut { page: 3, left: 0, top: 0, right: 0, bottom: 0 };
+        assert_eq!(look(&[]), None, "nothing but paper");
+        assert_eq!(look(&[(50, 50), (949, 1949)]), None, "just inside");
+        assert_eq!(look(&[(500, 1000), (49, 1000)]), Some(Cut { left: 100, ..none }));
+        assert_eq!(look(&[(500, 1000), (500, 0)]), Some(Cut { top: 5_000, ..none }));
+        assert_eq!(look(&[(500, 1000), (950, 1000)]), Some(Cut { right: 100, ..none }));
+        assert_eq!(look(&[(500, 1000), (500, 1999)]), Some(Cut { bottom: 5_000, ..none }));
+        let all = look(&[(0, 0), (999, 1999)]).unwrap();
+        assert_eq!(all, Cut { left: 5_000, top: 5_000, right: 5_000, bottom: 5_000, ..none });
+        assert_eq!(Cut { left: 0, right: 0, bottom: 1_240, ..all }.to_string(), "the printer cannot print so near to the edge of page 4: it would leave out 5.0 mm at the top, 1.2 mm at the bottom");
+        // it reaches everything, but for the last dot of its own
+        assert_eq!(cut(0, &inked(&[(0, 0), (999, 1999)]), size, &Reach { dpi: (508, 508), left: 0, top: 0, width: 1999, height: 3999 }), None);
+    }
+
+    #[test]
+    fn a_job_that_may_be_half_printed_is_not_called_unprinted() {
+        let e = || Fault { kind: FaultKind::Other, detail: "why".into() };
+        let said = |begun, back| match stopped(e(), 1, 5, begun, back) {
+            Stopped::NothingPrinted(e) => (true, e.detail),
+            Stopped::MaybePartlyPrinted(e) => (false, e.detail),
+            Stopped::Edges(_) => panic!(),
+        };
+        assert_eq!(said(false, true), (true, "why (page 2 of 5)".into()));
+        assert_eq!(said(true, true), (false, "why (page 2 of 5)".into()));
+        for begun in [false, true] {
+            assert_eq!(said(begun, false), (false, "why (page 2 of 5), and Windows did not take the job back".into()));
+        }
     }
 }

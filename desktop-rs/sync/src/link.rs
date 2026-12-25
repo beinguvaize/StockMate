@@ -197,13 +197,16 @@ pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<(
         ("offline_banner_after_hours", s.banner_after_hours.to_string()),
         ("clock_back_limit_hours", s.clock_back_limit_hours.to_string()),
         ("clock_warn_minutes", s.clock_warn_minutes.to_string()),
-        ("tax_mode", mode),
+        ("tax_mode", mode.clone()),
         ("refused_open_server", s.refused_open.to_string()),
     ];
     let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
     if let Some(t) = s.server_time {
         bookledger_store::store::note_contact(&tx, t, now_unix).map_err(db)?;
     }
+    // Prices are kept as they are billed (pull.rs `billed_price`), so in another GST way every one of them
+    // is another: all products are read again, not only those that changed.
+    tx.execute("DELETE FROM sync_marks WHERE tbl = 'products' AND EXISTS (SELECT 1 FROM settings WHERE key = 'tax_mode' AND value <> ?1)", [&mode]).map_err(db)?;
     for (k, v) in kv {
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v]).map_err(db)?;
     }
@@ -228,6 +231,26 @@ mod tests {
         s.conn().execute("DELETE FROM settings WHERE key = 'last_close_cash'", []).unwrap();
         s.set_setting("x", "y").unwrap();
         s
+    }
+
+    #[test]
+    fn another_gst_way_reads_all_prices_again() {
+        let mut s = fresh();
+        apply_register(&mut s, &reg("C3", "t1", 0)).unwrap();
+        let status = |mode: &str| parse_status(&json!({"tenant_id":"t1","shop":{"tax_mode":mode}})).unwrap();
+        let read = |s: &SqlStore| -> Vec<String> {
+            let mut st = s.conn().prepare("SELECT tbl FROM sync_marks ORDER BY tbl").unwrap();
+            let r = st.query_map([], |r| r.get(0)).unwrap();
+            r.map(Result::unwrap).collect()
+        };
+        apply_status(&mut s, &status("EXCLUSIVE"), 0).unwrap();
+        for tbl in ["clients", "products"] {
+            s.conn().execute("INSERT INTO sync_marks (tbl, since) VALUES (?1, 'x')", [tbl]).unwrap();
+        }
+        apply_status(&mut s, &status("exclusive"), 0).unwrap();
+        assert_eq!(read(&s), ["clients", "products"], "the same way: only what changed is read");
+        apply_status(&mut s, &status("INCLUSIVE"), 0).unwrap();
+        assert_eq!((read(&s), s.tax_mode()), (vec!["clients".to_string()], TaxMode::Inclusive));
     }
 
     #[test]

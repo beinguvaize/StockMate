@@ -15,7 +15,7 @@ use crate::secure::OpenFail;
 use crate::printer::{Mode, Pin, Settings as PrintSettings, Target};
 use crate::receipt::Paper;
 use crate::spool::{Spool, Status as PrintStatus};
-use crate::store::{left_to_return, over_limit, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, StoreError, TillStore};
+use crate::store::{first_refund, left_to_return, over_limit, refund_shut, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, Shut, StoreError, TillStore};
 use std::rc::Rc;
 
 #[path = "people.rs"]
@@ -257,6 +257,10 @@ pub enum Msg {
     PinScanned = 95,
     /// Only an owner puts another backup drive in the place of the one there is.
     OwnersDrive = 92,
+    RefundFromTheWebApp = 97,
+    RefundNotYet = 98,
+    /// The discount takes the whole bill, or by half a paisa more: see `open_pay`.
+    NothingToPay = 99,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -2082,6 +2086,12 @@ impl Till {
             self.show_toast(Toast::Msg(m, a));
             return;
         }
+        // Said here: the payment panel has nothing to take, and Enter in it would do nothing. A total below
+        // zero (0.3 x 10.05 with 3.02 off) is refused by the server, with the goods gone.
+        if self.bill.totals().total <= 0 {
+            self.show_toast(Toast::Msg(Msg::NothingToPay, String::new()));
+            return;
+        }
         self.p_method = Method::Cash;
         self.p_input.clear();
         self.p_fresh = true;
@@ -2888,7 +2898,7 @@ impl Till {
         self.r_qty = vec![String::new(); n];
         self.r_cur = left.iter().position(|l| *l > 0).unwrap_or(0);
         self.r_fresh = true;
-        self.r_method = Method::Cash;
+        self.r_method = first_refund(b.bill.customer_id.is_some());
         self.r_bill = Some(b);
         self.dialog = Dialog::Return;
         self.clear_msg();
@@ -2945,10 +2955,14 @@ impl Till {
         self.r_method == Method::Cash && s.is_set() && s.drawer_on_cash
     }
 
+    /// Why the bill's money cannot go back that way.
+    pub fn r_shut(&self, m: Method) -> Option<Shut> {
+        refund_shut(m, self.r_bill.as_ref().and_then(|b| b.bill.customer_id).is_some())
+    }
+
     fn select_refund_method(&mut self, m: Method) {
-        let has_customer = self.r_bill.as_ref().and_then(|b| b.bill.customer_id).is_some();
-        if m == Method::Credit && !has_customer {
-            self.set_msg(Msg::CreditRefundNeedsCustomer, "");
+        if let Some(why) = self.r_shut(m) {
+            self.set_msg(shut_msg(why), "");
             return;
         }
         self.r_method = m;
@@ -3177,6 +3191,7 @@ pub(crate) fn not_saved_reason(e: &StoreError) -> String {
         StoreError::NotFound => "that bill is not on this PC".into(),
         StoreError::AlreadyVoided => "the bill is void".into(),
         StoreError::NothingToReturn => "nothing to return".into(),
+        StoreError::RefundWay(_) => "the money cannot go back this way".into(),
         other => format!("{other:?}"),
     }
 }
@@ -3436,6 +3451,14 @@ impl Till {
     }
 }
 
+fn shut_msg(why: Shut) -> Msg {
+    match why {
+        Shut::NeedsCustomer => Msg::CreditRefundNeedsCustomer,
+        Shut::FromTheWebApp => Msg::RefundFromTheWebApp,
+        Shut::NotYet => Msg::RefundNotYet,
+    }
+}
+
 /// A store failure as a message code + its argument (the real reason, never hidden).
 pub fn err_msg(e: &StoreError) -> (Msg, String) {
     match e {
@@ -3450,6 +3473,7 @@ pub fn err_msg(e: &StoreError) -> (Msg, String) {
         StoreError::HasReturns => (Msg::HasReturns, String::new()),
         StoreError::TooMuch(_, left) => (Msg::TooMuchReturn, format_qty(*left)),
         StoreError::NothingToReturn => (Msg::NothingToReturn, String::new()),
+        StoreError::RefundWay(why) => (shut_msg(*why), String::new()),
     }
 }
 
@@ -3994,6 +4018,91 @@ mod tests {
         assert_eq!(t.store.waiting().bills, 2, "the return waits behind its bill");
         press(&mut t, Key::Enter);
         assert_eq!(t.dialog, Dialog::None, "Enter: back to billing");
+    }
+
+    fn alt(t: &mut Till, c: &str) {
+        t.key(ch(c), Mods { alt: true, ..Default::default() });
+    }
+
+    /// Goods that end in half a paisa and a discount of the whole: a paisa below zero, which the server
+    /// refuses. It is not saved, and the cashier is told why; so is a bill of exactly zero.
+    #[test]
+    fn a_bill_that_comes_to_nothing_is_not_saved_and_says_why() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        for (qty, rate, discount, total) in [(300, 1_005, 302, -1), (MILLI, 1_000, 1_000, 0)] {
+            let line = &mut t.bill.lines[0];
+            (line.qty, line.rate, line.loose, line.tax_bp) = (qty, rate, true, 0);
+            t.bill.discount = discount;
+            assert_eq!(t.bill.totals().total, total);
+            let waiting = t.store.outbox_mark();
+            press(&mut t, Key::F(10));
+            assert_eq!(t.toast, Some(Toast::Msg(Msg::NothingToPay, String::new())), "{total}");
+            assert_eq!((&t.dialog, t.bill.lines.len(), t.store.outbox_mark()), (&Dialog::None, 1, waiting), "the bill stays, nothing is saved");
+        }
+        // the store says no to the one below zero whatever the screen did
+        t.bill.lines[0].qty = 300;
+        (t.bill.lines[0].rate, t.bill.discount) = (1_005, 302);
+        let (now, bill) = (t.clock.now(), t.bill.clone());
+        for pays in [vec![], vec![(Method::Cash, 0)], vec![(Method::Cash, -1)]] {
+            assert_eq!(t.store.save_bill(now, bill.clone(), pays, 0), Err(StoreError::Payments));
+        }
+        // a smaller discount, and it goes on
+        t.bill.discount = 301;
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::Pay);
+    }
+
+    #[test]
+    fn a_walk_in_gets_cash_and_nothing_else() {
+        let mut t = signed_in();
+        sold_then_return_mode(&mut t, "2*sugar 1");
+        for (key, why) in [("2", Msg::RefundNotYet), ("3", Msg::RefundNotYet), ("4", Msg::CreditRefundNeedsCustomer)] {
+            alt(&mut t, key);
+            assert_eq!((t.r_method, t.msg.0), (Method::Cash, why), "Alt {key}");
+        }
+        alt(&mut t, "1");
+        assert_eq!((t.r_method, t.msg.0), (Method::Cash, Msg::None));
+        let (bill, now) = (t.r_bill.clone().unwrap().id, t.clock.now());
+        // the store says no as well, whatever the screen did, and writes nothing
+        let waiting = t.store.outbox_mark();
+        for (m, why) in [(Method::Upi, Shut::NotYet), (Method::Card, Shut::NotYet), (Method::Credit, Shut::NeedsCustomer)] {
+            assert_eq!(t.store.save_return(now, &bill, &[MILLI], m), Err(StoreError::RefundWay(why)));
+        }
+        assert_eq!((t.store.returned_qty(&bill), t.store.outbox_mark()), (vec![0], waiting));
+        typ(&mut t, "1");
+        pay_out(&mut t);
+        assert_eq!(t.last_return.as_ref().map(|r| r.method), Some(Method::Cash));
+    }
+
+    #[test]
+    fn a_named_customer_gets_credit_and_the_drawer_stays_shut() {
+        let mut t = signed_in();
+        let id = t.store.customers("")[0].id;
+        typ(&mut t, "2*sugar 1");
+        press(&mut t, Key::Enter);
+        t.bill.customer_id = Some(id);
+        pay_cash_exact(&mut t);
+        let before = t.expected_cash();
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.r_method), (Dialog::Return, Method::Credit), "chosen at once");
+        for key in ["1", "2", "3"] {
+            alt(&mut t, key);
+            assert_eq!((t.r_method, t.msg.0), (Method::Credit, Msg::RefundFromTheWebApp), "Alt {key}");
+        }
+        let (bill, now) = (t.r_bill.clone().unwrap().id, t.clock.now());
+        for m in [Method::Cash, Method::Upi, Method::Card] {
+            assert_eq!(t.store.save_return(now, &bill, &[MILLI], m), Err(StoreError::RefundWay(Shut::FromTheWebApp)));
+        }
+        assert_eq!(t.store.returned_qty(&bill), vec![0]);
+        typ(&mut t, "1");
+        assert!(!t.r_will_kick());
+        pay_out(&mut t);
+        assert_eq!(t.last_return.as_ref().map(|r| r.method), Some(Method::Credit));
+        assert!(!t.r_kicked);
+        assert_eq!(t.expected_cash(), before, "no cash left the drawer");
     }
 
     #[test]

@@ -189,6 +189,23 @@ fn every_saved_design_prints() {
     assert_eq!(models, Model::ALL.map(Model::id), "the web has other models now");
 }
 
+/// The colour of the bold design goes to the edges of the paper, where most printers cannot print; the
+/// others keep away from it.
+#[test]
+fn the_bold_design_is_told_for_a_printer_with_margins() {
+    use bookledger_print::pages::{cut, Picture, Reach};
+    let inv = invoice(&cases()[0]["data"]);
+    // 4.2 mm on each side at 100 dots an inch
+    let reach = Reach { dpi: (100, 100), left: 17, top: 17, width: 827 - 34, height: 1169 - 34 };
+    for model in Model::ALL {
+        let made = pdf(&inv, model).unwrap();
+        let (width, height, dots) = made.draw(0, 100).unwrap();
+        let c = cut(0, &Picture { width, height, dots }, made.size(0).unwrap(), &reach);
+        println!("{}: {}", model.id(), c.map_or("nothing cut".into(), |c| c.to_string()));
+        assert_eq!(c.is_some(), model == Model::Bold, "{}", model.id());
+    }
+}
+
 /// Told, not judged: machines differ.
 #[test]
 fn how_long_one_takes() {
