@@ -2,10 +2,11 @@ CREATE OR REPLACE FUNCTION public.get_pl_ranged(p_tenant_id uuid, p_from date, p
  RETURNS TABLE(revenue_net numeric, output_gst numeric, cogs numeric, returns_total numeric, expenses numeric, gross_profit numeric, net_profit numeric)
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 DECLARE v_tax_mode text;
 BEGIN
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
   SELECT COALESCE(tax_mode,'EXCLUSIVE') INTO v_tax_mode
@@ -51,6 +52,8 @@ BEGIN
       -- return. Same rows excluded on both surfaces.
       WHERE r.tenant_id = p_tenant_id AND r.deleted_at IS NULL
         AND r.date::date BETWEEN p_from AND p_to
+        -- 20270167: a voided bill's return goes with the bill, as in the GL.
+        AND NOT (r.sale_id IS NOT NULL AND public.sale_void_for_books(p_tenant_id, r.sale_id))
     ) rg
   ),
   exp AS (

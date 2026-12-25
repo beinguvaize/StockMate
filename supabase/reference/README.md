@@ -46,11 +46,23 @@ migration that changes one of these functions goes live, change the file and its
 MANIFEST entry with it.
 
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
-on: the twenty older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
+on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
 in the `RULES-*.md` files are those of the older bodies too.
 
 Derived the same day from the migrations on main, and NOT YET COMPARED WITH PRODUCTION
 (`prosrc_checked: false`): `adjust_inventory_atomic`, `edit_purchase`, `edit_purchase_bill`,
 `edit_sale`, `process_purchase`, `process_purchase_return`, `process_sales_return`,
-`reverse_sales_return`, `unvoid_sale`, `void_sale`. Until somebody has compared the md5 of
+`reverse_sales_return`, `unvoid_sale`, `void_sale`; and, later the same day, `current_tenant_id`,
+`delete_supplier_payment`, `edit_supplier_payment`, `get_account_balances`, `get_pl_ranged`,
+`get_supplier_owed`, `gl_post_client_payments`, `gl_post_purchase_row`, `gl_post_purchases`,
+`gl_post_sales`, `gl_post_sales_returns`, `gl_post_supplier_payment_row`, `is_global_admin`,
+`offset_supplier_credit_note`, `post_client_payment_to_ledger`, `post_purchase_to_ledger`,
+`post_sale_to_ledger`, `reconcile_purchase_money`, `sale_gst_amount`, `sales_return_gst_amount`,
+`settle_purchase_payment`, `settle_supplier_payment`, `soft_delete_row`, and six helpers those
+bodies call (`build_schema.py`, `LATER`). Until somebody has compared the md5 of
 `prosrc`, `ref` does not check them.
+
+Five files marked `prosrc_checked: true` differ from the last migration on main and were left
+alone until production is read again: `_client_balance` (20270187, refunds) in its body;
+`_fifo_replay_client_payments`, `_recalc_outstanding_for_client`, `_trg_payments_recalc_outstanding`
+and `sync_product_stock_sum` only in the line `SET search_path TO 'public'` (20270205).
