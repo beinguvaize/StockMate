@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { lookupIds } from '../lib/tillBills';
+import { billsWithoutNumber, lookupIds, withBillNos } from '../lib/tillBills';
 import { usePageRead } from './usePageRead';
 
 /**
@@ -119,6 +119,7 @@ const byKey = (rows, key) => Object.fromEntries((rows || []).map((r) => [String(
  */
 export async function readTillLookups(tenantId, items, client = supabase) {
   const ids = lookupIds(items);
+  const noNumber = billsWithoutNumber(items);
   const read = async (ok, q) => {
     if (!ok) return [];
     try {
@@ -127,11 +128,12 @@ export async function readTillLookups(tenantId, items, client = supabase) {
       return data || [];
     } catch (err) { console.error('[till] lookup threw:', err?.message || err); return []; }
   };
-  const [products, clients, sales, shifts] = await Promise.all([
+  const [products, clients, sales, shifts, bills] = await Promise.all([
     read(ids.products.length, () => client.from('products').select('id,name').eq('tenant_id', tenantId).in('id', ids.products)),
     read(ids.clients.length, () => client.from('clients').select('id,name').eq('tenant_id', tenantId).in('id', ids.clients)),
     read(ids.sales.length, () => client.from('till_sales').select('sale_id,cashier_id,server_total,client_total,offline,billed_at').eq('tenant_id', tenantId).in('sale_id', ids.sales)),
     read(ids.shifts.length, () => client.from('till_shift_sessions').select('id,cashier_id,opened_at,closed_at,opening_cash,bills_on_till,bills_on_server,provisional').eq('tenant_id', tenantId).in('id', ids.shifts)),
+    read(noNumber.length, () => client.from('sales').select('id,bill_no').eq('tenant_id', tenantId).in('id', noNumber)),
   ]);
   const userIds = new Set(ids.users);
   for (const r of sales) if (r.cashier_id) userIds.add(String(r.cashier_id));
@@ -139,7 +141,7 @@ export async function readTillLookups(tenantId, items, client = supabase) {
   const users = await read(userIds.size, () => client.from('users').select('id,name').eq('tenant_id', tenantId).in('id', [...userIds]));
   return {
     products: nameMap(products), clients: nameMap(clients), users: nameMap(users),
-    tillSales: byKey(sales, 'sale_id'), shifts: byKey(shifts, 'id'),
+    tillSales: byKey(sales, 'sale_id'), shifts: byKey(shifts, 'id'), billNos: nameMap(bills, 'id', 'bill_no'),
   };
 }
 
@@ -157,7 +159,7 @@ export async function readTillBills(tenantId, { done = false } = {}, client = su
   const refusedOpen = Number(list.data?.refused_open) || 0;
   const lookups = await readTillLookups(tenantId, items, client);
   return {
-    items,
+    items: withBillNos(items, lookups.billNos),
     counts: {
       open: openCount, refused: refusedOpen, flagged: Math.max(0, openCount - refusedOpen),
       done: dealt.error ? null : (dealt.count ?? null),

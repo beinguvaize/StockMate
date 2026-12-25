@@ -16,7 +16,7 @@ import * as core from './pkg/bookledger_core_wasm.js';
  * The core does not have the rule of 20270294 yet (a discounted bill without
  * GST): those returns are passed over here, and the web's own refund is held
  * against the server's instead. Their answers, with every other, were recorded
- * on a local database of all the repo's migrations.
+ * on a local database of all the repo's migrations (20270295 included).
  */
 const cases = serverReturns();
 const rows = (s) => s.split(';').map((r) => r.split(',').map(Number));

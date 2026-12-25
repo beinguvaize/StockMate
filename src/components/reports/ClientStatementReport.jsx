@@ -35,7 +35,7 @@ const side = (balance) => (balance >= 0.005 ? ' Dr' : balance <= -0.005 ? ' Cr' 
 
 // The header and every row share one set of columns. On paper they are narrower,
 // so that all six fit an A4 page upright.
-const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[84px_76px_1fr_96px_96px_116px] print:gap-2 print:px-2';
+const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[78px_74px_1fr_104px_104px_126px] print:gap-2 print:px-2';
 
 const ClientStatementReport = () => {
   const [preset, setPreset]       = useState('TODAY');
@@ -48,8 +48,10 @@ const ClientStatementReport = () => {
 
   // Everything of the chosen client and of no other, of every date: a change of
   // period reads nothing again.
-  const mine = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
-  const bought = useMemo(() => ({ shopId: clientId || 'none' }), [clientId]);
+  // "Change" keeps the last one's until another is chosen: nobody has no rows to read.
+  const [readFor, setReadFor] = useState('');
+  const mine = useMemo(() => ({ client_id: readFor || 'none' }), [readFor]);
+  const bought = useMemo(() => ({ shopId: readFor || 'none' }), [readFor]);
 
   // Data fetching
   const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
@@ -60,7 +62,7 @@ const ClientStatementReport = () => {
   const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', filters: mine, nullFilters: LIVE });
 
   // The cash book's rows of those bills: they say on which day money came in.
-  const { currentTenantId } = useTenant();
+  const { currentTenantId, businessProfile } = useTenant();
   const [taken, setTaken] = useState({ of: null, rows: [], error: null });
   useEffect(() => {
     if (!clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
@@ -127,6 +129,13 @@ const ClientStatementReport = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statementRead, allRows, range]);
 
+  // On paper the shop heads the sheet, with the words of the account statement's.
+  const shopName = businessProfile?.businessName || businessProfile?.name || '';
+  const shopGst = businessProfile?.gst_no || businessProfile?.gstin || '';
+
+  const closing = `${formatCurrency(Math.abs(win.closing))}${side(win.closing)}`;
+  const closingTone = side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text';
+
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
     const rows = [
@@ -143,6 +152,12 @@ const ClientStatementReport = () => {
 
   return (
     <div className="client-statement-print space-y-4 pb-16 print:pb-0">
+      {selectedClient && !failed && !loading && (
+        <div data-paper-head className="hidden print:block border-b border-line pb-2">
+          <div className="text-base font-semibold text-ink">{shopName}</div>
+          <div className="text-xs text-ink-2">{[shopGst && `GSTIN ${shopGst}`, 'Statement of account'].filter(Boolean).join(' · ')}</div>
+        </div>
+      )}
       <ReportHeader error={failed} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
@@ -180,7 +195,7 @@ const ClientStatementReport = () => {
               : filteredClients.length === 0
               ? <div className="p-4 text-xs text-body">No clients match "{search}"</div>
               : filteredClients.map(c => (
-                <button key={c.id} onClick={() => { setClientId(c.id); setSearch(''); }}
+                <button key={c.id} onClick={() => { setClientId(c.id); setReadFor(c.id); setSearch(''); }}
                   className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-tile/60 transition-colors text-left border-b border-line last:border-0 ${clientId === c.id ? 'bg-accent-signature/5' : ''}`}>
                   <div className="w-8 h-8 rounded-full bg-accent-signature/10 flex items-center justify-center shrink-0">
                     <span className="text-[11.5px] font-semibold text-amber-text">{(c.name?.[0] || '?').toUpperCase()}</span>
@@ -220,11 +235,11 @@ const ClientStatementReport = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <KPI label="Total Billed"    loading={loading} value={formatCurrency(win.debit)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
             <KPI label="Total Paid"      loading={loading} value={formatCurrency(win.credit)} sub={receivedNote || undefined}      icon={DollarSign}   color="#10b981" />
-            <KPI label="Outstanding"     loading={loading} value={formatCurrency(win.closing)}  icon={Clock}        color="#ef4444" />
+            <KPI label="Outstanding"     loading={loading} value={`${formatCurrency(Math.abs(win.closing))}${win.closing <= -0.005 ? ' Cr' : ''}`}  icon={Clock}        color="#ef4444" />
           </div>
 
           {/* Ledger Table */}
-          <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible">
+          <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible print:rounded-none">
             <div className="px-4 pt-3.5 pb-3 border-b border-line flex items-center justify-between">
               <SectionHead title={`${selectedClient.name} — Ledger`} sub={loading ? 'Reading the account' : `${win.inRange.length} entries`} />
             </div>
@@ -240,40 +255,53 @@ const ClientStatementReport = () => {
                 {/* Small screens scroll the table sideways; on paper it fits the page as before. */}
                 <div role="region" aria-label="Statement entries" tabIndex={0}
                   className="overflow-x-auto focus-visible:-outline-offset-2! print:overflow-visible print:outline-none!">
-                <div className="min-w-[770px] print:min-w-0">
+                {/* On paper this is a table with one cell, so its heading comes again on every page. */}
+                <div className="min-w-[770px] print:min-w-0 print:table print:w-full">
                 {/* Table header */}
+                <div className="print:table-header-group print:break-inside-avoid">
                 <div className={`${COLS} py-2 bg-tile border-b border-line`}>
                   {['Date','Type','Reference','Debit','Credit','Balance'].map(h => (
                     <span key={h} className="font-tight text-[12px] font-semibold text-mute">{h}</span>
                   ))}
                 </div>
-                {ledgerRows.map((row) => {
+                </div>
+                <div className="print:table-row-group">
+                {ledgerRows.map((row, i) => {
                   const ts = TYPE_STYLE[row.type];
                   return (
-                    <div key={row.id} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
+                    // On paper the closing balance hangs on the last row, so it never stands alone on
+                    // a page. Its words come from the style: the page itself has them once, below.
+                    <div key={row.id} className="print:break-inside-avoid">
+                    <div className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
                       <span className="text-xs font-semibold text-ink-2 tabular-nums">{row.date}</span>
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold w-fit ${ts.bg} ${ts.text}`}>{ts.label}</span>
                       <span className="text-xs font-semibold text-ink break-words tabular-nums">{row.description}</span>
-                      <span className={`text-xs font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
+                      <span className={`text-xs print:text-[10.5px] font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
                         {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                       </span>
-                      <span className={`text-xs font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : 'text-body'}`}>
+                      <span className={`text-xs print:text-[10.5px] font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : 'text-body'}`}>
                         {row.credit > 0 ? formatCurrency(row.credit) : '—'}
                       </span>
-                      <span className={`text-xs font-semibold tabular-nums ${{ ' Dr': 'text-bad-text', ' Cr': 'text-good-text' }[side(row.balance)] || 'text-body'}`}>
+                      <span className={`text-xs print:text-[10.5px] print:whitespace-nowrap font-semibold tabular-nums ${{ ' Dr': 'text-bad-text', ' Cr': 'text-good-text' }[side(row.balance)] || 'text-body'}`}>
                         {formatCurrency(Math.abs(row.balance))}{side(row.balance)}
                       </span>
+                    </div>
+                    {i === ledgerRows.length - 1 && (
+                      <div aria-hidden="true" data-paper-closing className="hidden print:flex justify-end gap-8 px-4 py-3.5 border-t border-line bg-tile/30">
+                        <span data-t="Closing Balance" className="before:content-[attr(data-t)] text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]" />
+                        <span data-t={closing} className={`before:content-[attr(data-t)] text-sm font-semibold tabular-nums ${closingTone}`} />
+                      </div>
+                    )}
                     </div>
                   );
                 })}
                 </div>
                 </div>
+                </div>
                 {/* Closing balance */}
-                <div className="flex justify-end gap-8 px-4 py-3.5 print:break-inside-avoid border-t border-line bg-tile/30">
+                <div className="flex justify-end gap-8 px-4 py-3.5 print:hidden border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
-                  <span className={`text-sm font-semibold tabular-nums ${side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text'}`}>
-                    {formatCurrency(Math.abs(win.closing))}{side(win.closing)}
-                  </span>
+                  <span className={`text-sm font-semibold tabular-nums ${closingTone}`}>{closing}</span>
                 </div>
               </div>
             )}
