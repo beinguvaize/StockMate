@@ -10,7 +10,7 @@ on:
       - 'desktop-rs/page/**'
       - 'desktop-rs/export/**'
       - 'desktop-rs/core/src/money.rs'
-      - 'desktop-rs/print/fonts/**'
+      - 'desktop-rs/print/**'
       - 'desktop-rs/Cargo.lock'
       - 'src/lib/printSettings.js'
       - '.github/workflows/rust-page.yml'
@@ -44,11 +44,21 @@ jobs:
           New-Item -ItemType Directory -Force $env:PAGE_OUT | Out-Null
           cargo test --release --locked -p bookledger-page -- --nocapture
 
+      # A real printer driver of Windows, one that writes a file: read back and laid over our drawing.
+      - name: Pages through a Windows printer driver
+        run: |
+          if (-not (Get-Printer -Name "Microsoft Print to PDF" -ErrorAction SilentlyContinue)) {
+            Enable-WindowsOptionalFeature -Online -NoRestart -FeatureName Printing-PrintToPDFServices-Features | Out-Null
+          }
+          Get-Printer | Format-Table Name, DriverName, PortName -AutoSize
+          cargo test --release --locked -p bookledger-page --test printed -- --include-ignored --nocapture --test-threads=1
+
       - name: Files for Excel and Tally
         run: cargo test --release --locked -p bookledger-export -- --nocapture
 
-      # Made-up sample data only.
+      # Made-up sample data only. Also when a test failed: then one wants to see them.
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: invoice-pdfs
           path: pdfs
