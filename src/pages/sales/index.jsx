@@ -620,12 +620,18 @@ const SalesPage = () => {
                   saleId: convertSale.id,
                   form,
                   kept: convertKept,
-                  addCustomer: async () => {
+                  newId: () => generateRef('CLI'),
+                  wasDeleted: async (id) => {
+                    const { data } = await supabase.from('clients').select('deleted_at').eq('id', id).maybeSingle();
+                    return !!data?.deleted_at;
+                  },
+                  addCustomer: async (id) => {
+                    let error;
                     try {
-                      const { data: ins, error: insErr } = withStatus(await supabase
+                      ({ error } = withStatus(await supabase
                         .from('clients')
                         .insert({
-                          id:                  generateRef('CLI'),
+                          id,
                           tenant_id:           currentTenantId,
                           name:                form.name,
                           phone:               form.phone || null,
@@ -634,33 +640,13 @@ const SalesPage = () => {
                           gstin:               form.gstin,
                           state:               form.place_of_supply || null,
                           outstanding_balance: 0,
-                        })
-                        .select('id')
-                        .maybeSingle());
-                      if (!insErr) return ins?.id || null;
-                      // eslint-disable-next-line no-console
-                      console.warn('[convert] client auto-create failed (non-fatal)', insErr);
-                    } catch (cerr) {
-                      // eslint-disable-next-line no-console
-                      console.warn('[convert] client insert threw (non-fatal)', cerr);
-                    }
-                    return null;
-                  },
-                  removeCustomer: async (id) => {
-                    const { data: gone, error } = withStatus(await supabase
-                      .from('clients')
-                      .update({ deleted_at: new Date().toISOString() })
-                      .eq('id', id)
-                      .eq('tenant_id', currentTenantId)
-                      .select('id')
-                      .maybeSingle());
-                    return error || (gone ? null : new Error('No customer was changed.'));
-                  },
-                  onLeftBehind: (error) => {
+                        })));
+                    } catch (e) { error = e; }
                     // eslint-disable-next-line no-console
-                    console.error('[convert] the customer added for a refused invoice stays', error);
-                    addNotification?.(`${form.name} was added to your customers, but not used on an invoice. Delete them in Clients if you do not need them.`, 'warning');
+                    if (error) console.warn('[convert] client auto-create failed (non-fatal)', error);
+                    return error || null;
                   },
+                  onLeftBehind: () => addNotification?.(`${form.name} was added to your customers, but is not on a GST invoice. Delete them in Clients if you do not need them.`, 'warning'),
                   convert: (clientId) => convertSaleToInvoice(convertSale.id, {
                     client_id:        clientId,
                     client_name:      form.name,
