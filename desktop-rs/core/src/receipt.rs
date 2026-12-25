@@ -403,7 +403,8 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
                 }
             }
             let names: Vec<&str> = methods.iter().map(|m| w.method(*m)).collect();
-            fill(&w.pay, &names.join(" + "))
+            // a free bill has no payment
+            if names.is_empty() { String::new() } else { fill(&w.pay, &names.join(" + ")) }
         }
         DocKind::Return { method, .. } => fill(&w.refund_by, w.method(*method)),
     };
@@ -910,6 +911,20 @@ mod tests {
         r.discount = 0;
         let t: Vec<String> = lines_of(&r, 48).into_iter().map(|l| l.text).collect();
         assert!(!t.iter().any(|l| l.starts_with("Discount")));
+    }
+
+    #[test]
+    fn a_free_bill_prints_0_00_and_no_way_of_paying() {
+        let mut r = sample(DocKind::Sale, TaxMode::Inclusive);
+        (r.discount, r.total, r.tax, r.change) = (r.gross, 0, 0, 0);
+        r.payments = vec![];
+        for cols in [32, 48] {
+            let t: Vec<String> = lines_of(&r, cols).into_iter().map(|l| l.text).collect();
+            assert!(t.iter().any(|l| l.starts_with("TOTAL") && l.ends_with("Rs.0.00")), "{t:?}");
+            for none in ["Pay:", "Paid", "Balance due", "Cash received", "Change returned", "Incl. GST"] {
+                assert!(!t.iter().any(|l| l.contains(none)), "{none}: {t:?}");
+            }
+        }
     }
 
     #[test]
