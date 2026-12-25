@@ -1013,7 +1013,7 @@ fn refusal(code: &str) -> i32 {
         "TILL_DEVICE_UNKNOWN" => 2,
         "TILL_CUSTOMER_UNKNOWN" => 3,
         "TILL_PRODUCT_UNKNOWN" => 4,
-        "TILL_BILL_SERIES_MISMATCH" | "BILL_NO_INVALID" => 5,
+        "TILL_BILL_SERIES_MISMATCH" | "BILL_NO_INVALID" | "BILL_NO_UNKNOWN_SERIES" => 5,
         "TILL_SALE_UNKNOWN" => 6,
         "TILL_RETURN_TOO_MANY" => 7,
         "TILL_RETURN_ON_VOID" => 8,
