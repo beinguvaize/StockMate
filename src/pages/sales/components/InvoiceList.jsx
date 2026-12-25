@@ -23,6 +23,7 @@ import { rankTopSelling } from '../../../lib/topSelling';
 import { countsAsSale } from '../../../lib/daySales';
 import { ymdOf } from '../../../lib/dashboardFigures';
 import { voidedMeanwhile } from '../../../lib/documentLedger';
+import { billShortfall } from '../../../lib/paymentShortfall';
 import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
 
@@ -312,8 +313,10 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
-    const { error } = await onSettle(detailSale.id, amt);
+    const { error, answer } = await onSettle(detailSale.id, amt);
     if (error) return alert('Settle failed: ' + error.message);
+    const short = billShortfall(answer, amt, { paid: detailSale.paidAmount, total: detailSale.totalAmount });
+    if (short) alert(short);
     setSettleInput('');
     setDetailSale(null);
   };

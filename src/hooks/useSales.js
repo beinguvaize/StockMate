@@ -226,14 +226,15 @@ export const useSales = (tenantId, { lean = false } = {}) => {
      // same amount after an error resends the same id, and the server records
      // it once even if the first try had landed.
      // A bill still in the outbox is uploaded first (afterBill).
-     const { error } = await afterBill(saleId, 'settle_sale_payment',
+     const { data: answer, error } = await afterBill(saleId, 'settle_sale_payment',
        () => sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId }));
      if (!error) {
        const clientId = clientOfSale(saleId);
        const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];
        await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, clientIds: [clientId] });
      }
-     return { error };
+     // The server may record less than was sent: the page reads `answer`.
+     return { error, answer };
   };
 
   return { 
@@ -782,7 +783,7 @@ export const useSales = (tenantId, { lean = false } = {}) => {
       // them too).
       const ids = [...new Set([out.plan.saleId, ...creditBillsOf(clientId)])];
       await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, invoiceIds: [invoice.id], clientIds: [clientId] });
-      return { success: true };
+      return { success: true, answer: out.data };
     },
   };
 };
