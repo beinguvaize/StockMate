@@ -187,7 +187,7 @@ fn refused(r: Reply) -> AuthError {
         Reply::Http(s, b) if s == 429 || s >= 500 => AuthError::Transport(format!("HTTP {s}: {}", reason(&b))),
         Reply::Http(s, b) => {
             let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
-            let code = v["error_code"].as_str().unwrap_or("");
+            let code = v["error_code"].as_str().or(v["code"].as_str()).unwrap_or("");
             let why = reason(&b);
             // older servers give only the words
             if code == "invalid_credentials" || (code.is_empty() && s == 400 && why == "Invalid login credentials") {
@@ -335,6 +335,8 @@ mod sign_in_words {
         assert_eq!(SignInNo::of(&refused(Reply::Lost("timed out".into()))), SignInNo::NoAnswer);
         assert_eq!(SignInNo::of(&AuthError::Store("full".into())), SignInNo::NotKept);
         assert_eq!(SignInNo::of(&AuthError::Revoked("HTTP 400: gone".into())), SignInNo::Ended);
+        assert_eq!(http(400, r#"{"code":"email_not_confirmed","message":"Email not confirmed"}"#), SignInNo::NotConfirmed);
+        assert_eq!(http(400, r#"{"code":"invalid_credentials","message":"Invalid login credentials"}"#), SignInNo::Wrong);
         // the reason itself is kept
         assert_eq!(refused(Reply::Http(422, r#"{"error_code":"new","msg":"words"}"#.into())).to_string(), "sign-in refused: HTTP 422: words (new)");
     }
