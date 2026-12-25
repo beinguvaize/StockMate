@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /** The Dashboard's saved figures, list answers and business day, mounted for real. */
 const state = { localFirst: true };
-vi.mock('../lib/supabase', () => ({ supabase: {} }));
+const server = { answer: null };
+vi.mock('../lib/supabase', () => ({ supabase: { rpc: async () => server.answer } }));
 vi.mock('./usePageRead', () => ({ usePageRead: () => {} }));
 vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => false }));
 vi.mock('../lib/offline/mode', () => ({ localFirstEnabled: () => state.localFirst }));
@@ -12,7 +13,7 @@ const { installMiniDom } = await import('../test/miniDom.js');
 const { readSavedFigure } = await import('../lib/dashboardSaved.js');
 const { listReadStarted } = await import('../lib/listAnswers.js');
 const { readLane } = await import('../lib/readLane.js');
-const { useSavedFigure, useListAnswer, useBusinessToday, LANDING_MS, ASK_MS } = await import('./useDashboardReads.js');
+const { useSavedFigure, useListAnswer, useBusinessToday, useDashboardBalances, LANDING_MS, ASK_MS } = await import('./useDashboardReads.js');
 
 let dom; let root; let act; let out;
 const mount = async (use) => {
@@ -44,6 +45,30 @@ it('a figure from 10:00 mounted again at 14:00 is still saved as 10:00', async (
   expect(readSavedFigure('u1', 'A', 'kpis', 'd').at).toBe(ten);
   await show({ fresh: null, at: null });
   expect(out).toEqual({ value: { today_sales: 5 }, at: ten });
+});
+
+describe('why Cash balance and You owe could not be read', () => {
+  const lost = { message: 'TypeError: Failed to fetch', details: 'TypeError: Failed to fetch\n    at window.fetch (index-abc.js:1:2)', hint: '', code: '' };
+  it.each([
+    ['no internet', false, lost, 'no internet connection'],
+    ['no answer', true, lost, 'the server did not answer'],
+    ['no answer, Safari', true, { ...lost, message: 'TypeError: Load failed' }, 'the server did not answer'],
+    ['a gateway\'s page', true, { message: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n</html>' }, 'the server did not answer'],
+    ['a gateway\'s code', true, { message: 'error code: 521' }, 'the server did not answer'],
+    ['a gateway\'s time limit', true, { message: 'upstream request timeout' }, 'the server did not answer'],
+    ['an empty answer', true, { message: '' }, 'the server did not answer'],
+    ['an answer with nothing in it', true, {}, 'the server did not answer'],
+    ['refused with a code and no words', true, { message: '', code: '42501' }, 'the server gave no reason (42501)'],
+    ['refused: the server\'s own words', true, { message: 'permission denied', hint: 'Ask the owner' }, 'permission denied · Ask the owner'],
+  ])('%s', async (_n, onLine, error, words) => {
+    vi.stubGlobal('navigator', { onLine });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.answer = { data: null, error };
+    const show = await mount(() => useDashboardBalances('A', '2026-12-25'));
+    await show({}); await act(async () => {});
+    expect([out.owedError, out.cashError]).toEqual([words, words]);
+    expect(out.owed).toBe(null);
+  });
 });
 
 describe('has the server answered for this list', () => {

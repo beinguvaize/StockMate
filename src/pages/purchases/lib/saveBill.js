@@ -9,7 +9,7 @@
  *   'unsure'   no clear answer: may be saved
  *   'refused'  not saved
  */
-import { mayHaveCommitted } from '../../../lib/serverReach';
+import { mayHaveCommitted, withStatus } from '../../../lib/serverReach';
 import { sameIdOutcome } from '../../../lib/sameIdResend';
 import { withTimeLimit } from '../../../lib/writeOutcome';
 import { isCreditType } from '../../../lib/bills';
@@ -145,4 +145,18 @@ export async function saveLine(payload, { add, client }) {
   const there = await rowThere(client, payload.id);
   if (there) return { state: 'saved' };
   return { state: there === null ? 'unsure' : 'refused', error };
+}
+
+/**
+ * Put a line saved on its own into the bill it was added to. null, or why not.
+ * bill_id is a grouping column, not a figure: until it is written the line
+ * stands on the Purchases list under its own heading.
+ */
+export async function joinBill(client, { id, billId, tenantId }) {
+  try {
+    const { error, count } = withStatus(await withTimeLimit(client.from('purchases')
+      .update({ bill_id: billId }, { count: 'exact' }).eq('id', id).eq('tenant_id', tenantId)));
+    if (error) return new Error(error.message || String(error));
+    return count === 0 ? new Error('the line was not found on the server') : null;
+  } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
 }

@@ -19,9 +19,9 @@ import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
-import { classifyWrite, withStatus } from '../../lib/serverReach';
+import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { billPayloads, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
+import { billPayloads, joinBill, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -90,6 +90,7 @@ const PurchasesPage = () => {
   const [payDate, setPayDate]     = useState(() => todayISOInAppTZ());
   const [paySubmitting, setPaySubmitting] = useState(false);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
+  const [dupSent, setDupSent]       = useState(null); // its payload, while the server has not answered clearly
   const [detailId, setDetailId] = useState(null); // bill open in the side panel
   const [historyProduct, setHistoryProduct] = useState(null); // product whose price history is open
   // Credit terms, paid and due all come from src/lib/bills.js so this screen and
@@ -407,12 +408,16 @@ const PurchasesPage = () => {
     return { ok: failed === 0, lines: results };
   };
 
+  const closeDuplicate = () => { setDupTarget(null); setDupSent(null); };
   // Duplicate → create a brand-new purchase from a prefilled single form.
   const handleDuplicateSave = async (data) => {
     setAddLoading(true);
     const qty = Number(data.quantity);
     const total = Number(data.total_amount);
-    const { error } = await addPurchase({
+    // A Save without a clear answer may have booked it: the next one sends the
+    // same purchase with the same id, which the server cannot book twice.
+    const again = dupSent;
+    const payload = again || {
       id:                generateRef('PUR'),
       linked_product_id: data.linked_product_id,
       supplier_id:       data.supplier_id,
@@ -425,11 +430,20 @@ const PurchasesPage = () => {
       notes:             data.notes,
       userId:            currentUser?.id,
       locationId:        data.location_id || null,
-    });
+    };
+    const { supabase } = await import('../../lib/supabase');
+    const { state, error } = await saveLine(payload, { add: addPurchase, client: supabase });
     setAddLoading(false);
-    if (error) { addNotification('Duplicate failed: ' + error.message, 'error'); return; }
+    setDupSent(state === 'unsure' ? payload : null);
+    if (state !== 'saved') console.error('[purchase] duplicate not saved:', state, error);
+    if (state === 'unsure') {
+      refetchPurchases?.();
+      addNotification(`The purchase could not be confirmed (${error?.message || error}). It may have been saved. Press Save again: it is not booked twice. If you close this, check the Purchases list first.`, 'error', 0);
+      return;
+    }
+    if (state === 'refused') { addNotification('Duplicate failed: ' + (error?.message || error), 'error'); return; }
     addNotification('Purchase duplicated', 'success');
-    setDupTarget(null);
+    closeDuplicate();
   };
 
   // Bound each network step so a stalled request can't leave the form stuck
@@ -576,7 +590,48 @@ const PurchasesPage = () => {
           // How far the save got, so a failure says what is already in
           // the books instead of claiming nothing changed.
           let stage = 'bill';
+          // What the server said about each added line; the form keeps it for
+          // the next Save, so that no line is booked twice.
+          const learned = [];
           try {
+            // An earlier Save of this form may have booked an added line and
+            // lost the answer, or saved it without joining it to the bill.
+            // Those are settled first: the line is then one of the bill's
+            // lines, and edit_purchase_bill takes it with today's figures.
+            const billId = payload.billId;
+            const { supabase } = await import('../../lib/supabase');
+            const note = (l, r) => {
+              const at = learned.findIndex((x) => x.key === l.key);
+              if (at >= 0) learned.splice(at, 1);
+              learned.push({ key: l.key, ...r });
+            };
+            const join = async (l, sent) => {
+              const error = await joinBill(supabase, { id: sent.id, billId, tenantId: currentTenantId });
+              l.id = sent.id;
+              note(l, { state: error ? 'apart' : 'saved', payload: sent });
+              if (error) throw Object.assign(error, { stage: 'join' });
+            };
+            const send = async (l, sent, again) => {
+              const { state, error, queued } = await saveLine(sent, { add: addPurchase, client: supabase });
+              if (state === 'saved') {
+                if (queued) {
+                  l.id = sent.id;
+                  note(l, { state: 'apart', payload: sent });
+                  throw Object.assign(new Error('it is waiting on this computer to be sent'), { stage: 'join' });
+                }
+                await join(l, sent);
+                return true;
+              }
+              note(l, { state, payload: sent });
+              if (state === 'unsure') throw Object.assign(new Error(error?.message || String(error)), { stage: 'unsure' });
+              if (!again) throw error;
+              return false;     // the first try saved nothing: a new line again
+            };
+            for (const l of payload.lines) {
+              if (l.sent?.state === 'unsure') await send(l, l.sent.payload, true);
+              else if (l.sent?.state === 'apart') await join(l, l.sent.payload);
+            }
+
             // Lines split on whether they already exist. edit_purchase_bill
             // refuses an id it does not know -- deliberately, because a
             // partial payload used to orphan lines on the old header -- so
@@ -597,15 +652,10 @@ const PurchasesPage = () => {
             // Added lines, after the edit. Before it, they would be part of
             // the bill the RPC then checks its payload against, and it would
             // refuse the save for lines it had just been given.
-            const billId = payload.billId;
             const supplierName = suppliers.find(s2 => s2.id === payload.supplierId)?.name || '';
-            // The ids the added lines are saved under: the payment below
-            // goes to these, not to the form's id-less lines.
-            const addedIds = [];
             for (const l of newLines) {
-              const newId = generateRef('PUR');
-              const { error: addErr } = await addPurchase({
-                id: newId,
+              await send(l, {
+                id: generateRef('PUR'),
                 linked_product_id: l.linked_product_id,
                 supplier_id: payload.supplierId,
                 supplier_name: supplierName,
@@ -619,27 +669,7 @@ const PurchasesPage = () => {
                 userId: currentUser?.id,
                 taxParams: l.taxParams || undefined,
                 billGst: l.billGst || undefined,
-              });
-              if (addErr) throw addErr;
-              addedIds.push(newId);
-
-              // The one write not inside an RPC. process_purchase does the
-              // money -- stock, batch, ledger -- but knows nothing about
-              // bills, and the row's own trigger only joins a bill created
-              // in the last ten minutes, so an older bill would get a line
-              // of its own instead. bill_id is a grouping column, not a
-              // figure; if this fails the line still exists and is visible,
-              // just under its own heading, which is recoverable in a way
-              // that losing it would not be.
-              const { supabase } = await import('../../lib/supabase');
-              const { error: joinErr } = withStatus(await supabase.from('purchases')
-                .update({ bill_id: billId })
-                .eq('id', newId).eq('tenant_id', currentTenantId));
-              if (joinErr) {
-                addNotification(
-                  `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,
-                  'error');
-              }
+              }, false);
             }
 
             // A part payment is recorded AFTER the bill saves, and as a real
@@ -650,9 +680,9 @@ const PurchasesPage = () => {
             let payNote = '';
             if (payload.paidNow > 0) {
               stage = 'payment';
-              // Against the SAVED lines (kept ids, and the ids the added
-              // lines were just saved under), oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines, addedIds, payload.paidNow);
+              // Against the SAVED lines (an added line has its id by now),
+              // oldest line first.
+              const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines, [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr } = await payPurchase({
@@ -681,7 +711,14 @@ const PurchasesPage = () => {
             addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
             closeEdit();
           } catch (e) {
-            console.error('[purchases] bill edit failed at', stage, e);
+            console.error('[purchases] bill edit failed at', e?.stage || stage, e);
+            if (e?.stage) {
+              refetchPurchases?.();
+              addNotification(e.stage === 'join'
+                ? `An added line is saved, but it has not joined this bill yet (${e.message}). Press Save again on this page: it is not booked twice. If you leave now, the line stays on the Purchases list as its own bill.`
+                : `An added line could not be confirmed (${e.message}). It may have been saved. Press Save again on this page: it is not booked twice. If you leave now, check the Purchases list before adding it again.`, 'error', 0);
+              return { lines: learned };
+            }
             const f = classifyWrite(e, { noun: stage === 'bill' ? 'bill' : 'line' });
             if (f.maySaved) {
               // A dropped connection may have saved: never "nothing was
@@ -697,6 +734,7 @@ const PurchasesPage = () => {
               addNotification('The bill saved, but an added line was not: ' + f.detail, 'error', 0);
             }
           } finally { setBillSaving(false); }
+          return { lines: learned };
         }}
       />
       </div>
@@ -869,7 +907,7 @@ const PurchasesPage = () => {
       </Dialog>
 
       {/* Duplicate Purchase — prefilled single form, saves as new */}
-      <Dialog open={!!dupTarget} onClose={() => setDupTarget(null)} width={600} title="Duplicate Purchase"
+      <Dialog open={!!dupTarget} onClose={closeDuplicate} width={600} title="Duplicate Purchase"
         subtitle={dupTarget ? `Creates a new purchase from ${dupTarget.bill_no || voucherNo({ ...dupTarget, lines: [dupTarget] })}` : ''}>
         {dupTarget && (
           <PurchaseForm
@@ -878,7 +916,8 @@ const PurchasesPage = () => {
             purchases={purchases}
             onSave={handleDuplicateSave}
             loading={addLoading}
-            onCancel={() => setDupTarget(null)}
+            onCancel={closeDuplicate}
+            unconfirmed={!!dupSent}
             initialData={{ ...dupTarget, date: todayISOInAppTZ() }}
           />
         )}
