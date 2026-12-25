@@ -3,7 +3,7 @@
 DO $patch$
 BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.sales_return_refund_total(text,uuid,text,numeric)')) IS DISTINCT FROM '194399b196f7d7688afd23fc77d9e1d6' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.sales_return_refund_total(text,uuid,text,numeric)')) IS DISTINCT FROM '80124c04157ce90240843ada6c367234' THEN
     RAISE EXCEPTION 'undo of 20270295: sales_return_refund_total is not the body 20270295 leaves; nothing changed';
   END IF;
   EXECUTE $def$
@@ -53,6 +53,26 @@ $def$;
   DROP TRIGGER trg_sales_gst_mode_new ON public.sales;
   DROP TRIGGER trg_sales_gst_mode_edit ON public.sales;
   DROP FUNCTION public.tg_sales_gst_mode();
+  EXECUTE replace(replace(pg_get_functiondef('public._client_refund_insert(text,uuid,text,text,numeric,text,date,text,text,text)'::regprocedure),
+$a$    -- bill_keeps_gst_way (20270295): the screen sends its own figure of the return. The last
+    -- return of a bill settles a rounding on top: then what is booked is what is paid.
+    IF p_source = 'RETURN' AND v_amount <> v_value AND abs(v_amount - v_value) <= 1 THEN
+      SELECT ROUND(f.own, 2) INTO v_own
+        FROM public.sales_returns r,
+             public.sales_return_figures(r.id, p_tenant_id, r.sale_id,
+               (SELECT ROUND(sum(i.line_total), 2) FROM public.sales_return_items i
+                 WHERE i.return_id = r.id AND i.tenant_id = p_tenant_id AND i.deleted_at IS NULL)) f
+       WHERE r.id = p_return_id AND r.tenant_id = p_tenant_id;
+      IF (v_amount > v_value AND v_amount <= v_own) OR (v_client IS NULL AND v_amount = v_own) THEN
+        v_amount := v_value;
+      END IF;
+    END IF;
+$a$, ''),
+    E'  v_own     numeric;\n', '');
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public._client_refund_insert(text,uuid,text,text,numeric,text,date,text,text,text)')) IS DISTINCT FROM 'd995aed557425cddb6f0b1d50a6e1396' THEN
+    RAISE EXCEPTION 'undo of 20270295: _client_refund_insert did not come back as it was; nothing changed';
+  END IF;
+  DROP FUNCTION public.sales_return_figures(text, uuid, text, numeric);
   DROP FUNCTION public.sale_gst_way(text, uuid);
   ALTER TABLE public.sales DROP COLUMN gst_mode;
 END
