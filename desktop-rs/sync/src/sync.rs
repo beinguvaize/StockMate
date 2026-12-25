@@ -376,6 +376,10 @@ struct Worker {
     st: Arc<Mutex<SyncStatus>>,
     link: Link,
     status_done: bool,
+    /// See `link::apply_status`: its Ok(false).
+    gst_waits: bool,
+    /// The change of the shop's settings (`pull::SHOP_ROW_AT`) that the server was asked about.
+    asked_at: Option<String>,
     last_pull: Option<Instant>,
     shop: ShopCopy,
     last_shop: Option<Instant>,
@@ -427,6 +431,7 @@ impl Worker {
             s.ready = true;
             s.linked = linked;
         });
+        let asked_at = store.setting(pull::SHOP_ROW_AT); // the start asks anyway
         let key_backoff = Backoff { min: spec.knobs.backoff_min, max: spec.knobs.backoff_max, n: 0 };
         let mut w = Worker {
             link: Link { tenant_id: tenant, device_id: device },
@@ -436,6 +441,8 @@ impl Worker {
             auth,
             st,
             status_done: false,
+            gst_waits: false,
+            asked_at,
             last_pull: None,
             shop: ShopCopy::default(),
             last_shop: None,
@@ -684,7 +691,7 @@ impl Worker {
             self.last_shop = None;
             self.last_people = None;
         }
-        link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
+        self.gst_waits = !link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
         self.touch(status.server_time);
         Ok(())
     }
@@ -838,7 +845,7 @@ impl Worker {
                     s.pulls += 1;
                     s.pull_problem.clear();
                 });
-                Ok(())
+                self.look_at_shop_row(self.gst_waits).await
             }
             Err(PullError::Auth(w)) => {
                 self.auth.expire(&token).await;
@@ -849,9 +856,20 @@ impl Worker {
                 // Not a reason to stop sending: try again at the next pull.
                 self.last_pull = Some(Instant::now());
                 set(&self.st, |s| s.pull_problem = w.to_string());
-                Ok(())
+                self.look_at_shop_row(false).await // it is the first that is read
             }
         }
+    }
+
+    /// The shop's settings changed: its GST way may have, and that is `till_status`'s word.
+    async fn look_at_shop_row(&mut self, also: bool) -> Result<(), Burst> {
+        let at = self.store.setting(pull::SHOP_ROW_AT);
+        if also || at != self.asked_at {
+            self.asked_at = at;
+            self.status_done = false; // asked in the next round if it fails now
+            self.link().await?;
+        }
+        Ok(())
     }
 
     /// How long until the shop's copy goes on. Zero in the middle of it: the round begins again
