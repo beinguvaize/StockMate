@@ -559,3 +559,38 @@ export component ReturnConfirmDialog inherits DialogShell {
         }
     }
 }
+
+// The shop's GST setting changed under an open bill: the old and the new total before any money is
+// taken (dialog 17). Built like the question above. F5, not Enter: a barcode scanner sends Enter.
+export component NewGstDialog inherits DialogShell {
+    title: @tr("The shop's GST setting has changed");
+    subtitle: S.g-way == 0 ? @tr("GST is now in the price.") : S.g-way == 1 ? @tr("GST is now added to the price.") : @tr("Bills now have no GST.");
+    card-width: 540px;
+    must-answer: true;
+    Does {
+        icon: Icons.cash;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("This bill was {}. With the new prices it is {}.", S.g-old, S.g-new);
+        rest: @tr("It cannot be paid with the old prices.");
+    }
+    Does {
+        icon: Icons.box;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("Every item gets the price that the shop has for it now, also where a rate was typed by hand.");
+    }
+    if S.g-discount != "": Does {
+        icon: Icons.check;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("The discount stays {}.", S.g-discount);
+    }
+    if S.msg != 0: UiText { text: Words.msg(S.msg, S.msg-arg); color: Tok.red-text; font-size: 13px; wrap: word-wrap; }
+    DialogFooter {
+        Btn { text: @tr("Cancel the bill"); key: @tr("Del"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Del"); } }
+        Btn { text: @tr("Use the new prices"); key: "F5"; width: (parent.width - 8px) / 2; clicked => { S.press("F5"); } }
+    }
+}

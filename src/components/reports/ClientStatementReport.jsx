@@ -48,8 +48,10 @@ const ClientStatementReport = () => {
 
   // Everything of the chosen client and of no other, of every date: a change of
   // period reads nothing again.
-  const mine = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
-  const bought = useMemo(() => ({ shopId: clientId || 'none' }), [clientId]);
+  // "Change" keeps the last one's until another is chosen: nobody has no rows to read.
+  const [readFor, setReadFor] = useState('');
+  const mine = useMemo(() => ({ client_id: readFor || 'none' }), [readFor]);
+  const bought = useMemo(() => ({ shopId: readFor || 'none' }), [readFor]);
 
   // Data fetching
   const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
@@ -180,7 +182,7 @@ const ClientStatementReport = () => {
               : filteredClients.length === 0
               ? <div className="p-4 text-xs text-body">No clients match "{search}"</div>
               : filteredClients.map(c => (
-                <button key={c.id} onClick={() => { setClientId(c.id); setSearch(''); }}
+                <button key={c.id} onClick={() => { setClientId(c.id); setReadFor(c.id); setSearch(''); }}
                   className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-tile/60 transition-colors text-left border-b border-line last:border-0 ${clientId === c.id ? 'bg-accent-signature/5' : ''}`}>
                   <div className="w-8 h-8 rounded-full bg-accent-signature/10 flex items-center justify-center shrink-0">
                     <span className="text-[11.5px] font-semibold text-amber-text">{(c.name?.[0] || '?').toUpperCase()}</span>
@@ -220,7 +222,7 @@ const ClientStatementReport = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <KPI label="Total Billed"    loading={loading} value={formatCurrency(win.debit)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
             <KPI label="Total Paid"      loading={loading} value={formatCurrency(win.credit)} sub={receivedNote || undefined}      icon={DollarSign}   color="#10b981" />
-            <KPI label="Outstanding"     loading={loading} value={formatCurrency(win.closing)}  icon={Clock}        color="#ef4444" />
+            <KPI label="Outstanding"     loading={loading} value={`${formatCurrency(Math.abs(win.closing))}${win.closing <= -0.005 ? ' Cr' : ''}`}  icon={Clock}        color="#ef4444" />
           </div>
 
           {/* Ledger Table */}
