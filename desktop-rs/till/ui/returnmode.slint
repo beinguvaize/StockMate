@@ -39,11 +39,12 @@ global RCol {
     out property <length> refund: 100px;
 }
 
-// "Give back as" tile: name and key; off (Keep as credit without a customer) says why.
+// "Give back as" tile: name and key; one that is off says why.
 component MoneyTile inherits Rectangle {
     in property <int> method;
     in property <bool> on;
-    in property <bool> off;
+    property <int> shut: S.r-shut[root.method];
+    property <bool> off: shut != 0;
     height: 44px;
     border-radius: Tok.r-input;
     border-width: on ? 2px : 1px;
@@ -58,7 +59,7 @@ component MoneyTile inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             TightText { text: root.method == 3 ? @tr("Keep as credit") : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
-            if root.off: UiText { text: @tr("needs a customer"); font-size: 11px; color: Tok.mute; }
+            if root.off: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
         }
         VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
     }
@@ -295,7 +296,7 @@ component MoneyRail inherits Pane {
             HorizontalLayout {
                 spacing: 8px;
                 MoneyTile { method: 2; on: S.r-method == 2; }
-                MoneyTile { method: 3; on: S.r-method == 3; off: !S.r-has-customer; }
+                MoneyTile { method: 3; on: S.r-method == 3; }
             }
         }
         // the cash drawer: expected now -> after this pay-out
