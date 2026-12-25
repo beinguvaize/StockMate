@@ -1339,6 +1339,34 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     );
   }
 
+  /// A saved item whose expiry date is not: the date alone can still change.
+  Widget _openExpiry(_PurchaseLine line) => Padding(
+        padding: const EdgeInsets.only(top: 6, left: 12, right: 12),
+        child: Row(children: [
+          Expanded(
+            child: Text('Expiry ${_fmt(line.expiryDate!)} is not saved',
+                style: Bl.inter(12, w: FontWeight.w600, c: Bl.amberDeep)),
+          ),
+          BlTap(
+            onTap: () async {
+              final d = await _pickExpiryDate(context, line.expiryDate);
+              if (d != null && mounted) setState(() => line.expiryDate = d);
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text('Change date', style: Bl.tight(12.5, w: FontWeight.w600)),
+            ),
+          ),
+          BlTap(
+            onTap: () => setState(() => line.expiryDate = null),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text('Remove date', style: Bl.tight(12.5, w: FontWeight.w600)),
+            ),
+          ),
+        ]),
+      );
+
   /// [child], not to be changed while [locked].
   Widget _held(bool locked, Widget child) => locked
       ? ExcludeFocus(child: IgnorePointer(child: Opacity(opacity: .55, child: child)))
@@ -1364,6 +1392,8 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       // network and falls back to the local queue on transient failure.
       final svc = ref.read(syncServiceProvider);
       int queuedCount = 0;
+      final undated = <String>[]; // items saved without their expiry date
+      Object? undatedWhy;
 
       // Money down on a credit bill, spread across the lines oldest-first --
       // the same allocation the web form uses, so a bill entered on either
@@ -1433,23 +1463,43 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final id = sent['p_id'] as String;
 
         // Expiry tracking: dated batch per line when an expiry was set.
+        // Refused: the other items still go, and the date stays open (below).
         if (line.expiryDate != null && !line.expirySaved) {
           final exp = line.expiryDate!;
-          await svc.upsertOnlineOrQueue('product_batches', {
-            'id': line.batchIdFor(id),
-            'tenant_id': widget.tenantId,
-            'product_id': line.productId,
-            'purchase_id': id,
-            'supplier_id': sent['p_supplier_id'],
-            'received_date': sent['p_date'],
-            'unit_cost': line.unitCost ?? 0,
-            'qty_received': line.qtyVal,
-            'qty_remaining': line.qtyVal,
-            'expiry_date':
-                '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
-          });
-          line.expirySaved = true;
+          try {
+            await svc.upsertOnlineOrQueue('product_batches', {
+              'id': line.batchIdFor(id),
+              'tenant_id': widget.tenantId,
+              'product_id': line.productId,
+              'purchase_id': id,
+              'supplier_id': sent['p_supplier_id'],
+              'received_date': sent['p_date'],
+              'unit_cost': line.unitCost ?? 0,
+              'qty_received': line.qtyVal,
+              'qty_remaining': line.qtyVal,
+              'expiry_date':
+                  '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
+            });
+            line.expirySaved = true;
+          } catch (e) {
+            debugPrint('[purchases] expiry date refused: $e');
+            undated.add(_productName(line.productId));
+            undatedWhy ??= e;
+          }
         }
+      }
+
+      if (undated.isNotEmpty) {
+        if (!mounted) return;
+        final many = undated.length > 1;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Every item is saved. The expiry date${many ? 's' : ''} of '
+              '${undated.join(', ')} ${many ? 'were' : 'was'} not: ${writeFailureText(undatedWhy!)}. '
+              'In Items, change or remove the date${many ? 's' : ''}, then save again.'),
+          backgroundColor: AppColors.danger,
+          duration: const Duration(seconds: 6),
+        ));
+        return;
       }
 
       if (mounted) {
@@ -1854,7 +1904,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
             onChanged: (v) => setState(() => _pricesIncludeGst = v),
           ),
         ),
-      for (final entry in _lines.asMap().entries)
+      for (final entry in _lines.asMap().entries) ...[
         Padding(
           padding: const EdgeInsets.only(top: 12),
           child: _held(entry.value.sent != null, _LineItemCard(
@@ -1876,6 +1926,9 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
             gstRow: _gstRowFor(entry.value),
           )),
         ),
+        if (entry.value.sent != null && entry.value.expiryDate != null && !entry.value.expirySaved)
+          _openExpiry(entry.value),
+      ],
       Padding(
         padding: const EdgeInsets.only(top: 12),
         child: BlTap(
@@ -2191,6 +2244,14 @@ class _DashedBorder extends CustomPainter {
       old.color != color || old.radius != radius || old.width != width;
 }
 
+Future<DateTime?> _pickExpiryDate(BuildContext context, DateTime? now) =>
+    showDatePicker(
+      context: context,
+      initialDate: now ?? DateTime.now().add(const Duration(days: 180)),
+      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+    );
+
 class _LineItemCard extends StatelessWidget {
   final int index;
   final _PurchaseLine line;
@@ -2291,13 +2352,7 @@ class _LineItemCard extends StatelessWidget {
   static const _mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
   Future<void> _pickExpiry(BuildContext context) async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate:
-          line.expiryDate ?? DateTime.now().add(const Duration(days: 180)),
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
-    );
+    final picked = await _pickExpiryDate(context, line.expiryDate);
     if (picked != null) onExpiryChange?.call(picked);
   }
 
