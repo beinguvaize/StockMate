@@ -6,6 +6,7 @@ import { useNotifications } from '../../context/NotificationContext';
 import { usePurchases } from '../../hooks/usePurchases';
 import { useAccounts, accountForMethod } from '../../hooks/useAccounts';
 import { useInventory } from '../../hooks/useInventory';
+import { useLater } from '../../hooks/useLater';
 import Dialog from '../../components/ui/Dialog';
 import { Tabs } from '../../components/ui/Tabs';
 import { Button } from '../../components/ui/button';
@@ -50,6 +51,10 @@ const PurchasesPage = () => {
 
   const [activeTab, setActiveTab] = useState('purchases'); // 'purchases' | 'returns'
   const [showAddModal, setShowAddModal] = useState(false);
+  // Closes the form a moment after "Saved". Closed by hand before that, it must
+  // not close the next one that is opened.
+  const [later, cancelLater] = useLater();
+  useEffect(() => { if (!showAddModal) cancelLater(); }, [showAddModal, cancelLater]);
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -405,7 +410,7 @@ const PurchasesPage = () => {
         addNotification?.(`Selling price updated for ${priceUpdates.length} item${priceUpdates.length > 1 ? 's' : ''}`, 'success');
       }
       // Let the Save button's "Saved" tick be seen before the dialog closes.
-      setTimeout(() => setShowAddModal(false), 700);
+      later(() => setShowAddModal(false), 700);
     }
     return { ok: failed === 0, lines: results };
   };
