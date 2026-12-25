@@ -134,10 +134,10 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, ear
         }
         for e in earlier {
             let price = e.price.at(dp);
-            for r in terms.iter_mut().filter(|t| t.product == e.product).flat_map(|t| &mut t.at) {
-                if r.gst_bp == e.gst_bp && near(&r.price, &price, dp) {
-                    r.gone += e.qty_micro as i128;
-                }
+            let at = terms.iter_mut().filter(|t| t.product == e.product).flat_map(|t| &mut t.at);
+            // the bill's price nearest to its own; of two as near, the first on the bill
+            if let Some(r) = at.filter(|r| r.gst_bp == e.gst_bp && near(&r.price, &price, dp)).min_by_key(|r| (&r.price - &price).abs()) {
+                r.gone += e.qty_micro as i128;
             }
         }
     }
@@ -346,6 +346,14 @@ mod tests {
         let b = [l(1, 5000, "20", 0), l(1, 5000, "10.005", 0)];
         let share = |units: i64, before: &str| ex(&b, 1_500, &[l(1, 3000, before, 0)], &[l(1, units * 1000, "10.01", 0)]).1[0];
         assert_eq!((share(2, "10.01"), share(3, "10.01"), share(3, "10.02")), (200, 600, 300));
+        // 3 back at 10.01 and 1 at 10.005 are the four sold at 10.005: the next is of the other line (9g)
+        let b = [l(1, 4000, "10.005", 0), l(1, 4000, "20", 0)];
+        let before = [l(1, 3000, "10.01", 0), l(1, 1000, "10.005", 0)];
+        assert_eq!((ex(&b, 1_200, &before[1..], &before[1..]).1, ex(&b, 1_200, &before, &before[1..]).1), (vec![100], vec![200]));
+        // near to two prices of the bill, it is of the nearest one only: the other has all its units left
+        let b = [l(1, 1_000_000, "10.005", 0), l(1, 1_000_000, "10.01", 0)];
+        assert_eq!(ex(&b, 1_000_750, &b[1..], &b[..1]).1, [500_250]);
+        assert_eq!(ex(&b, 1_000_750, &b[..1], &b[1..]).1, [500_500]);
         // more than any one line had: over the whole product, as before
         assert_eq!(ex(&[paid(1), l(1, 1000, "40", 0)], 1_400, &[], &[l(1, 2000, "70", 0)]), (12_600, vec![1_400]));
     }
