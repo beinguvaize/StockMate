@@ -104,6 +104,7 @@ describe('returns and money paid back', () => {
       ['Return', '—', '₹300.00', '₹300.00 Cr'], ['Paid back', '₹100.00', '—', '₹200.00 Cr'],
     ]);
     expect(shown.text).toContain('with returns, paid back ₹100.00');
+    expect(shown.text).toContain('Outstanding₹200.00 Cr'); expect(shown.text).not.toContain('₹-');
     vi.stubGlobal('Blob', class { constructor(parts) { asked.csv = parts.join(''); } });
     vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL() {} });
     const make = document.createElement.bind(document);
@@ -165,6 +166,17 @@ describe('what it reads', () => {
   it.each(['sales', 'invoices', 'client_payments', 'sales_returns', 'client_refunds'])('nor while the %s are still the last customer\'s', async (table) => {
     asked.of = { [table]: accounts[table].filter((r) => (r.shopId || r.client_id) !== 'C13') };
     try { await nothingShown(); } finally { asked.of = null; }
+  });
+
+  it('"Change" reads nothing until another customer is chosen', async () => {
+    const page = await open('C13', ALL);
+    asked.reads = [];
+    await page.click('Change');
+    expect(page.now()).toContain('Select a client above');
+    expect(asked.reads.filter(([, f]) => Object.values(f).includes('none'))).toEqual([]);
+    await page.click('Customer C06');
+    expect(asked.reads.at(-1)[1]).toEqual({ client_id: 'C06' });
+    expect(page.now()).toMatch(/Closing Balance₹200.00 Cr/);
   });
 
   it('the second opinion is asked about the account from the first day on', async () => {
