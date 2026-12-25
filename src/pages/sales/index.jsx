@@ -621,9 +621,13 @@ const SalesPage = () => {
                   form,
                   kept: convertKept,
                   newId: () => generateRef('CLI'),
-                  wasDeleted: async (id) => {
-                    const { data } = await supabase.from('clients').select('deleted_at').eq('id', id).maybeSingle();
-                    return !!data?.deleted_at;
+                  look: async (id) => {
+                    try {
+                      const { data, error } = await supabase.from('clients').select('deleted_at').eq('id', id).maybeSingle();
+                      if (error) return 'unknown';
+                      if (!data) return 'absent';
+                      return data.deleted_at ? 'deleted' : 'listed';
+                    } catch { return 'unknown'; }
                   },
                   addCustomer: async (id) => {
                     let error;
@@ -646,7 +650,9 @@ const SalesPage = () => {
                     if (error) console.warn('[convert] client auto-create failed (non-fatal)', error);
                     return error || null;
                   },
-                  onLeftBehind: () => addNotification?.(`${form.name} was added to your customers, but is not on a GST invoice. Delete them in Clients if you do not need them.`, 'warning'),
+                  onLeftBehind: (sure) => addNotification?.(sure
+                    ? `${form.name} was added to your customers, but is not on a GST invoice. Delete them in Clients if you do not need them.`
+                    : `It could not be confirmed whether ${form.name} was added to your customers. Look in Clients.`, 'warning'),
                   convert: (clientId) => convertSaleToInvoice(convertSale.id, {
                     client_id:        clientId,
                     client_name:      form.name,

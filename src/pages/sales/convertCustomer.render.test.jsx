@@ -9,14 +9,15 @@ import { installMiniDom } from '../../test/miniDom.js';
  * bill never adds two, and nobody is taken out again by the page. The real page
  * and list, on a played server.
  */
-const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null }));
+const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null }));
 const clientsTable = vi.hoisted(() => () => {
   const q = { where: {} };
   const run = async () => {
+    if (!q.row && shop.readFails) return { data: null, error: new TypeError('Failed to fetch') };
     if (!q.row) return { data: shop.clients.get(q.where.id) || null, error: null, status: 200 };
     if (shop.refuseAdd) return { data: null, error: { ...shop.refuseAdd }, status: 403 };
     if (shop.clients.has(q.row.id)) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "shops_pkey"' }, status: 409 };
-    shop.clients.set(q.row.id, { ...q.row });
+    if (shop.loseAdd === 0 || shop.addArrives) shop.clients.set(q.row.id, { ...q.row });
     if (shop.loseAdd > 0) { shop.loseAdd -= 1; throw new TypeError('Failed to fetch'); }
     return { data: null, error: null, status: 201 };
   };
@@ -74,7 +75,7 @@ const listed = () => [...shop.clients.values()].filter((c) => !c.deleted_at);
 let dom, root, act;
 const submit = async (form = FORM) => { let said = null; await act(async () => { try { await shop.sheet(form); } catch (e) { said = e.message; } }); return said; };
 beforeEach(async () => {
-  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
+  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -140,6 +141,19 @@ describe('a server without 20270284', () => {
     expect(await submit()).toBe(VOIDED);
     expect(listed()).toHaveLength(1);
     expect(shop.notes.join()).toMatch(/New Buyer was added to your customers, but is not on a GST invoice/);
+  });
+  it.each([
+    ['the customer arrived: says that they were added', true, false, /New Buyer was added to your customers/],
+    ['nobody arrived: says nothing about them', false, false, null],
+    ['and they cannot be read: says that it could not be confirmed', false, true, /could not be confirmed whether New Buyer was added/],
+  ])('adding got no answer, then refused; %s', async (_n, arrives, unread, says) => {
+    Object.assign(shop, { loseAdd: 1, addArrives: arrives, lose: [undefined, 'before'] });
+    expect(await submit()).toMatch(/Failed to fetch/);
+    Object.assign(shop, { bill: 'voided', readFails: unread });
+    expect(await submit()).toBe(VOIDED);
+    expect(listed()).toHaveLength(arrives ? 1 : 0);
+    if (says) expect(shop.notes.join()).toMatch(says);
+    else expect(shop.notes.join()).not.toMatch(/to your customers/);
   });
   it('the person deleted that customer meanwhile: the next try does not name them', async () => {
     shop.lose = [undefined, 'before'];
