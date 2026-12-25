@@ -16,7 +16,7 @@ permissions:
 jobs:
   till:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
