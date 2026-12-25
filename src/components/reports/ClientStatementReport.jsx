@@ -2,7 +2,7 @@
  * ClientStatementReport — per-client chronological ledger:
  * sales + invoices + payments with running balance.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   UserCircle, TrendingUp, DollarSign, Clock, Search,
   ArrowUpRight, ArrowDownRight,
@@ -11,8 +11,11 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import ReportHeader from './ReportHeader';
 import { KPI, SectionHead } from './ReportBits';
-import { isCountableSale, presetRange } from './reportUtils';
+import { presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
+import { useTenant } from '../../context/TenantContext';
+import { shadowStatementReport } from '../../lib/rustcore/statementShadow';
+import { clientStatementRows, statementPeriod } from './clientStatementFigures';
 
 const TYPE_STYLE = {
   SALE:    { bg: 'bg-good-soft', text: 'text-good-text', label: 'Sale' },
@@ -31,14 +34,16 @@ const ClientStatementReport = () => {
 
   const dateFilters = useMemo(() => ({ dateRange: range }), [range]);
 
+  // Every invoice of the client, of any date: the period goes by invoice date
+  // (statementPeriod), and a sale invoiced for another period is left to it.
+  const invoiceFilters = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
+
   // Data fetching
   const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
   const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
-  const sales = useMemo(() => salesRaw.filter(isCountableSale), [salesRaw]);
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',         select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, date, sale_id', dateColumn: 'date', filters: dateFilters });
-  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments',  select: 'id, client_id, amount, date, payment_method', dateColumn: 'date', filters: dateFilters });
+  const { data: invoicesRaw, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',      select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, status, date, invoice_date, sale_id', filters: invoiceFilters });
 
-  const loading = cLoading || sLoading || iLoading || pLoading;
+  const loading = cLoading || sLoading || iLoading;
 
   const applyPreset = (id) => {
     setPreset(id);
@@ -62,79 +67,16 @@ const ClientStatementReport = () => {
   );
 
   // Build ledger rows for selected client
-  const { ledgerRows, kpis } = useMemo(() => {
-    if (!clientId) return { ledgerRows: [], kpis: { billed: 0, paid: 0, outstanding: 0 } };
+  const { sales, invoices } = useMemo(() => statementPeriod(salesRaw, invoicesRaw, range), [salesRaw, invoicesRaw, range]);
+  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, sales, invoices), [clientId, sales, invoices]);
 
-    const rows = [];
-
-    // Sales that already have an invoice (credit/delivery sales auto-create
-    // one) — skip the sale row so billed amount is not double-counted.
-    const invoicedSaleIds = new Set(
-      invoices.map(inv => inv.sale_id).filter(Boolean)
-    );
-
-    // Display helpers — IDs already carry a type prefix (e.g. "INV-XXXX",
-    // "SAL-XXXX"), so the table just shows them verbatim. Dates are stored
-    // either as YYYY-MM-DD or as full timestamps; show only the date part.
-    const refOf  = (id, fallback) => (id ? String(id).toUpperCase() : fallback);
-    const dateOf = (d) => (d ? String(d).slice(0, 10) : '');
-
-    // Sales: match by customerInfo.id or shopId
-    sales.forEach(s => {
-      const cid = s.customerInfo?.id || s.shopId;
-      if (cid === clientId && !invoicedSaleIds.has(s.id)) {
-        rows.push({
-          date:      dateOf(s.date),
-          type:      'SALE',
-          ref:       refOf(s.id, 'SALE'),
-          debit:     Number(s.totalAmount || 0),
-          credit:    0,
-          raw:       s,
-        });
-        // Money paid at the time of sale (cash/UPI at counter) is a credit too —
-        // otherwise the running balance overstates what the client still owes.
-        const atSale = Number(s.paidAmount || 0);
-        if (atSale > 0) rows.push({ date: dateOf(s.date), type: 'PAYMENT', ref: `Paid · ${refOf(s.id, 'SALE')}`, debit: 0, credit: atSale, raw: s });
-      }
-    });
-
-    // Invoices: match by client_id
-    invoices.forEach(inv => {
-      if (inv.client_id === clientId) {
-        rows.push({
-          date:      dateOf(inv.date),
-          type:      'INVOICE',
-          ref:       refOf(inv.id, 'INV'),
-          debit:     Number(inv.grand_total || 0),
-          credit:    0,
-          raw:       inv,
-        });
-        const atBill = Number(inv.paid_amount || 0);
-        if (atBill > 0) rows.push({ date: dateOf(inv.date), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
-      }
-    });
-
-    // NOTE: client_payments are NOT credited separately — settlement receipts
-    // are already folded into each bill's paidAmount (credited above), so
-    // adding them here would double-count. This keeps the closing balance
-    // equal to the client's outstanding_balance (Σ bill − Σ paidAmount).
-
-    // Sort chronologically
-    rows.sort((a, b) => a.date.localeCompare(b.date));
-
-    // Running balance
-    let balance = 0;
-    rows.forEach(r => {
-      balance += r.debit - r.credit;
-      r.balance = balance;
-    });
-
-    const totalBilled = rows.filter(r => r.type !== 'PAYMENT').reduce((s, r) => s + r.debit, 0);
-    const totalPaid   = rows.filter(r => r.type === 'PAYMENT').reduce((s, r) => s + r.credit, 0);
-    const outstanding = totalBilled - totalPaid;
-
-    return { ledgerRows: rows, kpis: { billed: totalBilled, paid: totalPaid, outstanding } };
-  }, [clientId, sales, invoices, payments]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
+  const { currentTenantId } = useTenant();
+  const statementRead = !!clientId && !loading && !rdErr2 && !rdErr3;
+  useEffect(() => {
+    if (statementRead) shadowStatementReport(currentTenantId, clientId, sales, invoices, ledgerRows, kpis);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementRead, ledgerRows]);
 
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
@@ -152,7 +94,7 @@ const ClientStatementReport = () => {
 
   return (
     <div className="space-y-4 pb-16">
-      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3, rdErr4)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }}
+      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
         preset={preset}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -6,6 +6,7 @@ import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
 import { PageSkeleton } from '../components/ui/States';
@@ -19,11 +20,14 @@ import {
 } from 'lucide-react';
 import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
 import { supplierLedgerFor, owedFromClosing } from '../lib/supplierOwed';
+import { sharedNames, unplacedRows } from '../lib/supplierMatch';
+import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
 import { decorateBills } from './purchases/lib/register';
-import { supplierDue, shortDay } from '../lib/supplierView';
+import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
+import { payHold } from '../components/suppliers/payOutcome';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
-import { Pill, BillPill, Eyebrow, EmptyCard, money, rupees, num2 } from '../components/suppliers/parts';
+import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
@@ -48,8 +52,10 @@ const SupplierLedger = () => {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { suppliers, loading: peoLoading } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
+  const people = usePeople(currentTenantId);
+  const { suppliers, loading: peoLoading } = people;
+  const buys = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -100,14 +106,22 @@ const SupplierLedger = () => {
   // all come from lib/supplierOwed (supplierLedgerFor), the one place that
   // builds them, so the closing balance here is the same "you owe" figure the
   // Suppliers list and the Dashboard show. The rules are the ones this page
-  // had: rows belong by supplier_id or, on older rows, supplier_name; spent
+  // had: rows belong by supplier_id or, on older rows with no id, by a name no
+  // other supplier has (lib/supplierMatch); spent
   // (soft-deleted) advances are left out; a payment with no purchase_id is
   // on account; one physical bill (one purchases row per product) is grouped
   // into one bill by lib/bills; the ledger is one dated debit/credit list
   // with a running balance (buildSupplierLedger).
+  const shared = useMemo(() => sharedNames(suppliers), [suppliers]);
   const ledger = useMemo(
-    () => supplierLedgerFor(supplier, { purchases, purchaseReturns, supplierPayments }),
-    [supplier, purchases, purchaseReturns, supplierPayments]);
+    () => supplierLedgerFor(supplier, { purchases, purchaseReturns, supplierPayments }, shared),
+    [supplier, purchases, purchaseReturns, supplierPayments, shared]);
+  const sameName = !!supplier && shared.has(supplier.name);
+  // Unpaid bills of an earlier supplier with this name, deleted since: not this one's.
+  const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
+  const gone = useMemo(() => (!supplier || answer !== 'answered' ? []
+    : goneSupplierBills(decoratedSupplierBills({ suppliers, purchases: (purchases || []).filter((p) => p.supplier_name === supplier.name), today: todayISOInAppTZ() }), suppliers)),
+  [supplier, answer, suppliers, purchases]);
   const { supplierPurchases, supplierReturns, payments, onAccountPayments, bills, rows: ledgerRows } = ledger;
 
   // ── Period ───────────────────────────────────────────────────────────────
@@ -199,6 +213,12 @@ const SupplierLedger = () => {
     debit:  inRange.reduce((s, r) => s + r.debit, 0),
     credit: inRange.reduce((s, r) => s + r.credit, 0),
   }), [inRange]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
+  const ledgerRead = !!supplier && !loading;
+  useEffect(() => {
+    if (ledgerRead) shadowSupplierStatement(currentTenantId, ledger, rangeStart, { opening, closing, ...ledgerTotals });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ledgerRead, ledger, rangeStart]);
 
   const metrics = useMemo(() => {
     const amt = (p) => Number(p.total_amount ?? p.total_cost ?? 0);
@@ -264,6 +284,9 @@ const SupplierLedger = () => {
     [User, supplier.contact_person], [Phone, supplier.phone], [Mail, supplier.email],
     [MapPin, supplier.address], [FileText, supplier.gstin ? `GSTIN ${supplier.gstin}` : null],
   ].filter(([, v]) => v);
+  // The bill line now on the list. One taken off it stays shown, and is not paid:
+  // no target would mean a payment on the whole account.
+  const payLine = payTarget && purchases?.find(p => p.id === payTarget.id);
   const payTargetBill = payTarget ? decoratedBills.find(b => b.lines.some(l => l.id === payTarget.id)) : null;
 
   const th = 'px-2.5 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap first:pl-4 last:pr-3.5';
@@ -315,6 +338,18 @@ const SupplierLedger = () => {
           <span key={i} className="inline-flex items-center gap-1.5 tabular-nums"><Icon size={14} strokeWidth={1.8} className="text-mute" />{v}</span>
         )) : <span className="text-mute">No contact details on file</span>}
       </div>
+
+      {sameName && (
+        <WarnBox className="no-print mb-4">
+          Another supplier is also called {supplier.name}. This page shows only what was recorded for this one.
+          <UnplacedNote unplaced={unplacedRows(purchases, suppliers).filter((u) => u.name === supplier.name)} cur={cur} />
+        </WarnBox>
+      )}
+
+      {gone.length > 0 && <WarnBox className="no-print mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      {supplier && answer === 'failed' && (
+        <div className="no-print mb-4"><UncheckedNote what={`for unpaid bills of an earlier ${supplier.name}`} onReadAgain={() => { people.refetch?.(); refetch?.(); }} /></div>
+      )}
 
       <div className="supplier-ledger-print">
         <FigureStrip cols={4} className="m-rise mb-5 print:[&_small]:whitespace-normal" style={{ '--i': 1 }}>
@@ -660,10 +695,11 @@ const SupplierLedger = () => {
 
       <PaySupplierDialog open={payOpen} onClose={() => { setPayOpen(false); setPayTarget(null); }}
         supplierId={supplier?.id || payTarget?.supplier_id || id} supplierName={supplier.name}
-        target={payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
+        target={payLine || payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
-        owed={{ label: 'Amount due', amount: metrics.payable }} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch} hold={moneyHold}
+        owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
+        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch}
+        hold={payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')} />

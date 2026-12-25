@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import { useTenant } from '../context/TenantContext';
 import { restInsert, restRpc } from '../lib/supabase';
 import { normalizeHsn } from '../lib/hsn';
-import { resolveHeaders, planPhones, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
+import { resolveHeaders, planPhones, phoneSources, isPersonColumn, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { applyMapping, caseImportRows, defaultMapping, mappingProblems } from '../lib/importMapping';
 import { getShopTextStyle } from '../lib/shopTextStyle';
@@ -156,9 +156,10 @@ const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
   const filled = validated.filter(v => v.filled);
   const left = validated.filter(v => v.left);
   const skipped = validated.filter(v => v.skipped);
-  const list = only === 'errors' ? errs : only === 'filled' ? filled : only === 'left' ? left : only === 'skipped' ? skipped : validated;
+  const kept = validated.filter(v => v.row.contact);
+  const list = only === 'errors' ? errs : only === 'filled' ? filled : only === 'left' ? left : only === 'skipped' ? skipped : only === 'kept' ? kept : validated;
   // Rows whose phone the importer changed are all listed, to be checked.
-  const show = ['filled', 'left', 'skipped'].includes(only) ? list : list.slice(0, 10);
+  const show = ['filled', 'left', 'skipped', 'kept'].includes(only) ? list : list.slice(0, 10);
   const hiddenErrs = errs.filter(e => !show.includes(e));
   return (
     <>
@@ -170,6 +171,7 @@ const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
             ...(filled.length ? [{ key: 'filled', label: `Filled from ${phoneFrom.join(', ')}`, count: filled.length }] : []),
             ...(left.length ? [{ key: 'left', label: 'Phone left empty', count: left.length }] : []),
             ...(skipped.length ? [{ key: 'skipped', label: 'Text not imported', count: skipped.length }] : []),
+            ...(kept.length ? [{ key: 'kept', label: 'Kept as contact', count: kept.length }] : []),
           ]} />
         <span className="flex-1" />
         <span className="text-[12px] text-mute">Row numbers match your Excel sheet</span>
@@ -237,6 +239,8 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const [sheet, setSheet] = useState(null);         // { name, raw, headers, mapping }
   const [validated, setValidated] = useState(null);
   const [fillPhones, setFillPhones] = useState(true);
+  // Contact Person columns the user answered "Do not import" for.
+  const [refused, setRefused] = useState(() => new Set());
   const [filledFrom, setFilledFrom] = useState([]);
   const [status, setStatus] = useState('idle'); // idle | mapping | previewing | importing | done | error
   const [result, setResult] = useState({ inserted: 0, failed: 0 });
@@ -252,6 +256,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
       if (!read.raw.length) { setErrorMsg('File is empty.'); setStatus('error'); return; }
       setSheet({ name: file.name, ...read });
       setFillPhones(true);
+      setRefused(new Set());
       setStatus('mapping');
     } catch (err) {
       if (err.message?.startsWith('HEADER_MISMATCH:')) {
@@ -262,6 +267,23 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
       }
       setStatus('error');
     }
+  };
+
+  // What the dropdown's choice means for the columns read without a field.
+  const choose = (header, value) => {
+    const key = value === '__person' ? '' : value;
+    // "Do not import" stops it: a column that would fill phones unticks the
+    // box, and a Contact Person column is left alone until chosen again.
+    if (value === '' && type === 'clients') {
+      const mapping = { ...sheet.mapping, [header]: '' };
+      if (phoneSources(sheet.headers, mapping).includes(header)) setFillPhones(false);
+    }
+    setRefused((r) => {
+      const next = new Set(r);
+      if (value === '' && isPersonColumn(header)) next.add(header); else next.delete(header);
+      return next;
+    });
+    if (key !== (sheet.mapping[header] || '')) setMap(header, key);
   };
 
   const setMap = (header, key) => setSheet(s => {
@@ -277,7 +299,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const planFor = (s, fill) => {
     const rows = applyMapping(s.raw, s.mapping);
     return type === 'clients'
-      ? planPhones(rows, s.raw, s.headers, s.mapping, fill)
+      ? planPhones(rows, s.raw, s.headers, s.mapping, fill, refused)
       : { rows, filled: new Set(), left: new Set(), skipped: new Set(), from: [], people: [] };
   };
 
@@ -433,6 +455,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
     setValidated(null);
     setSheet(null);
     setFillPhones(true);
+    setRefused(new Set());
     setStatus('idle');
     setErrorMsg('');
     if (fileRef.current) fileRef.current.value = '';
@@ -519,8 +542,10 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
                 <span className={cn('justify-self-start truncate rounded-[7px] bg-tile px-[9px] py-[5px] font-mono text-[13px] font-semibold', key || inUse.has(h) ? 'text-ink-2' : 'text-mute line-through')}>{h}</span>
                 <ArrowRight size={16} className="text-faint" aria-hidden="true" />
                 <div className="relative">
-                  <select value={key} onChange={e => setMap(h, e.target.value)} aria-label={`Field for ${h}`} className={cn(field, key ? 'text-ink' : 'text-mute')}>
-                    <option value="">{inUse.has(h) ? (plan.people.includes(h) ? 'Contact person' : 'Empty phones') : 'Do not import'}</option>
+                  <select value={inUse.has(h) ? '__fills' : key} onChange={e => choose(h, e.target.value)} aria-label={`Field for ${h}`} className={cn(field, key ? 'text-ink' : 'text-mute')}>
+                    {inUse.has(h) && <option value="__fills">{plan.people.includes(h) ? 'Contact person' : 'Empty phones'}</option>}
+                    {!inUse.has(h) && refused.has(h) && <option value="__person">Contact person</option>}
+                    <option value="">Do not import</option>
                     {cols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
                   </select>
                   <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-mute" aria-hidden="true" />

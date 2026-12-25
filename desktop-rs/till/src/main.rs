@@ -9,6 +9,7 @@
 //!   bookledger-till --chaos N [DIR] crash test: kill a saving child N times, check the file
 //!   bookledger-till --sync-chaos N [DIR]  sync crash test against the local mock server
 //!   bookledger-till --status        linked shop, till series, waiting counts, last sync (no secrets)
+//!   bookledger-till --since-start   seconds since this PC was started, and its clock (opens no data)
 //!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!   bookledger-till --spool-check NAME FILE  send a sample receipt RAW to Windows printer NAME
 //!   bookledger-till --motion-frames DIR  (debug builds only) a few frames of each animation as PNGs
@@ -38,6 +39,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use till::app::{Key, Mods, Till};
+use till::autobackup::Plan;
+use till::backups::Backups;
 use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
 use till::opening::{self, Opening, QUICK};
@@ -96,8 +99,15 @@ fn install_alt_digit_filter(win: &TillWindow, ui: Rc<till::ui::Ui>) {
     });
 }
 
+/// How long the end of the program waits for a copy that is being written.
+const BACKUP_WAIT: Duration = Duration::from_secs(5);
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--since-start") {
+        println!("{} s since this PC was started; its clock says {}", bookledger_sync::uptime::since_start().as_secs(), SystemClock { offset_minutes: 330 }.now().unix);
+        return;
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(till::drive::selftest());
     }
@@ -187,6 +197,12 @@ fn main() {
     };
     let ui: Rc<RefCell<Option<Rc<till::ui::Ui>>>> = Rc::default();
     let mut looking = None;
+    // Taken out of its shop, and then stopped before the data were gone: they go now.
+    if instance.is_ok() {
+        if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
+            instance = Err(OpenFail::Io(format!("This PC was taken out of the shop. {e}")));
+        }
+    }
     let opening = match &instance {
         Ok(_) => Opening::start(dir.clone(), KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),
@@ -226,6 +242,20 @@ fn main() {
             if let Some(h) = ui.as_ref().and_then(|u| u.sync.as_ref()) {
                 h.shutdown(till::sync::SHUTDOWN_WAIT);
             }
+            // a copy that is cut off here does not count, and the next start makes a new one
+            if let Some(b) = ui.as_ref().and_then(|u| u.backups.as_ref()) {
+                b.stop(BACKUP_WAIT);
+            }
+        }
+    }
+    // Before another till can start. What does not go now (a part of this one still has the data
+    // open) goes at the next start.
+    if instance.is_ok() && bookledger_store::removal::read(&dir) == Some(bookledger_store::removal::Removal::Done) {
+        if let Some(u) = &ui {
+            u.till.borrow_mut().close_data();
+        }
+        if let Err(e) = till::app::takeout::finish(&dir, &KeySource::OsStore, &till::sync::Secrets::Os, clock.now().unix) {
+            eprintln!("bookledger till: {e}");
         }
     }
     drop(instance);
@@ -238,17 +268,24 @@ fn main() {
 /// The till on its data, or the screen that says why it cannot open it; and the server link.
 fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened: Result<SqlStore, OpenFail>) -> Rc<till::ui::Ui> {
     let ok = opened.is_ok();
+    // on its own thread: a slow drive never holds up the screens
+    let backups = opened.as_ref().ok().map(|store| Rc::new(Backups::start(dir, KeySource::OsStore, Plan::load(store), 330)));
     let mut till = match opened {
         Ok(store) => Till::new(Box::new(store), clock, INR, GST),
         // Never a fresh empty file over one whose key is missing: a blocking message.
         Err(fail) => Till::blocked(fail, Box::new(MemoryStore::sample()), clock, INR, GST),
     };
+    let from = std::time::Instant::now();
+    till.key_time = Some(Box::new(move || from.elapsed()));
     till.demo_keys = cfg!(debug_assertions) || std::env::args().any(|a| a == "--demo-keys");
     if let Some(why) = ok.then(|| till::secure::setup_problem(dir)).flatten() {
         till.note_setup_file(&why);
     }
     till.note_store_problem();
     till.ask_last_bill();
+    if ok && bookledger_store::removal::read(dir).is_some() {
+        till.resume_take_out();
+    }
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
@@ -267,18 +304,24 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
                 match till::sync::start(spec) {
                     Ok(h) => Some(h),
                     Err(e) => {
-                        till.note_problem(&e);
+                        no_network(&mut till, e);
                         None
                     }
                 }
             }
             Err(e) => {
-                till.note_problem(&e);
+                no_network(&mut till, e);
                 None
             }
         }
     };
-    till::ui::wire_with_sync(win, till, sync)
+    till::ui::wire_with(win, till, sync, backups)
+}
+
+/// The network part did not start: the screens show it as they do when it stops at its start.
+fn no_network(till: &mut Till, why: String) {
+    eprintln!("bookledger till: {why}");
+    till.net = Some(till::app::NetView { phase: till::sync::Phase::Failed, error: why, ..Default::default() });
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.
@@ -335,6 +378,11 @@ fn status(dir: &std::path::Path) -> i32 {
     let signed_in = till::sync::secret_store(dir, &till::sync::Secrets::Os).map(|x| matches!(x.load(), Ok(Some(_)))).unwrap_or(false);
     if let Some(why) = till::secure::setup_problem(dir) {
         println!("{why}");
+    }
+    match bookledger_store::removal::read(dir) {
+        Some(bookledger_store::removal::Removal::Begun) => println!("this PC is being taken out of the shop; the server has not said yet whether it is"),
+        Some(bookledger_store::removal::Removal::Done) => println!("this PC was taken out of the shop; the next start of the till removes its data"),
+        None => {}
     }
     print!("{}", till::synccheck::status_report(&s, dir, &cfg, signed_in, now));
     0

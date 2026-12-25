@@ -3,6 +3,8 @@ import { isCountableSale } from './reportUtils';
 import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
+import { shopDayOf, shopToday } from '../../lib/gstPeriod';
+import { payrollWithMoney } from './salaryLines';
 import {
   TrendingUp, TrendingDown, Calendar, BarChart3,
   ArrowUpRight, ArrowDownRight, Minus, Layers,
@@ -29,6 +31,13 @@ const MONTH_LABELS = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
+// [year, month 0-11] of the row's shop day: a plain date is that day wherever
+// the browser is.
+const yearMonth = (value) => {
+  const day = shopDayOf(value);
+  return [Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1];
+};
+
 const pctDelta = (current, prior) => {
   if (!prior || prior === 0) return current > 0 ? 100 : 0;
   return ((current - prior) / Math.abs(prior)) * 100;
@@ -45,8 +54,7 @@ const deltaBadge = (delta, inverted = false) => {
 };
 
 const YoYComparisonReport = () => {
-  const now = new Date();
-  const currentYear = now.getFullYear();
+  const currentYear = Number(shopToday().slice(0, 4));   // the shop's year
 
   // Year selector: allow picking which year pair to compare (default: current vs prior)
   const yearOptions = useMemo(() => {
@@ -86,10 +94,7 @@ const YoYComparisonReport = () => {
     const map = { [cyYear]: make(), [lyYear]: make() };
 
     const add = (dateStr, field, amount, category = null) => {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return;
-      const y = d.getFullYear();
-      const m = d.getMonth();
+      const [y, m] = yearMonth(dateStr);
       if (!map[y]) return; // outside window
       map[y].monthly[m][field] += Number(amount) || 0;
       if (category) {
@@ -101,17 +106,13 @@ const YoYComparisonReport = () => {
 
     sales.forEach((s) => add(s.date, 'rev', s.totalAmount));
     expenses.forEach((e) => add(e.date, 'exp', e.amount, e.category));
-    payroll.forEach((p) => {
+    payrollWithMoney(payroll).forEach((p) => {
       add(p.processed_at, 'pay', p.amount);
       // Treat payroll as a pseudo-category so Category YoY sees it
-      const d = new Date(p.processed_at);
-      if (!isNaN(d.getTime())) {
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        if (map[y]) {
-          if (!map[y].byCat['PAYROLL']) map[y].byCat['PAYROLL'] = Array(12).fill(0);
-          map[y].byCat['PAYROLL'][m] += Number(p.amount) || 0;
-        }
+      const [y, m] = yearMonth(p.processed_at);
+      if (map[y]) {
+        if (!map[y].byCat['PAYROLL']) map[y].byCat['PAYROLL'] = Array(12).fill(0);
+        map[y].byCat['PAYROLL'][m] += Number(p.amount) || 0;
       }
     });
     purchases.forEach((p) => add(p.date, 'pur', p.total_amount));

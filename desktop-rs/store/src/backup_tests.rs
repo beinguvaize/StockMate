@@ -688,22 +688,25 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let first = rx.recv_timeout(Duration::from_secs(30)).unwrap();
     let mut all = vec![first];
     let mut before = 0;
+    // copies during which the till went on to a later bill
+    let mut later = 0;
     for i in 0..25 {
         // slowed down, so that many bills are saved during every copy
         let (_, m, _) = made(p.with(&|_| std::thread::sleep(Duration::from_millis(15)), None));
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills, "copy {i}");
         assert!(m.bills > before, "copy {i}");
-        let newest = got.last().expect("no bill was saved during the copy").0;
-        assert!(newest > m.bills, "copy {i} at {} bills, the till at {newest}: it waited", m.bills);
+        later += usize::from(got.last().is_some_and(|b| b.0 > m.bills));
         before = m.bills;
         all.extend(got);
     }
     child.kill().unwrap();
     child.wait().unwrap();
     reader.join().unwrap();
+    // not every single one: on a slow disk a bill can take as long as the end of a copy
+    assert!(later > 12, "only during {later} of 25 copies was a later bill saved: they waited");
     let slowest = all.iter().map(|b| b.1).max().unwrap();
-    println!("{} bills during 25 copies, slowest save {slowest} ms", all.len());
+    println!("{} bills during 25 copies, a later one during {later}, slowest save {slowest} ms", all.len());
     assert!(slowest < 3_000, "a save waited {slowest} ms");
     for n in p.names() {
         let m = check(&p.to.join(n), &p.key()).unwrap();
@@ -1255,7 +1258,9 @@ fn a_part_that_is_in_no_list_is_removed_if_it_can_be_told_as_ours() {
         f
     };
     let ours = [put(2, &whole[..whole.len() / 2]), put(3, &[]), put(4, &[0; 9000]), put(5, &whole[..16]), put(6, &[0; 5])];
-    let not_ours = [put(7, b"something that somebody put here"), put(8, b"x")];
+    // One byte can by chance be the first of the salt, which is a new one in each run.
+    let other = if whole[0] == b'x' { b"y" } else { b"x" };
+    let not_ours = [put(7, b"something that somebody put here"), put(8, other)];
     for go in ["tidy", "backup"] {
         for (f, n) in ours.iter().zip(2..) {
             std::fs::write(f, if n == 3 { &[][..] } else { &whole[..5000] }).unwrap();

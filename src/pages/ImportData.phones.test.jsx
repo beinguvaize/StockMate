@@ -152,3 +152,54 @@ describe('Contact itself as the Phone column', () => {
     expect(saved()).toEqual([['A', 'Flat 4, 9000000003', null]]);
   });
 });
+
+const pick = async (header, value) => act(async () => { props(find((n) => n.getAttribute?.('aria-label') === `Field for ${header}`)).onChange({ target: { value } }); });
+const options = (header) => walk(find((n) => n.getAttribute?.('aria-label') === `Field for ${header}`), (n) => n.nodeName === 'OPTION').map((o) => o.textContent);
+
+describe('a contact person is listed, and can be refused', () => {
+  it('"Kept as contact" lists every such row, not only the first ten', async () => {
+    await open(Array.from({ length: 25 }, (_, i) => ({ Name: `C${i}`, Contact: i < 12 ? num(i) : `Ravi ${num(i)}` })));
+    await pick('Contact', 'phone');
+    await press('Check');
+    await press('Kept as contact');
+    expect(bodyRows()).toHaveLength(13);
+  });
+
+  it('"Do not import" on a column filling phones unticks the box and stays chosen', async () => {
+    await open(gaps(3));
+    expect(options('Contact')).toContain('Do not import');
+    await pick('Contact', '');
+    expect(props(box()).checked).toBe(false);
+    expect(notRead()).toContain('Contact');
+    expect(text()).not.toContain('Empty phones');
+    await press('Check'); await press('Import');
+    expect(saved().map((r) => r[1])).toEqual([num(99), null, null]);
+  });
+
+  it('the same for a column set to another field and back to "Do not import"', async () => {
+    await open(gaps(3));
+    await tick(false);
+    await tick(true);
+    await pick('Contact', 'email');
+    await pick('Contact', '');
+    expect(props(box()).checked).toBe(false);
+  });
+
+  it('a Contact Person column in use can be refused, and taken back', async () => {
+    await open([{ Name: 'A', Contact: num(1), 'Contact Person': 'Suresh' }, { Name: 'B', Contact: `Ravi ${num(2)}`, 'Contact Person': 'Anil' }]);
+    await pick('Contact', 'phone');
+    expect(options('Contact Person')).toContain('Do not import');
+    await pick('Contact Person', '');
+    expect(notRead()).toContain('Contact Person');
+    expect(options('Contact Person')).toContain('Contact person');
+    await press('Check'); await press('Import');
+    expect(saved()).toEqual([['A', num(1), null], ['B', num(2), 'Ravi']]);
+  });
+
+  it('never takes "NA" or a bare title from either column', async () => {
+    await open([{ Name: 'A', Contact: `N/A ${num(1)}`, 'Contact Person': 'NA' }, { Name: 'B', Contact: num(2), 'Contact Person': 'M/s.' }]);
+    await pick('Contact', 'phone');
+    await press('Check'); await press('Import');
+    expect(saved()).toEqual([['A', num(1), null], ['B', num(2), null]]);
+  });
+});

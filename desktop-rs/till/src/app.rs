@@ -5,6 +5,9 @@
 //! Visible text is never built here. Messages are numeric codes (`Msg`) that the .slint
 //! side turns into translated strings; Rust only supplies data (names, numbers, money).
 
+use crate::autobackup::Plan;
+use crate::backup::BackupFail;
+use crate::backups::BackupView;
 use crate::bill::{accepts_qty_typing, format_qty, parse_qty, refund_share, Bill, Line, MILLI};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
@@ -14,6 +17,16 @@ use crate::receipt::Paper;
 use crate::spool::{Spool, Status as PrintStatus};
 use crate::store::{left_to_return, over_limit, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, StoreError, TillStore};
 use std::rc::Rc;
+
+#[path = "people.rs"]
+pub mod people;
+#[path = "setup.rs"]
+pub mod setup;
+#[path = "takeout.rs"]
+pub mod takeout;
+#[path = "synccentre.rs"]
+pub mod synccentre;
+use people::StaffUi;
 
 /// A key press, already decoded from the UI toolkit's representation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +63,16 @@ pub enum Screen {
     Blocked = 4,
     /// The shop's sign-in (email + password), once per PC, before the first link.
     ShopSignIn = 5,
+    /// The daily backup (Ctrl+Shift+B, or the drive icon at the top).
+    Backups = 6,
+    /// Who has a PIN on this PC.
+    People = 7,
+    /// A step of the first start that has no screen of its own (`setup`).
+    Setup = 8,
+    /// This PC is taken out of the shop (`takeout`).
+    TakeOut = 10,
+    /// What waits for the server, what it refused (Ctrl+Shift+S, or the words at the top).
+    SyncCentre = 9,
 }
 
 /// Why an inline quantity is not taken (shown under the cell; the edit stays open).
@@ -112,6 +135,11 @@ pub enum Dialog {
     ReturnConfirm = 12,
     /// The return is saved: what to hand over, the slip; Ctrl P prints it. A mode too.
     ReturnDone = 13,
+    /// Somebody else takes over (Ctrl L). The open bill stays.
+    SwitchPerson = 14,
+    /// Under the name in the top bar (Ctrl U, or a click).
+    UserMenu = 15,
+    ChangePin = 16,
 }
 
 /// Message codes. The .slint side owns the (translated) wording.
@@ -190,6 +218,49 @@ pub enum Msg {
     SetupFileStays = 60,
     /// Something beside the saved bill failed. arg: what
     BesideTheBill = 61,
+    /// arg: tries left
+    NotTheirPin = 70,
+    /// arg: minutes
+    PinWaits = 71,
+    NoPin = 72,
+    NotOnThisPc = 73,
+    /// arg: the least number of digits
+    PinDigits = 74,
+    PinTooEasy = 75,
+    PinTooOften = 76,
+    PinsDiffer = 77,
+    LastOwner = 78,
+    /// arg: name
+    PinSaved = 79,
+    /// arg: name
+    PinGone = 80,
+    NotOfThisShop = 81,
+    /// arg: tries left
+    NotApprover = 82,
+    /// arg: minutes
+    ApprovalsWait = 83,
+    TookTooLong = 84,
+    NoApprover = 85,
+    /// Setup: the owner needs a PIN before it goes on.
+    OwnerPinFirst = 86,
+    OnePinFirst = 87,
+    /// Setup: no printer is chosen.
+    ChooseOrLater = 88,
+    DrawerTest = 89,
+    /// Setup: the printer was not tried.
+    TestFirst = 90,
+    /// Setup: the test receipt is not printed yet.
+    TestRuns = 93,
+    /// More digits than a PIN may have: a barcode, or a slip.
+    PinTooLong = 94,
+    /// The digits of a PIN came as fast as a scanner sends them.
+    PinScanned = 95,
+    /// Only an owner puts another backup drive in the place of the one there is.
+    OwnersDrive = 92,
+    /// One refused entry goes to the server again.
+    RetryOne = 91,
+    /// The server has taken this PC out of the shop. arg = entries that it does not have.
+    TakenOut = 96,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -373,6 +444,10 @@ pub enum Banner {
     ClockStop = 8,
     /// The server ended this PC's sign-in: bills wait until the owner signs in again
     SignedOut = 9,
+    /// The daily backup could not be made (`backups::alarm`). Billing carries on.
+    Backup = 10,
+    /// The server has taken this PC out of the shop although it made something: new bills stopped
+    TakenOut = 11,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -420,6 +495,20 @@ pub struct NetView {
     /// The sync thread has read the file; `linked` is known.
     pub ready: bool,
     pub linked: bool,
+    /// How often the shop's people were read; something may have changed.
+    pub people: u64,
+    pub signed_in: Option<bookledger_store::staff::OnlineSignIn>,
+    /// The server is asked whether a password is right.
+    pub confirming: bool,
+    /// How often the shop's products and customers were read in this run.
+    pub pulls: u64,
+    /// Why they, or the people, could not be read.
+    pub read_problem: String,
+    pub take_out: crate::sync::TakeOut,
+    /// The sending stands still for a reason that trying again does not put right.
+    pub stopped: String,
+    /// When it tries again by itself. None: nothing failed.
+    pub next_try: Option<std::time::Instant>,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -462,6 +551,7 @@ pub struct Till {
     pub pin_step: bool,
     pub pin: String,
     pub cashier: Option<Cashier>,
+    pub staff: StaffUi,
 
     // open shift: one count per note, then the coins amount as typed
     pub counts: Vec<String>,
@@ -575,8 +665,66 @@ pub struct Till {
     pub si_field: usize,
     /// Typed sign-in for the UI to hand to the sync thread (taken once).
     pub si_submit: Option<(String, String)>,
+    /// As `si_submit`, to take this PC out of the shop.
+    pub to_submit: Option<(String, String)>,
+    /// From then until the server has said that this PC is still in the shop. No bill is made.
+    pub taking_out: bool,
+    /// Why it was not done is from the last time this page was open: not shown again.
+    no_seen: bool,
+    /// The program ends (taken once by the UI).
+    pub quit: bool,
+    /// The password is asked for a PIN only: the till is signed in and stays so.
+    pub si_confirm: bool,
     /// The owner asked for refused items to be sent again (taken once by the UI).
     pub retry_refused: bool,
+    /// Only this one (its place on the waiting list; taken once by the UI).
+    pub retry_one: Option<i64>,
+    /// The sync centre: where Esc goes back to, which list, which row.
+    pub sy_back: Screen,
+    pub sy_tab: bookledger_store::sending::SendTab,
+    pub sy_seq: Option<i64>,
+    /// The first start: at which step (None: it is behind us).
+    pub setup: Option<setup::Step>,
+    /// The end was seen, and one thing that was left is done now.
+    setup_left: bool,
+    /// Where the last test slip was sent, and its number.
+    pub setup_tested: Option<(Target, u64)>,
+    /// Tells the time between two keys, for a scanner on a PIN field. Only the real till has it.
+    pub key_time: Option<Box<dyn Fn() -> std::time::Duration>>,
+    /// When the last digit came, and how many came one right after the other.
+    quick: (std::time::Duration, usize),
+    /// Setup: the PINs were set in this run, after a sign-in with the password.
+    setup_fresh: bool,
+    /// The shop's lists are wanted now (taken once by the UI).
+    pub read_now: bool,
+
+    // the daily backup (None: not on a real till: screenshots, the blocked screen)
+    pub backup: Option<BackupView>,
+    /// Where Esc on the backup screen goes back to.
+    pub bk_back: Screen,
+    /// A drive is being chosen.
+    pub bk_pick: bool,
+    pub bk_cur: usize,
+    /// The chosen drive is being made ready.
+    pub bk_busy: bool,
+    /// Esc while it was made ready: it is not kept when it is.
+    bk_drop: bool,
+    /// The owner's PIN is asked before another drive takes the place of the one there is.
+    pub bk_pin: Option<String>,
+    /// When it was right.
+    bk_opened: Option<std::time::Instant>,
+    /// Why the last drive could not be used.
+    pub bk_error: Option<BackupFail>,
+    /// What the UI hands to `Backups` (each taken once).
+    pub bk_ask: Vec<BackupAsk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupAsk {
+    Now,
+    Drives,
+    Choose(std::path::PathBuf),
+    Look,
 }
 
 const DROP_ROWS: usize = 8;
@@ -585,10 +733,9 @@ impl Till {
     pub fn new(store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
         let motion_pref = store.local_setting(MOTION_KEY).and_then(|v| motion_from_str(&v)).unwrap_or(0);
         let motion_slow_ms = store.local_setting(MOTION_SLOW_KEY).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let cashiers = store.cashiers();
         let notes = cur.notes.len();
         let spool = Spool::new(store.print_settings(), cur.clone(), tax.label);
-        Till {
+        let mut t = Till {
             store,
             clock,
             cur,
@@ -602,11 +749,12 @@ impl Till {
             flash_line: 0,
             motion_pref,
             motion_slow_ms,
-            cashiers,
+            cashiers: vec![],
             cashier_sel: 0,
             pin_step: false,
             pin: String::new(),
             cashier: None,
+            staff: StaffUi::default(),
             counts: vec![String::new(); notes + 1],
             count_sel: 0,
             count_fresh: true,
@@ -678,12 +826,165 @@ impl Till {
             si_password: String::new(),
             si_field: 0,
             si_submit: None,
+            to_submit: None,
+            taking_out: false,
+            no_seen: false,
+            quit: false,
+            si_confirm: false,
             retry_refused: false,
-        }
-        .restore_cart()
+            retry_one: None,
+            sy_back: Screen::Billing,
+            sy_tab: Default::default(),
+            sy_seq: None,
+            setup: None,
+            setup_left: false,
+            setup_tested: None,
+            key_time: None,
+            quick: Default::default(),
+            setup_fresh: false,
+            read_now: false,
+            backup: None,
+            bk_back: Screen::SignIn,
+            bk_pick: false,
+            bk_cur: 0,
+            bk_busy: false,
+            bk_drop: false,
+            bk_pin: None,
+            bk_opened: None,
+            bk_error: None,
+            bk_ask: Vec::new(),
+        };
+        t.refresh_staff();
+        t.restore_cart()
     }
 
     /// A till that cannot open its data: shows why and does nothing else.
+    // ------------------------------------------------------------------ backups
+
+    /// How the daily backup stands now.
+    pub fn set_backup(&mut self, v: BackupView) {
+        let ended = self.backup.as_ref().is_some_and(|was| was.ended != v.ended);
+        self.backup = Some(v);
+        // a copy was made, or a try ended: what is on the drive has changed
+        if self.screen == Screen::Backups && ended {
+            self.ask_look();
+        }
+        self.bk_cur = self.bk_cur.min(self.bk_drives().saturating_sub(1));
+    }
+
+    fn bk_drives(&self) -> usize {
+        self.backup.as_ref().and_then(|b| b.drives.as_ref()).map_or(0, Vec::len)
+    }
+
+    /// Not while a copy is being written: the one or the other would have to wait.
+    fn ask_look(&mut self) {
+        if self.backup.as_ref().is_some_and(|b| b.chosen && !b.running) {
+            self.bk_ask.push(BackupAsk::Look);
+        }
+    }
+
+    fn open_backups(&mut self) {
+        if self.backup.is_none() || self.dialog != Dialog::None || self.qty_edit.is_some() || !matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Billing | Screen::SyncCentre) {
+            return;
+        }
+        self.bk_back = self.screen;
+        self.screen = Screen::Backups;
+        self.bk_pick = false;
+        (self.bk_pin, self.bk_opened) = (None, None);
+        self.bk_error = None;
+        self.pin.clear();
+        self.pin_step = false;
+        self.clear_msg();
+        self.ask_look();
+    }
+
+    /// The drive was made ready: keep it as the place (`plan`), or say why not. Returns the
+    /// plan if it is kept.
+    pub fn backup_chosen(&mut self, r: Result<Plan, BackupFail>) -> Option<Plan> {
+        self.bk_busy = false;
+        if std::mem::take(&mut self.bk_drop) {
+            return None;
+        }
+        let saved = r.and_then(|plan| match plan.save(&mut *self.store) {
+            Ok(()) => Ok(plan),
+            Err(e) => {
+                let (_, why) = err_msg(&e);
+                Err(BackupFail::Io(if why.is_empty() { "the till's disk is full".into() } else { why }))
+            }
+        });
+        match saved {
+            Ok(plan) => {
+                self.bk_error = None;
+                self.bk_pick = false;
+                if self.setup == Some(setup::Step::Backup) {
+                    self.drive_done();
+                }
+                Some(plan)
+            }
+            Err(e) => {
+                self.bk_error = Some(e);
+                None
+            }
+        }
+    }
+
+    fn pick_drive(&mut self) {
+        self.bk_pick = true;
+        self.bk_cur = 0;
+        self.bk_error = None;
+        self.bk_ask.push(BackupAsk::Drives);
+    }
+
+    // F10 and F5, not Enter: a barcode scanner sends Enter
+    fn key_backups(&mut self, k: Key, m: Mods) {
+        if self.bk_pin.is_some() && !(self.setup.is_some() && k == Key::F(4)) {
+            return self.key_drive_pin(k, m);
+        }
+        self.clear_msg();
+        let chosen = self.backup.as_ref().is_some_and(|b| b.chosen);
+        // the list stood there for some minutes: the PIN again
+        if k == Key::F(10) && self.bk_pick && !self.bk_busy && !self.may_change_drive(chosen) {
+            self.bk_pick = false;
+            return;
+        }
+        let Some(v) = &self.backup else { return };
+        let (running, broken) = (v.running, v.broken.is_some());
+        match k {
+            Key::F(4) if self.setup.is_some() => self.drive_done(),
+            Key::Esc if self.setup.is_some() => {}
+            Key::Esc if self.bk_pick => {
+                self.bk_pick = false;
+                self.bk_error = None;
+                self.bk_drop = self.bk_busy;
+            }
+            Key::Esc => {
+                self.bk_opened = None;
+                self.screen = self.bk_back;
+            }
+            Key::F(3) if !self.bk_pick && !broken => {
+                if self.may_change_drive(chosen) {
+                    self.pick_drive();
+                }
+            }
+            _ if broken || self.bk_busy => {}
+            Key::Up if self.bk_pick => self.bk_cur = self.bk_cur.saturating_sub(1),
+            Key::Down if self.bk_pick => self.bk_cur = (self.bk_cur + 1).min(self.bk_drives().saturating_sub(1)),
+            Key::F(5) if self.bk_pick => {
+                self.bk_error = None;
+                self.bk_ask.push(BackupAsk::Drives);
+            }
+            Key::F(10) if self.bk_pick => {
+                if let Some(d) = v.drives.as_ref().and_then(|d| d.get(self.bk_cur)) {
+                    self.bk_ask.push(BackupAsk::Choose(d.root.clone()));
+                    self.bk_busy = true;
+                    self.bk_error = None;
+                }
+            }
+            Key::F(5) if chosen && !running => self.bk_ask.push(BackupAsk::Now),
+            _ => {}
+        }
+    }
+
     pub fn blocked(fail: OpenFail, store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
         let mut t = Till::new(store, clock, cur, tax);
         t.bill = Bill::default();
@@ -730,10 +1031,12 @@ impl Till {
         let days = secs / 86_400;
         let w = self.store.waiting();
         let net = self.net.as_ref();
-        let signed_out = net.map(|n| n.phase == crate::sync::Phase::SignedOut).unwrap_or(false);
+        let signed_out = net.is_some_and(|n| n.linked && n.phase.needs_sign_in());
         let sending = net.and_then(|n| n.sending).is_some();
         let offline = net.map(|n| !n.online).unwrap_or(false);
-        let banner = if behind > CLOCK_STOP_SECS {
+        let banner = if self.taken_out().is_some() {
+            Banner::TakenOut
+        } else if behind > CLOCK_STOP_SECS {
             Banner::ClockStop
         } else if days >= oc.plan_days {
             Banner::HardStop
@@ -751,6 +1054,8 @@ impl Till {
             Banner::Offline
         } else if secs >= BANNER_AFTER_SECS {
             Banner::Offline24
+        } else if self.backup.as_ref().is_some_and(|b| b.alarm) {
+            Banner::Backup
         } else {
             Banner::None
         };
@@ -761,6 +1066,7 @@ impl Till {
     pub fn bill_stop(&self) -> Option<(Msg, String)> {
         let v = self.offline_view();
         match v.banner {
+            Banner::TakenOut => Some((Msg::TakenOut, self.taken_out().unwrap_or(0).to_string())),
             Banner::ClockStop => Some((Msg::ClockBehind, String::new())),
             Banner::HardStop => Some((Msg::OfflineTooLong, v.days.to_string())),
             _ => None,
@@ -791,17 +1097,13 @@ impl Till {
     /// Handles one key press. Returns true if the till used it; false lets the focused
     /// search box type it (only ever false on the billing screen with no dialog open).
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
+        self.note_speed(&k);
         let used = self.key_inner(k, m);
+        self.leave_if_gone();
         self.persist_cart();
         self.note_outbox();
         self.note_store_problem();
         used
-    }
-
-    /// A start-up problem (server settings unusable ...): shown, never swallowed.
-    pub fn note_problem(&mut self, why: &str) {
-        eprintln!("bookledger till: {why}");
-        self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
     }
 
     /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
@@ -844,32 +1146,74 @@ impl Till {
         use crate::sync::Phase;
         // Not linked yet: nothing may be billed before the link (the sample shop's bills
         // would block it), so the shop sign-in screen stays until linked.
-        let first_link = v.ready && !v.linked && v.phase != Phase::Failed;
-        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift) {
+        // The network thread that cannot start does not know either way; the till's own data does.
+        // Without a link its bills would be the sample shop's: never sent, and then in the way of
+        // the link. A till that is linked goes on billing.
+        let failed = v.phase == Phase::Failed;
+        let first_link = !v.linked && if failed { !self.store.has_shop() } else { v.ready };
+        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Backups) {
             self.screen = Screen::ShopSignIn;
             self.pin_step = false;
             self.pin.clear();
         }
-        if self.screen == Screen::ShopSignIn && v.linked && v.phase != Phase::SignedOut {
-            self.screen = Screen::SignIn;
-            self.si_email.clear();
-            self.si_field = 0;
-            self.cashiers = self.store.cashiers();
+        if first_link && self.screen == Screen::ShopSignIn {
+            self.begin_setup();
+        }
+        if self.screen == Screen::ShopSignIn && !self.si_confirm && v.linked && !v.phase.needs_sign_in() {
+            self.leave_shop_sign_in();
+        }
+        if self.net.as_ref().is_none_or(|n| n.people != v.people || n.linked != v.linked) {
+            self.refresh_staff();
+            self.leave_if_gone();
         }
         let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
-        if v.phase == Phase::Failed && !was_failed {
-            // the network thread could not start: say why (bills still save on this PC)
+        if v.phase == Phase::Failed && !was_failed && self.screen != Screen::TakeOut && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
+            // the network thread could not start: say why (bills still save on this PC). In the
+            // setup the page for the password says it itself
             self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
         }
+        let seen = v.signed_in.clone();
         self.net = Some(v);
+        if self.follow_take_out() {
+            return;
+        }
+        self.follow_sign_in(seen);
+        self.follow_setup();
+    }
+
+    /// The setup asks for a password that nobody can check: the network thread did not start.
+    pub fn sign_in_dead(&self) -> bool {
+        self.setup.is_some() && self.screen == Screen::ShopSignIn && self.net.as_ref().is_some_and(|n| n.phase == crate::sync::Phase::Failed)
+    }
+
+    /// The first page, and nobody there to sign in with: the network thread did not start.
+    pub fn never_linked_and_dead(&self) -> bool {
+        self.setup == Some(setup::Step::Link) && self.net.as_ref().is_some_and(|n| n.phase == crate::sync::Phase::Failed)
     }
 
     fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
         use crate::sync::Phase;
-        let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn).unwrap_or(false);
-        if busy {
+        let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn || n.confirming).unwrap_or(false);
+        if busy || self.sign_in_dead() {
             return;
         }
+        match k {
+            // Linked before: back to billing (bills keep waiting).
+            Key::Esc if self.setup.is_some() => {}
+            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
+                self.leave_shop_sign_in();
+            }
+            k => {
+                if let Some(who) = self.type_sign_in(k, m) {
+                    self.si_submit = Some(who);
+                }
+            }
+        }
+    }
+
+    /// A key in the boxes for an email and a password. Both, when they are sent: once, and the
+    /// password is not kept here.
+    fn type_sign_in(&mut self, k: Key, m: Mods) -> Option<(String, String)> {
         match k {
             Key::Tab | Key::BackTab | Key::Up | Key::Down => self.si_field = 1 - self.si_field.min(1),
             Key::Backspace => {
@@ -892,17 +1236,13 @@ impl Till {
                 if self.si_field == 0 {
                     self.si_field = 1;
                 } else if !self.si_email.trim().is_empty() && !self.si_password.is_empty() {
-                    // handed to the sync thread once; this copy is cleared now
-                    self.si_submit = Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
+                    self.clear_msg();
+                    return Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
                 }
-            }
-            // Linked before and only signed out: back to billing (bills keep waiting).
-            Key::Esc if self.net.as_ref().map(|n| n.phase == Phase::SignedOut).unwrap_or(false) => {
-                self.si_password.clear();
-                self.screen = Screen::SignIn;
             }
             _ => {}
         }
+        None
     }
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
@@ -944,14 +1284,24 @@ impl Till {
             }
             return true;
         }
-        if m.ctrl && m.shift && is_char(&k, "r") && self.net.is_some() && self.store.waiting().refused > 0 {
+        if m.ctrl && m.shift && is_char(&k, "r") {
             // the owner has the refused items sent again (contract: only when asked)
-            self.retry_refused = true;
-            self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            if self.may_send_again() && self.can_send_again() && self.store.waiting().refused > 0 {
+                self.retry_refused = true;
+                self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            }
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "p") && self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none() {
             self.open_printer();
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "b") {
+            self.open_backups();
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "s") {
+            self.open_centre();
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "a") {
@@ -959,13 +1309,28 @@ impl Till {
             return true;
         }
         let _ = had_toast;
+        if m.ctrl && !m.shift && self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none() {
+            if is_char(&k, "l") {
+                self.open_switch();
+                return true;
+            }
+            if is_char(&k, "u") {
+                self.open_menu();
+                return true;
+            }
+        }
+        // it lies over every screen, so no screen gets a key under it
+        if self.dialog == Dialog::About {
+            if matches!(k, Key::Esc | Key::Enter) {
+                self.dialog = Dialog::None;
+            }
+            return true;
+        }
         match self.screen {
             Screen::SignIn => {
-                // F8: the shop sign-in, when the server asks for it
-                let need = self.net.as_ref().map(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn)).unwrap_or(false);
-                if k == Key::F(8) && need {
-                    self.screen = Screen::ShopSignIn;
-                    self.si_field = if self.si_email.is_empty() { 0 } else { 1 };
+                // F8: the shop sign-in, when the server asks for it or for a PIN
+                if k == Key::F(8) {
+                    self.open_shop_sign_in();
                 } else {
                     self.key_sign_in(k, m);
                 }
@@ -983,8 +1348,40 @@ impl Till {
                 self.key_close_shift(k, m);
                 true
             }
+            Screen::People => {
+                self.key_people(k, m);
+                true
+            }
+            Screen::Backups => {
+                self.key_backups(k, m);
+                true
+            }
+            Screen::Setup => {
+                self.key_setup(k, m);
+                true
+            }
+            Screen::TakeOut => {
+                self.key_take_out(k, m);
+                true
+            }
+            Screen::SyncCentre => {
+                self.key_centre(k);
+                true
+            }
             Screen::Blocked => true,
             Screen::Billing => match self.dialog {
+                Dialog::SwitchPerson => {
+                    self.key_switch(k, m);
+                    true
+                }
+                Dialog::UserMenu => {
+                    self.key_menu(k);
+                    true
+                }
+                Dialog::ChangePin => {
+                    self.key_change_pin(k, m);
+                    true
+                }
                 Dialog::None if self.qty_edit.is_some() => {
                     self.key_qty_edit(k, m);
                     true
@@ -1010,12 +1407,7 @@ impl Till {
                     self.key_discount(k, m);
                     true
                 }
-                Dialog::About => {
-                    if matches!(k, Key::Esc | Key::Enter) {
-                        self.dialog = Dialog::None;
-                    }
-                    true
-                }
+                Dialog::About => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true
@@ -1053,26 +1445,22 @@ impl Till {
     fn key_sign_in(&mut self, k: Key, m: Mods) {
         let n = self.cashiers.len();
         match k {
-            Key::Up if self.cashier_sel > 0 => {
-                self.cashier_sel -= 1;
-                self.pin.clear();
-                self.clear_msg();
-            }
-            Key::Down if self.cashier_sel + 1 < n => {
-                self.cashier_sel += 1;
-                self.pin.clear();
-                self.clear_msg();
-            }
+            Key::Up => self.choose(-(self.columns() as isize)),
+            Key::Down => self.choose(self.columns() as isize),
+            Key::Left => self.choose(-1),
+            Key::Right => self.choose(1),
             Key::Char(ref c) if !m.ctrl && digit(c).is_some() => {
                 let d = digit(c).unwrap();
                 if !self.pin_step || m.alt {
-                    if d >= 1 && (d as usize) <= n {
-                        self.cashier_sel = d as usize - 1;
+                    // the number on the row; the list may be on its second page
+                    let i = self.cashier_sel / people::SIGN_IN_PAGE * people::SIGN_IN_PAGE + d as usize;
+                    if (1..=people::SIGN_IN_PAGE as u32).contains(&d) && i <= n {
+                        self.cashier_sel = i - 1;
                         self.pin_step = true;
                         self.pin.clear();
                         self.clear_msg();
                     }
-                } else if self.pin.len() < 4 {
+                } else if self.pin.len() < self.pin_max() {
                     self.pin.push_str(c);
                     self.clear_msg();
                 }
@@ -1089,7 +1477,7 @@ impl Till {
             }
             Key::Enter => {
                 if !self.pin_step {
-                    self.pin_step = true;
+                    self.pin_step = n > 0;
                 } else {
                     self.try_sign_in();
                 }
@@ -1104,31 +1492,6 @@ impl Till {
             self.pin_step = true;
             self.pin.clear();
             self.clear_msg();
-        }
-    }
-
-    fn try_sign_in(&mut self) {
-        if self.pin.len() < 4 {
-            self.set_msg(Msg::PinShort, "");
-            return;
-        }
-        let c = self.cashiers[self.cashier_sel].clone();
-        if !self.store.check_pin(c.id, &self.pin) {
-            self.pin.clear();
-            self.set_msg(Msg::WrongPin, "");
-            return;
-        }
-        self.pin.clear();
-        self.pin_step = false;
-        self.clear_msg();
-        self.cashier = Some(c);
-        if self.store.shift().is_some() {
-            self.go_billing();
-        } else {
-            self.counts = vec![String::new(); self.cur.notes.len() + 1];
-            self.count_sel = 0;
-            self.count_fresh = true;
-            self.screen = Screen::OpenShift;
         }
     }
 
@@ -1186,6 +1549,9 @@ impl Till {
     }
 
     fn start_shift(&mut self, skipped: bool) {
+        if self.stopped_taken_out() {
+            return;
+        }
         let opening = if skipped { 0 } else { self.opening_total() };
         let cashier_id = self.cashier.as_ref().map(|c| c.id).unwrap_or(0);
         let now = self.clock.now();
@@ -2017,6 +2383,9 @@ impl Till {
                         self.set_msg(Msg::NameNeeded, "");
                         return;
                     }
+                    if self.stopped_taken_out() {
+                        return;
+                    }
                     let now = self.clock.now();
                     match self.store.add_customer(&self.qa[0], &self.qa[1], &self.qa[2], now) {
                         Ok(c) => self.use_customer(Some(c.id)),
@@ -2194,6 +2563,7 @@ impl Till {
             return;
         }
         self.pick_inner(what, i);
+        self.leave_if_gone();
         self.persist_cart();
     }
 
@@ -2201,7 +2571,9 @@ impl Till {
         self.hide_toast();
         match what {
             "cashier" => self.pick_cashier(i),
-            "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
+            "user" | "menu" | "switch" | "pin-field" | "person" | "person-set" | "person-del" => self.pick_person(what, i),
+            "sync" | "sync-row" | "sync-again" => self.pick_centre(what, i),
+            "si-field" if matches!(self.screen, Screen::ShopSignIn | Screen::TakeOut) => self.si_field = i.min(1),
             "count" => {
                 if i < self.counts.len() {
                     self.count_sel = i;
@@ -2273,7 +2645,9 @@ impl Till {
             "ret-method" if self.dialog == Dialog::Return => self.select_refund_method(Method::from_index(i as i32)),
             "void-field" => self.v_field = i.min(1),
             "ns-field" => self.ns_field = i.min(1),
-            // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D)
+            // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D), 2 drive icon (backups)
+            "device" if i == 2 => self.open_backups(),
+            "bk-drive" if self.bk_pick && !self.bk_busy => self.bk_cur = i.min(self.bk_drives().saturating_sub(1)),
             "device" if self.screen == Screen::Billing && self.dialog == Dialog::None => {
                 if i == 0 {
                     self.open_printer();
@@ -2281,13 +2655,13 @@ impl Till {
                     self.drawer_key();
                 }
             }
-            "pf-field" if self.dialog == Dialog::Printer => {
+            "pf-field" if self.dialog == Dialog::Printer || self.screen == Screen::Setup => {
                 if self.pform.fields().contains(&i) {
                     self.pform.field = i;
                 }
             }
             // a click on a choice: field * 16 + option
-            "pf-choice" if self.dialog == Dialog::Printer => {
+            "pf-choice" if self.dialog == Dialog::Printer || self.screen == Screen::Setup => {
                 let (field, opt) = (i / 16, i % 16);
                 self.pform.field = field;
                 match field {
@@ -2395,6 +2769,10 @@ impl Till {
             self.set_msg(Msg::AlreadyVoid, "");
             return;
         }
+        if self.taken_out().is_some() {
+            self.stopped_taken_out();
+            return;
+        }
         if b.send != SendState::Waiting {
             self.set_msg(Msg::VoidNeedsInternet, "");
             return;
@@ -2432,9 +2810,9 @@ impl Till {
             Key::Enter => self.do_void(),
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 if self.v_field == 0 {
-                    if digit(c).is_some() && self.v_pin.len() < 4 {
+                    if digit(c).is_some() && self.v_pin.len() < self.pin_max() {
                         self.v_pin.push_str(c);
-                        if self.v_pin.len() == 4 {
+                        if !self.staff.real && self.v_pin.len() == 4 {
                             self.v_field = 1;
                         }
                     }
@@ -2449,10 +2827,14 @@ impl Till {
 
     fn do_void(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
-        let Some(sup) = self.store.supervisor_for_pin(&self.v_pin) else {
+        // the page was open already
+        if self.stopped_taken_out() {
+            return;
+        }
+        let pin = self.v_pin.clone();
+        let Some(sup) = self.approval(&pin) else {
             self.v_pin.clear();
             self.v_field = 0;
-            self.set_msg(Msg::NotSupervisor, "");
             return;
         };
         if self.v_reason.trim().is_empty() {
@@ -2481,6 +2863,9 @@ impl Till {
     /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
     fn open_return(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        if self.stopped_taken_out() {
+            return;
+        }
         if b.voided {
             self.set_msg(Msg::BillIsVoid, "");
             return;
@@ -2694,6 +3079,10 @@ impl Till {
 
     fn do_return(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
+        // the page was open already: no money goes out
+        if self.stopped_taken_out() {
+            return;
+        }
         let now = self.clock.now();
         let qty = self.r_values();
         match self.store.save_return(now, &b.id, &qty, self.r_method) {
@@ -2775,7 +3164,7 @@ impl Till {
 }
 
 /// Why something was not saved, in the store's own words.
-fn not_saved_reason(e: &StoreError) -> String {
+pub(crate) fn not_saved_reason(e: &StoreError) -> String {
     match e {
         StoreError::DiskFull => "the disk is full".into(),
         StoreError::Db(why) => why.clone(),
@@ -2893,9 +3282,9 @@ impl Till {
             Key::Enter => self.do_no_sale(),
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 if self.ns_field == 0 {
-                    if digit(c).is_some() && self.ns_pin.len() < 4 {
+                    if digit(c).is_some() && self.ns_pin.len() < self.pin_max() {
                         self.ns_pin.push_str(c);
-                        if self.ns_pin.len() == 4 {
+                        if !self.staff.real && self.ns_pin.len() == 4 {
                             self.ns_field = 1;
                         }
                     }
@@ -2909,10 +3298,10 @@ impl Till {
     }
 
     fn do_no_sale(&mut self) {
-        let Some(sup) = self.store.supervisor_for_pin(&self.ns_pin) else {
+        let pin = self.ns_pin.clone();
+        let Some(sup) = self.approval(&pin) else {
             self.ns_pin.clear();
             self.ns_field = 0;
-            self.set_msg(Msg::NotSupervisor, "");
             return;
         };
         if self.ns_reason.trim().is_empty() {
@@ -2939,13 +3328,17 @@ impl Till {
         }
     }
 
-    fn open_printer(&mut self) {
+    fn load_printer_form(&mut self) {
         let (list, err) = match crate::transport::installed_printers() {
             Ok(v) => (v, String::new()),
             Err(f) => (vec![], f.detail),
         };
         self.pform = PrintForm::from_settings(&self.spool.settings(), list, err);
         self.pform.motion = self.motion_pref as usize;
+    }
+
+    fn open_printer(&mut self) {
+        self.load_printer_form();
         self.dialog = Dialog::Printer;
         self.clear_msg();
     }
@@ -2992,7 +3385,7 @@ impl Till {
                     let paper = s.paper;
                     self.spool.set_settings(s);
                     let rows = crate::receipt::test_rows(&self.store.shop(), &self.spool.words(), &self.cur, paper);
-                    self.spool.test(rows);
+                    self.setup_tested = self.spool.test(rows).map(|n| (self.spool.settings().target, n));
                     self.set_msg(Msg::TestSent, "");
                 }
                 Ok(_) => self.set_msg(Msg::NoPrinter, ""),
@@ -3001,26 +3394,36 @@ impl Till {
                     self.set_msg(msg, "");
                 }
             },
-            Key::Enter => match self.pform.settings() {
-                Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
-                    Ok(()) => {
-                        self.spool.set_settings(s);
-                        self.dialog = Dialog::None;
-                        self.clear_msg();
-                        self.show_toast(Toast::Msg(Msg::PrinterSaved, String::new()));
-                    }
-                    Err(e) => {
-                        let (_, a) = err_msg(&e);
-                        self.set_msg(Msg::WriteFailed, a);
-                    }
-                },
-                Err((msg, f)) => {
-                    self.pform.field = f;
-                    self.set_msg(msg, "");
+            Key::Enter => {
+                if self.save_printer_form() {
+                    self.dialog = Dialog::None;
+                    self.clear_msg();
+                    self.show_toast(Toast::Msg(Msg::PrinterSaved, String::new()));
                 }
-            },
+            }
             _ => {}
         }
+    }
+
+    /// Keeps the choices on screen; or says why not.
+    fn save_printer_form(&mut self) -> bool {
+        match self.pform.settings() {
+            Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
+                Ok(()) => {
+                    self.spool.set_settings(s);
+                    return true;
+                }
+                Err(e) => {
+                    let (_, a) = err_msg(&e);
+                    self.set_msg(Msg::WriteFailed, a);
+                }
+            },
+            Err((msg, f)) => {
+                self.pform.field = f;
+                self.set_msg(msg, "");
+            }
+        }
+        false
     }
 }
 
@@ -3074,6 +3477,71 @@ mod tests {
     use crate::store::MemoryStore;
 
     #[test]
+    fn backup_screen_keys_and_the_strip_while_billing() {
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..Default::default() };
+        let mut t = signed_in();
+        t.key(ch("b"), ctrl_shift);
+        assert_eq!(t.screen, Screen::Billing, "no backup here (screenshots, tests): nothing opens");
+        let plan = |id: &str| Plan { at: 21 * 60 + 30, places: vec![crate::autobackup::Place::Usb(id.into())] };
+        let none = BackupView { at: 21 * 60 + 30, ..Default::default() };
+        t.set_backup(none.clone());
+        assert_eq!(t.offline_view().banner, Banner::None);
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        t.key(ch("b"), ctrl_shift);
+        assert_eq!((t.screen, t.bk_back), (Screen::Backups, Screen::Billing));
+        press(&mut t, Key::F(5));
+        assert!(t.bk_ask.is_empty(), "nowhere to back up to");
+        press(&mut t, Key::F(3));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Drives]);
+        press(&mut t, Key::F(10));
+        assert!(t.bk_ask.is_empty() && !t.bk_busy, "no drive is listed yet");
+        let drive = |r: &str| crate::usb::Drive { root: r.into(), name: String::new(), free: None };
+        t.set_backup(BackupView { drives: Some(vec![drive("E:"), drive("F:")]), ..none.clone() });
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Enter);
+        assert!(t.bk_ask.is_empty(), "a barcode scanner sends Enter");
+        press(&mut t, Key::F(10));
+        press(&mut t, Key::F(10));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Choose("F:".into())], "once");
+        // refused: said, and still choosing
+        assert_eq!(t.backup_chosen(Err(BackupFail::ReadOnly)), None);
+        assert!(t.bk_pick && t.bk_error == Some(BackupFail::ReadOnly));
+        press(&mut t, Key::F(10));
+        t.bk_ask.clear();
+        let id = "0f".repeat(16);
+        // Esc while the drive is made ready: it is not kept, and the next choice is
+        press(&mut t, Key::Esc);
+        assert!(!t.bk_pick);
+        press(&mut t, Key::F(3));
+        press(&mut t, Key::F(10));
+        assert!(!t.bk_ask.iter().any(|a| matches!(a, BackupAsk::Choose(_))), "the first one is not done yet");
+        assert_eq!(t.backup_chosen(Ok(plan(&id))), None);
+        assert!(t.bk_pick && Plan::load(&*t.store).places.is_empty());
+        press(&mut t, Key::F(10));
+        t.bk_ask.clear();
+        assert_eq!(t.backup_chosen(Ok(plan(&id))), Some(plan(&id)));
+        assert!(!t.bk_pick && t.bk_error.is_none());
+        assert_eq!(Plan::load(&*t.store), plan(&id));
+        // a try ends while the screen is open: the drive is read again
+        t.set_backup(BackupView { chosen: true, running: true, ..none.clone() });
+        press(&mut t, Key::F(5));
+        assert!(t.bk_ask.is_empty(), "one is running");
+        t.set_backup(BackupView { chosen: true, ended: 1, fail: Some(BackupFail::NoDrive), alarm: true, ..none.clone() });
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Look]);
+        // one that began and ended between two looks was never seen running
+        t.set_backup(BackupView { chosen: true, ended: 2, fail: Some(BackupFail::NoDrive), alarm: true, ..none });
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Look]);
+        press(&mut t, Key::F(5));
+        assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Now]);
+        press(&mut t, Key::Esc);
+        assert_eq!((t.screen, t.bill.lines.len()), (Screen::Billing, 1), "back at the bill");
+        assert_eq!(t.offline_view().banner, Banner::Backup);
+        assert!(t.bill_stop().is_none(), "billing carries on");
+    }
+
+    #[test]
     fn shop_sign_in_hands_over_once_and_keeps_no_password() {
         use crate::sync::Phase;
         let mut t = till();
@@ -3096,7 +3564,9 @@ mod tests {
         t.set_net(NetView { phase: Phase::SigningIn, ready: true, ..Default::default() });
         assert_eq!(t.screen, Screen::ShopSignIn);
         t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() });
-        assert_eq!(t.screen, Screen::SignIn, "linked: on to the cashier PIN");
+        assert_eq!((t.screen, t.setup), (Screen::Setup, Some(setup::Step::Data)), "linked: on with the first start");
+        t.setup = None;
+        t.screen = Screen::SignIn;
         // signed out later: billing carries on, F8 opens the sign-in, Esc goes back
         t.set_net(NetView { phase: Phase::SignedOut, ready: true, linked: true, ..Default::default() });
         assert_eq!(t.screen, Screen::SignIn);

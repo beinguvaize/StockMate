@@ -139,6 +139,19 @@ fn token_answer(body: &str) -> Option<(String, u64, String, String)> {
     ))
 }
 
+async fn by_password(api: &Api, email: &str, password: &str) -> Reply {
+    let body = serde_json::json!({ "email": email.trim(), "password": password }).to_string();
+    api.auth_token("password", &body).await
+}
+
+fn refused(r: Reply) -> AuthError {
+    match r {
+        Reply::Http(s, b) if s == 429 || s >= 500 => AuthError::Transport(format!("HTTP {s}: {}", reason(&b))),
+        Reply::Http(s, b) => AuthError::BadLogin(format!("HTTP {s}: {}", reason(&b))),
+        Reply::NoConnect(w) | Reply::Lost(w) => AuthError::Transport(w),
+    }
+}
+
 impl Auth {
     pub fn new(store: Box<dyn SecretStore>) -> Auth {
         Auth { store, mem: tokio::sync::Mutex::new(Mem { access: None }), margin: Duration::from_secs(60) }
@@ -170,9 +183,7 @@ impl Auth {
     /// Email + password -> a session, saved before it is used. The password is only
     /// in this call's request body.
     pub async fn sign_in(&self, api: &Api, email: &str, password: &str) -> Result<Signed, AuthError> {
-        let body = serde_json::json!({ "email": email.trim(), "password": password }).to_string();
-        let reply = api.auth_token("password", &body).await;
-        drop(body);
+        let reply = by_password(api, email, password).await;
         let mut mem = self.mem.lock().await;
         match reply {
             Reply::Http(200, b) => {
@@ -181,9 +192,24 @@ impl Auth {
                 mem.access = Some((access, self.deadline(exp)));
                 Ok(Signed { user_id: user })
             }
-            Reply::Http(s, b) if s == 429 || s >= 500 => Err(AuthError::Transport(format!("HTTP {s}: {}", reason(&b)))),
-            Reply::Http(s, b) => Err(AuthError::BadLogin(format!("HTTP {s}: {}", reason(&b)))),
-            Reply::NoConnect(w) | Reply::Lost(w) => Err(AuthError::Transport(w)),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// Asks the server only whether this login and password are right. The till stays signed in as
+    /// it is: what the server hands out is dropped.
+    pub async fn confirm(&self, api: &Api, email: &str, password: &str) -> Result<Signed, AuthError> {
+        self.for_once(api, email, password).await.map(|(_, who)| who)
+    }
+
+    /// An access token for one thing that needs a fresh sign-in. The till stays signed in as it is.
+    pub async fn for_once(&self, api: &Api, email: &str, password: &str) -> Result<(String, Signed), AuthError> {
+        match by_password(api, email, password).await {
+            Reply::Http(200, b) => {
+                let (access, _, _, user) = token_answer(&b).ok_or_else(|| AuthError::Transport("the sign-in answer could not be read".into()))?;
+                Ok((access, Signed { user_id: user }))
+            }
+            other => Err(refused(other)),
         }
     }
 

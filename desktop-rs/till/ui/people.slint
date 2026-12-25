@@ -1,0 +1,321 @@
+// Who is at the till: changing over, the menu under the name, the PINs of this PC
+// (mockups shell-08, shell-09, setup-13 to setup-15).
+import { Tok, Motion, Ease } from "tokens.slint";
+import { Icon, Icons, Kbd, Pill, Btn, DialogShell, DialogFooter, Avatar, UiText, TightText } from "components.slint";
+import { S } from "state.slint";
+import { ErrorLine } from "screens.slint";
+
+// One PIN box with dots. `least`: that many places are drawn before anything is typed.
+export component PinBox inherits Rectangle {
+    in property <int> len;
+    in property <int> least: 4;
+    in property <bool> focused;
+    callback clicked();
+    height: 46px;
+    border-radius: Tok.r-input;
+    background: Tok.surface;
+    border-width: focused ? 2px : 1px;
+    border-color: focused ? Tok.ink : Tok.line;
+    TouchArea { clicked => { root.clicked(); } mouse-cursor: MouseCursor.text; }
+    HorizontalLayout {
+        x: root.focused ? S.shake-x : 0px;
+        animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
+        alignment: center;
+        spacing: 9px;
+        for d in max(root.least, root.len): VerticalLayout {
+            alignment: center;
+            Rectangle { width: 11px; height: 11px; border-radius: 5.5px; background: d < root.len ? Tok.ink : Tok.well; }
+        }
+    }
+}
+
+component PinField inherits VerticalLayout {
+    in property <string> label;
+    in property <int> which;      // S.pin-field
+    in property <int> len;
+    in property <int> least;
+    spacing: 6px;
+    TightText { text: root.label; font-size: 13px; font-weight: 600; color: Tok.ink; }
+    PinBox { len: root.len; least: root.least; focused: S.pin-field == root.which; clicked => { S.pick("pin-field", root.which); } }
+}
+
+// What a PIN must be; an owner's has six digits or more.
+component PinRule inherits UiText {
+    in property <bool> long;
+    text: root.long ? @tr("6 to 8 digits. Easy ones like 123456 are not taken.") : @tr("4 to 8 digits. Easy ones like 1234 and 0000 are not taken.");
+    font-size: 12.5px;
+    color: Tok.mute;
+    wrap: word-wrap;
+}
+
+// ------------------------------------------------------------------ 14 switch person (Ctrl L)
+
+export component SwitchDialog inherits DialogShell {
+    title: @tr("Who is using this PC?");
+    subtitle: @tr("Works without internet. The open bill stays as it is.");
+    card-width: 480px;
+    close => { S.press("Esc"); }
+    HorizontalLayout {
+        spacing: 9px;
+        alignment: start;
+        for c[i] in S.cashiers: Rectangle {
+            property <bool> on: i == S.cashier-sel;
+            width: 102px;
+            height: 103px;
+            border-radius: Tok.r-big;
+            border-width: on ? 2px : 1px;
+            border-color: on ? Tok.ink : Tok.line;
+            background: ta.has-hover && !on ? Tok.tile : Tok.surface;
+            ta := TouchArea { clicked => { S.pick("switch", S.cashier-first + i); } mouse-cursor: pointer; }
+            VerticalLayout {
+                alignment: center;
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 5px;
+                HorizontalLayout { alignment: center; Avatar { text: c.initial; } }
+                TightText { text: c.name; font-size: 13px; font-weight: 600; color: Tok.ink; horizontal-alignment: center; overflow: elide; }
+                UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 11.5px; color: Tok.mute; horizontal-alignment: center; }
+            }
+        }
+    }
+    if S.cashier-count > S.cashiers.length: UiText { text: @tr("{} to {} of {} people · ← → for the others", S.cashier-first + 1, S.cashier-first + S.cashiers.length, S.cashier-count); font-size: 12px; color: Tok.mute; }
+    VerticalLayout {
+        spacing: 6px;
+        TightText { text: @tr("PIN for {}", S.pin-name); font-size: 13px; font-weight: 600; color: Tok.ink; }
+        PinBox { len: S.pin-len; least: S.pin-boxes; focused: true; }
+    }
+    ErrorLine { code: S.msg; }
+    DialogFooter {
+        Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
+        Btn { text: @tr("Open"); key: @tr("Enter"); kind: 2; width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ 15 the menu under the name
+
+export component UserMenu inherits Rectangle {
+    TouchArea { clicked => { S.press("Esc"); } }
+    Rectangle {
+        x: parent.width - self.width - 12px;
+        y: Tok.topbar-h - 2px;
+        width: 290px;
+        height: list.preferred-height;
+        background: Tok.surface;
+        border-radius: Tok.r-dialog;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 60px;
+        drop-shadow-spread: -20px;
+        drop-shadow-color: Tok.shadow-dialog;
+        TouchArea { }
+        list := VerticalLayout {
+            padding-bottom: 8px;
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 10px;
+                VerticalLayout { alignment: center; Avatar { text: S.cashier-initial; } }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    TightText { text: S.cashier-name; font-size: 14px; font-weight: 600; color: Tok.ink; overflow: elide; }
+                    UiText { text: S.cashier-owner ? @tr("Owner · signed in with PIN") : @tr("Cashier · signed in with PIN"); font-size: 12px; color: Tok.mute; overflow: elide; }
+                }
+            }
+            Rectangle { height: 1px; background: Tok.line; }
+            Rectangle { height: 4px; }
+            for m[i] in S.menu-items: Rectangle {
+                height: 38px;
+                background: i == S.menu-cur || ta.has-hover ? Tok.tile : transparent;
+                ta := TouchArea { clicked => { S.pick("menu", i); } mouse-cursor: pointer; }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 14px;
+                    spacing: 11px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { size: 14px; stroke: Tok.body; commands: m == 0 ? Icons.refresh : m == 1 ? Icons.lock : m == 2 ? Icons.key : Icons.user; }
+                    }
+                    TightText {
+                        text: m == 0 ? @tr("Switch person") : m == 1 ? @tr("Lock the screen") : m == 2 ? @tr("Change my PIN") : @tr("People and PINs");
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Tok.ink;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if m == 0: VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl L"); } }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 16 change my PIN
+
+export component ChangePinDialog inherits DialogShell {
+    title: @tr("Change my PIN");
+    subtitle: @tr("For this PC. It works without internet.");
+    card-width: 480px;
+    close => { S.press("Esc"); }
+    property <int> least: S.cashier-owner ? 6 : 4;
+    PinField { label: @tr("PIN now"); which: 0; len: S.pf0-len; least: root.least; }
+    HorizontalLayout {
+        spacing: 12px;
+        PinField { width: 212px; label: @tr("New PIN"); which: 1; len: S.pf1-len; least: root.least; }
+        PinField { width: 212px; label: @tr("Same PIN again"); which: 2; len: S.pf2-len; least: root.least; }
+    }
+    PinRule { long: S.cashier-owner; }
+    ErrorLine { code: S.msg; }
+    DialogFooter {
+        Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
+        Btn { text: S.pin-field == 2 ? @tr("Save PIN") : @tr("Next"); key: @tr("Enter"); width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ 7 the PINs of this PC
+
+component PersonLine inherits Rectangle {
+    in property <string> name;
+    in property <string> initial;
+    in property <bool> owner;
+    in property <bool> has-pin;
+    in property <bool> cur;
+    in property <int> index;      // of all people
+    height: 58px;
+    background: cur ? Tok.amber-tint : ta.has-hover ? Tok.tile : transparent;
+    ta := TouchArea { clicked => { S.pick("person", root.index); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Avatar { text: root.initial; size: 30px; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+            TightText { text: root.name; font-size: 14px; font-weight: 600; color: Tok.ink; overflow: elide; }
+            UiText { text: root.owner ? @tr("Owner · can do everything") : @tr("Cashier · makes bills"); font-size: 11.5px; color: Tok.mute; overflow: elide; }
+        }
+        if root.has-pin && !(root.cur && S.people-sure): VerticalLayout { alignment: center; Pill { kind: 0; text: @tr("PIN set"); } }
+        if root.has-pin && root.cur && !S.people-sure: VerticalLayout { alignment: center; Btn { size: 1; kind: 1; text: @tr("New PIN"); key: @tr("Enter"); clicked => { S.pick("person-set", root.index); } } }
+        if root.has-pin && root.cur: VerticalLayout {
+            alignment: center;
+            Btn {
+                size: 1;
+                kind: S.people-sure ? 5 : 1;
+                text: S.people-sure ? @tr("Press Del again to take the PIN away") : @tr("Not on this PC");
+                key: @tr("Del");
+                clicked => { S.pick("person-del", root.index); }
+            }
+        }
+        if !root.has-pin: VerticalLayout { alignment: center; Btn { size: 1; kind: 2; text: @tr("Set PIN"); key: root.cur ? @tr("Enter") : ""; clicked => { S.pick("person-set", root.index); } } }
+    }
+}
+
+export component PeopleScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        Rectangle {
+            background: Tok.surface;
+            border-radius: Tok.r-card;
+            border-width: 1px;
+            border-color: Tok.line;
+            VerticalLayout {
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: start;
+                        width: 600px;
+                        padding-top: 32px;
+                        TightText { text: @tr("Who will use this PC?"); font-size: 26px; font-weight: 600; color: Tok.ink; }
+                        Rectangle { height: 6px; }
+                        UiText { text: @tr("Each person gets their own PIN. It works without internet."); font-size: 14px; color: Tok.body; }
+                        Rectangle { height: 20px; }
+                        // from the menu: the owner's PIN first
+                        if S.ask-open: VerticalLayout {
+                            spacing: 6px;
+                            TightText { text: @tr("Your PIN, {}", S.cashier-name); font-size: 13px; font-weight: 600; color: Tok.ink; }
+                            PinBox { len: S.ask-len; least: 6; focused: true; }
+                            UiText { text: @tr("Only an owner can open this list."); font-size: 12.5px; color: Tok.mute; }
+                            ErrorLine { code: S.msg; }
+                        }
+                        if !S.ask-open: VerticalLayout {
+                            Rectangle {
+                                border-radius: Tok.r-big;
+                                border-width: 1px;
+                                border-color: Tok.line;
+                                clip: true;
+                                VerticalLayout {
+                                    padding: 1px;
+                                    for p[i] in S.people: VerticalLayout {
+                                        if !(S.pf-open && i == S.people-cur): PersonLine {
+                                            name: p.name;
+                                            initial: p.initial;
+                                            owner: p.owner;
+                                            has-pin: p.has-pin;
+                                            cur: i == S.people-cur && !S.pf-open;
+                                            index: S.people-first + i;
+                                        }
+                                        if S.pf-open && i == S.people-cur: Rectangle {
+                                            background: Tok.tile;
+                                            VerticalLayout {
+                                                padding: 14px;
+                                                spacing: 12px;
+                                                HorizontalLayout {
+                                                    spacing: 10px;
+                                                    Avatar { text: p.initial; size: 30px; }
+                                                    TightText { text: @tr("{}, choose a PIN", p.name); font-size: 14px; font-weight: 600; color: Tok.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 12px;
+                                                    PinField { width: 279px; label: @tr("New PIN"); which: 1; len: S.pf1-len; least: p.least; }
+                                                    PinField { width: 279px; label: @tr("Same PIN again"); which: 2; len: S.pf2-len; least: p.least; }
+                                                }
+                                                ErrorLine { code: S.msg; }
+                                                PinRule { long: p.least > 4; }
+                                            }
+                                        }
+                                        Rectangle { height: i + 1 < S.people.length ? 1px : 0px; background: Tok.sep; }
+                                    }
+                                }
+                            }
+                            Rectangle { height: S.people-count > S.people.length ? 10px : 0px; }
+                            if S.people-count > S.people.length: UiText { text: @tr("{} to {} of {} people · ↑ ↓ for the others", S.people-first + 1, S.people-first + S.people.length, S.people-count); font-size: 12px; color: Tok.mute; }
+                            Rectangle { height: S.msg != 0 && !S.pf-open ? 10px : 0px; }
+                            if !S.pf-open: ErrorLine { code: S.msg; }
+                            Rectangle { height: 14px; }
+                            UiText {
+                                text: S.people-alone
+                                    ? @tr("No staff yet. Add people in bookledger on the web or the phone if someone else will bill on this PC. They come here by themselves.")
+                                    : @tr("Let each person type their own PIN. Nobody can see it later, not even the owner. The owner can set a new one.");
+                                font-size: 13.5px;
+                                color: Tok.body;
+                                wrap: word-wrap;
+                            }
+                            if S.setup != 0: UiText { text: @tr("PINs can be changed later: click your name at the top right, then “Change my PIN”, or “People and PINs” for an owner."); font-size: 13.5px; color: Tok.body; wrap: word-wrap; }
+                            if S.people-others > 0: VerticalLayout {
+                                padding-top: 8px;
+                                UiText { text: @tr("{n} more person of the shop may not make sales, so they get no PIN here." | "{n} more people of the shop may not make sales, so they get no PIN here." % S.people-others); font-size: 12.5px; color: Tok.mute; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Tok.line; }
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    alignment: end;
+                    if S.ask-open || S.pf-open: Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
+                    if S.ask-open: Btn { text: @tr("Open"); key: @tr("Enter"); clicked => { S.press("Enter"); } }
+                    if S.pf-open: Btn { text: S.pin-field == 2 ? @tr("Save PIN") : @tr("Next"); key: @tr("Enter"); clicked => { S.press("Enter"); } }
+                    if !S.ask-open && !S.pf-open && S.setup == 0: Btn { text: @tr("Done"); key: @tr("Esc"); clicked => { S.press("Esc"); } }
+                    if !S.pf-open && S.setup != 0: Btn { text: @tr("Continue"); key: "F10"; clicked => { S.press("F10"); } }
+                }
+            }
+        }
+    }
+}

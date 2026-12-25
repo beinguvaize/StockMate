@@ -22,6 +22,7 @@ import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
 import { countsAsSale } from '../../../lib/daySales';
 import { ymdOf } from '../../../lib/dashboardFigures';
+import { voidedMeanwhile } from '../../../lib/documentLedger';
 import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
 
@@ -44,6 +45,10 @@ const statusOf = (sale) => {
   const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
   return isVoidStatus(status) || countsAsSale(sale) ? status : 'VOIDED';
 };
+
+/** Voided itself. statusOf also reads a refunded bill as voided. */
+const isVoidedBill = (sale) => !!sale.voided_at
+  || [sale.paymentStatus, sale.status].some((s) => String(s ?? '').toUpperCase() === 'VOIDED');
 
 /** What the badge of a bill that does not count says, in the Dashboard's words. */
 const voidLabel = (sale) => {
@@ -304,6 +309,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (!detailSale || !onSettle) return;
     const amt = parseFloat(settleInput);
     if (!amt || amt <= 0) return alert('Enter positive amount');
+    if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
     const { error } = await onSettle(detailSale.id, amt);
@@ -355,7 +361,8 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
       ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
       retWhy:   onReturn ? returnHeldReason(sale) : '',
-      convert:  !!onConvertToInvoice,
+      // Not on a voided bill, unless only to say that it has one.
+      convert:  !!onConvertToInvoice && (!isVoidedBill(sale) || !!sale.invoice_id),
       converted: !!sale.invoice_id,
     };
   };

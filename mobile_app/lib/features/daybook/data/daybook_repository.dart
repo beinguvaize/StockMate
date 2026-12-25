@@ -3,8 +3,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
+import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
+
+/// How many day_book rows the list holds.
+const dayBookListSize = 60;
 
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
@@ -21,8 +25,9 @@ class DaybookRepository {
       final data = await _client.from('day_book')
           .select()
           .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
           .order('date', ascending: false)
-          .limit(60);
+          .limit(dayBookListSize);
       return (data as List).map((m) => DayBookRecord.fromMap(m as Map<String, dynamic>)).toList();
     } catch (e) {
       if (_db == null) rethrow;
@@ -32,23 +37,61 @@ class DaybookRepository {
     }
   }
 
+  /// The server's row for [date]; null when the day has none. Throws when it
+  /// cannot be read.
+  Future<DayBookRecord?> readDay(String tenantId, String date) async {
+    final rows = await _client.from('day_book').select()
+        .eq('tenant_id', tenantId).eq('date', date)
+        .eq('location_id', allStoresLocationId)
+        .isFilter('deleted_at', null).limit(1);
+    return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
+  }
+
+  Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
+    final rows = await _client.from('day_book').select()
+        .eq('tenant_id', tenantId).lt('date', date)
+        .isFilter('deleted_at', null)
+        .order('date', ascending: false).limit(1);
+    return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
+  }
+
   Future<DayBookLedger> buildLedger({
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
   }) async {
-    // Find day_book record for this date
-    final rec = dayBookList.where((r) => r.date == date).firstOrNull;
+    // The list holds the newest 60 rows. A day not in it is asked for by
+    // date: not finding it in the list does not mean it was never opened.
+    var rec = dayBookList.where((r) => r.date == date).firstOrNull;
+    var dayUnknown = false;
+    if (rec == null) {
+      try {
+        rec = await readDay(tenantId, date);
+      } catch (e) {
+        debugPrint('[daybook] the row of $date could not be read: $e');
+        dayUnknown = true;
+      }
+    }
     final hasOpening = rec != null;
     final openingBal = rec?.openingBalance ?? 0.0;
     final isLocked = rec?.isClosed ?? false;
 
     // prevClosing: most recent day_book before this date
     final sorted = [...dayBookList]..sort((a, b) => b.date.compareTo(a.date));
-    final prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
+    var prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
+    if (prev == null && dayBookList.length >= dayBookListSize) {
+      try {
+        prev = await _dayBefore(tenantId, date);
+      } catch (e) {
+        debugPrint('[daybook] the day before $date could not be read: $e');
+      }
+    }
     final prevClosing = prev?.closingBalance;
 
     // Fetch all transactions for this date in parallel.
     List<Map<String, dynamic>> sales, expenses, collections, purchases;
+    // Money paid to suppliers. Not synced to the phone: a day shown from the
+    // local copy has none, and says it is not complete (no Close Day).
+    var supplierPayments = const <Map<String, dynamic>>[];
     // The day's sale money from the cash book (day_book_rules.dart). Null
     // when it could not be read: the bills alone decide, as before.
     List<Map<String, dynamic>>? saleLedger;
@@ -67,11 +110,14 @@ class DaybookRepository {
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('purchases').select('id, total_amount, payment_type, supplier_id, created_at').isFilter('deleted_at', null)
             .eq('tenant_id', tenantId).eq('date', date),
+        _client.from('supplier_payments').select('id, amount, payment_method, purchase_id, supplier_name, created_at')
+            .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
       ]);
       sales = (results[0] as List).cast<Map<String, dynamic>>();
       expenses = (results[1] as List).cast<Map<String, dynamic>>();
       collections = (results[2] as List).cast<Map<String, dynamic>>();
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
+      supplierPayments = (results[4] as List).cast<Map<String, dynamic>>();
       try {
         saleLedger = ((await _client
                 .from('account_transactions')
@@ -151,7 +197,14 @@ class DaybookRepository {
       }
     }
 
+    // A row collected today can belong to a bill voided on an earlier day,
+    // which the day's sales do not hold. For the "Voided" label only.
+    final voidedBillIds = saleLedger == null
+        ? const <String>{}
+        : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
+
     return computeDayBookLedger(
+      voidedBillIds: voidedBillIds,
       date: date,
       openingBal: openingBal,
       isLocked: isLocked,
@@ -162,11 +215,34 @@ class DaybookRepository {
       expenses: expenses,
       collections: collections,
       purchases: purchases,
+      supplierPayments: supplierPayments,
       saleLedger: saleLedger,
       refunds: refunds,
       servedFromCache: servedFromCache,
       unsynced: unsynced,
+      dayUnknown: dayUnknown,
     );
+  }
+
+  /// The voided ones among [ids]. Read straight from the server and never
+  /// cached; nothing read here feeds a total. A failed read marks nothing.
+  Future<Set<String>> _readVoidedBillIds(String tenantId, List<String> ids) async {
+    const perRead = 100; // keeps the request address short
+    final found = <String>{};
+    try {
+      for (var i = 0; i < ids.length; i += perRead) {
+        final data = await _client
+            .from('sales')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .eq('paymentStatus', 'VOIDED')
+            .inFilter('id', ids.sublist(i, i + perRead > ids.length ? ids.length : i + perRead));
+        found.addAll((data as List).map((s) => '${(s as Map)['id']}'));
+      }
+    } catch (e) {
+      debugPrint('[daybook] could not check for voided bills: $e');
+    }
+    return found;
   }
 
   Future<void> upsertDayBook({
@@ -207,10 +283,13 @@ DayBookLedger computeDayBookLedger({
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
   required List<Map<String, dynamic>> purchases,
+  List<Map<String, dynamic>> supplierPayments = const [],
   required List<Map<String, dynamic>>? saleLedger,
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
+  Set<String> voidedBillIds = const {},
+  bool dayUnknown = false,
 }) {
   const bankMethods = dayBookBankMethods;
 
@@ -225,10 +304,10 @@ DayBookLedger computeDayBookLedger({
     // (its own mode), so the running balance adds each once.
     if (isCollectionReversal(r) || isLaterCollection(r)) continue;
     final id = (r['ref_id'] ?? '').toString();
-    ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
+    ledgerBySale[id] = addUp([ledgerBySale[id] ?? 0, signedLedgerAmount(r)]);
     ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
     if (ledgerModeBySale[id] == 'CASH') {
-      ledgerCashBySale[id] = (ledgerCashBySale[id] ?? 0) + signedLedgerAmount(r);
+      ledgerCashBySale[id] = addUp([ledgerCashBySale[id] ?? 0, signedLedgerAmount(r)]);
     }
   }
   bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
@@ -255,21 +334,21 @@ DayBookLedger computeDayBookLedger({
     // A voided bill is owed by nobody and was not a sale.
     if (method == 'CREDIT' && isVoidedBill(s)) continue;
     if (method == 'CREDIT') {
-      creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
+      creditSales = addUp([creditSales, (s['totalAmount'] as num?)?.toDouble() ?? 0]);
       continue;
     }
     if (saleLedger != null && !pendingSale(s)) continue; // counted above
     final amt = takings(s);
-    if (bankMethods.contains(method)) { bankSales += amt; }
-    else { cashSales += amt; }
+    if (bankMethods.contains(method)) { bankSales = addUp([bankSales, amt]); }
+    else { cashSales = addUp([cashSales, amt]); }
   }
 
   double cashCollect = 0, bankCollect = 0;
   for (final p in collections) {
     final method = ((p['payment_method'] as String?) ?? '').toUpperCase();
     final amt = (p['amount'] as num?)?.toDouble() ?? 0;
-    if (bankMethods.contains(method)) { bankCollect += amt; }
-    else { cashCollect += amt; }
+    if (bankMethods.contains(method)) { bankCollect = addUp([bankCollect, amt]); }
+    else { cashCollect = addUp([cashCollect, amt]); }
   }
 
   // Only CASH expenses leave the drawer; UPI/bank ones are listed but do not
@@ -277,17 +356,26 @@ DayBookLedger computeDayBookLedger({
   double totalExpenses = 0, cashExpenses = 0;
   for (final e in expenses) {
     final amt = (e['amount'] as num?)?.toDouble() ?? 0;
-    totalExpenses += amt;
+    totalExpenses = addUp([totalExpenses, amt]);
     final m = ((e['payment_method'] as String?) ?? 'CASH').toUpperCase();
-    if (m == 'CASH') cashExpenses += amt;
+    if (m == 'CASH') cashExpenses = addUp([cashExpenses, amt]);
   }
 
+  // The web's rule (dayBookView.js): a purchase is cash or bank by its payment
+  // type, and one on credit is neither.
   double cashPurchPaid = 0, bankPurchPaid = 0;
   for (final p in purchases) {
-    final method = ((p['payment_type'] as String?) ?? '').toUpperCase();
     final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-    if (bankMethods.contains(method)) { bankPurchPaid += amt; }
-    else { cashPurchPaid += amt; }
+    if (_isCash(p['payment_type'])) { cashPurchPaid = addUp([cashPurchPaid, amt]); }
+    else if (isBankMethod(p['payment_type'] as String?)) { bankPurchPaid = addUp([bankPurchPaid, amt]); }
+  }
+
+  // Money paid to suppliers: cash, else bank.
+  double cashSupPay = 0, bankSupPay = 0;
+  for (final p in supplierPayments) {
+    final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+    if (_isCash(p['payment_method'])) { cashSupPay = addUp([cashSupPay, amt]); }
+    else { bankSupPay = addUp([bankSupPay, amt]); }
   }
 
   // Refunds: cash ones leave the drawer; UPI and bank ones do not.
@@ -295,17 +383,24 @@ DayBookLedger computeDayBookLedger({
   for (final r in refunds ?? const <Map<String, dynamic>>[]) {
     final amt = (r['amount'] as num?)?.toDouble() ?? 0;
     if (((r['method'] as String?) ?? 'CASH').toUpperCase() == 'CASH') {
-      cashRefunds += amt;
+      cashRefunds = addUp([cashRefunds, amt]);
     } else {
-      bankRefunds += amt;
+      bankRefunds = addUp([bankRefunds, amt]);
     }
   }
 
-  final cashIn = cashSales + cashCollect;
-  final bankIn = bankSales + bankCollect;
-  final cashOut = cashExpenses + cashPurchPaid + cashRefunds + cashReversed;
-  final totalPurchPaid = cashPurchPaid + bankPurchPaid;
-  final closingBal = openingBal + cashIn - cashOut;
+  final cashIn = addUp([cashSales, cashCollect]);
+  final bankIn = addUp([bankSales, bankCollect]);
+  final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed]);
+  final totalPurchPaid = addUp([cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay]);
+  final closingBal = addUp([openingBal, cashIn, -cashOut]);
+
+  // Lines of a voided bill are marked (the web's rule, dayBookView.js).
+  final voidedIds = <String>{
+    for (final s in sales)
+      if (isVoidedBill(s)) '${s['id']}',
+    ...voidedBillIds,
+  };
 
   // Build entries list sorted by createdAt. Each line's drawer effect (cash
   // in +, cash out −) is kept beside it by the same rule as the totals, so
@@ -334,14 +429,24 @@ DayBookLedger computeDayBookLedger({
         : inBook
             ? (ledgerCashBySale[s['id']] ?? 0)
             : (bankMethods.contains(method) ? 0.0 : takings(s));
+    // Nobody owes the rest of a voided bill: what was paid, and no due.
+    final voided = isVoidedBill(s);
+    final got = isCredit
+        ? (saleLedger != null ? (ledgerBySale[s['id']] ?? 0) : 0.0)
+        : takings(s);
+    final paidOf = voided && amt - got > 0.004
+        ? 'Paid ${Money.inr(got)} of ${Money.inr(amt)}'
+        : null;
+    final noteParts = [s['_note'], itemSummary, paidOf]
+        .whereType<String>()
+        .where((p) => p.isNotEmpty);
     add(DayBookEntry(
       id: s['id'] as String? ?? '',
+      voided: voided,
       type: isCredit ? EntryType.creditSale : EntryType.income,
       category: 'Sale',
       title: custName != null ? 'Sale to $custName' : 'Sale',
-      note: s['_note'] != null
-          ? [s['_note'], itemSummary].whereType<String>().join(' · ')
-          : itemSummary,
+      note: noteParts.isEmpty ? null : noteParts.join(' · '),
       method: methodKindFromString(method),
       methodLabel: method,
       amount: isCredit ? amt : takings(s),
@@ -373,6 +478,7 @@ DayBookLedger computeDayBookLedger({
     if (paidOnCredit.abs() > 0.004) {
       add(DayBookEntry(
         id: '${s['id']}-paid',
+        voided: voided,
         type: EntryType.income,
         category: 'Sale',
         title: custName != null ? 'Paid by $custName' : 'Paid on credit bill',
@@ -397,6 +503,7 @@ DayBookLedger computeDayBookLedger({
     if (isCollectionReversal(r)) {
       add(DayBookEntry(
         id: (r['id'] ?? id).toString(),
+        voided: voidedIds.contains(id),
         type: EntryType.refund,
         category: 'Collection reversed',
         title: 'Collection reversed',
@@ -413,6 +520,7 @@ DayBookLedger computeDayBookLedger({
     if (todaysSaleIds.contains(id) && !isLaterCollection(r)) continue;
     add(DayBookEntry(
       id: (r['id'] ?? id).toString(),
+      voided: voidedIds.contains(id),
       type: EntryType.income,
       category: 'Collection',
       title: 'Payment Received',
@@ -456,7 +564,6 @@ DayBookLedger computeDayBookLedger({
   }
 
   for (final p in purchases) {
-    final pt = ((p['payment_type'] as String?) ?? '').toUpperCase();
     add(DayBookEntry(
       id: p['id'] as String? ?? '',
       type: EntryType.expense,
@@ -467,7 +574,23 @@ DayBookLedger computeDayBookLedger({
       methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
       amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-    ), bankMethods.contains(pt) ? 0 : -((p['total_amount'] as num?)?.toDouble() ?? 0));
+    ), _isCash(p['payment_type']) ? -((p['total_amount'] as num?)?.toDouble() ?? 0) : 0);
+  }
+
+  for (final p in supplierPayments) {
+    final name = (p['supplier_name'] as String?) ?? '';
+    final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+    add(DayBookEntry(
+      id: p['id'] as String? ?? '',
+      type: EntryType.expense,
+      category: 'Supplier Payment',
+      title: name.isNotEmpty ? 'Supplier — $name' : 'Supplier Payment',
+      note: p['purchase_id'] != null ? 'Order settlement' : 'On-account',
+      method: methodKindFromString(p['payment_method'] as String?),
+      methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
+      amount: amt,
+      createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), _isCash(p['payment_method']) ? -amt : 0);
   }
 
   for (final r in refunds ?? const <Map<String, dynamic>>[]) {
@@ -491,12 +614,15 @@ DayBookLedger computeDayBookLedger({
   // add up, so the last balance is the closing on every day.
   double running = openingBal;
   for (final e in entries) {
-    running += effect[e] ?? 0;
-    e.runningBalance = (running * 100).roundToDouble() / 100;
+    running = addUp([running, effect[e] ?? 0]);
+    e.runningBalance = running;
   }
 
   return DayBookLedger(
-    fromCache: servedFromCache,
+    dayUnknown: dayUnknown,
+    // A day whose sale cash book or refunds could not be read is not complete
+    // either: the same state, so it cannot be closed.
+    fromCache: servedFromCache || saleLedger == null || refunds == null,
     unsyncedEntries: unsynced,
     date: date,
     openingBal: openingBal,
@@ -505,6 +631,7 @@ DayBookLedger computeDayBookLedger({
     cashIn: cashIn, bankIn: bankIn,
     totalExpenses: totalExpenses,
     cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
+    cashSupPay: cashSupPay, bankSupPay: bankSupPay,
     totalPurchPaid: totalPurchPaid, cashOut: cashOut,
     cashRefunds: cashRefunds, bankRefunds: bankRefunds,
     cashReversed: cashReversed, bankReversed: bankReversed,
@@ -517,6 +644,23 @@ DayBookLedger computeDayBookLedger({
     prevClosing: prevClosing,
     entries: entries,
   );
+}
+
+/// Bill ids the day's cash-book rows name that the day's sales do not.
+List<String> billIdsToCheck(
+    List<Map<String, dynamic>> saleRows, List<Map<String, dynamic>> sales) {
+  final have = {for (final s in sales) '${s['id']}'};
+  return {
+    for (final r in saleRows)
+      if ('${r['ref_id'] ?? ''}'.isNotEmpty && !have.contains('${r['ref_id']}'))
+        '${r['ref_id']}',
+  }.toList();
+}
+
+/// No method on a row reads as cash, as on the web.
+bool _isCash(dynamic method) {
+  final m = (method ?? '').toString().toUpperCase();
+  return m.isEmpty || m == 'CASH';
 }
 
 double _amount(dynamic v) =>

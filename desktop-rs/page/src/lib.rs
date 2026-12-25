@@ -1,4 +1,4 @@
-//! Page documents of the desktop app: the A4 invoice as a PDF.
+//! Page documents of the desktop app: the A4 invoice and price labels, as PDFs.
 //!
 //! The four designs are the web's approved invoice models (`src/components/invoice/
 //! invoiceModels.jsx`), and the words and the order of them are held against the web's own output
@@ -14,7 +14,9 @@
 // the template's data is one long `json!`
 #![recursion_limit = "256"]
 
+pub mod barcode;
 mod invoice;
+pub mod labels;
 mod world;
 
 pub use invoice::{pdf, words, Buyer, By, DocKind, Invoice, Line, Model, Parts, Pdf, Qty, Rate, Row, Shop, TaxTable, Totals};

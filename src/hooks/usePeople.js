@@ -9,7 +9,8 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
-import { useFreshness, useReadOwner } from './useFreshness';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import useRefetchOnFocus from './useRefetchOnFocus';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment } from '../lib/clientPaymentCheck';
@@ -128,6 +129,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     initialLoadDone.current = false;
     fetchRef.current?.({ reuse: true });
   }, [tenantId]);
+
+  // Back to the tab after idle, as the other lists do: a collection taken
+  // elsewhere moves a client's balance.
+  const peopleKeyStr = peopleKeys.join('|');
+  const onFocus = useCallback(() => focusRefresh(tenantId, peopleKeyStr.split('|'), fetchPeopleData), [tenantId, peopleKeyStr, fetchPeopleData]);
+  useRefetchOnFocus(onFocus);
 
   // Recording, editing or deleting a payment waits while a balance on screen
   // is a saved copy (lib/moneyGate.js). Screens show the hold; this is the backstop.
@@ -571,7 +578,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           };
         }
         // clients.outstanding_balance is recomputed by DB triggers, never here.
-        return { success: true };
+        // `answer`: which bills the server put the money on, and what is left.
+        return { success: true, answer };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
         // `error` stays the words other screens print. `cause` is the error
