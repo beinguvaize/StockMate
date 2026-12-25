@@ -56,7 +56,8 @@ impl Shop {
             .conn()
             .execute_batch(
                 "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive;
-                 DELETE FROM schema_migrations WHERE version = 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
+                 ALTER TABLE shop_sales DROP COLUMN gst_mode;
+                 DELETE FROM schema_migrations WHERE version >= 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
             )
             .unwrap();
     }
@@ -68,10 +69,7 @@ impl Shop {
         t
     }
     fn set_way(&self, way: &str) {
-        self.m.with(|s| {
-            s.tax_mode = way.into();
-            s.upsert("business_profile", serde_json::json!({"id": TENANT, "tenant_id": TENANT, "name": "Mock Kirana", "tax_mode": way}));
-        });
+        self.m.with(|s| set_way(s, way));
     }
     /// Everything is sent. (bills on the server, of these with another total than the till's)
     fn booked(&self) -> (usize, u64) {
@@ -82,6 +80,11 @@ impl Shop {
         assert_eq!(owed(&s), 0);
         self.m.with(|s| (s.sales.len(), s.total_differs))
     }
+}
+
+fn set_way(s: &mut State, way: &str) {
+    s.tax_mode = way.into();
+    s.upsert("business_profile", serde_json::json!({"id": TENANT, "tenant_id": TENANT, "name": "Mock Kirana", "tax_mode": way}));
 }
 
 fn now() -> Stamp {
@@ -134,6 +137,25 @@ fn pay(t: &mut Till) {
 fn asked(t: &Till) -> (i64, i64) {
     assert_eq!(t.dialog, Dialog::NewGst);
     (t.bill.totals().total, t.new_gst.as_ref().unwrap().totals().total)
+}
+
+/// A discount of the whole bill, in every GST way: booked as 0.00, with the server's own total the same.
+#[test]
+fn a_free_bill_is_booked_in_every_way() {
+    for way in ["EXCLUSIVE", "INCLUSIVE", "NONE"] {
+        let shop = Shop::with(&format!("free-{way}"), |s| set_way(s, way));
+        let mut t = shop.till();
+        scan(&mut t);
+        let goods = t.bill.totals().gross / 100;
+        discount(&mut t, &goods.to_string());
+        assert_eq!((t.bill.mode.code(), t.bill.totals().total), (way, 0));
+        pay(&mut t);
+        assert_eq!(t.last_saved.as_ref().unwrap().payments, vec![]);
+        drop(t);
+        let h = shop.online();
+        assert_eq!(shop.booked(), (1, 0), "{way}");
+        h.stop();
+    }
 }
 
 #[test]

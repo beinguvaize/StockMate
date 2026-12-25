@@ -19,6 +19,7 @@
       "covers": [
         "20270102_return_credit_in_client_balance.sql",
         "20270132_collections_are_receipts.sql",
+        "20270135_client_delete_needs_settled_account.sql",
         "20270140_close_access_holes_2_grants.sql",
         "20270187_client_refund_postings.sql"
       ]
@@ -40,7 +41,8 @@
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
-        "20270140_close_access_holes_2_grants.sql"
+        "20270140_close_access_holes_2_grants.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -56,7 +58,8 @@
       "prosrc_checked": true,
       "covers": [
         "20261128_a_record_client_payment_settlement_functions.sql",
-        "20270102_return_credit_in_client_balance.sql"
+        "20270102_return_credit_in_client_balance.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -73,9 +76,12 @@
       "requested": false,
       "added_because": "trigger on client_payments; runs the credit replay",
       "covers": [
+        "20261022_restore_a_shop_exactly.sql",
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20270132_collections_are_receipts.sql",
-        "20270140_close_access_holes_2_grants.sql"
+        "20270140_close_access_holes_2_grants.sql",
+        "20270148_close_three_trigger_functions_to_public.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -92,6 +98,7 @@
       "requested": false,
       "added_because": "trigger on sales; decides when the credit replay or balance recompute runs",
       "covers": [
+        "20261022_restore_a_shop_exactly.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
         "20270140_close_access_holes_2_grants.sql"
@@ -124,6 +131,8 @@
         "20260416_stock01_single_source.sql",
         "20260418_flow_02_helper_functions.sql",
         "20260521_vehicle_inventory_management.sql",
+        "20260522_drop_duplicate_adjust_inventory_atomic.sql",
+        "20260601_defuse_duplicate_overloads.sql",
         "20260722_adjust_inventory_atomic_batch_cost.sql",
         "20260730_adjustment_auto_costs_from_last_purchase.sql",
         "20261005_the_remaining_tenant_guards.sql",
@@ -131,7 +140,9 @@
         "20270105_adjust_inventory_resend_guard.sql",
         "20270136_delete_purchase.sql",
         "20270140_close_access_holes_2_grants.sql",
-        "20270141_close_access_holes_2_shop_check.sql"
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270260_set_inventory_count.sql"
       ]
     },
     {
@@ -259,6 +270,7 @@
         "20270176_invoice_for_paid_named_bills.sql",
         "20270179_unvoid_restores_invoice_status_edit_sale_discount.sql",
         "20270192_dispatch_costs_the_bill.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270209_tighten_caller_check_on_sale_functions.sql",
         "20270236_credit_bill_paid_is_replay_owned.sql"
       ]
@@ -605,6 +617,7 @@
       "covers": [
         "20260817_post_purchase_to_ledger.sql",
         "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
         "20270108_purchase_posts_what_was_paid.sql",
         "20270110_purchase_ledger_provisions_account.sql",
         "20270136_delete_purchase.sql"
@@ -638,6 +651,7 @@
       "prosrc_checked": true,
       "covers": [
         "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
         "20270109_ledger_accounts_provisioned_once.sql",
         "20270111_credit_note_offset_moves_no_cash.sql"
       ]
@@ -707,6 +721,7 @@
       "covers": [
         "20260418_flow_atomic_rpcs.sql",
         "20260418_process_sale_credit_case.sql",
+        "20260419_drop_process_sale_old_overload.sql",
         "20260419_process_sale_tenant_override.sql",
         "20260420_product_batches_fifo.sql",
         "20260425_sale_type_route.sql",
@@ -714,6 +729,7 @@
         "20260926_credit_limit_is_enforced.sql",
         "20260927_writers_own_the_sale_lines.sql",
         "20261005_the_remaining_tenant_guards.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20261013_stop_sale_on_negative_stock.sql",
         "20261126_sales_sold_at.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
@@ -747,6 +763,7 @@
         "20260730_sales_return_reverses_original_cost.sql",
         "20260928_writers_own_the_return_lines.sql",
         "20261005_the_remaining_tenant_guards.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20270102_return_credit_in_client_balance.sql",
         "20270117_return_cost_taken_off_once.sql",
         "20270141_close_access_holes_2_shop_check.sql",
@@ -757,7 +774,8 @@
         "20270193_return_before_dispatch.sql",
         "20270194_return_restocks_bill_location.sql",
         "20270196_return_undo_retires_batch.sql",
-        "20270198_return_goes_back_on_the_van.sql"
+        "20270198_return_goes_back_on_the_van.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -851,7 +869,8 @@
         "20270161_void_restores_only_unreturned.sql",
         "20270189_return_with_refund.sql",
         "20270194_return_restocks_bill_location.sql",
-        "20270196_return_undo_retires_batch.sql"
+        "20270196_return_undo_retires_batch.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -926,6 +945,7 @@
       "requested": true,
       "covers": [
         "20260722_guard_client_facing_definer_rpcs.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20261116_settle_client_payment_refuses_credit_method.sql",
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20261128_b_settle_client_payment_matches_shop_id.sql",
@@ -1033,7 +1053,9 @@
       "prosrc_md5": "1a73bf03177fb50a1bce4f0ba2320716",
       "prosrc_checked": true,
       "covers": [
-        "20260416_stock01_single_source.sql"
+        "20260416_stock01_single_source.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -1070,7 +1092,8 @@
       "prosrc_md5": "74c35436ad603391405f7508fda78d3a",
       "prosrc_checked": true,
       "covers": [
-        "20260727_batch_origin_and_cost_basis.sql"
+        "20260727_batch_origin_and_cost_basis.sql",
+        "20261022_restore_a_shop_exactly.sql"
       ]
     },
     {
@@ -1086,7 +1109,8 @@
       "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
       "prosrc_checked": true,
       "covers": [
-        "20260728_batch_insert_logs_movement.sql"
+        "20260728_batch_insert_logs_movement.sql",
+        "20261022_restore_a_shop_exactly.sql"
       ]
     },
     {
@@ -1122,7 +1146,8 @@
         "20270141_close_access_holes_2_shop_check.sql",
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270161_void_restores_only_unreturned.sql",
-        "20270192_dispatch_costs_the_bill.sql"
+        "20270192_dispatch_costs_the_bill.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -1302,6 +1327,7 @@
         "20260426_dispatch_reconcile_rpcs.sql",
         "20261005_the_remaining_tenant_guards.sql",
         "20270141_close_access_holes_2_shop_check.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270218_route_reconcile_once.sql",
         "20270221_route_reconcile_cancelled_and_item.sql"
       ]
@@ -1325,6 +1351,7 @@
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270192_dispatch_costs_the_bill.sql",
         "20270195_dispatch_blocks_negative_stock.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270261_first_sales_at_once.sql"
       ]
     },

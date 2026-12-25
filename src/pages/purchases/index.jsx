@@ -413,7 +413,7 @@ const PurchasesPage = () => {
     } else if (failed > 0) {
       alert(`${failed} item(s) failed to save: ${named((r) => r.state === 'refused')}.${firstError ? `\n\nReason: ${firstError}` : ''}`
         + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved${inQueue ? `, ${inQueue} of them only on this computer until sent` : ''}. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
-          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved". Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
+          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved"${inQueue ? ' or "Kept on this computer"' : ''}. Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
       alert(`The purchase is saved, but these selling prices were not updated:\n\n${priceFailed.join('\n')}`);

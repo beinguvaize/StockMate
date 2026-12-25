@@ -3,7 +3,7 @@ import { generateRef } from '../../../lib/utils';
 import { writeSession } from '../../../lib/writeSession';
 import { supabase, restRpc } from '../../../lib/supabase';
 import {
-  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, deleteClientRefund, paidBackByReturn,
+  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, readReturnBill, deleteClientRefund, paidBackByReturn,
 } from '../../../lib/clientRefundApi';
 import { refundFailure, refundToastText, returnValueNote, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
@@ -14,6 +14,9 @@ import RefundRefusalDialog from '../../../components/refunds/RefundRefusalDialog
 import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
 import RefundSlip from '../../../components/refunds/RefundSlip';
 import { RefundDoneToast } from '../../../components/refunds/RefundParts';
+
+/** What the form is told of its bill until the server has answered. */
+const ASKING = Object.freeze({ way: null, paid: null, unsure: 'asking' });
 
 /** The answer, or { error } when it is not there after 3 seconds. */
 const withinSeconds = (reading) => {
@@ -72,6 +75,16 @@ export default function useReturnRefunds({
     if (error) { console.error('[returns] refunds could not be read:', error); return; }
     setRefunds(rows || []);
   }, [tenantId]);
+  // The opened bill's GST way and earlier returns, for the form's figure. Asked at every
+  // opening; until the answer is there the form is told that its figure is not sure.
+  const [known, setKnown] = useState(null);
+  const saleId = returnSale?.id;
+  useEffect(() => {
+    let alive = true;
+    if (!tenantId || !saleId) return undefined;
+    readReturnBill({ tenantId, saleId }).then((bill) => { if (alive) setKnown({ saleId, bill }); });
+    return () => { alive = false; setKnown(null); };
+  }, [tenantId, saleId]);
   const retKey = (salesReturns || []).map((r) => r.id).join(',');
   useEffect(() => { loadRefunds(); }, [loadRefunds, retKey]);
 
@@ -94,7 +107,7 @@ export default function useReturnRefunds({
     session.close();
     setReturnSale(null); setReturnId(null); setFailure(null);
     const walkIn = !payload.client_id;
-    const gaveBack = walkIn || payload.refund_amount > 0;
+    const gaveBack = (walkIn && payload.total_amount > 0) || payload.refund_amount > 0;
     const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
     const toastOf = (title, text = '', refund = null) => ({ id, title, text, refund, name: walkIn ? '' : name, sale });
     // Saved: said at once, with no amount: what the server booked is read after it, for a few seconds at most.
@@ -199,7 +212,7 @@ export default function useReturnRefunds({
 
   const formProps = {
     readLimit, canRefund, online, owingOn, clientBalance: knownBalance(client), failure,
-    onReread: reread, cur,
+    onReread: reread, cur, known: !saleId ? null : known?.saleId === saleId ? known.bill : ASKING,
   };
 
   const overlays = (

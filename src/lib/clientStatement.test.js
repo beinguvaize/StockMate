@@ -2,16 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { buildClientStatement, closingBalance, parseItems, runningTotalOfShown } from './clientStatement';
 
 /**
- * THOLIKUZHI VEG SHOP, exactly as production holds it on 7 Aug 2026.
+ * One customer's bills and receipts.
  *
  * Chosen because it is the client whose stored outstanding (₹206) does NOT
  * equal its unpaid invoices (₹238): a ₹32 receipt sits unallocated against no
- * particular invoice. That gap was once "corrected" in production and had to be
- * reverted — it is a genuine advance. A statement that cannot reproduce ₹206
+ * particular invoice. That gap must not be "corrected":
+ * it is a genuine advance. A statement that cannot reproduce ₹206
  * from these rows is wrong, so this is the case worth pinning.
  */
-const CID = 'CLI-1782716633819-928';
-const client = { id: CID, name: 'THOLIKUZHI VEG SHOP' };
+const CID = 'CLI-T1';
+const client = { id: CID, name: 'Example customer' };
 
 const sale = (id, date, total, paid, method, status) => ({
   id, date, created_at: `${date}T10:00:00Z`,
@@ -21,23 +21,23 @@ const sale = (id, date, total, paid, method, status) => ({
 });
 
 const sales = [
-  sale('SAL-8BA640F7', '2026-06-29', 440, 440, 'CASH', 'PAID'),
-  sale('SAL-479CA1A1', '2026-06-29', 320, 320, 'CREDIT', 'PAID'),
-  sale('SAL-333E2671', '2026-07-06', 57.5, 57.5, 'CASH', 'PAID'),
-  sale('SAL-0C748200', '2026-07-13', 374, 200, 'CASH', 'PARTIAL'),
-  sale('SAL-0E4B139F', '2026-07-20', 168, 168, 'CASH', 'PAID'),
-  sale('SAL-72E83CC3', '2026-07-27', 320, 320, 'CASH', 'PAID'),
-  sale('SAL-52BF3D3C', '2026-08-03', 414, 350, 'CASH', 'PARTIAL'),
+  sale('SAL-T1', '2026-06-29', 440, 440, 'CASH', 'PAID'),
+  sale('SAL-T2', '2026-06-29', 320, 320, 'CREDIT', 'PAID'),
+  sale('SAL-T3', '2026-07-06', 57.5, 57.5, 'CASH', 'PAID'),
+  sale('SAL-T4', '2026-07-13', 374, 200, 'CASH', 'PARTIAL'),
+  sale('SAL-T5', '2026-07-20', 168, 168, 'CASH', 'PAID'),
+  sale('SAL-T6', '2026-07-27', 320, 320, 'CASH', 'PAID'),
+  sale('SAL-T7', '2026-08-03', 414, 350, 'CASH', 'PARTIAL'),
 ];
 
 const invoices = [
-  { id: 'INV-SAL-479CA1A1', client_id: CID, sale_id: 'SAL-479CA1A1', invoice_number: 'INV-0039',
+  { id: 'INV-SAL-T2', client_id: CID, sale_id: 'SAL-T2', invoice_number: 'INV-0039',
     invoice_date: '2026-06-29', created_at: '2026-06-29T10:00:00Z',
     grand_total: 320, paid_amount: 320, payment_status: 'PAID', items: [] },
-  { id: 'INV-SAL-0C748200', client_id: CID, sale_id: 'SAL-0C748200', invoice_number: 'INV-0052',
+  { id: 'INV-SAL-T4', client_id: CID, sale_id: 'SAL-T4', invoice_number: 'INV-0052',
     invoice_date: '2026-07-13', created_at: '2026-07-13T10:00:00Z',
     grand_total: 374, paid_amount: 200, payment_status: 'PARTIAL', items: [] },
-  { id: 'INV-SAL-52BF3D3C', client_id: CID, sale_id: 'SAL-52BF3D3C', invoice_number: 'INV-0095',
+  { id: 'INV-SAL-T7', client_id: CID, sale_id: 'SAL-T7', invoice_number: 'INV-0095',
     invoice_date: '2026-08-03', created_at: '2026-08-03T10:00:00Z',
     grand_total: 414, paid_amount: 350, payment_status: 'PARTIAL', items: [] },
 ];
@@ -51,8 +51,8 @@ const paymentHistory = [
 const build = (over = {}) =>
   buildClientStatement({ client, sales, invoices, paymentHistory, ...over });
 
-describe('buildClientStatement — THOLIKUZHI, real data', () => {
-  it('closes at the outstanding balance production stores', () => {
+describe('buildClientStatement — one customer, bills and receipts', () => {
+  it('closes at the stored outstanding balance', () => {
     // 1,108 billed − 902 credited = 206, which is clients.outstanding_balance.
     expect(closingBalance(build())).toBeCloseTo(206, 2);
   });
@@ -69,8 +69,8 @@ describe('buildClientStatement — THOLIKUZHI, real data', () => {
     // instead of 206 -- the same double-credit that got through on the supplier
     // side and was only caught when a closing balance disagreed with the debt.
     const rows = build();
-    expect(rows.filter(r => r.id === 'INV-SAL-479CA1A1-orphan')).toHaveLength(0);
-    expect(rows.find(r => r.id === 'INV-SAL-479CA1A1').debit).toBeCloseTo(320, 2);
+    expect(rows.filter(r => r.id === 'INV-SAL-T2-orphan')).toHaveLength(0);
+    expect(rows.find(r => r.id === 'INV-SAL-T2').debit).toBeCloseTo(320, 2);
   });
 
   it('DOES credit money taken at the counter on a cash sale', () => {
@@ -84,7 +84,7 @@ describe('buildClientStatement — THOLIKUZHI, real data', () => {
   it('leaves fully paid cash sales off the statement entirely', () => {
     // They never entered the credit ledger. Four of the seven sales are these.
     const rows = build();
-    for (const id of ['SAL-8BA640F7', 'SAL-333E2671', 'SAL-0E4B139F', 'SAL-72E83CC3']) {
+    for (const id of ['SAL-T1', 'SAL-T3', 'SAL-T5', 'SAL-T6']) {
       expect(rows.some(r => String(r.id).startsWith(id))).toBe(false);
     }
   });
@@ -161,19 +161,19 @@ describe('buildClientStatement — edges', () => {
 });
 
 describe('a sale collected in more than one go', () => {
-  // NIHA STORE: a 5,745 bill on 10 Aug, 3,775 taken at the till, 1,185
+  // A 5,745 bill on 10 Aug, 3,775 taken at the till, 1,185
   // collected on 31 Aug. The statement used to show one 4,960 payment on the
   // 10th — money credited three weeks before it was handed over.
-  const client = { id: 'CLI-1', name: 'NIHA STORE' };
+  const client = { id: 'CLI-1', name: 'Example store' };
   const sale = {
-    id: 'SAL-C64B1FA3', shopId: 'CLI-1', date: '2026-08-10',
+    id: 'SAL-LATE1', shopId: 'CLI-1', date: '2026-08-10',
     paymentMethod: 'CASH', paymentStatus: 'PARTIAL',
     totalAmount: 5745, paidAmount: 4960, items: [],
   };
   const receipts = [
-    { id: 'ATX-1', ref_type: 'SALE', ref_id: 'SAL-C64B1FA3', date: '2026-08-10',
+    { id: 'ATX-1', ref_type: 'SALE', ref_id: 'SAL-LATE1', date: '2026-08-10',
       amount: 3775, note: 'POS sale (edited)' },
-    { id: 'ATX-2', ref_type: 'SALE', ref_id: 'SAL-C64B1FA3', date: '2026-08-31',
+    { id: 'ATX-2', ref_type: 'SALE', ref_id: 'SAL-LATE1', date: '2026-08-31',
       amount: 1185, note: 'Collection on sale' },
   ];
 
@@ -213,7 +213,7 @@ describe('a sale collected in more than one go', () => {
   it('ignores ledger rows belonging to another sale or another ref type', () => {
     const noise = [
       { id: 'X1', ref_type: 'SALE',    ref_id: 'SAL-OTHER', date: '2026-08-31', amount: 999 },
-      { id: 'X2', ref_type: 'EXPENSE', ref_id: 'SAL-C64B1FA3', date: '2026-08-31', amount: 500 },
+      { id: 'X2', ref_type: 'EXPENSE', ref_id: 'SAL-LATE1', date: '2026-08-31', amount: 500 },
     ];
     const rows = buildClientStatement({ client, sales: [sale], saleReceipts: [...receipts, ...noise] });
     expect(rows.reduce((t, r) => t + r.credit, 0)).toBe(4960);
@@ -382,7 +382,7 @@ describe('an invoice whose sale is no longer loaded', () => {
   // Both sales and invoices arrive capped at the 500 most recent rows, and
   // there are far more sales than invoices, so an old invoice routinely
   // outlives its sale. The statement then knew the bill and not the payment.
-  const client = { id: 'C1', name: 'Kuzhivila Store' };
+  const client = { id: 'C1', name: 'Example store' };
 
   const paidInvoice = (id, total) => ({
     id, client_id: 'C1', sale_id: `SAL-${id}`, invoice_number: id,
@@ -407,8 +407,8 @@ describe('an invoice whose sale is no longer loaded', () => {
   });
 
   it('leaves the closing balance at what is genuinely owed', () => {
-    // The real shape of the bug: five settled May bills (27,970) plus one
-    // September credit sale part-paid, which is the only real debt.
+    // The shape of the bug: five settled bills (27,970) plus one
+    // later credit sale part-paid, which is the only real debt.
     const settled = [
       paidInvoice('INV-1', 360), paidInvoice('INV-2', 12340),
       paidInvoice('INV-3', 650), paidInvoice('INV-4', 1500),
@@ -559,9 +559,39 @@ describe('a collection is one receipt (allocated_to)', () => {
     expect(closingBalance(rows)).toBe(0);
   });
 
+  it('money taken with a credit bill names the bill, never its id', () => {
+    const id = 'sal-1766600000000-k3x9';
+    const credit = bill(id, '2026-11-02', 50, 20, 'CREDIT', 'PARTIAL');
+    const taken = { ...receipt, id: `CP-${id}`, date: '2026-11-02', amount: 20, notes: `Paid on bill ${id}`, allocated_to: null };
+    const inv = { id: `INV-${id}`, client_id: C, sale_id: id, invoice_number: '#17', invoice_date: '2026-11-02',
+      created_at: '2026-11-02T10:00:00Z', grand_total: 50, paid_amount: 20, payment_status: 'PARTIAL', items: [] };
+    const words = (invoices, p) => buildClientStatement({ client: cl, sales: [credit], invoices, paymentHistory: [p] }).find((r) => r.id === p.id).description;
+    expect(words([inv], taken)).toBe('Payment (Cash) — Paid on Invoice #17');
+    expect(words([], taken)).toBe('Payment (Cash) — Paid on Sale #k3x9');
+    // the server has written which bills it went to: named once
+    expect(words([inv], { ...taken, allocated_to: [{ sale_id: id, amount: 20 }] })).toBe('Payment (Cash) — Invoice #17 ₹20');
+    // a note somebody typed stays as it is
+    expect(words([inv], { ...taken, notes: 'Paid on bill day, by the son' })).toBe('Payment (Cash) — Paid on bill day, by the son');
+  });
+
   it('an old collection on the bill says it is saved on the bill', () => {
     const later = [...counter, { ref_type: 'SALE', ref_id: 'SAL-B1', id: 'ATX-2', date: '2026-11-04', amount: 60, note: 'Collection on sale' }];
     const rows = buildClientStatement({ client: cl, sales: [bills[0]], saleReceipts: later, includeSettled: true });
     expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
+  });
+});
+
+describe('entries of one day', () => {
+  it('are in one order, whatever order a screen read its rows in', () => {
+    const C = 'C1';
+    const at = (h) => `2026-11-05T${h}:00:00+00:00`;
+    const bills = ['b', 'a', 'c'].map((k, i) => ({ id: `SAL-${k}`, shopId: C, date: '2026-11-05', created_at: at(`0${i + 4}`), totalAmount: 100, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', status: 'COMPLETED' }));
+    const paid = ['z', 'y'].map((k, i) => ({ id: `PAY-${k}`, client_id: C, date: '2026-11-05', created_at: at(`1${i}`), amount: 10, payment_method: 'CASH', notes: '' }));
+    const back = ['q', 'p'].map((k) => ({ id: `RET-${k}`, client_id: C, sale_id: 'SAL-a', date: '2026-11-05', created_at: at('12'), total_amount: 5 }));
+    const ids = (turn) => buildClientStatement({ client: { id: C }, sales: turn(bills), paymentHistory: turn(paid), salesReturns: turn(back) }).map((r) => r.id);
+    const asRead = ids((rows) => rows);
+    expect(asRead).toHaveLength(7);
+    expect(ids((rows) => [...rows].reverse())).toEqual(asRead);
+    expect(asRead.filter((x) => String(x).includes('PAY'))).toEqual(['PAY-z', 'PAY-y']);
   });
 });
