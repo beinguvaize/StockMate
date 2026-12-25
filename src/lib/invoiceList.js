@@ -85,7 +85,8 @@ export function summarizeInvoices(invoices = [], inRange = () => true, now = new
 /**
  * The rows the table shows: in the window, of the chosen status, matching the
  * search on invoice number or client name. Newest invoice date first, then
- * invoice number descending, so same-day rows keep one order everywhere.
+ * invoice number descending (10000 above 9999), so same-day rows keep one
+ * order everywhere. The phone sorts the same way: data/invoice_order.dart.
  */
 export function filterInvoices(invoices = [], { inRange = () => true, status = 'ALL', query = '', clientName = (i) => i.client_name || '', now = new Date() } = {}) {
   const q = String(query || '').trim().toLowerCase();
@@ -101,7 +102,7 @@ export function filterInvoices(invoices = [], { inRange = () => true, status = '
       const ad = a.invoice_date || '';
       const bd = b.invoice_date || '';
       if (ad !== bd) return bd.localeCompare(ad);
-      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''));
+      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''), undefined, { numeric: true });
     });
 }
 
