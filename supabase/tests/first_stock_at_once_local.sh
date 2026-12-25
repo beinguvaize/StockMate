@@ -87,6 +87,7 @@ CHECKED="IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND"
 same_shop() { echo "DO \$x\$ DECLARE d text := pg_get_functiondef('public.$1'::regproc); BEGIN EXECUTE replace(d, '$ONE', '$CHECKED'); END \$x\$;"; }   # 20270141's one line
 closed() { echo "REVOKE ALL ON FUNCTION public.$1 FROM PUBLIC, anon; GRANT EXECUTE ON FUNCTION public.$1 TO authenticated, service_role;"; }
 { echo 'SET client_min_messages = warning;'
+  [ ! -f "$REF/prod-functions/sale_order_discount_shares.sql" ] || ref sale_order_discount_shares   # the recorded write_sales_return_lines calls it since #699
   ref is_restoring sync_product_stock_sum skip_stock_rows_for_services write_sale_lines write_sales_return_lines recompute_product_cost resolve_adjustment_cost \
       tg_product_batches_classify tg_product_batches_log_movement adjust_inventory_atomic
   def process_sale 20270120_device_bill_series.sql
