@@ -326,6 +326,8 @@ void main() {
       expect(a[0].held, isNull);
       expect(a[1].held, startsWith(kGstHeld));
       expect(a[2].held, contains('IRN'));
+      expect(a[2].held, contains('no e-invoice was made on the GST portal'));
+      expect(a[2].held, isNot(contains('within 24 hours')));
       // One reason line for the two held lines.
       final entries = blRowMenuEntries(a);
       expect(entries.whereType<PopupMenuDivider>(), hasLength(1));
@@ -356,6 +358,9 @@ void main() {
       final a = billMenuActions(b, online: true);
       expect(a.last.label, 'Delete bill');
       expect(a.last.held, kIrnHeld);
+      expect(kIrnHeld, contains('no e-invoice was made on the GST portal'));
+      expect(kIrnHeld, isNot(matches('within 24 hours|being generated|e-invoice number')));
+      expect(billRefusalHeading('BILL_HAS_IRN'), 'It is marked for an e-invoice');
     });
   });
 
