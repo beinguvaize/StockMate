@@ -3,10 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { installMiniDom } from '../../test/miniDom.js';
 
 /** An open trip shows each stop's invoice number, never the id behind it. */
-const db = { rows: [], error: null, asked: [] };
+const db = { rows: [], error: null, thrown: null, asked: [] };
 vi.mock('../../lib/supabase', () => ({
   supabase: { from: (table) => ({ select: () => ({ eq: (_c, tenant) => ({ in: async (_i, ids) => {
     db.asked.push([table, tenant, ids]);
+    if (db.thrown) throw db.thrown;
     return db.error ? { data: null, error: db.error } : { data: db.rows.filter((r) => ids.includes(r.id)), error: null };
   } }) }) }) },
 }));
@@ -36,7 +37,7 @@ const open = async () => {
   await act(async () => { button[Object.keys(button).find((k) => k.startsWith('__reactProps$'))].onClick(); });
 };
 beforeEach(async () => {
-  Object.assign(db, { rows: [{ id: 'INV-row-2', invoice_number: 'INV/2026-27/0002' }], error: null, asked: [] });
+  Object.assign(db, { rows: [{ id: 'INV-row-2', invoice_number: 'INV/2026-27/0002' }], error: null, thrown: null, asked: [] });
   dom = installMiniDom();
   ({ act } = await import('react'));
 });
@@ -58,5 +59,24 @@ describe('Deliveries, the stops of a trip', () => {
     expect(text()).toContain('TwoInvoice');
     expect(text()).not.toContain('INV-row');
     expect(console.warn).toHaveBeenCalled();
+  });
+
+  it('a read that throws is the same: "Invoice", and a line in the console', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    db.thrown = new TypeError('Failed to fetch');
+    await open();
+    expect(text()).toContain('TwoInvoice');
+    expect(console.warn.mock.calls[0].at(-1)).toBe(db.thrown);
+  });
+
+  it('a waiting delivery without a number, in the list and on a stop: "Invoice", not its id', async () => {
+    const old = [props.pending, props.deliveryInvoices];
+    const bare = { id: 'INV-row-1', invoice_number: null, client_name: 'One', items: [] };
+    Object.assign(props, { pending: [bare], deliveryInvoices: [bare] });
+    try {
+      await open();
+      expect(text()).toContain('OneInvoice');
+      expect(text()).not.toContain('INV-row');
+    } finally { [props.pending, props.deliveryInvoices] = old; }
   });
 });

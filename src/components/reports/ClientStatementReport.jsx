@@ -188,6 +188,9 @@ const ClientStatementReport = () => {
               <div className="py-16 text-center text-sm text-body">No data for selected period</div>
             ) : (
               <div>
+                {/* Small screens scroll the table sideways; on paper it fits the page as before. */}
+                <div role="region" aria-label="Statement entries" tabIndex={0} className="overflow-x-auto print:overflow-visible">
+                <div className="min-w-[720px] print:min-w-0">
                 {/* Table header */}
                 <div className="grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 py-2 bg-tile border-b border-line">
                   {['Date','Type','Reference','Debit','Credit','Balance'].map(h => (
@@ -213,6 +216,8 @@ const ClientStatementReport = () => {
                     </div>
                   );
                 })}
+                </div>
+                </div>
                 {/* Closing balance */}
                 <div className="flex justify-end gap-8 px-4 py-3.5 border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
