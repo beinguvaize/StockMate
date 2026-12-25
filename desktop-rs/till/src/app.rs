@@ -2383,6 +2383,9 @@ impl Till {
                         self.set_msg(Msg::NameNeeded, "");
                         return;
                     }
+                    if self.stopped_taken_out() {
+                        return;
+                    }
                     let now = self.clock.now();
                     match self.store.add_customer(&self.qa[0], &self.qa[1], &self.qa[2], now) {
                         Ok(c) => self.use_customer(Some(c.id)),
@@ -2824,6 +2827,10 @@ impl Till {
 
     fn do_void(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        // the page was open already
+        if self.stopped_taken_out() {
+            return;
+        }
         let pin = self.v_pin.clone();
         let Some(sup) = self.approval(&pin) else {
             self.v_pin.clear();
@@ -3072,6 +3079,10 @@ impl Till {
 
     fn do_return(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
+        // the page was open already: no money goes out
+        if self.stopped_taken_out() {
+            return;
+        }
         let now = self.clock.now();
         let qty = self.r_values();
         match self.store.save_return(now, &b.id, &qty, self.r_method) {

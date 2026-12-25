@@ -149,6 +149,79 @@ fn an_old_no_is_not_shown_again() {
     send(&mut t);
 }
 
+/// On the billing page with one cash bill made.
+fn after_a_bill() -> Till {
+    let mut t = till("done");
+    typ(&mut t, "11111");
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::Esc);
+    t.search_edited("sugar 1");
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::F(10));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.screen, t.store.recent_bills(9).len()), (Screen::Billing, 1));
+    t
+}
+
+fn noticed(t: &mut Till) {
+    t.store.save_local_setting(removal::TAKEN_OUT, "1").unwrap();
+}
+
+/// The page to pay out was open when it was noticed: no return, no drawer, the reason.
+#[test]
+fn a_return_that_is_open_is_not_paid_out() {
+    let mut t = after_a_bill();
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Enter);
+    typ(&mut t, "1");
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    let (kicks, waiting) = (t.spool.status().kicked, t.store.outbox_mark());
+    noticed(&mut t);
+    for _ in 0..2 {
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::ReturnConfirm, Msg::TakenOut));
+    }
+    assert!(t.last_return.is_none() && !t.r_kicked);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!((t.spool.status().kicked, t.store.outbox_mark()), (kicks, waiting));
+    let b = t.store.recent_bills(1).remove(0);
+    assert_eq!(t.store.returned_qty(&b.id).iter().sum::<i64>(), 0);
+}
+
+/// The same for the page that cancels a bill, from an empty one and with everything typed.
+#[test]
+fn a_bill_is_not_cancelled_on_a_page_that_is_open() {
+    let mut t = after_a_bill();
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Delete);
+    assert_eq!(t.dialog, Dialog::Void);
+    let waiting = t.store.outbox_mark();
+    noticed(&mut t);
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Void, Msg::TakenOut));
+    typ(&mut t, "9999");
+    typ(&mut t, "wrong item");
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Void, Msg::TakenOut));
+    assert!(!t.store.recent_bills(1)[0].voided);
+    assert_eq!(t.store.outbox_mark(), waiting);
+}
+
+/// A new customer would only wait here too. What was typed stays.
+#[test]
+fn a_new_customer_is_not_saved_on_a_page_that_is_open() {
+    let mut t = after_a_bill();
+    press(&mut t, Key::F(3));
+    t.key(Key::Char("n".into()), Mods { ctrl: true, ..Default::default() });
+    typ(&mut t, "Rahim");
+    let waiting = t.store.outbox_mark();
+    noticed(&mut t);
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0, t.qa[0].as_str()), (Dialog::Customer, Msg::TakenOut, "Rahim"));
+    assert_eq!(t.store.outbox_mark(), waiting);
+}
+
 /// The server has taken it out, and there is an open shift with a bill: said, no new bill, no return, no
 /// cancelled bill, nothing deleted.
 #[test]
