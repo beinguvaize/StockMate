@@ -412,8 +412,9 @@ export function amountOf(item, lk = {}) {
 /** The cashier's name, when it can be known: the refused bill's own
  *  cashier_id, else the booked till bill's, else the shift's. */
 export function cashierOf(item, lk = {}) {
-  const id = item?.payload?.cashier_id
-    || (item?.sale_id && lk.tillSales?.[item.sale_id]?.cashier_id)
+  // A return is often made by someone else than its bill: never the bill's cashier.
+  const id = item?.payload?.cashier_id || item?.detail?.login
+    || (item?.op !== 'RETURN' && item?.sale_id && lk.tillSales?.[item.sale_id]?.cashier_id)
     || (isShift(item) && lk.shifts?.[item.ref_id]?.cashier_id)
     || null;
   return id ? (lk.users?.[id] || null) : null;
@@ -423,6 +424,8 @@ export const isShift = (item) => item?.op === 'SHIFT_CLOSE' || item?.op === 'SHI
 
 /** When the bill was made (or the shift closed), else when it first came. */
 export function whenOf(item, lk = {}) {
+  // A return: its own time, else when it arrived; never its bill's time.
+  if (item?.op === 'RETURN') return item.payload?.returned_at || item.first_at || null;
   return item?.payload?.billed_at
     || (item?.sale_id && lk.tillSales?.[item.sale_id]?.billed_at)
     || (isShift(item) && lk.shifts?.[item.ref_id]?.closed_at)

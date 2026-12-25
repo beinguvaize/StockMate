@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  amountOf, billLabel, describeItem, devicePrefixes, lookupIds, refusalInfo, tillOf, withBillNos, billsWithoutNumber,
+  amountOf, billLabel, cashierOf, whenOf, describeItem, devicePrefixes, lookupIds, refusalInfo, tillOf, withBillNos, billsWithoutNumber,
 } from './tillBills';
 import { readTillBills } from '../hooks/useTillBills';
 
@@ -93,6 +93,13 @@ describe('flagged returns', () => {
     const less = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 224.1, server_total: 230 });
     expect(describeItem(less).title).toBe('Till paid back ₹5.90 less');
     expect(said(less)).toContain('the drawer holds ₹5.90 more than your books say');
+  });
+  it('the time and the cashier are never its bill\'s', () => {
+    const lk = { users: { u1: 'Cashier A', u7: 'Cashier B' }, tillSales: { s1: { cashier_id: 'u1', billed_at: '2026-12-01T05:00:00Z' } } };
+    const f = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 236, server_total: 230 });
+    expect([whenOf(f, lk), cashierOf(f, lk)]).toEqual([f.first_at, null]);
+    const own = ret('TILL_RETURN_TOO_MANY', 'CASH', { payload: { returned_at: '2026-12-19T09:00:00Z', cashier_id: 'u7' } });
+    expect([whenOf(own, lk), cashierOf(own, lk)]).toEqual(['2026-12-19T09:00:00Z', 'Cashier B']);
   });
   it('not counted in a shift, sent twice, paid back without the right', () => {
     const shift = (reason, m) => flag('RETURN', 'SHIFT_NOT_COUNTED', { reason, refund_method: m, amount: 230 });

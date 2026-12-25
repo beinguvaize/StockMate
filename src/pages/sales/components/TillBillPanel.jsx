@@ -382,7 +382,7 @@ export default function TillBillPanel({
   const till = tillOf(item, devicePrefix);
   const cashier = cashierOf(item, lk);
   const when = whenLabel(whenOf(item, lk), now);
-  const offline = item.payload?.offline || item.detail?.offline || (item.sale_id && lk.tillSales?.[item.sale_id]?.offline);
+  const offline = item.payload?.offline || item.detail?.offline || (item.op !== 'RETURN' && item.sale_id && lk.tillSales?.[item.sale_id]?.offline);
   const subtitle = [till ? tillName(till) : null, cashier, when, offline ? 'made offline' : null].filter(Boolean).join(' · ');
   const eyebrow = done ? 'Dealt with' : refused ? 'Refused · not in your books' : isShift(item) ? 'Flagged · shift close' : 'Flagged · booked';
   const title = isShift(item) ? `${till ? tillName(till) : 'Till'} shift${cashier ? ` · ${cashier}` : ''}` : item.op === 'RETURN' ? billLabel(item) : `Bill ${billLabel(item)}`;
