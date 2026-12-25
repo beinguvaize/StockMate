@@ -872,6 +872,45 @@ fn a_new_column_is_filled_in_all_rows() {
     t.same();
 }
 
+/// The GST way of a bill is kept here before the server has it. Without it nothing is missing or
+/// said; when it comes, all bills are read again once, those that did not change too; and when it goes
+/// again, the bills still come.
+#[test]
+fn a_column_the_server_gets_later_is_filled_by_itself() {
+    let mut t = shop("awaited");
+    t.fill(20);
+    let ways = |t: &Shop| -> Vec<Option<String>> { t.s.conn().prepare("SELECT DISTINCT gst_mode FROM shop_sales ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap() };
+    t.round();
+    t.clock(300);
+    t.round();
+    t.clock(300);
+    assert_eq!((t.round().get("sales"), ways(&t)), (None, vec![None]));
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+
+    // the migration: no bill gets another `updated_at` from it
+    t.m.with(|s| {
+        s.bill_gst_way = true;
+        s.table_mut("sales").iter_mut().for_each(|r| r["gst_mode"] = json!("INCLUSIVE"));
+    });
+    assert!(t.round()["sales"] > 1);
+    assert_eq!(ways(&t), [Some("INCLUSIVE".into())]);
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+    t.clock(300);
+    t.round();
+    t.clock(300);
+    assert_eq!(t.round().get("sales"), None, "read again once, and asked for once");
+
+    // undone on the server: one round says so, the next goes on without it
+    t.m.with(|s| s.bill_gst_way = false);
+    t.bill("S0003", 2, 9);
+    assert_eq!(t.round_with_problems().len(), 1);
+    assert_eq!(t.round_with_problems(), Vec::<String>::new());
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+}
+
 /// A right that is lost between two rounds, of a table that nothing counts: said at the next round,
 /// and what changed meanwhile comes when the right is back. An empty table too.
 #[test]

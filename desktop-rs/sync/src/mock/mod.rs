@@ -209,6 +209,8 @@ pub struct State {
     pub hidden: HashSet<String>,
     /// Every read of this table fails.
     pub broken: Option<&'static str>,
+    /// `sales.gst_mode` is there (20270295).
+    pub bill_gst_way: bool,
     /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
     pub row_limit: usize,
     /// Rows the last read would have given without its limit.
@@ -1044,6 +1046,9 @@ impl State {
         let tenant = self.tenant_of(user);
         if q.get("tenant_id").map(String::as_str) != Some(&format!("eq.{tenant}")) {
             return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
+        }
+        if table == "sales" && !self.bill_gst_way && q.get("select").is_some_and(|s| s.split(',').any(|c| c == "gst_mode")) {
+            return (400, json!({"code": "42703", "message": "column sales.gst_mode does not exist"}));
         }
         *self.reads.entry(table.to_string()).or_default() += 1;
         if self.broken == Some(table) {

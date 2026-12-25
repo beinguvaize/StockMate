@@ -174,6 +174,10 @@ impl ShopCopy {
                 Ok(Step::More) => {}
                 Ok(Step::Restored) => return Ok(Slice::More), // without this round
                 Err(PullError::Other(why)) => {
+                    // a column that was there and is not any more: without it from the next round on
+                    for (table, column) in shop::AWAITED.iter().filter(|a| a.0 == t.name && why.contains(a.1)) {
+                        shop::set_server_has(store, table, column, false).map_err(db)?;
+                    }
                     round.for_log.push(faults::part(t.name, &why));
                     round.problems.push(format!("{}: {why}", t.name));
                     round.failed.push(t.name);
@@ -225,6 +229,15 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
     }
     let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{}}}", js(tenant), Value::Object(since))).await)?;
     let now = probe.get("now").and_then(Value::as_str).and_then(parse_ts).ok_or_else(|| PullError::Other("the probe gave no server time".into()))?;
+
+    // Before the layouts are looked at: a column the server has now is read from this round on.
+    for (table, column) in shop::awaited(store) {
+        match answer(api.get(token, &format!("{table}?select={column}&tenant_id=eq.{}&limit=1", enc(tenant))).await) {
+            Ok(_) => shop::set_server_has(store, table, column, true).map_err(db)?,
+            Err(PullError::Other(_)) => {} // not yet
+            Err(e) => return Err(e),
+        }
+    }
 
     // A restore puts rows back as they were and takes newer ones away. Nothing marks that.
     let restored = text(&probe, "restored_at").to_string();
