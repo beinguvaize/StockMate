@@ -469,7 +469,7 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
                 let done = s.returned_qty(&b.id);
                 let qty: Vec<i64> = b.bill.lines.iter().enumerate().map(|(i, l)| if i == 0 { (l.qty - done.first().copied().unwrap_or(0)).min(MILLI).max(0) } else { 0 }).collect();
                 if qty[0] > 0 {
-                    let _ = s.save_return(now(), &b.id, &qty, Method::Cash);
+                    let _ = s.save_return(now(), &b.id, &qty, crate::store::first_refund(b.bill.customer_id.is_some()));
                 }
             }
         } else if r < 93 {

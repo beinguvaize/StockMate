@@ -736,6 +736,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_cur(t.r_cur as i32);
             s.set_r_fresh(t.r_fresh);
             s.set_r_method(t.r_method as i32);
+            s.set_r_shut(model((0..4).map(|m| t.r_shut(Method::from_index(m)).map_or(0, |w| w as i32)).collect()));
             let total = t.r_total();
             s.set_r_total(f(total));
             s.set_r_can_pay(t.r_can_pay());

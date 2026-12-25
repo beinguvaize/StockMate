@@ -38,7 +38,7 @@ fn what_waits_is_shown_in_the_order_it_is_sent() {
     let a = sell(&mut s, 10, None);
     let c = s.add_customer("Rahim Tea Shop", "9800000000", "", at(10)).unwrap();
     let b = sell(&mut s, 11, Some(c.id));
-    let r = s.save_return(at(12), &b.id, &[MILLI], Method::Cash).unwrap();
+    let r = s.save_return(at(12), &b.id, &[MILLI], Method::Credit).unwrap();
     s.void_bill(&a.id, &Cashier { id: 1, name: "x".into(), role: Role::Owner }, "wrong", at(12)).unwrap();
     let rows = list(&s, SendTab::Waiting);
     let kinds: Vec<_> = rows.iter().map(|r| (r.kind, r.number.as_str(), r.customer.as_str(), r.amount)).collect();
@@ -68,7 +68,7 @@ fn a_refused_one_says_what_waits_for_it() {
     let a = sell(&mut s, 10, None);
     let b = sell(&mut s, 11, Some(c.id));
     s.save_return(at(12), &a.id, &[MILLI], Method::Cash).unwrap();
-    s.save_return(at(12), &b.id, &[MILLI], Method::Cash).unwrap();
+    s.save_return(at(12), &b.id, &[MILLI], Method::Credit).unwrap();
     let uid = s.conn().query_row("SELECT op_id FROM outbox WHERE kind = 'customer'", [], |r| r.get::<_, String>(0)).unwrap();
     state(&s, &a.id, "refused", 1);
     state(&s, &uid, "refused", 1);
