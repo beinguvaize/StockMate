@@ -43,7 +43,6 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:printing/printing.dart';
-import 'package:mobile_app/core/database/sync_errors.dart' show describeRefusal;
 import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
@@ -450,20 +449,26 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   }
 
   /// A write that follows a recorded sale. It is not the sale, so its failure
-  /// must not report "Sale failed" -- but it is not swallowed either: a
-  /// refusal is shown with its reason.
-  Future<void> _followUp(Future<bool> Function() write, String what) async {
+  /// must not report "Sale failed" -- but it is not swallowed either. The
+  /// failure comes back for the success sheet, which keeps it on screen until
+  /// the person closes it; the real reason goes to the error log under the
+  /// reference shown there. [tell] says what was not done and what to do.
+  Future<_FollowUpFailure?> _followUp(
+    Future<bool> Function() write, {
+    required String action,
+    required String tell,
+    required String? tenantId,
+  }) async {
     try {
       await write();
-    } catch (e) {
-      debugPrint('[SALE] follow-up "$what" refused: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Sale saved, but could not $what: ${describeRefusal(e.toString()).reason}'),
-          backgroundColor: AppColors.danger,
-          duration: const Duration(seconds: 6),
-        ));
-      }
+      return null;
+    } catch (e, st) {
+      final report = await captureError(e, st,
+          screen: 'New Sale',
+          action: action,
+          tenantId: tenantId,
+          userId: supabase.auth.currentUser?.id);
+      return _FollowUpFailure(tell, report);
     }
   }
 
@@ -731,6 +736,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
+      final notDone = <_FollowUpFailure?>[];
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
         if (upiConfirmed == true) {
@@ -740,21 +746,29 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                 'p_paid_amount': netTotal,
               });
           if (!amended) {
-            await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
-                  'paymentStatus': 'PAID',
-                  'paidAmount': netTotal,
-                }), 'mark UPI bill paid');
+            notDone.add(await _followUp(
+                () => sync.updateOnlineOrQueue('sales', saleId, {
+                      'paymentStatus': 'PAID',
+                      'paidAmount': netTotal,
+                    }),
+                action: 'Mark UPI bill paid',
+                tell: _kNotMarkedPaid,
+                tenantId: tenantId));
           }
         } else {
           upiVoided = true;
           final withdrawn = job != null &&
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
           if (!withdrawn) {
-            await _followUp(() => sync.rpcOnlineOrQueue('void_sale', {
-                  'p_id': saleId,
-                  'p_reason': 'UPI payment not received',
-                  'p_user_id': userId,
-                }), 'void the unpaid UPI bill');
+            notDone.add(await _followUp(
+                () => sync.rpcOnlineOrQueue('void_sale', {
+                      'p_id': saleId,
+                      'p_reason': 'UPI payment not received',
+                      'p_user_id': userId,
+                    }),
+                action: 'Void unpaid UPI bill',
+                tell: _kNotVoided,
+                tenantId: tenantId));
           }
         }
       }
@@ -771,8 +785,12 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     (paymentMethod == 'UPI' && upiConfirmed != true)
                 ? 0.0
                 : netTotal);
-        await _followUp(() => sync.updateOnlineOrQueue(
-            'sales', saleId, {'amount_received': tendered}), 'save the amount received');
+        notDone.add(await _followUp(
+            () => sync.updateOnlineOrQueue(
+                'sales', saleId, {'amount_received': tendered}),
+            action: 'Save amount received',
+            tell: _kReceivedNotSaved,
+            tenantId: tenantId));
       }
 
       if (!mounted) return;
@@ -782,6 +800,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       await _SaleSuccessSheet.show(
         context,
         queued:        queued,
+        notDone:       notDone.nonNulls.toList(),
         localSale: {
           'id': saleId,
           'tenant_id': tenantId,
@@ -2756,8 +2775,29 @@ class _ClientPickerSheetState extends State<_ClientPickerSheet> {
 
 // ── Post-sale success sheet ────────────────────────────────────────────────────
 
+/// A step after the sale that the server refused. The sale itself is saved.
+class _FollowUpFailure {
+  /// What was not done, and what to do about it.
+  final String tell;
+  final ErrorReport report;
+  const _FollowUpFailure(this.tell, this.report);
+}
+
+const _kNotVoided =
+    'The UPI payment was not received, but this bill could not be voided. It '
+    'is still in your sales. In Sales, open its menu and press Delete bill.';
+const _kNotMarkedPaid =
+    'The UPI payment was received, but this bill could not be marked as paid. '
+    'It still shows as pending. On the computer, edit the bill in Sales, '
+    'enter the full amount as received and save.';
+const _kReceivedNotSaved =
+    'The amount received was not saved on this bill. If the customer gave more '
+    'than the bill, write the amount and the change on the receipt.';
+
 class _SaleSuccessSheet extends StatefulWidget {
   final String  saleId;
+  /// Steps after the sale that failed; shown until the sheet is closed.
+  final List<_FollowUpFailure> notDone;
   /// True when the sale is in the outbox, not yet on the server.
   final bool    queued;
   /// The sale as rung, in Sale.fromJson columns, so a receipt can be built
@@ -2772,6 +2812,7 @@ class _SaleSuccessSheet extends StatefulWidget {
   const _SaleSuccessSheet({
     required this.saleId,
     this.queued = false,
+    this.notDone = const [],
     this.localSale,
     required this.total,
     this.client,
@@ -2784,6 +2825,7 @@ class _SaleSuccessSheet extends StatefulWidget {
     BuildContext context, {
     required String  saleId,
     bool             queued        = false,
+    List<_FollowUpFailure> notDone = const [],
     Map<String, dynamic>? localSale,
     required double  total,
     Client?          client,
@@ -2796,6 +2838,7 @@ class _SaleSuccessSheet extends StatefulWidget {
       builder: (_) => _SaleSuccessSheet(
         saleId:        saleId,
         queued:        queued,
+        notDone:       notDone,
         localSale:     localSale,
         total:         total,
         client:        client,
@@ -3241,6 +3284,26 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
                         'the bill number below stays the same.',
                         textAlign: TextAlign.center,
                         style: Bl.inter(12, c: Bl.mute, h: 1.5)),
+                  ),
+                for (final f in widget.notDone)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                    child: Column(children: [
+                      Text(f.tell,
+                          textAlign: TextAlign.center,
+                          style: Bl.inter(12.5,
+                              w: FontWeight.w500, c: Bl.redDeep, h: 1.5)),
+                      BlTap(
+                        label: 'Details for support',
+                        onTap: () => showErrorDetails(context, f.report),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Text('Details · ${f.report.reference}',
+                              style: Bl.tight(12.5,
+                                  w: FontWeight.w600, ls: 0, c: Bl.body)),
+                        ),
+                      ),
+                    ]),
                   ),
               ],
             ),
