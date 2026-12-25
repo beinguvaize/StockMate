@@ -119,7 +119,7 @@ BEGIN
       PERFORM pg_temp.eqt('12', pg_temp.ret('R12', 'S11', '[[1,2,100,18]]'), '236.00/36.00/236.00');
       -- 13. an unmarked bill keeps the client's figure, up to the bill
       PERFORM pg_temp.sell('S13', '[[1,1,100,18]]', 118, 0, false);
-      PERFORM pg_temp.eqt('13', split_part(pg_temp.ret('R13', 'S13', '[[1,1,100,18]]', 100), '/', 1), '100.00');
+      PERFORM pg_temp.eq('13', split_part(pg_temp.ret('R13', 'S13', '[[1,1,100,18]]', 100), '/', 1)::numeric, 100);
       -- 14. the till: product and quantity only
       PERFORM pg_temp.sell('T1', '[[1,1,200,18],[1,1,100,5]]', 341);
       PERFORM pg_temp.eqt('14 both lines', pg_temp.till('Q1', 'T1', '[[1,1],[1,1]]', 341), '341.00 ok');
@@ -149,8 +149,8 @@ BEGIN
       PERFORM pg_temp.eqt('n1', pg_temp.ret('R1', 'S1', '[[1,1,100,0]]', 100), '90.00/0.00/90.00');
       -- in parts, the client's figure too high each time: never above the 90 paid
       PERFORM pg_temp.sell('S2', '[[1,4,25,0]]', 90, 10, false);
-      PERFORM pg_temp.eqt('n2a', split_part(pg_temp.ret('R2a', 'S2', '[[1,3,25,0]]', 75), '/', 1), '75.00');
-      PERFORM pg_temp.eqt('n2b', split_part(pg_temp.ret('R2b', 'S2', '[[1,1,25,0]]', 25), '/', 1), '15.00');
+      PERFORM pg_temp.eq('n2a', split_part(pg_temp.ret('R2a', 'S2', '[[1,3,25,0]]', 75), '/', 1)::numeric, 67.5);   -- as after 20270294; before it the two are 75.00 and 15.00
+      PERFORM pg_temp.eq('n2b', split_part(pg_temp.ret('R2b', 'S2', '[[1,1,25,0]]', 25), '/', 1)::numeric, 22.5);
       -- a customer's bill of 90, 50 paid: the return is worth 90, money back at most 50
       PERFORM public.process_sale(p_id => current_setting('rr.k') || 'S3', p_shop_id => current_setting('rr.k') || 'C1', p_items => pg_temp.its('[[1,1,100,0]]'),
         p_total_amount => 90, p_payment_method => 'CREDIT', p_payment_status => 'PARTIAL', p_date => '2026-12-01', p_user_id => u, p_tenant_id => t, p_paid_amount => 50, p_discount => 10);
