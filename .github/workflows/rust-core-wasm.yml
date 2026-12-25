@@ -50,7 +50,7 @@ jobs:
       # command, and not in Cargo.toml, whose release profile is also the till's.
       - name: Build the browser binding
         env:
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
         run: wasm-pack build core-wasm --target web --release
@@ -61,11 +61,16 @@ jobs:
             echo "source_branch=${GITHUB_REF_NAME}"
             echo "source_commit=${GITHUB_SHA}"
             echo "workflow_run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release"
+            echo "build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release"
             echo "wasm_pack=$(wasm-pack --version)"
             echo "rustc=$(rustc --version)"
           } > core-wasm/pkg/BUILD_INFO.txt
           cat core-wasm/pkg/BUILD_INFO.txt
+
+      # The Node of ci.yml, which measures the package against its limit (wasmPackage.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - name: Size of the browser binding
         run: |
@@ -73,6 +78,7 @@ jobs:
           f=core-wasm/pkg/bookledger_core_wasm_bg.wasm
           echo "wasm raw bytes: $(wc -c < "$f")"
           echo "wasm gzip -9 bytes: $(gzip -9 -c "$f" | wc -c)"
+          echo "wasm gzip bytes by Node, as the limit counts them: $(node -p 'require("zlib").gzipSync(require("fs").readFileSync(process.argv[1]), { level: 9 }).length' "$f")"
           echo "### bookledger-core-wasm: $(wc -c < "$f") bytes raw, $(gzip -9 -c "$f" | wc -c) bytes gzipped" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the package
