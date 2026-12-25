@@ -153,7 +153,7 @@ export default function BusinessPanel() {
           </SCard>
         )}
 
-        <SCard title="Tax and compliance" sub="GST details, how prices carry tax, e-invoicing and stock control.">
+        <SCard title="Tax and compliance" sub={E_INVOICING_LIVE ? 'GST details, how prices carry tax, e-invoicing and stock control.' : 'GST details, how prices carry tax and stock control.'}>
           <FormRow label="GSTIN and PAN" hint="PAN is shown masked.">
             <div className="grid max-w-[520px] grid-cols-1 gap-2.5 sm:grid-cols-2">
               <input className={cn(fieldCls, 'tabular-nums')} aria-label="GSTIN" value={form.gst_no} onChange={(e) => set({ gst_no: e.target.value })} placeholder="GSTIN" />
@@ -185,10 +185,11 @@ export default function BusinessPanel() {
             </FormRow>
           )}
           <FormRow label="E-invoice (IRN)">
-            {/* Not available: it cannot be switched on, but a shop that has it on can switch it off. */}
+            {/* Not available: it cannot be switched on, but a shop that has it on can switch it off.
+                What is saved decides, not the form: until it is saved off, invoices are still refused. */}
             <SwitchLine checked={form.auto_irn_enabled} onChange={(v) => set({ auto_irn_enabled: v })} label="Auto-generate IRN for every invoice"
-              disabled={!E_INVOICING_LIVE && !form.auto_irn_enabled}>
-              {!E_INVOICING_LIVE ? `${E_INVOICING_NOT_YET}.${form.auto_irn_enabled ? ' Switch this off and save.' : ''}` : <>Auto-generate an IRN for every invoice. Needed once yearly turnover passes ₹5 crore. Each invoice queues a request to the GST portal, fetched later by the worker.</>}
+              disabled={!E_INVOICING_LIVE && !businessProfile?.auto_irn_enabled}>
+              {!E_INVOICING_LIVE ? `${E_INVOICING_NOT_YET}.${businessProfile?.auto_irn_enabled ? ' While this is on, invoices are refused. Switch this off and save.' : ''}` : <>Auto-generate an IRN for every invoice. Needed once yearly turnover passes ₹5 crore. Each invoice queues a request to the GST portal, fetched later by the worker.</>}
             </SwitchLine>
           </FormRow>
           <FormRow label="Stock control">

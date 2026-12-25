@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { act } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { installMiniDom } from '../test/miniDom';
 
 /** Nothing is connected to the invoice portal: no screen offers an IRN or shows one as made. */
 const live = vi.hoisted(() => ({ on: false }));
@@ -50,7 +51,27 @@ describe('Settings, Business', () => {
   it('already on: can be switched off, and says so', () => {
     profile.auto_irn_enabled = true;
     expect(theSwitch()).not.toContain('disabled=""');
-    expect(renderToStaticMarkup(<BusinessPanel />)).toContain('Switch this off and save.');
+    expect(renderToStaticMarkup(<BusinessPanel />)).toContain('While this is on, invoices are refused. Switch this off and save.');
+  });
+  it('switched off but not saved: still open, and the sentence stays until it is saved', async () => {
+    profile.auto_irn_enabled = true;
+    const dom = installMiniDom();
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(dom.container);
+    const find = (el) => { for (const c of el.childNodes || []) { if (c.nodeType !== 1) continue; const p = c[Object.keys(c).find((k) => k.startsWith('__reactProps'))]; const hit = p?.role === 'switch' && /IRN/.test(p['aria-label']) ? p : find(c); if (hit) return hit; } return null; };
+    try {
+      await act(async () => root.render(<BusinessPanel />));
+      await act(async () => find(dom.container).onClick());
+      expect(find(dom.container)).toMatchObject({ 'aria-checked': false, disabled: false });
+      expect(dom.container.textContent).toContain('Switch this off and save.');
+      await act(async () => find(dom.container).onClick());
+      expect(find(dom.container)['aria-checked']).toBe(true);
+      await act(async () => find(dom.container).onClick());
+      profile = { ...profile, auto_irn_enabled: false };   // saved
+      await act(async () => root.render(<BusinessPanel key="saved" />));
+      expect(find(dom.container).disabled).toBe(true);
+      expect(dom.container.textContent).not.toContain('Switch this off and save.');
+    } finally { await act(async () => root.unmount()); dom.cleanup(); }
   });
   it('with a real connection it can be switched on', () => {
     live.on = true;
