@@ -4,7 +4,7 @@
 // panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
 // slip. Behaviour is in src/app.rs (return mode); this file only draws it.
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, SlipPaper, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
 import { S, Words, RetRow } from "state.slint";
 import { Pane } from "screens.slint";
 
@@ -376,7 +376,7 @@ component SlipPane inherits Pane {
             // the paper, 320 px wide; a long slip scrolls (mouse wheel)
             if S.rd-has-slip: slipf := Flickable {
                 property <length> paper-w: 320px;
-                property <length> paper-h: self.paper-w * S.rd-slip.height / max(1, S.rd-slip.width);
+                property <length> paper-h: self.paper-w * S.rd-slip-h / max(1, S.rd-slip-w);
                 content-height: self.paper-h + 48px;
                 Rectangle {
                     x: (parent.width - self.width) / 2;
@@ -387,13 +387,13 @@ component SlipPane inherits Pane {
                     drop-shadow-offset-y: 2px;
                     drop-shadow-blur: 8px;
                     drop-shadow-color: #1114181A;
-                    Image {
+                    SlipPaper {
                         x: 12px;
                         y: 12px;
-                        source: S.rd-slip;
+                        parts: S.rd-slip;
+                        dot: slipf.paper-w / max(1, S.rd-slip-w);
                         width: slipf.paper-w;
                         height: slipf.paper-h;
-                        image-fit: fill;
                     }
                 }
             }

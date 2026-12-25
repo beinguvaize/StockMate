@@ -1282,6 +1282,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     backup_shots(&dir);
     return_refused_shots(&dir);
     new_gst_shots(&dir);
+    receipt_shots(&dir);
     people_flow(Some(&dir), &mut |name, ok, detail| {
         if !ok {
             println!("FAIL {name}  {detail}");
@@ -1508,6 +1509,89 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
     d.key(SK::Escape);
+}
+
+/// The receipt of a saved bill, looked at from the list (F9, Space): paid in cash, GST on top
+/// for a customer, a long one at its start and end, part returned, voided, and on 58 mm paper.
+fn receipt_shots(dir: &std::path::Path) {
+    let mut s = MemoryStore::sample();
+    let shop = crate::receipt::sample_shop();
+    for (k, v) in [("shop_address", &shop.address), ("shop_phone", &shop.phone), ("shop_upi_id", &shop.upi_id)] {
+        s.set_setting(k, v).expect("setting");
+    }
+    let mut d = start(Box::new(s), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    let look = |d: &Driver, name: &str| {
+        d.key(SK::F9);
+        d.text(" ");
+        d.shot(dir, name);
+    };
+    let back = |d: &Driver| {
+        d.key(SK::Escape);
+        d.key(SK::Escape);
+    };
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F10);
+    d.typ("500");
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.shot(dir, "22-bill-list-see-receipt");
+    d.key(SK::Escape);
+    look(&d, "22a-receipt-cash");
+    back(&d);
+    // two of the three come back
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.typ("2");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::Return);
+    look(&d, "22b-receipt-part-returned");
+    back(&d);
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Delete);
+    d.typ("9999");
+    d.typ("Rang up twice");
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    look(&d, "22c-receipt-voided");
+    back(&d);
+    for q in ["wheat atta 5", "sona masoori rice 5", "toor dal 1", "2*sugar 1", "groundnut oil 1", "tea powder 250", "4*glucose biscuits 100", "matchbox 1", "2*coriander powder 100", "rice premium 5", "milk 1", "bread 400", "eggs 12", "2*iodised", "2*വെളിച്ചെ", "बासमती", "detergent powder 1 kg"] {
+        d.add(q);
+    }
+    d.key(SK::F10);
+    d.key(SK::Return);
+    look(&d, "22d-receipt-long");
+    for _ in 0..40 {
+        d.key(SK::DownArrow);
+    }
+    d.shot(dir, "22e-receipt-long-end");
+    d.size(1280, 720);
+    d.shot(dir, "22f-receipt-long-1280x720");
+    d.size(1366, 768);
+    back(&d);
+    d.h.till.borrow_mut().store.save_local_setting("tax_mode", "EXCLUSIVE").expect("setting");
+    d.add("wheat atta 5");
+    d.add("tea powder 250");
+    d.add("detergent powder 1 kg");
+    d.key(SK::F3);
+    d.typ("ram");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.alt("2");
+    d.key(SK::Return);
+    look(&d, "22g-receipt-gst-on-top");
+    back(&d);
+    let small = crate::printer::Settings { paper: crate::receipt::Paper::Mm58, ..Default::default() };
+    d.h.till.borrow_mut().spool.set_settings(small);
+    look(&d, "22h-receipt-58mm");
 }
 
 /// The shop's GST setting changes under an open bill with a discount: the question, and Del once.
