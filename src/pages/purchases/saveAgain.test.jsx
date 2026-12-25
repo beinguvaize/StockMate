@@ -519,9 +519,26 @@ describe('an item that only reached this computer is not called saved', () => {
     await fill([['rice', 50]]); await save();
     expect(press()).toBe('Kept on this computer');
   });
+  const green = () => String(props(find((p) => p.type === 'submit')[0]).className).includes('save-btn-saved');
+  const KEPT = /kept on this computer and will be sent/;
+  it('no green button, and a message that stays after the form has closed', async () => {
+    server.queue = () => true;
+    await fill([['rice', 50]]); await save();
+    expect(green()).toBe(false);
+    await act(async () => { await new Promise((r) => { setTimeout(r, 750); }); });
+    expect(find((p) => p.type === 'submit')).toEqual([]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual(['The purchase is kept on this computer and will be sent.']);
+  });
+  it('one item of two: the message says a part', async () => {
+    server.queue = (p) => p.linked_product_id === 'salt';
+    await fill([['rice', 50], ['salt', 20]]); await save();
+    expect(green()).toBe(false);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
+  });
   it('all on the server: "Saved"', async () => {
     await fill([['rice', 50]]); await save();
-    expect(press()).toBe('Saved');
+    expect([press(), green()]).toEqual(['Saved', true]);
+    expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
   });
   it('beside its line, when another item was refused', async () => {
     server.queue = (p) => p.linked_product_id === 'salt'; server.refuse = noOil;

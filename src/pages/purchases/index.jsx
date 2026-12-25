@@ -426,7 +426,11 @@ const PurchasesPage = () => {
       if (left) addNotification(!inQueue ? 'The purchase you left is saved.'
         : inQueue === results.length ? 'The purchase you left is kept on this computer and will be sent.'
           : `The purchase you left is saved, except ${named((r) => r.queued)}: kept on this computer and will be sent.`, 'success');
-      else later(() => setShowAddModal(false), 700);
+      else {
+        // The button says it for less than a second: said here for as long as any message.
+        if (inQueue || waiting) addNotification(`${inQueue === results.length && !kept.length ? 'The purchase' : 'Part of the purchase'} is kept on this computer and will be sent.`, 'info');
+        later(() => setShowAddModal(false), 700);
+      }
     }
     return { ok: failed === 0, lines: results };
   };
