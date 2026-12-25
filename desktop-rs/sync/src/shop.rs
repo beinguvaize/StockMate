@@ -215,18 +215,34 @@ impl<'a> Writer<'a> {
 /// Once it is there, [`layout`] is another number, and the table is read whole again by itself.
 pub(crate) const AWAITED: &[(&str, &str)] = &[("sales", "gst_mode")];
 
-/// The setting that says "1" when the server has that column.
+/// The setting that says "1" when the server has that column. Any other number: it is not asked
+/// before that moment of the server.
 fn server_has(table: &str, column: &str) -> String {
     format!("server_has {table}.{column}")
 }
 
-/// Of `AWAITED`, those the server did not have when it was last asked.
-pub(crate) fn awaited(s: &SqlStore) -> Vec<(&'static str, &'static str)> {
-    AWAITED.iter().copied().filter(|(t, c)| s.setting(&server_has(t, c)).as_deref() != Some("1")).collect()
+/// How long a column is not asked for after the rows did not come with it.
+const NOT_ASKED: i64 = 86_400;
+
+/// Of `AWAITED`, those to ask the server for now: it is not known to have them.
+pub(crate) fn awaited(s: &SqlStore, now: i64) -> Vec<(&'static str, &'static str)> {
+    let ask = |t: &str, c: &str| match s.setting(&server_has(t, c)).and_then(|v| v.parse::<i64>().ok()) {
+        Some(1) => false,
+        // further away than it is ever set: the server's clock was wrong then
+        Some(from) => now >= from || from - now > NOT_ASKED,
+        None => true,
+    };
+    AWAITED.iter().copied().filter(|(t, c)| ask(t, c)).collect()
 }
 
-pub(crate) fn set_server_has(s: &mut SqlStore, table: &str, column: &str, has: bool) -> Result<(), StoreError> {
-    s.set_setting(&server_has(table, column), if has { "1" } else { "0" })
+pub(crate) fn server_got(s: &mut SqlStore, table: &str, column: &str) -> Result<(), StoreError> {
+    s.set_setting(&server_has(table, column), "1")
+}
+
+/// The rows could not be read with this column: without it for a day. Asked again at once, a server
+/// that says yes to the question and no to the rows would have them read from the start every round.
+pub(crate) fn server_refused(s: &mut SqlStore, table: &str, column: &str, now: i64) -> Result<(), StoreError> {
+    s.set_setting(&server_has(table, column), &(now + NOT_ASKED).to_string())
 }
 
 /// The columns of a table that are kept and that the server has.

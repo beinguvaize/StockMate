@@ -911,6 +911,79 @@ fn a_column_the_server_gets_later_is_filled_by_itself() {
     t.same();
 }
 
+/// Whatever comes back when only that column is asked for: the round goes on without it, everything
+/// else is read, and it is asked for again in the next round.
+#[test]
+fn the_question_for_a_new_column_never_stops_a_round() {
+    let mut t = shop("awaited-answers");
+    t.fill(20);
+    t.round();
+    let odd = [
+        (500, ""),
+        (502, "<html>Bad Gateway</html>"),
+        (503, "{}"),
+        (408, ""),
+        (429, r#"{"message": "too many requests"}"#),
+        (401, r#"{"message": "no"}"#),
+        (403, r#"{"code": "42501", "message": "permission denied"}"#),
+        (0, ""),
+        (1, ""),
+        (200, ""),
+        (200, "<html>sign in</html>"),
+        (200, "{}"),
+        (200, "null"),
+        (200, r#"{"gst_mode": "INCLUSIVE"}"#),
+        (200, "[1]"),
+        (200, r#"[{"id": "S0001"}]"#),
+    ];
+    for (i, (code, text)) in odd.iter().enumerate() {
+        t.m.with(|s| s.way_answer = Some((*code, text.to_string())));
+        t.clock(300);
+        t.bill("S0003", 2, 10 + i as u64);
+        assert!(t.round().contains_key("sales"), "{code} {text}");
+        assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }), "{code} {text}");
+        assert_eq!(t.m.with(|s| s.way_asked), 2 + i as u64, "asked once a round: {code} {text}");
+        assert!(!shop::columns(&t.s, "sales").unwrap().contains(&"gst_mode".to_string()), "{code} {text}");
+        t.same();
+    }
+    t.m.with(|s| {
+        s.way_answer = None;
+        s.bill_gst_way = true;
+        s.table_mut("sales").iter_mut().for_each(|r| r["gst_mode"] = json!("NONE"));
+    });
+    t.round();
+    assert!(shop::columns(&t.s, "sales").unwrap().contains(&"gst_mode".to_string()));
+    t.same();
+}
+
+/// A server that says yes when only the column is asked for, and gives no rows with it: one round
+/// says so, the next reads all bills without it, and then they are not read from the start again
+/// every round. A day later the same once more.
+#[test]
+fn a_column_that_is_there_and_is_not_has_the_bills_read_once_a_day() {
+    let mut t = shop("awaited-both");
+    t.fill(20);
+    t.round();
+    t.m.with(|s| s.way_answer = Some((200, r#"[{"gst_mode": "INCLUSIVE"}]"#.into())));
+    let mut asked = 1;
+    for day in 0..2 {
+        t.clock(if day == 0 { 300 } else { 86_400 });
+        assert_eq!(t.round_with_problems().len(), 1, "day {day}");
+        asked += 1;
+        t.clock(300);
+        assert!(t.round()["sales"] > 1, "read whole without it, day {day}");
+        assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }), "day {day}");
+        t.same();
+        t.clock(300);
+        t.round();
+        for _ in 0..5 {
+            t.clock(300);
+            assert_eq!(t.round().get("sales"), None, "nothing changed, day {day}");
+        }
+        assert_eq!(t.m.with(|s| s.way_asked), asked, "day {day}");
+    }
+}
+
 /// A right that is lost between two rounds, of a table that nothing counts: said at the next round,
 /// and what changed meanwhile comes when the right is back. An empty table too.
 #[test]

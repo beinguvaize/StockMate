@@ -211,6 +211,11 @@ pub struct State {
     pub broken: Option<&'static str>,
     /// `sales.gst_mode` is there (20270295).
     pub bill_gst_way: bool,
+    /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
+    /// connection ends; 1: none, and it stays open.
+    pub way_answer: Option<(u16, String)>,
+    /// How often that was read.
+    pub way_asked: u64,
     /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
     pub row_limit: usize,
     /// Rows the last read would have given without its limit.
@@ -1488,6 +1493,21 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             (404, json!({"message": "not found"}))
         }
     };
+    if req.method == "GET" && req.path == "/rest/v1/sales" && req.query.get("select").is_some_and(|s| s == "gst_mode") {
+        st.way_asked += 1;
+        if let Some((code, text)) = st.way_answer.clone() {
+            drop(st);
+            match code {
+                0 => {}
+                1 => std::thread::sleep(Duration::from_secs(20)),
+                _ => {
+                    let _ = s.write_all(format!("HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).as_bytes());
+                    let _ = s.flush();
+                }
+            }
+            return;
+        }
+    }
     if let Some(mut f) = st.before.take() {
         f(&mut st, &req.path);
         st.before = Some(f);

@@ -42,6 +42,8 @@ const WITH_LINES: usize = 200;
 const DOCS: usize = 100;
 /// Rows that are left out and named one by one.
 const NAMED: usize = 10;
+/// So long an answer is waited for that says whether the server has a column.
+const ASK: std::time::Duration = std::time::Duration::from_secs(5);
 /// The server forgets deletions after 14 days. Away for longer than this: read whole.
 const DELETIONS_KEPT: i64 = 13 * 86_400;
 /// The mark of the deletions, beside those of the tables.
@@ -176,7 +178,7 @@ impl ShopCopy {
                 Err(PullError::Other(why)) => {
                     // a column that was there and is not any more: without it from the next round on
                     for (table, column) in shop::AWAITED.iter().filter(|a| a.0 == t.name && why.contains(a.1)) {
-                        shop::set_server_has(store, table, column, false).map_err(db)?;
+                        shop::server_refused(store, table, column, round.now).map_err(db)?;
                     }
                     round.for_log.push(faults::part(t.name, &why));
                     round.problems.push(format!("{}: {why}", t.name));
@@ -231,11 +233,14 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
     let now = probe.get("now").and_then(Value::as_str).and_then(parse_ts).ok_or_else(|| PullError::Other("the probe gave no server time".into()))?;
 
     // Before the layouts are looked at: a column the server has now is read from this round on.
-    for (table, column) in shop::awaited(store) {
-        match answer(api.get(token, &format!("{table}?select={column}&tenant_id=eq.{}&limit=1", enc(tenant))).await) {
-            Ok(_) => shop::set_server_has(store, table, column, true).map_err(db)?,
-            Err(PullError::Other(_)) => {} // not yet
-            Err(e) => return Err(e),
+    for (table, column) in shop::awaited(store, now) {
+        let ask = format!("{table}?select={column}&tenant_id=eq.{}&limit=1", enc(tenant));
+        // Only a list of rows with it is a yes. Anything else, no answer too, is "not yet": this
+        // question alone must not keep the shop's data away. It is asked again next round.
+        if let Ok(Ok(Value::Array(rows))) = tokio::time::timeout(ASK, api.get(token, &ask)).await.map(answer) {
+            if rows.iter().all(|r| r.get(column).is_some()) {
+                shop::server_got(store, table, column).map_err(db)?;
+            }
         }
     }
 
