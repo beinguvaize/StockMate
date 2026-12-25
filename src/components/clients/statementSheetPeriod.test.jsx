@@ -55,13 +55,14 @@ it('from a report: its own days first, up to its last day; the others stay as th
   expect(text()).toContain('₹120.00');
 });
 
-it('a customer in credit: "Cr", never a minus, on the sheet and in the message', async () => {
+it('a customer in credit: "Balance" and "Cr", never "due" or a minus, on the sheet and in the message', async () => {
   await show({ initialRange: 'ALL', rows: [...rows, { id: 'd', date: '2026-12-22', type: 'PAYMENT', description: 'Paid D', debit: 0, credit: 240, balance: -120 }] });
-  expect(text()).toContain('Balance due₹120.00 Cr');
+  expect(text()).toContain('Balance₹120.00 Cr');
   expect(text()).toContain('240.00120.00 Cr');   // the last row: received, balance
   expect(text()).not.toMatch(/[-−]₹?\d/);
+  expect(text()).not.toContain('Balance due');
   await press('Share');
-  expect(opened[0]).toContain('Balance due: ₹120 Cr');
+  expect(opened[0]).toContain('Balance: ₹120 Cr');
 });
 
 it('nothing on the sheet speaks of the redesign', async () => {

@@ -34,6 +34,7 @@ const n2 = (v) => (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigi
 
 /** A balance; what the shop owes the customer reads "120.00 Cr", as on the Client Statement report, not "−120.00". */
 const inCredit = (v) => (Number(v) || 0) <= -0.005;
+const dueLabel = (v) => (inCredit(v) ? 'Balance' : 'Balance due');
 const bal = (v, write) => (inCredit(v) ? `${write(-v)} Cr` : write(v));
 
 export function statementShareText({ client, shopName, from, to, w, cur, upi }) {
@@ -46,7 +47,7 @@ export function statementShareText({ client, shopName, from, to, w, cur, upi }) 
     `Billed: ${money(w.debit, cur)}`,
     `Received: ${money(w.credit, cur)}`,
     ...(w.paidBack > 0 ? [`Paid back: ${money(w.paidBack, cur)}`] : []),
-    `Balance due: ${bal(w.closing, (v) => money(v, cur))}`,
+    `${dueLabel(w.closing)}: ${bal(w.closing, (v) => money(v, cur))}`,
     ...(upi ? ['', `UPI: ${upi}`] : []),
   ].join('\n');
 }
@@ -117,7 +118,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
               {client.gstin && <div>GSTIN {client.gstin}</div>}
             </div>
             <div className="text-right">
-              <i className="mb-0.5 block not-italic font-tight text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#80868d]">Balance due</i>
+              <i className="mb-0.5 block not-italic font-tight text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#80868d]">{dueLabel(w.closing)}</i>
               <b className="font-tight text-[18px] font-semibold text-[#111418] tabular-nums">{bal(w.closing, (v) => money(v, cur, { paise: 'always' }))}</b>
             </div>
           </div>
@@ -147,7 +148,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
             <div className="flex justify-between py-0.5"><span>Billed</span><span>{n2(w.debit)}</span></div>
             <div className="flex justify-between py-0.5"><span>Received</span><span>{n2(w.credit)}</span></div>
             {showBack && <div className="flex justify-between py-0.5"><span>Paid back</span><span>{n2(w.paidBack)}</span></div>}
-            <div className="mt-1 flex justify-between border-t border-[#E3E4E6] pt-1.5 font-tight text-[12.5px] font-semibold text-[#111418]"><span>Balance due</span><span>{bal(w.closing, (v) => money(v, cur, { paise: 'always' }))}</span></div>
+            <div className="mt-1 flex justify-between border-t border-[#E3E4E6] pt-1.5 font-tight text-[12.5px] font-semibold text-[#111418]"><span>{dueLabel(w.closing)}</span><span>{bal(w.closing, (v) => money(v, cur, { paise: 'always' }))}</span></div>
           </div>
           <div className="mt-[22px] flex justify-between border-t border-[#F0F0F1] pt-2.5 text-[10px] text-[#80868d]">
             <span>{upi ? <>Pay by UPI to {upi}<br /></> : null}{shopName ? `For ${shopName}` : ''}</span>
