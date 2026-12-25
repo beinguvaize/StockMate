@@ -830,7 +830,8 @@ fn log_checks(c: &mut Checks) {
 }
 
 /// What must not stand in the log: the secrets and people of the self-test, and anything that looks
-/// like an amount or a phone number.
+/// like an amount or a phone number: a number that stands alone is one, unless the words beside it say
+/// what it counts. A new line with a number in it may need its word here.
 pub(crate) fn log_secrets(said: &str) -> Vec<String> {
     use crate::mock;
     let people = MemoryStore::sample().customers("");
@@ -840,20 +841,28 @@ pub(crate) fn log_secrets(said: &str) -> Vec<String> {
     let pins = ["1111", "2222", "9999", "4071", "5820", "482913"];
     let secret = |w: &str| pins.contains(&w) || people.iter().any(|p| p.phone_last4 == w) || w.starts_with("at-") || w.starts_with("rt-");
     found.extend(said.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| secret(w)).map(String::from));
-    // numbers that have a place in the log
-    let mut before = "";
-    for w in said.split_whitespace() {
-        let known = before == "error" || before == "build";
+    // each line begins with its day and time
+    let words: Vec<&str> = said.lines().flat_map(|l| l.split_once("  ").map_or(l, |(_, text)| text).split_whitespace()).collect();
+    for (i, w) in words.iter().enumerate() {
+        // numbers that have a place in the log, by the word before or after them
+        let word = |i: Option<usize>| i.and_then(|i| words.get(i)).map_or("", |w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+        let counted = ["ms", "s", "more", "bills", "entries", "rows", "tables", "bytes", "times", "copies", "minutes", "days"];
+        let id = ["error", "build"].contains(&word(i.checked_sub(1)));
+        let known = ["HTTP", "code", "version"].contains(&word(i.checked_sub(1))) || counted.contains(&word(Some(i + 1)));
         let n = w.trim_matches(|c: char| !c.is_ascii_digit());
         let digits = n.bytes().filter(u8::is_ascii_digit).count();
         let only = |more: &[u8]| n.bytes().all(|b| b.is_ascii_digit() || more.contains(&b));
         let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
-        // a date has two dashes
-        let long = digits >= 5 && only(b"-") && n.matches('-').count() < 2;
-        if !known && (amount || long) {
-            found.push(w.into());
+        let day = n.len() == 10 && n.split('-').map(str::len).eq([4, 2, 2]);
+        let long = digits >= 5 && only(b"-") && !day;
+        // `500`, `(500)`, `-500`, `500/-`, `total:500`, `paid=500`, `Rs.500`; not `C1/26-27/6`, `app.rs:31` or `14:03`
+        let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let (named, last) = (core.split([':', '=']).next().unwrap_or_default(), core.rsplit([':', '=']).next().unwrap_or_default());
+        let coin = ["rs", "inr"].iter().any(|c| last.to_ascii_lowercase().strip_prefix(c).is_some_and(|r| r.trim_start_matches('.') == n));
+        let bare = digits > 0 && only(b"") && (coin || last == n && (named == last || named.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')));
+        if !id && (amount || long || bare && !known) {
+            found.push(w.to_string());
         }
-        before = w;
     }
     found
 }

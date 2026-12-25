@@ -27,6 +27,8 @@ struct Sink {
     file: Option<File>,
     size: u64,
     most: u64,
+    /// The file is another till's (see [`open_beside`]).
+    beside: bool,
     offset_minutes: i64,
     /// The user's own folder, as it is and as `{:?}` writes it: its name is often a person's.
     home: Vec<String>,
@@ -38,7 +40,11 @@ impl Sink {
     fn new(dir: &Path, offset_minutes: i64, most: u64, home: Option<String>) -> Sink {
         let mut home: Vec<String> = home.filter(|h| h.len() > 3).into_iter().flat_map(|h| [h.replace('\\', "\\\\"), h]).collect();
         home.dedup();
-        Sink { dir: dir.into(), file: None, size: 0, most, offset_minutes, home, last: String::new(), again: 0 }
+        Sink { dir: dir.into(), file: None, size: 0, most, beside: false, offset_minutes, home, last: String::new(), again: 0 }
+    }
+
+    fn beside(self) -> Sink {
+        Sink { beside: true, most: u64::MAX, ..self }
     }
 
     /// The text as one line, without the name of the user's folder.
@@ -201,9 +207,34 @@ pub fn open(dir: &Path, offset_minutes: i64) {
     *LOG.sink() = Some(Sink::new(dir, offset_minutes, MOST, home));
 }
 
-/// A line that is no fault: only for the file.
+/// The same for a program without that lock: a second till, or a backup by hand. Its faults go below
+/// the lines of the till that has the folder. Nothing is made in the folder, and the file is not begun
+/// anew: that is for the till that has it.
+pub fn open_beside(dir: &Path, offset_minutes: i64) {
+    let there = dir.join(FILE).is_file();
+    open(dir, offset_minutes);
+    let mut sink = LOG.sink();
+    *sink = sink.take().filter(|_| there).map(Sink::beside);
+}
+
+/// An exe without a console window, started from a console: what it prints is seen there. When what it
+/// prints goes to a file or a pipe already, it stays so.
+pub fn use_the_callers_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+        // SAFETY: neither call takes a pointer; without a console to use, the second does nothing.
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
+}
+
+/// A line that is no fault: only for the file, and only from the till that has the folder.
 pub fn note(text: &str) {
-    if let Some(s) = LOG.sink().as_mut() {
+    if let Some(s) = LOG.sink().as_mut().filter(|s| !s.beside) {
         s.say(now(), text);
     }
 }

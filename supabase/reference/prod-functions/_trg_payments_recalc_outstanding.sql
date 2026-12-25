@@ -3,6 +3,7 @@ CREATE OR REPLACE FUNCTION public._trg_payments_recalc_outstanding()
  LANGUAGE plpgsql
  SECURITY DEFINER
 AS $function$
+-- collections_are_receipts (20270132)
 DECLARE
   v_client_id text;
   v_tenant_id uuid;
@@ -12,6 +13,11 @@ BEGIN
   IF public.is_restoring() THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
+  END IF;
+
+  -- The replay writing a receipt's allocated_to: it is already running.
+  IF COALESCE(current_setting('app.fifo_replay', true), '') = 'on' THEN
+    RETURN NULL;
   END IF;
 
   IF TG_OP = 'DELETE' THEN

@@ -27,7 +27,9 @@
 //! shows "The till is already open on this computer" and exits with code 2 when its
 //! window is closed, without opening the database (see `instance.rs`).
 //!
-//! What goes wrong is written to `till.log` in the data folder (see `logfile.rs`).
+//! What goes wrong is written to `till.log` in the data folder (see `logfile.rs`). The exe for shops has
+//! no console window (`--cfg no_console`, see Cargo.toml): the switches that answer in words, such as
+//! `--status`, then answer in the console they were started from.
 //!
 //! The database is `till.db` in the per-user app data folder (see `secure.rs`), encrypted;
 //! its key is in the OS credential store.
@@ -35,6 +37,9 @@
 //! Demo keys (debug builds, or `--demo-keys`): F11 cycles the sending banners,
 //! Shift+F11 toggles printer/drawer faults. Ctrl+Shift+A shows About.
 //! Sample PINs: Anil 1111, Shabna 2222, Owner (supervisor) 9999.
+
+// The exe for shops, see Cargo.toml.
+#![cfg_attr(no_console, windows_subsystem = "windows")]
 
 use slint::ComponentHandle;
 use std::cell::RefCell;
@@ -109,9 +114,16 @@ const BACKUP_WAIT: Duration = Duration::from_secs(5);
 /// India: UTC+05:30, in minutes. (A GCC build would set its own offset and Currency.)
 const INDIA: i64 = 330;
 
+/// The switches of the till in its window. Every other one does its work, answers in words and ends.
+const WINDOW: [&str; 3] = ["--software", "--data-dir", "--demo-keys"];
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     logfile::install();
+    // not for the till itself: closing that console would end it in the middle of a bill
+    if args.iter().any(|a| a.starts_with("--") && !WINDOW.contains(&a.as_str())) {
+        logfile::use_the_callers_console();
+    }
     if args.iter().any(|a| a == "--since-start") {
         println!("{} s since this PC was started; its clock says {}", bookledger_sync::uptime::since_start().as_secs(), SystemClock { offset_minutes: 330 }.now().unix);
         return;
@@ -162,15 +174,17 @@ fn main() {
         std::process::exit(till::chaos::main(n, dir));
     }
 
+    let named = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     // hidden: --backup-to <folder> and --check-backup <file>, only with --data-dir
+    if let Some(dir) = &named {
+        logfile::open_beside(dir, INDIA);
+    }
     if let Some(code) = till::backupcli::run(&args, &KeySource::OsStore) {
+        logfile::close();
         std::process::exit(code);
     }
 
-    let data_dir = match args.iter().position(|a| a == "--data-dir") {
-        Some(i) => args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(default_dir),
-        None => default_dir(),
-    };
+    let data_dir = named.unwrap_or_else(default_dir);
     if args.iter().any(|a| a == "--status") {
         std::process::exit(status(&data_dir));
     }
@@ -208,6 +222,8 @@ fn window(args: &[String], dir: std::path::PathBuf, instance: &mut Result<Instan
     if instance.is_ok() {
         logfile::open(&dir, INDIA);
         logfile::note(&format!("start: {}, folder {}{}", logfile::about(), dir.display(), if software { ", --software" } else { "" }));
+    } else {
+        logfile::open_beside(&dir, INDIA);
     }
     let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_) | OpenFail::StillClosing(_)));
     match instance {
