@@ -248,7 +248,8 @@ export global S {
     in property <[string]> p-tile-sub;
     in property <[string]> p-chips;       // [exact, round 1, round 2]
     // result block: 0 no change due, 1 change to give (p-change, customer gave p-gave),
-    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it)
+    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it),
+    // 3 nothing to pay (a free bill)
     in property <int> p-state;
     in property <string> p-gave;
     in property <string> p-take;
@@ -580,7 +581,7 @@ export global Words {
         if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
         if (code == 97) { return @tr("Refund the money from the web app. Here it is kept as credit."); }
-        if (code == 99) { return @tr("Nothing is left to pay, and the till cannot save such a bill. Make the discount smaller."); }
+        if (code == 99) { return @tr("The total is below zero, and the till cannot save such a bill. Make the discount smaller."); }
         if (code == 100) { return @tr("The shop's GST setting has changed. New bills have the new prices."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }

@@ -9,6 +9,9 @@
 //! One side of the paper, one copy, 100 %, whatever is set for the printer in Windows: the second page
 //! of a sheet of labels would else come on the back of the first. What a driver keeps in settings of its
 //! own (two pages on one, a watermark) is not seen here.
+//!
+//! Open: not tried on any real printer yet. Wanted are one that cannot reach the edges of the paper, and
+//! one that is set to both sides in Windows. The tests have made-up edges.
 
 use crate::transport::{Fault, FaultKind};
 use std::path::Path;
@@ -155,6 +158,26 @@ fn too_small(paper: (i64, i64), page: (i64, i64)) -> Option<String> {
     let mm = |um: i64| (um + 500) / 1000;
     (paper.0 + LESS < page.0 || paper.1 + LESS < page.1)
         .then(|| format!("the printer's paper is {} x {} mm, the page needs {} x {} mm", mm(paper.0), mm(paper.1), mm(page.0), mm(page.1)))
+}
+
+/// The reach that a printer names, if it can be: some of the paper, and no more than there is. Everything
+/// else is a fault of the driver, and [`cut`] would find nothing or something odd, or the page would be
+/// printed beside its place. `paper` in the printer's dots. Up to 0.5 mm too much is rounding: the paper
+/// ends where it ends.
+#[cfg(any(windows, test))]
+fn sound(mut r: Reach, paper: (i64, i64)) -> Result<Reach, String> {
+    let um = |dots: i64, dpi: u32| dots * 25_400 / i64::from(dpi.max(1));
+    let over = (r.left + r.width - paper.0, r.top + r.height - paper.1);
+    let why = if r.width <= 0 || r.height <= 0 {
+        "it does not say on which part of the paper it can print"
+    } else if r.left < 0 || r.top < 0 || um(over.0, r.dpi.0) > 500 || um(over.1, r.dpi.1) > 500 {
+        "it says that it can print on more than the paper"
+    } else {
+        r.width -= over.0.max(0);
+        r.height -= over.1.max(0);
+        return Ok(r);
+    };
+    Err(format!("{why}, so the page could come out cut or beside its place. Its driver may need to be installed again"))
 }
 
 /// The printer's dots per inch, or a whole part of it, so that every dot drawn becomes a square of dots.
@@ -358,7 +381,8 @@ mod system {
             return Err(other("it does not say how many dots it prints".into()));
         }
         let um = |dots: i32, dpi: i32| i64::from(dots) * 25_400 / i64::from(dpi);
-        if let Some(why) = too_small((um(dc.cap(PHYSICALWIDTH), dpi.0), um(dc.cap(PHYSICALHEIGHT), dpi.1)), size) {
+        let paper = (dc.cap(PHYSICALWIDTH), dc.cap(PHYSICALHEIGHT));
+        if let Some(why) = too_small((um(paper.0, dpi.0), um(paper.1, dpi.1)), size) {
             return Err(other(why));
         }
         let reach = Reach {
@@ -368,7 +392,7 @@ mod system {
             width: dc.cap(HORZRES).into(),
             height: dc.cap(VERTRES).into(),
         };
-        Ok((dc, reach))
+        Ok((dc, sound(reach, (paper.0.into(), paper.1.into())).map_err(other)?))
     }
 
     #[repr(C)]
@@ -521,6 +545,32 @@ mod tests {
         assert_eq!(Cut { left: 0, right: 0, bottom: 1_240, ..all }.to_string(), "the printer cannot print so near to the edge of page 4: it would leave out 5.0 mm at the top, 1.2 mm at the bottom");
         // it reaches everything, but for the last dot of its own
         assert_eq!(cut(0, &inked(&[(0, 0), (999, 1999)]), size, &Reach { dpi: (508, 508), left: 0, top: 0, width: 1999, height: 3999 }), None);
+    }
+
+    #[test]
+    fn a_printer_that_can_print_nowhere_or_beside_the_paper_is_refused() {
+        // A4 at 600 dots an inch, 4.2 mm on each side out of reach
+        let paper = (4_961, 7_016);
+        let good = Reach { dpi: (600, 600), left: 99, top: 99, width: 4_763, height: 6_818 };
+        let all = Reach { left: 0, top: 0, width: 4_961, height: 7_016, ..good };
+        assert_eq!((sound(good, paper), sound(all, paper)), (Ok(good), Ok(all)));
+        // 0.5 mm is 11 dots
+        assert_eq!(sound(Reach { width: 4_972, height: 7_020, ..all }, paper), Ok(all));
+        let nowhere = [Reach { width: 0, height: 0, ..all }, Reach { height: 0, ..good }, Reach { width: -1, ..good }];
+        let beside = [
+            Reach { left: -1, ..good },
+            Reach { top: -99, ..good },
+            Reach { width: 4_961, height: 7_016, ..good },
+            Reach { width: i32::MAX.into(), ..all },
+            Reach { height: i32::MAX.into(), ..good },
+            Reach { width: 4_973, ..all },
+        ];
+        for (said, wrong) in [("does not say on which part", &nowhere[..]), ("more than the paper", &beside[..])] {
+            for r in wrong {
+                let e = sound(*r, paper).unwrap_err();
+                assert!(e.contains(said) && !e.contains("  "), "{r:?}: {e}");
+            }
+        }
     }
 
     #[test]
