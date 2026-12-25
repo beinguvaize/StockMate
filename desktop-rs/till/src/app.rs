@@ -144,6 +144,8 @@ pub enum Dialog {
     ChangePin = 16,
     /// The bill on screen is priced in another GST way than the shop's: see `look_at_gst`.
     NewGst = 17,
+    /// A saved bill's receipt on the screen (Space in F9). Only to look at.
+    Receipt = 18,
 }
 
 /// Message codes. The .slint side owns the (translated) wording.
@@ -276,6 +278,8 @@ pub enum Msg {
     VoidedElsewhere = 104,
     /// A bill without a customer was given one on the web: cash here would be a second refund.
     NamedElsewhere = 105,
+    /// A bill is on this PC without its lines. arg = its number.
+    ItemsUnreadable = 106,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -646,6 +650,14 @@ pub struct Till {
     /// that changes with it.
     pub r_slip: Option<crate::raster::Bitmap>,
     pub r_slip_seq: u64,
+    /// The receipt of the bill looked at from F9 (its picture shares the counter above),
+    /// and how far Up and Down have moved it.
+    pub b_slip: Option<crate::raster::Bitmap>,
+    pub b_slip_step: i32,
+    /// When the last key came at the list of bills or at a receipt (`key_time`).
+    b_key: Option<std::time::Duration>,
+    /// A space closed the receipt: what follows it at a scanner's speed is the rest of a code.
+    b_rest: bool,
     /// The drawer was told to open when the return was saved.
     pub r_kicked: bool,
     /// What the bill's customer owed when the return was started (the server's last word on it).
@@ -837,6 +849,10 @@ impl Till {
             r_method: Method::Cash,
             r_slip: None,
             r_slip_seq: 0,
+            b_slip: None,
+            b_slip_step: 0,
+            b_key: None,
+            b_rest: false,
             r_kicked: false,
             r_owed: 0,
             to_ask: None,
@@ -1316,6 +1332,18 @@ impl Till {
         // A toast goes away on the next key (it also times out after 4 s).
         let had_toast = self.toast.is_some();
         self.hide_toast();
+        // only to look at: before every other key, so that none prints, saves or sends
+        if matches!(self.dialog, Dialog::Bills | Dialog::Receipt) && self.screen == Screen::Billing {
+            let burst = self.same_burst();
+            if self.dialog == Dialog::Receipt {
+                self.key_receipt(k, burst);
+                return true;
+            }
+            self.b_rest &= burst;
+            if self.b_rest {
+                return true;
+            }
+        }
         // Demo keys (debug builds, --demo-keys, --shots only), anywhere.
         if k == Key::F(11) && self.demo_keys {
             if m.shift {
@@ -1458,6 +1486,7 @@ impl Till {
                     true
                 }
                 Dialog::About => true, // has had its keys above
+                Dialog::Receipt => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true
@@ -2734,6 +2763,10 @@ impl Till {
 
     /// Mouse clicks on things that are not keys (rows, chips, tiles).
     pub fn pick(&mut self, what: &str, i: usize) {
+        // a receipt is only looked at: nothing under it is picked
+        if self.dialog == Dialog::Receipt {
+            return;
+        }
         if self.screen == Screen::Blocked {
             return;
         }
@@ -2915,6 +2948,7 @@ impl Till {
             Key::Down if self.b_cur + 1 < n => self.b_cur += 1,
             Key::Enter => self.open_return(),
             Key::Delete => self.open_void(),
+            Key::Char(ref c) if c == " " && !m.ctrl && !m.alt => self.open_receipt(),
             Key::Backspace => {
                 if self.b_query.pop().is_some() {
                     self.b_cur = 0;
@@ -2939,6 +2973,52 @@ impl Till {
         if self.dialog == Dialog::Bills {
             self.note_bill_cur();
         }
+    }
+
+    /// Space: the bill's receipt as a picture, from what this PC saved. Nothing is printed.
+    fn open_receipt(&mut self) {
+        let Some((id, number)) = self.b_rows.get(self.b_cur).map(|b| (b.id.clone(), b.number.clone())) else { return };
+        let Some(r) = self.store.bill_receipt(&id) else {
+            self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number));
+            return;
+        };
+        if items_missing(&r) {
+            self.show_toast(Toast::Msg(Msg::ItemsUnreadable, number));
+            return;
+        }
+        self.b_slip = Some(self.picture(&r));
+        self.r_slip_seq = next_picture();
+        self.b_slip_step = 0;
+        self.dialog = Dialog::Receipt;
+        self.clear_msg();
+    }
+
+    /// Did this key follow the one before it as fast as a scanner sends them? Only the real till knows.
+    fn same_burst(&mut self) -> bool {
+        let now = self.key_time.as_ref().map(|t| t());
+        let before = std::mem::replace(&mut self.b_key, now);
+        now.zip(before).is_some_and(|(n, b)| n.saturating_sub(b) < people::RUN)
+    }
+
+    /// `burst`: the key is part of a scanned code, and a space in it closes nothing.
+    fn key_receipt(&mut self, k: Key, burst: bool) {
+        match k {
+            Key::Up => self.b_slip_step -= 1,
+            Key::Down => self.b_slip_step += 1,
+            Key::Esc => self.close_receipt(),
+            Key::Char(ref c) if c == " " && !burst => {
+                self.close_receipt();
+                self.b_rest = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn close_receipt(&mut self) {
+        self.b_slip = None;
+        self.back_to_bills();
+        self.clear_msg();
+        self.note_bill_cur();
     }
 
     fn open_void(&mut self) {
@@ -3347,7 +3427,7 @@ impl Till {
                     self.spool.kick();
                 }
                 self.r_slip = self.slip_picture(&r.id);
-                self.r_slip_seq += 1;
+                self.r_slip_seq = next_picture();
                 self.last_return = Some(r);
                 self.dialog = Dialog::ReturnDone;
                 self.clear_msg();
@@ -3372,11 +3452,16 @@ impl Till {
     /// The saved return's slip, drawn as the printer gets it (the done screen's preview).
     fn slip_picture(&mut self, return_id: &str) -> Option<crate::raster::Bitmap> {
         let r = self.store.return_receipt(return_id)?;
+        Some(self.picture(&r))
+    }
+
+    /// A receipt drawn with the printer's paper and words. Goes nowhere but the screen.
+    fn picture(&mut self, r: &crate::receipt::Receipt) -> crate::raster::Bitmap {
         let words = self.spool.words();
         let paper = self.spool.settings().paper;
         let look = crate::printer::Look { words: &words, currency: &self.cur, tax_label: self.tax.label };
         let ts = self.ts.get_or_insert_with(crate::raster::Typesetter::new);
-        Some(crate::printer::receipt_picture(&r, &look, paper, ts))
+        crate::printer::receipt_picture(r, &look, paper, ts)
     }
 
     fn key_return_done(&mut self, k: Key, m: Mods) {
@@ -3490,6 +3575,7 @@ impl Till {
             return;
         }
         match self.store.bill_receipt(bill_id) {
+            Some(r) if items_missing(&r) => self.show_toast(Toast::Msg(Msg::ItemsUnreadable, r.number)),
             Some(r) => {
                 let n = r.number.clone();
                 self.spool.print(r);
@@ -3747,12 +3833,30 @@ fn changed(there: &Elsewhere) -> Option<Msg> {
     }
 }
 
+/// The bill is there and its lines, or some of them, are not: a paper with the total and without the items would
+/// look like the bill. (Each line's amount is rounded, their sum once more.)
+fn items_missing(r: &crate::receipt::Receipt) -> bool {
+    let sum: i64 = r.lines.iter().map(|l| l.amount).sum();
+    r.lines.is_empty() || (sum - r.gross).abs() > r.lines.len() as i64
+}
+
+/// One number for each picture in the whole program: the screen keeps the last picture by it,
+/// and a second till in the same program must not get the first one's.
+fn next_picture() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 #[path = "gst_tests.rs"]
 mod gst_tests;
 #[cfg(test)]
 #[path = "return_tests.rs"]
 mod return_tests;
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 mod tests {
