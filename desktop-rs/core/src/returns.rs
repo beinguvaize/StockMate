@@ -74,6 +74,33 @@ fn near(a: &BigInt, b: &BigInt, dp: u32) -> bool {
 }
 
 impl Terms {
+    /// Which of the bill's prices the units already back came from (`sale_units_back`). Units go to
+    /// the price nearest to their own, half a paisa at most; a price takes no more than was sold at
+    /// it, and what does not fit goes to the next one near. The nearest pairs are served first over
+    /// all that came back; of two as near the first on the bill, then the lower price that came back.
+    fn took(&mut self, earlier: &[ReturnLine], dp: u32) {
+        let mut back: Vec<(BigInt, u32, i128)> = Vec::new();
+        for e in earlier.iter().filter(|e| e.product == self.product) {
+            let price = e.price.at(dp);
+            match back.iter_mut().find(|b| b.0 == price && b.1 == e.gst_bp) {
+                Some(b) => b.2 += e.qty_micro as i128,
+                None => back.push((price, e.gst_bp, e.qty_micro as i128)),
+            }
+        }
+        back.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        let mut pairs = Vec::new();
+        for (i, r) in self.at.iter().enumerate() {
+            let same = |b: &(BigInt, u32, i128)| b.1 == r.gst_bp && near(&r.price, &b.0, dp);
+            pairs.extend(back.iter().enumerate().filter(|(_, b)| same(b)).map(|(j, b)| ((&r.price - &b.0).abs(), i, j)));
+        }
+        pairs.sort();
+        for (_, i, j) in pairs {
+            let here = back[j].2.min(self.at[i].units - self.at[i].gone).max(0);
+            self.at[i].gone += here;
+            back[j].2 -= here;
+        }
+    }
+
     /// What a line of `qty` units takes: (GST rate, units sold, their share). Of the bill's lines
     /// that have the units left, those at the price and the rate it says; else at its price; else at
     /// its rate; else the first. If none has, the first line's rate over the whole product
@@ -153,19 +180,8 @@ fn figures(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, earlie
                 None => at.push(Sold { gst_bp: l.gst_bp, price, units: l.qty_micro as i128, share, gone: 0 }),
             }
         }
-        for e in earlier {
-            let price = e.price.at(dp);
-            let at = terms.iter_mut().filter(|t| t.product == e.product).flat_map(|t| &mut t.at);
-            let mut at: Vec<&mut Sold> = at.filter(|r| r.gst_bp == e.gst_bp && near(&r.price, &price, dp)).collect();
-            // the bill's price nearest to its own first, of two as near the first on the bill; what
-            // no longer fits there goes to the next one
-            at.sort_by_key(|r| (&r.price - &price).abs());
-            let mut units = e.qty_micro as i128;
-            for r in at {
-                let here = units.min((r.units - r.gone).max(0));
-                r.gone += here;
-                units -= here;
-            }
+        for t in &mut terms {
+            t.took(earlier, dp);
         }
     }
 
@@ -399,6 +415,12 @@ mod tests {
         let before = [l(1, 4000, "10.01", 0), l(1, 1000, "10.01", 0)];
         let share = |before: &[ReturnLine], units: i64| ex(&b, 10_503, before, &[l(1, units * 1000, "10.005", 0)]).1[0];
         assert_eq!((share(&before[..1], 5), share(&before, 5), share(&before, 4)), (2_501, 4_376, 2_001));
+        // the order the returns came in does not matter: 4 at 10.01 and 5 at 10.005 are each their own
+        // price's, though the 10.01 line has room for the ones named first
+        let b = [l(1, 5000, "10.005", 0), l(1, 5000, "10.01", 0)];
+        let before = [l(1, 4000, "10.0075", 0), l(1, 5000, "10.005", 0)];
+        let share = |before: &[ReturnLine]| ex(&b, 10_007, before, &[l(1, 1000, "10.005", 0)]).1[0];
+        assert_eq!((share(&before), share(&[before[1].clone(), before[0].clone()])), (1_001, 1_001));
         // more than any one line had: over the whole product, as before
         assert_eq!(ex(&[paid(1), l(1, 1000, "40", 0)], 1_400, &[], &[l(1, 2000, "70", 0)]), (12_600, vec![1_400]));
     }
