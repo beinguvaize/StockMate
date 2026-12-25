@@ -230,12 +230,48 @@ pub enum StoreError {
     /// Line number and the quantity still returnable on it.
     TooMuch(usize, i64),
     NothingToReturn,
+    /// The money cannot go back that way ([`refund_shut`]).
+    RefundWay(Shut),
 }
 
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
     }
+}
+
+/// Whether a return may be paid out that way. The server is not told how the money went back: it books
+/// the return of a named customer as credit on the account and any other as cash. So whatever else the
+/// till paid out would be wrong in the books. One switch each, for when `till_process_return` takes
+/// `refund_method` (migration 20270291).
+const CASH_TO_A_CUSTOMER: bool = false;
+const UPI_REFUNDS: bool = false;
+const CARD_REFUNDS: bool = false;
+
+/// Why the money cannot go back that way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shut {
+    /// Credit, and nobody to give it to.
+    NeedsCustomer = 1,
+    /// The web app can pay a named customer out.
+    FromTheWebApp = 2,
+    NotYet = 3,
+}
+
+/// One rule for the screen and for the save. `named`: the bill has a customer.
+pub fn refund_shut(m: Method, named: bool) -> Option<Shut> {
+    let open = match m {
+        Method::Credit => return (!named).then_some(Shut::NeedsCustomer),
+        Method::Cash => !named || CASH_TO_A_CUSTOMER,
+        Method::Upi => UPI_REFUNDS,
+        Method::Card => CARD_REFUNDS,
+    };
+    (!open).then_some(if named { Shut::FromTheWebApp } else { Shut::NotYet })
+}
+
+/// What return mode starts with.
+pub fn first_refund(named: bool) -> Method {
+    if refund_shut(Method::Cash, named).is_none() { Method::Cash } else { Method::Credit }
 }
 
 /// What can still come back on each line of a bill: sold less already returned (never
@@ -1860,6 +1896,9 @@ impl TillStore for SqlStore {
         if bill.voided {
             return Err(StoreError::AlreadyVoided);
         }
+        if let Some(why) = refund_shut(method, bill.bill.customer_id.is_some()) {
+            return Err(StoreError::RefundWay(why));
+        }
         let before = self.returned_qty(bill_id);
         let sold: Vec<i64> = bill.bill.lines.iter().map(|l| l.qty).collect();
         if let Some((i, left)) = over_limit(&sold, &before, qty) {
@@ -2343,10 +2382,10 @@ mod tests {
         assert_eq!(s.returned_qty(&saved.id), vec![MILLI, 0]);
         assert_eq!(s.save_return(at(), &saved.id, &[3 * MILLI, 0], Method::Cash), Err(StoreError::TooMuch(0, 2 * MILLI)));
         assert_eq!(s.save_return(at(), &saved.id, &[0, 0], Method::Cash), Err(StoreError::NothingToReturn));
-        let r2 = s.save_return(at(), &saved.id, &[2 * MILLI, MILLI], Method::Upi).unwrap();
+        let r2 = s.save_return(at(), &saved.id, &[2 * MILLI, MILLI], Method::Cash).unwrap();
         // everything returned: the refunds add up to exactly what was paid
         assert_eq!(r1.amount + r2.amount, t);
-        assert_eq!(s.expected_cash(), 100_000 + t - r1.amount);
+        assert_eq!(s.expected_cash(), 100_000, "all of it went back out of the drawer");
         assert_eq!(s.shift_returns().len(), 2);
         // a bill with a return cannot be voided
         let owner = s.supervisor_for_pin("9999").unwrap();

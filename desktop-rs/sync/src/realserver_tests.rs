@@ -9,7 +9,7 @@
 
 use crate::api::{classify, Outcome, Reply};
 use crate::mock::{Mock, EMAIL, OTHER_TENANT, PASSWORD, TENANT};
-use crate::store::{Cashier, Method, Role, Shift, TillStore};
+use crate::store::{Cashier, Role, Shift, TillStore};
 use crate::sync::Phase;
 use crate::synccheck::{fast_knobs, key_source, owed, sell, test_spec, wait};
 use crate::clock::{Clock, SystemClock};
@@ -226,7 +226,7 @@ fn the_mock_answers_as_the_server_does() {
         for part in [1, 5, 8] {
             let b = &bills[first + part];
             let back: Vec<i64> = b.bill.lines.iter().map(|l| if l.loose { 100 } else { 1000 }).collect();
-            s.save_return(now, &b.id, &back, Method::Cash).unwrap();
+            s.save_return(now, &b.id, &back, crate::store::first_refund(b.bill.customer_id.is_some())).unwrap();
         }
         s.close_shift(s.expected_cash(), "", now).unwrap();
         h.wake();
