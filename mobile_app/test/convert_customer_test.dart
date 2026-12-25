@@ -1,6 +1,7 @@
-// "Issue GST invoice" for a walk-in bill: the client is added first, then the
-// invoice is asked for. A refused invoice must not leave them behind. The real
-// screen, on a played server.
+// "Issue GST invoice" for a walk-in bill. The server adds the client with the
+// invoice (20270284); one without it needs them added first. Either way one bill
+// never adds two, and the phone never takes one out. The real screen, on a
+// played server.
 import 'dart:convert';
 
 import 'package:drift/native.dart';
@@ -29,42 +30,61 @@ import 'shop_sync_settings_test.dart' show ctxFor;
 import 'support/fake_sync_transport.dart';
 
 final clients = <String, Map<String, dynamic>>{};
-final answers = <Object>[]; // what convert_sale_to_invoice says, in turn
+bool oldServer = false; // before 20270284
+bool voided = false;
+Map<String, dynamic>? issued; // the bill's GST invoice
+final lose = <String?>[]; // per convert call: 'before' or 'after' it was made
+int loseAdd = 0;
 final asked = <String?>[]; // the client each call named
-bool refuseDelete = false;
 
 http.Response _json(Object? b, http.Request r, [int s = 200]) => http.Response(jsonEncode(b), s,
     request: r, headers: {'content-type': 'application/json'});
 
+http.ClientException _lost() => http.ClientException('Connection closed before full header was received');
+
 Future<http.Response> _server(http.Request r) async {
   final table = r.url.path.split('/').last;
   if (table == 'convert_sale_to_invoice') {
-    asked.add((jsonDecode(r.body) as Map)['p_client_id'] as String?);
-    final a = answers.removeAt(0);
-    if (a is Exception) throw a;
-    final refused = (a as Map).containsKey('code');
-    return _json(a, r, refused ? 400 : 200);
+    final c = (jsonDecode(r.body) as Map)['p_client_id'] as String?;
+    asked.add(c);
+    final lost = lose.isEmpty ? null : lose.removeAt(0);
+    if (lost == 'before') throw _lost();
+    if (voided) return _json({'code': '22023', 'hint': 'BILL_IS_VOIDED', 'message': _voided}, r, 400);
+    if (issued != null) return _json({'invoice_number': 'INV/2026-27/0001', 'already_existed': true}, r);
+    if (c != null && !clients.containsKey(c)) {
+      if (oldServer) {
+        return _json({
+          'code': '23503',
+          'message': 'insert or update on table "invoices" violates foreign key constraint "invoices_client_id_fkey"',
+        }, r, 409);
+      }
+      clients[c] = {'id': c};
+    }
+    issued = {'client_id': c};
+    if (lost == 'after') throw _lost();
+    return _json({'invoice_number': 'INV/2026-27/0001', 'already_existed': false}, r);
   }
   if (table == 'clients' && r.method == 'POST') {
     final row = Map<String, dynamic>.from(jsonDecode(r.body) as Map);
+    if (clients.containsKey(row['id'])) {
+      return _json({'code': '23505', 'message': 'duplicate key value violates unique constraint "shops_pkey"'}, r, 409);
+    }
     clients[row['id'] as String] = row;
-    return _json({'id': row['id']}, r, 201); // maybeSingle() after an insert asks for one object
+    if (loseAdd > 0) {
+      loseAdd--;
+      throw _lost();
+    }
+    return http.Response('', 201, request: r);
   }
-  if (table == 'clients' && r.method == 'PATCH') {
-    if (refuseDelete) return _json({'code': '42501', 'message': 'not allowed'}, r, 403);
-    final id = r.url.queryParameters['id']!.substring(3);
-    clients[id]!.addAll(Map<String, dynamic>.from(jsonDecode(r.body) as Map));
-    return _json([{'id': id}], r);
+  if (table == 'clients' && r.method != 'GET') fail('the phone changed a client');
+  if (table == 'clients') {
+    final id = r.url.queryParameters['id']?.substring(3);
+    return _json([if (clients[id] != null) {'deleted_at': clients[id]!['deleted_at']}], r);
   }
   return _json(<Object>[], r);
 }
 
-const _voided = {
-  'code': '22023',
-  'hint': 'BILL_IS_VOIDED',
-  'message': 'This bill was voided, so a GST invoice cannot be made for it.',
-};
-const _made = {'id': 'i', 'invoice_number': 'INV/2026-27/0001'};
+const _voided = 'This bill was voided, so a GST invoice cannot be made for it.';
 const _offer = 'Issue a tax invoice for this sale';
 
 List<Map<String, dynamic>> listed() =>
@@ -98,9 +118,11 @@ void main() {
   });
   setUp(() {
     clients.clear();
-    answers.clear();
+    lose.clear();
+    oldServer = voided = false;
+    issued = null;
+    loseAdd = 0;
     asked.clear();
-    refuseDelete = false;
     db = AppDatabase.connect(NativeDatabase.memory());
     svc = SyncService(db, transport: FakeSyncTransport(online: true), autoStart: false);
   });
@@ -157,64 +179,101 @@ void main() {
       id: id, clientId: clientId, grandTotal: 100, paidAmount: 100, paymentStatus: 'PAID',
       items: const [{'name': 'Soap', 'quantity': 1, 'rate': 100}]);
 
-  testWidgets('made: the client stays and is on the invoice', (t) async {
-    answers.add(_made);
-    await show(t, walkIn('SAL-1'));
-    await issue(t);
-    expect(asked.single, startsWith('CLI'));
-    expect(listed().single['id'], asked.single);
-    await close(t);
-  });
+  var n = 0;
+  String bill() => 'SAL-${++n}';
+  final unclear = find.textContaining('May have gone through');
 
-  testWidgets('refused: the sentence is shown and the client is not left behind', (t) async {
-    answers.add(_voided);
-    await show(t, walkIn('SAL-2'));
-    await issue(t);
-    expect(find.textContaining('This bill was voided, so a GST invoice cannot be made for it.'), findsOneWidget);
-    expect(clients, hasLength(1));
-    expect(listed(), isEmpty);
-    await close(t);
-  });
+  for (final old in [false, true]) {
+    group(old ? 'a server without 20270284:' : 'a server with 20270284:', () {
+      setUp(() => oldServer = old);
 
-  testWidgets('no answer: the client stays, and the next try uses them again', (t) async {
-    answers.addAll([http.ClientException('Connection closed before full header was received'),
-      {..._made, 'already_existed': true}]);
-    await show(t, walkIn('SAL-3'));
-    await issue(t);
-    expect(find.textContaining('May have gone through'), findsOneWidget);
-    expect(listed(), hasLength(1));
-    await issue(t);
-    expect(asked[1], asked[0]);
-    expect(listed(), hasLength(1));
-    await close(t);
-  });
+      testWidgets('made: one client, on the invoice', (t) async {
+        await show(t, walkIn(bill()));
+        await issue(t);
+        expect(issued!['client_id'], startsWith('CLI'));
+        expect(listed().single['id'], issued!['client_id']);
+        await close(t);
+      });
 
-  testWidgets('the bill had its invoice already: the client was not used, so not left behind', (t) async {
-    answers.add({..._made, 'already_existed': true});
-    await show(t, walkIn('SAL-4'));
-    await issue(t);
-    expect(clients, hasLength(1));
-    expect(listed(), isEmpty);
-    await close(t);
-  });
+      testWidgets('refused: the sentence is shown and nobody is added', (t) async {
+        voided = true;
+        await show(t, walkIn(bill()));
+        await issue(t);
+        expect(find.textContaining(_voided), findsOneWidget);
+        expect(find.textContaining('was added to your clients'), findsNothing);
+        expect(clients, isEmpty);
+        await close(t);
+      });
 
-  testWidgets("the bill's own client is never taken out", (t) async {
-    clients['C1'] = {'id': 'C1'};
-    answers.add(_voided);
-    await show(t, walkIn('SAL-5', clientId: 'C1'));
-    await issue(t);
-    expect(asked, ['C1']);
-    expect(listed(), hasLength(1));
-    await close(t);
-  });
+      testWidgets('the bill had its invoice already: nobody is added', (t) async {
+        issued = {'client_id': null};
+        await show(t, walkIn(bill()));
+        await issue(t);
+        expect(clients, isEmpty);
+        await close(t);
+      });
 
-  testWidgets('cannot be taken out: it says so, with the refusal still shown', (t) async {
-    refuseDelete = true;
-    answers.add(_voided);
-    await show(t, walkIn('SAL-6'));
-    await issue(t);
-    expect(find.textContaining(RegExp('This bill was voided.*New Buyer was added to your clients')), findsOneWidget);
-    await close(t);
+      testWidgets('the answer is lost, before or after it was made: the next try is the same client', (t) async {
+        lose.addAll(old ? ['before', null, 'after'] : ['before', 'after']);
+        await show(t, walkIn(bill()));
+        await issue(t);
+        expect(unclear, findsOneWidget);
+        await issue(t);
+        await issue(t);
+        expect(asked.toSet(), hasLength(1));
+        expect(listed().single['id'], issued!['client_id']);
+        await close(t);
+      });
+
+      testWidgets("the bill's own client goes as they are", (t) async {
+        clients['C1'] = {'id': 'C1'};
+        voided = true;
+        await show(t, walkIn(bill(), clientId: 'C1'));
+        await issue(t);
+        expect(asked, ['C1']);
+        expect(listed(), hasLength(1));
+        await close(t);
+      });
+    });
+  }
+
+  group('a server without 20270284:', () {
+    setUp(() => oldServer = true);
+
+    testWidgets('the answer to adding the client is lost: still one client', (t) async {
+      loseAdd = 3;
+      lose.addAll([null, 'before']);
+      await show(t, walkIn(bill()));
+      await issue(t);
+      await issue(t);
+      expect(listed().single['id'], issued!['client_id']);
+      await close(t);
+    });
+
+    testWidgets('added, no answer, then refused: the client stays and the screen says so', (t) async {
+      lose.addAll([null, 'before']);
+      await show(t, walkIn(bill()));
+      await issue(t);
+      expect(find.textContaining('was added to your clients'), findsNothing);
+      voided = true;
+      await t.pump(const Duration(seconds: 10)); // the first message goes
+      await pumps(t);
+      await issue(t);
+      expect(listed(), hasLength(1));
+      expect(find.textContaining(RegExp('This bill was voided.*New Buyer was added to your clients')), findsOneWidget);
+      await close(t);
+    });
+
+    testWidgets('the person deleted that client meanwhile: the next try does not name them', (t) async {
+      lose.addAll([null, 'before']);
+      await show(t, walkIn(bill()));
+      await issue(t);
+      final first = listed().single..['deleted_at'] = '2026-12-24T10:00:00Z';
+      await issue(t);
+      expect(issued!['client_id'], isNot(first['id']));
+      expect(listed().single['id'], issued!['client_id']);
+      await close(t);
+    });
   });
 
   testWidgets('no GST invoice is offered on a voided bill', (t) async {

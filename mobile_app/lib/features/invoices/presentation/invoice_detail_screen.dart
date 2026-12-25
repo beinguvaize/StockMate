@@ -842,7 +842,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
       BuildContext context, WidgetRef ref, Map<String, String?> form) async {
     var leftBehind = false;
     String stays() => leftBehind
-        ? ' ${form['name']} was added to your clients, but is not on an invoice. '
+        ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
             'Delete them in Clients if you do not need them.'
         : '';
     try {
@@ -856,21 +856,31 @@ class InvoiceDetailScreen extends ConsumerWidget {
         return;
       }
 
-      // A walk-in sale: the client is added first, from the GST details just
-      // typed, and taken out again when the invoice is refused.
-      // tenant_id required — server default points at seed tenant which
-      // RLS hides from this user. id is NOT NULL with no default.
+      // A walk-in sale: the client from the GST details just typed comes with
+      // the invoice (convert_customer.dart).
       final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
-      final actions = ref.read(moneyActionsProvider);
       final data = await convertWithCustomer(
         saleId: invoice.id,
         clientId: invoice.clientId,
         name: form['name'] ?? '',
         gstin: form['gstin'] ?? '',
-        add: () async {
-          if (tenantId == null) return null;
-          final inserted = await supabase.from('clients').insert({
-            'id':                newId('CLI'),
+        makeId: () => newId('CLI'),
+        wasDeleted: (id) async {
+          try {
+            final row = await supabase
+                .from('clients').select('deleted_at').eq('id', id).maybeSingle();
+            return row?['deleted_at'] != null;
+          } catch (e) {
+            debugPrint('[convert] client not read again: $e');
+            return false;
+          }
+        },
+        add: (id) async {
+          // tenant_id required: the server default points at the seed tenant,
+          // which RLS hides from this user.
+          if (tenantId == null) throw const PostgrestException(message: 'No shop');
+          await supabase.from('clients').insert({
+            'id':                id,
             'tenant_id':         tenantId,
             'name':              form['name'],
             'phone':             form['phone'],
@@ -878,11 +888,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
             'gst_no':            form['gstin'],
             'state':             form['placeOfSupply'],
             'outstanding_balance': 0,
-          }).select('id').maybeSingle();
-          return inserted?['id'] as String?;
+          });
         },
-        remove: (id) => actions.deleteClient(tenantId!, id),
-        onLeftBehind: (_) => leftBehind = true,
+        onLeftBehind: () => leftBehind = true,
         convert: (clientId) => supabase.rpc('convert_sale_to_invoice', params: {
           'p_sale_id':         invoice.id,
           'p_user_id':         userId,
@@ -907,7 +915,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(already
-              ? 'Already converted: $number${leftBehind ? '.' : ''}${stays()}'
+              ? 'Already converted: $number'
               : 'GST Invoice $number created'),
           backgroundColor: AppColors.secondary,
           behavior: SnackBarBehavior.floating,
