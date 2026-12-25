@@ -821,15 +821,41 @@ fn settle_print(d: &Driver) -> bool {
 
 /// What the whole self-test left in `till.log`: the faults it made, and nobody's secrets.
 fn log_checks(c: &mut Checks) {
-    use crate::mock;
     crate::logfile::close();
-    let said = std::fs::read_to_string(selftest_dir().join(crate::logfile::FILE)).unwrap_or_default();
+    let said: String = [crate::logfile::OLD, crate::logfile::FILE].iter().map(|f| std::fs::read_to_string(selftest_dir().join(f)).unwrap_or_default()).collect();
     c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
-    let mut found: Vec<String> = MemoryStore::sample().customers("").into_iter().map(|p| p.name).filter(|n| said.contains(n.as_str())).collect();
-    found.extend([mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, "wrong-password", "\u{20b9}"].into_iter().filter(|w| said.contains(w)).map(String::from));
-    let words = said.split(|ch: char| !ch.is_alphanumeric() && ch != '-');
-    found.extend(words.filter(|w| ["1111", "2222", "9999", "4071", "5820", "482913"].contains(w) || w.starts_with("at-") || w.starts_with("rt-")).map(String::from));
-    c.check("log: no PIN, password, sign-in key, customer or amount in it", found.is_empty(), format!("{found:?}"));
+    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400\n") && !said.contains("Invalid login"), "");
+    let found = log_secrets(&said);
+    c.check("log: no PIN, password, key, customer, phone number or amount in it", found.is_empty(), format!("{found:?}"));
+}
+
+/// What must not stand in the log: the secrets and people of the self-test, and anything that looks
+/// like an amount or a phone number.
+pub(crate) fn log_secrets(said: &str) -> Vec<String> {
+    use crate::mock;
+    let people = MemoryStore::sample().customers("");
+    let names = people.iter().flat_map(|p| [p.name.as_str(), p.gstin.as_str()]).filter(|n| !n.is_empty());
+    let fixed = [mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, mock::ANON, "wrong-password", "\u{20b9}", "[4, 0, 7, 1]"];
+    let mut found: Vec<String> = names.chain(fixed).filter(|w| said.contains(w)).map(String::from).collect();
+    let pins = ["1111", "2222", "9999", "4071", "5820", "482913"];
+    let secret = |w: &str| pins.contains(&w) || people.iter().any(|p| p.phone_last4 == w) || w.starts_with("at-") || w.starts_with("rt-");
+    found.extend(said.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| secret(w)).map(String::from));
+    // numbers that have a place in the log
+    let mut before = "";
+    for w in said.split_whitespace() {
+        let known = before == "error" || before == "build";
+        let n = w.trim_matches(|c: char| !c.is_ascii_digit());
+        let digits = n.bytes().filter(u8::is_ascii_digit).count();
+        let only = |more: &[u8]| n.bytes().all(|b| b.is_ascii_digit() || more.contains(&b));
+        let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
+        // a date has two dashes
+        let long = digits >= 5 && only(b"-") && n.matches('-').count() < 2;
+        if !known && (amount || long) {
+            found.push(w.into());
+        }
+        before = w;
+    }
+    found
 }
 
 fn print_flow(d: &Driver, c: &mut Checks) {

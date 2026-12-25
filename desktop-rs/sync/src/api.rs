@@ -61,6 +61,16 @@ pub const HIDDEN: &str = "the answer is not shown: it may hold a password or a s
 /// The server's own words in an error answer. Never the answer itself: a proxy can repeat the
 /// request in it, with the password or the sign-in key, and an answer can hold a session.
 pub fn reason(body: &str) -> String {
+    short(&whole_reason(body))
+}
+
+/// As much as a screen shows. What looks for a secret must look at [`whole_reason`]: a secret that is
+/// cut in two is no longer found.
+pub fn short(why: &str) -> String {
+    why.chars().take(300).collect()
+}
+
+pub fn whole_reason(body: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(body) else {
         let body = body.trim_start();
         return if body.is_empty() { "" } else if body.starts_with('<') { "an HTML page (proxy or gateway)" } else { "an answer that is not the server's (proxy or gateway)" }.into();
@@ -68,7 +78,7 @@ pub fn reason(body: &str) -> String {
     let words = ["message", "msg", "error_description"].into_iter().filter_map(|k| v[k].as_str()).find(|s| !s.is_empty());
     match words {
         Some(s) if s.contains("eyJ") || s.to_ascii_lowercase().contains("bearer ") || s.contains("_token\"") => HIDDEN.into(),
-        Some(s) => s.chars().take(300).collect(),
+        Some(s) => s.into(),
         None => word(&v["error"]).unwrap_or_else(|| "no reason given".into()),
     }
 }

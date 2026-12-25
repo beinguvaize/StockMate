@@ -27,6 +27,7 @@ pub use crate::auth::SignInNo;
 use crate::auth::{Auth, AuthError, FileSecret, KeyringSecret, SecretStore};
 use crate::config::Config;
 use crate::link::{self, LinkError};
+use crate::faults;
 use crate::keycopy;
 use crate::outbox;
 use crate::people;
@@ -192,8 +193,6 @@ impl SyncStatus {
     fn not_signed_in(&mut self, e: &AuthError) {
         self.sign_in_error = e.to_string();
         self.sign_in_no = SignInNo::of(e);
-        // the screen says it in plain words; the reason itself is here
-        eprintln!("bookledger till: {e}");
     }
 }
 
@@ -311,10 +310,18 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
     Ok(SyncHandle { tx, status, quit: Mutex::new(Some(quit_tx)), done: Mutex::new(Some(done_rx)), join: Mutex::new(Some(join)) })
 }
 
+/// A new fault goes to the log too, once the screens can read the state again.
 fn set(st: &Arc<Mutex<SyncStatus>>, f: impl FnOnce(&mut SyncStatus)) {
-    if let Ok(mut s) = st.lock() {
-        f(&mut s);
-        s.seq += 1;
+    let Ok(mut s) = st.lock() else { return };
+    let before = (s.error.clone(), s.sign_in_error.clone());
+    f(&mut s);
+    s.seq += 1;
+    let now = (s.error.clone(), s.sign_in_error.clone());
+    drop(s);
+    faults::note(&before.0, &now.0);
+    // the end of a sign-in stands in both
+    if now.1 != now.0 {
+        faults::note(&before.1, &now.1);
     }
 }
 
@@ -387,7 +394,6 @@ struct Worker {
 impl Worker {
     async fn run(spec: Spec, mut rx: UnboundedReceiver<Cmd>, st: Arc<Mutex<SyncStatus>>) {
         let fail = |st: &Arc<Mutex<SyncStatus>>, e: String| {
-            log::warn!("the network part stopped at its start: {e}");
             set(st, |s| {
                 s.phase = Phase::Failed;
                 s.error = e;

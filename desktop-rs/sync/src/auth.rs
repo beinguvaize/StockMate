@@ -12,7 +12,7 @@
 //!   parent of the active token returns the active token") answer with the active pair,
 //!   so the till is not signed out. Proven against the mock (`mock/`).
 
-use crate::api::{reason, word, Api, Reply, HIDDEN};
+use crate::api::{short, whole_reason, word, Api, Reply, HIDDEN};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -189,16 +189,72 @@ fn written(secret: &str) -> [String; 3] {
     [secret.into(), json[1..json.len() - 1].into(), form]
 }
 
+/// `text` as it was before it went through a web page (`&amp;`, `&#38;`, `&#x26;`, also twice) or a form
+/// (`+` for a space), at every step back. A `+` that was one is a space then too, so the secret is
+/// compared like this as well.
+fn undone(text: &str) -> Vec<String> {
+    let mut steps = vec![text.to_string()];
+    for _ in 0..3 {
+        let next = without_entities(&steps[steps.len() - 1]);
+        if next == steps[steps.len() - 1] {
+            break;
+        }
+        steps.push(next);
+    }
+    steps.iter().map(|s| s.replace('+', " ").to_lowercase()).collect()
+}
+
+fn without_entities(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // the longest that is looked for: &#x10FFFF;
+        let end = rest.bytes().take(12).position(|b| b == b';');
+        match end.and_then(|e| Some((e, entity(&rest[1..e])?))) {
+            Some((e, c)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+fn entity(name: &str) -> Option<char> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        n => {
+            let n = n.strip_prefix('#')?;
+            let number = n.strip_prefix('x').map_or_else(|| n.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())?;
+            char::from_u32(number)?
+        }
+    })
+}
+
 /// (the server's words, its code) of a refused sign-in or renewal, for the screen. `secret` is what
 /// was sent: a text with it, or with what looks like a request or a key, is not shown.
 fn said(body: &str, secret: &str) -> (String, String) {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let has_it = |s: &str| !secret.is_empty() && written(secret).iter().any(|w| s.to_lowercase().contains(&w.to_lowercase()));
+    let has_it = |s: &str| {
+        let texts = undone(s);
+        !secret.is_empty() && written(secret).iter().map(|w| w.replace('+', " ").to_lowercase()).any(|w| texts.iter().any(|t| t.contains(&w)))
+    };
     let key = |w: &str| w.len() >= 12 && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic());
-    let why = reason(body);
+    let why = whole_reason(body);
     let hide = has_it(&why) || why.contains(['{', '=', '%']) || why.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c))).any(key);
     let code = word(&v["error_code"]).or(word(&v["code"])).filter(|c| !has_it(c) && !key(c)).unwrap_or_default();
-    (if hide { HIDDEN.into() } else { why }, code)
+    (if hide { HIDDEN.into() } else { short(&why) }, code)
 }
 
 fn refused(r: Reply, password: &str) -> AuthError {
@@ -356,6 +412,36 @@ mod sign_in_words {
         assert_eq!(http(400, r#"{"code":"invalid_credentials","message":"Invalid login credentials"}"#), SignInNo::Wrong);
         // the reason itself is kept
         assert_eq!(refused(Reply::Http(422, r#"{"error_code":"new","msg":"words"}"#.into()), "pw").to_string(), "sign-in refused: HTTP 422: words (new)");
+    }
+
+    /// The words are cut for the screen after they were looked at, not before.
+    #[test]
+    fn a_password_across_the_cut_is_found() {
+        let pw = "correct horse battery";
+        for before in 280..=300 {
+            let (why, _) = said(&serde_json::json!({ "msg": format!("{}{pw}", "a ".repeat(200).split_at(before).0) }).to_string(), pw);
+            assert_eq!(why, HIDDEN, "{before}");
+        }
+        let long = "a ".repeat(400);
+        assert_eq!(said(&serde_json::json!({ "msg": long }).to_string(), pw).0.len(), 300);
+    }
+
+    #[test]
+    fn a_password_that_went_through_a_form_or_a_web_page_is_found() {
+        for (pw, texts) in [
+            ("my pass word", vec!["bad my+pass+word", "bad My+Pass word", "bad my&nbsp;pass&#32;word"]),
+            ("a+b c", vec!["bad a+b+c", "bad a&#43;b c", "bad a&#x2B;b+c"]),
+            ("R&D <\"x\"> 'y'", vec!["bad R&amp;D &lt;&quot;x&quot;&gt; &#39;y&#39;", "bad R&#38;D &#60;&#34;x&#34;&#62; &#x27;y&apos;", "bad R&amp;amp;D &amp;lt;&amp;quot;x&amp;quot;&amp;gt; &amp;#39;y&amp;#39;", "bad R&D+&lt;\"x\"&gt;+'y'"]),
+            ("literal &amp; here", vec!["bad literal &amp; here", "bad literal &amp;amp; here"]),
+        ] {
+            for t in texts {
+                assert_eq!(said(&serde_json::json!({ "msg": t }).to_string(), pw).0, HIDDEN, "{pw} in {t}");
+            }
+        }
+        // nothing of it there: the words stay, as they came
+        for t in ["Terms & conditions; see &foo; and &#xZZ; and &#99999999; & more", "&", "a+b", "\u{d30}&\u{d2e};"] {
+            assert_eq!(said(&serde_json::json!({ "msg": t }).to_string(), "my pass word").0, t);
+        }
     }
 
     /// Proxies repeat the request in their error answer; a session can come with a status that is

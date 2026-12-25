@@ -186,8 +186,8 @@ fn main() {
     let code = match ended {
         Ok(Ok(code)) => code,
         Ok(Err(why)) => {
-            logfile::note(&format!("the window failed: {why}"));
-            logfile::say_in_a_box(&format!("The till could not show its window.\n\n{why}{}", details()));
+            log::warn!("the window failed: {why}");
+            logfile::say_in_a_box(&format!("The till could not show its window. Close this message, then start the till again. If that does not help, restart this PC.{}", details()));
             1
         }
         Err(_) => {
