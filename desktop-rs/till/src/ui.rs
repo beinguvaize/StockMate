@@ -446,6 +446,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_discount(f(-tot.discount));
     s.set_has_discount(tot.discount > 0);
     s.set_taxable(f(tot.taxable));
+    s.set_bill_way(t.bill.mode as i32);
     s.set_tax_a(f(tot.tax_halves.0));
     s.set_tax_b(f(tot.tax_halves.1));
     s.set_tax_total(f(tot.tax));
@@ -544,6 +545,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_p_got((got as f32 / whole).clamp(0.0, 1.0));
         s.set_p_now((take.max(0) as f32 / whole).clamp(0.0, 1.0));
         match t.p_result() {
+            PayResult::Nothing => s.set_p_state(3),
             PayResult::NoChange => {
                 s.set_p_state(0);
                 s.set_p_change(f(0));
@@ -694,6 +696,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_v_pin_len(t.v_pin.len().min(t.pin_max()) as i32);
         s.set_v_reason(t.v_reason.clone().into());
         s.set_v_field(t.v_field as i32);
+    }
+    if let (Dialog::NewGst, Some(b)) = (t.dialog, &t.new_gst) {
+        s.set_g_old(f(t.bill.totals().total));
+        s.set_g_new(f(b.totals().total));
+        s.set_g_discount(if b.discount > 0 { f(b.discount) } else { SharedString::new() });
+        s.set_g_way(b.mode as i32);
     }
     // return mode, its confirm and its done screen
     if matches!(t.dialog, Dialog::Return | Dialog::ReturnConfirm | Dialog::ReturnDone) {

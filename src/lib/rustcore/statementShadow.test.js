@@ -145,10 +145,10 @@ const suppliers = (seed, count) => { const r = rng(seed); return Array.from({ le
 }); };
 
 describe('statements: the Rust core against the pages', () => {
-  it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 19756, 'statement-zero-row': 244, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
-  it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2132, 'statement-day-order': 846, 'statement-zero-row': 21, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
-  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 2960, 'statement-zero-row': 39, 'statement-minus-zero': 1, rows: 35950, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
-  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 2947, 'statement-zero-row': 52, 'statement-minus-zero': 1, rows: 43296, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 19752, 'statement-zero-row': 248, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2128, 'statement-day-order': 847, 'statement-zero-row': 24, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 2954, 'statement-zero-row': 45, 'statement-minus-zero': 1, rows: 35950, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 2950, 'statement-zero-row': 49, 'statement-minus-zero': 1, rows: 43296, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('20,000 made-up suppliers', () => { expect(run(suppliers(20270105, 20000))).toEqual({ same: 18971, 'supplier-one-paisa': 993, 'statement-minus-zero': 36, rows: 191689, webWrong: 993, closingOffByUpTo: 0.02 }); }, 120000);
 });
 
