@@ -671,6 +671,17 @@ CREATE TABLE drawer_opens (
     (6, include_str!("staff.sql")),
     (7, include_str!("staff2.sql")),
     (8, include_str!("staff3.sql")),
+    (
+        9,
+        r#"
+-- Sent entries stay for good, and the few that wait or were refused are looked up all the
+-- time: this keeps that as quick with 200,000 entries as with 200. With the time in it, it also
+-- finds what was sent today.
+CREATE INDEX outbox_state ON outbox(state, done_unix);
+-- The few closed shifts that are sent once more; looked for in every round.
+CREATE INDEX outbox_recheck ON outbox(seq) WHERE recheck = 1;
+"#,
+    ),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -2446,7 +2457,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59"],
             "make a new data version instead"
         );
     }

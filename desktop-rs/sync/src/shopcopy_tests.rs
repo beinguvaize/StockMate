@@ -62,9 +62,14 @@ impl Shop {
     }
 
     fn round_with_problems(&mut self) -> Vec<String> {
+        self.round_with_log().0
+    }
+
+    /// The problems for the screen, and the failed tables for the log.
+    fn round_with_log(&mut self) -> (Vec<String>, Vec<String>) {
         for _ in 0..20_000 {
-            if let Slice::Done { problems } = self.slice().unwrap() {
-                return problems;
+            if let Slice::Done { problems, failed } = self.slice().unwrap() {
+                return (problems, failed);
             }
         }
         panic!("the round does not end");
@@ -78,7 +83,7 @@ impl Shop {
     fn round(&mut self) -> HashMap<String, u64> {
         self.m.with(|s| s.reads.clear());
         for _ in 0..20_000 {
-            if let Slice::Done { problems } = self.slice().unwrap() {
+            if let Slice::Done { problems, .. } = self.slice().unwrap() {
                 assert_eq!(problems, Vec::<String>::new());
                 return self.m.with(|s| s.reads.clone());
             }
@@ -286,13 +291,25 @@ fn a_table_that_cannot_be_read_is_named_and_the_others_are_read() {
     let mut t = shop("bad");
     t.fill(6);
     t.m.with(|s| s.broken = Some("suppliers"));
-    let problems = t.round_with_problems();
+    let (problems, failed) = t.round_with_log();
     assert_eq!(problems.len(), 1);
+    assert_eq!(failed, ["suppliers: HTTP 400 (other)"]);
     assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("HTTP 400"), "{problems:?}");
     assert!(t.arrival("suppliers") == shop::Arrival::Waiting && matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
     t.m.with(|s| s.broken = None);
     t.round();
     t.same();
+}
+
+/// The data file on this PC refuses one table: no HTTP status, and still in the log.
+#[test]
+fn a_table_that_cannot_be_written_here_is_in_the_log() {
+    let mut t = shop("nowrite");
+    t.fill(6);
+    t.s.conn().execute_batch("CREATE TEMP TRIGGER no BEFORE INSERT ON shop_suppliers BEGIN SELECT RAISE(ABORT, 'Kumar'); END").unwrap();
+    let (problems, failed) = t.round_with_log();
+    assert!(problems.iter().any(|p| p.starts_with("suppliers: ")), "{problems:?}");
+    assert_eq!(failed, ["suppliers: an answer that does not fit, or the data file on this PC"]);
 }
 
 /// The till was closed in the middle of the first read, and a bill that was read by then edited.
@@ -319,7 +336,7 @@ fn a_bad_line_costs_the_lost_answers_only() {
     let (mut lost, mut got) = (0, 0);
     loop {
         match t.slice() {
-            Ok(Slice::Done { problems }) => break assert_eq!(problems, Vec::<String>::new()),
+            Ok(Slice::Done { problems, .. }) => break assert_eq!(problems, Vec::<String>::new()),
             Ok(Slice::More) => got += 1,
             Err(_) => lost += 1,
         }
@@ -580,7 +597,9 @@ fn a_row_that_cannot_be_kept_is_left_out_and_named() {
         s.table_mut("sale_items").iter_mut().find(|r| r["id"] == "S0007-v1-1").unwrap()["quantity"] = json!("NaN");
     });
     for _ in 0..3 {
-        let problems = t.round_with_problems();
+        let (problems, failed) = t.round_with_log();
+        // the names and values in it are not for the log
+        assert_eq!(failed, Vec::<String>::new());
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("sales S0004") && problems[0].contains("totalAmount"), "{problems:?}");
         assert!(problems[1].contains("sales S0007") && problems[1].contains("quantity"), "{problems:?}");

@@ -20,6 +20,7 @@ pub use bookledger_print::{fakeprinter, printer, raster, spool, transport};
 pub mod backupcli;
 pub mod backups;
 pub mod headless;
+pub mod logfile;
 pub mod ui;
 pub mod drive;
 pub mod fitcheck;

@@ -446,6 +446,15 @@ fn no_password_is_asked_for_that_nobody_can_check() {
     assert_eq!((at(&t), t.sign_in_dead()), ((Some(Step::Pins), Screen::ShopSignIn), false));
 }
 
+/// A quick hand: 73 ms from key to key on average, and never even.
+pub(crate) fn hand(t: &mut Till, now: &std::cell::Cell<u64>, digits: &str) {
+    now.set(now.get() + 1000);
+    for (c, gap) in digits.chars().zip([62, 88, 71, 59, 90, 66, 75, 73].iter().cycle()) {
+        typ(t, &c.to_string());
+        now.set(now.get() + gap);
+    }
+}
+
 /// Like a scanner: `gap` ms from one key to the next, Enter too.
 fn scan(t: &mut Till, now: &std::rc::Rc<std::cell::Cell<u64>>, code: &str, gap: u64) {
     now.set(now.get() + 1000);
@@ -474,8 +483,10 @@ fn a_barcode_as_short_as_a_pin_sets_none() {
             assert_eq!((f.new.as_str(), f.field, t.cashiers.len()), ("", 1, 0));
         }
     }
-    // a quick hand
-    scan(&mut t, &now, "96385074", 70);
-    scan(&mut t, &now, "96385074", 70);
+    // a quick hand is not even
+    for _ in 0..2 {
+        hand(&mut t, &now, "96385074");
+        press(&mut t, Key::Enter);
+    }
     assert_eq!(t.cashiers.len(), 1, "{:?}", t.msg);
 }

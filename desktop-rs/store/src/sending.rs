@@ -88,11 +88,11 @@ fn kind(s: &str) -> SendKind {
 /// `midnight`: when today began on the shop's clock.
 pub(crate) fn figures(c: &Connection, midnight: i64) -> rusqlite::Result<SendFigures> {
     c.query_row(
-        "SELECT COALESCE(SUM(state IN ('waiting','unconfirmed')), 0), COALESCE(SUM(state = 'refused'), 0),
-                COALESCE(SUM(state = 'sent' AND done_unix >= ?1), 0), MAX(CASE WHEN state = 'sent' THEN done_unix END),
+        // each by itself, so that each goes through an index (version 9)
+        "SELECT (SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')), (SELECT COUNT(*) FROM outbox WHERE state = 'refused'),
+                (SELECT COUNT(*) FROM outbox WHERE state = 'sent' AND done_unix >= ?1), (SELECT MAX(done_unix) FROM outbox WHERE state = 'sent'),
                 (SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?2),
-                (SELECT COUNT(*) FROM products WHERE deleted = 0), (SELECT COUNT(*) FROM customers WHERE deleted = 0)
-           FROM outbox",
+                (SELECT COUNT(*) FROM products WHERE deleted = 0), (SELECT COUNT(*) FROM customers WHERE deleted = 0)",
         params![midnight, LAST_READ],
         |r| {
             Ok(SendFigures { waiting: r.get(0)?, refused: r.get(1)?, sent: r.get(2)?, last_sent_unix: r.get(3)?, last_read_unix: r.get(4)?, products: r.get(5)?, customers: r.get(6)? })

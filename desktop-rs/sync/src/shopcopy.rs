@@ -24,6 +24,7 @@
 
 use crate::api::Api;
 use crate::clock::Stamp;
+use crate::faults;
 use crate::pull::{answer, enc, PullError, OVERLAP_SECS};
 use crate::shop::{self, Mark, Mixed, Table, Whole, EPOCH, TABLES};
 use crate::store::SqlStore;
@@ -53,7 +54,9 @@ pub enum Slice {
     /// There is more to do now.
     More,
     /// The round is done. `problems`: tables that could not be read and rows that are left out, and why.
-    Done { problems: Vec<String> },
+    /// `failed`: the tables alone, as `faults::part` says it, for the log. A row that is left out is not
+    /// in it: its text names the row and what is wrong in it.
+    Done { problems: Vec<String>, failed: Vec<String> },
 }
 
 /// A round that is going on.
@@ -71,6 +74,7 @@ struct Round {
     first_day: String,
     queue: VecDeque<&'static Table>,
     problems: Vec<String>,
+    for_log: Vec<String>,
     /// Tables that could not be read in this round.
     failed: Vec<&'static str>,
     /// Tables that were read once more because of deleted rows.
@@ -170,6 +174,7 @@ impl ShopCopy {
                 Ok(Step::More) => {}
                 Ok(Step::Restored) => return Ok(Slice::More), // without this round
                 Err(PullError::Other(why)) => {
+                    round.for_log.push(faults::part(t.name, &why));
                     round.problems.push(format!("{}: {why}", t.name));
                     round.failed.push(t.name);
                     round.queue.pop_front();
@@ -189,7 +194,10 @@ impl ShopCopy {
                 self.round = Some(round);
                 return Ok(Slice::More);
             }
-            Err(PullError::Other(why)) => round.problems.push(format!("deleted rows: {why}")),
+            Err(PullError::Other(why)) => {
+                round.for_log.push(faults::part("deleted rows", &why));
+                round.problems.push(format!("deleted rows: {why}"));
+            }
             Err(e) => {
                 self.round = Some(round);
                 return Err(e);
@@ -201,7 +209,7 @@ impl ShopCopy {
         if out.len() > NAMED {
             round.problems.push(format!("{} more rows are left out", out.len() - NAMED));
         }
-        Ok(Slice::Done { problems: round.problems })
+        Ok(Slice::Done { problems: round.problems, failed: round.for_log })
     }
 }
 
@@ -278,7 +286,7 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
             queue.push_back(*t);
         }
     }
-    Ok(Round { now, next, first_day, queue, problems: Vec::new(), failed: Vec::new(), again: Vec::new() })
+    Ok(Round { now, next, first_day, queue, problems: Vec::new(), for_log: Vec::new(), failed: Vec::new(), again: Vec::new() })
 }
 
 /// Asks once more whether the shop was restored since the round began.

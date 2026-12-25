@@ -176,6 +176,10 @@ fn a_return_that_is_open_is_not_paid_out() {
     typ(&mut t, "1");
     press(&mut t, Key::Enter);
     assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    // a drawer that would open
+    let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+    t.spool.set_settings(PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port: fake.port() }, ..PrintSettings::default() });
+    assert!(t.r_will_kick());
     let (kicks, waiting) = (t.spool.status().kicked, t.store.outbox_mark());
     noticed(&mut t);
     for _ in 0..2 {
@@ -183,10 +187,16 @@ fn a_return_that_is_open_is_not_paid_out() {
         assert_eq!((t.dialog, t.msg.0), (Dialog::ReturnConfirm, Msg::TakenOut));
     }
     assert!(t.last_return.is_none() && !t.r_kicked);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert_eq!((t.spool.status().kicked, t.store.outbox_mark()), (kicks, waiting));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!((t.spool.status().kicked, t.store.outbox_mark(), fake.jobs().len()), (kicks, waiting, 0));
     let b = t.store.recent_bills(1).remove(0);
     assert_eq!(t.store.returned_qty(&b.id).iter().sum::<i64>(), 0);
+    // back in the shop, the same key pays it out and opens the drawer, once
+    t.store.save_local_setting(removal::TAKEN_OUT, "").unwrap();
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnDone, "{:?}", t.msg);
+    assert!(t.spool.wait_idle(20_000));
+    assert_eq!((t.spool.status().kicked, fake.jobs().len()), (kicks + 1, 1));
 }
 
 /// The same for the page that cancels a bill, from an empty one and with everything typed.
