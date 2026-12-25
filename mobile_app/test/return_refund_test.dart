@@ -53,6 +53,29 @@ void main() {
     expect(back([100], 'INCLUSIVE'), 400);
   });
 
+  test('a price near a bill price: up to 0.00501 away, as the server counts it', () {
+    for (final price in [10.0, 33.33, 999.99, 12345.67]) {
+      double share(double away) => returnRefund(
+            billItems: [
+              {'id': 'A', 'quantity': 5, 'rate': 5 * price, 'taxRate': 5},
+              {'id': 'A', 'quantity': 5, 'rate': price, 'taxRate': 5},
+            ],
+            billDiscount: 3 * price, flagged: true, taxMode: 'EXCLUSIVE',
+            lines: [(id: 'A', quantity: 5.0, rate: double.parse((price + away).toStringAsFixed(5)), taxRate: 5.0)],
+          ).lines.single.share;
+      final own = share(0);
+      final first = share(1); // no price of the bill: the first line's terms
+      expect(own, closeTo(price / 2, 0.05));
+      expect(first, greaterThan(own));
+      for (final away in [0.005, 0.00501, -0.005, -0.00501]) {
+        expect(share(away), own, reason: '$price $away');
+      }
+      for (final away in [0.00502, 0.0051, -0.00502, -0.0051]) {
+        expect(share(away), closeTo(first, 0.000001), reason: '$price $away');
+      }
+    }
+  });
+
   test('one product at two GST rates: each line gives back its own (server: 20270253)', () {
     double back(double a, double b, List<(double, double)> lines, {double discount = 0, String mode = 'EXCLUSIVE'}) =>
         returnRefund(

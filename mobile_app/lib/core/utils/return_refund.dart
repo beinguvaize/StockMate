@@ -104,7 +104,9 @@ ReturnRefund returnRefund({
         if (byRate[k]!.qty - (used[k] ?? 0) >= l.quantity - 0.0005) k
     ];
     if (fits.isEmpty) return terms[l.id];
-    bool near(_TermsKey k) => (k.$3 - l.rate).abs() <= 0.00501;
+    // The server's limit is 0.00501 in exact decimals. Here 10.00501 - 10 comes out a
+    // hair above it, so the difference is rounded to a billionth of a rupee first.
+    bool near(_TermsKey k) => ((k.$3 - l.rate).abs() * 1e9).round() <= 5010000;
     final own = [
       ...fits.where((k) => near(k) && k.$2 == l.taxRate),
       ...fits.where(near),

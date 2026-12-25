@@ -5,8 +5,9 @@
 // Each marked body lists in `covers` the migration files it already has in it. Files are compared
 // by name, not by number: a lower number is often applied after a higher one.
 //
-// A migration counts when it creates the function, or patches live bodies and names it. One that
-// names it while it patches another function is printed too: look, then add it to `covers`.
+// A migration counts when it creates, drops or renames the function, or patches live bodies and
+// names it. One that names it while it patches another function is printed too: look, then add it
+// to `covers`. What it cannot see is in the README.
 import { readdirSync, readFileSync } from 'node:fs';
 
 const root = new URL('../supabase/', import.meta.url);
@@ -14,9 +15,11 @@ const { functions } = JSON.parse(readFileSync(new URL('reference/prod-functions/
 const migrations = readdirSync(new URL('migrations/', root)).filter((f) => f.endsWith('.sql')).sort()
   .map((file) => ({ file, sql: readFileSync(new URL(`migrations/${file}`, root), 'utf8') }));
 
+const patches = (sql) => /pg_get_functiondef/i.test(sql) || (/\bprosrc\b/i.test(sql) && /\bEXECUTE\b/i.test(sql));
 const changes = (name, sql) =>
-  new RegExp(`CREATE\\s+(OR\\s+REPLACE\\s+)?FUNCTION\\s+(public\\.)?"?${name}"?\\s*\\(`, 'i').test(sql)
-  || (sql.includes('pg_get_functiondef') && new RegExp(`'(public\\.)?${name}['(]`).test(sql));
+  new RegExp(`(CREATE(\\s+OR\\s+REPLACE)?|DROP)\\s+FUNCTION\\s+(IF\\s+EXISTS\\s+)?(public\\.)?"?${name}"?\\s*[(;]`, 'i').test(sql)
+  || new RegExp(`ALTER\\s+FUNCTION\\s+(public\\.)?"?${name}"?\\s*(\\([^;]*\\))?\\s*RENAME\\s+TO`, 'i').test(sql)
+  || (patches(sql) && new RegExp(`'(public\\.)?${name}['(]`).test(sql));
 
 const marked = functions.filter((f) => f.prosrc_checked);
 let stale = 0;

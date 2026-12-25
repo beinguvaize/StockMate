@@ -11,7 +11,9 @@
 //! own (two pages on one, a watermark) is not seen here.
 //!
 //! Open: not tried on any real printer yet. Wanted are one that cannot reach the edges of the paper, and
-//! one that is set to both sides in Windows. The tests have made-up edges.
+//! one that is set to both sides in Windows. The tests have made-up edges. A photo printer that prints
+//! without edges may name a place before the paper's own corner on purpose; that is refused here as a
+//! fault of its driver (`sound`), until somebody has one and we know what it says.
 
 use crate::transport::{Fault, FaultKind};
 use std::path::Path;
@@ -168,14 +170,19 @@ fn too_small(paper: (i64, i64), page: (i64, i64)) -> Option<String> {
 fn sound(mut r: Reach, paper: (i64, i64)) -> Result<Reach, String> {
     let um = |dots: i64, dpi: u32| dots * 25_400 / i64::from(dpi.max(1));
     let over = (r.left + r.width - paper.0, r.top + r.height - paper.1);
-    let why = if r.width <= 0 || r.height <= 0 {
+    let nothing = |r: &Reach| r.width <= 0 || r.height <= 0;
+    let why = if nothing(&r) {
         "it does not say on which part of the paper it can print"
     } else if r.left < 0 || r.top < 0 || um(over.0, r.dpi.0) > 500 || um(over.1, r.dpi.1) > 500 {
         "it says that it can print on more than the paper"
     } else {
         r.width -= over.0.max(0);
         r.height -= over.1.max(0);
-        return Ok(r);
+        if !nothing(&r) {
+            return Ok(r);
+        }
+        // narrower than the rounding, and all of it beside the paper
+        "it says that it can print beside the paper only"
     };
     Err(format!("{why}, so the page could come out cut or beside its place. Its driver may need to be installed again"))
 }
@@ -565,7 +572,10 @@ mod tests {
             Reach { height: i32::MAX.into(), ..good },
             Reach { width: 4_973, ..all },
         ];
-        for (said, wrong) in [("does not say on which part", &nowhere[..]), ("more than the paper", &beside[..])] {
+        // a few dots, less than the rounding, and none of them on the paper; one that is on it will do
+        let off = [Reach { left: 4_961, width: 5, ..all }, Reach { top: 7_018, height: 9, ..good }];
+        assert_eq!(sound(Reach { left: 4_960, width: 5, ..all }, paper), Ok(Reach { left: 4_960, width: 1, ..all }));
+        for (said, wrong) in [("does not say on which part", &nowhere[..]), ("more than the paper", &beside[..]), ("beside the paper only", &off[..])] {
             for r in wrong {
                 let e = sound(*r, paper).unwrap_err();
                 assert!(e.contains(said) && !e.contains("  "), "{r:?}: {e}");

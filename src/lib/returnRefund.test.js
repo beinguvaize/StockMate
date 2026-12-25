@@ -53,6 +53,19 @@ describe('returnRefund: a bill made by the GST-after-discount rule', () => {
       .toBe(returnRefund({ ...b, items: [{ ...b.items[0], rate: 10.005 }, ...b.items.slice(1)] }, [line(10.005)], 'INCLUSIVE').lines[0].share);
   });
 
+  it.each([10, 33.33, 999.99, 12345.67])('a price near a bill price of %s: up to 0.00501 away, as the server counts it', (price) => {
+    const b = { items: [
+      { id: 'A', quantity: 5, rate: 5 * price, taxRate: 5 }, { id: 'A', quantity: 5, rate: price, taxRate: 5 },
+    ], discount: 3 * price, gst_after_discount: true };
+    const share = (away) => returnRefund(b, [{ id: 'A', quantity: 5, rate: Number((price + away).toFixed(5)), taxRate: 5 }], 'EXCLUSIVE').lines[0].share;
+    const own = share(0);
+    expect(own).toBeCloseTo(price / 2, 1);
+    expect([0.005, 0.00501, -0.005, -0.00501].map(share)).toEqual([own, own, own, own]);
+    const first = share(1); // no price of the bill: the first line's terms
+    expect(first).toBeGreaterThan(own);
+    for (const away of [0.00502, 0.0051, -0.00502, -0.0051]) expect(share(away)).toBeCloseTo(first, 9);
+  });
+
   it('one product at two GST rates: each line gives back its own (server: 20270253)', () => {
     const two = (a, b, discount = 0) => ({ items: [
       { id: 'A', quantity: 1, rate: 100, taxRate: a }, { id: 'A', quantity: 1, rate: 100, taxRate: b },
