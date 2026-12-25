@@ -79,6 +79,10 @@ mod windows {
     use hayro::hayro_syntax::Pdf as File;
 
     const PRINTER: &str = "Microsoft Print to PDF";
+    /// The dots an inch of that printer: its file is read at those, also when the page was drawn coarser.
+    /// Its paper is 595.32 points wide, 2480.5 dots at 300: read at 300, the reader itself puts every
+    /// stroke up to half a dot aside.
+    const ITS_DPI: usize = 600;
 
     /// Prints with `draw`, and reads back how dark each square of 0.25 mm of each page is.
     fn printed(name: &str, pages: usize, dpi: u32, draw: &mut dyn FnMut(usize, u32) -> Picture) -> Vec<(usize, usize, Vec<u8>)> {
@@ -93,11 +97,11 @@ mod windows {
         // the printer's own program may still be writing
         let read = || std::fs::read(&to).ok().and_then(|b| File::new(b).ok()).filter(|f| f.pages().len() == pages);
         let file = (0..60).find_map(|_| read().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(500)); None })).expect("a whole PDF with all pages");
-        let made = hayro::render_pdf(&file, dpi as f32 / 72.0, Default::default(), None).unwrap();
+        let made = hayro::render_pdf(&file, ITS_DPI as f32 / 72.0, Default::default(), None).unwrap();
         made.iter()
             .map(|m| {
                 let dots: Vec<u8> = m.data().iter().flat_map(|c| [c.b, c.g, c.r, c.a]).collect();
-                coarse(&dark(&dots), m.width().into(), dpi as usize / 100)
+                coarse(&dark(&dots), m.width().into(), ITS_DPI / 100)
             })
             .collect()
     }
