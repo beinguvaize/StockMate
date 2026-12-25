@@ -176,6 +176,7 @@ discount above the line, GST outside 0 to 100).
 | `location_id` | no | Stock location; default the shop's first warehouse (as web) |
 | `lines[]` | 1 to 500 | `product_id` (of this shop; a deleted product is fine), `qty` > 0 (fractions fine), `unit_price` as billed, `gst_rate` (default 0), `line_discount` rupees off the line (default 0), optional `name`, `hsn` (default from the product) |
 | `bill_discount` | no | Rupees off the bill |
+| `tax_mode` | no | **Held (20270296, not applied; until then it is ignored).** The GST way the till made the bill in: `EXCLUSIVE`, `INCLUSIVE` or `NONE`; anything else is `TILL_BILL_INVALID`. The totals, and a later return, go by it. Missing: the shop's setting when the bill arrives |
 | `payments[]` | no | `{method, amount}`; method CASH, UPI, CARD, BANK, CHEQUE or CREDIT. Amounts as applied to the bill (not cash handed over) |
 | `cash_tendered` | no | Cash handed over (change = tendered − cash due); stored on the bill |
 | `client_total` | no | The till's own total, compared with the server's |
@@ -219,6 +220,7 @@ Flags (the bill IS saved; the owner sees each one):
 | `STOCK_BELOW_ZERO` | Sold more than the server's stock. Offline: always accepted. Online: accepted only if the shop does not stop sales below zero. Stock reads 0, not negative (process_sale keeps it at 0, unchanged); the shortfall is in the flag |
 | `CREDIT_LIMIT_PASSED` | Offline bill took a customer past their credit limit |
 | `TOTAL_DIFFERS` | `client_total` ≠ server total. The server's is booked |
+| `GST_SETTING_CHANGED` | Held (20270296). `tax_mode` is not the shop's setting now. The bill is booked as it was made (`sold_in`, `shop_now`) |
 | `TENDER_BOOKED_DIFFERENTLY` | Split tender, part-paid credit bill paid other than cash, or payments above the total |
 | `SALE_TIME_NOT_KEPT` | `billed_at` more than 60 days old or 10 minutes ahead: booked on the bill's own date, but its time is the arrival time |
 
