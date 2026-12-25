@@ -13,11 +13,12 @@ import { REFUND_METHODS, refundBreakdown, overLimit } from '../../../lib/clientR
  *   state       lib/clientRefund settleState()
  *   choice      'credit' | 'back'
  *   limit       client_refund_limit for this return (server figure)
+ *   unsure      the value can still change (the bill is not checked)
  *   serverLine  the server's over-limit refusal, in its words
  */
 export default function ReturnSettle({
   walkIn, value, cur = '₹', state, choice, onChoice, method, onMethod, amount, onAmount,
-  limit, owingOn = [], clientName = '', balance = null, serverLine = '', onRetryLimit, disabled = false,
+  limit, owingOn = [], clientName = '', balance = null, serverLine = '', onRetryLimit, disabled = false, unsure = false,
 }) {
   if (walkIn) {
     return (
@@ -32,7 +33,7 @@ export default function ReturnSettle({
             <span className={LABEL}>Amount</span>
             <div className="flex h-[46px] items-center justify-between rounded-xl bg-tile px-3.5">
               <span className="text-[12.5px] text-body">Goes back to the customer</span>
-              <b className="font-tight text-[15px] font-semibold tabular-nums" data-testid="walkin-amount">{money(value, cur)}</b>
+              <b className="font-tight text-[15px] font-semibold tabular-nums" data-testid="walkin-amount">{unsure ? 'About ' : ''}{money(value, cur)}</b>
             </div>
           </div>
         </div>
