@@ -840,11 +840,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
   Future<void> _runConvertRpc(
       BuildContext context, WidgetRef ref, Map<String, String?> form) async {
-    var leftBehind = false;
-    String stays() => leftBehind
-        ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
-            'Delete them in Clients if you do not need them.'
-        : '';
+    var stays = '';
     try {
       final supabase = Supabase.instance.client;
       final userId = supabase.auth.currentUser?.id;
@@ -865,14 +861,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
         name: form['name'] ?? '',
         gstin: form['gstin'] ?? '',
         makeId: () => newId('CLI'),
-        wasDeleted: (id) async {
+        look: (id) async {
           try {
             final row = await supabase
                 .from('clients').select('deleted_at').eq('id', id).maybeSingle();
-            return row?['deleted_at'] != null;
+            if (row == null) return ClientRow.absent;
+            return row['deleted_at'] == null ? ClientRow.listed : ClientRow.deleted;
           } catch (e) {
             debugPrint('[convert] client not read again: $e');
-            return false;
+            return ClientRow.unknown;
           }
         },
         add: (id) async {
@@ -890,7 +887,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
             'outstanding_balance': 0,
           });
         },
-        onLeftBehind: () => leftBehind = true,
+        onLeftBehind: ({required sure}) => stays = sure
+            ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
+                'Delete them in Clients if you do not need them.'
+            : ' It could not be confirmed whether ${form['name']} was added to your clients. '
+                'Look in Clients.',
         convert: (clientId) => supabase.rpc('convert_sale_to_invoice', params: {
           'p_sale_id':         invoice.id,
           'p_user_id':         userId,
@@ -926,7 +927,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}${stays()}')),
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}$stays')),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
