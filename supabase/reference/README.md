@@ -64,22 +64,14 @@ It does not see, so look by hand:
 on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
 in the `RULES-*.md` files are those of the older bodies too.
 
-Derived the same day from the migrations on main, and NOT YET COMPARED WITH PRODUCTION
-(`prosrc_checked: false`): `current_tenant_id`, `delete_supplier_payment`,
-`edit_supplier_payment`, `get_account_balances`, `get_pl_ranged`, `gl_post_client_payments`,
-`gl_post_purchases`, `gl_post_sales`, `gl_post_sales_returns`,
-`gl_post_supplier_payment_row`, `is_global_admin`, `offset_supplier_credit_note`,
-`post_client_payment_to_ledger`, `post_sale_to_ledger`,
-`sale_gst_amount`, `sales_return_gst_amount`,
-`settle_purchase_payment`, `soft_delete_row`, and five helpers those bodies call
-(`build_schema.py`, `LATER`). Until somebody has compared the md5 of `prosrc`, `ref` does not
-check them. `settle_supplier_payment` was compared, but this copy is redacted, so `ref` does
-not check it either.
-
-Four files whose body was compared still lack the line `SET search_path TO 'public'` that
-20270205 gave them: `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`,
-`_trg_payments_recalc_outstanding` and `sync_product_stock_sum`. The body md5 does not show that
-line; they are left alone until the settings are read on production.
+**All 87 bodies were compared with production on 25 Dec 2026** (a catalog read by the Director: md5 of
+each body and of the whole definition, and the settings; no rows), and all 87 are the same. The whole
+definition is the same too, but for five files on that day:
+- `settle_supplier_payment`: this copy is redacted, so its md5s are its own. `prosrc_checked` stays
+  `false` and `ref` does not check it; `prosrc_md5_unredacted` is production's.
+- `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`, `_trg_payments_recalc_outstanding`
+  and `sync_product_stock_sum` lacked the line `SET search_path TO 'public'` that 20270205 gave them.
+  They have it now.
 
 `scripts/rules-db/run.sh` builds today's functions another way as a check: the
 bodies of 5 Dec 2026 and every migration after them must give exactly the text
