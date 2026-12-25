@@ -740,10 +740,12 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                 'p_paid_amount': netTotal,
               });
           if (!amended) {
-            await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
-                  'paymentStatus': 'PAID',
-                  'paidAmount': netTotal,
-                }), 'mark UPI bill paid');
+            // The server marks it paid as the bill's own UPI money
+            // (confirm_upi_sale, 20270226). A direct sales update was booked
+            // as a later 'Collection on sale'. Safe to resend: a second
+            // confirm writes nothing.
+            await _followUp(() => sync.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': saleId}),
+                'mark UPI bill paid');
           }
         } else {
           upiVoided = true;

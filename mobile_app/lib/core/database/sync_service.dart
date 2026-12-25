@@ -765,7 +765,9 @@ class SyncService {
     try {
       final p = jsonDecode(r.payload) as Map;
       if (r.action == 'update' && r.targetTable == 'sales') return p['id']?.toString();
-      if (r.action == 'rpc' && r.rpcName == 'void_sale') return p['p_id']?.toString();
+      if (r.action == 'rpc' && (r.rpcName == 'void_sale' || r.rpcName == 'confirm_upi_sale')) {
+        return p['p_id']?.toString();
+      }
     } catch (_) {}
     return null;
   }
@@ -784,7 +786,7 @@ class SyncService {
       (await _waitingSaleIds()).contains(saleId);
 
   Future<bool> _followsHeldSale(String rpcName, Map<String, dynamic> params) async {
-    if (rpcName != 'void_sale') return false;
+    if (rpcName != 'void_sale' && rpcName != 'confirm_upi_sale') return false;
     return _saleIsHeld((params['p_id'] ?? '').toString());
   }
 
