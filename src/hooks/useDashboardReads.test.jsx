@@ -53,6 +53,12 @@ describe('why Cash balance and You owe could not be read', () => {
     ['no internet', false, lost, 'no internet connection'],
     ['no answer', true, lost, 'the server did not answer'],
     ['no answer, Safari', true, { ...lost, message: 'TypeError: Load failed' }, 'the server did not answer'],
+    ['a gateway\'s page', true, { message: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n</html>' }, 'the server did not answer'],
+    ['a gateway\'s code', true, { message: 'error code: 521' }, 'the server did not answer'],
+    ['a gateway\'s time limit', true, { message: 'upstream request timeout' }, 'the server did not answer'],
+    ['an empty answer', true, { message: '' }, 'the server did not answer'],
+    ['an answer with nothing in it', true, {}, 'the server did not answer'],
+    ['refused with a code and no words', true, { message: '', code: '42501' }, 'the server gave no reason (42501)'],
     ['refused: the server\'s own words', true, { message: 'permission denied', hint: 'Ask the owner' }, 'permission denied · Ask the owner'],
   ])('%s', async (_n, onLine, error, words) => {
     vi.stubGlobal('navigator', { onLine });
