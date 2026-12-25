@@ -15,7 +15,8 @@
       "previous_md5": "e194056a36ae81dc1c37c6165a4c8cc8",
       "prosrc_md5": "f76dd9cdef7d070c5a145e806599f3d6",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270187"
     },
     {
       "name": "_fifo_replay_client_payments",
@@ -29,7 +30,8 @@
       "prosrc_md5": "e5691161f3280abd21b93e717da95030",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by process_sale (credit bills) and the sales/payments triggers; decides sales.paidAmount/paymentStatus of credit bills and calls the balance recompute"
+      "added_because": "called by process_sale (credit bills) and the sales/payments triggers; decides sales.paidAmount/paymentStatus of credit bills and calls the balance recompute",
+      "checked_through": "20270140"
     },
     {
       "name": "_recalc_outstanding_for_client",
@@ -41,7 +43,8 @@
       "requested": false,
       "added_because": "writes clients.outstanding_balance from _client_balance",
       "prosrc_md5": "1bc22ac417ff0bdff6192051dc442c14",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20270102"
     },
     {
       "name": "_trg_payments_recalc_outstanding",
@@ -55,7 +58,8 @@
       "prosrc_md5": "3985fab518841e824fcf2df00b56d4d2",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "trigger on client_payments; runs the credit replay"
+      "added_because": "trigger on client_payments; runs the credit replay",
+      "checked_through": "20270140"
     },
     {
       "name": "_trg_sales_recalc_outstanding",
@@ -69,7 +73,8 @@
       "prosrc_md5": "3cda38fc88cc7f3c9839180ac53186b4",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "trigger on sales; decides when the credit replay or balance recompute runs"
+      "added_because": "trigger on sales; decides when the credit replay or balance recompute runs",
+      "checked_through": "20270140"
     },
     {
       "name": "_trg_sales_returns_recalc_outstanding",
@@ -93,7 +98,8 @@
       "previous_md5": "3930c53dda1f1718301d4958346a9fd1",
       "prosrc_md5": "603a93e007941efeb32a435981d6771d",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270141"
     },
     {
       "name": "apply_supplier_advances",
@@ -167,7 +173,8 @@
       "previous_md5": "eec340953243d2b510c93b496d7e429c",
       "prosrc_md5": "1c79a08cf0706e77f5af764c9bf029d5",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270163"
     },
     {
       "name": "edit_purchase_bill",
@@ -181,7 +188,8 @@
       "previous_md5": "e5dd2105a8c9507385fd8dedfabf7d72",
       "prosrc_md5": "556345d17ff2d7b999bd3ee2df70a947",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270163"
     },
     {
       "name": "edit_sale",
@@ -195,7 +203,8 @@
       "previous_md5": "80c008227069e392cf19671b1fc3bb6f",
       "prosrc_md5": "b33024bd3a670eaf4909477ea6724c04",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270236"
     },
     {
       "name": "edit_supplier_payment",
@@ -248,7 +257,8 @@
       "previous_md5": "ec965425d85d02e53f60981f32bf6424",
       "derived_at": "2026-12-25",
       "prosrc_md5": "6100057e4c930381004900baaffb8c1c",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20270141"
     },
     {
       "name": "gl_account_id",
@@ -327,13 +337,14 @@
       "md5": "09698b0706c41fe9cbfcde1efe18eb70",
       "file": "prod-functions/gl_post_purchase_row.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270165). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270165). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "e0506d6b5b1f45fa71a62aad597401aa",
       "derived_at": "2026-12-25",
       "prosrc_md5": "0635cc86505079a29927def35ebcb536",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "checked_through": "20270165"
     },
     {
       "name": "gl_post_purchases",
@@ -519,13 +530,14 @@
       "md5": "5ef6d2647d26bc738b6116fd6806ea15",
       "file": "prod-functions/post_purchase_to_ledger.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270110). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270110). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "7b6f947e9ae10865892594a60a46e715",
       "derived_at": "2026-12-25",
       "prosrc_md5": "33f831c37b7ba85037a3048129a49a9e",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "checked_through": "20270136"
     },
     {
       "name": "post_sale_to_ledger",
@@ -547,12 +559,13 @@
       "file": "prod-functions/post_supplier_payment_to_ledger.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270111 (supabase/migrations). Body not yet compared with production. Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270111 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "f075d0c28443342c474ea5b9b8a382c9",
       "prosrc_md5": "b336e885a84a9b00797a6c3b2adede02",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20270111"
     },
     {
       "name": "process_purchase",
@@ -566,7 +579,8 @@
       "previous_md5": "7dea85a342cf8fb7db327bda28499176",
       "prosrc_md5": "85d51ed69a2d3c7d1738c8d7a7b7b2f7",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270209"
     },
     {
       "name": "process_purchase_return",
@@ -580,20 +594,22 @@
       "previous_md5": "9b58b0ad7acd27319f4b6ac9f43cb716",
       "prosrc_md5": "44e36f0fa3bef5b1647e7556e773c753",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270141"
     },
     {
       "name": "process_sale",
       "args": "p_id text, p_shop_id text, p_items jsonb, p_total_amount numeric, p_payment_method text, p_payment_status text, p_date text, p_user_id uuid, p_location_id uuid, p_route_id text, p_tenant_id uuid, p_delivery_method text, p_source_app text, p_paid_amount numeric, p_discount numeric, p_sold_at timestamp with time zone, p_bill_no text, p_bill_series text, p_gst_after_discount boolean",
-      "md5": "a802107de5a602044a598b4e2074417d",
+      "md5": "9d1ee7d20c514445f43299af4ddb7a3f",
       "file": "prod-functions/process_sale.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270120, 20270170, 20270141 and the later changes of its text, as first_stock_at_once_local.sh puts them together (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "2f272c8e20b22a4e0797f979a0b726cb",
-      "prosrc_md5": "99d0a100e18202f960e6c17a69b68f7d",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270120, 20270170, 20270141, 20270176, 20270184, 20270209, 20270261 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "previous_md5": "a802107de5a602044a598b4e2074417d",
+      "prosrc_md5": "d811d71a10538493aea3fb437b300b70",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270261"
     },
     {
       "name": "process_sales_return",
@@ -607,7 +623,8 @@
       "previous_md5": "5e2cf756e80d27535ac2cb95dde442e3",
       "prosrc_md5": "1857d19624c1cc7603fac873f79918d7",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270198"
     },
     {
       "name": "purchases_assign_bill_id",
@@ -636,13 +653,14 @@
       "md5": "63784351de2817d5dc859b65ab97ca41",
       "file": "prod-functions/reconcile_purchase_money.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270112, 20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270112, 20270141). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": false,
       "added_because": "called by edit_purchase; writes purchases.paid_amount on a CASH/CREDIT switch (found by a catalog search of function bodies)",
       "previous_md5": "e95f2b373c115c714645db0c1b0faded",
       "derived_at": "2026-12-25",
       "prosrc_md5": "0bc31b1797952b5bf331a58d1724dd7d",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "checked_through": "20270163"
     },
     {
       "name": "resolve_adjustment_cost",
@@ -654,7 +672,8 @@
       "requested": false,
       "added_because": "called by adjust_inventory_atomic; decides the cost of a stock-add batch",
       "prosrc_md5": "ec1ea93acd56f2ba0be98fbfcc501444",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20260730"
     },
     {
       "name": "restore_fifo",
@@ -677,7 +696,8 @@
       "previous_md5": "2cb4f12100381699dbc1cb7cd32140ab",
       "prosrc_md5": "f810baeac8c50f1b6851215492699b53",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270196"
     },
     {
       "name": "sale_gst_amount",
@@ -731,7 +751,8 @@
       "previous_md5": "1177efbf6644a3fb85ac90ecbe5d3ef0",
       "prosrc_md5": "08a42482968c02992649e219a0a21213",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270141"
     },
     {
       "name": "settle_purchase_payment",
@@ -757,7 +778,8 @@
       "previous_md5": "e5235f32201c3624ae076e0393e16ba3",
       "prosrc_md5": "4568aea7b8dddd7ddde805e46d2dda2d",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270141"
     },
     {
       "name": "settle_supplier_payment",
@@ -821,7 +843,8 @@
       "source": "pg_get_functiondef on production, read-only",
       "requested": true,
       "prosrc_md5": "1a73bf03177fb50a1bce4f0ba2320716",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20260416"
     },
     {
       "name": "sync_record_delete",
@@ -855,7 +878,8 @@
       "requested": false,
       "added_because": "trigger on product_batches; sets origin and cost_basis of every new batch",
       "prosrc_md5": "74c35436ad603391405f7508fda78d3a",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20260727"
     },
     {
       "name": "tg_product_batches_log_movement",
@@ -868,7 +892,8 @@
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20260728"
     },
     {
       "name": "tg_sales_snapshot_customer_info",
@@ -893,7 +918,8 @@
       "previous_md5": "ac6be41bad9707bdc75eafb83439ef20",
       "prosrc_md5": "bc595af2d54eba0b6845591b598b6389",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270192"
     },
     {
       "name": "void_sale",
@@ -907,7 +933,8 @@
       "previous_md5": "2e3b2a2ee717e0f33d3db62120848fbe",
       "prosrc_md5": "6493f0a759db5005d7aa8da444c21296",
       "prosrc_checked": true,
-      "requested": true
+      "requested": true,
+      "checked_through": "20270192"
     },
     {
       "name": "write_sale_lines",
@@ -921,7 +948,8 @@
       "prosrc_md5": "b5e9baa397be9d4ce5ef894fbe2701b2",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by process_sale/edit_sale; writes sale_items that void_sale/unvoid_sale read back for stock"
+      "added_because": "called by process_sale/edit_sale; writes sale_items that void_sale/unvoid_sale read back for stock",
+      "checked_through": "20270116"
     },
     {
       "name": "write_sales_return_lines",
@@ -935,7 +963,8 @@
       "prosrc_md5": "3fa691a1cdc30df6b5c97d218bcf2c75",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by process_sales_return; records each returned line's cost_price"
+      "added_because": "called by process_sales_return; records each returned line's cost_price",
+      "checked_through": "20270171"
     },
     {
       "name": "sale_order_discount_shares",
@@ -944,11 +973,12 @@
       "file": "prod-functions/sale_order_discount_shares.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270170 (supabase/migrations). Body not yet compared with production. Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270170 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "prosrc_md5": "1cfa927c088939f9b7a9ef606554fe3b",
       "requested": false,
       "added_because": "called by write_sales_return_lines",
-      "prosrc_checked": true
+      "prosrc_checked": true,
+      "checked_through": "20270170"
     },
     {
       "name": "purchase_paid_at_counter",
@@ -970,11 +1000,12 @@
       "file": "prod-functions/ledger_account_provision.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270109). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270109). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "prosrc_md5": "d41c7c53f7cc7fbecccafe5906d35f80",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by the functions that post to the cash book"
+      "added_because": "called by the functions that post to the cash book",
+      "checked_through": "20270110"
     },
     {
       "name": "purchase_line_input_gst",
@@ -1039,7 +1070,78 @@
       "prosrc_md5": "a25a4a63e0f15c836865680432b28065",
       "prosrc_checked": true,
       "requested": false,
-      "added_because": "the end of a van trip; its text before 20270218 and 20270221 is not in the repo as production had it"
+      "added_because": "the end of a van trip; its text before 20270218 and 20270221 is not in the repo as production had it",
+      "checked_through": "20270221"
+    },
+    {
+      "name": "dispatch_sale",
+      "args": "p_sale_id text, p_user_id uuid",
+      "md5": "72251dcdba4c644f240516e1fa4f4a84",
+      "file": "prod-functions/dispatch_sale.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270192, 20270195, 20270205, 20270209, 20270261 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "prosrc_md5": "2b40d2785022aeef6a13a7fef45379c2",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "dispatch of a delivery bill",
+      "checked_through": "20270261"
+    },
+    {
+      "name": "set_inventory_count",
+      "args": "p_tenant_id uuid, p_product_id text, p_count numeric, p_reason text, p_op_id text, p_location_id uuid, p_unit_cost numeric",
+      "md5": "52039e70ba1ea21845fe95d4b5f138a5",
+      "file": "prod-functions/set_inventory_count.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270260 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "prosrc_md5": "3a863f76486fe3d2b5918283354b75eb",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 25 Dec 2026",
+      "checked_through": "20270260"
+    },
+    {
+      "name": "save_day_book",
+      "args": "p_tenant_id uuid, p_action text, p_date date, p_op_id text, p_location_id uuid, p_opening numeric, p_closing numeric, p_physical numeric, p_total_sales numeric, p_total_expenses numeric, p_note text, p_seen text, p_count_cleared boolean",
+      "md5": "9b5d3ccaed57b158ca82848f07c34dd6",
+      "file": "prod-functions/save_day_book.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270269 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "prosrc_md5": "803e1fe6307dbdc7efa02379c40d56b4",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 25 Dec 2026",
+      "checked_through": "20270269"
+    },
+    {
+      "name": "day_book_stamp",
+      "args": "p_tenant_id uuid, p_date date, p_location_id uuid, p_opened boolean",
+      "md5": "5fab2558572127220cc0c3955413d643",
+      "file": "prod-functions/day_book_stamp.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270269 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "prosrc_md5": "fa7ecbf87561cce6f89b1acd49fcbe99",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 25 Dec 2026",
+      "checked_through": "20270269"
+    },
+    {
+      "name": "tg_day_book_stays_closed",
+      "args": "",
+      "md5": "779143367fa1ae5e9310dfb37e415542",
+      "file": "prod-functions/tg_day_book_stays_closed.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270269 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "prosrc_md5": "1c7bc476aadb6125bcbeb9d5487dd4d4",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 25 Dec 2026",
+      "checked_through": "20270269"
     }
   ]
 }
