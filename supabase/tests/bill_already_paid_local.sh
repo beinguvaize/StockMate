@@ -1,17 +1,18 @@
 #!/bin/sh
 # settle_sale_payment and a bill that owes nothing (20270259), on a throwaway
 # local Postgres 17, never on Supabase. The functions and triggers that move the
-# money are the recorded ones, read out of their migrations, then 20270257; the
-# tables hold only the columns those touch.
+# money are the recorded ones, read out of their migrations; settle_sale_payment
+# is the body 20270237 and 20270240 leave (bill_already_paid_body.sql, md5
+# checked). The tables hold only the columns those touch.
 #
 #   1. before: a paid bill answers success with nothing recorded (the fault)
 #   2. after: refused, and nothing at all is written
 #   3. a retry of the payment that paid the bill is still a duplicate; part
-#      payments are capped; bills that owe: the same answers (plus `recorded`
-#      for a walk-in bill) and the same rows
+#      payments are capped; bills that owe: the same answers and the same rows
 #   4. two connections: two tills taking the last of a bill, one is refused;
 #      the same press sent twice at once is one payment
-#   5. one version, same settings and grants; a second run changes nothing; the
+#   5. refuses without 20270240; goes in and out with 20270210's line there too;
+#      one version, same settings and grants; a second run changes nothing; the
 #      undo puts the old body back
 #
 #   supabase/tests/bill_already_paid_local.sh
@@ -51,7 +52,7 @@ CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT NULL::
 CREATE FUNCTION public.current_tenant_id() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT '00000000-0000-0000-0000-000000000001'::uuid $$;
 CREATE FUNCTION public.is_global_admin() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$;
 CREATE FUNCTION public.is_restoring() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT COALESCE(current_setting('app.restoring', true), '') = 'on' $$;
-CREATE TABLE processed_ops (fn text, op_id text, tenant_id uuid, PRIMARY KEY (fn, op_id));
+CREATE TABLE processed_ops (fn text, op_id text, tenant_id uuid, claimed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (fn, op_id));
 CREATE TABLE clients (id text PRIMARY KEY, tenant_id uuid, name text, outstanding_balance numeric DEFAULT 0, deleted_at timestamptz);
 CREATE TABLE sales (id text PRIMARY KEY, tenant_id uuid, "shopId" text, "customerInfo" jsonb, items jsonb, "totalAmount" numeric,
   "paidAmount" numeric, "paymentStatus" text, status text, "paymentMethod" text, "lastPaymentDate" text, date text, receipt_paid numeric NOT NULL DEFAULT 0,
@@ -61,7 +62,7 @@ CREATE TABLE client_payments (id text PRIMARY KEY, tenant_id uuid, client_id tex
   notes text, recorded_by text, allocated_to jsonb, for_sale_id text, for_bills text[], deleted_at timestamptz, created_at timestamptz DEFAULT now());
 CREATE TABLE accounts (id text PRIMARY KEY, tenant_id uuid, type text, is_default boolean, linked_bank_account_id text, deleted_at timestamptz, created_at timestamptz DEFAULT now());
 CREATE TABLE account_transactions (id text PRIMARY KEY, tenant_id uuid, account_id text, date date, direction text, amount numeric, mode text,
-  ref_type text, ref_id text, note text, location_id uuid);
+  ref_type text, ref_id text, note text, location_id uuid, created_at timestamptz DEFAULT now());
 CREATE TABLE sales_returns (id text PRIMARY KEY, tenant_id uuid, sale_id text, client_id text, items jsonb, total_amount numeric, deleted_at timestamptz);
 CREATE TABLE sales_return_items (return_id text, tenant_id uuid, product_id text, quantity numeric, deleted_at timestamptz);
 CREATE TABLE sale_items (sale_id text, product_id text, product_name text, quantity numeric, line_no int, deleted_at timestamptz);
@@ -143,22 +144,25 @@ META="SELECT oid, pg_get_function_identity_arguments(oid), provolatile, prosecde
 BODY="SELECT md5(prosrc) FROM pg_proc WHERE proname = 'settle_sale_payment'"
 
 [ "$($PSQL -c "$BODY")" = 4568aea7b8dddd7ddde805e46d2dda2d ] || die "this is not production's body"
-M="$MIG/20270259_bill_already_paid.sql"
-$PSQL -1 -f "$M" > "$DIR/early" 2>&1 && die "5. it ran without 20270257"
-grep -q 'not the version expected' "$DIR/early" || die "5. $(cat "$DIR/early")"
-$PSQL -1 -f "$MIG/20270257_bill_payment_refuses_voided.sql"
+M="$MIG/20270259_bill_already_paid.sql";  U="$HERE/bill_already_paid_undo.sql"
+$PSQL -1 -f "$M" > "$DIR/early" 2>&1 && die "5. it ran without 20270240"
+grep -q 'apply 20270237 and 20270240 first' "$DIR/early" || die "5. $(cat "$DIR/early")"
+$PSQL -f "$HERE/bill_already_paid_body.sql"
+[ "$($PSQL -c "$BODY")" = 0ab00c49d4f0f16022e273a5876e80a1 ] || die "this is not the body 20270240 leaves"
 $PSQL -c "$OWES" > "$DIR/owes.before";  $PSQL -c "$META" > "$DIR/meta.before"
 GOT=$($PSQL <<'SQL'
 BEGIN;
 SELECT settle_sale_payment(id, 100, t(), 'CASH', '2026-12-05', 'again')->>'recorded' FROM sales WHERE id = 'Pcredit';
-SELECT settle_sale_payment('Pwalkin', 100, t(), 'CASH', '2026-12-05', 'again2') ? 'recorded';
+SELECT settle_sale_payment('Pwalkin', 100, t(), 'CASH', '2026-12-05', 'again2')->>'recorded';
 ROLLBACK;
 SQL
 )
-[ "$GOT" = "$(printf '0\nf')" ] || die "1. expected the fault before the migration, got: $GOT"
-echo "ok 1  before: 100 more on a paid bill answers success with 0 recorded; a walk-in's answer does not say"
+[ "$GOT" = "$(printf '0\n0.00')" ] || die "1. expected the fault before the migration, got: $GOT"
+echo "ok 1  before: 100 more on a paid bill answers success with 0 recorded, a walk-in's too"
 
-$PSQL -1 -f "$M";  $PSQL -1 -f "$M" 2>/dev/null
+$PSQL -1 -f "$M"
+[ "$($PSQL -c "$BODY")" = 806d7aa729770e2b711e79a36ef37ca7 ] || die "5. not the body tested"
+$PSQL -1 -f "$M" 2>&1 | grep -q 'already has it' || die "5. the second run"
 $PSQL -c "$META" | cmp -s - "$DIR/meta.before" || die "5. signature, settings or grants moved"
 
 $PSQL <<'SQL'
@@ -180,28 +184,37 @@ BEGIN
     END LOOP;
   END LOOP;
   IF n <> 12 OR state() <> before THEN RAISE EXCEPTION 'FAIL 2. % tries, or something was written', n; END IF;
-  -- a voided bill that was paid is still said to be voided
+END $$;
+-- a voided or deleted bill that was paid is still said to be that (20270240)
+BEGIN;
+DO $$
+DECLARE hint text;
+BEGIN
   UPDATE sales SET voided_at = now() WHERE id = 'Pwalkin';
   BEGIN
     PERFORM settle_sale_payment('Pwalkin', 20, t());
     RAISE EXCEPTION 'FAIL 2. voided and paid was accepted';
-  EXCEPTION WHEN invalid_parameter_value THEN
+  EXCEPTION WHEN raise_exception THEN
     GET STACKED DIAGNOSTICS hint = PG_EXCEPTION_HINT;
-    IF hint <> 'BILL_NOT_LIVE' THEN RAISE EXCEPTION 'FAIL 2. voided and paid: %', hint; END IF;
+    IF hint <> 'BILL_VOIDED' THEN RAISE EXCEPTION 'FAIL 2. voided and paid: % %', hint, SQLERRM; END IF;
   END;
-  UPDATE sales SET voided_at = NULL WHERE id = 'Pwalkin';
+  UPDATE sales SET deleted_at = now() WHERE id = 'Pwalkin';
+  BEGIN
+    PERFORM settle_sale_payment('Pwalkin', 20, t());
+    RAISE EXCEPTION 'FAIL 2. deleted and paid was accepted';
+  EXCEPTION WHEN raise_exception THEN
+    GET STACKED DIAGNOSTICS hint = PG_EXCEPTION_HINT;
+    IF hint <> 'BILL_DELETED' THEN RAISE EXCEPTION 'FAIL 2. deleted and paid: % %', hint, SQLERRM; END IF;
+  END;
 END $$;
+ROLLBACK;
 SQL
 echo "ok 2  after: 12 tries on bills that owe nothing refused, BILL_ALREADY_PAID, nothing written, op id free"
 
 $PSQL -c "$OWES" > "$DIR/owes.after"
-# the only difference allowed: `recorded` on a walk-in's first answers
-diff "$DIR/owes.before" "$DIR/owes.after" | grep '^>' > "$DIR/new" || true
-sed 's/, "recorded": [0-9.]*//; s/"recorded": [0-9.]*, //' "$DIR/new" | sed 's/^> //' > "$DIR/new.stripped"
-diff "$DIR/owes.before" "$DIR/owes.after" | grep '^<' | sed 's/^< //' | cmp - "$DIR/new.stripped" || die "3. an answer or a row changed"
-[ "$(grep -o '"recorded": [0-9.]*' "$DIR/new")" = "$(printf '"recorded": 25.25\n"recorded": 64.25')" ] || die "3. $(cat "$DIR/new")"
+cmp "$DIR/owes.before" "$DIR/owes.after" || die "3. an answer or a row changed"
 [ "$(grep -c '"duplicate": true' "$DIR/owes.after")" = 8 ] || die "3. a resend was not answered as a duplicate"
-echo "ok 3  bills that owe: same rows; walk-in answers say 25.25 then 64.25 (of 900); 8 resends, 4 of the payment that paid the bill, still duplicates"
+echo "ok 3  bills that owe: same answers, same rows; 8 resends, 4 of them of the payment that paid the bill, still duplicates"
 
 # race FIRST SECOND: FIRST holds the row for 1.5 s; SECOND starts while it does
 race() {
@@ -224,8 +237,19 @@ GOT=$($PSQL -c "SELECT id, \"paidAmount\", (SELECT sum(amount) FROM account_tran
 [ "$GOT" = "$(printf 'R1|100.00|100.00\nR2|100.00|100.00\nR3|100.00|100.00\nR4|100.00|100.00')" ] || die "4. $GOT"
 echo "ok 4  two connections: the second full payment refused, the same press twice is one, 70 and 70 on 100 record 70 and 30"
 
-$PSQL -1 -f "$HERE/bill_already_paid_undo.sql"
-[ "$($PSQL -c "$BODY")" = c5ff23bb09150705bbe6f4fa05bbeaa7 ] || die "5. undo"
-$PSQL -c "$META" | cmp -s - "$DIR/meta.before" || die "5. undo moved the settings"
-echo "ok 5  needs 20270257 first; one version, same settings and grants, run twice, undone"
+$PSQL -1 -f "$U"
+[ "$($PSQL -c "$BODY")" = 0ab00c49d4f0f16022e273a5876e80a1 ] || die "5. undo"
+$PSQL -1 -f "$U" 2>&1 | grep -q 'already undone' || die "5. the second undo"
+# with the line 20270210 puts at the top of the body
+$PSQL <<'SQL'
+DO $$ BEGIN
+  EXECUTE regexp_replace(pg_get_functiondef('settle_sale_payment'::regproc), E'\nBEGIN\n',
+    E'\nBEGIN\n  IF COALESCE(current_setting(''app.plan_lock_open'', true), '''') <> ''on'' THEN PERFORM 1; END IF;\n');
+END $$;
+SQL
+W=$($PSQL -c "$BODY");  [ "$W" != 0ab00c49d4f0f16022e273a5876e80a1 ] || die "5. the line of 20270210 is not in"
+$PSQL -1 -f "$M";  [ "$($PSQL -c "$BODY")" != "$W" ] || die "5. not in on top of 20270210"
+$PSQL -1 -f "$U";  [ "$($PSQL -c "$BODY")" = "$W" ] || die "5. undo on top of 20270210"
+$PSQL -c "$META" | cmp -s - "$DIR/meta.before" || die "5. the settings moved"
+echo "ok 5  needs 20270240; with and without the line of 20270210; one version, same settings and grants, run twice, undone"
 echo "ALL OK"

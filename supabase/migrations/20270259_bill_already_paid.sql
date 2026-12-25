@@ -1,120 +1,81 @@
+-- ============================================================================
 -- settle_sale_payment refuses a bill that owes nothing (BILL_ALREADY_PAID)
--- =======================================================================
--- A payment on a bill already paid (on another till, or on a screen behind the
--- server) was cut to 0 and answered as success. For a walk-in bill the answer
--- did not even say so. Cash could be taken twice with no record of it.
+-- ============================================================================
+--
+-- GOES IN AFTER 20270237 AND 20270240 (checked): it stands on their body.
+--
+-- A payment on a bill already paid (on another till, or on a screen behind the server) was cut to 0 and
+-- answered as success. Cash could be taken twice with no record of it.
 --
 -- After:
---   * a bill that owes nothing: refused, SQLSTATE 22023, HINT BILL_ALREADY_PAID,
---     decided on the row already locked FOR UPDATE. Nothing is written and the
---     op id is not used up;
---   * the check is after the resend answer: a retry of a payment that landed is
---     still answered duplicate: true, though that payment paid the bill;
---   * a bill that owes less than was sent: still capped, not refused;
---   * a walk-in bill's answer now has `recorded` too. Not in its duplicate
---     answer: what the first try recorded is not kept anywhere for a walk-in.
+--   * a bill that owes nothing: refused, SQLSTATE 22023,
+--       "Bill N is already paid in full, so this payment was not recorded."    hint BILL_ALREADY_PAID
+--     decided on the row already locked FOR UPDATE. Nothing is written, the op id is not used up;
+--   * after the resend answer: a retry of a payment that landed is still answered duplicate: true, though
+--     that payment paid the bill;
+--   * after the check of 20270240: a voided or deleted bill is still said to be voided or deleted;
+--   * a bill that owes less than was sent: still capped, not refused, the same answer.
 --
--- Only the body changes: same signature, owner, grants, VOLATILE, SECURITY
--- DEFINER and search_path, checked below. The restore guard (app.restoring) is
--- in the triggers and is not touched. No row is written or repaired.
+-- One part is added, nothing else changes, checked by the md5 of the code without comments and without the
+-- line of 20270210. Same signature, owner, grants and settings (checked). Run twice, the second run changes
+-- nothing. The restore guard is in the triggers and is not touched. No row is written or repaired.
 --
--- Stands on 20270257 (the body's md5 is checked first): apply that one before.
+-- Undo: supabase/tests/bill_already_paid_undo.sql (exact; before the undo of 20270240 and 20270237)
 -- Test: supabase/tests/bill_already_paid_local.sh (local Postgres 17)
--- Undo: supabase/tests/bill_already_paid_undo.sql
+-- ============================================================================
 
-DO $m$
+SET LOCAL lock_timeout = '10s';
+
+DO $patch$
 DECLARE
-  r record;  a record;  v_def text;  v_new text;
-BEGIN
-  PERFORM set_config('lock_timeout', '10s', true);
-  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'settle_sale_payment') <> 1 THEN
-    RAISE EXCEPTION '20270259: settle_sale_payment must have exactly one version; not changed';
-  END IF;
-  SELECT oid, prosrc, provolatile, prosecdef, proconfig, proacl::text AS acl, proowner INTO r
-    FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'settle_sale_payment';
-  IF md5(r.prosrc) = 'cd71db6be0c976708e8634eced0b2ca5' THEN
-    RAISE NOTICE '20270259: already done';
-    RETURN;
-  END IF;
-  IF md5(r.prosrc) <> 'c5ff23bb09150705bbe6f4fa05bbeaa7' THEN
-    RAISE EXCEPTION '20270259: settle_sale_payment is not the version expected (md5 %); not changed', md5(r.prosrc);
-  END IF;
-
-  v_new := r.prosrc;
-  v_new := replace(v_new, $t$-- bill_payment_refuses_voided (20270257)
-$t$, $t$-- bill_already_paid (20270259)
--- bill_payment_refuses_voided (20270257)
-$t$);
-  v_new := replace(v_new, $t$  v_take   numeric := 0;
-$t$, $t$  v_take   numeric := 0;
-  v_due    numeric;
-$t$);
-  v_new := replace(v_new, $t$  -- The replay the receipt's trigger runs is the only writer of the bill's
-$t$, $t$  -- What this bill still owes, on the row locked above. Nothing: refused, so
-  -- the money in the cashier's hand is never answered as taken. After the
-  -- resend answer: a retry of a payment that landed is still a duplicate. The
-  -- refusal gives the op id back.
-  v_due := v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
-  -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that no
-  -- receipt touches: the replay never puts receipt money on it, so there is
-  -- nothing to take.
-  IF v_pinned
-     AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
-     AND COALESCE(v_sale.receipt_paid, 0) = 0 THEN
-    v_due := 0;
-  END IF;
-  IF v_due <= 0 THEN
-    RAISE EXCEPTION USING ERRCODE = '22023',
-      MESSAGE = format('Bill %s is already paid in full, so this payment was not recorded.', p_sale_id),
-      HINT = 'BILL_ALREADY_PAID';
-  END IF;
+  v_was  text := $was$  -- The replay the receipt's trigger runs is the only writer of the bill's
+$was$;
+  v_new  text := $new$  -- bill_already_paid (20270259): what this bill still owes, on the row locked above. Nothing: refused,
+  -- so the money in the cashier's hand is never answered as taken. After the resend answer: a retry of
+  -- a payment that landed is still a duplicate. The refusal gives the op id back.
+  DECLARE v_due numeric := v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
+  BEGIN
+    -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that no receipt touches: the
+    -- replay never puts receipt money on it, so there is nothing to take.
+    IF v_due <= 0
+       OR (v_pinned
+           AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
+           AND COALESCE(v_sale.receipt_paid, 0) = 0) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'BILL_ALREADY_PAID',
+        MESSAGE = format('Bill %s is already paid in full, so this payment was not recorded.', p_sale_id);
+    END IF;
+  END;
 
   -- The replay the receipt's trigger runs is the only writer of the bill's
-$t$);
-  v_new := replace(v_new, $t$    v_take := LEAST(ROUND(p_amount::numeric, 2),
-                    GREATEST(0, v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)));
-    -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that
-    -- no receipt touches: the replay never puts receipt money on it, so
-    -- there is nothing to take.
-    IF v_pinned
-       AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
-       AND COALESCE(v_sale.receipt_paid, 0) = 0 THEN
-      v_take := 0;
-    END IF;
-$t$, $t$    v_take := LEAST(ROUND(p_amount::numeric, 2), v_due);
-$t$);
-  v_new := replace(v_new, $t$    'status',      v_status,
-    'method',      v_method
-  );
-END;
-$t$, $t$    'status',      v_status,
-    'method',      v_method,
-    'recorded',    v_take
-  );
-END;
-$t$);
-  v_new := replace(v_new, $t$    v_paid := v_total;
+$new$;
+  v_oid  oid;
+  v_n    int;
+  v_src  text;
+  v_code text;
+  v_meta text;
+BEGIN
+  SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'settle_sale_payment';
+  IF v_n <> 1 THEN
+    RAISE EXCEPTION 'settle_sale_payment has % versions here, not one; nothing changed', v_n;
   END IF;
-
-  v_status := CASE
-$t$, $t$    v_paid := v_total;
+  SELECT prosrc, concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid)) INTO v_src, v_meta FROM pg_proc WHERE oid = v_oid;
+  IF position('bill_already_paid (20270259)' IN v_src) > 0 THEN
+    RAISE NOTICE 'settle_sale_payment: already has it';
+    RETURN;
   END IF;
-  v_take := v_paid - (v_total - v_due);
-
-  v_status := CASE
-$t$);
-  IF md5(v_new) <> 'cd71db6be0c976708e8634eced0b2ca5' THEN
-    RAISE EXCEPTION '20270259: the new body is not the one tested (md5 %); not changed', md5(v_new);
+  -- the code without its comments and without the line of 20270210
+  v_code := md5(regexp_replace(regexp_replace(v_src, E'\n *IF COALESCE\\(current_setting\\(''app\\.plan_lock_open''[^\n]*', '', 'g'), '--[^\n]*', '', 'g'));
+  IF v_code <> '520276483dd4d762df26def4b9a12a8d' OR length(v_src) - length(replace(v_src, v_was, '')) <> length(v_was) THEN
+    RAISE EXCEPTION 'settle_sale_payment is not the body this was written for (%): apply 20270237 and 20270240 first; nothing changed', v_code;
   END IF;
-  v_def := pg_get_functiondef(r.oid);
-  EXECUTE replace(v_def, r.prosrc, v_new);
-
-  SELECT oid, prosrc, provolatile, prosecdef, proconfig, proacl::text AS acl, proowner INTO a
-    FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'settle_sale_payment';
-  IF md5(a.prosrc) <> 'cd71db6be0c976708e8634eced0b2ca5'
-     OR (a.oid, a.provolatile, a.prosecdef, a.proconfig, a.acl, a.proowner)
-        IS DISTINCT FROM (r.oid, r.provolatile, r.prosecdef, r.proconfig, r.acl, r.proowner) THEN
-    RAISE EXCEPTION '20270259: the body, settings or grants are not as expected; not changed';
+  EXECUTE replace(pg_get_functiondef(v_oid), v_was, v_new);
+  IF (SELECT prosrc FROM pg_proc WHERE oid = v_oid) <> replace(v_src, v_was, v_new) THEN
+    RAISE EXCEPTION 'settle_sale_payment: more than the one part changed';
+  END IF;
+  IF (SELECT concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid)) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM v_meta THEN
+    RAISE EXCEPTION 'settle_sale_payment: owner, grants, settings or signature changed';
   END IF;
 END
-$m$;
+$patch$;
+
+NOTIFY pgrst, 'reload schema';
