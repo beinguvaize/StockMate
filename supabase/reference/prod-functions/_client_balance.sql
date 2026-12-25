@@ -12,6 +12,7 @@ DECLARE
   v_alloc   numeric;
   v_ralloc  numeric;
   v_returns numeric;
+  v_refunds numeric;
 BEGIN
   IF p_client_id IS NULL OR p_tenant_id IS NULL THEN RETURN NULL; END IF;
 
@@ -63,6 +64,16 @@ BEGIN
     AND r.deleted_at IS NULL
     AND (s.id IS NULL OR (s.deleted_at IS NULL AND s.voided_at IS NULL));
 
-  RETURN ROUND(v_owed - GREATEST(0, v_pool - v_alloc - v_ralloc) - v_returns, 2);
+  -- client_refund_postings (20270187): money paid back to the customer
+  -- (Cash / UPI / Bank) uses up their credit, so it moves the balance back
+  -- toward zero. Live refunds only; a deleted refund gives the credit back.
+  SELECT COALESCE(SUM(COALESCE(f.amount, 0)), 0)
+    INTO v_refunds
+  FROM public.client_refunds f
+  WHERE f.tenant_id = p_tenant_id
+    AND f.client_id = p_client_id
+    AND f.deleted_at IS NULL;
+
+  RETURN ROUND(v_owed - GREATEST(0, v_pool - v_alloc - v_ralloc) - v_returns + v_refunds, 2);
 END;
 $function$

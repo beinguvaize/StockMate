@@ -4,6 +4,8 @@ CREATE OR REPLACE FUNCTION public.reconcile_purchase_money(p_purchase_id text, p
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- purchase_posts_what_was_paid (20270108)
+-- purchase_edit_posts_once (20270112)
 DECLARE
   v_new_total    numeric;
   v_new_type     text;
@@ -16,7 +18,7 @@ DECLARE
   v_amt          numeric;
   v_note         text;
 BEGIN
-  IF NOT (is_global_admin() OR p_tenant_id = current_tenant_id()) THEN
+  IF NOT (is_global_admin() OR COALESCE(p_tenant_id = current_tenant_id(), false)) THEN
     RAISE EXCEPTION 'Not authorised for tenant %', p_tenant_id;
   END IF;
 
@@ -56,6 +58,13 @@ BEGIN
   ELSIF v_was_credit AND NOT v_is_credit THEN
     UPDATE public.purchases SET paid_amount = v_new_total, updated_at = now()
      WHERE id = p_purchase_id AND tenant_id = p_tenant_id;
+  ELSIF NOT v_was_credit AND NOT v_is_credit AND v_new_total <> p_old_total THEN
+    -- A cash/UPI/bank line paid in full stays paid in full at its new total:
+    -- the cash book posts what is paid (20270108), so paid must follow. A
+    -- part-paid line keeps what was paid; the difference is owed.
+    UPDATE public.purchases SET paid_amount = v_new_total, updated_at = now()
+     WHERE id = p_purchase_id AND tenant_id = p_tenant_id
+       AND COALESCE(paid_amount, p_old_total) >= p_old_total - 0.005;
   END IF;
 
   IF v_was_credit AND v_is_credit
@@ -75,29 +84,10 @@ BEGIN
     END IF;
   END IF;
 
-  IF p_account_id IS NOT NULL THEN
-    IF NOT v_was_credit AND NOT v_is_credit THEN
-      v_delta := v_new_total - p_old_total;
-      v_dir   := CASE WHEN v_delta > 0 THEN 'OUT' ELSE 'IN' END;
-      v_amt   := ABS(v_delta);
-      v_note  := v_note || ': amount ' || p_old_total || ' -> ' || v_new_total;
-    ELSIF NOT v_was_credit AND v_is_credit THEN
-      v_dir  := 'IN';   v_amt := p_old_total;
-      v_note := v_note || ': switched to credit, reversing cash paid';
-    ELSIF v_was_credit AND NOT v_is_credit THEN
-      v_dir  := 'OUT';  v_amt := v_new_total;
-      v_note := v_note || ': switched from credit, recording cash paid';
-    ELSE
-      v_amt := 0;
-    END IF;
-
-    IF v_amt > 0 THEN
-      INSERT INTO public.account_transactions
-        (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note)
-      VALUES
-        (gen_random_uuid()::text, p_tenant_id, p_account_id, CURRENT_DATE,
-         v_dir, v_amt, v_new_type, 'PURCHASE_EDIT', p_purchase_id, v_note);
-    END IF;
-  END IF;
+  -- p_account_id is accepted and ignored (20270112). This block used to
+  -- insert the change as a PURCHASE_EDIT entry, but the purchase's own ledger
+  -- trigger (post_purchase_to_ledger) has already restated the line at its
+  -- new figure by the time this runs, so every edit sent with an account
+  -- (the web bill edit always sends one) posted the change twice.
 END;
 $function$

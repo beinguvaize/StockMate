@@ -232,10 +232,17 @@ BEGIN
     FOR item IN SELECT * FROM jsonb_to_recordset(p_items) AS x(id TEXT, quantity NUMERIC, name TEXT) LOOP
       INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
       VALUES (v_source_location, item.id, 0, v_tenant_id)
-      ON CONFLICT (location_id, product_id, tenant_id) DO NOTHING;
+      ON CONFLICT DO NOTHING;
       UPDATE public.inventory_balances
         SET quantity = GREATEST(0, quantity - item.quantity), updated_at = NOW()
         WHERE location_id = v_source_location AND product_id = item.id AND tenant_id = v_tenant_id;
+      -- first_sales_at_once (20270261): no row of this shop was updated though the
+      -- place has one for this product: refuse, never save a bill that takes no stock.
+      IF NOT FOUND AND EXISTS (SELECT 1 FROM public.inventory_balances
+           WHERE location_id = v_source_location AND product_id = item.id) THEN
+        RAISE EXCEPTION 'The stock record of % at this place is filed under another shop, so the bill was not saved.', COALESCE(item.name, item.id)
+          USING HINT = 'STOCK_ROW_OF_ANOTHER_SHOP';
+      END IF;
       -- products.stock is derived from inventory_balances by trg_sync_product_stock; writing it here deducted the same units a second time.
       INSERT INTO public.movement_log (id, date, product_id, product_name, type, quantity, reason, user_id, tenant_id)
       VALUES (gen_random_uuid()::text, p_date, item.id, item.name, 'OUT', item.quantity,

@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public.reverse_sales_return(p_return_id text, p_tenan
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 -- reverse_return_takes_from_where_it_put (20270114)
 -- void_restores_only_unreturned (20270161)
