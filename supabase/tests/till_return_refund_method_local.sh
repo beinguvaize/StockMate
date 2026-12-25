@@ -1,0 +1,30 @@
+#!/bin/sh
+# 20270291 on a throwaway local Postgres 17 with every migration of the repo (scripts/rules-db/replay.sh).
+# Never on Supabase. usage: sh till_return_refund_method_local.sh [port]
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd); PORT=${1:-54371}
+RULES_DB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tillret.XXXXXX"); export RULES_DB_DIR
+trap 'sh "$HERE/../../scripts/rules-db/replay.sh" stop; rm -rf "$RULES_DB_DIR"' EXIT INT TERM
+sh "$HERE/../../scripts/rules-db/replay.sh" "$PORT" > /dev/null
+q() { /Applications/Postgres.app/Contents/Versions/17/bin/psql -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U postgres -d rules "$@"; }
+die() { echo "FAILED: $*"; exit 1; }
+defs() { q -c "SELECT string_agg(md5(prosrc) || proname || COALESCE(proacl::text, '') || COALESCE(proconfig::text, ''), ' ' ORDER BY oid::regprocedure::text) FROM pg_proc
+  WHERE pronamespace = 'public'::regnamespace" -c "SELECT string_agg(conname || pg_get_constraintdef(oid), ' ' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'till_bill_exceptions'::regclass"; }
+M="$HERE/../migrations/20270291_till_return_refund_method.sql"; U="$HERE/till_return_refund_method_undo.sql"; T="$HERE/till_return_refund_method_test.sql"
+out="$RULES_DB_DIR/out"
+
+defs > "$RULES_DB_DIR/with"
+q -1 -f "$M" > "$out" 2>&1 && die "it ran twice"
+grep -q 'this migration has run' "$out" || die "$(cat "$out")"
+q -1 -f "$U"; defs > "$RULES_DB_DIR/without"
+[ "$(q -c "SELECT md5(prosrc) FROM pg_proc WHERE proname IN ('till_process_return', '_till_shift_expected') ORDER BY proname" | tr '\n' ' ')" = "f15e24e2574ad7070a41b5e5ad0f86a0 e0fe3d4e4e89b6171981b7536204f63d " ] || die "the undo does not give back the bodies of 20270184 and 20270185"
+q -f "$T" > "$out" 2>&1 || true
+grep -q 'FAIL 2 accounts' "$out" || die "without the migration the test should fail in part 2: $(grep -m2 ERROR "$out")"
+echo "ok 1  without it: $(grep -m1 -o 'FAIL.*' "$out")"
+q -1 -f "$M"; defs | cmp -s - "$RULES_DB_DIR/with" || die "applied after the undo it is not the same"
+q -f "$T" > "$out" 2>&1 || true
+grep -q 'ALL OK 7 parts' "$out" || die "$(grep -m2 'ERROR' "$out")"
+echo "ok 2  $(grep -m1 -o 'ALL OK.*' "$out")"
+q -1 -f "$U"; defs | cmp -s - "$RULES_DB_DIR/without" || die "the second undo differs"
+echo "ok 3  undone exactly"
+echo "ALL OK"

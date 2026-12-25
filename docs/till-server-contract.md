@@ -303,6 +303,20 @@ Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
 was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
 A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
 
+**Held change (20270291, not applied).** Two optional fields:
+
+- `refund_method`: `CASH`, `UPI`, `CARD` or `CREDIT`. A walk-in is paid back
+  from that account (`CARD` from the bank account; `CREDIT` is refused). A named
+  customer with CASH, UPI or CARD is credited and paid back at once, at most the
+  credit held then: more is refused with `REFUND_OVER_CREDIT`, and the return
+  with it. With `CREDIT` no money moves.
+- `shift_id`: the open shift. What was paid back comes off what the shift should
+  hold, by method.
+
+Neither sent: as today. A login that may not pay money back is refused for a
+named customer (`REFUND_NOT_ALLOWED`), as on the web. The server can be switched
+to accept and flag it instead (`_till_refund_without_right`).
+
 ---
 
 ## 8. Shifts
@@ -346,7 +360,7 @@ matches). Drawer counts write no money anywhere. Refused:
 `TILL_SHIFT_UNKNOWN` (send the open first), `TILL_BILL_INVALID`.
 
 Cash refunds from returns are not yet tied to a shift (returns carry no
-`shift_id`); the till shows them in its own close.
+`shift_id`); the till shows them in its own close. 20270291 (held) changes this.
 
 ---
 
@@ -492,6 +506,6 @@ deleted (`deleted_at`) and still sell.
   method, flagged; the split is kept on `till_sales.payments`).
 - Cess on till lines (the web does not add cess to the total either).
 - Supervisor PIN verifiers, drawer no-sale opens, and a printed shift report.
-- Cash refunds from returns tied to a shift.
+- Cash refunds from returns tied to a shift (20270291, held).
 - A list of missing bill numbers per till (the server keeps the highest
   number per series; a gap list is a small follow-up on `till_sales`).
