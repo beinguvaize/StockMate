@@ -108,6 +108,13 @@ fn a_no_changes_nothing() {
         assert!(matches!(ask(&h), TakeOut::No(NotOut::Other(_))), "{code} {:?}", h.status().take_out);
         assert_eq!(pc.far(), None);
     }
+    // an answer that repeats the request, and one with a session in it
+    for (code, words) in [(400, json!({ "email": EMAIL, "password": PASSWORD })), (201, json!({ "access_token": "ACCESS-1", "refresh_token": "REFRESH-1" }))] {
+        pc.m.with(|s| s.sign_in_answer = Some((code, words.to_string())));
+        ask(&h);
+        let all = format!("{:?}", h.status());
+        assert!(matches!(h.status().take_out, TakeOut::No(NotOut::Other(_))) && ![PASSWORD, "ACCESS-1", "REFRESH-1"].iter().any(|x| all.contains(x)), "{all}");
+    }
     pc.m.with(|s| s.sign_in_answer = None);
     pc.m.with(|s| s.not_owners.insert(OWNER.into()));
     ask(&h);

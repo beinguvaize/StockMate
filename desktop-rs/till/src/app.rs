@@ -2785,6 +2785,7 @@ impl Till {
         self.v_pin.clear();
         self.v_reason.clear();
         self.v_field = 0;
+        self.forget_keys();
         self.dialog = Dialog::Void;
         self.clear_msg();
     }
@@ -3264,6 +3265,7 @@ impl Till {
         self.ns_pin.clear();
         self.ns_reason.clear();
         self.ns_field = 0;
+        self.forget_keys();
         self.dialog = Dialog::NoSale;
         self.clear_msg();
     }

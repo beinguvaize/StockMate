@@ -721,7 +721,7 @@ impl Worker {
                 set(&self.st, |s| s.online = matches!(reply, crate::api::Reply::Http(..)));
                 Err(Burst::Offline(format!("{func}: {w}")))
             }
-            Err(o) => Err(Burst::Stop(format!("{func}: {o:?}"))),
+            Err(_) => Err(Burst::Stop(format!("{func}: an answer that does not fit the question"))),
         }
     }
 

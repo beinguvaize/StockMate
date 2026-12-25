@@ -236,9 +236,6 @@ impl Till {
 
     /// The approver whose PIN this is; None = said on the screen why not.
     pub(super) fn approval(&mut self, pin: &str) -> Option<Cashier> {
-        if self.scanned() {
-            return None;
-        }
         let asker = self.cashier.as_ref().map_or(0, |c| c.id);
         let now = self.clock.now();
         self.store.check_approval(asker, pin, now).map_err(|e| self.say_pin(e, true)).ok()
@@ -325,6 +322,11 @@ impl Till {
     /// not, it is said, and it is no wrong try. Asked when the box is left, not later: what is typed
     /// after it has a speed of its own.
     fn is_a_pin(&mut self, len: usize) -> bool {
+        if len == 0 {
+            // whatever was scanned last went elsewhere
+            self.forget_keys();
+            return true;
+        }
         if self.scanned() {
             return false;
         }
@@ -335,9 +337,19 @@ impl Till {
         !long
     }
 
+    /// What is typed from here on is judged by itself: a page with a PIN box opens, or a box is left
+    /// that is no PIN box.
+    pub(super) fn forget_keys(&mut self) {
+        self.run.keys = 0;
+    }
+
     /// The PIN box of the void is left, by key or by click: may it be?
     pub(super) fn void_pin_stands(&mut self) -> bool {
-        let stands = self.v_field != 0 || self.is_a_pin(self.v_pin.len());
+        if self.v_field != 0 {
+            self.forget_keys();
+            return true;
+        }
+        let stands = self.is_a_pin(self.v_pin.len());
         if !stands {
             self.v_pin.clear();
         }
@@ -345,7 +357,11 @@ impl Till {
     }
 
     pub(super) fn no_sale_pin_stands(&mut self) -> bool {
-        let stands = self.ns_field != 0 || self.is_a_pin(self.ns_pin.len());
+        if self.ns_field != 0 {
+            self.forget_keys();
+            return true;
+        }
+        let stands = self.is_a_pin(self.ns_pin.len());
         if !stands {
             self.ns_pin.clear();
         }
@@ -355,7 +371,7 @@ impl Till {
     /// The digits typed last came from a barcode scanner: that is no PIN, and no wrong try.
     fn scanned(&mut self) -> bool {
         let scanned = self.run.scanned();
-        self.run.keys = 0;
+        self.forget_keys();
         if !scanned {
             return false;
         }
@@ -518,23 +534,32 @@ impl Till {
 
     // ------------------------------------------------------------------ a new PIN
 
+    /// A box of a new PIN is left, by key or by click: may it be? If not, it is emptied. Never the
+    /// first 8 digits of something longer: they would be a PIN that nobody knows, and a scanned
+    /// barcode would even set one, with its Enter. A short one has no more digits than a PIN.
+    fn new_pin_stands(&mut self) -> bool {
+        let Some(f) = &mut self.staff.form else { return false };
+        let (over, empty) = (std::mem::take(&mut f.over), f.typed().is_empty());
+        if over {
+            self.forget_keys();
+            self.set_msg(Msg::PinTooLong, "");
+        } else if empty {
+            self.forget_keys();
+            return true;
+        } else if !self.scanned() {
+            return true;
+        }
+        if let Some(f) = &mut self.staff.form {
+            f.typed().clear();
+        }
+        false
+    }
+
     /// Keys of the boxes of a new PIN. true: Enter on the last one.
     fn key_form(&mut self, k: &Key, m: Mods) -> bool {
         let Some(f) = &mut self.staff.form else { return false };
-        // Never the first 8 digits of something longer: they would be a PIN that nobody knows. A
-        // scanned barcode would even set one, with its Enter.
-        if f.over && !matches!(k, Key::Char(_)) {
-            f.over = false;
-            f.typed().clear();
-            self.run.keys = 0;
-            self.set_msg(Msg::PinTooLong, "");
-            return false;
-        }
-        // a short barcode has no more digits than a PIN
-        if matches!(k, Key::Enter | Key::Tab | Key::Down | Key::BackTab | Key::Up) && self.scanned() {
-            if let Some(f) = &mut self.staff.form {
-                f.typed().clear();
-            }
+        let leaves = matches!(k, Key::Enter | Key::Tab | Key::Down | Key::BackTab | Key::Up);
+        if (leaves || f.over && !matches!(k, Key::Char(_))) && !self.new_pin_stands() {
             return false;
         }
         let Some(f) = &mut self.staff.form else { return false };
@@ -887,8 +912,11 @@ impl Till {
                 self.clear_msg();
             }
             ("pin-field", _, _) => {
-                if let Some(f) = &mut self.staff.form {
-                    f.field = i.clamp(f.first(), 2);
+                let to = |f: &PinForm| i.clamp(f.first(), 2);
+                if self.staff.form.as_ref().is_some_and(|f| f.field != to(f)) && self.new_pin_stands() {
+                    if let Some(f) = &mut self.staff.form {
+                        f.field = to(f);
+                    }
                 }
             }
             ("person" | "person-set" | "person-del", Screen::People, _) if self.staff.ask.is_none() && self.staff.form.is_none() && i < self.staff.rows.len() => {

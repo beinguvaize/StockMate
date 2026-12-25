@@ -66,7 +66,7 @@ fn read(r: &Reply) -> Answer {
         Err(Outcome::Auth(_)) => return Answer::Expired,
         Err(Outcome::Stop(w)) => return Answer::Refused(w),
         Err(Outcome::Retry(w)) => return Answer::Unclear(w),
-        Err(o) => return Answer::Unclear(format!("{o:?}")),
+        Err(_) => return Answer::Unclear("an answer that does not fit the question".into()),
     };
     let reason = v["reason"].as_str().unwrap_or("");
     match (v["ok"].as_bool(), v["removed"].as_bool(), v["registered"].as_bool()) {
@@ -163,7 +163,7 @@ impl Worker {
         match classify_plain(&self.api.rpc(token, "till_status", &body).await) {
             Ok(v) => Ok(v),
             Err(Outcome::NeverLeft(w) | Outcome::Retry(w) | Outcome::Stop(w) | Outcome::Auth(w)) => Err(w),
-            Err(o) => Err(format!("{o:?}")),
+            Err(_) => Err("an answer that does not fit the question".into()),
         }
     }
 

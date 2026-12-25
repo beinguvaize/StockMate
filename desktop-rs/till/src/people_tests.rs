@@ -646,3 +646,102 @@ fn a_pin_that_a_busy_screen_gets_at_once_is_a_pin() {
     press(&mut t, Key::Enter);
     assert_eq!((t.msg.0, t.cashier.is_none()), (Msg::PinScanned, true));
 }
+
+/// Only the PIN box is judged: a reason may come as fast and as evenly as it likes.
+#[test]
+fn a_reason_is_never_taken_for_a_scan() {
+    for (text, gap) in [("wrong item sold", 70), ("wrong item sold", 60), ("xxxxxxxxxx", 33), ("bill 8901234567894", 8), ("wrong item", 130)] {
+        let mut t = at_a_void();
+        let now = timed(&mut t);
+        hand(&mut t, &now, MEERA);
+        press(&mut t, Key::Tab);
+        scan(&mut t, &now, text, gap);
+        press(&mut t, Key::Enter);
+        assert!(t.store.recent_bills(1)[0].voided, "{text} {gap}: {:?}", t.msg);
+
+        let mut t = billing();
+        t.spool.set_settings(PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port: 9 }, ..PrintSettings::default() });
+        let now = timed(&mut t);
+        ctrl(&mut t, "d");
+        hand(&mut t, &now, MEERA);
+        press(&mut t, Key::Tab);
+        scan(&mut t, &now, text, gap);
+        // back to the PIN and on again: the PIN is still the one that was typed
+        t.pick("ns-field", 0);
+        press(&mut t, Key::Tab);
+        assert_eq!((t.ns_field, t.ns_pin.as_str()), (1, MEERA), "{text} {gap}: {:?}", t.msg);
+        press(&mut t, Key::Enter);
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoSaleDone, _))), "{text} {gap}: {:?}", t.msg);
+    }
+}
+
+/// A product is scanned, and later a page with a PIN box opens: the scan has nothing to do with it.
+#[test]
+fn a_scan_from_before_the_page_is_forgotten() {
+    let old = |t: &mut Till, now: &std::cell::Cell<u64>| {
+        scan(t, now, "8901234567894", 8);
+        press(t, Key::Enter);
+        t.search_edited("");
+        assert!(t.run.keys > 0, "the test scans");
+        idle(t, now, 60_000);
+        press(t, Key::Esc);
+    };
+    let mut t = billing();
+    t.search_edited("sugar 1");
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::F(10));
+    press(&mut t, Key::Enter);
+    let now = timed(&mut t);
+    old(&mut t, &now);
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Delete);
+    assert_eq!(t.dialog, Dialog::Void);
+    press(&mut t, Key::Tab);
+    assert_eq!((t.v_field, t.msg.0), (1, Msg::None));
+
+    let mut t = billing();
+    t.spool.set_settings(PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port: 9 }, ..PrintSettings::default() });
+    let now = timed(&mut t);
+    old(&mut t, &now);
+    ctrl(&mut t, "d");
+    assert_eq!(t.dialog, Dialog::NoSale);
+    press(&mut t, Key::Tab);
+    assert_eq!((t.ns_field, t.msg.0), (1, Msg::None));
+
+    // and a changed PIN
+    press(&mut t, Key::Esc);
+    old(&mut t, &now);
+    t.staff.form = Some(PinForm::blank(Some(String::new())));
+    t.dialog = Dialog::ChangePin;
+    press(&mut t, Key::Tab);
+    assert_eq!((t.staff.form.as_ref().unwrap().field, t.msg.0), (1, Msg::None));
+}
+
+/// "The PIN you have now", scanned, and then a click on the next box: seen as with Tab, no try.
+#[test]
+fn a_click_leaves_the_boxes_of_a_changed_pin_like_a_key() {
+    let mut t = billing();
+    let now = timed(&mut t);
+    t.staff.form = Some(PinForm::blank(Some(String::new())));
+    t.dialog = Dialog::ChangePin;
+    let at = |t: &Till| (t.staff.form.as_ref().unwrap().field, t.staff.form.as_ref().unwrap().old.clone().unwrap(), t.msg.0);
+    for _ in 0..6 {
+        for (code, gap, said) in [("96385074", 8, Msg::PinScanned), ("40718", 8, Msg::PinScanned), ("8901234567894", 150, Msg::PinTooLong)] {
+            scan(&mut t, &now, code, gap);
+            t.pick("pin-field", 1);
+            assert_eq!(at(&t), (0, String::new(), said), "{code}");
+        }
+    }
+    // a click on the box one is in leaves nothing
+    hand(&mut t, &now, &ANIL[..2]);
+    t.pick("pin-field", 0);
+    assert_eq!((at(&t).0, at(&t).1.len()), (0, 2));
+    hand(&mut t, &now, &ANIL[2..]);
+    t.pick("pin-field", 1);
+    assert_eq!(at(&t).0, 1);
+    for _ in 0..2 {
+        hand(&mut t, &now, "582047");
+        press(&mut t, Key::Enter);
+    }
+    assert!(matches!(t.toast, Some(Toast::Msg(Msg::PinSaved, _))), "no try was counted: {:?}", t.msg);
+}
