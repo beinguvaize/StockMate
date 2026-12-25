@@ -885,6 +885,23 @@
       "prosrc_checked": false
     },
     {
+      "name": "sales_return_refund_total",
+      "args": "p_return_id text, p_tenant_id uuid, p_sale_id text, p_client_total numeric",
+      "md5": "aca729da0c6b8967534aa4e191497ccb",
+      "file": "prod-functions/sales_return_refund_total.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270171, 20270294). Body compared with production: read on production by the Director, 25 Dec 2026, after 20270294 (md5 of the body).",
+      "requested": false,
+      "added_because": "process_sales_return calls it to work out what a return gives back",
+      "prosrc_md5": "5ac5a7ff71c1c0bc08745cdc5f1d6132",
+      "prosrc_checked": true,
+      "covers": [
+        "20270171_gst_discount_followups.sql",
+        "20270294_no_gst_return_discount.sql"
+      ]
+    },
+    {
       "name": "set_updated_at",
       "args": "",
       "args_note": "full signature with defaults (captured in step 1b)",
