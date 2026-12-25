@@ -22,6 +22,8 @@ mod link;
 mod outbox;
 mod people;
 mod pull;
+#[cfg(test)]
+mod realserver_tests;
 mod shopcopy;
 mod wire;
 
