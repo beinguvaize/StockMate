@@ -4,6 +4,7 @@ import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from 're
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Search, X, TrendingUp, TrendingDown, ArrowLeft, Banknote, Landmark, Clock } from 'lucide-react';
 import Dialog from '../../../components/ui/Dialog';
+import { useLater } from '../../../hooks/useLater';
 import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
@@ -133,6 +134,7 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
   const [query, setQuery] = useState('');
   const [rect, setRect] = useState(null);
   const inputWrapRef = useRef(null);
+  const [later, cancelLater] = useLater();
   const selected = products.find(p => p.id === value);
 
   const filtered = useMemo(() => {
@@ -174,9 +176,9 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
           // blanking the box. Clearing on focus made tabbing through a row look
           // like the product had been wiped, so it got re-entered every time.
           // Text is selected, so typing still replaces it in one keystroke.
-          onFocus={e => { setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
+          onFocus={e => { cancelLater(); setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
           onChange={e => { setQuery(e.target.value); setOpen(true); }}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onBlur={() => later(() => setOpen(false), 150)}
         />
         {selected && !open && (
           <button
@@ -577,9 +579,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     return {
       now, record, total: after.total, paid, owed: Math.round((after.total - paid) * 100) / 100,
       unsure: before.length - [...kept.values()].filter(k => k.state === 'saved').length,
-      // Less paid than the cash items left cost: they go as credit, and the
-      // server keeps cash and credit items on separate bills.
-      apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type)),
+      // Less paid than the cash items left cost: all of them go as credit, and
+      // the server keeps cash and credit items on separate bills.
+      apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type))
+        ? { items: fresh.length, ...billMoney(fresh) } : null,
       tooLow: paidTyped >= 0 && paidTyped < billMoney(before).paid - 0.005 ? billMoney(before).paid : 0,
     };
   })();
@@ -934,7 +937,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
               {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
               {!parts.tooLow && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
-              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>An item that is not fully paid is saved as credit, and shows on the Purchases list as a bill of its own.</p>}
+              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved as a separate credit bill: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}, owed {inr(parts.apart.owed)}.</p>}
             </div>
           )}
 
