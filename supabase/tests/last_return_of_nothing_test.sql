@@ -4,7 +4,7 @@ DO $t$
 DECLARE
   t uuid := gen_random_uuid(); u uuid := gen_random_uuid(); m text; r text; i int;
 BEGIN
-  INSERT INTO public.tenants (id, name, slug) VALUES (t, 'last return', 'lr-' || left(t::text, 8));
+  INSERT INTO public.tenants (id, name, plan, status) VALUES (t, 'last return', 'PRO', 'ACTIVE');
   INSERT INTO public.gl_accounts (tenant_id, code, name, type, category, normal_balance)
   SELECT t, c, c, y, y, n FROM (VALUES ('1000', 'ASSET', 'DEBIT'), ('1100', 'ASSET', 'DEBIT'), ('1200', 'ASSET', 'DEBIT'), ('1300', 'ASSET', 'DEBIT'), ('2000', 'LIABILITY', 'CREDIT'),
     ('2200', 'LIABILITY', 'CREDIT'), ('4000', 'REVENUE', 'CREDIT'), ('5000', 'EXPENSE', 'DEBIT')) x(c, y, n) WHERE NOT EXISTS (SELECT 1 FROM public.gl_accounts WHERE tenant_id = t);
