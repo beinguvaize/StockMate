@@ -559,9 +559,39 @@ describe('a collection is one receipt (allocated_to)', () => {
     expect(closingBalance(rows)).toBe(0);
   });
 
+  it('money taken with a credit bill names the bill, never its id', () => {
+    const id = 'sal-1766600000000-k3x9';
+    const credit = bill(id, '2026-11-02', 50, 20, 'CREDIT', 'PARTIAL');
+    const taken = { ...receipt, id: `CP-${id}`, date: '2026-11-02', amount: 20, notes: `Paid on bill ${id}`, allocated_to: null };
+    const inv = { id: `INV-${id}`, client_id: C, sale_id: id, invoice_number: '#17', invoice_date: '2026-11-02',
+      created_at: '2026-11-02T10:00:00Z', grand_total: 50, paid_amount: 20, payment_status: 'PARTIAL', items: [] };
+    const words = (invoices, p) => buildClientStatement({ client: cl, sales: [credit], invoices, paymentHistory: [p] }).find((r) => r.id === p.id).description;
+    expect(words([inv], taken)).toBe('Payment (Cash) — Paid on Invoice #17');
+    expect(words([], taken)).toBe('Payment (Cash) — Paid on Sale #k3x9');
+    // the server has written which bills it went to: named once
+    expect(words([inv], { ...taken, allocated_to: [{ sale_id: id, amount: 20 }] })).toBe('Payment (Cash) — Invoice #17 ₹20');
+    // a note somebody typed stays as it is
+    expect(words([inv], { ...taken, notes: 'Paid on bill day, by the son' })).toBe('Payment (Cash) — Paid on bill day, by the son');
+  });
+
   it('an old collection on the bill says it is saved on the bill', () => {
     const later = [...counter, { ref_type: 'SALE', ref_id: 'SAL-B1', id: 'ATX-2', date: '2026-11-04', amount: 60, note: 'Collection on sale' }];
     const rows = buildClientStatement({ client: cl, sales: [bills[0]], saleReceipts: later, includeSettled: true });
     expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
+  });
+});
+
+describe('entries of one day', () => {
+  it('are in one order, whatever order a screen read its rows in', () => {
+    const C = 'C1';
+    const at = (h) => `2026-11-05T${h}:00:00+00:00`;
+    const bills = ['b', 'a', 'c'].map((k, i) => ({ id: `SAL-${k}`, shopId: C, date: '2026-11-05', created_at: at(`0${i + 4}`), totalAmount: 100, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', status: 'COMPLETED' }));
+    const paid = ['z', 'y'].map((k, i) => ({ id: `PAY-${k}`, client_id: C, date: '2026-11-05', created_at: at(`1${i}`), amount: 10, payment_method: 'CASH', notes: '' }));
+    const back = ['q', 'p'].map((k) => ({ id: `RET-${k}`, client_id: C, sale_id: 'SAL-a', date: '2026-11-05', created_at: at('12'), total_amount: 5 }));
+    const ids = (turn) => buildClientStatement({ client: { id: C }, sales: turn(bills), paymentHistory: turn(paid), salesReturns: turn(back) }).map((r) => r.id);
+    const asRead = ids((rows) => rows);
+    expect(asRead).toHaveLength(7);
+    expect(ids((rows) => [...rows].reverse())).toEqual(asRead);
+    expect(asRead.filter((x) => String(x).includes('PAY'))).toEqual(['PAY-z', 'PAY-y']);
   });
 });
