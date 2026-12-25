@@ -71,7 +71,7 @@ pub(crate) fn line(p: &crate::store::Product, qty: i64) -> Line {
     Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }
 }
 
-fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: u64) -> Result<crate::store::SavedBill, String> {
+pub(crate) fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: u64) -> Result<crate::store::SavedBill, String> {
     let now = SystemClock { offset_minutes: 330 }.now();
     let mut b = Bill { lines: Vec::new(), discount: 0, customer_id: cust, mode: s.tax_mode() };
     for (i, p) in ps.iter().enumerate() {
