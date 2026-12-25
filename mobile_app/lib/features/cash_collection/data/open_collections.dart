@@ -67,6 +67,7 @@ PendingBillPayment newCollection({
 /// on any answer, and on a failure only when that proves [p] is not in the books.
 Future<T> sendCollection<T>(PendingBillPayment p,
     {required bool again, required Future<T> Function() send}) async {
+  assert(p.route == PendingBillPayment.collectionRoute);
   if (!again) await _store.add(p);
   final T answer;
   try {
