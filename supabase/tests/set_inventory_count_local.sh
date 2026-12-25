@@ -60,7 +60,7 @@ CREATE TABLE vehicle_stock_movements (tenant_id uuid, vehicle_id text, product_i
   reference_id text, reference_type text, notes text, recorded_by text);
 CREATE TABLE sales (id text PRIMARY KEY, tenant_id uuid, "shopId" text, items jsonb, "totalAmount" numeric, "paymentMethod" text, "paymentStatus" text, "paidAmount" numeric,
   status text, date text, "bookedBy" text, sale_type text, route_id text, delivery_method text, fulfillment_status text, source_app text, location_id uuid,
-  discount numeric, sold_at timestamptz, "totalCogs" numeric, "vehicleId" text, "customerInfo" jsonb, created_at timestamptz DEFAULT now(), deleted_at timestamptz);
+  discount numeric, sold_at timestamptz, "totalCogs" numeric, "vehicleId" text, "customerInfo" jsonb, bill_no text, gst_after_discount boolean DEFAULT false, created_at timestamptz DEFAULT now(), deleted_at timestamptz);
 CREATE TABLE sale_items (sale_id text CONSTRAINT sale_items_sale_id_fkey REFERENCES sales(id) DEFERRABLE);
 CREATE FUNCTION write_sale_lines(text, uuid, jsonb) RETURNS void LANGUAGE sql AS '';  -- the bill's lines: no stock in them
 CREATE TABLE sale_batch_consumption (id uuid, tenant_id uuid, sale_id text, product_id text, batch_id uuid, qty_taken numeric, unit_cost numeric);
