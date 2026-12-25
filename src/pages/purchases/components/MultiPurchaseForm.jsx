@@ -487,8 +487,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     for (const u of chosen) chosenPrices.current.set(u.productId, u);
     const priceUpdates = [...chosenPrices.current.values()].filter(u => valid.some(l => l.linked_product_id === u.productId));
     const built = billFor(valid);
-    const { before, rest, toSend, roundOffSent } = plan(valid, built);
     shadowPurchase(business?.tenant_id, { lines: valid, gstOn, pricesIncludeGst, roundOff, serverReady }, built);
+    const { before, rest, toSend, roundOffSent } = plan(valid, built);
     if (begun && !rest.length && built.roundOff && !roundOffSent) {
       alert('The round off is not recorded: it was on the item taken off, and the other items are already saved without it. To add it, open the bill and use Edit bill.');
     }

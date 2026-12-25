@@ -21,7 +21,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { billPayloads, joinBill, saveLine, unplacedPayment } from './lib/saveBill';
+import { billPayloads, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -323,7 +323,7 @@ const PurchasesPage = () => {
     const savedNow = results.filter((r) => r.state === 'saved' && !r.queued).map((r) => r.payload);
     const savedBefore = kept.filter((p) => !items.some((i) => i.again === p));
     if (kept.length && savedNow.length) {
-      const joinErr = await joinBill([...savedBefore, ...savedNow], { client: supabase, tenantId: currentTenantId });
+      const joinErr = await joinFirstBill([...savedBefore, ...savedNow], { client: supabase, tenantId: currentTenantId });
       if (joinErr) {
         console.error('[purchase] a line did not join its bill:', joinErr);
         addNotification(`The item is saved, but it may show on the Purchases list as a bill of its own (${joinErr.message || joinErr}).`, 'error', 0);

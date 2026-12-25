@@ -98,7 +98,7 @@ export function unplacedPayment(payloads, header) {
  * type only within ten minutes. A line sent later is put on the first one's, as
  * Edit bill does for an added line. bill_id only groups the rows: no figure.
  */
-export async function joinBill([first, ...others], { client, tenantId }) {
+export async function joinFirstBill([first, ...others], { client, tenantId }) {
   const mine = others.filter((p) => isCreditType(p.payment_type) === isCreditType(first.payment_type));
   if (!mine.length) return null;
   try {
