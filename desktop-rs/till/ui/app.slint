@@ -8,6 +8,7 @@ import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, Blocked
 import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
 import { BackupScreen } from "backups.slint";
 import { StepBar, SetupScreen } from "setup.slint";
+import { SyncScreen } from "sync.slint";
 import { ReturnScreen, ReturnConfirmDialog } from "returnmode.slint";
 import { RcptWords } from "receipt.slint";
 import { PayWords } from "paypanel.slint";
@@ -133,6 +134,7 @@ export component TillWindow inherits Window {
                     if S.screen == 5: ShopSignInScreen { x: stage.side; width: parent.width - self.x; }
                     if S.screen == 6: BackupScreen { x: stage.side; width: parent.width - self.x; }
                     if S.screen == 7: PeopleScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 9: SyncScreen { }
                     if S.screen == 8: SetupScreen { x: stage.side; width: parent.width - self.x; }
                 }
             }

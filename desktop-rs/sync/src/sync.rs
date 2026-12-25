@@ -33,6 +33,7 @@ use crate::pull::{self, PullError};
 use crate::shopcopy::{ShopCopy, Slice};
 use crate::secure::{self, KeySource};
 use crate::store::SqlStore;
+use bookledger_store::sending::LAST_READ;
 use bookledger_store::staff::OnlineSignIn;
 use crate::wire::{self, parse_ts, Link};
 use serde_json::Value;
@@ -102,8 +103,8 @@ pub enum Cmd {
     Wake,
     /// The password lives only in this message and the one request it is sent with.
     SignIn { email: String, password: String },
-    /// The owner asks for refused items to be sent again.
-    RetryRefused,
+    /// The owner asks for one refused item (its `seq`), or all of them, to be sent again.
+    RetryRefused(Option<i64>),
     /// Read the shop's lists now, not only when they are due.
     ReadNow,
     Quit,
@@ -168,6 +169,9 @@ pub struct SyncStatus {
     pub confirming: bool,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
+    /// When it tries again by itself after a failure. Not a time of day: the PC's clock may be set
+    /// meanwhile, and the wait does not follow it.
+    pub next_try: Option<Instant>,
     /// The thread has read the file (the fields below mean something).
     pub ready: bool,
     /// This file is linked to a shop.
@@ -194,8 +198,8 @@ impl SyncHandle {
     pub fn sign_in(&self, email: String, password: String) {
         let _ = self.tx.send(Cmd::SignIn { email, password });
     }
-    pub fn retry_refused(&self) {
-        let _ = self.tx.send(Cmd::RetryRefused);
+    pub fn retry_refused(&self, one: Option<i64>) {
+        let _ = self.tx.send(Cmd::RetryRefused(one));
     }
     pub fn read_now(&self) {
         let _ = self.tx.send(Cmd::ReadNow);
@@ -448,6 +452,10 @@ impl Worker {
                 Burst::Stop(_) => w.spec.knobs.backoff_max,
                 Burst::SignedOut(_) => continue,
             };
+            let next = (!matches!(outcome, Burst::Done)).then(|| Instant::now() + delay);
+            if w.st.lock().is_ok_and(|s| s.next_try != next) {
+                set(&w.st, |s| s.next_try = next);
+            }
             // While the server cannot be reached, look for the network coming back.
             let reach = matches!(outcome, Burst::Offline(_));
             match w.wait(&mut rx, delay, reach).await {
@@ -471,8 +479,8 @@ impl Worker {
             Cmd::Quit => return true,
             Cmd::Wake => {}
             Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
-            Cmd::RetryRefused => {
-                if let Err(e) = outbox::requeue_refused(self.store.conn(), None) {
+            Cmd::RetryRefused(one) => {
+                if let Err(e) = outbox::requeue_refused(self.store.conn(), one) {
                     set(&self.st, |s| s.error = format!("could not mark refused items to send again: {e}"));
                 }
             }
@@ -769,6 +777,10 @@ impl Worker {
             Ok(rep) => {
                 self.last_pull = Some(Instant::now());
                 self.touch(rep.server_now);
+                if let Err(e) = self.store.set_setting(LAST_READ, &now_unix().to_string()) {
+                    // only the sync centre's "Latest data"; the next pull writes it
+                    set(&self.st, |s| s.error = format!("the time of the shop's data could not be written down: {e:?}"));
+                }
                 set(&self.st, |s| {
                     s.pulls += 1;
                     s.pull_problem.clear();
