@@ -666,16 +666,22 @@ impl Worker {
         }
     }
 
-    /// None: no answer. That is no fault of the sending, so nothing else changes.
+    /// None: not asked. No answer, or a part of one, is no fault of the sending, so nothing else changes.
     async fn returned(&mut self, bill_id: &str) -> Option<crate::store::Elsewhere> {
         if self.link.tenant_id.is_empty() || !self.auth.has_session() {
             return None;
         }
+        let so_far = std::cell::RefCell::default();
         let ask = async {
-            let token = self.auth.token(&self.api).await.ok()?;
-            returned::ask(&self.api, &token, &mut self.store, &self.link.tenant_id, bill_id).await.map_err(|e| log::warn!("what came back on a bill was not read: {e:?}")).ok()
+            let Ok(token) = self.auth.token(&self.api).await else { return };
+            if let Err(e) = returned::ask(&self.api, &token, &mut self.store, &self.link.tenant_id, bill_id, &so_far).await {
+                log::warn!("what came back on a bill was not read: {e:?}");
+            }
         };
-        tokio::time::timeout(returned::WAIT, ask).await.ok().flatten()
+        if tokio::time::timeout(returned::WAIT, ask).await.is_err() {
+            log::warn!("a bill was not checked in time");
+        }
+        Some(so_far.into_inner())
     }
 
     /// Status, and the first registration (contract s4).

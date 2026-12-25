@@ -331,13 +331,17 @@ It also pays nothing when a bill made here without a customer has one there: the
 server puts the refund on that customer's account, so cash from the drawer would be
 the same money twice. The cashier takes that return in the web app. When the customer
 is taken off the bill again, the till pays as before.
-What the server says of the bill stands also when the earlier returns cannot be read.
+Each answer counts as it comes (the bill, its lines, what came back), also when another
+one fails or is late. When one of them is missing, the question before the pay-out says
+"Not checked with the server"; the return can still be paid, as before. A bill that is
+still waiting on this PC has no such words: the server does not have it.
 Without an answer, and once more when the pay-out key is pressed, the till goes by
 its copy of the shop's bills.
 
 What the till still cannot see:
 
-- Offline: any void or edit that its copy has not brought yet. The till pays; the
+- Offline: any void or edit that its copy has not brought yet. The till says that the
+  bill was not checked, and pays when the cashier goes on; the
   server then refuses the return (`TILL_RETURN_ON_VOID`) or books its own figure and
   flags it. The same when the server does not answer within 3 seconds, and when the
   bill is voided between the answer and the pay-out.
@@ -345,7 +349,9 @@ What the till still cannot see:
   no cash goes out here, but the credit goes to whom the server has on the bill.
 - An edit of only the GST rate on a bill with the GST in its prices, or with none:
   total and refund stay the same, only the GST in them is another.
-- A bill that is not voided any more: the till may refuse until its copy has heard.
+- A bill that is not voided any more, was changed back, or whose customer was taken off
+  again: the till refuses in the list until its copy has heard, also online, without
+  asking the server. Nothing is paid wrongly; until then the return is taken in the web app.
 
 Name, rate, GST rate and HSN come from the ORIGINAL bill's line. The refund is worked out by the server
 (`process_sales_return`'s own rule for EXCLUSIVE/INCLUSIVE bills: the lines'

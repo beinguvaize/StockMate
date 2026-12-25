@@ -405,6 +405,100 @@ fn what_the_server_said_of_the_bill_stands_when_the_other_reads_fail_or_are_late
     h.stop();
 }
 
+/// The question before the pay-out says so when the server was not heard, or not to the end. It stops nothing.
+#[test]
+fn the_question_says_when_the_bill_was_not_checked() {
+    let shop = Shop::new("unchecked");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    elsewhere(&shop, &bill, "other-till-1", "1");
+    let question = |t: &mut Till| {
+        press(t, Key::Char("1".into()));
+        press(t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm, "{:?}", t.msg);
+        let says = t.r_not_checked();
+        (0..3).for_each(|_| press(t, Key::Esc));
+        says
+    };
+    let wait = crate::returned::WAIT.as_millis() as u64;
+    for table in ["sales", "sale_items", "sales_returns", "sales_return_items"] {
+        for late in [false, true] {
+            shop.m.with(|s| (s.broken, s.late) = if late { (None, Some((table, wait + 1_000))) } else { (Some(table), None) });
+            open(&mut t);
+            answered(&mut t, &h);
+            assert!(question(&mut t), "{table} {late}");
+        }
+    }
+    shop.m.with(|s| (s.broken, s.late) = (None, None));
+    open(&mut t);
+    answered(&mut t, &h);
+    assert!(!question(&mut t), "all of it was said");
+    // the question is there before the answer: the words go when it comes
+    open(&mut t);
+    press(&mut t, Key::Char("1".into()));
+    t.r_ask = Some(Instant::now());
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.r_not_checked()), (Dialog::ReturnConfirm, true));
+    answered(&mut t, &h);
+    assert_eq!((t.dialog, t.r_not_checked()), (Dialog::ReturnConfirm, false));
+    (0..3).for_each(|_| press(&mut t, Key::Esc));
+    // no internet
+    h.stop();
+    offline(&mut t);
+    copied(&shop, &bill, json!({"totalAmount": "354.00"}));
+    open(&mut t);
+    assert!(question(&mut t), "the copy may be behind");
+    // a bill that never left this PC
+    (0..3).for_each(|_| scan(&mut t));
+    pay(&mut t);
+    open(&mut t);
+    assert!(!question(&mut t), "the server does not have it");
+    // it is only said: the return is paid as before
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Down);
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::Char("1".into()));
+    press(&mut t, Key::Enter);
+    assert!(t.r_not_checked());
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.store.returned_qty(&bill)), (Dialog::ReturnDone, vec![MILLI]));
+}
+
+/// Only the bill's own row is late or not read: what the other reads said counts.
+#[test]
+fn what_came_back_counts_when_the_bill_itself_is_not_read() {
+    for late in [false, true] {
+        let shop = Shop::new(&format!("ownrow-{late}"));
+        let h = shop.online_without_the_copy();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 2);
+        let bills: Vec<String> = t.store.recent_bills(2).iter().map(|b| b.id.clone()).collect();
+        elsewhere(&shop, &bills[0], "other-till-1", "3");
+        shop.m.with(|s| {
+            s.table_mut("sale_items").iter_mut().find(|l| l["sale_id"] == bills[1].as_str()).unwrap()["rate"] = json!("90");
+            (s.broken, s.late) = if late { (None, Some(("sales", crate::returned::WAIT.as_millis() as u64 + 1_000))) } else { (Some("sales"), None) };
+        });
+        let drawer = t.expected_cash();
+        // all of it is back on another till
+        open(&mut t);
+        answered(&mut t, &h);
+        assert_eq!((t.r_left(), t.msg.0, t.r_not_checked()), (vec![0], Msg::AllReturned, true), "late {late}");
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.expected_cash()), (Dialog::Return, drawer));
+        (0..2).for_each(|_| press(&mut t, Key::Esc));
+        // a line at another price
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Enter);
+        answered(&mut t, &h);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::BillEdited), "late {late}");
+        pays_nothing(&mut t, &bills[1], Msg::BillEdited);
+        h.stop();
+    }
+}
+
 /// A server that does not give the bill itself, or does not have it yet: the rest of the answer counts.
 #[test]
 fn a_bill_that_is_not_read_is_returned_as_before() {

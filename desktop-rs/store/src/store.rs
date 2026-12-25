@@ -312,6 +312,9 @@ pub struct Elsewhere {
     /// A bill without a customer here has one there: the server puts the refund on that account, so cash
     /// from the drawer would be the same money a second time.
     pub named: bool,
+    /// The server said all of this: the bill itself, its lines and what came back. False: some of it is not
+    /// known (no internet, no answer in time).
+    pub checked: bool,
 }
 
 impl Elsewhere {

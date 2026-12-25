@@ -760,6 +760,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_off(f(off));
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
+            s.set_r_not_checked(t.r_not_checked());
             // what comes back: lines, and units (a weighed line counts as 1)
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);

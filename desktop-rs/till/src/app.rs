@@ -3195,6 +3195,13 @@ impl Till {
         }
     }
 
+    /// The server was not heard, or not to the end, about the bill that is being returned: it may have been
+    /// changed or cancelled there. A bill that the server does not have yet cannot be.
+    pub fn r_not_checked(&self) -> bool {
+        let there = self.r_bill.as_ref().is_some_and(|b| matches!(b.send, SendState::Sent | SendState::Unconfirmed));
+        there && !self.r_others.checked && self.net.as_ref().is_some_and(|n| n.linked)
+    }
+
     /// What is back already: this PC's returns and those it was told of.
     fn read_returned(&mut self, b: &SavedBill) {
         self.r_before = self.store.returned_with(&b.id, &self.r_others.goods);
