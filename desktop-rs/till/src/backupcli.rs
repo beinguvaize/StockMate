@@ -37,16 +37,16 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
                 .map(|o| match o {
                     Outcome::Made { file, moment, removed, made_room, bad_removed, not_removed, bad } => {
                         if made_room > 0 {
-                            log::warn!("The disk is too small for all copies. Oldest copies removed to make room: {made_room}");
+                            fault(&format!("The disk is too small for all copies. Oldest copies removed to make room: {made_room}"));
                         }
                         if bad_removed > 0 {
-                            log::warn!("The disk was full. Damaged copies removed to make room: {bad_removed}");
+                            fault(&format!("The disk was full. Damaged copies removed to make room: {bad_removed}"));
                         }
                         for copy in bad {
-                            log::warn!("This copy is damaged and does not count: {}", copy.display());
+                            fault(&format!("This copy is damaged and does not count: {}", copy.display()));
                         }
                         for why in not_removed {
-                            log::warn!("An old copy could not be removed: {why}");
+                            fault(&format!("An old copy could not be removed: {why}"));
                         }
                         format!("Copy made and checked: {}\n{}\nOld copies removed: {removed}", file.display(), describe(&moment))
                     }
@@ -54,8 +54,8 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
                 });
             if made.is_err() {
                 match backup::last_good(&dir, key, &to) {
-                    Ok(Some((file, m))) => log::warn!("Last good copy: {}\n{}", file.display(), describe(&m)),
-                    Ok(None) => log::warn!("There is no good copy in that folder"),
+                    Ok(Some((file, m))) => fault(&format!("Last good copy: {}\n{}", file.display(), describe(&m))),
+                    Ok(None) => fault("There is no good copy in that folder"),
                     Err(_) => {}
                 }
             }
@@ -75,10 +75,15 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
             Some(0)
         }
         Err(why) => {
-            log::warn!("Failed: {why}");
+            fault(&format!("Failed: {why}"));
             Some(1)
         }
     }
+}
+
+fn fault(text: &str) {
+    eprintln!("{text}");
+    crate::logfile::fault(text);
 }
 
 fn describe(m: &Moment) -> String {
