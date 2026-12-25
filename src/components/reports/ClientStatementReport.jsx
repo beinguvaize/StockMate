@@ -150,9 +150,10 @@ const ClientStatementReport = () => {
 
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
+    const two = (n) => (Math.round(n * 100) / 100 || 0).toFixed(2); // `|| 0`: never "-0.00"
     const rows = [
       ['Date','Type','Reference','Debit','Credit','Balance'],
-      ...ledgerRows.map(r => [r.date, TYPE_STYLE[r.type].label, r.description, r.debit || '', r.credit || '', Math.round(r.balance * 100) / 100]),
+      ...ledgerRows.map(r => [r.date, TYPE_STYLE[r.type].label, r.description, r.debit ? two(r.debit) : '', r.credit ? two(r.credit) : '', two(r.balance)]),
     ];
     const csv  = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
