@@ -7,13 +7,13 @@
     {
       "name": "_client_balance",
       "args": "p_tenant_id uuid, p_client_id text",
-      "md5": "e194056a36ae81dc1c37c6165a4c8cc8",
+      "md5": "834387db1bda031c2e842f67e2877a0b",
       "file": "prod-functions/_client_balance.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "3bb2e8ee08550bec8a0aa021dbabffd7",
-      "prosrc_md5": "42366ab84e7b03c599fbd7262da1c516",
+      "source": "derived: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270132, 20270187); body compared with production, read on production by the Director, 25 Dec 2026 (md5 of the body)",
+      "previous_md5": "e194056a36ae81dc1c37c6165a4c8cc8",
+      "prosrc_md5": "f76dd9cdef7d070c5a145e806599f3d6",
       "prosrc_checked": true,
       "requested": true
     },
@@ -89,10 +89,10 @@
       "file": "prod-functions/adjust_inventory_atomic.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270105, 20270141, 20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270105, 20270141, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "3930c53dda1f1718301d4958346a9fd1",
       "prosrc_md5": "603a93e007941efeb32a435981d6771d",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -163,10 +163,10 @@
       "file": "prod-functions/edit_purchase.sql",
       "captured_at": "2026-12-06",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "eec340953243d2b510c93b496d7e429c",
       "prosrc_md5": "1c79a08cf0706e77f5af764c9bf029d5",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -177,10 +177,10 @@
       "file": "prod-functions/edit_purchase_bill.sql",
       "captured_at": "2026-12-06",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "e5dd2105a8c9507385fd8dedfabf7d72",
       "prosrc_md5": "556345d17ff2d7b999bd3ee2df70a947",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -191,10 +191,10 @@
       "file": "prod-functions/edit_sale.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270107, 20270141, 20270170, 20270176, 20270179, 20270191, 20270192, 20270205, 20270209, 20270236). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270107, 20270141, 20270170, 20270176, 20270179, 20270191, 20270192, 20270205, 20270209, 20270236). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "80c008227069e392cf19671b1fc3bb6f",
       "prosrc_md5": "b33024bd3a670eaf4909477ea6724c04",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -243,12 +243,12 @@
       "md5": "e0662b61d132fa0a327ee3e383abc6d3",
       "file": "prod-functions/get_supplier_owed.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": true,
       "previous_md5": "ec965425d85d02e53f60981f32bf6424",
       "derived_at": "2026-12-25",
       "prosrc_md5": "6100057e4c930381004900baaffb8c1c",
-      "prosrc_checked": false
+      "prosrc_checked": true
     },
     {
       "name": "gl_account_id",
@@ -547,11 +547,12 @@
       "file": "prod-functions/post_supplier_payment_to_ledger.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270111 (supabase/migrations). Body not yet compared with production.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270111 (supabase/migrations). Body not yet compared with production. Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "f075d0c28443342c474ea5b9b8a382c9",
       "prosrc_md5": "b336e885a84a9b00797a6c3b2adede02",
       "requested": true,
-      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "prosrc_checked": true
     },
     {
       "name": "process_purchase",
@@ -561,10 +562,10 @@
       "file": "prod-functions/process_purchase.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108, 20270141, 20270163, 20270209). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108, 20270141, 20270163, 20270209). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "7dea85a342cf8fb7db327bda28499176",
       "prosrc_md5": "85d51ed69a2d3c7d1738c8d7a7b7b2f7",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -575,10 +576,10 @@
       "file": "prod-functions/process_purchase_return.sql",
       "captured_at": "2026-12-06",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108-20270117, 20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108-20270117, 20270141). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "9b58b0ad7acd27319f4b6ac9f43cb716",
       "prosrc_md5": "44e36f0fa3bef5b1647e7556e773c753",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -602,10 +603,10 @@
       "file": "prod-functions/process_sales_return.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270198 and 20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270198 and 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "5e2cf756e80d27535ac2cb95dde442e3",
       "prosrc_md5": "1857d19624c1cc7603fac873f79918d7",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -649,9 +650,11 @@
       "md5": "3b1aadcb98ea20fdee822e7fa8c2514c",
       "file": "prod-functions/resolve_adjustment_cost.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": false,
-      "added_because": "called by adjust_inventory_atomic; decides the cost of a stock-add batch"
+      "added_because": "called by adjust_inventory_atomic; decides the cost of a stock-add batch",
+      "prosrc_md5": "ec1ea93acd56f2ba0be98fbfcc501444",
+      "prosrc_checked": true
     },
     {
       "name": "restore_fifo",
@@ -670,10 +673,10 @@
       "file": "prod-functions/reverse_sales_return.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270114, 20270141, 20270161, 20270189, 20270194, 20270196, 20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270114, 20270141, 20270161, 20270189, 20270194, 20270196, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "2cb4f12100381699dbc1cb7cd32140ab",
       "prosrc_md5": "f810baeac8c50f1b6851215492699b53",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -766,7 +769,7 @@
       "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
-      "redacted": "Two comments in production name a supplier and an amount; they are replaced in this copy by '[... redacted in this copy]', so 'md5' and 'prosrc_md5' are this file's and not production's. 'prosrc_md5_unredacted' is what 20270141 checked its result against.",
+      "redacted": "Two comments in production name a supplier and an amount; they are replaced in this copy by '[... redacted in this copy]', so 'md5' and 'prosrc_md5' are this file's and not production's. 'prosrc_md5_unredacted' is what 20270141 checked its result against. Production has that md5 (read on production by the Director, 25 Dec 2026 (md5 of the body)).",
       "previous_md5": "442d80bd03cabdb256a2bbf94e7dc0a5",
       "derived_at": "2026-12-25",
       "prosrc_md5": "48f84eec4c69a0ccdef504f8fbc40733",
@@ -848,9 +851,11 @@
       "md5": "ccf0d4b1e59018d68b226f6a9ee88621",
       "file": "prod-functions/tg_product_batches_classify.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": false,
-      "added_because": "trigger on product_batches; sets origin and cost_basis of every new batch"
+      "added_because": "trigger on product_batches; sets origin and cost_basis of every new batch",
+      "prosrc_md5": "74c35436ad603391405f7508fda78d3a",
+      "prosrc_checked": true
     },
     {
       "name": "tg_product_batches_log_movement",
@@ -859,9 +864,11 @@
       "md5": "de476eb5464c27a09c98b0362c9db91f",
       "file": "prod-functions/tg_product_batches_log_movement.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
+      "prosrc_checked": true
     },
     {
       "name": "tg_sales_snapshot_customer_info",
@@ -882,10 +889,10 @@
       "file": "prod-functions/unvoid_sale.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161, 20270179, 20270192, 20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161, 20270179, 20270192, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "ac6be41bad9707bdc75eafb83439ef20",
       "prosrc_md5": "bc595af2d54eba0b6845591b598b6389",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -896,10 +903,10 @@
       "file": "prod-functions/void_sale.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270192). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270192). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "previous_md5": "2e3b2a2ee717e0f33d3db62120848fbe",
       "prosrc_md5": "6493f0a759db5005d7aa8da444c21296",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": true
     },
     {
@@ -937,10 +944,11 @@
       "file": "prod-functions/sale_order_discount_shares.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270170 (supabase/migrations). Body not yet compared with production.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270170 (supabase/migrations). Body not yet compared with production. Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
       "prosrc_md5": "1cfa927c088939f9b7a9ef606554fe3b",
       "requested": false,
-      "added_because": "called by write_sales_return_lines"
+      "added_because": "called by write_sales_return_lines",
+      "prosrc_checked": true
     },
     {
       "name": "purchase_paid_at_counter",
