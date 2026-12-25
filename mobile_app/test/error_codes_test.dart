@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mobile_app/core/sync/money_actions.dart' show writeFailureText;
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/update/distribution.dart';
@@ -273,6 +274,23 @@ void main() {
       final m = plainMessage(r, noun: 'payment');
       expect(m, contains('Bill date is in a closed period.'));
       expect(m, isNot(contains('PostgrestException')));
+    });
+
+    test('a duplicate key on invoices is not "already in the books"', () {
+      final e = pg('23505',
+          'duplicate key value violates unique constraint "invoices_pkey"', 'Key (id)=(x) already exists.');
+      final r = classifyError(e);
+      expect(r.code, 'DB-06');
+      for (final m in [plainMessage(r, noun: 'sale'), writeFailureText(e)]) {
+        expect(m, startsWith('The invoice could not be made: its number is already in use.'));
+        expect(m, isNot(matches('already in the books|duplicate key|invoices_pkey')));
+      }
+      expect(plainMessage(r, noun: 'sale'), contains('Nothing was added to the books.'));
+      expect(writeFailureText(e), contains('Support code DB-06'));
+      // The bill itself, sent twice: as before.
+      final bill = classifyError(pg('23505', 'duplicate key value violates unique constraint "sales_pkey"'));
+      expect(bill.code, 'DB-01');
+      expect(plainMessage(bill, noun: 'sale'), contains('This sale is already in the books.'));
     });
 
     test('a plan limit shows the sentence, never the PLAN_..._LIMIT tag', () {

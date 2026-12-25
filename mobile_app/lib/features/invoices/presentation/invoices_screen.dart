@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/invoices/data/invoice_order.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
@@ -31,7 +32,8 @@ final invoicesProvider = FutureProvider<List<Invoice>>((ref) async {
           .order('invoice_number', ascending: false)
           .order('id')
           .range(from, to));
-  return rows.map(Invoice.fromJson).toList();
+  // The server sorts the numbers as text: 9999 above 10000.
+  return newestInvoicesFirst(rows.map(Invoice.fromJson));
 });
 
 // ─── Status logic — matches web resolveStatus() ───────────────────────────────

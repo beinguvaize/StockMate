@@ -292,6 +292,15 @@ const _busy = {
 const _outOfStep = {'PGRST202', 'PGRST203', 'PGRST204', '42883', '42703', '42P01'};
 const _badValue = {'22P02', '22003', '22007', '22008', '22001'};
 
+/// A duplicate key on the invoices table: the invoice was not made. It says
+/// nothing about the sale, so it must not read "already in the books".
+const kInvoiceClash = 'The invoice could not be made: its number is already in use';
+
+bool isInvoiceClash(Object e) =>
+    e is PostgrestException &&
+    e.code == '23505' &&
+    RegExp(r'constraint "\w*invoices?_').hasMatch(e.message);
+
 (String, String?) _postgrest(PostgrestException e) {
   final code = (e.code ?? '').toUpperCase();
   final raw = e.toString();
@@ -329,6 +338,7 @@ const _badValue = {'22P02', '22003', '22007', '22008', '22001'};
     return ('DB-03', reason());
   }
   if (raw.contains('CREDIT_LIMIT_EXCEEDED')) return ('DB-04', reason());
+  if (isInvoiceClash(e)) return ('DB-06', kInvoiceClash);
   if (code == '23505' || lower.contains('already processed')) {
     return ('DB-01', null);
   }
@@ -423,6 +433,10 @@ String plainMessage(ErrorResult r,
           'already be in the books. Check $checkWhere before trying again, so '
           'it is not recorded twice.';
     case ErrorOutcome.notSaved:
+      if (r.serverReason == kInvoiceClash) {
+        return '$kInvoiceClash. Nothing was added to the books. Try again. If '
+            'it comes back, send the code shown here to support.';
+      }
       final why = switch (info.code) {
         'DB-02' => 'Your account is not allowed to do this for this shop.',
         'DB-01' => 'This $noun is already in the books.',
