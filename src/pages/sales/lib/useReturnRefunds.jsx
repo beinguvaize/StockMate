@@ -15,6 +15,13 @@ import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
 import RefundSlip from '../../../components/refunds/RefundSlip';
 import { RefundDoneToast } from '../../../components/refunds/RefundParts';
 
+/** The answer, or { error } when it is not there after 3 seconds. */
+const withinSeconds = (reading) => {
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r({ error: new Error('no answer in 3 seconds') }), 3000); });
+  return Promise.race([reading, late]).finally(() => clearTimeout(timer));
+};
+
 /**
  * The Sales page's part of cash return and refund (mockup Web 1, 5, 6):
  *
@@ -88,24 +95,28 @@ export default function useReturnRefunds({
     setReturnSale(null); setReturnId(null); setFailure(null);
     const walkIn = !payload.client_id;
     const gaveBack = walkIn || payload.refund_amount > 0;
-    // The server works the value out itself: one that is not the form's is said.
-    const { value, error } = await readReturnValue({ tenantId, returnId: id });
-    if (error) console.error('[returns] the booked value could not be read:', error);
-    const note = returnValueNote(payload.total_amount, value, cur);
-    if (!gaveBack) {
-      addNotification(`Return processed, stock restored.${note ? ` ${note}` : ''}`, note ? 'info' : 'success', note ? 12000 : undefined);
-      return;
-    }
-    // Read the refund back for the slip; the local figures stand in until then.
+    const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
+    const done = (r, slip) => ({
+      id, title: 'Return done.', text: refundToastText({ amount: r.amount, method: r.method, name }, cur),
+      refund: slip ? r : null, name: walkIn ? '' : name, sale,
+    });
     const local = {
       id: refundIdForReturn(id), amount: walkIn ? payload.total_amount : payload.refund_amount,
       method: payload.refund_method || 'CASH', date: payload.date, client_id: payload.client_id || null,
       return_id: id, created_at: new Date().toISOString(),
     };
-    const { refund } = await readRefundOfReturn({ tenantId, returnId: id });
-    const r = refund || local;
-    const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
-    setToast({ title: 'Return done.', text: `${refundToastText({ amount: r.amount, method: r.method, name }, cur)}${note ? ` ${note}` : ''}`, refund: r, name: walkIn ? '' : name, sale });
+    // Saved: said at once. What the server booked is read after it, for a few seconds at most.
+    if (gaveBack) setToast(done(local, false)); else addNotification('Return processed, stock restored.', 'success');
+    const [booked, back] = await Promise.all([
+      withinSeconds(readReturnValue({ tenantId, returnId: id })),
+      gaveBack ? withinSeconds(readRefundOfReturn({ tenantId, returnId: id })) : {},
+    ]);
+    if (booked.error) console.error('[returns] the booked value could not be read:', booked.error);
+    // The slip has the refund as booked; the form's figures stand in when it cannot be read.
+    if (gaveBack) setToast((t) => (t?.id === id ? done(back.refund || local, true) : t));
+    // The server works the value out itself: one that is not the form's is said.
+    const note = returnValueNote(payload.total_amount, booked.value, cur);
+    if (note) addNotification(note, 'info', 12000);
     loadRefunds();
   }, [returnSale, tenantId, addNotification, cur, loadRefunds]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -202,7 +213,7 @@ export default function useReturnRefunds({
         onReread={async () => { await loadRefunds(); }}
         onDone={() => { setDeleting(null); loadRefunds(); addNotification('Refund deleted. The cash book entry is off; Undo works as today.', 'success'); }} />
       <RefundDoneToast toast={toast} onClose={() => setToast(null)}
-        onPrint={toast ? () => { setSlip({ refund: toast.refund, name: toast.name }); setToast(null); } : null} />
+        onPrint={toast?.refund ? () => { setSlip({ refund: toast.refund, name: toast.name }); setToast(null); } : null} />
       {slip && <RefundSlip refund={slip.refund} clientName={slip.name} business={business} onClose={() => setSlip(null)} />}
     </>
   );
