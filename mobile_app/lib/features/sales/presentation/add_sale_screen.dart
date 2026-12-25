@@ -15,6 +15,9 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/utils/ids.dart';
+import 'package:mobile_app/features/cash_collection/data/open_collections.dart';
+import 'package:mobile_app/features/cash_collection/presentation/open_payment_card.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart' show PendingBillPayment;
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
@@ -2888,9 +2891,6 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
   // For the "collect now" sub-form (no-excess path)
   late TextEditingController _collectCtrl;
   String _collectMethod = 'CASH';
-  // One payment id per collection, kept if the person presses again after a
-  // failure, so a send that landed is recognised instead of paid twice.
-  final ActionId _payId = ActionId('CP');
 
   @override
   void initState() {
@@ -3154,15 +3154,38 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
     if (await refusedForPhoneDate(context)) return false;
     if (!mounted) return false;
     setState(() => _collecting = true);
+    PendingBillPayment? paying;
+    var resending = false;
     try {
       final container = ProviderScope.containerOf(context);
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
       final today = todayIst();
-      final paymentId = _payId.forAction(
-          '${widget.client!.id}|$amount|$_collectMethod|$today');
-      final resend = _payId.sentBefore;
-      _payId.markSent();
+      // An earlier payment of this client has no answer: is this that one?
+      final who = widget.client!.name ?? 'this client';
+      final open = await openCollections(ctx.tenantId, widget.client!.id);
+      final asked = openToAsk(open, amount, _collectMethod);
+      var again = false;
+      if (asked != null) {
+        if (!mounted) return false;
+        final said = await askAboutOpenPayment(context, asked,
+            clientName: who, open: open.length, screen: 'New Sale');
+        if (!mounted || said == null) {
+          _collectErr = 'Not sent';
+          return false;
+        }
+        again = said == OpenPaymentChoice.same;
+      }
+      final pay = again
+          ? asked!
+          : newCollection(
+              tenantId: ctx.tenantId,
+              clientId: widget.client!.id,
+              amount: amount,
+              date: today,
+              method: _collectMethod);
+      paying = pay;
+      resending = again;
       dynamic answer;
       // One settled path: settle_client_payment does FIFO allocation across
       // unpaid credit sales, posts Cash & Bank, and recalcs outstanding —
@@ -3170,37 +3193,52 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // QUEUES the collection instead of dropping it. The old code did direct
       // Supabase writes with no queue (lost offline) AND hand-rolled the
       // allocation, racing the DB replay trigger.
-      final queued = await container.read(syncServiceProvider).rpcOnlineOrQueue(
-        kSettleClientPayment,
-        settleClientPaymentParams(
-          id:         paymentId,
-          tenantId:   ctx.tenantId,
-          clientId:   widget.client!.id,
-          amount:     amount,
-          date:       today,
-          method:     _collectMethod,
-          recordedBy: supabase.auth.currentUser?.id,
-        ),
-        onResult: (r) => answer = r,
-      );
+      final queued = await sendCollection(pay,
+          again: again,
+          send: () => container.read(syncServiceProvider).rpcOnlineOrQueue(
+                kSettleClientPayment,
+                settleClientPaymentParams(
+                  id:         pay.id,
+                  tenantId:   ctx.tenantId,
+                  clientId:   widget.client!.id,
+                  amount:     pay.amount,
+                  date:       pay.date,
+                  method:     pay.method,
+                  notes:      pay.notes,
+                  recordedBy: supabase.auth.currentUser?.id,
+                  bills:      pay.bills.isEmpty ? null : pay.bills,
+                ),
+                onResult: (r) => answer = r,
+              ));
       if (!queued) {
-        switch (readSettleAnswer(answer, resend: resend)) {
+        switch (readSettleAnswer(answer, resend: again)) {
           case SettleAnswer.notRecorded:
             // Another payment already used this id: this money is NOT in the
             // books. Never shown as success; the next try gets a new id.
-            _payId.done();
             _collectErr = 'Not recorded';
             if (mounted) MotionToast.show(context, kSettleNotRecorded);
             return false;
           case SettleAnswer.alreadyRecorded:
-            if (mounted) MotionToast.show(context, kSettleAlreadyRecorded);
+            if (mounted) {
+              await showAlreadyRecorded(context, pay,
+                  clientName: who,
+                  text: deletedSince(answer) ? kSettleDeletedSince : kSettleAlreadyRecorded,
+                  screen: 'New Sale');
+            }
           case SettleAnswer.recorded:
             break;
         }
       }
-      _payId.done();
       if (mounted && queued) {
         MotionToast.show(context, 'Payment saved offline — will sync when online');
+      }
+      // The earlier payment is settled. A different amount here has not been
+      // sent, and neither is anything in the books when that one was deleted.
+      if (again &&
+          (deletedSince(answer) ||
+              !pay.sameAs(pay.route, amount, _collectMethod))) {
+        _collectErr = 'This amount is not recorded yet';
+        return false;
       }
       return true;
     } on BillNotSentException catch (e) {
@@ -3213,11 +3251,22 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // settle_client_payment is never resent blindly: a transport failure
       // is queued or parked as Unconfirmed, so what reaches here is mostly
       // a refusal. The card says which; the raw error is only in Details.
+      final kept = paying != null &&
+          (await openCollections(paying.tenantId, widget.client!.id)).any((p) => p.id == paying!.id);
+      // Sent again and refused, or never sent: that says nothing about the
+      // first try, so never "nothing was added".
+      final base = classifyError(e);
+      final unproven = resending && kept && base.outcome != ErrorOutcome.mayHaveSaved;
       final report = await captureError(e, st,
           screen: 'New Sale',
           action: 'Collect payment',
           tenantId: _tenantId,
-          userId: supabase.auth.currentUser?.id);
+          userId: supabase.auth.currentUser?.id,
+          result: unproven
+              ? ErrorResult(base.info,
+                  outcome: ErrorOutcome.mayHaveSaved, serverReason: base.serverReason)
+              : null);
+      if (kept) rememberOpenReport(paying.id, report);
       _collectErr = '${report.result.outcome.label} · ${report.result.chip}';
       if (mounted) {
         await showErrorCardDialog(context,
@@ -3380,8 +3429,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
                                   excessToDues, excessAdvance)) {
                                 return;
                               }
-                              await _recordPayment(widget.excess);
-                              if (context.mounted) Navigator.of(context).pop();
+                              final ok = await _recordPayment(widget.excess);
+                              if (ok && context.mounted) Navigator.of(context).pop();
                             },
                           ),
                           _OutstandingTile(

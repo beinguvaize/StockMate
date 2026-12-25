@@ -21,6 +21,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/features/cash_collection/presentation/cash_collection_screen.dart';
 import 'package:mobile_app/features/cash_collection/presentation/providers/cash_collection_provider.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -67,6 +68,8 @@ void main() {
   Future<void> collect(WidgetTester t, Object answer,
       Future<void> Function(_Answers net, Future<void> Function() press) check) async {
     log = MemoryErrorQueueStore();
+    SharedPreferences.setMockInitialValues({});
+    PendingBillPayments.instance.forgetMemory();
     ErrorReporter.instance = ErrorReporter(
         store: log, sink: (_) async => throw Exception('kept on the phone'));
     final net = _Answers(answer);
@@ -159,7 +162,8 @@ void main() {
       const PostgrestException(message: 'connection failure', code: '08007'),
     ]) {
       await collect(t, e, (net, press) async {
-        expect(find.text('May have saved'), findsOneWidget, reason: '$e');
+        // The answer to this press, and the card that stays under it.
+        expect(find.text('May have saved'), findsNWidgets(2), reason: '$e');
         expect(find.textContaining("may already be in the books. Check Ramesh's payments before trying again"),
             findsOneWidget, reason: '$e');
         expect(find.textContaining('Not saved'), findsNothing);
@@ -167,8 +171,11 @@ void main() {
         expect(logged()['outcome'], 'MAY_HAVE_SAVED');
         expect(net.ids, hasLength(1));
         await gotIt(t);
-        // Pressed again by the person: the same payment, so the server can tell.
-        await press();
+        // The person says it is the same payment: the same number, so the server can tell.
+        await t.tap(find.byKey(const Key('open-payment-same')));
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 200));
+        }
         expect(net.ids, hasLength(2));
         expect(net.ids.toSet(), hasLength(1));
       });

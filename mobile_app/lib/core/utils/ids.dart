@@ -47,17 +47,27 @@ String newId(String prefix, {Random? random}) {
 class ActionId {
   ActionId(this.prefix, {Random? random}) : _random = random;
 
+  /// An action whose id was made, and written down, before: [sent] when it has
+  /// gone out already.
+  ActionId.known(String id, {required bool sent})
+      : prefix = id.split('-').first,
+        _random = null,
+        _id = id,
+        _sent = sent,
+        _known = true;
+
   final String prefix;
   final Random? _random;
 
   String? _id;
   String? _key;
   bool _sent = false;
+  bool _known = false;
 
   /// The id for the action described by [key]. The same key gives the same id
   /// until [done]; a different key starts a new action with a new id.
   String forAction(String key) {
-    if (_id == null || _key != key) {
+    if (_id == null || (_key != key && !_known)) {
       _id = newId(prefix, random: _random);
       _key = key;
       _sent = false;
@@ -81,6 +91,7 @@ class ActionId {
     _id = null;
     _key = null;
     _sent = false;
+    _known = false;
   }
 }
 

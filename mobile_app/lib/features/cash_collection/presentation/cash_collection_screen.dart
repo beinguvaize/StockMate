@@ -10,13 +10,17 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/core/errors/error_report.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/cash_collection/data/collect_client_payment.dart';
+import 'package:mobile_app/features/cash_collection/data/open_collections.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart' show PendingBillPayment;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'open_payment_card.dart';
 import 'providers/cash_collection_provider.dart';
 
 const _green = Color(0xFF1E9E5A);
@@ -78,11 +82,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   int _index = 0;
   bool _showAll = false;
   bool _saving = false;
+  bool _asking = false;
   // The one list read made when the screen opens.
   final _openRead = OpenReadGate();
-  // One payment id per collection, kept when the person presses again after a
-  // failure, so a send that landed is recognised instead of paid twice.
-  final ActionId _payId = ActionId('CP');
+  // The payments the server has not answered, of the clients seen so far, each
+  // with its report. While one is open the person says which payment a press is.
+  final Map<String, List<PendingBillPayment>> _open = {};
+  final Map<String, ErrorReport> _openReport = {};
   String _method = 'CASH';
   final _amount = TextEditingController();
   final Map<String, double> _paid = {};
@@ -94,6 +100,33 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     super.initState();
     _amount.addListener(() => setState(() {}));
     _refreshOnOpen();
+  }
+
+  /// Puts the card of an open payment on the screen, if there is one.
+  Future<void> _showOpen(String clientId) async {
+    try {
+      await _readOpen(clientId);
+    } catch (e) {
+      // Read again before anything is sent (_press).
+      debugPrint('[cash collection] open payments could not be read: $e');
+    }
+  }
+
+  /// This client's open payments, from the phone's own notes.
+  Future<List<PendingBillPayment>> _readOpen(String clientId) async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) return const [];
+    final open = await openCollections(ctx.tenantId, clientId);
+    final report = open.isEmpty
+        ? null
+        : await openPaymentReport(open.first, screen: 'Cash Collection');
+    if (mounted) {
+      setState(() {
+        _open[clientId] = open;
+        if (report != null) _openReport[clientId] = report;
+      });
+    }
+    return open;
   }
 
   /// One re-read of the list when the screen opens, so the amounts are the
@@ -171,6 +204,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     _method = 'CASH';
     _amount.text = _plain(_owed(_queue![i]));
     _showAll = false;
+    _showOpen(_queue![i].id);
   }
 
   /// The next client nobody has collected from yet, looking forward from the
@@ -193,6 +227,31 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         _goTo(next);
       }
     });
+  }
+
+  /// Record payment. While an earlier payment of this client has no answer, the
+  /// person says first whether this is that one or another.
+  Future<void> _press(CollectableClient client, {OpenPaymentChoice? choice}) async {
+    if (_saving || _asking) return;
+    _asking = true;
+    try {
+      await _askThenSend(client, choice);
+    } finally {
+      _asking = false;
+    }
+  }
+
+  Future<void> _askThenSend(CollectableClient client, OpenPaymentChoice? choice) async {
+    final open = await _readOpen(client.id);
+    if (!mounted) return;
+    final asked = openToAsk(open, _entered, _method);
+    if (asked == null) return _recordPayment(client);
+    final said = choice ??
+        await askAboutOpenPayment(context, asked,
+            clientName: client.name, open: open.length, screen: 'Cash Collection');
+    if (!mounted || said == null) return;
+    if (said == OpenPaymentChoice.another) return _recordPayment(client);
+    await _send(client, asked, again: true);
   }
 
   Future<void> _recordPayment(CollectableClient client) async {
@@ -259,7 +318,21 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     if (!mounted) return;
 
     final tenantCtx = await ref.read(tenantContextProvider.future);
-    if (tenantCtx == null) return;
+    if (tenantCtx == null || !mounted) return;
+    await _send(
+        client,
+        newCollection(
+            tenantId: tenantCtx.tenantId,
+            clientId: client.id,
+            amount: amount,
+            method: method,
+            date: _today()),
+        again: false);
+  }
+
+  /// Sends one payment: a new one, or an open one [again] with its own number,
+  /// amount, method and date.
+  Future<void> _send(CollectableClient client, PendingBillPayment pay, {required bool again}) async {
     // A bill of this client still waiting on this phone (send_bills_mode)
     // goes first: the payment is spread over the client's bills.
     if (!await ensureClientBillsOnServer(context, client.id)) return;
@@ -274,16 +347,19 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       // client_payments row itself (only the part it did not put on a cash
       // bill). The phone writes no payment row: it used to upsert one for
       // the FULL amount over the server's, counting the cash-bill part twice.
-      final out = await collectClientPayment(
-        ref.read(syncServiceProvider),
-        _payId,
-        tenantId: tenantCtx.tenantId,
-        clientId: client.id,
-        amount: amount,
-        date: _today(),
-        method: method,
-        recordedBy: supabase.auth.currentUser?.id,
-      );
+      final out = await sendCollection(pay,
+          again: again,
+          send: () => collectClientPayment(
+                ref.read(syncServiceProvider),
+                ActionId.known(pay.id, sent: again),
+                tenantId: pay.tenantId,
+                clientId: client.id,
+                amount: pay.amount,
+                date: pay.date,
+                method: pay.method,
+                notes: pay.notes,
+                recordedBy: supabase.auth.currentUser?.id,
+              ));
 
       if (out.answer == SettleAnswer.notRecorded) {
         // Another payment already used this id: this money is NOT in the
@@ -292,7 +368,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
           'settle_client_payment answered duplicate for an id this phone had not sent',
           StackTrace.current,
           client: client,
-          tenantId: tenantCtx.tenantId,
+          pay: pay,
           result: ErrorResult(errorCodeInfo('DB-06'),
               outcome: ErrorOutcome.notSaved, serverReason: kSettleNotRecorded),
           message: kSettleNotRecorded,
@@ -300,16 +376,20 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         return;
       }
 
-      if (mounted && (out.queued || out.answer == SettleAnswer.alreadyRecorded)) {
+      if (mounted && !out.queued && out.answer == SettleAnswer.alreadyRecorded) {
+        await showAlreadyRecorded(context, pay,
+            clientName: client.name,
+            text: out.deleted ? kSettleDeletedSince : kSettleAlreadyRecorded,
+            screen: 'Cash Collection');
+      }
+      if (mounted && out.queued) {
         // Queued: kept on this phone with its id. If the reply was lost it
         // may already have saved; the resend carries the same id, so it is
         // counted once either way. Neither "saved" nor "not saved".
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(out.queued
-              ? '${Money.inr(amount)} kept on this phone and will be sent. If '
-                  'the connection dropped it may already have saved; it will '
-                  'not be counted twice.'
-              : kSettleAlreadyRecorded),
+          content: Text('${Money.inr(pay.amount)} kept on this phone and will be sent. If '
+              'the connection dropped it may already have saved; it will '
+              'not be counted twice.'),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 6),
         ));
@@ -317,17 +397,45 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
 
       // What the server took in, not what was typed.
       final recorded = out.recorded;
-      _paid[client.id] = (_paid[client.id] ?? 0) + recorded;
+      if (recorded > 0) _paid[client.id] = (_paid[client.id] ?? 0) + recorded;
       _openRead.supersede();
       ref.invalidate(collectableClientsProvider);
       ref.invalidate(clientsProvider);
       ref.invalidate(clientPaymentsProvider);
       if (mounted) {
         setState(() => _saving = false);
+        await _readOpen(client.id);
+        if (!mounted) return;
+        // Sent again, and the amount on the screen is a different one: that
+        // money is not recorded, so the round stays on this client. The same
+        // when nothing is in the books, or another payment is still open.
+        if (again &&
+            (recorded <= 0 ||
+                (_entered - pay.amount).abs() >= 0.005 ||
+                (_open[client.id] ?? const []).isNotEmpty)) {
+          return;
+        }
         _advance();
       }
     } catch (e, st) {
-      await _tellFailure(e, st, client: client, tenantId: tenantCtx.tenantId);
+      final open = await openCollections(pay.tenantId, client.id);
+      final kept = open.any((p) => p.id == pay.id);
+      final base = classifyError(e);
+      // Sent again and refused, or never sent: that says nothing about the
+      // first try, so never "nothing was added".
+      final unproven = again && kept && base.outcome != ErrorOutcome.mayHaveSaved;
+      await _tellFailure(e, st,
+          client: client,
+          pay: pay,
+          kept: kept,
+          result: unproven
+              ? ErrorResult(base.info,
+                  outcome: ErrorOutcome.mayHaveSaved, serverReason: base.serverReason)
+              : null,
+          message: unproven
+              ? 'It could not be sent again now (${base.info.title.toLowerCase()}). The first try may '
+                  "already be in the books. Its number is kept, so it cannot be counted twice."
+              : null);
     }
   }
 
@@ -338,18 +446,22 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     Object error,
     StackTrace stack, {
     required CollectableClient client,
-    required String tenantId,
+    required PendingBillPayment pay,
+    bool kept = false,
     ErrorResult? result,
     String? message,
   }) async {
     final report = await captureError(error, stack,
         screen: 'Cash Collection',
         action: 'Record payment',
-        tenantId: tenantId,
+        tenantId: pay.tenantId,
         userId: supabase.auth.currentUser?.id,
         result: result);
+    if (kept) rememberOpenReport(pay.id, report);
     if (!mounted) return;
     setState(() => _saving = false);
+    await _readOpen(client.id);
+    if (!mounted) return;
     await showErrorCardDialog(context,
         report: report,
         message: message ??
@@ -499,6 +611,16 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
             child: BlBalanceCard(owed),
           ),
+          if ((_open[client.id] ?? const []).isNotEmpty && _openReport[client.id] != null)
+            BlErrorCard(
+              report: _openReport[client.id]!,
+              margin: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+              message: openPaymentText(
+                  openToAsk(_open[client.id]!, amount, _method)!, client.name,
+                  open: _open[client.id]!.length),
+              actions: openPaymentActions(
+                  _saving ? null : (c) => _press(client, choice: c)),
+            ),
           const SizedBox(height: 16),
           Text('Receiving',
               textAlign: TextAlign.center,
@@ -661,7 +783,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                   child: BlButton('Record payment',
                       loading: _saving,
                       onTap: amount > 0 && !_saving
-                          ? () => _recordPayment(client)
+                          ? () => _press(client)
                           : null),
                 ),
               ],
@@ -924,7 +1046,10 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                 ? byAge
                 : b.outstandingBalance.compareTo(a.outstandingBalance);
           });
-        if (_queue!.isNotEmpty) _amount.text = _plain(_owed(_queue![0]));
+        if (_queue!.isNotEmpty) {
+          _amount.text = _plain(_owed(_queue![0]));
+          _showOpen(_queue![0].id);
+        }
       }
     }
     final q = _queue;
