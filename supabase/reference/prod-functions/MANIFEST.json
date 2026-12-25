@@ -1027,6 +1027,19 @@
       "prosrc_checked": false,
       "requested": false,
       "added_because": "called by get_pl_ranged and gl_post_sales_return_row"
+    },
+    {
+      "name": "reconcile_vehicle_route",
+      "args": "p_route_id text, p_final_odometer numeric DEFAULT 0, p_returned_stock jsonb DEFAULT '[]'::jsonb, p_actual_cash numeric DEFAULT 0, p_tenant_id uuid DEFAULT NULL::uuid",
+      "args_note": "full signature with defaults",
+      "md5": "cec08477833911b0f1f2461697c6333a",
+      "file": "prod-functions/reconcile_vehicle_route.sql",
+      "captured_at": "2026-12-25",
+      "source": "pg_get_functiondef on production, read-only (read by the Director, 25 Dec 2026)",
+      "prosrc_md5": "a25a4a63e0f15c836865680432b28065",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "the end of a van trip; its text before 20270218 and 20270221 is not in the repo as production had it"
     }
   ]
 }
