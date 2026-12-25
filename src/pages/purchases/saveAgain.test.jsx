@@ -4,7 +4,7 @@ import { installMiniDom } from '../../test/miniDom';
 
 /** A bill is saved line by line. Save pressed again books no line twice. */
 globalThis.React = React;
-const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null, told: [], pays: null, payAnswer: null, late: false, reads: null }));
+const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null, told: [], pays: null, payAnswer: null, late: false, reads: null, hold: null }));
 
 vi.mock('../../lib/supabase', () => ({
   supabase: {
@@ -40,6 +40,8 @@ vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
   // process_purchase: the id is the row's primary key.
   add: async (p) => {
     server.calls.push(p);
+    if (server.hold) await server.hold;
+    if (server.queue?.(p)) return { success: true, queued: true };
     if (server.refuse?.(p)) return { error: { code: 'P0001', message: server.refuse(p) } };
     if (server.rows.has(p.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "purchases_pkey"' } };
     const lost = server.lose?.(p);
@@ -100,7 +102,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, gst: false, business: {} });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -273,6 +275,22 @@ describe('the money of a bill saved in parts is what the books say', () => {
     expect(new Set(credit.map((x) => x.bill_id)).size).toBe(1);
   });
 
+  it('a second item later: it goes on the credit bill there is, also after more than ten minutes', async () => {
+    server.refuse = (p) => (p.linked_product_id !== 'rice' ? 'no' : null);
+    await fill([['rice', 100], ['oil', 60], ['salt', 120]]); await save();
+    await set('pf-paidnow', '130');
+    server.refuse = (p) => (p.linked_product_id === 'salt' ? 'no' : null); await save();
+    expect(text()).toContain('The item left is saved on the credit bill: ₹120.00, paid ₹0.00, owed ₹120.00.');
+    await set('pf-paidnow', '280');
+    expect(text()).toContain('The item left is saved on the credit bill: ₹120.00, paid ₹120.00.');
+    server.refuse = null; server.late = true; await save();
+    const credit = [...server.rows.values()].filter((x) => x.payment_type === 'CREDIT');
+    expect(credit.map((x) => x.linked_product_id)).toEqual(['oil', 'salt']);
+    expect(new Set(credit.map((x) => x.bill_id)).size).toBe(1);
+    expect(bills()).toBe(2);
+    expect(books()).toEqual({ paid: 280, owed: 0 });
+  });
+
   it('less than what is already paid cannot be typed', async () => {
     server.refuse = noOil100;
     await fill(FOUR); await save(); await set('pf-paidnow', '50');
@@ -300,6 +318,7 @@ describe('the money of a bill saved in parts is what the books say', () => {
     await fill(FOUR); await act(async () => props(button('Pay the supplier later')).onClick()); await save();
     expect(books()).toEqual({ paid: 0, owed: 320 });
     server.rows.clear();
+    await act(async () => root.unmount());
     await open(); await fill(FOUR); await set('pf-paidnow', '320'); await save();
     expect([...server.rows.values()].map((p) => [p.payment_type, p.paid_amount])).toEqual(Array(3).fill(['CASH', undefined]));
   });
@@ -411,5 +430,84 @@ describe('the form closes a moment after "Saved"', () => {
     expect(formOpen()).toBe(true);
     await pause(750);
     expect(formOpen()).toBe(true);
+  });
+
+  /** Save, the answer is slow, "Bills" is pressed; then a new form, being typed in. Returns: the old answer comes. */
+  const leaveWhileSaving = async (lines = [['rice', 50]]) => {
+    let answer; server.hold = new Promise((r) => { answer = r; });
+    await fill(lines); await save();
+    await act(async () => props(button('Bills')).onClick());
+    expect(window.confirm).toHaveBeenCalledTimes(1);
+    expect(window.confirm.mock.calls[0][0]).toContain('still being saved');
+    await act(async () => { go('/purchases?new=1'); }); await wait();
+    await set('pf-supplier', 'sup');
+    return async () => { await act(async () => answer()); await wait(); await pause(750); };
+  };
+  const typed = () => props(find((p) => p.id === 'pf-supplier')[0]).value;
+
+  it('left while it was being saved: the late answer does not close the new form, and is told', async () => {
+    const answer = await leaveWhileSaving();
+    await answer();
+    expect(booked()).toEqual(['rice 50']);
+    expect(formOpen() && typed()).toBe('sup');
+    expect(server.told).toContain('The purchase you left is saved.');
+  });
+
+  it('left while it was being saved, and refused: said for the purchase that was left', async () => {
+    const answer = await leaveWhileSaving();
+    server.refuse = () => 'too much';
+    await answer();
+    expect(formOpen() && typed()).toBe('sup');
+    expect(globalThis.alert.mock.calls.at(-1)[0]).toMatch(/too much[^]*purchase you left[^]*enter it again/);
+  });
+
+  it('left, and one of three saved: the items that failed are named', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.refuse = (p) => (p.linked_product_id === 'rice' ? null : 'too much');
+    await answer();
+    const said = globalThis.alert.mock.calls.at(-1)[0];
+    expect(said).toContain('2 item(s) failed to save: Oil, Salt.');
+    expect(said).toContain('1 item(s) of it are saved. To add the others');
+  });
+
+  it('left, and no clear answer for some: those are named too', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.unread = true;
+    server.lose = (p) => p.linked_product_id === 'oil';
+    server.refuse = (p) => (p.linked_product_id === 'salt' ? 'too much' : null);
+    await answer();
+    expect(globalThis.alert.mock.calls.at(-1)[0]).toMatch(/could not be confirmed \(Oil/);
+  });
+
+  it('left, and it only reached this computer: that is what is said', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.queue = () => true;
+    await answer();
+    expect(server.told).toContain('The purchase you left is kept on this computer and will be sent.');
+    expect(server.told.join(' ')).not.toContain('is saved');
+  });
+
+  it('left, and part of it only reached this computer: both are said', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.queue = (p) => p.linked_product_id === 'salt';
+    await answer();
+    expect(server.told).toContain('The purchase you left is saved, except Salt: kept on this computer and will be sent.');
+  });
+
+  it('the next form says why Save waits, and only while it does', async () => {
+    const answer = await leaveWhileSaving();
+    expect(text()).toContain('The purchase you left is still being saved.');
+    await answer();
+    expect(text()).not.toContain('still being saved');
+  });
+
+  it('"no" to the question: the form stays and closes after "Saved" as ever', async () => {
+    let answer; server.hold = new Promise((r) => { answer = r; });
+    window.confirm.mockReturnValue(false);
+    await fill([['rice', 50]]); await save();
+    await act(async () => props(button('Bills')).onClick());
+    expect(formOpen()).toBe(true);
+    await act(async () => answer()); await wait(); await pause(750);
+    expect(formOpen()).toBe(false);
   });
 });
