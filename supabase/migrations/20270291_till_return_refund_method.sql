@@ -45,7 +45,8 @@
 -- stays out of backups (a file without it would be refused) and is written only by
 -- the function.
 --
--- Before or after 20270253, which changes other lines of till_process_return.
+-- With or without 20270253, which changes other lines of till_process_return. When both go in,
+-- 20270253 goes first: it does not take the body this one leaves. The undos go the other way round.
 -- No signature changes. process_sales_return is not touched.
 -- Undo: supabase/tests/till_return_refund_method_undo.sql
 -- ============================================================================
@@ -55,7 +56,7 @@ BEGIN
   IF to_regclass('public.till_returns') IS NOT NULL THEN
     RAISE EXCEPTION '20270291: till_returns already exists: this migration has run';
   END IF;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'ae5da76ec177e826c1af5091c1d8205d')  -- the second: after 20270253
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'dfd51c3113cccc3e3e058da373b9163e')  -- the second: after 20270253
      OR to_regprocedure('public.till_process_return(jsonb)') IS NULL
      OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public._till_shift_expected(uuid,uuid,numeric)')) IS DISTINCT FROM 'f15e24e2574ad7070a41b5e5ad0f86a0' THEN
     RAISE EXCEPTION '20270291: till_process_return or _till_shift_expected is not the body this was written against; nothing changed';
