@@ -29,6 +29,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/invoices/data/e_invoice.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 
@@ -56,12 +57,19 @@ String _owed(double v) =>
 const kGstHeld =
     'A GST invoice keeps its number, so it cannot be changed or deleted here. '
     'Fixing it needs a credit note, which bookledger cannot make yet.';
-const kIrnHeldExtra =
-    ' It has an e-invoice number (IRN), which is cancelled on the GST portal '
-    'within 24 hours.';
-const kIrnHeld =
-    'This bill has an e-invoice number (IRN), or one is being generated, so it '
-    'cannot be deleted here. An IRN is cancelled on the GST portal within 24 hours.';
+// Until e-invoicing is live the mark in the books came from no portal. The
+// server still refuses these bills (BILL_HAS_IRN), so they stay held.
+const _noEInvoice =
+    '$kEInvoicingNotYet: no e-invoice was made on the GST portal.';
+const kIrnHeldExtra = kEInvoicingLive
+    ? ' It has an e-invoice number (IRN), which is cancelled on the GST portal '
+        'within 24 hours.'
+    : ' It is also marked for an e-invoice (IRN). $_noEInvoice';
+const kIrnHeld = kEInvoicingLive
+    ? 'This bill has an e-invoice number (IRN), or one is being generated, so it '
+        'cannot be deleted here. An IRN is cancelled on the GST portal within 24 hours.'
+    : 'This bill is marked for an e-invoice (IRN), so it cannot be deleted here. '
+        '$_noEInvoice';
 const kEditOnComputer = 'Edit this bill on the computer.';
 const kWaitingHeld =
     'This bill is still on this phone. Send it first, then it can be deleted.';
@@ -89,7 +97,9 @@ String? billRefusalHeading(String? code) => switch (code) {
       // return; this is the safety net for void_sale refusing it.
       'RETURN_HAS_REFUND' => 'It has a refund',
       'BILL_IS_GST_INVOICE' => 'It is a GST invoice',
-      'BILL_HAS_IRN' => 'It has an e-invoice number',
+      'BILL_HAS_IRN' => kEInvoicingLive
+          ? 'It has an e-invoice number'
+          : 'It is marked for an e-invoice',
       'BILL_WAITING' => 'It is still on this phone',
       _ => null,
     };
