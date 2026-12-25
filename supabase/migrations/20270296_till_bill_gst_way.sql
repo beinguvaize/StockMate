@@ -18,7 +18,9 @@
 -- Not changed: the ledger and the P&L still split out the GST by the shop's
 -- setting of today, for this bill as for every other.
 --
--- After 20270295. No signature changes. One transaction.
+-- After 20270295. Before 20270254, which puts a pattern in place of the list of kinds: after it
+-- this file (and 20270291) refuses. Either order with 20270291 and 20270293.
+-- No signature changes. One transaction.
 -- Undo: supabase/tests/till_bill_gst_way_undo.sql
 -- ============================================================================
 DO $patch$
