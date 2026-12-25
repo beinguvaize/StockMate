@@ -48,6 +48,32 @@ fn first_label(dpi: usize) -> ((usize, usize), usize) {
     ((dots(4_700), dots(42_800)), dots(4_000))
 }
 
+/// Does its barcode scan? Only the rows of this label: those below it have the same one.
+fn first_scans(dark: &[u8], width: usize, dpi: usize) -> bool {
+    let (part, rows) = first_label(dpi);
+    let (top, bottom) = (10_700 * dpi / 25_400, 31_900 * dpi / 25_400);
+    scans(&dark[top * width..bottom * width], width, part, FIRST, rows)
+}
+
+/// The page with the second bar of that barcode, one of the thinnest, taken away over the whole label.
+fn one_bar_less(p: &Picture, dpi: usize) -> Picture {
+    let ((left, right), _) = first_label(dpi);
+    let w = p.width as usize;
+    let all = dark(&p.dots);
+    let bars = all.chunks_exact(w).find(|r| scans(r, w, (left, right), FIRST, 1)).unwrap();
+    let from = (left + 1..right).filter(|x| bars[*x] > 127 && bars[x - 1] <= 127).nth(1).unwrap();
+    let to = (from..right).find(|x| bars[*x] <= 127).unwrap();
+    let mut out = p.clone();
+    for y in 10_700 * dpi / 25_400..31_900 * dpi / 25_400 {
+        out.dots[(y * w + from) * 4..(y * w + to) * 4].fill(255);
+    }
+    out
+}
+
+fn half_as_dark(p: &Picture) -> Picture {
+    Picture { dots: p.dots.iter().map(|d| 255 - (255 - d) / 2).collect(), ..*p }
+}
+
 /// How dark each dot is, 0 to 255.
 fn dark(dots: &[u8]) -> Vec<u8> {
     dots.chunks_exact(4).map(|d| 255 - ((u32::from(d[0]) + u32::from(d[1]) + u32::from(d[2])) / 3) as u8).collect()
@@ -84,7 +110,9 @@ fn a_barcode_with_any_bar_missing_does_not_scan() {
     let p = picture(&sheet("A4_65", dpi), 0, dpi);
     let (all, w) = (dark(&p.dots), p.width as usize);
     let (part, rows) = first_label(dpi as usize);
-    assert!(scans(&all, w, part, FIRST, rows));
+    assert!(first_scans(&all, w, 600));
+    assert!(!first_scans(&dark(&one_bar_less(&p, 600).dots), w, 600), "the labels below still have theirs");
+    assert!(!first_scans(&dark(&half_as_dark(&p).dots), w, 600));
     assert!(!scans(&all, w, part, "4006381333948", rows), "another product");
     // a row of the bars
     let is = |row: &[u8]| scans(row, w, part, FIRST, 1);
@@ -200,10 +228,8 @@ mod windows {
         look(&picture(p, page, dpi), dpi)
     }
 
-    /// Does the first barcode of the sheet scan?
-    fn first_scans(m: &Read) -> bool {
-        let (part, rows) = first_label(ITS_DPI);
-        scans(&m.dots.1, m.dots.0, part, FIRST, rows)
+    fn first_reads(m: &Read) -> bool {
+        first_scans(&m.dots.1, m.dots.0, ITS_DPI)
     }
 
     /// The picture with each dot taken from elsewhere in it; None: paper.
@@ -243,7 +269,7 @@ mod windows {
             assert_eq!((p.pages, p.size(0)), (2, Some((210_000, 297_000))));
             for (i, m) in printed(name, 2, dpi, &mut |i, at| picture(&p, i, at)).iter().enumerate() {
                 said.push((format!("right: {name}, page {i}"), worst(&drawn(&p, i, dpi), &m.coarse), true));
-                assert!((name, i) != ("A4_65", 0) || first_scans(m), "the barcode does not scan");
+                assert!((name, i) != ("A4_65", 0) || first_reads(m), "the barcode does not scan");
             }
         }
         let dpi = 600;
@@ -263,25 +289,10 @@ mod windows {
             said.push((format!("wrong: {what}"), worst(&right, &m[0].coarse), false));
         }
         // what `worst` does not see, the bars do: one thin bar less, and ink half as dark
-        let ((left, end), _) = first_label(dpi as usize);
-        let all = dark(&first.dots);
-        let bars = all.chunks_exact(first.width as usize).find(|r| scans(r, first.width as usize, (left, end), FIRST, 1)).unwrap();
-        // the second bar of an EAN-13 is one of the thinnest
-        let from = (left + 1..end).filter(|x| bars[*x] > 127 && bars[x - 1] <= 127).nth(1).unwrap();
-        let to = (from..end).find(|x| bars[*x] <= 127).unwrap();
-        let (top, bottom) = (10_700 * dpi as usize / 25_400, 31_900 * dpi as usize / 25_400);
-        let mut one_less = first.clone();
-        for y in top..bottom {
-            one_less.dots[(y * first.width as usize + from) * 4..(y * first.width as usize + to) * 4].fill(255);
-        }
-        let mut pale = first.clone();
-        for d in &mut pale.dots {
-            *d = 255 - (255 - *d) / 2;
-        }
-        for (k, (what, made)) in [("one thin bar less", one_less), ("half as dark", pale)].iter().enumerate() {
+        for (k, (what, made)) in [("one thin bar less", one_bar_less(&first, dpi as usize)), ("half as dark", half_as_dark(&first))].iter().enumerate() {
             let m = printed(&format!("bars-{k}"), 1, dpi, &mut |_, _| made.clone());
-            println!("bars: {what}: scans {}, worst piece {:.3}", first_scans(&m[0]), worst(&right, &m[0].coarse));
-            assert!(!first_scans(&m[0]), "{what}");
+            println!("bars: {what}: scans {}, worst piece {:.3}", first_reads(&m[0]), worst(&right, &m[0].coarse));
+            assert!(!first_reads(&m[0]), "{what}");
         }
         for (what, at, _) in &said {
             println!("worst piece {at:.3}, limit {LIMIT}: {what}");
