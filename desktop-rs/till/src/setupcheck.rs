@@ -424,6 +424,8 @@ fn looks(shots: Option<&Path>, check: Check) {
     d.h.till.borrow_mut().screen = crate::app::Screen::OpenShift;
     d.key(SK::Return);
     look(&mut d, "19-taken-out-open-shift");
+    let said = (d.s().get_screen(), d.s().get_msg());
+    check("and no new shift, with the reason", said.1 == 96, format!("{said:?}"));
     check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
 }
 

@@ -613,7 +613,7 @@ export global Words {
         if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
         if (code == 95) { return @tr("That came from a barcode scanner. Type the PIN on the keyboard."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
-        if (code == 96) { return arg == "0" ? @tr("This PC was taken out of the shop, so no new bills can be made on it. Call bookledger support.") : @tr("This PC was taken out of the shop, so no new bills can be made on it. {} entries are only on this PC. Do not delete anything. Call bookledger support.", arg); }
+        if (code == 96) { return arg == "0" ? @tr("This PC was taken out of the shop, so no new bills can be made on it. Call bookledger support.") : @tr("This PC was taken out of the shop, so no new bills can be made on it. Entries that are only on this PC: {}. Do not delete anything. Call bookledger support.", arg); }
         if (code == 91) { return @tr("It is sent to the server again."); }
         return "";
     }
