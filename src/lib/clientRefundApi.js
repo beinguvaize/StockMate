@@ -152,11 +152,13 @@ export async function readReturnValue({ tenantId, returnId }, client = supabase)
  */
 export async function readReturnBill({ tenantId, saleId }, client = supabase, rpc = restRpc) {
   try {
-    const [bill, before] = await Promise.all([
-      rpc('sale_gst_way', { p_sale_id: saleId, p_tenant_id: tenantId }),
+    const asked = Promise.resolve(
       client.from('sales_returns').select('items, total_amount').eq('tenant_id', tenantId).eq('sale_id', saleId).is('deleted_at', null),
-    ]);
+    ).catch((error) => ({ error }));
+    const bill = await rpc('sale_gst_way', { p_sale_id: saleId, p_tenant_id: tenantId });
+    // No such function yet: that is the answer, the earlier returns are not waited for.
     if (bill.error?.code === 'PGRST202') return null;
+    const before = await asked;
     const row = bill.error ? null : (bill.data || [])[0];
     if (!row?.way || before.error) {
       console.error('[returns] the bill could not be read:', bill.error || before.error || 'no answer for this bill');
