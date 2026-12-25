@@ -78,15 +78,16 @@ describe('a return: the Rust core gives the server\'s answer', () => {
     expect(seen.refused).toBeGreaterThan(20);
   }, 60000);
 
-  it('the web\'s own refund: the same, or one paisa from a price on half a paisa', () => {
+  it('the web\'s own refund: the same, but for a paisa on 14 (why: below)', () => {
     const n = {};
     for (const c of cases) {
       const r = compareReturn(core, c.sale, c.lines, c.taxMode);
       const k = r.status === 'different' ? r.cls : r.status;
       n[k] = (n[k] || 0) + 1;
     }
-    // The one two paise off: a bill discounted by its whole value. The web puts one
-    // line's share a paisa higher, which moves that line's GST over half a paisa too.
+    // Of the 14, 11 are marked bills whose discount is larger than their goods: the refund is about
+    // 0.00, and the two spread the discount over the lines a paisa apart (one refund by two paise,
+    // the "unexplained" one). The other 3 are figures that end in exactly half a paisa.
     expect(n).toEqual({ same: 4786, 'float-half-paisa': 13, unexplained: 1 });
   }, 60000);
 });
