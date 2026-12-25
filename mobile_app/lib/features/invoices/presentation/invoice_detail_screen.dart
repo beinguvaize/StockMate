@@ -17,6 +17,7 @@ import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
+import 'package:mobile_app/features/invoices/data/convert_customer.dart';
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -572,7 +573,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       ),
                     if (isSale && !hasLinked && waiting)
                       _linkRow('GST invoice', SyncStrings.gstAfterSend),
-                    if (isSale && !hasLinked && !waiting)
+                    if (isSale && !hasLinked && !waiting && !invoice.voided)
                       _linkRow('GST invoice',
                           'Issue a tax invoice for this sale',
                           onTap: () => _convertToInvoice(context, ref)),
@@ -839,6 +840,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
   Future<void> _runConvertRpc(
       BuildContext context, WidgetRef ref, Map<String, String?> form) async {
+    var stays = '';
     try {
       final supabase = Supabase.instance.client;
       final userId = supabase.auth.currentUser?.id;
@@ -850,51 +852,59 @@ class InvoiceDetailScreen extends ConsumerWidget {
         return;
       }
 
-      // Auto-create a clients row when the sale has no linked client (walk-in)
-      // and we now have full GST customer info. Future sales to the same
-      // customer can then link directly. Skip silently on any DB error —
-      // invoice still goes through.
-      String? clientId = invoice.clientId;
-      if ((clientId == null || clientId.isEmpty) &&
-          (form['gstin'] ?? '').isNotEmpty) {
-        try {
-          // tenant_id required — server default points at seed tenant which
-          // RLS hides from this user. id is NOT NULL with no default.
-          final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
-          if (tenantId != null) {
-            final newClientId = newId('CLI');
-            final inserted = await supabase.from('clients').insert({
-              'id':                newClientId,
-              'tenant_id':         tenantId,
-              'name':              form['name'],
-              'phone':             form['phone'],
-              'address':           form['address'],
-              'gst_no':            form['gstin'],
-              'state':             form['placeOfSupply'],
-              'outstanding_balance': 0,
-            }).select('id').maybeSingle();
-            if (inserted != null && inserted['id'] != null) {
-              clientId = inserted['id'] as String;
-            }
+      // A walk-in sale: the client from the GST details just typed comes with
+      // the invoice (convert_customer.dart).
+      final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+      final data = await convertWithCustomer(
+        saleId: invoice.id,
+        clientId: invoice.clientId,
+        name: form['name'] ?? '',
+        gstin: form['gstin'] ?? '',
+        makeId: () => newId('CLI'),
+        look: (id) async {
+          try {
+            final row = await supabase
+                .from('clients').select('deleted_at').eq('id', id).maybeSingle();
+            if (row == null) return ClientRow.absent;
+            return row['deleted_at'] == null ? ClientRow.listed : ClientRow.deleted;
+          } catch (e) {
+            debugPrint('[convert] client not read again: $e');
+            return ClientRow.unknown;
           }
-        } catch (e) {
-          debugPrint('[convert] client auto-create failed (non-fatal): $e');
-        }
-      }
+        },
+        add: (id) async {
+          // tenant_id required: the server default points at the seed tenant,
+          // which RLS hides from this user.
+          if (tenantId == null) throw const PostgrestException(message: 'No shop');
+          await supabase.from('clients').insert({
+            'id':                id,
+            'tenant_id':         tenantId,
+            'name':              form['name'],
+            'phone':             form['phone'],
+            'address':           form['address'],
+            'gst_no':            form['gstin'],
+            'state':             form['placeOfSupply'],
+            'outstanding_balance': 0,
+          });
+        },
+        onLeftBehind: ({required sure}) => stays = sure
+            ? ' ${form['name']} was added to your clients, but is not on a GST invoice. '
+                'Delete them in Clients if you do not need them.'
+            : ' It could not be confirmed whether ${form['name']} was added to your clients. '
+                'Look in Clients.',
+        convert: (clientId) => supabase.rpc('convert_sale_to_invoice', params: {
+          'p_sale_id':         invoice.id,
+          'p_user_id':         userId,
+          'p_client_id':       clientId,
+          'p_client_name':     form['name'] ?? invoice.clientName,
+          'p_gstin':           form['gstin'],
+          'p_address':         form['address'],
+          'p_phone':           form['phone'],
+          'p_place_of_supply': form['placeOfSupply'],
+          'p_due_days':        int.tryParse(form['dueDays'] ?? '30') ?? 30,
+        }),
+      );
 
-      final result = await supabase.rpc('convert_sale_to_invoice', params: {
-        'p_sale_id':         invoice.id,
-        'p_user_id':         userId,
-        'p_client_id':       clientId,
-        'p_client_name':     form['name'] ?? invoice.clientName,
-        'p_gstin':           form['gstin'],
-        'p_address':         form['address'],
-        'p_phone':           form['phone'],
-        'p_place_of_supply': form['placeOfSupply'],
-        'p_due_days':        int.tryParse(form['dueDays'] ?? '30') ?? 30,
-      });
-
-      final data = (result is Map) ? Map<String, dynamic>.from(result) : <String, dynamic>{};
       final number = data['invoice_number']?.toString() ?? 'created';
       final already = data['already_existed'] == true;
 
@@ -917,7 +927,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}')),
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}$stays')),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
