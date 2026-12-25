@@ -66,6 +66,7 @@ pub fn named_press(name: &str) -> Option<(Key, Mods)> {
         "Enter" => (Key::Enter, none),
         "Esc" => (Key::Esc, none),
         "Del" => (Key::Delete, none),
+        "Space" => (Key::Char(" ".into()), none),
         "Plus" => (Key::Char("+".into()), none),
         "Ctrl+P" => (Key::Char("p".into()), ctrl),
         "Ctrl+W" => (Key::Char("w".into()), ctrl),
@@ -655,7 +656,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // bills on this PC (F9)
-    if matches!(t.dialog, Dialog::Bills | Dialog::Void) {
+    if matches!(t.dialog, Dialog::Bills | Dialog::Void | Dialog::Receipt) {
         s.set_b_query(t.b_query.clone().into());
         s.set_b_rows(model(
             t.b_rows
@@ -687,6 +688,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 .collect(),
         ));
         s.set_b_cur(t.b_cur as i32);
+        s.set_b_slip_step(t.b_slip_step);
+        if let Some(bm) = &t.b_slip {
+            s.set_b_slip(slip_parts(t.r_slip_seq, bm));
+            s.set_b_slip_w(bm.w as i32);
+            s.set_b_slip_h(bm.h as i32);
+        }
     }
     if t.dialog == Dialog::Void {
         if let Some(b) = t.b_rows.get(t.b_cur) {
@@ -747,6 +754,11 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_shut(model((0..4).map(|m| t.r_shut(Method::from_index(m)).map_or(0, |w| w as i32)).collect()));
             let total = t.r_total();
             s.set_r_total(f(total));
+            // on the account: first off what the customer owes, the rest is credit
+            let (off, kept) = t.r_account();
+            s.set_r_owed(if off == 0 { 0 } else if kept == 0 { 1 } else { 2 });
+            s.set_r_off(f(off));
+            s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
             // what comes back: lines, and units (a weighed line counts as 1)
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
@@ -758,10 +770,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             let now_cash = t.expected_cash();
             s.set_r_drawer_now(f(now_cash));
             s.set_r_drawer_after(f(if t.r_method == Method::Cash { now_cash - total } else { now_cash }));
-            s.set_r_kick(t.r_will_kick());
+            s.set_r_kick(total > 0 && t.r_will_kick());
             let earlier = t.store.returned_amount(&b.id);
-            let earlier_n = t.r_before.iter().any(|q| *q > 0);
-            s.set_r_before_any(earlier_n);
+            s.set_r_before_any(earlier > 0);
             s.set_r_before_amount(f(earlier));
         }
         if t.dialog == Dialog::ReturnDone {
@@ -782,7 +793,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             });
             s.set_rd_has_slip(t.r_slip.is_some());
             if let Some(bm) = &t.r_slip {
-                s.set_rd_slip(slip_image(t.r_slip_seq, bm));
+                s.set_rd_slip(slip_parts(t.r_slip_seq, bm));
+                s.set_rd_slip_w(bm.w as i32);
+                s.set_rd_slip_h(bm.h as i32);
             }
         }
     }
@@ -832,11 +845,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 }
 
 thread_local! {
-    /// The slip preview as a picture, made once per saved return.
-    static SLIP: RefCell<Option<(u64, slint::Image)>> = const { RefCell::new(None) };
+    /// The slip preview as a picture, made once per slip or receipt.
+    static SLIP: RefCell<Option<(u64, ModelRc<slint::Image>)>> = const { RefCell::new(None) };
 }
 
-/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
 /// The time of day in minutes, and the day beside today: 0 today, 1 yesterday, 2 another day.
 fn moment(at: &Stamp, now: &Stamp) -> (i32, i32, i32, i32) {
     let day = |s: &Stamp| (s.unix - i64::from(s.hour * 3600 + s.minute * 60)).div_euclid(60);
@@ -1046,20 +1058,27 @@ fn backup_state(v: &BackupView) -> i32 {
     }
 }
 
-fn slip_image(seq: u64, bm: &crate::raster::Bitmap) -> slint::Image {
+/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
+/// It is cut into parts of 1,152 rows, one under the other (`SlipPaper`): Slint's software renderer cannot
+/// start further down in a picture than row 4,096 and left the end of a long bill white. 1,152 rows are a
+/// whole number of pixels in both places that show a slip, so no line is seen between two parts.
+fn slip_parts(seq: u64, bm: &crate::raster::Bitmap) -> ModelRc<slint::Image> {
     SLIP.with(|c| {
-        if let Some((s, img)) = c.borrow().as_ref() {
+        if let Some((s, parts)) = c.borrow().as_ref() {
             if *s == seq {
-                return img.clone();
+                return parts.clone();
             }
         }
-        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, bm.h as u32);
-        for (px, on) in buf.make_mut_slice().iter_mut().zip(&bm.px) {
-            *px = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
-        }
-        let img = slint::Image::from_rgb8(buf);
-        *c.borrow_mut() = Some((seq, img.clone()));
-        img
+        let part = |px: &[bool]| {
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, (px.len() / bm.w.max(1)) as u32);
+            for (to, on) in buf.make_mut_slice().iter_mut().zip(px) {
+                *to = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
+            }
+            slint::Image::from_rgb8(buf)
+        };
+        let parts = model(bm.px.chunks(bm.w.max(1) * 1152).map(part).collect());
+        *c.borrow_mut() = Some((seq, parts.clone()));
+        parts
     })
 }
 
@@ -1214,6 +1233,7 @@ impl Ui {
             take_out: st.take_out,
             stopped: st.stopped,
             next_try: st.next_try,
+            returned: st.returned,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
         self.after();
@@ -1294,6 +1314,9 @@ impl Ui {
                     h.take_out(email, password);
                     let v = NetView { take_out: crate::sync::TakeOut::Asking, ..t.net.clone().unwrap_or_default() };
                     t.set_net(v);
+                }
+                if let Some(bill) = t.to_ask.take() {
+                    h.ask_returned(bill);
                 }
                 if std::mem::take(&mut t.wake) {
                     h.wake();

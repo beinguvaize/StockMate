@@ -582,6 +582,29 @@ describe('a collection is one receipt (allocated_to)', () => {
 });
 
 describe('entries of one day', () => {
+  describe('a bill made offline on the phone in the morning, sent after a noon bill', () => {
+    const D = '2026-12-25';
+    const morning = { ...sale('SAL-am', D, 100, 40, 'CREDIT', 'PARTIAL'), created_at: `${D}T11:00:00Z`, sold_at: `${D}T03:30:00Z` };
+    const noon = { ...sale('SAL-pm', D, 200, 0, 'CREDIT', 'UNPAID'), created_at: `${D}T06:30:00Z` };
+    const inv = (s, n) => ({ id: `INV-${s.id}`, client_id: CID, sale_id: s.id, invoice_number: n, invoice_date: D, created_at: s.created_at, grand_total: s.totalAmount, paid_amount: 0, payment_status: 'UNPAID', items: [] });
+    const bills = (rows) => rows.filter((r) => r.debit).map((r) => [r.debit, r.balance]);
+    it.each([
+      ['credit bills with invoices', [noon, morning], [inv(noon, '12'), inv(morning, '11')]],
+      ['credit bills without invoices', [noon, morning], []],
+      ['cash bills not paid', [noon, morning].map((s) => ({ ...s, paidAmount: 0, paymentMethod: 'CASH', paymentStatus: 'UNPAID' })), []],
+    ])('%s: it stands where it was made, and the balance closes the same', (_what, sales, invoices) => {
+      const rows = buildClientStatement({ client, sales, invoices });
+      expect(bills(rows)).toEqual([[100, 100], [200, 300]]);
+      expect(closingBalance(rows)).toBe(300);
+      const without = buildClientStatement({ client, invoices, sales: sales.map(({ sold_at: _t, ...s }) => s) });
+      expect(bills(without)).toEqual([[200, 200], [100, 300]]);
+    });
+    it('an invoice whose bill is not loaded stands by its own time', () => {
+      const rows = buildClientStatement({ client, sales: [noon], invoices: [inv(noon, '12'), inv(morning, '11')] });
+      expect(bills(rows)).toEqual([[200, 200], [100, 300]]);
+    });
+  });
+
   it('are in one order, whatever order a screen read its rows in', () => {
     const C = 'C1';
     const at = (h) => `2026-11-05T${h}:00:00+00:00`;

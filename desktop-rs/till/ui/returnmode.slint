@@ -4,7 +4,7 @@
 // panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
 // slip. Behaviour is in src/app.rs (return mode); this file only draws it.
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, SlipPaper, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
 import { S, Words, RetRow } from "state.slint";
 import { Pane } from "screens.slint";
 
@@ -17,8 +17,17 @@ global RetWords {
     public pure function pay-label(m: int) -> string {
         if (m == 1) { return @tr("Refund by UPI"); }
         if (m == 2) { return @tr("Refund to card"); }
-        if (m == 3) { return @tr("Keep as credit"); }
+        if (m == 3) { return account(); }
         return @tr("Pay out cash");
+    }
+    // the refund on the customer's account (Alt 4), by what they owe
+    public pure function account() -> string {
+        return S.r-owed == 1 ? @tr("Take off dues") : @tr("Keep as credit");
+    }
+    public pure function account-line() -> string {
+        return S.r-owed == 1 ? @tr("{} is taken off what {} owes.", S.r-off, S.r-cust)
+            : S.r-owed == 2 ? @tr("{} is taken off what {} owes, {} is kept as credit.", S.r-off, S.r-cust, S.r-kept)
+            : @tr("{} is kept as credit for {}.", S.r-kept, S.r-cust);
     }
     public pure function units(n: int) -> string {
         return n == 1 ? @tr("1 unit") : @tr("{} units", n);
@@ -58,7 +67,7 @@ component MoneyTile inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            TightText { text: root.method == 3 ? @tr("Keep as credit") : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
+            TightText { text: root.method == 3 ? RetWords.account() : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
             if root.off: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
         }
         VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
@@ -232,7 +241,7 @@ component ReturnLines inherits Pane {
                 }
                 Hint { key: @tr("Ctrl A"); label: @tr("everything left"); }
                 Hint { key: @tr("Alt 1–4"); label: @tr("money back"); }
-                Hint { key: @tr("Enter"); label: @tr("pay out"); }
+                Hint { key: @tr("Enter"); label: S.r-method == 3 ? @tr("save the return") : @tr("pay out"); }
                 Rectangle { horizontal-stretch: 1; }
                 Hint { key: @tr("Esc"); label: @tr("back to bills"); }
             }
@@ -367,7 +376,7 @@ component SlipPane inherits Pane {
             // the paper, 320 px wide; a long slip scrolls (mouse wheel)
             if S.rd-has-slip: slipf := Flickable {
                 property <length> paper-w: 320px;
-                property <length> paper-h: self.paper-w * S.rd-slip.height / max(1, S.rd-slip.width);
+                property <length> paper-h: self.paper-w * S.rd-slip-h / max(1, S.rd-slip-w);
                 content-height: self.paper-h + 48px;
                 Rectangle {
                     x: (parent.width - self.width) / 2;
@@ -378,13 +387,13 @@ component SlipPane inherits Pane {
                     drop-shadow-offset-y: 2px;
                     drop-shadow-blur: 8px;
                     drop-shadow-color: #1114181A;
-                    Image {
+                    SlipPaper {
                         x: 12px;
                         y: 12px;
-                        source: S.rd-slip;
+                        parts: S.rd-slip;
+                        dot: slipf.paper-w / max(1, S.rd-slip-w);
                         width: slipf.paper-w;
                         height: slipf.paper-h;
-                        image-fit: fill;
                     }
                 }
             }
@@ -428,12 +437,13 @@ component DoneRail inherits Pane {
                 padding-right: 16px;
                 alignment: center;
                 spacing: 2px;
-                TightText { text: root.credit ? @tr("Kept as credit") : @tr("Give the customer"); font-weight: 600; font-size: 14px; color: root.credit ? Tok.ink : #fff; }
+                TightText { text: !root.credit ? @tr("Give the customer") : S.r-owed == 1 ? @tr("Taken off what they owe") : S.r-owed == 2 ? @tr("On the customer's account") : @tr("Kept as credit"); font-weight: 600; font-size: 14px; color: root.credit ? Tok.ink : #fff; }
                 NumText { text: S.rd-amount; font-weight: 700; font-size: 38px; color: root.credit ? Tok.ink : #fff; }
                 UiText {
                     text: S.rd-method == 0 ? (S.rd-kicked ? @tr("Cash · drawer is open") : @tr("Cash · from the drawer"))
                         : S.rd-method == 1 ? @tr("By UPI · no cash")
                         : S.rd-method == 2 ? @tr("To the card · no cash")
+                        : S.r-owed == 2 ? @tr("{} off dues, {} as credit. No cash is paid out.", S.r-off, S.r-kept)
                         : @tr("For {}. No cash is paid out.", S.r-cust);
                     font-size: 12.5px;
                     color: root.credit ? Tok.body : #FFFFFFD9;
@@ -518,6 +528,8 @@ export component ReturnConfirmDialog inherits DialogShell {
     title: S.r-method == 0 ? @tr("Pay out {} cash?", S.r-total)
         : S.r-method == 1 ? @tr("Refund {} by UPI?", S.r-total)
         : S.r-method == 2 ? @tr("Refund {} to the card?", S.r-total)
+        : S.r-owed == 1 ? @tr("Take {} off what they owe?", S.r-total)
+        : S.r-owed == 2 ? @tr("Put {} on their account?", S.r-total)
         : @tr("Keep {} as credit?", S.r-total);
     subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
     card-width: 540px;
@@ -536,7 +548,7 @@ export component ReturnConfirmDialog inherits DialogShell {
         strong: S.r-method == 0 ? @tr("{} cash is paid out.", S.r-total)
             : S.r-method == 1 ? @tr("{} is paid back by UPI.", S.r-total)
             : S.r-method == 2 ? @tr("{} is paid back to the card.", S.r-total)
-            : @tr("{} is kept as credit for {}.", S.r-total, S.r-cust);
+            : RetWords.account-line();
         rest: S.r-method == 0 ? (S.r-kick ? @tr("The drawer opens: {} → {}.", S.r-drawer-now, S.r-drawer-after) : @tr("From the drawer: {} → {}.", S.r-drawer-now, S.r-drawer-after))
             : S.r-method == 3 ? @tr("No cash is paid out.")
             : @tr("The drawer stays shut.");
@@ -552,7 +564,7 @@ export component ReturnConfirmDialog inherits DialogShell {
     DialogFooter {
         Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
         Btn {
-            text: S.r-method == 0 ? @tr("Pay out {}", S.r-total) : S.r-method == 3 ? @tr("Keep as credit") : @tr("Refund {}", S.r-total);
+            text: S.r-method == 0 ? @tr("Pay out {}", S.r-total) : S.r-method == 3 ? RetWords.account() : @tr("Refund {}", S.r-total);
             key: @tr("Enter");
             width: (parent.width - 8px) / 2;
             clicked => { S.press("Enter"); }

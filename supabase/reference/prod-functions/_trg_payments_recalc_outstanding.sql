@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public._trg_payments_recalc_outstanding()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 -- collections_are_receipts (20270132)
 DECLARE
