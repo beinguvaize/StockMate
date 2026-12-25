@@ -67,7 +67,11 @@ SELECT o::int AS id, e->>0 AS m, (e->>1)::numeric AS d, (e->>2)::boolean AS f, e
        ('00000000-0000-0000-0000-00000000000' || CASE e->>0 WHEN 'NONE' THEN '1' WHEN 'INCLUSIVE' THEN '2' ELSE '3' END)::uuid AS t
   FROM jsonb_array_elements($j$${input}$j$::jsonb) WITH ORDINALITY x(e, o);
 CREATE TEMP TABLE bp_t AS SELECT DISTINCT t AS tenant_id, m AS tax_mode FROM c_in;
-CREATE TEMP TABLE s_t AS SELECT id::text AS id, t AS tenant_id, d AS discount, f AS gst_after_discount FROM c_in;
+CREATE TEMP TABLE s_t AS SELECT id::text AS id, t AS tenant_id, d AS discount, f AS gst_after_discount,
+       NULL::text AS gst_mode, NULL::numeric AS "totalAmount", bill AS items, 'PICKUP'::text AS delivery_method FROM c_in;
+-- for sale_gst_way (20270295): no way kept, so the shop's; and no total, so no return closes the bill or is capped by it
+CREATE TEMP TABLE t_t AS SELECT tenant_id AS id FROM bp_t;
+CREATE TEMP TABLE r_t (id text, tenant_id uuid, sale_id text, total_amount numeric, deleted_at timestamptz);
 CREATE TEMP TABLE p_t AS SELECT 'p' || g AS id, t.tenant_id, 0::numeric AS "costPrice" FROM generate_series(0, 60) g, bp_t t;
 CREATE TEMP TABLE sbc_t (sale_id text, product_id text, unit_cost numeric, created_at timestamptz, deleted_at timestamptz);
 CREATE TEMP TABLE si_t AS
@@ -88,11 +92,12 @@ DECLARE
   sig text;
   f text;
   n text;
-  names text[] := ARRAY['sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
+  names text[] := ARRAY['sale_order_discount_shares', 'sale_gst_way', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
 BEGIN
-  FOREACH sig IN ARRAY ARRAY['public.sale_order_discount_shares(text)', 'public.write_sales_return_lines(text,uuid,text,jsonb)',
+  FOREACH sig IN ARRAY ARRAY['public.sale_order_discount_shares(text)', 'public.sale_gst_way(text,uuid)', 'public.write_sales_return_lines(text,uuid,text,jsonb)',
     'public.sales_return_refund_total(text,uuid,text,numeric)', 'public.sales_return_gst_amount(text,uuid,text,numeric)',
     'public.client_refund_limit(uuid,text,numeric)'] LOOP
+    CONTINUE WHEN sig LIKE '%.sale_gst_way(%' AND to_regprocedure(sig) IS NULL;
     f := pg_get_functiondef(sig::regprocedure);
     FOREACH n IN ARRAY names || ARRAY['_client_balance'] LOOP f := replace(f, 'public.' || n, 'pg_temp.' || n); END LOOP;
     f := replace(f, 'public.is_global_admin()', 'true');
@@ -101,6 +106,8 @@ BEGIN
     f := replace(f, 'public.sale_batch_consumption', 'pg_temp.sbc_t');
     f := replace(f, 'public.business_profile', 'pg_temp.bp_t');
     f := replace(f, 'public.products', 'pg_temp.p_t');
+    f := replace(f, 'public.tenants', 'pg_temp.t_t');
+    f := replace(f, 'public.sales_returns', 'pg_temp.r_t');
     f := replace(f, 'public.sales', 'pg_temp.s_t');
     IF f ~ 'public\\.(?!current_tenant_id)' THEN RAISE EXCEPTION 'still reads a real table or function: %', sig; END IF;
     EXECUTE f;
@@ -121,7 +128,7 @@ SELECT c.id, c.m, c.t, c.bal, pg_temp.sales_return_refund_total(c.id::text, c.t,
   FROM c_in c;
 SELECT jsonb_build_object(
   'functions', (SELECT jsonb_object_agg(proname, md5(prosrc)) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                 AND proname IN ('sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
+                 AND proname IN ('sale_order_discount_shares', 'sale_gst_way', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
   'refund', (SELECT string_agg(concat_ws(',', round(total * 100)::bigint,
                  round(pg_temp.sales_return_gst_amount(id::text, t, m, total) * 100)::bigint,
                  round(pg_temp.client_refund_limit(t, CASE WHEN bal IS NOT NULL THEN id::text END, total) * 100)::bigint), ';' ORDER BY id) FROM a_t),

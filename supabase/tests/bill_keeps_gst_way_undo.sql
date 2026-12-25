@@ -2,6 +2,9 @@
 -- bills go with the column. Takes nothing else back. Refuses while a function that is not
 -- of 20270295 uses that column or its two functions: undo that one first (20270296's
 -- till_process_sale would refuse every till bill without the column).
+-- Known limit: it looks for the names in small letters, in functions of schema public whose
+-- name is not one of its own five. A function that writes the column in capitals, one in another
+-- schema, or an overload of one of those five is not noticed. None exists (25 Dec 2026).
 DO $patch$
 DECLARE
   v_used text;

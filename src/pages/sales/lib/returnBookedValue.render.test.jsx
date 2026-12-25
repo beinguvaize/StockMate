@@ -7,11 +7,12 @@ import { installMiniDom } from '../../../test/miniDom.js';
  * form showed and sent (an old tab), the page says so, for credit and for money
  * back. The real hook, on a played server.
  */
-const srv = vi.hoisted(() => ({ value: 900, refund: null, fails: false, hangs: false }));
+const srv = vi.hoisted(() => ({ value: 900, refund: null, fails: false, hangs: false, bill: null, asks: 0 }));
 vi.mock('../../../lib/supabase', () => ({ supabase: {}, restRpc: vi.fn() }));
 vi.mock('../../../lib/clientRefundApi', async (real) => ({
   ...(await real()),
   readCanRefund: async () => true,
+  readReturnBill: async ({ saleId }) => { await srv.bill; return { way: 'INCLUSIVE', paid: 10, back: new Map(), returned: 0, asked: saleId, n: srv.asks += 1 }; },
   readReturnRefunds: async () => ({ rows: [] }),
   readRefundOfReturn: async () => (srv.hangs ? new Promise(() => {}) : { refund: srv.refund }),
   readReturnValue: async () => (srv.hangs ? new Promise(() => {}) : srv.fails ? { error: new Error('no answer') } : { value: srv.value }),
@@ -27,7 +28,7 @@ beforeEach(async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = await import('react-dom/client');
   const { default: useReturnRefunds } = await import('./useReturnRefunds');
-  Object.assign(srv, { value: 900, refund: null, fails: false, hangs: false });
+  Object.assign(srv, { value: 900, refund: null, fails: false, hangs: false, bill: null, asks: 0 });
   notes = [];
   errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const Page = () => {
@@ -67,6 +68,25 @@ describe('a return booked at another value than the form showed', () => {
     srv.value = 1000;
     await save({ client_id: 'C1' });
     expect(notes).toEqual([['success', 'Return processed, stock restored.']]);
+  });
+  it('the form is given what the server knows of the opened bill, and of no other', async () => {
+    expect(seen.flow.formProps.known).toBeNull();
+    await act(async () => seen.flow.openReturn({ id: 'S1', items: [] }));
+    expect(seen.flow.formProps.known).toMatchObject({ way: 'INCLUSIVE', asked: 'S1' });
+    await act(async () => seen.flow.openReturn(null));
+    expect(seen.flow.formProps.known).toBeNull();
+  });
+  it('until the bill is answered for, at every opening, the form is told that its figure is not sure', async () => {
+    let answer;
+    for (const n of [1, 2]) {
+      srv.bill = new Promise((r) => { answer = r; });
+      await act(async () => seen.flow.openReturn({ id: 'S1', items: [] }));
+      expect(seen.flow.formProps.known).toMatchObject({ way: null, unsure: 'asking' });
+      await act(async () => answer());
+      expect(seen.flow.formProps.known).toMatchObject({ way: 'INCLUSIVE', n });
+      expect(seen.flow.formProps.known.unsure).toBeUndefined();
+      await act(async () => seen.flow.openReturn(null));
+    }
   });
   it('the value could not be read back: said and logged', async () => {
     srv.fails = true;
