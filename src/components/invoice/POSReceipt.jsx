@@ -73,7 +73,10 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   const pwMM = s.paper_width === '58' ? 58 : 80;
   const pwPx = s.paper_width === '58' ? 219 : 302;
 
+  // The receipt window's own print rules: they hide everything but that window, so a
+  // receipt shown inline must not bring them.
   useEffect(() => {
+    if (bare) return undefined;
     const style = document.createElement('style');
     style.id = 'pos-receipt-print-css';
     style.textContent = `
@@ -101,7 +104,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
     `;
     document.head.appendChild(style);
     return () => { const el = document.getElementById('pos-receipt-print-css'); if (el) el.remove(); };
-  }, [pwMM]);
+  }, [pwMM, bare]);
 
   if (!invoice) return null;
 
