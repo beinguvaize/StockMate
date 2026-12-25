@@ -8,14 +8,14 @@
 use crate::autobackup::Plan;
 use crate::backup::BackupFail;
 use crate::backups::BackupView;
-use crate::bill::{accepts_qty_typing, format_qty, parse_qty, refund_share, Bill, Line, MILLI, TaxMode};
+use crate::bill::{accepts_qty_typing, format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
 use crate::secure::OpenFail;
 use crate::printer::{Mode, Pin, Settings as PrintSettings, Target};
 use crate::receipt::Paper;
 use crate::spool::{Spool, Status as PrintStatus};
-use crate::store::{first_refund, left_to_return, over_limit, refund_shut, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, Shut, StoreError, TillStore};
+use crate::store::{first_refund, left_to_return, over_limit, refund_shut, Cashier, Elsewhere, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, Shut, StoreError, TillStore};
 use std::rc::Rc;
 
 #[path = "people.rs"]
@@ -268,6 +268,10 @@ pub enum Msg {
     /// The shop's GST way has changed, and no bill is open.
     GstChanged = 100,
     CancelAgain = 101,
+    /// The server has not said yet what came back elsewhere.
+    AskingShop = 102,
+    /// The bill was edited on the web: its lines there are not those of this PC.
+    BillEdited = 103,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -523,6 +527,7 @@ pub struct NetView {
     pub stopped: String,
     /// When it tries again by itself. None: nothing failed.
     pub next_try: Option<std::time::Instant>,
+    pub returned: Option<crate::returned::Returned>,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -639,6 +644,13 @@ pub struct Till {
     pub r_slip_seq: u64,
     /// The drawer was told to open when the return was saved.
     pub r_kicked: bool,
+    /// What the bill's customer owed when the return was started (the server's last word on it).
+    pub r_owed: i64,
+    /// The bill to ask the server about, for the UI to hand on, and until when an answer is waited for.
+    pub to_ask: Option<String>,
+    r_ask: Option<std::time::Instant>,
+    /// What came back on this bill elsewhere, by the server's product id.
+    r_others: Elsewhere,
     ts: Option<crate::raster::Typesetter>,
 
     // device and connection demo states (F11 / Shift+F11, demo keys only)
@@ -822,6 +834,10 @@ impl Till {
             r_slip: None,
             r_slip_seq: 0,
             r_kicked: false,
+            r_owed: 0,
+            to_ask: None,
+            r_ask: None,
+            r_others: Elsewhere::default(),
             ts: None,
             demo_keys: cfg!(debug_assertions),
             sync_demo: SyncDemo::Synced,
@@ -1208,6 +1224,7 @@ impl Till {
         self.follow_sign_in(seen);
         self.follow_setup();
         self.look_at_gst();
+        self.look_at_returned();
     }
 
     /// The setup asks for a password that nobody can check: the network thread did not start.
@@ -3031,6 +3048,10 @@ impl Till {
             self.set_msg(Msg::BillIsVoid, "");
             return;
         }
+        if self.store.file().is_some_and(|f| crate::returned::edited_in_copy(f, &b.id)) {
+            self.set_msg(Msg::BillEdited, "");
+            return;
+        }
         let n = b.bill.lines.len();
         let mut before = self.store.returned_qty(&b.id);
         before.resize(n, 0);
@@ -3045,9 +3066,50 @@ impl Till {
         self.r_cur = left.iter().position(|l| *l > 0).unwrap_or(0);
         self.r_fresh = true;
         self.r_method = first_refund(b.bill.customer_id.is_some());
+        self.r_owed = b.bill.customer_id.and_then(|id| self.store.customer(id)).map_or(0, |c| c.owes.max(0));
+        self.r_others = Elsewhere::default();
+        self.r_ask = None;
+        if self.net.as_ref().is_some_and(|n| n.online && n.linked && n.phase == crate::sync::Phase::Linked) {
+            self.to_ask = Some(b.id.clone());
+            self.r_ask = Some(std::time::Instant::now() + crate::returned::WAIT);
+            self.net.iter_mut().for_each(|n| n.returned = None);
+        }
         self.r_bill = Some(b);
         self.dialog = Dialog::Return;
         self.clear_msg();
+    }
+
+    /// The server has said what came back elsewhere on the bill that is being returned.
+    fn look_at_returned(&mut self) {
+        // not handed on yet: what is there answers an earlier question
+        if self.r_ask.is_none() || self.to_ask.is_some() || !matches!(self.dialog, Dialog::Return | Dialog::ReturnConfirm) {
+            return;
+        }
+        let Some(a) = self.net.as_ref().and_then(|n| n.returned.clone()) else { return };
+        let Some(b) = self.r_bill.clone().filter(|b| b.id == a.bill_id) else { return };
+        self.r_ask = None;
+        if self.msg.0 == Msg::AskingShop {
+            self.clear_msg();
+        }
+        self.r_others = a.others.unwrap_or_default();
+        self.read_returned(&b);
+        if let Some((i, _)) = self.r_over() {
+            // asked for already, or typed: the red line says it, and nothing has been paid yet
+            (self.r_cur, self.r_fresh) = (i, true);
+            self.dialog = Dialog::Return;
+        }
+        if self.r_others.edited {
+            self.dialog = Dialog::Return;
+            self.set_msg(Msg::BillEdited, "");
+        } else if self.r_left().iter().all(|l| *l == 0) {
+            self.set_msg(Msg::AllReturned, "");
+        }
+    }
+
+    /// What is back already: this PC's returns and those it was told of.
+    fn read_returned(&mut self, b: &SavedBill) {
+        self.r_before = self.store.returned_with(&b.id, &self.r_others.goods);
+        self.r_before.resize(b.bill.lines.len(), 0);
     }
 
     /// Typed return quantity per line (thousandths; 0 where blank or not valid).
@@ -3075,24 +3137,27 @@ impl Till {
     /// asking for more than is left: nothing is paid for it).
     pub fn r_refunds(&self) -> Vec<i64> {
         let Some(b) = &self.r_bill else { return vec![] };
-        let nets = b.bill.line_nets();
-        let want = self.r_values();
-        let left = self.r_left();
-        b.bill
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, l)| if want[i] > left[i] { 0 } else { refund_share(nets[i], l.qty, self.r_before[i], want[i]) })
-            .collect()
+        let want: Vec<i64> = self.r_values().iter().zip(self.r_left()).map(|(want, left)| if *want > left { 0 } else { *want }).collect();
+        self.store.refund_of(b, &want, &self.r_others)
     }
 
     pub fn r_total(&self) -> i64 {
         self.r_refunds().iter().sum()
     }
 
+    /// The refund on the customer's account: (off what they owe, kept as credit).
+    pub fn r_account(&self) -> (i64, i64) {
+        let given = match (&self.dialog, &self.last_return) {
+            (Dialog::ReturnDone, Some(r)) => r.amount,
+            _ => self.r_total(),
+        };
+        let off = given.min(self.r_owed);
+        (off, given - off)
+    }
+
     /// Pay out is allowed: something typed, every line within what is left.
     pub fn r_can_pay(&self) -> bool {
-        self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
+        !self.r_others.edited && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
     }
 
     /// The drawer opens when this return is saved (cash out, a printer with the drawer).
@@ -3209,6 +3274,10 @@ impl Till {
     /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
     fn ask_pay_out(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
+        if self.r_others.edited {
+            self.set_msg(Msg::BillEdited, "");
+            return;
+        }
         for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
             if !s.is_empty() && parse_qty(s, l.loose).is_none() {
                 self.r_cur = i;
@@ -3224,6 +3293,10 @@ impl Till {
         }
         if !self.r_can_pay() {
             self.set_msg(Msg::NothingToReturn, "");
+            return;
+        }
+        if self.r_ask.is_some_and(|until| std::time::Instant::now() < until) {
+            self.set_msg(Msg::AskingShop, "");
             return;
         }
         self.clear_msg();
@@ -3250,7 +3323,7 @@ impl Till {
         }
         let now = self.clock.now();
         let qty = self.r_values();
-        match self.store.save_return(now, &b.id, &qty, self.r_method) {
+        match self.store.save_return_with(now, &b.id, &qty, self.r_method, &self.r_others) {
             Ok(r) => {
                 // the drawer opens on the pay-out key, like a cash sale; the slip prints
                 // only when asked (Ctrl P)
@@ -3266,8 +3339,7 @@ impl Till {
             }
             Err(StoreError::TooMuch(i, _)) => {
                 // this PC's records moved under the screen: read them again, show the red line
-                self.r_before = self.store.returned_qty(&b.id);
-                self.r_before.resize(b.bill.lines.len(), 0);
+                self.read_returned(&b);
                 self.r_cur = i;
                 self.r_fresh = true;
                 self.dialog = Dialog::Return;
@@ -3652,6 +3724,9 @@ pub fn split_qty_prefix(s: &str) -> (i64, &str) {
 #[cfg(test)]
 #[path = "gst_tests.rs"]
 mod gst_tests;
+#[cfg(test)]
+#[path = "return_tests.rs"]
+mod return_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4292,6 +4367,11 @@ mod tests {
         assert_eq!(t.last_return.as_ref().map(|r| r.method), Some(Method::Credit));
         assert!(!t.r_kicked);
         assert_eq!(t.expected_cash(), before, "no cash left the drawer");
+        // in words: off what they owe first (4,600 came back), and still so on the page after
+        for (owed, said) in [(0, (0, 4_600)), (4_600, (4_600, 0)), (100_000, (4_600, 0)), (1_000, (1_000, 3_600))] {
+            t.r_owed = owed;
+            assert_eq!(t.r_account(), said, "{owed}");
+        }
     }
 
     #[test]
