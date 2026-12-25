@@ -118,14 +118,23 @@ export function parseItems(v) {
   return [];
 }
 
+/** When a row was made: a bill's own time (sold_at, a bill made offline on the phone), else when the server got it. */
+const madeAt = (r) => r?.sold_at || r?.created_at || '';
+
 /**
- * By the time a row was saved, then its id. Each screen reads its rows in an order
+ * By the time a row was made, then its id. Each screen reads its rows in an order
  * of its own; entries of one day follow this one, so every statement of a customer
  * lists them alike.
  */
-export const oldestFirst = (rows) => {
-  const key = (r) => `${r?.created_at || ''} ${r?.id ?? ''}`;
+export const oldestFirst = (rows, at = madeAt) => {
+  const key = (r) => `${at(r)} ${r?.id ?? ''}`;
   return [...(rows || [])].sort((a, b) => { const x = key(a); const y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
+};
+
+/** Invoices by when their bill was made: the server makes the invoice when the bill reaches it. */
+export const oldestInvoicesFirst = (invoices, sales) => {
+  const billAt = new Map((sales || []).map((s) => [String(s.id), madeAt(s)]));
+  return oldestFirst(invoices, (i) => billAt.get(String(i?.sale_id)) || madeAt(i));
 };
 
 /**
@@ -137,7 +146,7 @@ export const oldestFirst = (rows) => {
 export function buildClientStatement({ client, includeSettled = false, ...read } = {}) {
   if (!client) return [];
   const sales = oldestFirst(read.sales);
-  const allInvoices = oldestFirst(read.invoices);
+  const allInvoices = oldestInvoicesFirst(read.invoices, sales);
   const paymentHistory = oldestFirst(read.paymentHistory);
   const saleReceipts = oldestFirst(read.saleReceipts);
   const salesReturns = oldestFirst(read.salesReturns);
