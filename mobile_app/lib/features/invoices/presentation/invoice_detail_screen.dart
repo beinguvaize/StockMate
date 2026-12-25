@@ -16,6 +16,7 @@ import 'package:mobile_app/core/design/bl_row_menu.dart' show blKebabIcon;
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
+import 'package:mobile_app/features/invoices/data/e_invoice.dart';
 import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
 import 'package:mobile_app/features/invoices/data/convert_customer.dart';
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
@@ -234,9 +235,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
       'FAILED' => 'Failed. Retry available',
       _ => 'Not generated',
     };
-    final irnCanRun = irnStatus == 'NONE' ||
-        irnStatus == 'FAILED' ||
-        irnStatus == 'NOT_APPLICABLE';
+    final irnCanRun = kEInvoicingLive &&
+        (irnStatus == 'NONE' ||
+            irnStatus == 'FAILED' ||
+            irnStatus == 'NOT_APPLICABLE');
 
     final canReturn = invoice.items != null && invoice.items!.isNotEmpty;
 
@@ -562,7 +564,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     if (isInv)
                       _linkRow(
                         'E-invoice IRN',
-                        invoice.ackNo != null
+                        !kEInvoicingLive
+                            ? kEInvoicingNotYet
+                            : invoice.ackNo != null
                             ? '$irnLine\nAck: ${invoice.ackNo} · ${invoice.ackDate ?? ''}'
                             : irnLine,
                         onTap:
