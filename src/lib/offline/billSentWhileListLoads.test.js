@@ -9,8 +9,14 @@ import { installMiniDom } from '../../test/miniDom.js';
 const T = '3d666d92-f5b4-44c3-a811-270557ad2fc6';
 const row = (id, h) => ({ id, tenant_id: T, created_at: `2026-12-10T0${h}:00:00Z`, updated_at: `2026-12-10T0${h}:00:00Z`, deleted_at: null, items: [], shopId: null, totalAmount: 50 });
 const OLD = [row('S2', 2), row('S1', 1)];
-let M; let answers; let store;
-const tick = () => new Promise((r) => setTimeout(r, 15));
+let M; let answers; let store; let shown;
+// The server's answer, and the list once it is on screen.
+const answer = async (rows) => {
+  const before = shown;
+  await vi.waitFor(() => expect(answers.sales).toBeTruthy());
+  answers.sales(rows); answers.sales = null;
+  await vi.waitFor(() => expect(shown).toBe(before + 1));
+};
 
 beforeEach(async () => {
   installMiniDom();
@@ -20,11 +26,11 @@ beforeEach(async () => {
   M = { outbox: await import('./outbox.js'), cache: await import('./cache.js'), hook: await import('./hookAdapter.js'), store: await import('../salesStore.js') };
   M.outbox.setActiveOwner(T); await M.outbox.clearOps();
   await M.cache.putRecords('sales', OLD);
-  answers = {};
+  answers = {}; shown = 0;
   store = M.store.createSalesStore({
     client: {}, tenantId: T, electron: true, today: () => '2026-12-10',
     readCacheThenRevalidate: (table, _q, onRefresh) => M.hook.readCacheThenRevalidate(
-      table, () => new Promise((ok) => { answers[table] = (data) => ok({ data, error: null }); }), onRefresh),
+      table, () => new Promise((ok) => { answers[table] = (data) => ok({ data, error: null }); }), (rows) => { onRefresh(rows); if (table === 'sales') shown += 1; }),
   });
   store.subscribe(() => {});
 });
@@ -42,22 +48,22 @@ describe('a bill sent while the list is still loading', () => {
   it('stays on the list when the answer does not have it yet', async () => {
     await store.loadAll();
     await ring(); await sent();
-    answers.sales(OLD); await tick();
+    await answer(OLD);
     expect(ids()).toEqual(['S3', 'S2', 'S1']);
     expect(await M.outbox.allOps()).toEqual([]);
   });
   it('still waiting: as before, once', async () => {
     await store.loadAll();
     await ring();
-    answers.sales(OLD); await tick();
+    await answer(OLD);
     expect(ids()).toEqual(['S3', 'S2', 'S1']);
   });
   it('a later full read decides again', async () => {
     await store.loadAll();
     await ring(); await sent();
-    answers.sales(OLD); await tick();
+    await answer(OLD);
     await store.loadAll();
-    answers.sales(OLD); await tick();
+    await answer(OLD);
     expect(ids()).toEqual(['S2', 'S1']);
   });
 });
