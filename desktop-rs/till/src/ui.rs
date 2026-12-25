@@ -545,6 +545,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_p_got((got as f32 / whole).clamp(0.0, 1.0));
         s.set_p_now((take.max(0) as f32 / whole).clamp(0.0, 1.0));
         match t.p_result() {
+            PayResult::Nothing => s.set_p_state(3),
             PayResult::NoChange => {
                 s.set_p_state(0);
                 s.set_p_change(f(0));
