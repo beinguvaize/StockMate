@@ -577,9 +577,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     return {
       now, record, total: after.total, paid, owed: Math.round((after.total - paid) * 100) / 100,
       unsure: before.length - [...kept.values()].filter(k => k.state === 'saved').length,
-      // Less paid than the cash items left cost: they go as credit, and the
-      // server keeps cash and credit items on separate bills.
-      apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type)),
+      // Less paid than the cash items left cost: all of them go as credit, and
+      // the server keeps cash and credit items on separate bills.
+      apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type))
+        ? { items: fresh.length, ...billMoney(fresh) } : null,
       tooLow: paidTyped >= 0 && paidTyped < billMoney(before).paid - 0.005 ? billMoney(before).paid : 0,
     };
   })();
@@ -934,7 +935,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
               {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
               {!parts.tooLow && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
-              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>An item that is not fully paid is saved as credit, and shows on the Purchases list as a bill of its own.</p>}
+              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved as a separate credit bill: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}, owed {inr(parts.apart.owed)}.</p>}
             </div>
           )}
 
