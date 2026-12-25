@@ -49,7 +49,7 @@ export component StepBar inherits Rectangle {
         StepLine { n: 4; text: @tr("Receipt printer"); later: !S.printer-set; }
         StepLine { n: 5; text: @tr("Backup place"); later: !S.bk-chosen; }
         Rectangle { vertical-stretch: 1; }
-        UiText { text: @tr("If you close the till now, it comes back at this step."); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+        if !(S.screen == 10 && S.to-page == 5): UiText { text: @tr("If you close the till now, it comes back at this step."); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
     }
 }
 

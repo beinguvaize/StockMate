@@ -574,6 +574,7 @@ pub fn selftest() -> i32 {
     backup_flow(&mut c);
     people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
     let ms = t0.elapsed().as_millis();
@@ -1223,6 +1224,12 @@ pub fn shots(dir: PathBuf) -> i32 {
         }
     });
     crate::setupcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
+    crate::synclook::looks(Some(&dir), &mut |name, ok, why| {
         if !ok {
             println!("FAIL {name}  {why}");
             bad = 1;

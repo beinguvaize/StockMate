@@ -75,7 +75,7 @@ fn the_owner_takes_it_out_and_it_can_be_linked_again() {
     let requests = pc.m.with(|s| s.requests);
     h.wake();
     h.read_now();
-    h.retry_refused();
+    h.retry_refused(None);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(pc.m.with(|s| s.requests), requests, "nothing goes on after it");
     h.stop();
@@ -135,7 +135,6 @@ fn a_no_changes_nothing() {
 fn another_shops_owner_is_told_so() {
     let _alone = crate::alone();
     let (pc, h) = Pc::new("other");
-    pc.m.with(|s| s.move_user(OTHER_EMAIL, mock::OTHER_TENANT));
     h.take_out(OTHER_EMAIL.into(), PASSWORD.into());
     assert_eq!(ended(&h), TakeOut::No(NotOut::OtherShop));
     assert_eq!((pc.far(), pc.calls()), (None, 0));

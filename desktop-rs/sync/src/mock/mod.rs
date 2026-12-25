@@ -441,6 +441,11 @@ impl State {
 
     /// A bill with `n` lines, as other clients make them. Writing it again throws the old lines
     /// away without a trace, as the server does.
+    /// The next `till_unregister` gets a 503 and is not done.
+    pub fn unregister_busy(&mut self) {
+        self.unregister_script.push_back((503, json!({"message": "upstream"})));
+    }
+
     /// `till_unregister` (20270268).
     fn unregister(&mut self, user: &str, token: &str, b: &Value) -> (u16, Value) {
         self.unregister_calls += 1;
@@ -498,6 +503,11 @@ impl State {
     /// A bill number some other till already used (for BILL_NO_TAKEN).
     pub fn take_bill_no(&mut self, no: &str) {
         self.bill_nos.insert(no.to_string(), format!("other-{no}"));
+    }
+
+    /// The other till's bill is gone again.
+    pub fn free_bill_no(&mut self, no: &str) {
+        self.bill_nos.remove(no);
     }
 
     fn refuse(&mut self, kind: &str, id: &str, code: &str, msg: &str) -> (u16, Value) {

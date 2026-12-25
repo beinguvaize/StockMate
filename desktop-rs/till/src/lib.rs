@@ -24,6 +24,7 @@ pub mod ui;
 pub mod drive;
 pub mod fitcheck;
 pub mod setupcheck;
+pub mod synclook;
 pub mod receipt;
 pub mod preview;
 pub mod motion;

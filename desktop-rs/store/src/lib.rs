@@ -23,6 +23,7 @@ pub mod lastbill;
 pub mod removal;
 pub mod secret;
 pub mod secure;
+pub mod sending;
 pub mod staff;
 pub mod store;
 mod turn;

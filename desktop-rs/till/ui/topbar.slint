@@ -186,6 +186,8 @@ export component TopBar inherits Rectangle {
                 // amber-soft / amber-text + amber dot; busy (sending, checking) = amber-soft /
                 // amber-text with a turning-arrows mark; needs owner = red-soft / red-text + dot.
                 sync := Rectangle {
+                    // a PC that was never linked, and cannot be now: no green sign
+                    visible: !S.si-dead;
                     property <bool> quiet: S.sync-state == 0;
                     property <bool> bad: S.sync-state == 4;
                     property <bool> busy: S.sync-state == 2 || S.sync-state == 3;
@@ -198,6 +200,7 @@ export component TopBar inherits Rectangle {
                     // all sent: a green wash that settles to quiet (Rust holds S.sync-done 400 ms)
                     property <float> done-a: S.sync-done ? 1 : 0;
                     animate done-a { duration: S.sync-done ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+                    TouchArea { enabled: S.sync-to; clicked => { S.pick("sync", 0); } mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; }
                     if self.done-a > 0: Rectangle { border-radius: parent.border-radius; background: Tok.green-soft; opacity: sync.done-a; }
                     // sending: a turning arc (rotation is not drawn by the software renderer, so
                     // the arc's end points are computed). Reads the animation clock only while
@@ -227,7 +230,7 @@ export component TopBar inherits Rectangle {
                             }
                         }
                         Text {
-                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("Nothing waiting to send"))
+                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("No bills waiting to send"))
                                 : S.sync-state == 1 ? @tr("{n} bill waiting to send" | "{n} bills waiting to send" % S.sync-waiting)
                                 : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
                                 : S.sync-state == 3 ? @tr("Checking · {} waiting", S.sync-waiting)
