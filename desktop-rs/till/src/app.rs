@@ -274,6 +274,8 @@ pub enum Msg {
     AskingShop = 102,
     /// The bill was edited on the web: its lines there are not those of this PC.
     BillEdited = 103,
+    /// A bill is on this PC without its lines. arg = its number.
+    ItemsUnreadable = 106,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -648,6 +650,10 @@ pub struct Till {
     /// and how far Up and Down have moved it.
     pub b_slip: Option<crate::raster::Bitmap>,
     pub b_slip_step: i32,
+    /// When the last key came at the list of bills or at a receipt (`key_time`).
+    b_key: Option<std::time::Duration>,
+    /// A space closed the receipt: what follows it at a scanner's speed is the rest of a code.
+    b_rest: bool,
     /// The drawer was told to open when the return was saved.
     pub r_kicked: bool,
     /// What the bill's customer owed when the return was started (the server's last word on it).
@@ -841,6 +847,8 @@ impl Till {
             r_slip_seq: 0,
             b_slip: None,
             b_slip_step: 0,
+            b_key: None,
+            b_rest: false,
             r_kicked: false,
             r_owed: 0,
             to_ask: None,
@@ -1321,9 +1329,16 @@ impl Till {
         let had_toast = self.toast.is_some();
         self.hide_toast();
         // only to look at: before every other key, so that none prints, saves or sends
-        if self.dialog == Dialog::Receipt && self.screen == Screen::Billing {
-            self.key_receipt(k);
-            return true;
+        if matches!(self.dialog, Dialog::Bills | Dialog::Receipt) && self.screen == Screen::Billing {
+            let burst = self.same_burst();
+            if self.dialog == Dialog::Receipt {
+                self.key_receipt(k, burst);
+                return true;
+            }
+            self.b_rest &= burst;
+            if self.b_rest {
+                return true;
+            }
         }
         // Demo keys (debug builds, --demo-keys, --shots only), anywhere.
         if k == Key::F(11) && self.demo_keys {
@@ -2963,6 +2978,10 @@ impl Till {
             self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number));
             return;
         };
+        if items_missing(&r) {
+            self.show_toast(Toast::Msg(Msg::ItemsUnreadable, number));
+            return;
+        }
         self.b_slip = Some(self.picture(&r));
         self.r_slip_seq = next_picture();
         self.b_slip_step = 0;
@@ -2970,12 +2989,23 @@ impl Till {
         self.clear_msg();
     }
 
-    fn key_receipt(&mut self, k: Key) {
+    /// Did this key follow the one before it as fast as a scanner sends them? Only the real till knows.
+    fn same_burst(&mut self) -> bool {
+        let now = self.key_time.as_ref().map(|t| t());
+        let before = std::mem::replace(&mut self.b_key, now);
+        now.zip(before).is_some_and(|(n, b)| n.saturating_sub(b) < people::RUN)
+    }
+
+    /// `burst`: the key is part of a scanned code, and a space in it closes nothing.
+    fn key_receipt(&mut self, k: Key, burst: bool) {
         match k {
             Key::Up => self.b_slip_step -= 1,
             Key::Down => self.b_slip_step += 1,
             Key::Esc => self.close_receipt(),
-            Key::Char(ref c) if c == " " => self.close_receipt(),
+            Key::Char(ref c) if c == " " && !burst => {
+                self.close_receipt();
+                self.b_rest = true;
+            }
             _ => {}
         }
     }
@@ -3530,6 +3560,7 @@ impl Till {
             return;
         }
         match self.store.bill_receipt(bill_id) {
+            Some(r) if items_missing(&r) => self.show_toast(Toast::Msg(Msg::ItemsUnreadable, r.number)),
             Some(r) => {
                 let n = r.number.clone();
                 self.spool.print(r);
@@ -3774,6 +3805,13 @@ pub fn split_qty_prefix(s: &str) -> (i64, &str) {
         }
     }
     (MILLI, s)
+}
+
+/// The bill is there and its lines, or some of them, are not: a paper with the total and without the items would
+/// look like the bill. (Each line's amount is rounded, their sum once more.)
+fn items_missing(r: &crate::receipt::Receipt) -> bool {
+    let sum: i64 = r.lines.iter().map(|l| l.amount).sum();
+    r.lines.is_empty() || (sum - r.gross).abs() > r.lines.len() as i64
 }
 
 /// One number for each picture in the whole program: the screen keeps the last picture by it,

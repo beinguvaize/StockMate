@@ -690,7 +690,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_b_cur(t.b_cur as i32);
         s.set_b_slip_step(t.b_slip_step);
         if let Some(bm) = &t.b_slip {
-            s.set_b_slip(slip_image(t.r_slip_seq, bm));
+            s.set_b_slip(slip_parts(t.r_slip_seq, bm));
+            s.set_b_slip_w(bm.w as i32);
+            s.set_b_slip_h(bm.h as i32);
         }
     }
     if t.dialog == Dialog::Void {
@@ -791,7 +793,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             });
             s.set_rd_has_slip(t.r_slip.is_some());
             if let Some(bm) = &t.r_slip {
-                s.set_rd_slip(slip_image(t.r_slip_seq, bm));
+                s.set_rd_slip(slip_parts(t.r_slip_seq, bm));
+                s.set_rd_slip_w(bm.w as i32);
+                s.set_rd_slip_h(bm.h as i32);
             }
         }
     }
@@ -842,10 +846,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 
 thread_local! {
     /// The slip preview as a picture, made once per slip or receipt.
-    static SLIP: RefCell<Option<(u64, slint::Image)>> = const { RefCell::new(None) };
+    static SLIP: RefCell<Option<(u64, ModelRc<slint::Image>)>> = const { RefCell::new(None) };
 }
 
-/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
 /// The time of day in minutes, and the day beside today: 0 today, 1 yesterday, 2 another day.
 fn moment(at: &Stamp, now: &Stamp) -> (i32, i32, i32, i32) {
     let day = |s: &Stamp| (s.unix - i64::from(s.hour * 3600 + s.minute * 60)).div_euclid(60);
@@ -1055,20 +1058,27 @@ fn backup_state(v: &BackupView) -> i32 {
     }
 }
 
-fn slip_image(seq: u64, bm: &crate::raster::Bitmap) -> slint::Image {
+/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
+/// It is cut into parts of 1,152 rows, one under the other (`SlipPaper`): Slint's software renderer cannot
+/// start further down in a picture than row 4,096 and left the end of a long bill white. 1,152 rows are a
+/// whole number of pixels in both places that show a slip, so no line is seen between two parts.
+fn slip_parts(seq: u64, bm: &crate::raster::Bitmap) -> ModelRc<slint::Image> {
     SLIP.with(|c| {
-        if let Some((s, img)) = c.borrow().as_ref() {
+        if let Some((s, parts)) = c.borrow().as_ref() {
             if *s == seq {
-                return img.clone();
+                return parts.clone();
             }
         }
-        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, bm.h as u32);
-        for (px, on) in buf.make_mut_slice().iter_mut().zip(&bm.px) {
-            *px = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
-        }
-        let img = slint::Image::from_rgb8(buf);
-        *c.borrow_mut() = Some((seq, img.clone()));
-        img
+        let part = |px: &[bool]| {
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, (px.len() / bm.w.max(1)) as u32);
+            for (to, on) in buf.make_mut_slice().iter_mut().zip(px) {
+                *to = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
+            }
+            slint::Image::from_rgb8(buf)
+        };
+        let parts = model(bm.px.chunks(bm.w.max(1) * 1152).map(part).collect());
+        *c.borrow_mut() = Some((seq, parts.clone()));
+        parts
     })
 }
 

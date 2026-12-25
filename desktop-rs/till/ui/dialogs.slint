@@ -1,5 +1,5 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, DialogShell, DialogFooter, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, DialogShell, DialogFooter, Avatar, Hint, SumRow, SlipPaper, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words, BillRow } from "state.slint";
 import { AboutSlint } from "std-widgets.slint";
 
@@ -401,8 +401,8 @@ export component BillsDialog inherits DialogShell {
 export component ReceiptDialog inherits DialogShell {
     property <BillRow> bill: S.b-rows[S.b-cur];
     // 360 px for 80 mm paper (576 dots), 240 px for 58 mm
-    property <length> paper-w: S.b-slip.width * 0.625px;
-    property <length> paper-h: S.b-slip.height * 0.625px;
+    property <length> paper-w: S.b-slip-w * 0.625px;
+    property <length> paper-h: S.b-slip-h * 0.625px;
     property <length> room: root.height - (root.bill.ret != 0 ? 330px : 300px);
     property <bool> scrolls: root.paper-h + 40px > root.room;
     title: @tr("Receipt of bill {}", root.bill.number);
@@ -433,7 +433,7 @@ export component ReceiptDialog inherits DialogShell {
                 drop-shadow-offset-y: 2px;
                 drop-shadow-blur: 8px;
                 drop-shadow-color: #1114181A;
-                Image { x: 12px; y: 12px; source: S.b-slip; width: root.paper-w; height: root.paper-h; image-fit: fill; }
+                SlipPaper { x: 12px; y: 12px; parts: S.b-slip; dot: 0.625px; width: root.paper-w; height: root.paper-h; }
             }
         }
     }

@@ -304,7 +304,10 @@ export global S {
     in property <[BillRow]> b-rows;
     in property <int> b-cur;
     in property <string> b-query;          // bill number typed or scanned
-    in property <image> b-slip;            // the receipt looked at (dialog 18), 1 px per dot
+    // the receipt looked at (dialog 18), 1 px per dot: its parts from the top down (SlipPaper), and the whole
+    in property <[image]> b-slip;
+    in property <int> b-slip-w;
+    in property <int> b-slip-h;
     in property <int> b-slip-step;         // Up and Down there, counted
     in property <string> v-number;
     in property <string> v-total;
@@ -355,7 +358,9 @@ export global S {
     in property <string> rd-drawer;
     in property <int> rd-net;              // 0 online, 1 no internet now, 2 not linked
     in property <bool> rd-has-slip;
-    in property <image> rd-slip;
+    in property <[image]> rd-slip;
+    in property <int> rd-slip-w: 1;
+    in property <int> rd-slip-h;
 
     // ---- printer settings (dialog 10). kind: 0 none, 1 Windows printer, 2 network, 3 folder
     // fields: 0 kind, 1 printer, 2 address, 3 port, 4 folder, 5 paper, 6 print as,
@@ -603,6 +608,7 @@ export global Words {
         if (code == 53) { return @tr("Type a folder for the print files."); }
         if (code == 54) { return @tr("Test slip sent. The top bar shows if it did not reach the printer."); }
         if (code == 55) { return @tr("Bill {} is saved, but its receipt could not be read back. Reprint it from F9.", arg); }
+        if (code == 106) { return @tr("The items of bill {} could not be read, so there is no receipt to show or print. The bill itself is on record.", arg); }
         if (code == 56) { return @tr("Type why the drawer is being opened."); }
         if (code == 57) { return @tr("Everything on this bill has come back already."); }
         if (code == 58) { return @tr("Printing return slip {}.", arg); }

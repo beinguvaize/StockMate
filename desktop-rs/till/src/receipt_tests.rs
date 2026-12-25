@@ -7,6 +7,7 @@ use crate::fakeprinter::{Behaviour, FakePrinter};
 use crate::money::{GST, INR};
 use crate::store::MemoryStore;
 use slint::platform::Key as SK;
+use slint::Model;
 
 const NONE: Mods = Mods { alt: false, ctrl: false, shift: false };
 const CTRL: Mods = Mods { alt: false, ctrl: true, shift: false };
@@ -182,9 +183,132 @@ fn another_till_never_shows_the_last_tills_picture() {
         d.key(SK::Return);
         d.key(SK::F9);
         d.text(" ");
-        let dots: Vec<bool> = d.s().get_b_slip().to_rgb8().unwrap().as_slice().iter().map(|p| p.r < 0x80).collect();
+        let dots: Vec<bool> = d.s().get_b_slip().iter().flat_map(|part| part.to_rgb8().unwrap().as_slice().iter().map(|p| p.r < 0x80).collect::<Vec<_>>()).collect();
         assert!(dots == d.h.till.borrow().b_slip.as_ref().unwrap().px, "{q}: the screen has this till's picture");
     };
     shown("sugar 1");
     shown("3*tea powder 250");
+}
+
+/// Is there ink on the screen in these rows, `half` px to each side of the middle `x`?
+fn ink(d: &Driver, x: u32, half: u32, rows: std::ops::Range<u32>) -> usize {
+    let px = crate::fitcheck::pixels(d);
+    rows.filter(|y| (x - half..x + half).any(|x| { let p = px[(y * d.w + x) as usize]; u32::from(p.0) + u32::from(p.1) + u32::from(p.2) < 300 })).count()
+}
+
+/// 150 lines: every view of the paper down to its end shows something, on both papers.
+#[test]
+fn a_very_long_receipt_is_drawn_to_its_end() {
+    for paper in [Paper::Mm80, Paper::Mm58] {
+        let d = start(Box::new(MemoryStore::sample()), sample_clock());
+        d.text("1");
+        d.typ("1111");
+        d.key(SK::Return);
+        d.key(SK::Escape); // skip the count
+        d.h.till.borrow().spool.set_settings(PrintSettings { paper, ..PrintSettings::default() });
+        d.add("sugar 1");
+        long(&d);
+        d.key(SK::F10);
+        d.key(SK::Return);
+        d.key(SK::F9);
+        d.text(" ");
+        assert_eq!(d.s().get_dialog(), 18);
+        let (w, h) = (d.s().get_b_slip_w() as f32, d.s().get_b_slip_h() as f32);
+        assert!(h > 5_000.0, "long enough: {h}");
+        assert!(d.s().get_b_slip().iter().all(|part| part.size().height <= 1152));
+        for k in 0..=(h * 0.625 / 80.0) as usize {
+            assert!(ink(&d, d.w / 2, (w * 0.625 / 2.0) as u32 - 4, 180..d.h_px - 180) > 20, "{paper:?}: nothing drawn after {k} Down");
+            d.key(SK::DownArrow);
+        }
+    }
+}
+
+/// The open bill gets 150 lines.
+fn long(d: &Driver) {
+    let mut t = d.h.till.borrow_mut();
+    let l = t.bill.lines[0].clone();
+    for i in 1..150 {
+        t.bill.lines.push(crate::bill::Line { name: format!("Item {}", i + 1), ..l.clone() });
+    }
+}
+
+/// The return slip shown after a return of 150 lines, too.
+#[test]
+fn a_very_long_return_slip_is_drawn_to_its_end() {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count
+    d.add("sugar 1");
+    long(&d);
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.h.till.borrow_mut().r_qty = vec!["1".into(); 150]; // typed one by one it takes a minute
+    d.key(SK::Return);
+    d.key(SK::Return);
+    assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnDone);
+    assert!(d.s().get_rd_slip_h() > 5_000);
+    // the slip lies in the middle of the left page (x 28..936, y 101..702)
+    let top = crate::fitcheck::pixels(&d);
+    let position = slint::LogicalPosition::new(482.0, 400.0);
+    d.win.dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -100_000.0 });
+    assert!(crate::fitcheck::pixels(&d) != top, "the wheel moved the slip");
+    assert!(ink(&d, 482, 150, 110..690) > 100, "the end of the slip is drawn");
+}
+
+/// A bill whose lines are gone, one or all, is neither shown nor printed as a paper with a total and no items.
+#[test]
+fn a_bill_without_its_items_is_not_shown_and_not_printed() {
+    let printer = FakePrinter::start(Behaviour::Normal);
+    let mut t = till(&printer);
+    t.key(Key::F(9), NONE);
+    let id = t.b_rows[t.b_cur].id.clone();
+    let number = t.b_rows[t.b_cur].number.clone();
+    let said = Some(Toast::Msg(Msg::ItemsUnreadable, number));
+    for gone in ["line_no = 0", "true"] {
+        t.store.file().unwrap().conn().execute(&format!("DELETE FROM bill_lines WHERE bill_id = ?1 AND {gone}"), [&id]).unwrap();
+        for (key, m) in [(" ", NONE), ("p", CTRL)] {
+            t.key(ch(key), m);
+            assert_eq!((t.dialog, t.b_slip.is_some(), &t.toast), (Dialog::Bills, false, &said), "{gone} {key}");
+        }
+    }
+    // the next bill prints, and is the only paper that came
+    t.key(Key::Down, NONE);
+    t.key(ch("p"), CTRL);
+    assert!(matches!(t.toast, Some(Toast::Msg(Msg::Reprinting, _))));
+    assert!(t.spool.wait_idle(20_000));
+    assert_eq!(printer.wait_jobs(1).len(), 1);
+}
+
+/// A scanned code with a space in it neither closes the receipt nor goes to the list behind it.
+#[test]
+fn a_scanned_code_with_a_space_stays_out_of_the_list() {
+    let printer = FakePrinter::start(Behaviour::Normal);
+    let mut t = till(&printer);
+    let now = Rc::new(std::cell::Cell::new(10_000u64));
+    let c = now.clone();
+    t.key_time = Some(Box::new(move || std::time::Duration::from_millis(c.get())));
+    let scan = |t: &mut Till, code: &str| {
+        now.set(now.get() + 2_000);
+        for x in code.chars() {
+            t.key(ch(&x.to_string()), NONE);
+            now.set(now.get() + 10);
+        }
+        t.key(Key::Enter, NONE);
+        now.set(now.get() + 2_000);
+    };
+    t.key(Key::F(9), NONE);
+    let rows = t.b_rows.len();
+    look(&mut t);
+    scan(&mut t, "AB 12 7");
+    assert_eq!((t.dialog, t.b_query.as_str()), (Dialog::Receipt, ""));
+    // the space comes first: it closes the receipt, and the rest is dropped
+    scan(&mut t, " 12");
+    assert_eq!((t.dialog, t.b_query.as_str(), t.b_rows.len()), (Dialog::Bills, "", rows));
+    // a hand's next key is a key again
+    t.key(ch("9"), NONE);
+    assert_eq!(t.b_query, "9");
 }
