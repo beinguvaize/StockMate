@@ -194,7 +194,8 @@ What the server does:
    exact split is kept on `till_sales.payments` and used for the shift. Any
    CREDIT tender with money still owed → a credit bill (as on web: the part
    paid now becomes a customer payment booked as CASH). No payments and a
-   customer → credit bill. Paid less than the total with no customer →
+   customer → credit bill. A bill of exactly 0.00 has no payments and is
+   booked as paid (CASH, nothing in the cash book). Paid less than the total with no customer →
    refused `TILL_UNPAID_NEEDS_CUSTOMER`.
 4. Posts through `process_sale`, the function web and phone use: stock per
    location, FIFO batch cost, cash book, GL, invoice. Tagged
