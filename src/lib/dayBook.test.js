@@ -14,7 +14,7 @@ const sale = (o) => ({
 
 describe('receivedOnDay — a credit sale settled later', () => {
   it('puts nothing in the drawer on the day of the sale', () => {
-    // SAL-C81614F2: rung up 11 Jul, paidAmount written 1 Aug. The DayBook
+    // A credit sale: rung up 11 Jul, paidAmount written 1 Aug. The DayBook
     // reported Rs 15,000 of cash on 11 July that arrived three weeks later.
     const s = sale({ totalAmount: 5670, paidAmount: 5670,
                      paymentStatus: 'PAID', updated_at: '2026-08-01T13:11:41Z' });
@@ -109,7 +109,7 @@ describe('never reports more received than the sale is worth', () => {
 });
 
 describe('carriedOpening — a day nobody opened', () => {
-  // The live shape: 1 Aug closed and counted at 33,564; nothing opened after.
+  // The shape: 1 Aug closed and counted at 33,564; nothing opened after.
   const closed1Aug = { date: '2026-08-01', is_closed: true,
                        closing_balance: 31769, physical_cash: 33564 };
 
@@ -123,7 +123,7 @@ describe('carriedOpening — a day nobody opened', () => {
   });
 
   it('replays the days in between, which is the whole point', () => {
-    // 10 Aug on the live tenant: nothing was opened after 1 Aug, but cash moved
+    // 10 Aug: nothing was opened after 1 Aug, but cash moved
     // on the 2nd, 5th and 7th. Inheriting "yesterday" would miss all of it.
     const net = {
       '2026-08-02': -12500,
@@ -177,7 +177,7 @@ describe('carriedOpening — a day nobody opened', () => {
 
 describe('saleReceiptsByMode', () => {
   // Sale receipts are read from the ledger because a sale row is dated when
-  // the BILL was raised. NIHA STORE's ₹1,185 was collected on 31 Aug against a
+  // the BILL was raised. ₹1,185 was collected on 31 Aug against a
   // 10 Aug bill: counting it on the 10th is how a closed day grew after it was
   // signed off, and the 31st showed nothing for money that was in the drawer.
   it('adds up what actually arrived, split by where it landed', () => {
