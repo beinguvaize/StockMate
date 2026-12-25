@@ -107,7 +107,7 @@ pub fn due(now: &Stamp, at: u32, done: Option<i64>) -> bool {
 // ------------------------------------------------------------------------------ the state
 
 pub const STATE_FILE: &str = "backup-state";
-const NEW_STATE: &str = "backup-state.new";
+pub(crate) const NEW_STATE: &str = "backup-state.new";
 const HEADER: &str = "bookledger-backup-state 1";
 
 /// The last time a place held an up-to-date good copy, and that copy's file name.

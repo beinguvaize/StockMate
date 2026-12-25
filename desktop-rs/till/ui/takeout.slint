@@ -1,0 +1,82 @@
+// This PC is taken out of the shop, when it was linked to the wrong one (src/takeout.rs).
+import { Tok } from "tokens.slint";
+import { Btn, ValueBox, UiText, TightText } from "components.slint";
+import { S } from "state.slint";
+import { Card, FieldLabel, PasswordBox } from "screens.slint";
+
+component Body inherits UiText {
+    font-size: 14px;
+    color: Tok.body;
+    wrap: word-wrap;
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    spacing: 6px;
+    FieldLabel { text: root.label; }
+    @children
+}
+
+component Fields inherits VerticalLayout {
+    spacing: 14px;
+    Field {
+        label: @tr("Email");
+        ValueBox { text: S.si-email; placeholder: @tr("owner@example.com"); focused: S.si-field == 0; plain: true; height: 46px; border-radius: Tok.r-card; pad: 14px; font-size: 14.5px; clicked => { S.pick("si-field", 0); } }
+    }
+    Field {
+        label: @tr("Password");
+        PasswordBox { }
+    }
+}
+
+export component TakeOutScreen inherits Rectangle {
+    pure function why(n: int) -> string {
+        n == 1 ? @tr("This email and password were not accepted. Nothing has changed.")
+        : n == 2 ? @tr("This sign-in belongs to another shop. Sign in as the owner of the shop above.")
+        : n == 3 ? @tr("Only the owner of the shop can do this. Nothing has changed.")
+        : n == 4 ? @tr("A bill, a return or a shift was made on this PC, so it stays in the shop. Nothing has changed.")
+        : n == 5 ? @tr("This PC is still in the shop, and nothing has changed. To take it out, sign in here once more.")
+        : n == 6 ? @tr("No answer from the server. Nothing has changed. Check the Wi-Fi or the cable, then try again.")
+        : @tr("It was not done, and nothing has changed. Try again, or call bookledger support.")
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 520px;
+                VerticalLayout {
+                    padding: 30px;
+                    spacing: 14px;
+                    TightText {
+                        text: S.to-page == 5 ? @tr("This PC is out of the shop") : S.to-page == 2 || S.to-page == 3 ? @tr("Not finished, trying again") : S.to-page == 4 ? @tr("This cannot go on now") : @tr("Take this PC out of the shop");
+                        font-weight: 600;
+                        font-size: 26px;
+                        color: Tok.ink;
+                        wrap: word-wrap;
+                    }
+                    if S.shop-name != "" && S.to-page != 5: TightText { text: S.shop-name; font-size: 14px; font-weight: 600; color: Tok.ink; overflow: elide; }
+                    if S.to-page == 0: Body { text: @tr("For a PC that was linked to the wrong shop. It then starts as new and can be linked to the right one. In the shop itself nothing changes. The shop’s owner signs in for this."); }
+                    if S.to-page == 2 || S.to-page == 3: Body { text: @tr("The server has not answered yet, so it is not known whether this PC is out of the shop. No bill can be made until it answers."); }
+                    if S.to-page == 2: Body { text: @tr("Keep the internet on. It is asked again by itself, also after the till was closed."); }
+                    if S.to-page == 3: Body { text: @tr("This PC is not signed in any more. The shop’s owner signs in here, then it goes on."); }
+                    if S.to-page == 4: Body { text: @tr("The part of the till that talks to bookledger did not start. No bill can be made until the server has said whether this PC is out of the shop."); }
+                    if S.to-page == 4: Body { text: @tr("Close the till and start it again. If this page comes back, call bookledger support."); font-weight: 600; color: Tok.ink; }
+                    if S.to-page == 5: Body { text: @tr("Close the till now. When it is started again, it begins as new and can be linked to a shop."); }
+                    if S.to-page == 0 || S.to-page == 1 || S.to-page == 3: Fields { }
+                    if S.to-page == 0 && S.to-why != 0: UiText { text: root.why(S.to-why); font-size: 13.5px; color: Tok.red-text; wrap: word-wrap; }
+                    if S.to-page == 1: Body { text: @tr("Asking the server…"); color: Tok.ink; }
+                    // the system's own words, not translated
+                    if S.to-words != "": UiText { text: @tr("For support: {}", S.to-words); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                    if S.to-page == 0 || S.to-page == 5: Body { text: @tr("If you do not trust this PC, change your bookledger password afterwards."); }
+                    if S.to-page == 0 || S.to-page == 3: HorizontalLayout {
+                        spacing: 8px;
+                        if S.to-page == 0: Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
+                        Btn { horizontal-stretch: 1; text: S.si-field == 0 ? @tr("Next") : S.to-page == 0 ? @tr("Take this PC out") : @tr("Sign in"); key: @tr("Enter"); clicked => { S.press("Enter"); } }
+                    }
+                    if S.to-page == 5: Btn { text: @tr("Close the till"); key: "F10"; clicked => { S.press("F10"); } }
+                }
+            }
+        }
+    }
+}

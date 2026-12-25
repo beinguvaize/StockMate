@@ -35,9 +35,14 @@ impl Till {
     pub fn resume_setup(&mut self) {
         let kept = self.store.local_setting(KEY);
         let Some(step) = Step::ALL.iter().find(|s| Some(s.1) == kept.as_deref()).map(|s| s.0) else { return };
-        if self.screen == Screen::SignIn {
-            self.setup = Some(step);
-            self.show_step();
+        match self.screen {
+            Screen::SignIn => {
+                self.setup = Some(step);
+                self.show_step();
+            }
+            // it comes after that
+            Screen::TakeOut => self.setup = Some(step),
+            _ => {}
         }
     }
 
@@ -57,7 +62,7 @@ impl Till {
         self.show_step();
     }
 
-    fn show_step(&mut self) {
+    pub(super) fn show_step(&mut self) {
         self.clear_msg();
         self.setup_tested = None;
         match self.setup {
@@ -102,6 +107,9 @@ impl Till {
     pub(super) fn follow_setup(&mut self) {
         use crate::sync::Phase;
         let (Some(step), Some(v)) = (self.setup, &self.net) else { return };
+        if self.screen == Screen::TakeOut {
+            return;
+        }
         if !v.ready && v.phase != Phase::Failed {
             return;
         }
@@ -211,6 +219,8 @@ impl Till {
         match (self.setup, k) {
             (Some(Step::Data), Key::F(5)) => self.read_now = true,
             (Some(Step::Data), Key::F(10)) if self.data_is_here() => self.go_step(Step::Pins),
+            (Some(Step::Data), Key::F(9)) if self.data_is_here() => self.open_take_out(),
+            (Some(Step::Ready), Key::F(9)) => self.open_take_out(),
             (Some(Step::Printer), Key::F(4)) => {
                 // what was tried and not saved is undone
                 self.spool.set_settings(self.store.print_settings());

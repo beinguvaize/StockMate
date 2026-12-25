@@ -20,6 +20,7 @@ pub mod clock;
 mod folder;
 pub mod instance;
 pub mod lastbill;
+pub mod removal;
 pub mod secret;
 pub mod secure;
 pub mod sending;

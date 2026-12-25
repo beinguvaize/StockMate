@@ -251,10 +251,9 @@ impl Api {
         self.send(self.with_keys(rb, None)).await
     }
 
-    // Not called by the till; kept from before the crate split.
-    #[allow(dead_code)]
+    /// Ends the sign-in that `token` belongs to, and no other one of that person.
     pub async fn sign_out(&self, token: &str) -> Reply {
-        let rb = self.http.post(format!("{}/auth/v1/logout", self.base));
+        let rb = self.http.post(format!("{}/auth/v1/logout?scope=local", self.base));
         self.send(self.with_keys(rb, Some(token))).await
     }
 
