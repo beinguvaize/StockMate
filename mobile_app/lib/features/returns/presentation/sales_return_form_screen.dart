@@ -140,9 +140,10 @@ final returnBillReaderProvider =
             return null;
           });
           final row = await bill;
+          // Without the function the earlier returns are not used: no wait for them.
+          if (!hasWay) return (bill: row, known: null, failed: row == null);
           final back = await before;
           if (row == null) failed = true;
-          if (!hasWay) return (bill: row, known: null, failed: row == null);
           final known = KnownBill.fromRows(way, back ?? const []);
           return (
             bill: row,
