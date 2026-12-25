@@ -15,6 +15,7 @@
 //             committed. "May have gone through. Check ... before trying
 //             again." Never "Not saved".
 
+import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'dart:async';
 
@@ -35,6 +36,7 @@ const kNeedsInternetDelete = 'Deleting a bill needs the internet.';
 /// The server's sentence, without a machine marker in front
 /// ("EDIT_SUPPLIER_PAYMENT_OVER_BILL: 900 is more than ..." -> "900 is ...").
 String serverReason(Object e) {
+  if (isInvoiceClash(e)) return '$kInvoiceClash. Support code DB-06.';
   var msg = e is PostgrestException
       ? e.message
       : e is AuthException

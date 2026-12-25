@@ -9,6 +9,9 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_settle
 import 'package:mobile_app/features/clients_suppliers/presentation/client_statement_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/payment_reminder_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/features/invoices/data/invoice_names.dart';
+import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart'
+    show invoicesProvider;
 import 'package:mobile_app/features/refunds/data/refund_rules.dart' show rupees;
 import 'package:mobile_app/features/refunds/presentation/pay_back_sheet.dart';
 import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart'
@@ -30,7 +33,10 @@ class _OpenBill {
   const _OpenBill(this.number, this.due, this.days, this.dueDate);
 }
 
-List<_OpenBill> _openBills(List<Sale> sales, Client client, DateTime now) {
+/// numbers: [invoiceNumbersById]. A bill without a number has its short bill id,
+/// never the id of the invoice row.
+List<_OpenBill> _openBills(List<Sale> sales, Client client, DateTime now,
+    Map<String, String> numbers) {
   final out = <_OpenBill>[];
   for (final s in sales) {
     if (s.shopId != client.id) continue;
@@ -43,7 +49,7 @@ List<_OpenBill> _openBills(List<Sale> sales, Client client, DateTime now) {
     final days = date == null ? 0 : now.difference(date).inDays.clamp(0, 99999);
     final credit = client.creditDays ?? 0;
     out.add(_OpenBill(
-      (s.invoiceId ?? '').isNotEmpty ? s.invoiceId! : 'SAL-${shortSaleId(s.id)}',
+      numbers[s.invoiceId] ?? numbers[s.id] ?? 'SAL-${shortSaleId(s.id)}',
       due,
       days,
       date != null && credit > 0 ? date.add(Duration(days: credit)) : null,
@@ -81,7 +87,8 @@ class ClientDetailSheet extends ConsumerWidget {
     final bills = _openBills(
         billsRead.valueOrNull ?? const [],
         client,
-        DateTime.now());
+        DateTime.now(),
+        invoiceNumbersById(ref.watch(invoicesProvider).valueOrNull ?? const []));
     final shop = ref.watch(tenantContextProvider).valueOrNull?.tenant.name ?? '';
 
     void refresh() {
