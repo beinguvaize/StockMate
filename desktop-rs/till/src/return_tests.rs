@@ -126,7 +126,7 @@ fn an_answer_that_is_late_or_none_does_not_hold_the_till() {
 #[test]
 fn a_bill_that_was_edited_on_the_web_is_not_returned_here() {
     let shop = Shop::new("edited");
-    let h = shop.online();
+    let h = shop.online_without_the_copy();
     let mut t = shop.till();
     sold(&shop, &mut t, &h, 1);
     let bill = t.last_saved.clone().unwrap().id;
@@ -182,6 +182,210 @@ fn a_bill_that_was_edited_on_the_web_is_not_returned_here() {
     press(&mut t, Key::Esc);
     copy("100");
     open(&mut t);
+}
+
+/// One bill of the shop's copy, as the server sends it: every column, most of them empty.
+fn copied(shop: &Shop, bill: &str, head: Value) {
+    let mut s = shop.file();
+    let row = |table: &str, say: Value| {
+        let mut r: serde_json::Map<String, Value> = shop::columns(&s, table).unwrap().into_iter().map(|c| (c, Value::Null)).collect();
+        r.extend(say.as_object().unwrap().clone());
+        Value::Object(r)
+    };
+    let mut head = head;
+    head["id"] = json!(bill);
+    let (head, line) = (row("sales", head), row("sale_items", json!({"id": "line-1", "sale_id": bill, "line_no": 1, "product_id": "p1", "quantity": 3, "rate": "100"})));
+    shop::save_page(&mut s, shop::table("sales").unwrap(), &[head], &[line], &[], &shop::Mark::default()).unwrap();
+}
+
+fn offline(t: &mut Till) {
+    t.set_net(NetView { phase: Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+}
+
+/// Pays nothing for the open bill, whatever is pressed, and says why.
+fn pays_nothing(t: &mut Till, bill: &str, why: Msg) {
+    let drawer = t.expected_cash();
+    for k in [Key::Enter, Key::Char("1".into()), Key::Enter, Key::Enter, Key::Enter] {
+        press(t, k);
+        assert!(!matches!(t.dialog, Dialog::ReturnConfirm | Dialog::ReturnDone), "{:?}", t.dialog);
+    }
+    assert_eq!((t.msg.0, t.expected_cash(), t.store.returned_qty(bill)), (why, drawer, vec![0]));
+    press(t, Key::Esc);
+    press(t, Key::Esc);
+}
+
+/// The owner voids a bill in the web app, then the customer comes to the till with the receipt.
+#[test]
+fn a_bill_that_was_voided_on_the_web_is_not_paid_out() {
+    let shop = Shop::new("webvoid");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    let at = "2026-12-12T12:00:00+05:30";
+    let on_the_server = |field: &str, v: Value| {
+        shop.m.with(|s| s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()[field] = v);
+    };
+    // deleted there is the same
+    for field in ["voided_at", "deleted_at"] {
+        on_the_server(field, json!(at));
+        // the answer is there before the key
+        open(&mut t);
+        answered(&mut t, &h);
+        assert_eq!((t.msg.0, t.r_can_pay()), (Msg::VoidedElsewhere, false), "{field}");
+        pays_nothing(&mut t, &bill, Msg::VoidedElsewhere);
+        // the question "Pay out?" is on the screen already
+        open(&mut t);
+        press(&mut t, Key::Char("3".into()));
+        t.r_ask = Some(Instant::now());
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm);
+        answered(&mut t, &h);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::VoidedElsewhere), "{field}");
+        pays_nothing(&mut t, &bill, Msg::VoidedElsewhere);
+        on_the_server(field, Value::Null);
+    }
+    // without internet: what the copy of the shop's bills says
+    h.stop();
+    offline(&mut t);
+    for head in [json!({"status": "VOIDED", "voided_at": at}), json!({"deleted_at": at})] {
+        copied(&shop, &bill, head);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Bills, Msg::VoidedElsewhere));
+        press(&mut t, Key::Esc);
+    }
+    // the copy hears of it while the question is on the screen
+    copied(&shop, &bill, json!({"totalAmount": "354.00"}));
+    open(&mut t);
+    press(&mut t, Key::Char("3".into()));
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "voided_at": at}));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0, t.store.returned_qty(&bill)), (Dialog::Return, Msg::VoidedElsewhere, vec![0]));
+    press(&mut t, Key::Esc);
+    press(&mut t, Key::Esc);
+    // not voided any more
+    copied(&shop, &bill, json!({"totalAmount": "354.00"}));
+    open(&mut t);
+}
+
+/// The same items at the same prices, and another total: the discount or the GST rate was changed there.
+#[test]
+fn a_bill_with_another_total_or_discount_on_the_web_is_not_returned_here() {
+    let shop = Shop::new("webmoney");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    assert_eq!(t.last_saved.as_ref().unwrap().totals.total, 35_400);
+    let heads = [
+        ("the discount", json!({"totalAmount": "236.00", "discount": "100.00"}), Some(Msg::BillEdited)),
+        ("the GST rate", json!({"totalAmount": "315.00", "discount": "0.00"}), Some(Msg::BillEdited)),
+        ("both, the total is the same", json!({"totalAmount": "354.00", "discount": "20.00"}), Some(Msg::BillEdited)),
+        ("half a paisa", json!({"totalAmount": "354.005", "discount": 0}), Some(Msg::BillEdited)),
+        ("nothing", json!({"totalAmount": "354.00", "discount": "0.00"}), None),
+        ("nothing, written shorter", json!({"totalAmount": 354, "discount": null}), None),
+        ("no total: it is not known", json!({"totalAmount": null, "discount": null}), None),
+    ];
+    for (name, head, why) in &heads {
+        shop.m.with(|s| {
+            let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap();
+            head.as_object().unwrap().iter().for_each(|(k, v)| row[k] = v.clone());
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("1".into()));
+        assert_eq!(t.r_can_pay(), why.is_none(), "{name}");
+        if let Some(why) = why {
+            pays_nothing(&mut t, &bill, *why);
+        } else {
+            press(&mut t, Key::Enter);
+            assert_eq!(t.dialog, Dialog::ReturnConfirm, "{name}");
+            (0..3).for_each(|_| press(&mut t, Key::Esc));
+        }
+    }
+    h.stop();
+    offline(&mut t);
+    for (name, head, why) in heads {
+        copied(&shop, &bill, head);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), why.map_or((Dialog::Return, Msg::None), |w| (Dialog::Bills, w)), "{name}");
+        press(&mut t, Key::Esc);
+        press(&mut t, Key::Esc);
+    }
+}
+
+/// A walk-in bill is given a customer in the web app: the server puts the refund on that account, so no cash
+/// goes out here. When the customer is taken off the bill again it is paid as before.
+#[test]
+fn a_walk_in_bill_that_was_given_a_customer_on_the_web_is_not_paid_in_cash() {
+    let shop = Shop::new("webname");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    let named = |c: Value| shop.m.with(|s| s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()["shopId"] = c);
+    named(json!("client-1"));
+    open(&mut t);
+    answered(&mut t, &h);
+    assert_eq!((t.msg.0, t.r_can_pay()), (Msg::NamedElsewhere, false));
+    pays_nothing(&mut t, &bill, Msg::NamedElsewhere);
+    // the question is on the screen already when the answer comes
+    open(&mut t);
+    press(&mut t, Key::Char("1".into()));
+    t.r_ask = Some(Instant::now());
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    answered(&mut t, &h);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::NamedElsewhere));
+    pays_nothing(&mut t, &bill, Msg::NamedElsewhere);
+    // taken off again
+    for nobody in [Value::Null, json!(""), json!("WALKIN")] {
+        named(nobody);
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("1".into()));
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::ReturnConfirm, Msg::None));
+        (0..3).for_each(|_| press(&mut t, Key::Esc));
+    }
+    // without internet
+    h.stop();
+    offline(&mut t);
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": "client-1"}));
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Bills, Msg::NamedElsewhere));
+    press(&mut t, Key::Esc);
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": null}));
+    open(&mut t);
+    press(&mut t, Key::Char("1".into()));
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(11_800)));
+}
+
+/// A server that does not give the bill itself, or does not have it yet: the rest of the answer counts.
+#[test]
+fn a_bill_that_is_not_read_is_returned_as_before() {
+    let shop = Shop::new("nohead");
+    let h = shop.online();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    elsewhere(&shop, &bill, "other-till-1", "2");
+    for gone in [false, true] {
+        shop.m.with(|s| if gone { s.broken = None; s.table_mut("sales").clear() } else { s.broken = Some("sales") });
+        open(&mut t);
+        answered(&mut t, &h);
+        assert_eq!((t.r_left(), t.msg.0), (vec![MILLI], Msg::None), "gone {gone}");
+        press(&mut t, Key::Esc);
+        press(&mut t, Key::Esc);
+    }
+    h.stop();
 }
 
 /// 25.00 for three at a discount: 8.33 each time, and 0.01 is left over. A server that settles it with the

@@ -289,8 +289,14 @@ pub struct Elsewhere {
     pub goods: Vec<(String, i64)>,
     /// What the server booked for it, in paise.
     pub given: i64,
-    /// The bill has other lines on the server than this PC sent: it was edited there.
+    /// The bill has other lines, another total or another discount on the server than on this PC: it was
+    /// edited there.
     pub edited: bool,
+    /// The bill was voided or deleted there: goods and money are settled, nothing is paid for it.
+    pub voided: bool,
+    /// A bill without a customer here has one there: the server puts the refund on that account, so cash
+    /// from the drawer would be the same money a second time.
+    pub named: bool,
 }
 
 /// A line of a bill on the server: the product's id, quantity and price in millionths.
@@ -1218,6 +1224,18 @@ impl SqlStore {
         !server.is_empty() && read().is_ok_and(|own| !own.is_empty() && own != server)
     }
 
+    /// Has the server another total or discount (millionths of a rupee) for this bill than this PC? A return
+    /// changes neither there. A bill that this PC does not have: not known.
+    pub fn other_money(&self, bill_id: &str, total: i64, discount: i64) -> bool {
+        let own = self.conn.query_row("SELECT total, discount FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)));
+        own.is_ok_and(|(t, d)| (t * 10_000, d * 10_000) != (total, discount))
+    }
+
+    /// Was this bill made here without a customer? A bill that this PC does not have: no.
+    pub fn walk_in(&self, bill_id: &str) -> bool {
+        self.conn.query_row("SELECT customer_id IS NULL FROM bills WHERE id = ?1", [bill_id], |r| r.get(0)).unwrap_or(false)
+    }
+
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
         self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, value]).map_err(db_err)?;
         Ok(())
@@ -2007,7 +2025,7 @@ impl TillStore for SqlStore {
     fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError> {
         let shift_id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let bill = self.bills_where("WHERE b.id = ?1", &[&bill_id]).pop().ok_or(StoreError::NotFound)?;
-        if bill.voided {
+        if bill.voided || elsewhere.voided {
             return Err(StoreError::AlreadyVoided);
         }
         if let Some(why) = refund_shut(method, bill.bill.customer_id.is_some()) {

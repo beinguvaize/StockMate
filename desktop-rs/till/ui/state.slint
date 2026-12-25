@@ -587,7 +587,9 @@ export global Words {
         if (code == 99) { return @tr("The total is below zero, and the till cannot save such a bill. Make the discount smaller."); }
         if (code == 100) { return @tr("The shop's GST setting has changed. New bills have the new prices."); }
         if (code == 102) { return @tr("Asking the shop what has come back already. Press Enter again in a moment."); }
-        if (code == 103) { return @tr("This bill was changed in the web app after it was made here. Take the return there."); }
+        if (code == 103) { return @tr("The shop has this bill with other items or another amount than this PC. Nothing is paid here. Take the return in the web app."); }
+        if (code == 104) { return @tr("This bill was voided in the web app or on another till, so nothing is paid back for it. If the customer did not get the money, ask the owner."); }
+        if (code == 105) { return @tr("This bill was given a customer in the web app. Do not pay cash here: take the return in the web app, where the money goes to that customer's account."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }

@@ -770,6 +770,12 @@ impl State {
         self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
         let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
         self.sales.insert(sid.to_string(), sale);
+        // the shop's own tables, as the web app and the copy read them
+        for (i, l) in b["lines"].as_array().into_iter().flatten().enumerate() {
+            self.upsert("sale_items", json!({"id": format!("{sid}-{i}"), "tenant_id": tenant, "sale_id": sid, "line_no": i + 1, "product_id": l["product_id"], "quantity": l["qty"], "rate": l["unit_price"], "deleted_at": null}));
+        }
+        let cut = disc.as_ref().and_then(|d| reference::paise(&reference::round(d, 2))).unwrap_or(0);
+        self.upsert("sales", json!({"id": sid, "tenant_id": tenant, "date": b["billed_at"].as_str().unwrap_or("").get(..10), "bill_no": no, "totalAmount": crate::wire::money(total), "discount": crate::wire::money(cut), "shopId": cust, "voided_at": null, "deleted_at": null}));
         self.applied("sale", sid);
         Ok(json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
     }
@@ -798,6 +804,9 @@ impl State {
                 s.voided_at = now.clone();
                 let no = s.bill_no.clone();
                 self.applied("void", &sid);
+                if let Some(r) = self.table_mut("sales").iter_mut().find(|r| r["id"] == sid.as_str()) {
+                    r["voided_at"] = json!(now);
+                }
                 (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "voided_at": now, "server_time": now}))
             }
         }

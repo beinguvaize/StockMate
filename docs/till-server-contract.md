@@ -319,9 +319,32 @@ and flagged, never for more units than the product has left. So the till takes n
 return on a bill that was edited there: with the question for earlier returns it also
 reads the bill's `sale_items`, and when product, quantity and price are not, line by
 line, those it sent, it pays nothing and says that the return is taken in the web app.
-Without an answer it goes by the copy of the shop's bills that it has. What it cannot
-see: an edit it has not heard of yet, and one that changed only the discount, the GST
-rate or the customer.
+
+**Voided, or another amount.** With the same question the till reads the bill itself
+(`sales`: `totalAmount`, `discount`, `voided_at`, `deleted_at`, `shopId`). It pays nothing when
+the bill is voided or deleted there, or when its total or discount is not this PC's:
+so an edit of only the discount, or of only the GST rate on a bill with GST on top,
+is seen. A return changes neither figure on the server. `updated_at` is not used:
+every return changes it. A bill whose total was booked differently from the start
+(`TOTAL_DIFFERS`) is refused here for the same reason.
+It also pays nothing when a bill made here without a customer has one there: the
+server puts the refund on that customer's account, so cash from the drawer would be
+the same money twice. The cashier takes that return in the web app. When the customer
+is taken off the bill again, the till pays as before.
+Without an answer, and once more when the pay-out key is pressed, the till goes by
+its copy of the shop's bills.
+
+What the till still cannot see:
+
+- Offline: any void or edit that its copy has not brought yet. The till pays; the
+  server then refuses the return (`TILL_RETURN_ON_VOID`) or books its own figure and
+  flags it. The same when the server does not answer within 3 seconds, and when the
+  bill is voided between the answer and the pay-out.
+- A bill made here WITH a customer that was given another one, or none, on the web:
+  no cash goes out here, but the credit goes to whom the server has on the bill.
+- An edit of only the GST rate on a bill with the GST in its prices, or with none:
+  total and refund stay the same, only the GST in them is another.
+- A bill that is not voided any more: the till may refuse until its copy has heard.
 
 Name, rate, GST rate and HSN come from the ORIGINAL bill's line. The refund is worked out by the server
 (`process_sales_return`'s own rule for EXCLUSIVE/INCLUSIVE bills: the lines'
@@ -363,6 +386,9 @@ shift is refused.
 
 Known, not decided or not cured yet:
 
+- One product on two lines of a bill at ONE price: the refund can differ by a paisa
+  or two, because the till takes the share of the line that comes back and the server
+  that of the product. Flagged.
 - One product on a bill at two prices: the server takes the price, GST rate
   and discount share of the product's FIRST line, the till those of the line
   that comes back. Flagged when they differ. Cured by step 20270253 (`line_no`
@@ -381,7 +407,9 @@ Known, not decided or not cured yet:
   than was paid (0.01 on a bill of 0.00). The till stops at what was paid; the
   server books its own figure and flags it.
 - A walk-in bill that is given a customer on the web after the sale (Sales >
-  Edit): the till pays cash and the server also credits the customer. No flag.
+  Edit), when the till has not heard of it (offline, or no answer in 3 seconds): the
+  till pays cash and the server also credits the customer. No flag. A till that has
+  heard of it pays nothing.
 - A till that is online reads `sales_returns` and `sales_return_items` of the
   bill before it pays (it waits 3 seconds at most). Without an answer, or when
   two tills pay at the same moment, cash can go out for goods that are back

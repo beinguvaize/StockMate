@@ -41,9 +41,46 @@ async fn edited(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id:
     lines.is_none_or(|l| store.other_lines(bill_id, &l))
 }
 
-/// The same without the server: as far as this PC's copy of the shop's bills knows. A bill comes into the
-/// copy with all its lines or not at all, so how far the copy has come does not matter here.
-pub fn edited_in_copy(store: &SqlStore, bill_id: &str) -> bool {
+/// Is this value of a bill's `shopId` a customer? Blank and WALKIN are none, as in the web app (dayBookView.js).
+fn customer(id: &str) -> bool {
+    !id.is_empty() && !id.eq_ignore_ascii_case("WALKIN")
+}
+
+/// The bill itself as the server has it: voided or deleted, another total or discount, a customer that it did
+/// not have. Only these three are filled in. No answer, or no such bill there (it was not sent yet): not known.
+async fn head(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str) -> Elsewhere {
+    let q = format!("sales?select=id,totalAmount,discount,voided_at,deleted_at,shopId&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
+    let Ok(Value::Array(found)) = answer(api.get(token, &q).await) else { return Elsewhere::default() };
+    let Some(b) = found.first() else { return Elsewhere::default() };
+    let there = |k: &str| b.get(k).is_some_and(|v| !v.is_null());
+    let n = |k: &str| crate::wire::scaled(&b[k], 6);
+    Elsewhere {
+        voided: there("voided_at") || there("deleted_at"),
+        edited: n("totalAmount").is_some_and(|t| store.other_money(bill_id, t, n("discount").unwrap_or(0))),
+        named: b["shopId"].as_str().is_some_and(customer) && store.walk_in(bill_id),
+        ..Default::default()
+    }
+}
+
+/// What is known of the bill without the server: as far as this PC's copy of the shop's bills knows. Only
+/// `voided`, `edited` and `named` are filled in.
+pub fn in_copy(store: &SqlStore, bill_id: &str) -> Elsewhere {
+    let read = crate::shop::look(store, |c| {
+        c.rows("SELECT voided_at IS NOT NULL OR deleted_at IS NOT NULL, totalAmount, discount, shopId FROM shop_sales WHERE id = ?1", [bill_id], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?.unwrap_or(0), r.get::<_, Option<String>>(3)?))
+        })
+    });
+    let lines = lines_edited_in_copy(store, bill_id);
+    let Some((voided, total, cut, who)) = read.ok().and_then(|seen| seen.with_states().1.pop()) else {
+        return Elsewhere { edited: lines, ..Default::default() };
+    };
+    let money = total.is_some_and(|t| store.other_money(bill_id, t, cut));
+    Elsewhere { voided, edited: lines || money, named: who.as_deref().is_some_and(customer) && store.walk_in(bill_id), ..Default::default() }
+}
+
+/// A bill comes into the copy with all its lines or not at all, so how far the copy has come does not
+/// matter here.
+fn lines_edited_in_copy(store: &SqlStore, bill_id: &str) -> bool {
     let read = crate::shop::look(store, |c| {
         c.rows("SELECT product_id, quantity, rate FROM shop_sale_items WHERE sale_id = ?1 AND deleted_at IS NULL ORDER BY line_no", [bill_id], |r| {
             Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<i64>>(1)?.unwrap_or(0), r.get::<_, Option<i64>>(2)?.unwrap_or(0)))
@@ -56,7 +93,9 @@ pub fn edited_in_copy(store: &SqlStore, bill_id: &str) -> bool {
 pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, bill_id: &str) -> Result<Elsewhere, PullError> {
     let q = format!("sales_returns?select=id,total_amount,deleted_at&tenant_id=eq.{}&sale_id=in.{}&order=id.asc", enc(tenant), list(&[bill_id]));
     let way = format!("sales?select=gst_mode&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
-    let (found, way, edited) = tokio::join!(api.get(token, &q), api.get(token, &way), edited(api, token, store, tenant, bill_id));
+    let (found, way, lines, head) =
+        tokio::join!(api.get(token, &q), api.get(token, &way), edited(api, token, store, tenant, bill_id), head(api, token, store, tenant, bill_id));
+    let head = Elsewhere { edited: lines || head.edited, ..head };
     let found = rows(answer(found)?)?;
     let closes = match answer(way) {
         // only a list of rows with it says so; anything else says nothing
@@ -70,11 +109,11 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
     }
     let found: Vec<(&str, i64)> = found.iter().filter_map(|r| Some((r["id"].as_str()?, crate::wire::scaled(&r["total_amount"], 2).unwrap_or(0)))).filter(|(id, _)| !store.own_return(id)).collect();
     if found.is_empty() {
-        return Ok(Elsewhere { edited, ..Default::default() });
+        return Ok(head);
     }
     let (others, given): (Vec<&str>, Vec<i64>) = found.into_iter().unzip();
     let q = format!("sales_return_items?select=product_id,quantity,deleted_at&tenant_id=eq.{}&return_id=in.{}&order=id.asc", enc(tenant), list(&others));
     let lines = rows(answer(api.get(token, &q).await)?)?;
     let goods = lines.iter().filter_map(|l| Some((l["product_id"].as_str()?.to_string(), crate::wire::scaled(&l["quantity"], 3)?))).collect();
-    Ok(Elsewhere { goods, given: given.iter().sum(), edited })
+    Ok(Elsewhere { goods, given: given.iter().sum(), ..head })
 }

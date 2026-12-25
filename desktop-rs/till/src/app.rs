@@ -270,8 +270,12 @@ pub enum Msg {
     CancelAgain = 101,
     /// The server has not said yet what came back elsewhere.
     AskingShop = 102,
-    /// The bill was edited on the web: its lines there are not those of this PC.
+    /// The bill was edited on the web: it is not the one of this PC there.
     BillEdited = 103,
+    /// The bill was voided on the web or on another till.
+    VoidedElsewhere = 104,
+    /// A bill without a customer was given one on the web: cash here would be a second refund.
+    NamedElsewhere = 105,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -3038,6 +3042,11 @@ impl Till {
 
     // ------------------------------------------------------------------ return mode
 
+    /// Why nothing is paid for this bill, as far as this PC's copy of the shop's bills knows.
+    fn changed_in_copy(&self, bill_id: &str) -> Option<Msg> {
+        changed(&crate::returned::in_copy(self.store.file()?, bill_id))
+    }
+
     /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
     fn open_return(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
@@ -3048,8 +3057,8 @@ impl Till {
             self.set_msg(Msg::BillIsVoid, "");
             return;
         }
-        if self.store.file().is_some_and(|f| crate::returned::edited_in_copy(f, &b.id)) {
-            self.set_msg(Msg::BillEdited, "");
+        if let Some(why) = self.changed_in_copy(&b.id) {
+            self.set_msg(why, "");
             return;
         }
         let n = b.bill.lines.len();
@@ -3098,9 +3107,9 @@ impl Till {
             (self.r_cur, self.r_fresh) = (i, true);
             self.dialog = Dialog::Return;
         }
-        if self.r_others.edited {
+        if let Some(why) = changed(&self.r_others) {
             self.dialog = Dialog::Return;
-            self.set_msg(Msg::BillEdited, "");
+            self.set_msg(why, "");
         } else if self.r_left().iter().all(|l| *l == 0) {
             self.set_msg(Msg::AllReturned, "");
         }
@@ -3157,7 +3166,7 @@ impl Till {
 
     /// Pay out is allowed: something typed, every line within what is left.
     pub fn r_can_pay(&self) -> bool {
-        !self.r_others.edited && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
+        changed(&self.r_others).is_none() && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
     }
 
     /// The drawer opens when this return is saved (cash out, a printer with the drawer).
@@ -3274,8 +3283,8 @@ impl Till {
     /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
     fn ask_pay_out(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
-        if self.r_others.edited {
-            self.set_msg(Msg::BillEdited, "");
+        if let Some(why) = changed(&self.r_others) {
+            self.set_msg(why, "");
             return;
         }
         for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
@@ -3319,6 +3328,12 @@ impl Till {
         let Some(b) = self.r_bill.clone() else { return };
         // the page was open already: no money goes out
         if self.stopped_taken_out() {
+            return;
+        }
+        // the copy may have heard of it since the page was opened
+        if let Some(why) = changed(&self.r_others).or_else(|| self.changed_in_copy(&b.id)) {
+            self.dialog = Dialog::Return;
+            self.set_msg(why, "");
             return;
         }
         let now = self.clock.now();
@@ -3719,6 +3734,17 @@ pub fn split_qty_prefix(s: &str) -> (i64, &str) {
         }
     }
     (MILLI, s)
+}
+
+/// Why nothing is paid for a bill that is not the same on the server any more. Void comes first: such a
+/// bill takes no return on the web either.
+fn changed(there: &Elsewhere) -> Option<Msg> {
+    match there {
+        Elsewhere { voided: true, .. } => Some(Msg::VoidedElsewhere),
+        Elsewhere { edited: true, .. } => Some(Msg::BillEdited),
+        Elsewhere { named: true, .. } => Some(Msg::NamedElsewhere),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
