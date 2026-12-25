@@ -29,7 +29,7 @@ cleanup() { "$BIN/pg_ctl" -D "$DIR/data" -m fast stop >/dev/null 2>&1 || true; r
 trap cleanup EXIT INT TERM
 "$BIN/initdb" -D "$DIR/data" -U postgres -A trust -E UTF8 --locale=C >/dev/null
 "$BIN/pg_ctl" -D "$DIR/data" -l "$DIR/pg.log" -w \
-  -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c TimeZone=UTC -c deadlock_timeout=10ms" start >/dev/null
+  -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c autovacuum=off -c TimeZone=UTC -c deadlock_timeout=10ms" start >/dev/null
 PSQL="$BIN/psql -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $PORT -U postgres -d postgres"
 die() { echo "FAIL $*" >&2; exit 1; }
 
@@ -87,6 +87,7 @@ CHECKED="IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND"
 same_shop() { echo "DO \$x\$ DECLARE d text := pg_get_functiondef('public.$1'::regproc); BEGIN EXECUTE replace(d, '$ONE', '$CHECKED'); END \$x\$;"; }   # 20270141's one line
 closed() { echo "REVOKE ALL ON FUNCTION public.$1 FROM PUBLIC, anon; GRANT EXECUTE ON FUNCTION public.$1 TO authenticated, service_role;"; }
 { echo 'SET client_min_messages = warning;'
+  [ ! -f "$REF/prod-functions/sale_order_discount_shares.sql" ] || ref sale_order_discount_shares   # the recorded write_sales_return_lines calls it since #699
   ref is_restoring sync_product_stock_sum skip_stock_rows_for_services write_sale_lines write_sales_return_lines recompute_product_cost resolve_adjustment_cost \
       tg_product_batches_classify tg_product_batches_log_movement adjust_inventory_atomic
   def process_sale 20270120_device_bill_series.sql

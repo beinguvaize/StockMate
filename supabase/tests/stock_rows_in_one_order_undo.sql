@@ -1,4 +1,9 @@
 -- Undo 20270265: the four parts back as they were, exactly. Undo this one before 20270262.
+-- THE ONE ORDER to undo the set of 20270262, 20270265, 20270272 and 20270274:
+--   1. same_document_waits_undo.sql        (20270274 and 20270272 together)
+--   2. stock_rows_in_one_order_undo.sql    (20270265)
+--   3. first_stock_at_once_undo.sql        (20270262)
+-- Refuses while 20270272 or 20270274 is in.
 SET LOCAL lock_timeout = '10s';
 
 DO $patch$
@@ -12,6 +17,11 @@ DECLARE
   v_now  text;
   v_meta text;
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+              AND (position('same_document_waits (20270274)' IN prosrc) > 0
+                OR position('stock_rows_in_one_order (20270272)' IN prosrc) > 0)) THEN
+    RAISE EXCEPTION '20270274 or 20270272 is still in: undo them first, in the order at the top of this file; nothing changed';
+  END IF;
   FOR r IN SELECT * FROM (VALUES
     (1, 'transfer_inventory_atomic',
 $was$  -- stock_rows_in_one_order (20270265): both places' rows, the lower place id first whichever
