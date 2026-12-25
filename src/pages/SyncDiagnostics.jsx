@@ -11,6 +11,8 @@ import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Download, ArrowLeft, AlertTriangle, CheckCircle2, Loader2, Play } from 'lucide-react';
 import { allOps, removeOp, resetFailed, getActiveOwner, opBelongsTo, summariseOps } from '../lib/offline/outbox.js';
 import { syncNow, mustMatchRow, rowsToCome } from '../lib/offline/syncEngine.js';
+import { getRecords } from '../lib/offline/cache.js';
+import { aboutOp } from '../lib/refusedPayments';
 import { supabase } from '../lib/supabase';
 import { localFirstEnabled } from '../lib/offline/mode.js';
 
@@ -52,9 +54,14 @@ const SyncDiagnostics = () => {
     return () => { off = true; };
   }, []);
 
+  // This device's copy, to say which invoice and customer a job is about.
+  const [known, setKnown] = useState({});
   const refresh = useCallback(async () => {
     const all = await allOps();
     setJobs(all);
+    if (!all.length) return;
+    const [invoices, sales, clients] = await Promise.all(['invoices', 'sales', 'clients'].map(getRecords));
+    setKnown({ invoices, sales, clients });
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
@@ -217,6 +224,7 @@ const SyncDiagnostics = () => {
           {jobs.map((op) => {
             const s = op.status || 'PENDING';
             const otherShop = !opBelongsTo(op, owner);
+            const about = aboutOp(op, otherShop ? {} : known);
             return (
               <div key={op.opId} className="bg-white rounded-xl border border-black/8 p-4">
                 <div className="flex items-center justify-between mb-2">
@@ -245,6 +253,11 @@ const SyncDiagnostics = () => {
                 <div className="text-sm font-bold text-ink-primary">
                   {op.type === 'rpc' ? `RPC: ${op.table}` : `${op.type.toUpperCase()} ${op.table}`}
                 </div>
+                {(about.number || about.customer) && (
+                  <div className="text-[12px] text-ink-primary mt-0.5">
+                    {[about.number && `Invoice ${about.number}`, about.customer].filter(Boolean).join(' · ')}
+                  </div>
+                )}
                 <div className="text-[11px] text-muted-foreground mt-1">
                   Created {op.createdAt ? new Date(op.createdAt).toLocaleString() : 'unknown'}
                   {op.lastAttemptAt && <> · Last attempt {new Date(op.lastAttemptAt).toLocaleString()}</>}

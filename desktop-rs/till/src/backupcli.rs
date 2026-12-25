@@ -10,6 +10,8 @@ use std::path::PathBuf;
 /// backup does. That is meant so: a person runs it, for a drive they have in front of them, and reads
 /// what was removed.
 ///
+/// What went wrong is in `till.log` too: started by another program, nobody reads the console.
+///
 /// None = neither switch is there. 0 = done, 1 = it failed, 2 = the switches are wrong.
 pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
     let has = |name: &str| args.iter().any(|a| a == name);
@@ -35,16 +37,16 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
                 .map(|o| match o {
                     Outcome::Made { file, moment, removed, made_room, bad_removed, not_removed, bad } => {
                         if made_room > 0 {
-                            eprintln!("The disk is too small for all copies. Oldest copies removed to make room: {made_room}");
+                            log::warn!("The disk is too small for all copies. Oldest copies removed to make room: {made_room}");
                         }
                         if bad_removed > 0 {
-                            eprintln!("The disk was full. Damaged copies removed to make room: {bad_removed}");
+                            log::warn!("The disk was full. Damaged copies removed to make room: {bad_removed}");
                         }
                         for copy in bad {
-                            eprintln!("This copy is damaged and does not count: {}", copy.display());
+                            log::warn!("This copy is damaged and does not count: {}", copy.display());
                         }
                         for why in not_removed {
-                            eprintln!("An old copy could not be removed: {why}");
+                            log::warn!("An old copy could not be removed: {why}");
                         }
                         format!("Copy made and checked: {}\n{}\nOld copies removed: {removed}", file.display(), describe(&moment))
                     }
@@ -52,8 +54,8 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
                 });
             if made.is_err() {
                 match backup::last_good(&dir, key, &to) {
-                    Ok(Some((file, m))) => eprintln!("Last good copy: {}\n{}", file.display(), describe(&m)),
-                    Ok(None) => eprintln!("There is no good copy in that folder"),
+                    Ok(Some((file, m))) => log::warn!("Last good copy: {}\n{}", file.display(), describe(&m)),
+                    Ok(None) => log::warn!("There is no good copy in that folder"),
                     Err(_) => {}
                 }
             }
@@ -73,7 +75,7 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
             Some(0)
         }
         Err(why) => {
-            eprintln!("Failed: {why}");
+            log::warn!("Failed: {why}");
             Some(1)
         }
     }

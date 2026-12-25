@@ -9,11 +9,12 @@ export function useShake(message) {
   return n ? 'field-shake' : '';
 }
 export default function FieldError({ message, id }) {
-  const last = useRef('');
-  if (message) last.current = message;
+  // The last message stays in the box while it closes.
+  const [last, setLast] = useState('');
+  if (message && message !== last) setLast(message);
   return (
     <div className="reveal-rows" data-open={!!message}>
-      <div><p id={id} role="alert" className="text-xs font-semibold text-red-600 pt-1">{message || last.current}</p></div>
+      <div><p id={id} role="alert" className="text-xs font-semibold text-red-600 pt-1">{message || last}</p></div>
     </div>
   );
 }

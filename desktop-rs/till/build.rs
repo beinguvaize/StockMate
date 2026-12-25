@@ -1,4 +1,8 @@
 fn main() {
+    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    if var("CARGO_CFG_TARGET_ENV") == "msvc" && var("PROFILE") == "release" && !var("CARGO_CFG_TARGET_FEATURE").split(',').any(|f| f == "crt-static") {
+        panic!("this exe would need VCRUNTIME140.dll on the shop PC: build in desktop-rs, without RUSTFLAGS (see .cargo/config.toml)");
+    }
     // "fluent" only matters for the one std widget used (AboutSlint in the About dialog).
     // Translations: every visible string in ui/ is @tr("..."), English source text.
     // To bundle languages later: add .with_bundled_translations("lang") here and put

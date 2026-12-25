@@ -2,6 +2,9 @@ import React, { useMemo } from 'react';
 import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import useDateWindow from './useDateWindow';
+import { gstFetchWindow, inShopPeriod, shopDayOf } from '../../lib/gstPeriod';
+import { describePeriod } from '../../lib/payrollPeriods';
+import { payLines, runTotal } from './payRunRows';
 import PremiumReportView from './PremiumReportView';
 import { 
   User, Briefcase, DollarSign, Calendar, Info, 
@@ -9,7 +12,7 @@ import {
 } from 'lucide-react';
 
 const HRReport = () => {
-  // Financial year to date by default. The dated queries below passed
+  // This calendar year (from 1 January) by default. The dated queries below passed
   // dateColumn without filters, so they read the whole table each load.
   const win = useDateWindow('YEAR');
   // 1. Fetch Employees & Payroll Data
@@ -20,11 +23,16 @@ const HRReport = () => {
     // drop everyone hired before the window from the roster.
   });
 
-  const { data: payroll, loading: payrollLoading, error: rdErr2, refetch: rdRe2 } = useReportData({
+  // processed_at is text with a time, so "up to the end date" as asked of the
+  // server drops the last day: ask a day wider and keep the shop's own days.
+  const { start, end } = win.range;
+  const { data: askedRuns, loading: payrollLoading, error: rdErr2, refetch: rdRe2 } = useReportData({
     table: 'payroll',
     select: '*',
-    dateColumn: 'processed_at', filters: win.filters
+    dateColumn: 'processed_at', filters: { dateRange: gstFetchWindow(start, end) }
   });
+  const runs = useMemo(() => askedRuns.filter((r) => inShopPeriod(r.processed_at, start, end)), [askedRuns, start, end]);
+  const payroll = useMemo(() => payLines(runs).map((l) => ({ ...l, processed_at: shopDayOf(l.processed_at) })), [runs]);
 
   const loading = employeesLoading || payrollLoading;
 
@@ -55,7 +63,7 @@ const HRReport = () => {
 
   // 3. Process Payroll Metrics (Audit)
   const payrollMetrics = useMemo(() => {
-    const totalDisbursed = payroll.reduce((acc, p) => acc + (p.amount || 0), 0);
+    const totalDisbursed = runs.reduce((acc, r) => acc + runTotal(r), 0);
     const uniquePersonnel = [...new Set(payroll.map(p => p.employeeId))].length;
 
     const kpis = [
@@ -64,7 +72,7 @@ const HRReport = () => {
     ];
 
     return { totalDisbursed, uniquePersonnel, kpis };
-  }, [payroll]);
+  }, [payroll, runs]);
 
   // 4. Tab Definitions
   const workforceTab = {
@@ -105,14 +113,14 @@ const HRReport = () => {
     totals: { amount: payrollMetrics.totalDisbursed },
     columns: [
       { key: 'processed_at', label: 'Sync Date', type: 'date', sortable: true, width: 150 },
-      { key: 'employeeId', label: 'Personnel Reference', width: 200, render: (val) => <span className="tabular-nums text-[11.5px] bg-tile px-2 py-0.5 rounded border border-border/60 uppercase font-semibold">{(val || '').slice(0, 10)}</span> },
-      { key: 'month', label: 'Fiscal Period', width: 120, render: (val) => <span className="text-[11.5px] font-semibold uppercase text-body tracking-[0.07em]">{val || 'CURRENT'}</span> },
+      { key: 'employeeName', label: 'Personnel Reference', width: 200, render: (val, row) => <span className="tabular-nums text-[11.5px] bg-tile px-2 py-0.5 rounded border border-border/60 uppercase font-semibold">{val || String(row.employeeId || '').slice(0, 10)}</span> },
+      { key: 'period', label: 'Fiscal Period', width: 160, render: (val) => <span className="text-[11.5px] font-semibold uppercase text-body tracking-[0.07em]">{describePeriod(val) || '—'}</span> },
       { key: 'amount', label: 'Magnitude', type: 'currency', align: 'right', sortable: true, width: 160 },
       { key: 'processed_by', label: 'Validator', width: 140, render: (val) => <span className="text-[11.5px] font-semibold text-body tabular-nums uppercase">{val || 'SYSTEM'}</span> }
     ],
     kpis: payrollMetrics.kpis,
     chartConfig: { 
-      title: "Historical Expenditure Curve", type: 'line', data: payroll.slice(-10).map(p => ({ name: p.processed_at, value: p.amount })),
+      title: "Historical Expenditure Curve", type: 'line', data: [...runs].sort((a, b) => String(a.processed_at).localeCompare(String(b.processed_at))).slice(-10).map(r => ({ name: shopDayOf(r.processed_at), value: runTotal(r) })),
       series: [{ key: 'value', name: 'Amount Disbursed', color: '#10b981' }] 
     }
   };

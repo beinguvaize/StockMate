@@ -6,20 +6,23 @@
 //! part-way may already have printed half the slip; sending again unasked could print
 //! it twice). The failure is kept with its real reason for the top bar, and the cashier
 //! retries with Ctrl+P (receipt) or Ctrl+D (drawer).
+//!
+//! A printer can also hold a job for ever. When another printer is chosen then, that one gets a
+//! thread of its own and the jobs that wait; the old thread keeps only the job it is in.
 
 use crate::money::Currency;
-use crate::printer::{self, Look, Settings};
+use crate::printer::{self, Look, Settings, Target};
 use crate::raster::Typesetter;
 use crate::receipt::{Receipt, Words};
 use crate::transport::{self, Fault};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// What the screens need to know. `seq` changes on every update.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub seq: u64,
-    /// Jobs queued or being sent.
+    /// Jobs queued, or being sent to the printer that is set now.
     pub pending: usize,
     /// The receipt printer's last failure (cleared by the next job that gets through).
     pub printer: Option<Fault>,
@@ -32,13 +35,15 @@ pub struct Status {
     /// Jobs handed to the printer so far (receipts, kicks).
     pub printed: u64,
     pub kicked: u64,
+    /// The number (`Spool::test`) of the last test slip that printed.
+    pub tested: u64,
 }
 
 enum Job {
     Receipt(Box<Receipt>),
     Kick,
-    /// A printer test slip (settings dialog).
-    Test(Vec<crate::receipt::Row>),
+    /// A printer test slip (settings dialog), with its number.
+    Test(u64, Vec<crate::receipt::Row>),
     /// Any other slip laid out as rows (the shift summary), with its name for the log.
     Slip(&'static str, Vec<crate::receipt::Row>),
 }
@@ -47,22 +52,60 @@ struct Shared {
     status: Status,
     settings: Settings,
     words: Words,
+    waiting: VecDeque<Job>,
+    /// One for each printer that has a thread.
+    lanes: Vec<Lane>,
+    /// The spool is gone: the threads end once nothing waits.
+    closed: bool,
+}
+
+struct Lane {
+    target: Target,
+    /// A job is being sent; of a receipt, its number.
+    sending: Option<Option<String>>,
+}
+
+impl Shared {
+    fn lane(&mut self, target: &Target) -> Option<&mut Lane> {
+        self.lanes.iter_mut().find(|l| l.target == *target)
+    }
+
+    /// Call after every change: the screens look at `seq` only.
+    fn changed(&mut self) {
+        let sending = self.lanes.iter().any(|l| l.target == self.settings.target && l.sending.is_some());
+        self.status.pending = self.waiting.len() + usize::from(sending);
+        self.status.seq += 1;
+    }
+}
+
+type Both = (Mutex<Shared>, Condvar);
+
+fn lock(shared: &Both) -> MutexGuard<'_, Shared> {
+    shared.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Spool {
-    shared: Arc<Mutex<Shared>>,
-    tx: Option<Sender<Job>>,
+    shared: Arc<Both>,
     currency: Currency,
     tax_label: String,
+    tests: u64,
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        lock(&self.shared).closed = true;
+        self.shared.1.notify_all();
+    }
 }
 
 impl Spool {
     pub fn new(settings: Settings, currency: Currency, tax_label: &str) -> Spool {
-        Spool { shared: Arc::new(Mutex::new(Shared { status: Status::default(), settings, words: Words::english() })), tx: None, currency, tax_label: tax_label.to_string() }
+        let shared = Shared { status: Status::default(), settings, words: Words::english(), waiting: VecDeque::new(), lanes: vec![], closed: false };
+        Spool { shared: Arc::new((Mutex::new(shared), Condvar::new())), currency, tax_label: tax_label.to_string(), tests: 0 }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        lock(&self.shared)
     }
 
     pub fn status(&self) -> Status {
@@ -73,15 +116,24 @@ impl Spool {
         self.lock().settings.clone()
     }
 
-    /// New settings apply to the next job. A changed printer clears the old fault.
+    /// New settings apply to the next job. A changed printer clears the old fault, and what still
+    /// waits goes to it.
     pub fn set_settings(&self, s: Settings) {
         let mut g = self.lock();
-        if g.settings.target != s.target {
-            g.status.printer = None;
-            g.status.drawer = None;
-            g.status.seq += 1;
+        let old = std::mem::replace(&mut g.settings, s);
+        if g.settings.target == old.target {
+            return;
         }
-        g.settings = s;
+        g.status.printer = None;
+        g.status.drawer = None;
+        // nobody waits for the old printer now. Its receipt may never come: listed until it does
+        if let Some(n) = g.lane(&old.target).and_then(|l| l.sending.clone()).flatten() {
+            if !g.status.missed.contains(&n) {
+                g.status.missed.push(n);
+            }
+        }
+        g.changed();
+        self.serve(g);
     }
 
     /// The receipt's words in the till's language (from the screens' translations).
@@ -93,39 +145,30 @@ impl Spool {
         self.lock().words.clone()
     }
 
-    fn sender(&mut self) -> &Sender<Job> {
-        if self.tx.is_none() {
-            let (tx, rx) = channel::<Job>();
-            let shared = self.shared.clone();
-            let currency = self.currency.clone();
-            let label = self.tax_label.clone();
-            std::thread::Builder::new()
-                .name("print".into())
-                .spawn(move || {
-                    let mut ts: Option<Typesetter> = None;
-                    while let Ok(job) = rx.recv() {
-                        run(&shared, job, &currency, &label, &mut ts);
-                    }
-                })
-                .expect("print thread");
-            self.tx = Some(tx);
+    /// Sees to it that somebody takes the jobs that wait.
+    fn serve(&self, mut g: MutexGuard<'_, Shared>) {
+        let target = g.settings.target.clone();
+        if !g.waiting.is_empty() && g.lane(&target).is_none() {
+            let (shared, currency, label, to) = (self.shared.clone(), self.currency.clone(), self.tax_label.clone(), target.clone());
+            let started = std::thread::Builder::new().name("print".into()).spawn(move || work(&shared, &to, &currency, &label));
+            match started {
+                Ok(_) => g.lanes.push(Lane { target, sending: None }),
+                Err(e) => {
+                    // tried again with the next job
+                    g.status.printer = Some(Fault { kind: transport::FaultKind::Other, detail: format!("print thread did not start: {e}") });
+                    g.changed();
+                }
+            }
         }
-        self.tx.as_ref().expect("sender")
+        drop(g);
+        self.shared.1.notify_all();
     }
 
     fn queue(&mut self, job: Job) {
-        self.lock().status.pending += 1;
-        {
-            let mut g = self.lock();
-            g.status.seq += 1;
-        }
-        if self.sender().send(job).is_err() {
-            // the print thread is gone (it never exits while the till runs): say so
-            let mut g = self.lock();
-            g.status.pending = g.status.pending.saturating_sub(1);
-            g.status.printer = Some(Fault { kind: transport::FaultKind::Other, detail: "print thread stopped".into() });
-            g.status.seq += 1;
-        }
+        let mut g = self.lock();
+        g.waiting.push_back(job);
+        g.changed();
+        self.serve(g);
     }
 
     /// Queues a receipt. Nothing happens when no printer is set.
@@ -146,13 +189,14 @@ impl Spool {
         true
     }
 
-    /// Queues a test slip (the settings dialog's Print test).
-    pub fn test(&mut self, rows: Vec<crate::receipt::Row>) -> bool {
+    /// Queues a test slip (the settings dialog's Print test). Its number, for `Status::tested`.
+    pub fn test(&mut self, rows: Vec<crate::receipt::Row>) -> Option<u64> {
         if !self.settings().is_set() {
-            return false;
+            return None;
         }
-        self.queue(Job::Test(rows));
-        true
+        self.tests += 1;
+        self.queue(Job::Test(self.tests, rows));
+        Some(self.tests)
     }
 
     /// Queues a slip that is not a bill (the shift summary). Nothing happens when no
@@ -194,15 +238,44 @@ impl Spool {
     }
 }
 
-fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, ts: &mut Option<Typesetter>) {
-    let (settings, words) = {
-        let g = shared.lock().unwrap_or_else(|e| e.into_inner());
-        (g.settings.clone(), g.words.clone())
-    };
+/// The thread of one printer: sends what waits for as long as that printer is the one that is set.
+fn work(shared: &Both, target: &Target, currency: &Currency, label: &str) {
+    let mut ts: Option<Typesetter> = None;
+    let mut g = lock(shared);
+    loop {
+        if g.settings.target != *target || (g.closed && g.waiting.is_empty()) {
+            g.lanes.retain(|l| l.target != *target);
+            return;
+        }
+        let Some(job) = g.waiting.pop_front() else {
+            g = shared.1.wait(g).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let number = if let Job::Receipt(r) = &job { Some(r.number.clone()) } else { None };
+        if let Some(l) = g.lane(target) {
+            l.sending = Some(number);
+        }
+        let (settings, words) = (g.settings.clone(), g.words.clone());
+        drop(g);
+        let res = send(&job, &settings, &words, currency, label, &mut ts);
+        g = lock(shared);
+        if let Some(l) = g.lane(target) {
+            l.sending = None;
+        }
+        if g.settings.target == *target {
+            note(&mut g.status, job, res);
+        } else {
+            note_late(&mut g.status, &job, &res);
+        }
+        g.changed();
+    }
+}
+
+fn send(job: &Job, settings: &Settings, words: &Words, currency: &Currency, label: &str, ts: &mut Option<Typesetter>) -> Result<(), Fault> {
     let mut t = transport::open(&settings.target);
-    let res = match &job {
+    match job {
         Job::Kick => t.send("drawer", &printer::kick(settings.pin)),
-        Job::Test(rows) => {
+        Job::Test(_, rows) => {
             let ts = ts.get_or_insert_with(Typesetter::new);
             t.send("test", &printer::rows_job(rows, settings.paper, settings.mode, ts))
         }
@@ -211,7 +284,7 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
             t.send(name, &printer::rows_job(rows, settings.paper, settings.mode, ts))
         }
         Job::Receipt(r) => {
-            let look = Look { words: &words, currency, tax_label: label };
+            let look = Look { words, currency, tax_label: label };
             let ts = ts.get_or_insert_with(Typesetter::new);
             let bytes = printer::receipt_job(r, &look, settings.paper, settings.mode, ts);
             if bytes.is_empty() {
@@ -220,18 +293,26 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
                 t.send(&r.number, &bytes)
             }
         }
-    };
-    let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-    let st = &mut g.status;
-    st.pending = st.pending.saturating_sub(1);
-    st.seq += 1;
+    }
+}
+
+/// Another printer was chosen meanwhile: what this one says is not about that one.
+fn note_late(st: &mut Status, job: &Job, res: &Result<(), Fault>) {
+    match (job, res) {
+        (Job::Receipt(r), Ok(())) => st.missed.retain(|n| n != &r.number),
+        (_, Ok(())) => {}
+        (_, Err(f)) => log::warn!("the printer before this one: {f}"),
+    }
+}
+
+fn note(st: &mut Status, job: Job, res: Result<(), Fault>) {
     match (job, res) {
         (Job::Kick, Ok(())) => {
             st.drawer = None;
             st.kicked += 1;
         }
         (Job::Kick, Err(f)) => {
-            eprintln!("bookledger till: drawer did not open: {f}");
+            log::warn!("drawer did not open: {f}");
             st.drawer = Some(f);
         }
         (Job::Receipt(r), Ok(())) => {
@@ -246,12 +327,13 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
             }
             st.missed.retain(|n| n != &r.number);
         }
-        (Job::Test(_), Ok(())) => {
+        (Job::Test(n, _), Ok(())) => {
             st.printer = None;
+            st.tested = n;
             st.printed += 1;
         }
-        (Job::Test(_), Err(f)) => {
-            eprintln!("bookledger till: test slip did not print: {f}");
+        (Job::Test(..), Err(f)) => {
+            log::warn!("test slip did not print: {f}");
             st.printer = Some(f);
         }
         (Job::Slip(..), Ok(())) => {
@@ -259,11 +341,11 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
             st.printed += 1;
         }
         (Job::Slip(name, _), Err(f)) => {
-            eprintln!("bookledger till: {name} did not print: {f}");
+            log::warn!("{name} did not print: {f}");
             st.printer = Some(f);
         }
         (Job::Receipt(r), Err(f)) => {
-            eprintln!("bookledger till: receipt {} did not print: {f}", r.number);
+            log::warn!("receipt {} did not print: {f}", r.number);
             st.printer = Some(f);
             if let Some(old) = st.failed.take() {
                 if old.number != r.number && !st.missed.contains(&old.number) {
@@ -407,5 +489,68 @@ mod tests {
         assert!(!s.print(receipt("C1/26-27/1")));
         assert!(!s.kick());
         assert_eq!(s.status().pending, 0);
+    }
+
+    /// Takes nothing: the job hangs until the write gives up, after 10 s.
+    fn hung(s: &mut Spool) {
+        let mut r = receipt("C1/26-27/1");
+        for i in 0..400 {
+            r.lines.push(crate::receipt::DocLine { name: format!("Item {i}"), qty: 1000, rate: 100, amount: 100 });
+        }
+        s.print(r);
+        let from = std::time::Instant::now();
+        while !s.lock().lanes.iter().any(|l| l.sending.is_some()) {
+            assert!(from.elapsed().as_secs() < 10, "never sent");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn rows() -> Vec<crate::receipt::Row> {
+        vec![crate::receipt::Row::Center { text: "TEST".into(), bold: true, size: crate::receipt::Size::Normal }]
+    }
+
+    #[test]
+    fn a_printer_that_hangs_does_not_hold_up_another_one() {
+        let jammed = FakePrinter::start(Behaviour::Stall);
+        let good = FakePrinter::start(Behaviour::Normal);
+        let mut s = spool_to(jammed.port(), Mode::Raster);
+        let old = s.settings();
+        hung(&mut s);
+        s.print(receipt("C1/26-27/2"));
+        assert_eq!(s.status().pending, 2);
+        let from = std::time::Instant::now();
+        s.set_settings(Settings { target: Target::Tcp { host: "127.0.0.1".into(), port: good.port() }, mode: Mode::Text, ..Settings::default() });
+        // the one that hangs may never come: listed. The one behind it goes to the new printer
+        assert_eq!(s.status().missed, ["C1/26-27/1"]);
+        let n = s.test(rows()).unwrap();
+        assert!(s.wait_idle(5_000), "held up");
+        assert!(from.elapsed().as_secs() < 9, "the jammed one gave up first: nothing is shown by this run");
+        let st = s.status();
+        assert_eq!((st.tested, st.printed, st.printer.is_none(), st.failed.is_none()), (n, 2, true, true), "{st:?}");
+        assert_eq!(good.wait_jobs(2).len(), 2);
+
+        // back to the jammed one: one job at a time there, as before
+        s.set_settings(old);
+        assert_eq!(s.status().pending, 1);
+        s.print(receipt("C1/26-27/3"));
+        assert_eq!(s.lock().lanes.iter().filter(|l| l.target == Target::Tcp { host: "127.0.0.1".into(), port: jammed.port() }).count(), 1);
+        assert_eq!(s.status().pending, 2);
+    }
+
+    #[test]
+    fn a_late_answer_of_the_old_printer_is_not_about_the_new_one() {
+        let jammed = FakePrinter::start(Behaviour::Stall);
+        let good = FakePrinter::start(Behaviour::Normal);
+        let mut s = spool_to(jammed.port(), Mode::Raster);
+        hung(&mut s);
+        s.set_settings(Settings { target: Target::Tcp { host: "127.0.0.1".into(), port: good.port() }, mode: Mode::Text, ..Settings::default() });
+        let from = std::time::Instant::now();
+        while s.lock().lanes.iter().any(|l| l.sending.is_some()) {
+            assert!(from.elapsed().as_secs() < 30, "never gave up");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let st = s.status();
+        assert!(st.printer.is_none() && st.failed.is_none(), "{st:?}");
+        assert_eq!((st.pending, st.missed), (0, vec!["C1/26-27/1".to_string()]));
     }
 }

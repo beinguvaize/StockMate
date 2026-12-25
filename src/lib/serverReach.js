@@ -24,7 +24,7 @@ const GATEWAY_STATUS = new Set([502, 503, 504, 408, 429]);
 // PostgREST could not reach the database or its pool timed out; the
 // statement was cancelled by its time limit.
 const STALL_CODES = new Set(['PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', '57014']);
-const GATEWAY_WORDS = /upstream request timeout|upstream connect error|bad gateway|gateway time-?out|service unavailable|no healthy upstream|timed out|timeout/i;
+const GATEWAY_WORDS = /upstream request timeout|upstream connect error|bad gateway|gateway time-?out|service unavailable|no healthy upstream|timed out|timeout|error code: 5\d\d/i;
 
 /**
  * True when the server (or the gateway in front of it) did not give its own
@@ -130,7 +130,8 @@ export function mayHaveCommitted(err) {
   if (!err) return false;
   const code = String((typeof err === 'object' && err.code) || '').toUpperCase();
   const status = Number(typeof err === 'object' ? err.status : NaN);
-  if (NOT_RUN_CODES.has(code) || status === 429) return false;
+  // DAY_NOT_WRITTEN: the Day Book write was held back and never sent.
+  if (code === 'DAY_NOT_WRITTEN' || NOT_RUN_CODES.has(code) || status === 429) return false;
   if (BROKE_DURING(code)) return true;
   if (isTransportFailure(err)) return true;
   if (!code && (status >= 500 || status === 408)) return true;

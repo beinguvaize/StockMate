@@ -170,6 +170,8 @@ pub struct Sale {
     pub flags: Vec<String>,
 }
 
+pub type Before = Box<dyn FnMut(&mut State, &str) + Send>;
+
 #[derive(Default)]
 pub struct State {
     users: Vec<(String, String, String, String)>, // email, password, user id, tenant
@@ -194,6 +196,8 @@ pub struct State {
     /// `sync_deletions` gives at most this many (0 = 2000).
     pub most_deletions: usize,
     pub restored_at: Option<String>,
+    /// Called before a request of a signed-in user is answered: what others do in between.
+    pub before: Option<Before>,
     /// This login reads nothing any more, as one that was switched off.
     pub switched_off: bool,
     /// Tables whose rows this login may not see. As with row level security: no error, no rows.
@@ -221,6 +225,8 @@ pub struct State {
     pub write_faults: u64,
     pub requests: u64,
     pub password_logins: u64,
+    /// The next sign-ins with a password get this answer, whatever the password is.
+    pub sign_in_answer: Option<(u16, String)>,
     pub refreshes: u64,
     pub revocations: u64,
     pub total_differs: u64,
@@ -251,6 +257,21 @@ pub struct State {
     pub key_script: std::collections::VecDeque<KeyFault>,
     /// An answer of the function contained the key (must stay 0).
     pub key_echoed: u64,
+    /// PCs taken out of their shop. Their row in `devices` stays.
+    pub removed: HashSet<String>,
+    /// Access tokens that came from a password, not from a renewal.
+    fresh: HashSet<String>,
+    /// User ids that are no owners.
+    pub not_owners: HashSet<String>,
+    /// The server has seen something of the till that the till does not know of.
+    pub has_entries: bool,
+    pub unregister_calls: u64,
+    /// Answers of the next `till_unregister` calls, in order, instead of doing it.
+    pub unregister_script: std::collections::VecDeque<(u16, Value)>,
+    /// The next answers of `till_unregister` get lost after it was done.
+    pub lose_unregister: u32,
+    /// (access token, scope) of every sign-out.
+    pub sign_outs: Vec<(String, String)>,
     /// Seconds added to the real clock for `server_time` / `now`.
     pub clock_offset: i64,
 }
@@ -422,6 +443,46 @@ impl State {
 
     /// A bill with `n` lines, as other clients make them. Writing it again throws the old lines
     /// away without a trace, as the server does.
+    /// Every PC is out of its shop from now on, without a question that was answered.
+    pub fn remove_devices(&mut self) {
+        self.removed = self.devices.keys().cloned().collect();
+    }
+
+    /// The next `till_unregister` gets a 503 and is not done.
+    pub fn unregister_busy(&mut self) {
+        self.unregister_script.push_back((503, json!({"message": "upstream"})));
+    }
+
+    /// `till_unregister` (20270268).
+    fn unregister(&mut self, user: &str, token: &str, b: &Value) -> (u16, Value) {
+        self.unregister_calls += 1;
+        if let Some(a) = self.unregister_script.pop_front() {
+            return a;
+        }
+        let dev = b["p_device_id"].as_str().unwrap_or("").to_string();
+        let no = |reason: &str, registered: bool| (200, json!({"ok": false, "reason": reason, "registered": registered, "device_id": dev}));
+        let tenant = self.tenant_of(user);
+        let prefix = match self.devices.get(&dev) {
+            Some((p, _, t)) if *t == tenant => p.clone(),
+            _ => return no("device_unknown", false),
+        };
+        let yes = |duplicate: bool| (200, json!({"ok": true, "removed": true, "duplicate": duplicate, "device_id": dev, "prefix": prefix, "removed_at": "2026-12-24T10:00:00+00:00"}));
+        if self.removed.contains(&dev) {
+            return yes(true);
+        }
+        if self.not_owners.contains(user) {
+            return no("not_owner", true);
+        }
+        if !self.fresh.contains(token) {
+            return no("reauth_required", true);
+        }
+        if self.has_entries || !self.sales.is_empty() || !self.shifts.is_empty() {
+            return no("has_entries", true);
+        }
+        self.removed.insert(dev.clone());
+        yes(false)
+    }
+
     pub fn put_bill(&mut self, id: &str, n: usize, version: u64) {
         self.table_mut("sale_items").retain(|l| l["sale_id"] != id);
         for k in 0..n {
@@ -449,6 +510,11 @@ impl State {
     /// A bill number some other till already used (for BILL_NO_TAKEN).
     pub fn take_bill_no(&mut self, no: &str) {
         self.bill_nos.insert(no.to_string(), format!("other-{no}"));
+    }
+
+    /// The other till's bill is gone again.
+    pub fn free_bill_no(&mut self, no: &str) {
+        self.bill_nos.remove(no);
     }
 
     fn refuse(&mut self, kind: &str, id: &str, code: &str, msg: &str) -> (u16, Value) {
@@ -496,7 +562,7 @@ impl State {
         let tenant = self.tenant_of(user);
         let dev = b["device_id"].as_str().unwrap_or("");
         let Some((prefix, _, dt)) = self.devices.get(dev).cloned() else { return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till is not registered") };
-        if dt != tenant {
+        if dt != tenant || self.removed.contains(dev) {
             return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till belongs to another shop");
         }
         let no = b["bill_no"].as_str().unwrap_or("").to_string();
@@ -626,6 +692,9 @@ impl State {
         if self.shifts.contains_key(&id) {
             return (200, json!({"ok": true, "duplicate": true, "shift_id": id}));
         }
+        if b["p_shift"]["device_id"].as_str().is_some_and(|d| self.removed.contains(d)) {
+            return self.refuse("shift_open", &id, "TILL_DEVICE_UNKNOWN", "this till is not registered to this shop");
+        }
         self.shifts.insert(id.clone(), (true, None));
         self.applied("shift_open", &id);
         (200, json!({"ok": true, "duplicate": false, "shift_id": id, "server_time": self.server_time()}))
@@ -674,6 +743,7 @@ impl State {
             return raise("DEVICE_INVALID", "device_id must be a uuid");
         }
         let (prefix, label) = match self.devices.get(&dev) {
+            Some(_) if self.removed.contains(&dev) => return raise("DEVICE_INVALID", "this device was taken out of the shop"),
             Some((p, l, t)) if *t == tenant => (p.clone(), l.clone()),
             Some(_) => return (403, json!({"code": "42501", "message": "Access denied"})),
             None => {
@@ -746,7 +816,7 @@ impl State {
         let tenant = self.tenant_of(user);
         let dev = b["p_device_id"].as_str().unwrap_or("");
         let device = match self.devices.get(dev) {
-            Some((p, l, t)) if *t == tenant => json!({"prefix": p, "label": l, "refused_open": self.refusals.len()}),
+            Some((p, l, t)) if *t == tenant => json!({"prefix": p, "label": l, "kind": if self.removed.contains(dev) { "REMOVED" } else { "DESKTOP" }, "refused_open": self.refusals.len()}),
             _ => Value::Null,
         };
         (200, json!({"server_time": self.server_time(), "tenant_id": tenant, "user": {"id": user, "name": "Owner"}, "plan": "PRO",
@@ -1065,12 +1135,20 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         let (code, out, fault) = if grant == "password" {
             let email = b["email"].as_str().unwrap_or("");
             let pw = b["password"].as_str().unwrap_or("");
+            let set = st.sign_in_answer.clone();
             match st.users.iter().find(|u| u.0 == email && u.1 == pw).cloned() {
+                _ if set.is_some() => {
+                    let (code, v) = set.unwrap_or_default();
+                    (code, serde_json::from_str(&v).unwrap_or(Value::Null), Fault::None)
+                }
                 Some(u) => {
                     st.password_logins += 1;
                     st.next_family += 1;
                     let fam = st.next_family;
-                    (200, st.issue(&u.2, fam, None), Fault::None)
+                    let pair = st.issue(&u.2, fam, None);
+                    let t = pair["access_token"].as_str().unwrap_or("").to_string();
+                    st.fresh.insert(t);
+                    (200, pair, Fault::None)
                 }
                 None => (400, json!({"error": "invalid_grant", "error_description": "Invalid login credentials", "error_code": "invalid_credentials"}), Fault::None),
             }
@@ -1125,6 +1203,8 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         return write_resp(&mut s, code, &out, false);
     }
     if req.path == "/auth/v1/logout" {
+        let t = req.headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
+        st.sign_outs.push((t, req.query.get("scope").cloned().unwrap_or_default()));
         drop(st);
         return write_resp(&mut s, 204, &Value::Null, false);
     }
@@ -1158,6 +1238,9 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
                 return write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false);
             }
         }
+    } else if write_fn == Some("till_unregister") && st.lose_unregister > 0 {
+        st.lose_unregister -= 1;
+        Fault::DropAfter
     } else if is_write {
         st.writes += 1;
         st.pick_fault()
@@ -1199,6 +1282,7 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
                 "till_shift_close" => st.shift_close(&body),
                 "till_register" => st.register(&user, &body),
                 "till_status" => st.status(&user, &body),
+                "till_unregister" => st.unregister(&user, &bearer, &body),
                 "phone_sync_probe" => st.probe(&user, &body),
                 "sync_deletions" => st.deletions(&user, &body),
                 "till_key_deposit" | "till_key_fetch" => {
@@ -1218,6 +1302,10 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             (404, json!({"message": "not found"}))
         }
     };
+    if let Some(mut f) = st.before.take() {
+        f(&mut st, &req.path);
+        st.before = Some(f);
+    }
     let (mut code, mut out) = run(&mut st);
     if fault == Fault::Duplicate {
         // delivered twice (a proxy retried): the second answer is the one that arrives
@@ -1306,6 +1394,15 @@ impl Mock {
             }
             for i in 0..n {
                 s.put_bill(&format!("S{i:04}"), 1 + i % 4, 1);
+            }
+        });
+    }
+
+    /// People of the shop: id, name, role.
+    pub fn seed_people(&self, people: &[(&str, &str, &str)]) {
+        self.with(|s| {
+            for (id, name, role) in people {
+                s.upsert("users", json!({"id": id, "tenant_id": TENANT, "name": name, "roles": [role], "status": "ACTIVE", "permissions": null, "deleted_at": null}));
             }
         });
     }

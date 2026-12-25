@@ -52,6 +52,29 @@ describe('Day Book page', () => {
     expect(out).not.toContain('Opening not set');
   });
 
+  it('says "Voided" on the line of a voided bill that still has cash in the book', () => {
+    expect(html()).not.toContain('Voided');
+    const base = data();
+    state.data = data({
+      sales: [{ ...base.sales[0], paymentStatus: 'VOIDED' }],
+      saleReceipts: [{ ...base.saleReceipts[0], ref_id: 's1' }],
+    });
+    const out = html();
+    expect(out).toContain('Voided');
+    expect(out).toContain('+₹1,240.00');
+  });
+
+  it('a day that could not be read says so and cannot be closed', () => {
+    const dayBook = [{ id: 'DB-1', date: today, opening_balance: 1000 }];
+    state.data = data({ dayBook, unread: true, sales: [], expenses: [], saleReceipts: [] });
+    const out = html();
+    expect(out).toContain('Could not read this day');
+    expect(out).toContain('Try again');
+    expect(out).not.toContain('Close &amp; Lock Day');
+    expect(out).not.toContain('Save Opening Balance');
+    expect(out).toMatch(/disabled=""[^>]*>(<svg.*?<\/svg>)? ?Report</);
+  });
+
   it('marks a day nobody opened', () => {
     const out = html();
     expect(out).toContain('Opening not set');

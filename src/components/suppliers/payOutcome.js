@@ -26,3 +26,17 @@ export function payOutcome(error, { line = false } = {}) {
   }
   return { unconfirmed: false, tone: 'bad', canRetry: true, text: `${f.title}: ${f.detail}` };
 }
+
+/**
+ * Why Pay waits, in the shape HeldButton takes: the figures are a saved copy
+ * (lib/moneyGate), what is paid is off the list, or the bills are not read yet.
+ *
+ *   answer  hooks/useSupplierBillsAnswer: 'waiting' | 'answered' | 'failed'
+ *   gone    what is off the list, or falsy
+ */
+export function payHold({ moneyHold, answer, gone }) {
+  if (moneyHold?.held) return moneyHold;
+  if (answer === 'waiting') return { held: true, reason: 'Reading their bills first, to say what is owed.' };
+  if (answer === 'failed') return { held: true, reason: 'Paying waits until their bills can be read.' };
+  return gone ? { held: true, reason: `${gone} is not on the list any more.` } : null;
+}

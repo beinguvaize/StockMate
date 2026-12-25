@@ -25,6 +25,9 @@ import { LEGACY_INVOICE, LEGACY_CLIENT, LEGACY_SHOPS, LEGACY_SALE } from './lega
  * with mixed rates ("CGST", not "CGST @2.5%"), and a GST split into CGST and
  * SGST gives the odd paisa to CGST so the halves add up (82.86 + 82.85, not
  * 82.86 + 82.86). The fixture was edited for exactly those cells.
+ *
+ * And the receipts gained the buyer's GSTIN row: this client holds it only in
+ * the old `gst_no` column, which the receipt did not read (the A4 sheet did).
  */
 globalThis.React = React;
 

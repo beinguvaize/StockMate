@@ -20,13 +20,19 @@ pub mod clock;
 mod folder;
 pub mod instance;
 pub mod lastbill;
+pub mod removal;
 pub mod secret;
 pub mod secure;
+pub mod sending;
+pub mod staff;
 pub mod store;
 mod turn;
 pub mod usb;
 
 mod sample;
+
+#[cfg(test)]
+mod entries_tests;
 
 // The modules above were written inside the till and name the core's types as
 // `crate::money` etc., and print settings as `crate::printer`; these keep those paths.

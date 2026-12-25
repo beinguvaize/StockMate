@@ -4,9 +4,11 @@
  * Handles precise tax calculations, Indian Rupee formatting,
  * and Number-to-Words conversion for GST Compliance.
  */
+import { formatDay } from './formatDay';
 import { computeLineTax } from './taxLine';
 import { noNegZero } from './utils';
 import { roundPaisa } from './orderDiscount';
+import { clientPhone } from './clientPhone';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -209,11 +211,7 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 export const shareToWhatsApp = (invoice, client, businessProfile) => {
   if (!invoice || !client || !businessProfile) return;
 
-  const formatDate = (date) => new Date(date).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  });
+  const formatDate = (date) => formatDay(date, 'en-IN');
 
   // No link: /embed/invoice opens only for the shop's signed-in staff, never
   // for the customer. A link comes back with customer share links.
@@ -237,7 +235,7 @@ export const shareToWhatsApp = (invoice, client, businessProfile) => {
 Date: ${formatDate(invoice.invoice_date)}
 
 *Bill To:* ${client.name}
-${client.gst_no ? `GSTIN: ${client.gst_no}` : 'GSTIN: URD'}
+GSTIN: ${client.gstin || client.gst_no || 'URD'}
 
 *Items:*
 ${(invoice.items || []).map(i => {
@@ -270,7 +268,7 @@ Thank you for your business! 🙏
   `.trim();
 
   const encoded = encodeURIComponent(msg);
-  const phone = client.contact?.replace(/[^0-9]/g, '');
+  const phone = clientPhone(client).replace(/[^0-9]/g, '');
   
   // Use 91 prefix for Indian numbers if it's 10 digits
   const targetPhone = (phone && phone.length === 10) ? `91${phone}` : phone;

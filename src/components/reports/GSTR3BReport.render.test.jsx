@@ -17,9 +17,16 @@ vi.mock('./useGstr3bOutward', () => ({
   useGstr3bSetoff: () => ok({ setoff: st.setoff }),
 }));
 
+// The rows as drawn, with what each was given: the ledger's own table is read from it.
+vi.mock('./Gstr3bParts.jsx', async (real) => {
+  const parts = await real();
+  return { ...parts, SectionRow: (p) => { (st.sections ||= {})[p.id] = p; return parts.SectionRow(p); } };
+});
+
 globalThis.React = React;
 const { default: GSTR3BReport } = await import('./GSTR3BReport.jsx');
 const { SectionRow } = await import('./Gstr3bParts.jsx');
+const { tableHtml } = await import('./gstr3bScreen.js');
 
 const outward = { section3_1: { a: { taxable: 1000, igst: 0, cgst: 90, sgst: 90 } }, section3_2: [], counts: {}, unknown: {}, saved_tax_no_rate: {} };
 const inward = { itc: { igst: 0, cgst: 50, sgst: 50, cess: 0 }, recorded: { bills: 7 } };
@@ -62,6 +69,28 @@ describe('GSTR-3B page', () => {
     expect(h).not.toContain('Figures are estimates');
     expect(h).not.toContain('₹0.00');
     expect(h).toContain('Previous month');
+  });
+
+  it('more credit returned than claimed: the credit ledger shows it owed as tax and closes at 0, on screen and in print', () => {
+    st.inward = { itc: { igst: 0, cgst: -20, sgst: 50, cess: 0 }, itc_before_returns: { igst: 0, cgst: 100, sgst: 50 } };
+    st.setoff = { ...setoff,
+      liability: { igst: 0, cgst: 110, sgst: 90, cess: 0 }, paid_via_itc: { igst: 0, cgst: 0, sgst: 50, cess: 0 },
+      itc_used: { igst: 0, cgst: 0, sgst: 50, cess: 0 }, cash: { igst: 0, cgst: 110, sgst: 40, cess: 0 }, cash_total: 150,
+      reversal_owed: { igst: 0, cgst: 20, sgst: 0, cess: 0 } };
+    render();
+    const { tab, desc } = st.sections.ledger;
+    expect(tab.data.find((r) => r.key === 'cgst')).toMatchObject({ availed: 100, reversed: 120, owed: 20, utilised: 0, closing: 0 });
+    expect(tab.totals).toMatchObject({ owed: 20, closing: 0 });
+    expect(tab.columns.map((c) => c.key)).toEqual(['head', 'opening', 'availed', 'reversed', 'owed', 'utilised', 'closing']);
+    expect(desc).toContain('owed as tax');
+    const print = tableHtml(tab);
+    expect(print).toContain('Owed as tax');
+    expect(print).not.toContain('-20.00');
+  });
+
+  it('nothing owed back: the credit ledger keeps its six columns', () => {
+    render();
+    expect(st.sections.ledger.tab.columns.map((c) => c.key)).toEqual(['head', 'opening', 'availed', 'reversed', 'utilised', 'closing']);
   });
 
   it('set-off not answered: the sum shows dashes, never tax minus credit', () => {

@@ -5,6 +5,7 @@
  * Optimized for A4 precision and high-fidelity business branding.
  */
 
+import { formatDay } from '../../lib/formatDay';
 import React, { useState, useEffect } from 'react';
 import { resolveColumns, spanOf, columnCount, GST_INVOICE_COLUMNS } from '../../lib/invoiceColumns';
 import { useDialogClose } from '../../hooks/useDialogClose';
@@ -21,6 +22,7 @@ import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
 import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
 import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
+import { clientPhone } from '../../lib/clientPhone';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 import { invoiceDiscountTotals } from '../../lib/invoiceBillDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
@@ -222,8 +224,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     client: safeClient,
     invoice: {
       invoice_no: invoice.invoice_no || invoice.invoiceNo || invoice.id || '—',
-      dateStr: new Date(invoice.date || Date.now()).toLocaleDateString('en-IN'),
-      due_date: invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('en-IN') : null,
+      // The bill's own date; `date` is when the row was made.
+      dateStr: formatDay(invoice.invoice_date || invoice.date || new Date(), 'en-IN', {}),
+      due_date: invoice.due_date ? formatDay(invoice.due_date, 'en-IN', {}) : null,
       vehicle_no: invoice.vehicle_no || null,
       eway_no: invoice.eway_no || invoice.eway_bill_no || null,
     },
@@ -393,7 +396,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 <div className="text-[11px] font-bold">{safeClient.name}</div>
                 {invOpts.clientAddr && safeClient.address && <div className="text-[10px] text-slate-700 leading-snug mt-0.5">{safeClient.address}</div>}
                 <div className="text-[10px] mt-1 space-y-0.5">
-                  {invOpts.phone && (safeClient.contact || safeClient.phone) && <div><span className="text-slate-500">Ph:</span> {safeClient.contact || safeClient.phone}</div>}
+                  {invOpts.phone && clientPhone(safeClient) && <div><span className="text-slate-500">Ph:</span> {clientPhone(safeClient)}</div>}
                   {safeClient.state && <div><span className="text-slate-500">State:</span> <b>{safeClient.state}</b></div>}
                   <div><span className="text-slate-500">GSTIN:</span> <b>{safeClient.gst_no || safeClient.gstin || 'URD'}</b></div>
                 </div>

@@ -8,7 +8,7 @@
 //! * A row the server REFUSED is set aside (`refused`, payload kept, reason kept) and the
 //!   rest carry on (contract s2). What belongs to it waits with it and is NOT sent:
 //!     - a void or a return of a refused bill,
-//!     - a bill naming a customer whose creation was refused.
+//!     - a bill naming a customer whose creation was refused, and its void or return.
 //!   They stay `waiting` (counted as waiting) until the owner has the refused row sent
 //!   again ([`requeue_refused`]). Later, unrelated bills are never blocked by a refusal.
 //!   A bill that is merely UNCONFIRMED does hold everything behind it (it is the oldest
@@ -18,6 +18,7 @@
 //!   provisional (the server will never have that bill) until the owner has the refused
 //!   bill sent again; it is not re-sent in a loop meanwhile.
 
+use bookledger_store::sending::HELD;
 use rusqlite::{params, Connection, OptionalExtension};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,17 +36,14 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<OutRow> {
     Ok(OutRow { seq: r.get(0)?, op_id: r.get(1)?, kind: r.get(2)?, ref_id: r.get(3)?, payload: r.get(4)?, state: r.get(5)?, attempts: r.get(6)? })
 }
 
-/// Rows that wait with a refused row (see the module notes).
-const HELD: &str = "(
-    (o.kind IN ('void','return') AND EXISTS (SELECT 1 FROM outbox s WHERE s.op_id = o.ref_id AND s.kind = 'sale' AND s.state = 'refused'))
- OR (o.kind = 'sale' AND EXISTS (SELECT 1 FROM bills b JOIN customers c ON c.id = b.customer_id
-                                  JOIN outbox k ON k.op_id = c.uid AND k.kind = 'customer'
-                                 WHERE b.id = o.op_id AND k.state = 'refused')))";
+fn next_sql() -> String {
+    format!("SELECT o.seq, o.op_id, o.kind, o.ref_id, o.payload, o.state, o.attempts FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD} ORDER BY o.seq LIMIT 1")
+}
 
 /// The oldest row still owed to the server, skipping rows held by a refusal.
 pub fn next(c: &Connection) -> rusqlite::Result<Option<OutRow>> {
     c.query_row(
-        &format!("SELECT o.seq, o.op_id, o.kind, o.ref_id, o.payload, o.state, o.attempts FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD} ORDER BY o.seq LIMIT 1"),
+        &next_sql(),
         [],
         row,
     )
@@ -108,15 +106,18 @@ pub fn requeue_refused(c: &Connection, seq: Option<i64>) -> rusqlite::Result<usi
     }
 }
 
+/// `+`: not through the index on `state`, which holds nearly every entry as sent.
+const RECHECKS: &str = "SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox o WHERE o.recheck = 1 AND +o.state = 'sent'
+           AND NOT EXISTS (SELECT 1 FROM bills b JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale' WHERE b.shift_id = o.ref_id AND s.state <> 'sent')
+         ORDER BY o.seq";
+
 /// Shift closes answered as provisional, to send again now that nothing else is owed.
 pub fn rechecks(c: &Connection) -> rusqlite::Result<Vec<OutRow>> {
     let owed: i64 = c.query_row(&format!("SELECT COUNT(*) FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD}"), [], |r| r.get(0))?;
     if owed > 0 {
         return Ok(vec![]);
     }
-    let mut st = c.prepare("SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox o WHERE o.recheck = 1 AND o.state = 'sent'
-           AND NOT EXISTS (SELECT 1 FROM bills b JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale' WHERE b.shift_id = o.ref_id AND s.state <> 'sent')
-         ORDER BY o.seq")?;
+    let mut st = c.prepare(RECHECKS)?;
     let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(v)
 }
@@ -137,6 +138,24 @@ mod tests {
     use crate::clock::Stamp;
     use crate::store::{MemoryStore, Method, Shift, TillStore};
 
+    /// The index on `state` finds the few that wait. To find what is sent it is the slow way: that
+    /// is nearly every entry, one by one.
+    #[test]
+    fn the_sent_entries_are_not_looked_up_one_by_one() {
+        let s = MemoryStore::sample();
+        let plan = |sql: &str| {
+            let mut st = s.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+            rows.join("; ")
+        };
+        let p = plan(RECHECKS);
+        assert!(p.contains("outbox_recheck") && !p.contains("outbox_state"), "{p}");
+        let p = plan(&crate::pull::STOCK.replace("?1", "NULL"));
+        assert!(p.contains("outbox") && !p.contains("SEARCH o USING INDEX outbox_state"), "{p}");
+        let p = plan(&next_sql());
+        assert!(p.contains("SEARCH o USING INDEX outbox_state"), "{p}");
+    }
+
     fn at() -> Stamp {
         Stamp::civil(2026, 12, 12, 9, 2, 330)
     }
@@ -147,7 +166,7 @@ mod tests {
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at(), opening_cash: 0, count_skipped: false }).unwrap();
         let p = s.search_products("sugar 1", 1).0.remove(0);
         let l = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
-        let mut sell = |s: &mut crate::store::SqlStore| {
+        let sell = |s: &mut crate::store::SqlStore| {
             let b = Bill { lines: vec![l.clone()], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
             s.save_bill(at(), b, vec![(Method::Cash, 4_600)], 0).unwrap()
         };
@@ -181,6 +200,39 @@ mod tests {
         let c = s.conn();
         assert_eq!(requeue_refused(c, None).unwrap(), 1);
         assert_eq!(next(c).unwrap().unwrap().op_id, a.id);
+    }
+
+    /// The bill of a refused customer waits; a return on it must not go ahead of it, or the
+    /// server refuses the return too.
+    #[test]
+    fn a_return_waits_with_the_bill_of_a_refused_customer() {
+        let mut s = MemoryStore::sample();
+        s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at(), opening_cash: 0, count_skipped: false }).unwrap();
+        let who = s.add_customer("Rahim", "9800000000", "", at()).unwrap();
+        let p = s.search_products("sugar 1", 1).0.remove(0);
+        let l = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let b = Bill { lines: vec![l], discount: 0, customer_id: Some(who.id), mode: TaxMode::Inclusive };
+        let b = s.save_bill(at(), b, vec![(Method::Cash, 4_600)], 0).unwrap();
+        s.save_return(at(), &b.id, &[MILLI], Method::Cash).unwrap();
+        let c = s.conn();
+        for kind in ["shift_open", "customer"] {
+            let r = next(c).unwrap().unwrap();
+            assert_eq!(r.kind, kind);
+            mark_sending(c, r.seq).unwrap();
+            if kind == "customer" {
+                mark_refused(c, r.seq, "SERVER_REFUSED", "no", "{}", 2).unwrap();
+            } else {
+                mark_confirmed(c, r.seq, "{}", 1, false).unwrap();
+            }
+        }
+        assert_eq!(next(c).unwrap(), None);
+        assert_eq!(held_count(c).unwrap(), 2);
+        requeue_refused(c, None).unwrap();
+        for kind in ["customer", "sale", "return"] {
+            let r = next(c).unwrap().unwrap();
+            assert_eq!(r.kind, kind);
+            mark_confirmed(c, r.seq, "{}", 3, false).unwrap();
+        }
     }
 
     #[test]

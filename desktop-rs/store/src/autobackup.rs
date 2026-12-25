@@ -1,5 +1,5 @@
-//! The daily backup: when a copy is due, where it goes, and what became of it. No screens yet:
-//! nothing starts it in the till until the settings screen is there.
+//! The daily backup: when a copy is due, where it goes, and what became of it. The till starts
+//! it and shows it (`till::backups`).
 //!
 //! * Each place that copies go to stands alone: its own time of the last copy, its own failure
 //!   and next try. A place that fails never keeps the others from their copy.
@@ -16,7 +16,7 @@
 use crate::backup::{self, BackupFail, Knobs, Moment, Outcome, Step};
 use crate::clock::Stamp;
 use crate::secure::KeySource;
-use crate::store::{SqlStore, StoreError};
+use crate::store::{StoreError, TillStore};
 use crate::usb;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 // ------------------------------------------------------------------------------- the plan
 
 const SETTING: &str = "backup_plan";
-/// 22:00, until the owner chooses. A till that is off by then catches up at its next start.
-pub const DEFAULT_AT: u32 = 22 * 60;
+/// 9:30 pm, until the owner chooses. A till that is off by then catches up at its next start.
+pub const DEFAULT_AT: u32 = 21 * 60 + 30;
 
 /// Where copies go. Google Drive will be a second kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,12 +61,12 @@ impl Default for Plan {
 }
 
 impl Plan {
-    pub fn load(s: &SqlStore) -> Plan {
-        Plan::parse(&s.setting(SETTING).unwrap_or_default())
+    pub fn load(s: &dyn TillStore) -> Plan {
+        Plan::parse(&s.local_setting(SETTING).unwrap_or_default())
     }
 
-    pub fn save(&self, s: &mut SqlStore) -> Result<(), StoreError> {
-        s.set_setting(SETTING, &self.text())
+    pub fn save(&self, s: &mut dyn TillStore) -> Result<(), StoreError> {
+        s.save_local_setting(SETTING, &self.text())
     }
 
     fn text(&self) -> String {
@@ -107,7 +107,7 @@ pub fn due(now: &Stamp, at: u32, done: Option<i64>) -> bool {
 // ------------------------------------------------------------------------------ the state
 
 pub const STATE_FILE: &str = "backup-state";
-const NEW_STATE: &str = "backup-state.new";
+pub(crate) const NEW_STATE: &str = "backup-state.new";
 const HEADER: &str = "bookledger-backup-state 1";
 
 /// The last time a place held an up-to-date good copy, and that copy's file name.
@@ -258,6 +258,9 @@ impl Good {
 pub struct Status {
     pub place: Place,
     pub running: bool,
+    /// How often something was at the drives and ended. One may begin and end between two looks at
+    /// `running`.
+    pub ended: u64,
     /// The last good copy, also from before this start.
     pub done: Option<Done>,
     /// The newest good copy there, to show beside a failure ("Full"). Until a try has looked at
@@ -272,12 +275,20 @@ struct Inner {
     /// "Back up now" was pressed, and these have not begun yet.
     asked: Vec<Place>,
     running: Option<Place>,
+    runs: u64,
     done: State,
     pauses: Pauses,
     /// As the last try that got that far found it.
     good: BTreeMap<String, Option<Good>>,
     last: BTreeMap<String, Result<Outcome, BackupFail>>,
     ended: bool,
+}
+
+impl Inner {
+    fn end(&mut self) {
+        self.running = None;
+        self.runs += 1;
+    }
 }
 
 struct Shared {
@@ -298,7 +309,7 @@ pub struct AutoBackup(Arc<Shared>);
 impl AutoBackup {
     pub fn start(host: Host, plan: Plan) -> std::io::Result<AutoBackup> {
         let (done, pauses) = read_state(&host.dir);
-        let inner = Inner { plan, asked: Vec::new(), running: None, done, pauses, good: BTreeMap::new(), last: BTreeMap::new(), ended: false };
+        let inner = Inner { plan, asked: Vec::new(), running: None, runs: 0, done, pauses, good: BTreeMap::new(), last: BTreeMap::new(), ended: false };
         let shared = Arc::new(Shared { inner: Mutex::new(inner), wake: Condvar::new(), stop: AtomicBool::new(false) });
         let mine = shared.clone();
         std::thread::Builder::new().name("till-daily-backup".into()).spawn(move || {
@@ -330,7 +341,7 @@ impl AutoBackup {
             let name = p.name();
             let done = i.done.get(&name).cloned();
             let good = i.good.get(&name).cloned().unwrap_or_else(|| Good::new(&done.as_ref()?.file, None));
-            Status { place: p.clone(), running: i.running.as_ref() == Some(p), done, good, last: i.last.get(&name).cloned() }
+            Status { place: p.clone(), running: i.running.as_ref() == Some(p), ended: i.runs, done, good, last: i.last.get(&name).cloned() }
         };
         i.plan.places.iter().map(of).collect()
     }
@@ -387,7 +398,7 @@ fn work(host: &Host, shared: &Shared) {
         if let Some(place) = untidy {
             let r = on_place(host, &place, &shared.stop, &Knobs::NONE, |to, knobs| backup::tidy(&host.dir, &host.key, to, (host.clock)(), knobs));
             tidy.insert(place.name(), r.err().map(|e| Instant::now() + pause_after(&e)));
-            shared.lock().running = None;
+            shared.lock().end();
             continue;
         }
         let Some(place) = next else {
@@ -436,7 +447,7 @@ fn work(host: &Host, shared: &Shared) {
             }
         }
         let state = r.is_ok().then(|| (i.done.clone(), i.pauses.clone()));
-        i.running = None;
+        i.end();
         i.last.insert(name, r);
         drop(i);
         if let Some((done, pauses)) = state {
