@@ -167,6 +167,11 @@ String _messageOf(String raw) {
   return (m?.group(1) ?? raw).trim();
 }
 
+/// The sentence of a refusal without its `MARKER:` in front.
+String serverSentence(String raw) => _messageOf(raw)
+    .replaceFirst(RegExp(r'^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+:\s*'), '')
+    .trim();
+
 /// A queued cancellation (void_sale) as it is called on the screens.
 String cancellationTitle(String billNo) => 'Cancellation of bill $billNo';
 
@@ -215,7 +220,7 @@ RefusalInfo _describeRefusedCancellation(String raw, String msg) {
   return RefusalInfo(
     'Server refused the cancellation',
     ours
-        ? msg.replaceFirst(RegExp(r'^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+:\s*'), '')
+        ? serverSentence(raw)
         : 'The server could not cancel it.',
     '${stays}Fix the cause and tap Retry, or tap Discard to keep the bill.',
   );

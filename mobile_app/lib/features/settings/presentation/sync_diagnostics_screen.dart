@@ -18,7 +18,8 @@ import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/database.dart';
-import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/database/queued_change.dart';
+import 'package:mobile_app/core/database/unsynced_sales.dart' show queuedNames;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
 import 'package:path_provider/path_provider.dart';
@@ -26,30 +27,21 @@ import 'package:share_plus/share_plus.dart';
 
 const _grey = Color(0xFF7A8088);
 
-/// What a queued change is, in the owner's words.
-String syncJobTitle(String action, String targetTable, String? rpcName) {
-  final key = (action == 'rpc' ? (rpcName ?? '') : targetTable).toLowerCase();
-  if (key == 'void_sale') return 'Cancellation';
-  if (key.contains('sale')) return 'Sale';
-  if (key.contains('settle') || key.contains('payment')) return 'Payment';
-  if (key.contains('expense')) return 'Expense';
-  if (key.contains('purchase')) return 'Purchase';
-  if (key.contains('client')) return 'Client';
-  if (key.contains('supplier')) return 'Supplier';
-  if (key.contains('product') || key.contains('inventory')) return 'Product';
-  if (key.contains('vehicle')) return 'Vehicle';
-  if (key.contains('day_book')) return 'Day Book';
-  return 'Change';
-}
-
-/// The bill a queued cancellation is for; null for any other change.
-String? _cancelledBill(SyncMutation j) {
-  if (j.action != 'rpc' || j.rpcName != 'void_sale') return null;
+/// The queued job as the shop calls it.
+QueuedChange _changeOf(SyncMutation j, Map<String, String> names) {
+  var payload = const <String, dynamic>{};
   try {
-    return ((jsonDecode(j.payload) as Map)['p_id'] ?? '').toString();
+    payload = Map<String, dynamic>.from(jsonDecode(j.payload) as Map);
   } catch (_) {
-    return '';
+    // Unreadable: it is still listed, under a general name.
   }
+  return QueuedChange.of(
+    action: j.action,
+    targetTable: j.targetTable,
+    rpcName: j.rpcName,
+    payload: payload,
+    names: names,
+  );
 }
 
 class SyncDiagnosticsScreen extends ConsumerStatefulWidget {
@@ -68,8 +60,11 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
         _jobs = _loadJobs();
       });
 
+  Map<String, String> _names = const {};
+
   Future<List<SyncMutation>> _loadJobs() async {
     final db = ref.read(databaseProvider);
+    _names = await queuedNames(db);
     return (db.select(db.syncMutations)
           ..where((t) => t.status.isIn(const ['PENDING', 'PROCESSING', 'FAILED']))
           ..orderBy([(t) => drift.OrderingTerm(expression: t.id, mode: drift.OrderingMode.desc)])
@@ -113,14 +108,11 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
   }
 
   Future<void> _discard(SyncMutation j) async {
-    final what = syncJobTitle(j.action, j.targetTable, j.rpcName).toLowerCase();
-    final bill = _cancelledBill(j);
+    final change = _changeOf(j, _names);
     final ok = await showBlDialog<bool>(
       context: context,
-      title: bill != null ? cancellationDiscardTitle : 'Discard this $what?',
-      message: bill != null
-          ? cancellationDiscardBody(bill)
-          : 'It will not be sent to the server and will not appear in your books. If it may already have been saved, tap Retry instead to check. This cannot be undone.',
+      title: change.discardTitle,
+      message: '${change.discardMessage(j.lastError)} This cannot be undone.',
       actions: (ctx) => [
         Row(
           children: [
@@ -229,22 +221,17 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
     final failed = j.status == 'FAILED';
     final tint = failed ? const Color(0xFFFDE2E2) : const Color(0xFFFFF1C9);
     final ink = failed ? Bl.redDeep : const Color(0xFF8A5A00);
-    final bill = _cancelledBill(j);
-    final what = bill != null
-        ? (failed ? 'Refused' : 'Not sent yet')
-        : j.action == 'rpc'
-            ? 'RPC: ${j.rpcName ?? '?'}'
-            : '${j.action.toUpperCase()} ${j.targetTable}';
-    final refused = bill != null && failed
-        ? describeRefusal(j.lastError, rpcName: 'void_sale')
-        : null;
+    final change = _changeOf(j, _names);
+    final refused = failed ? change.refusal(j.lastError) : null;
     final note = refused != null
-        ? '${refused.reason} ${refused.whatToDo}'
-        : (j.lastError ?? '').trim().isNotEmpty
-        ? j.lastError!.trim()
+        ? '${refused.title}. ${refused.reason} ${refused.whatToDo}'
         : j.status == 'PROCESSING'
             ? 'Sending now.'
-            : 'Waiting for internet.';
+            : (j.lastError ?? '').startsWith('Sign in again')
+                ? 'Sign in again to send this.'
+                : (j.lastError ?? '').isNotEmpty
+                    ? 'The last try did not get through. It is sent again on its own.'
+                    : 'Waiting for internet.';
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       padding: const EdgeInsets.all(14),
@@ -272,13 +259,11 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                        bill != null
-                            ? cancellationTitle(bill)
-                            : syncJobTitle(j.action, j.targetTable, j.rpcName),
+                        change.title,
                         style: Bl.tight(14.5, w: FontWeight.w600)),
                     const SizedBox(height: 1),
                     Text(
-                        '$what · ${j.attempts} attempt${j.attempts == 1 ? '' : 's'}',
+                        '${!failed ? 'Not sent yet' : change.mayHaveLanded(j.lastError) ? 'Not confirmed' : 'Refused'} · ${j.attempts} attempt${j.attempts == 1 ? '' : 's'}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Bl.inter(12, c: _grey)),
@@ -289,7 +274,7 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
           ),
           const SizedBox(height: 10),
           Text(note,
-              maxLines: refused != null ? 6 : 4,
+              maxLines: refused != null ? 8 : 4,
               overflow: TextOverflow.ellipsis,
               style: Bl.inter(12.5,
                   w: FontWeight.w500, c: failed ? Bl.redDeep : Bl.ink3, h: 1.4)),
