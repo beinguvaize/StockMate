@@ -1,0 +1,10 @@
+[package]
+name = "proof-typst-invoice"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+typst = "0.15.1"
+typst-pdf = "0.15.1"
+typst-layout = "0.15.1"
