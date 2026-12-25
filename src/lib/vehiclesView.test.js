@@ -75,6 +75,8 @@ describe('routes and deliveries', () => {
     expect(filterByZone(p, 'ALL')).toHaveLength(3);
     expect(selectedTotal(['1', '3', 'x'], inv)).toBe(170);
     expect(invoiceNo({ invoice_number: '##INV-1' })).toBe('INV-1');
+    expect(invoiceNo({ id: 'INV-row-9', invoice_number: null })).toBe('Invoice');
+    expect(invoiceNo(undefined)).toBe('Invoice');
   });
   it('item lines keep the old field fallbacks', () => {
     expect(itemLines({ items: [{ product_name: 'A', qty: 2, price: 5 }, { name: 'B', rate: 3, total: 9 }] }))

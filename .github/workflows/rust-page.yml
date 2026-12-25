@@ -44,6 +44,9 @@ jobs:
           New-Item -ItemType Directory -Force $env:PAGE_OUT | Out-Null
           cargo test --release --locked -p bookledger-page -- --nocapture
 
+      - name: What a printer is asked for, and what it could not print
+        run: cargo test --release --locked -p bookledger-print --lib -- pages
+
       # A real printer driver of Windows, one that writes a file: read back and laid over our drawing.
       - name: Pages through a Windows printer driver
         run: |
