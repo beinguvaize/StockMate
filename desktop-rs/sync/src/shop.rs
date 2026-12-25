@@ -521,15 +521,16 @@ impl<T> Seen<T> {
     /// To add something up: only if every table is all here. The time is that of the oldest;
     /// `left_out`: rows that could not be kept. Else the tables that are not.
     pub fn complete(self) -> Result<Complete<T>, Vec<(&'static str, Arrival)>> {
-        let (mut as_of, mut missing) = (None::<String>, 0);
+        let (mut as_of, mut newest, mut missing) = (None::<String>, None::<String>, 0);
         for (_, state) in &self.states {
             let Arrival::Here { as_of: at, left_out } = state else {
                 return Err(self.states.into_iter().filter(|s| !matches!(s.1, Arrival::Here { .. })).collect());
             };
             missing += left_out;
             as_of = Some(as_of.map_or(at.clone(), |was| was.min(at.clone())));
+            newest = newest.max(Some(at.clone()));
         }
-        Ok(Complete { value: self.value, as_of, left_out: missing })
+        Ok(Complete { value: self.value, one_round: as_of == newest, as_of, left_out: missing })
     }
 }
 
@@ -538,6 +539,9 @@ pub struct Complete<T> {
     pub value: T,
     /// None = nothing of the copy was asked for.
     pub as_of: Option<String>,
+    /// All of its tables were read, or asked for changes, in the same round. Else one of them is
+    /// ahead: a bill may be here and its return not, or the other way round.
+    pub one_round: bool,
     pub left_out: i64,
 }
 
