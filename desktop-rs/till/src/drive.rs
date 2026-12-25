@@ -1645,4 +1645,12 @@ fn pay_shots(dir: &std::path::Path) {
     d.alt("4");
     d.shot(dir, "36-pay-long-customer-name-credit");
     d.key(SK::Escape);
+    // the whole bill given away
+    let all = d.h.till.borrow().bill.totals().gross;
+    d.key(SK::F6);
+    d.typ(&format!("{}.{:02}", all / 100, all % 100));
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.shot(dir, "37-pay-nothing");
+    d.key(SK::Escape);
 }

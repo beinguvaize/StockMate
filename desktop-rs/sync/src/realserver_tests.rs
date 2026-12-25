@@ -551,8 +551,8 @@ fn the_mock_answers_as_the_server_does() {
     }
 
     // goods that end in half a paisa and a discount of the whole: with GST the total is a paisa below
-    // zero and the books refuse it; without GST the discount stops at the exact goods. The till saves
-    // neither (`Msg::NothingToPay`)
+    // zero and the books refuse it; without GST the discount stops at the exact goods. The till
+    // follows its own total: it refuses the first two (`Msg::BelowZero`) and saves the third
     for (mode, ok) in [("EXCLUSIVE", false), ("INCLUSIVE", false), ("NONE", true)] {
         b.set_mode(mode);
         let said = b.ask(&format!("{mode}, all of 0.3 x 10.05 off"), "till_process_sale", new(&[("/p_bill/lines", json!([of("PRD-00001", "0.3", "10.05", "0", 5)])), ("/p_bill/bill_discount", json!("3.02")), ("/p_bill/client_total", Value::Null), ("/p_bill/payments", json!([]))]));
@@ -572,6 +572,10 @@ fn the_mock_answers_as_the_server_does() {
                 let booked = b.pg.run(&format!("SELECT (SELECT count(*) FROM sale_items WHERE sale_id = {id}) || ' ' || (SELECT count(*) FROM account_transactions WHERE ref_id = {id}) || ' ' || (SELECT count(*) FROM movement_log m WHERE m::text LIKE '%' || {id} || '%')")).unwrap();
                 let n = lines.as_array().unwrap().len();
                 assert_eq!(booked, format!("{n} 0 {n}"), "{mode}, {what}: lines, rows in the cash book, stock moves");
+                // the goods come back: no money either
+                let back = json!({"p_return": {"return_id": format!("{}-back", said["sale_id"].as_str().unwrap()), "sale_id": said["sale_id"], "returned_at": crate::wire::iso(now.unix, 330), "reason": null, "lines": [{"product_id": lines[0]["product_id"], "qty": "1"}], "client_total": "0"}});
+                let back = b.ask(&format!("{mode}, one of {what} back"), "till_process_return", back);
+                assert!(back["ok"] == true && crate::wire::scaled(&back["total_amount"], 2) == Some(0), "{mode}, {what}: {back}");
             }
         }
     }
