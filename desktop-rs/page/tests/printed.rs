@@ -15,6 +15,14 @@ fn dark(dots: &[u8]) -> Vec<u8> {
     dots.chunks_exact(4).map(|d| 255 - ((u32::from(d[0]) + u32::from(d[1]) + u32::from(d[2])) / 3) as u8).collect()
 }
 
+/// The same with squares of `n` dots as one: two drawings that differ by a part of a dot are alike then.
+#[cfg(windows)]
+fn coarse(dark: &[u8], width: usize, n: usize) -> (usize, usize, Vec<u8>) {
+    let (w, h) = (width / n, dark.len() / width / n);
+    let square = |x: usize, y: usize| (0..n * n).map(|i| u32::from(dark[(y * n + i / n) * width + x * n + i % n])).sum::<u32>() / (n * n) as u32;
+    (w, h, (0..w * h).map(|i| square(i % w, i / w) as u8).collect())
+}
+
 #[test]
 fn a_page_is_drawn_at_the_printers_dots() {
     let p = sheet("A4_65", 203);
@@ -63,19 +71,19 @@ mod windows {
             // the printer's own program may still be writing
             let read = || std::fs::read(&to).ok().and_then(|b| File::new(b).ok()).filter(|f| f.pages().len() == p.pages);
             let file = (0..60).find_map(|_| read().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(500)); None })).expect("a whole PDF with all pages");
-            let made = hayro::render_pdf(&file, 100.0 / 72.0, Default::default(), None).unwrap();
+            let made = hayro::render_pdf(&file, dpi as f32 / 72.0, Default::default(), None).unwrap();
             for (i, m) in made.iter().enumerate() {
-                let (w, h, ours) = p.draw(i, 100).unwrap();
+                let (w, h, ours) = p.draw(i, dpi).unwrap();
                 let theirs: Vec<u8> = m.data().iter().flat_map(|c| [c.b, c.g, c.r, c.a]).collect();
                 let (tw, th) = (usize::from(m.width()), usize::from(m.height()));
-                assert!(tw.abs_diff(w as usize) <= 2 && th.abs_diff(h as usize) <= 2, "{name} page {i}: {tw} x {th}, drawn {w} x {h}");
-                let (a, b) = (dark(&ours), dark(&theirs));
+                assert!(tw.abs_diff(w as usize) <= 6 && th.abs_diff(h as usize) <= 6, "{name} page {i}: {tw} x {th}, drawn {w} x {h}");
+                let ((w, h, a), (tw, th, b)) = (coarse(&dark(&ours), w as usize, dpi as usize / 100), coarse(&dark(&theirs), tw, dpi as usize / 100));
                 // how much of the ink lies elsewhere, when theirs is moved by so many dots of 0.25 mm
                 let off = |dx: usize, dy: usize| {
                     let (mut miss, mut ink) = (0u64, 0u64);
-                    for y in 0..(h as usize).min(th) - dy {
-                        for x in 0..(w as usize).min(tw) - dx {
-                            let (a, b) = (a[y * w as usize + x], b[(y + dy) * tw + x + dx]);
+                    for y in 0..h.min(th) - dy {
+                        for x in 0..w.min(tw) - dx {
+                            let (a, b) = (a[y * w + x], b[(y + dy) * tw + x + dx]);
                             miss += u64::from(a.abs_diff(b));
                             ink += u64::from(a);
                         }

@@ -56,8 +56,9 @@ jobs:
       - name: Files for Excel and Tally
         run: cargo test --release --locked -p bookledger-export -- --nocapture
 
-      # Made-up sample data only.
+      # Made-up sample data only. Also when a test failed: then one wants to see them.
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: invoice-pdfs
           path: pdfs
