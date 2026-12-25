@@ -337,6 +337,8 @@ export component DialogShell inherits Rectangle {
     in property <string> subtitle;
     in property <length> card-width: 500px;
     in property <length> title-size: Tok.fs-dialog;
+    // no way around the question: no Esc, no cross
+    in property <bool> must-answer;
     callback close();
     // the dim is the window's own persistent scrim (app.slint), so it can fade out
     TouchArea { }
@@ -377,7 +379,7 @@ export component DialogShell inherits Rectangle {
                         overflow: elide;
                     }
                 }
-                VerticalLayout {
+                if !root.must-answer: VerticalLayout {
                     alignment: start;
                     horizontal-stretch: 0;
                     HorizontalLayout {

@@ -147,10 +147,10 @@ fn entries(c: &Connection) -> (i64, i64) {
 fn old_or_new(d: &Path, all: (i64, i64)) -> bool {
     let c = raw(d);
     let (version, made) = (schema_version(&c).unwrap(), indexes(&c));
-    assert!(version == 8 && made.is_empty() || version == 9 && made == INDEXES, "version {version} with {made:?}");
+    assert!(version == 8 && made.is_empty() || version >= 9 && made == INDEXES, "version {version} with {made:?}");
     assert_eq!(entries(&c), all);
     assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
-    version == 9
+    version >= 9
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn cut_off_at_any_page_the_file_is_the_old_one_or_the_new_one() {
         // and the till itself starts on what is left, and finishes
         let f = lay("cut-start");
         let s = open(&f.0);
-        assert_eq!((schema_version(s.conn()).unwrap(), indexes(s.conn())), (9, INDEXES.map(String::from).to_vec()), "cut at {cut}");
+        assert_eq!((schema_version(s.conn()).unwrap(), indexes(s.conn())), (crate::store::known_version(), INDEXES.map(String::from).to_vec()), "cut at {cut}");
         assert_eq!(s.send_figures(MIDNIGHT).unwrap(), want, "cut at {cut}");
     }
     assert!(new >= 1, "the last cut has it whole");
@@ -303,7 +303,7 @@ fn killed_while_it_brings_the_file_up_it_is_the_old_one_or_the_new_one() {
         let _ = child.kill();
         child.wait().unwrap();
         new += old_or_new(&f.0, all) as i32;
-        assert_eq!(schema_version(open(&f.0).conn()).unwrap(), 9, "round {i}");
+        assert_eq!(schema_version(open(&f.0).conn()).unwrap(), crate::store::known_version(), "round {i}");
     }
     println!("killed {killed} of {ROUNDS} times within {} ms: {new} had the new file, the others the old one", whole.as_millis());
     assert!(killed > 0);
@@ -328,14 +328,14 @@ fn a_backup_made_before_opens_after() {
     let back = folder("put-back");
     std::fs::copy(&file, back.0.join(DB_FILE)).unwrap();
     let s = open(&back.0);
-    assert_eq!((schema_version(s.conn()).unwrap(), s.send_figures(MIDNIGHT).unwrap()), (9, want));
+    assert_eq!((schema_version(s.conn()).unwrap(), s.send_figures(MIDNIGHT).unwrap()), (crate::store::known_version(), want));
     drop(s);
     assert!(std::fs::read(&file).unwrap() == bytes, "the backup changed");
     // and a backup of the new file is a good one too
     let to = folder("copies-after");
     drop(open(&d.0));
     let Ok(crate::backup::Outcome::Made { file, moment, .. }) = crate::backup::back_up(&d.0, &src, &to.0, at) else { panic!("no copy") };
-    assert_eq!((moment.version, moment.bills), (9, 1_000));
+    assert_eq!((moment.version, moment.bills), (crate::store::known_version(), 1_000));
     assert_eq!(crate::backup::check(&file, &key), Ok(moment));
 }
 
