@@ -1,8 +1,20 @@
 -- Undo of 20270295: returns go by the shop's setting of the day again. The ways kept on the
--- bills go with the column. Takes nothing else back.
+-- bills go with the column. Takes nothing else back. Refuses while a function that is not
+-- of 20270295 uses that column or its two functions: undo that one first (20270296's
+-- till_process_sale would refuse every till bill without the column).
 DO $patch$
+DECLARE
+  v_used text;
 BEGIN
   PERFORM set_config('lock_timeout', '5s', true);
+  SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO v_used
+    FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace
+     AND p.prosrc ~ '\m(gst_mode|sale_gst_way|sales_return_figures)\M'
+     AND p.proname NOT IN ('tg_sales_gst_mode', 'sale_gst_way', 'sales_return_figures', 'sales_return_refund_total', '_client_refund_insert');
+  IF v_used IS NOT NULL THEN
+    RAISE EXCEPTION 'undo of 20270295: still used by %; undo that first; nothing changed', v_used;
+  END IF;
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.sales_return_refund_total(text,uuid,text,numeric)')) IS DISTINCT FROM '80124c04157ce90240843ada6c367234' THEN
     RAISE EXCEPTION 'undo of 20270295: sales_return_refund_total is not the body 20270295 leaves; nothing changed';
   END IF;
