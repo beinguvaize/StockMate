@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public.adjust_inventory_atomic(p_product_id text, p_l
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 DECLARE
     v_actual_location_id uuid := p_location_id;
@@ -16,7 +17,7 @@ DECLARE
     v_cost               numeric := p_unit_cost;
     v_basis              text    := 'ESTIMATED';
 BEGIN
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 

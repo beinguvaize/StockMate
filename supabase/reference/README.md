@@ -35,3 +35,22 @@ that migration) instead of re-read, and MANIFEST says so in `source`, with
 `previous_md5` and production's `prosrc_md5`. As of December 2026:
 `settle_sale_payment` (20270104), `adjust_inventory_atomic` (20270105),
 `edit_sale` (20270107). Re-capture them from production when next possible.
+
+On 2026-12-25 the bodies of the later migrations came in for nine functions of the
+sale and customer-payment path, `post_supplier_payment_to_ledger` and, new,
+`sale_order_discount_shares` (`derived_at` in MANIFEST). `prosrc_checked: true` means that
+`prosrc_md5` is the md5 of the body on production. The local tests load a file
+with `ref` (`supabase/tests/reference.sh`), which stops when such a body is another
+one; `src/lib/referenceBodies.test.js` compares the files with MANIFEST. When a
+migration that changes one of these functions goes live, change the file and its
+MANIFEST entry with it.
+
+`scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
+on: the twenty older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
+in the `RULES-*.md` files are those of the older bodies too.
+
+Derived the same day from the migrations on main, and NOT YET COMPARED WITH PRODUCTION
+(`prosrc_checked: false`): `adjust_inventory_atomic`, `edit_purchase`, `edit_purchase_bill`,
+`edit_sale`, `process_purchase`, `process_purchase_return`, `process_sales_return`,
+`reverse_sales_return`, `unvoid_sale`, `void_sale`. Until somebody has compared the md5 of
+`prosrc`, `ref` does not check them.
