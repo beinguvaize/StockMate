@@ -52,18 +52,15 @@ const ClientStatementReport = () => {
 
   // Everything of the chosen client and of no other, of every date: a change of
   // period reads nothing again.
-  // "Change" keeps the last one's until another is chosen. Before the first is chosen
-  // nothing is asked.
-  const [readFor, setReadFor] = useState('');
-  const enabled = !!readFor;
-  const mine = useMemo(() => ({ client_id: readFor }), [readFor]);
-  const bought = useMemo(() => ({ shopId: readFor }), [readFor]);
+  // Nobody chosen, at first or after "Change": nothing is asked, by "Sync now" either.
+  const enabled = !!clientId;
+  const mine = useMemo(() => ({ client_id: clientId }), [clientId]);
+  const bought = useMemo(() => ({ shopId: clientId }), [clientId]);
 
   // The cash book's rows of those bills: they say on which day money came in.
   const { currentTenantId, businessProfile } = useTenant();
   const [taken, setTaken] = useState({ of: null, rows: [], error: null });
   const withReceipts = async (bills) => {
-    if (!readFor) return null;
     const rows = await readSaleReceipts(supabase, currentTenantId, bills.map((s) => s.id));
     return () => setTaken({ of: bills, rows, error: null });
   };
@@ -208,7 +205,7 @@ const ClientStatementReport = () => {
               : filteredClients.length === 0
               ? <div className="p-4 text-xs text-body">No clients match "{search}"</div>
               : filteredClients.map(c => (
-                <button key={c.id} onClick={() => { setClientId(c.id); setReadFor(c.id); setSearch(''); }}
+                <button key={c.id} onClick={() => { setClientId(c.id); setSearch(''); }}
                   className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-tile/60 transition-colors text-left border-b border-line last:border-0 ${clientId === c.id ? 'bg-accent-signature/5' : ''}`}>
                   <div className="w-8 h-8 rounded-full bg-accent-signature/10 flex items-center justify-center shrink-0">
                     <span className="text-[11.5px] font-semibold text-amber-text">{(c.name?.[0] || '?').toUpperCase()}</span>

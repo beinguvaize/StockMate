@@ -32,7 +32,7 @@ vi.mock('../../lib/rustcore/purchaseShadow', () => ({ shadowPurchase() {} }));
 const PRODUCTS = [
   { id: 'rice', name: 'Rice', unit: 'KG', stock: 1 }, { id: 'oil', name: 'Oil', unit: 'L', stock: 1 }, { id: 'salt', name: 'Salt', unit: 'KG', stock: 1 },
 ];
-vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PRODUCTS, inventoryLocations: [], loading: false, setSellingPrice: async (...a) => { server.prices.push(a); return {}; } }) }));
+vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PRODUCTS, inventoryLocations: [], loading: false, setSellingPrice: async (...a) => { server.prices.push(a); return server.priceAnswer || {}; } }) }));
 const paidOn = (r) => r.paid_amount ?? (r.payment_type === 'CREDIT' ? 0 : r.total_amount);
 const LISTS = { purchases: [], purchaseReturns: [], supplierPayments: [], suppliers: [{ id: 'sup', name: 'Supplier' }] };
 vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
@@ -103,7 +103,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null, desktop: false });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null, desktop: false, priceAnswer: null });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -555,5 +555,71 @@ describe('an item that only reached this computer is not called saved', () => {
     await set('Line total', '90', 1); await save();
     expect(server.rows.size).toBe(2);   // the queued one is still only here
     expect(press()).toBe('Kept on this computer');
+  });
+  const told = () => server.told.filter((t) => KEPT.test(t));
+  /** Rice waits on this computer, Oil is refused; then the server gets Rice, or not. */
+  const riceWaits = async ({ arrives = false } = {}) => {
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['rice', 50], ['oil', 200]]);
+    await save();
+    expect(states()).toEqual(['Kept on this computer']);
+    const rice = server.calls[0];
+    if (arrives) server.rows.set(rice.id, { ...rice, bill_id: rice.id });
+    await set('Line total', '90', 1);
+  };
+  it('one refused, then kept too: every item waits, so it is the purchase, not a part of it', async () => {
+    await riceWaits();
+    server.queue = () => true; await save();
+    expect(told()).toEqual(['The purchase is kept on this computer and will be sent.']);
+  });
+  it('one refused, then on the server, the other still waiting: a part', async () => {
+    await riceWaits(); await save();
+    expect(press()).toBe('Kept on this computer');
+    expect(told()).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
+  });
+  it('the waiting item reached the server before Save again: "Saved", and no message', async () => {
+    await riceWaits({ arrives: true }); await save();
+    expect([press(), green(), states()]).toEqual(['Saved', true, ['Saved', 'Saved']]);
+    expect(told()).toEqual([]);
+    expect(server.calls.filter((p) => p.linked_product_id === 'rice')).toHaveLength(1);
+  });
+  it('the waiting item reached the server, the other is kept now: a part', async () => {
+    await riceWaits({ arrives: true });
+    server.queue = () => true; await save();
+    expect(told()).toEqual(['Part of the purchase is kept on this computer and will be sent.']);
+    expect(states()).toEqual(['Saved', 'Kept on this computer']);
+  });
+  it.each([[true, /not recorded yet: open the bill and record/], [false, /not recorded yet: the bill is still waiting to be sent/]])('the rest of "Paid now" is not recorded by itself; the waiting item on the server: %s', async (arrives, words) => {
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['oil', 200], ['rice', 50]]); await set('pf-paidnow', '100'); await save();
+    const rice = server.calls.find((p) => p.linked_product_id === 'rice');
+    if (arrives) server.rows.set(rice.id, { ...rice, bill_id: rice.id });
+    await set('Line total', '60', 0); await save();
+    expect(server.pays).toEqual([]);
+    expect(server.told.filter((t) => words.test(t))).toHaveLength(1);
+  });
+
+  describe('and its new selling price is refused', () => {
+    beforeEach(() => { Object.assign(PRODUCTS[0], { costPrice: 45, sellingPrice: 60 }); server.priceAnswer = { error: { message: 'not allowed' } }; });
+    afterEach(() => { delete PRODUCTS[0].costPrice; delete PRODUCTS[0].sellingPrice; });
+    const saveWithPrice = async (lines) => {
+      const everywhere = (test) => all(document.body, test);
+      await fill(lines); await save();
+      await act(async () => props(everywhere((p, el) => el.nodeName === 'INPUT' && /selling price/i.test(p['aria-label'] || ''))[0]).onChange({ target: { value: '70' } }));
+      await act(async () => props(everywhere((p) => p['data-testid'] === 'price-change-confirm')[0]).onClick()); await wait();
+      return alert.mock.calls.map(([t]) => t);
+    };
+    const NOT_UPDATED = 'These selling prices were not updated:\n\nRice: not allowed';
+    it('all of it kept here: that is said, not "saved"', async () => {
+      server.queue = () => true;
+      expect(await saveWithPrice([['rice', 50]])).toEqual([`The purchase is kept on this computer and will be sent. ${NOT_UPDATED}`]);
+    });
+    it('a part kept here: a part', async () => {
+      server.queue = (p) => p.linked_product_id === 'salt';
+      expect(await saveWithPrice([['rice', 50], ['salt', 20]])).toEqual([`Part of the purchase is kept on this computer and will be sent. ${NOT_UPDATED}`]);
+    });
+    it('on the server: "saved" as ever', async () => {
+      expect(await saveWithPrice([['rice', 50]])).toEqual(['The purchase is saved, but these selling prices were not updated:\n\nRice: not allowed']);
+    });
   });
 });
