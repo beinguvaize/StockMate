@@ -49,7 +49,7 @@ use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
 use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
-use bookledger_core::returns::{hold_to_bill, refund, refund_limit, BillLeft, ReturnLine};
+use bookledger_core::returns::{refund, refund_limit, refund_on_bill, BillLeft, ReturnLine};
 use bookledger_core::statement::{customer, supplier, window, Dated, Invoice, Linked, Row, Sale, SupplierBill};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
@@ -499,16 +499,17 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
         return Err(err("BAD_INPUT", "balance_paise out of range"));
     }
     let (bill, earlier, back) = (return_lines(&r.bill)?, return_lines(&r.earlier)?, return_lines(&r.back)?);
-    let mut out = refund(&bill, r.bill_discount_paise, r.after_discount, &earlier, &back, mode);
-    if let Some(l) = &r.left {
+    let out = if let Some(l) = &r.left {
         let ok = |v: i64| (-MAX_PAISE..=MAX_PAISE).contains(&v);
         if !ok(l.bill_total_paise) || !ok(l.given_back_paise) || !l.cash_left_paise.is_none_or(ok) {
             return Err(err("BAD_INPUT", "left: an amount is out of range"));
         }
         let left = BillLeft { bill_total: l.bill_total_paise, given_back: l.given_back_paise, cash_left: l.cash_left_paise };
-        out = hold_to_bill(out, r.after_discount, &bill, &back, left)
-            .map_err(|a| err("REFUND_ABOVE_BILL", format!("only {} paise of this bill is left to give back", a.left)))?;
-    }
+        refund_on_bill(&bill, r.bill_discount_paise, r.after_discount, &earlier, &back, mode, left)
+            .map_err(|a| err("REFUND_ABOVE_BILL", format!("only {} paise of this bill is left to give back", a.left)))?
+    } else {
+        refund(&bill, r.bill_discount_paise, r.after_discount, &earlier, &back, mode)
+    };
     Ok(Reply::Refund {
         ok: true,
         refund: RefundOut {
@@ -530,8 +531,8 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
 /// ```
 /// Two parts may be left out. `"earlier"`, lines like those of `back`, is what the bill's standing
 /// returns took, each with the GST rate it was recorded with. `"left": { "bill_total_paise",
-/// "given_back_paise", "cash_left_paise"? }` holds the refund to the bill, as the server does; the
-/// error code `REFUND_ABOVE_BILL` is its refusal.
+/// "given_back_paise", "cash_left_paise"? }` holds the refund to the bill, as the server does, and lets the
+/// last return of a bill settle the roundings (then `earlier` and `bill` must be complete); the error code `REFUND_ABOVE_BILL` is its refusal.
 /// `product` is any number that is the same on both sides; a line may give `price` as in
 /// a bill. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
 /// "rates": [], "limit" } }`; `rates` is the GST rate (hundredths of a percent) each line took, `limit`

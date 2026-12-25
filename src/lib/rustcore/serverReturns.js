@@ -44,7 +44,7 @@ function fine(r) {
  * One product on two or three lines at different GST rates and prices (one may be
  * free, or have a price below a paisa that the form rounds), often an earlier
  * return on the bill, and the bill's own total and money: the rules of
- * 20270253. `first` is the earlier return; `held` what the refund is held to.
+ * 20270253, and the closing of 20270295. `first` is the earlier return; `held` what the refund is held to.
  */
 function twoRates(r, least = 2) {
   const taxMode = pick(r, MODES);
@@ -113,7 +113,9 @@ SELECT o::int AS id, e->>0 AS m, (e->>1)::numeric AS d, (e->>2)::boolean AS f, e
   FROM jsonb_array_elements($j$${input}$j$::jsonb) WITH ORDINALITY x(e, o);
 CREATE TEMP TABLE bp_t AS SELECT DISTINCT t AS tenant_id, m AS tax_mode FROM c_in;
 CREATE TEMP TABLE s_t AS SELECT id::text AS id, t AS tenant_id, d AS discount, f AS gst_after_discount,
-       (held->>0)::numeric AS "totalAmount", held->>1 AS "paymentStatus", (held->>2)::numeric AS "paidAmount" FROM c_in;
+       (held->>0)::numeric AS "totalAmount", held->>1 AS "paymentStatus", (held->>2)::numeric AS "paidAmount",
+       m AS gst_mode, bill AS items, NULL::text AS delivery_method FROM c_in;
+CREATE TEMP TABLE t_t AS SELECT tenant_id AS id, 'RETAIL'::text AS business_type FROM bp_t;
 CREATE TEMP TABLE sr_t (id text, tenant_id uuid, sale_id text, total_amount numeric, deleted_at timestamptz);
 CREATE TEMP TABLE cr_t (return_id text, tenant_id uuid, amount numeric, deleted_at timestamptz);
 CREATE INDEX ON sr_t (sale_id);
@@ -137,10 +139,10 @@ DECLARE
   sig text;
   f text;
   n text;
-  names text[] := ARRAY['sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
+  names text[] := ARRAY['sale_gst_way', 'sales_return_figures', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit'];
 BEGIN
   FOREACH sig IN ARRAY ARRAY['public.sale_order_discount_shares(text)', 'public.sales_return_line_terms(text,uuid,text,jsonb)',
-    'public.write_sales_return_lines(text,uuid,text,jsonb)',
+    'public.write_sales_return_lines(text,uuid,text,jsonb)', 'public.sale_gst_way(text,uuid)', 'public.sales_return_figures(text,uuid,text,numeric)',
     'public.sales_return_refund_total(text,uuid,text,numeric)', 'public.sales_return_gst_amount(text,uuid,text,numeric)',
     'public.sales_return_refund_capped(text,uuid,text,text,numeric)', 'public.client_refund_limit(uuid,text,numeric)'] LOOP
     f := pg_get_functiondef(sig::regprocedure);
@@ -153,6 +155,7 @@ BEGIN
     f := replace(f, 'public.sale_batch_consumption', 'pg_temp.sbc_t');
     f := replace(f, 'public.business_profile', 'pg_temp.bp_t');
     f := replace(f, 'public.products', 'pg_temp.p_t');
+    f := replace(f, 'public.tenants', 'pg_temp.t_t');
     f := replace(f, 'public.sales', 'pg_temp.s_t');
     IF f ~ 'public\\.(?!current_tenant_id)' THEN RAISE EXCEPTION 'still reads a real table or function: %', sig; END IF;
     EXECUTE f;
@@ -199,7 +202,7 @@ SELECT c.id, c.m, c.t, c.bal, pg_temp.sales_return_refund_total(c.id::text, c.t,
   FROM c_in c WHERE c.held IS NULL;
 SELECT jsonb_build_object(
   'functions', (SELECT jsonb_object_agg(proname, md5(prosrc)) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                 AND proname IN ('sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
+                 AND proname IN ('sale_gst_way', 'sales_return_figures', 'sales_return_line_terms', 'sales_return_refund_capped', 'sale_order_discount_shares', 'write_sales_return_lines', 'sales_return_refund_total', 'sales_return_gst_amount', 'client_refund_limit')),
   'refund', (SELECT string_agg(concat_ws(',', round(total * 100)::bigint,
                  round(pg_temp.sales_return_gst_amount(id::text, t, m, total) * 100)::bigint,
                  round(pg_temp.client_refund_limit(t, CASE WHEN bal IS NOT NULL THEN id::text END, total) * 100)::bigint), ';' ORDER BY id) FROM a_t),

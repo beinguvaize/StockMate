@@ -1,12 +1,14 @@
 //! What a return from a bill gives back, as the server records it. For the browser
 //! binding (core-wasm), as a second opinion on the web's `lib/returnRefund.js`.
 //!
-//! The server's functions this follows (migrations 20270171, 20270188, 20270253, 20270294):
+//! The server's functions this follows (migrations 20270171, 20270188, 20270253, 20270294, 20270295):
 //!   `sale_order_discount_shares`  each bill line's part of the bill discount
 //!   `write_sales_return_lines`    a returned line's GST rate and part of the discount
 //!   `sales_return_line_terms`     which of the bill's lines a returned line belongs to
 //!   `sales_return_refund_capped`  the refund held to what the bill has left
-//!   `sales_return_refund_total`   the refund stored on the return
+//!   `sales_return_refund_total`   the refund stored on the return: `booked` of
+//!   `sales_return_figures`        the last return of a bill closes on what was paid for it
+//!                                 (`sale_gst_way`), when the difference is a rounding
 //!   `sales_return_gst_amount`     the GST the return takes back out of the books
 //!   `client_refund_limit`         the most that may be paid back in money
 //!
@@ -96,12 +98,30 @@ impl Terms {
 /// their part by value of the bill's discount, and nothing more.
 /// `earlier` is what the bill's standing returns already took, at the rates they were recorded with.
 pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, earlier: &[ReturnLine], back: &[ReturnLine], mode: TaxMode) -> Refund {
+    figures(bill, bill_discount, after_discount, earlier, back, mode, None)
+}
+
+/// [`refund`] as it is booked on a bill of which it is known what is left. `earlier` must be all
+/// that is back of the bill.
+pub fn refund_on_bill(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, earlier: &[ReturnLine], back: &[ReturnLine], mode: TaxMode, left: BillLeft) -> Result<Refund, AboveBill> {
+    hold_to_bill(figures(bill, bill_discount, after_discount, earlier, back, mode, Some(left)), after_discount, bill, back, left)
+}
+
+/// Is everything on the bill back with this return?
+fn all_back(bill: &[ReturnLine], earlier: &[ReturnLine], back: &[ReturnLine]) -> bool {
+    let units = |of: &[ReturnLine], p: u32| of.iter().filter(|l| l.product == p).map(|l| l.qty_micro as i128).sum::<i128>();
+    !bill.is_empty() && !back.is_empty() && bill.iter().all(|l| units(bill, l.product) <= SLACK_MICRO + units(earlier, l.product) + units(back, l.product))
+}
+
+fn figures(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, earlier: &[ReturnLine], back: &[ReturnLine], mode: TaxMode, left: Option<BillLeft>) -> Refund {
     let dp = bill.iter().chain(earlier).chain(back).map(|l| l.price.dp).chain([5]).max().unwrap_or(5);
     let paisa = pow10(dp + 4); // a value is qty (6 decimals) × price (dp decimals)
     let ten4 = BigInt::from(10_000);
     let value = |l: &ReturnLine| BigInt::from(l.qty_micro) * l.price.at(dp);
 
     let mut terms: Vec<Terms> = Vec::new();
+    // GST on top of the whole bill, × 10^4
+    let mut bill_gst = BigInt::zero();
     if after_discount {
         let values: Vec<BigInt> = bill.iter().map(value).collect();
         let sub: BigInt = values.iter().sum();
@@ -116,6 +136,7 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, ear
                 BigInt::from(round_big(&(&d * v), &(&sub * &paisa))) * &paisa
             };
             given += &share;
+            bill_gst += (v - &share) * BigInt::from(l.gst_bp);
             let t = match terms.iter().position(|t| t.product == l.product) {
                 Some(t) => t,
                 None => {
@@ -135,9 +156,15 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, ear
         for e in earlier {
             let price = e.price.at(dp);
             let at = terms.iter_mut().filter(|t| t.product == e.product).flat_map(|t| &mut t.at);
-            // the bill's price nearest to its own; of two as near, the first on the bill
-            if let Some(r) = at.filter(|r| r.gst_bp == e.gst_bp && near(&r.price, &price, dp)).min_by_key(|r| (&r.price - &price).abs()) {
-                r.gone += e.qty_micro as i128;
+            let mut at: Vec<&mut Sold> = at.filter(|r| r.gst_bp == e.gst_bp && near(&r.price, &price, dp)).collect();
+            // the bill's price nearest to its own first, of two as near the first on the bill; what
+            // no longer fits there goes to the next one
+            at.sort_by_key(|r| (&r.price - &price).abs());
+            let mut units = e.qty_micro as i128;
+            for r in at {
+                let here = units.min((r.units - r.gone).max(0));
+                r.gone += here;
+                units -= here;
             }
         }
     }
@@ -177,14 +204,26 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, ear
         }
     };
     let all: BigInt = bill.iter().map(value).sum();
+    let less = &all - (BigInt::from(bill_discount.max(0)) * &paisa).min(all.clone());
     let goods = if !after_discount && mode == TaxMode::None && all.is_positive() {
         // no line has a share of its own: the discount comes off the sum, by value
-        let d = (BigInt::from(bill_discount.max(0)) * &paisa).min(all.clone());
-        round_big(&(&net * (&all - d)), &(&all * &paisa))
+        round_big(&(&net * &less), &(&all * &paisa))
     } else {
         round_big(&net, &paisa)
     };
-    let total = if after_discount && mode == TaxMode::Exclusive { goods + gst } else { goods };
+    let on_top = after_discount && mode == TaxMode::Exclusive;
+    let own = if on_top { goods + gst } else { goods };
+    // The last return of a bill is booked with what was paid for its goods less what went back
+    // before, so that the parts add up to the bill. More than a rupee is no rounding.
+    let total = match left {
+        Some(left) if (after_discount || mode == TaxMode::None) && all_back(bill, earlier, back) => {
+            let paid = if on_top { round_big(&(less * &ten4 + bill_gst), &(&paisa * &ten4)) } else { round_big(&less, &paisa) };
+            let rest = paid.saturating_sub(left.given_back).max(0);
+            // a total below its goods: the lines do not say what was paid
+            if left.bill_total.saturating_add(1) >= paid && (own - rest).abs() <= 100 { rest } else { own }
+        }
+        _ => own,
+    };
     // GST above the refund means the line data is wrong: the server books none.
     Refund { total, gst: if gst > total { 0 } else { gst }, shares, rates }
 }
@@ -210,7 +249,7 @@ pub struct AboveBill {
 /// left; but on a marked bill, when it is more than Rs 1 above, it is refused, unless a
 /// returned product is on more than one line of the bill. A walk-in gets at most the money
 /// that came in.
-pub fn hold_to_bill(r: Refund, after_discount: bool, bill: &[ReturnLine], back: &[ReturnLine], left: BillLeft) -> Result<Refund, AboveBill> {
+fn hold_to_bill(r: Refund, after_discount: bool, bill: &[ReturnLine], back: &[ReturnLine], left: BillLeft) -> Result<Refund, AboveBill> {
     let room = left.bill_total.saturating_sub(left.given_back).max(0);
     let on_two_lines = back.iter().any(|b| bill.iter().filter(|l| l.product == b.product).count() > 1);
     if after_discount && !on_two_lines && r.total.saturating_sub(room) > 100 {
@@ -354,6 +393,12 @@ mod tests {
         let b = [l(1, 1_000_000, "10.005", 0), l(1, 1_000_000, "10.01", 0)];
         assert_eq!(ex(&b, 1_000_750, &b[1..], &b[..1]).1, [500_250]);
         assert_eq!(ex(&b, 1_000_750, &b[..1], &b[1..]).1, [500_500]);
+        // and what does not fit there is of the next: 4 at 10.01 are back, then one of the five at
+        // 10.005 written as 10.01. Four of those are left, not five.
+        let b = [l(1, 3000, "40", 0), l(1, 5000, "10.005", 0), l(1, 4000, "10.01", 0)];
+        let before = [l(1, 4000, "10.01", 0), l(1, 1000, "10.01", 0)];
+        let share = |before: &[ReturnLine], units: i64| ex(&b, 10_503, before, &[l(1, units * 1000, "10.005", 0)]).1[0];
+        assert_eq!((share(&before[..1], 5), share(&before, 5), share(&before, 4)), (2_501, 4_376, 2_001));
         // more than any one line had: over the whole product, as before
         assert_eq!(ex(&[paid(1), l(1, 1000, "40", 0)], 1_400, &[], &[l(1, 2000, "70", 0)]), (12_600, vec![1_400]));
     }
@@ -377,11 +422,33 @@ mod tests {
         assert_eq!(total(hold_to_bill(r(500, 0), false, &[], &one, left(100, 900, Some(-5)))), Ok((0, 0)));
     }
 
+    /// 20270295: the parts of a bill add up to it.
+    #[test]
+    fn the_last_return_closes_on_what_was_paid() {
+        // 3 × 33.335 = 100.005: a bill of 100.01, and 33.34 for each
+        let b = [l(1, 3000, "33.335", 0)];
+        let one = l(1, 1000, "33.335", 0);
+        let left = |bill_total, given_back| BillLeft { bill_total, given_back, cash_left: None };
+        let last = |marked, mode, gone: usize, l| refund_on_bill(&b, 0, marked, &vec![one.clone(); gone], &[one.clone()], mode, l).map(|r| r.total);
+        for (marked, mode) in [(true, TaxMode::Inclusive), (true, TaxMode::Exclusive), (true, TaxMode::None), (false, TaxMode::None)] {
+            assert_eq!(last(marked, mode, 1, left(10_001, 3_334)), Ok(3_334), "one is still out");
+            assert_eq!(last(marked, mode, 2, left(10_001, 6_668)), Ok(3_333));
+            assert_eq!(last(marked, mode, 2, left(20_000, 6_567)), Ok(3_434), "a rupee");
+            assert_eq!(last(marked, mode, 2, left(20_000, 6_566)), Ok(3_334), "more than a rupee: a wrong price, not a rounding");
+            assert_eq!(last(marked, mode, 2, left(10_000, 6_668)), Ok(3_332), "and never more than the bill");
+            assert_eq!(last(marked, mode, 2, left(9_999, 6_600)), Ok(3_334), "a total below its goods explains nothing");
+        }
+        // a bill of before the rule in a shop with GST: nothing is settled
+        assert_eq!(last(false, TaxMode::Exclusive, 2, left(20_000, 6_668)), Ok(3_334));
+    }
+
     #[test]
     fn two_roundings_on_a_price_before_gst() {
         // 0.125 × 41 = 5.125 -> 5.13; 5% of 5.125 = 0.25625 -> 0.26: 5.39 (a bill says 5.38)
         let b = [l(1, 125, "41", 500)];
         assert_eq!(refund(&b, 0, true, &[], &b, TaxMode::Exclusive).total, 539);
+        let left = BillLeft { bill_total: 538, given_back: 0, cash_left: None };
+        assert_eq!(refund_on_bill(&b, 0, true, &[], &b, TaxMode::Exclusive, left).map(|r| (r.total, r.gst)), Ok((538, 26)));
     }
 
     #[test]

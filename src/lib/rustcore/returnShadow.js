@@ -17,9 +17,11 @@ const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 /**
  * A bill and what goes back, as the core's JSON, or { skip: reason }.
  * `earlier`: the lines the bill's standing returns took, [{ id, quantity, rate, taxRate }].
- * The check on a saved return leaves it out, as the web's own refund does.
+ * The check on a saved return leaves it out, as the web's own refund does. When it is given,
+ * also as an empty list, a shop without GST gets the bill's lines too: its last return closes
+ * on what was paid for them (20270295).
  */
-export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE', earlier = []) {
+export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE', earlier = null) {
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   if (!['INCLUSIVE', 'EXCLUSIVE', 'NONE'].includes(mode)) return { skip: 'tax-mode' };
   if (!Array.isArray(lines) || !lines.length) return { skip: 'empty' };
@@ -47,11 +49,12 @@ export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE', earlier = []) {
   const flagged = billIsFlagged(sale);
   // A shop without GST takes the discount off by value: it needs the bill's lines too.
   const lessDiscount = flagged || (mode === 'NONE' && Number(sale?.discount) > 0);
-  const bill = lessDiscount ? map(Array.isArray(sale?.items) ? sale.items : [], pidOf) : { out: [] };
+  const known = earlier && (flagged || mode === 'NONE');
+  const bill = lessDiscount || known ? map(Array.isArray(sale?.items) ? sale.items : [], pidOf) : { out: [] };
   if (bill.skip) return bill;
   const back = map(lines, (l) => l?.id ?? null);
   if (back.skip) return back;
-  const before = flagged ? map(earlier, (l) => l?.id ?? null) : { out: [] };
+  const before = known ? map(earlier, (l) => l?.id ?? null) : { out: [] };
   if (before.skip) return before;
   const d = lessDiscount ? discountPaise(sale?.discount) : 0;
   if (d == null) return { skip: 'discount' };
