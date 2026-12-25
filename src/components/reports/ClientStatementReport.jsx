@@ -137,6 +137,9 @@ const ClientStatementReport = () => {
   const shopName = businessProfile?.businessName || businessProfile?.name || '';
   const shopGst = businessProfile?.gst_no || businessProfile?.gstin || '';
 
+  const closing = `${formatCurrency(Math.abs(win.closing))}${side(win.closing)}`;
+  const closingTone = side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text';
+
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
     const rows = [
@@ -268,10 +271,13 @@ const ClientStatementReport = () => {
                 </div>
                 </div>
                 <div className="print:table-row-group">
-                {ledgerRows.map((row) => {
+                {ledgerRows.map((row, i) => {
                   const ts = TYPE_STYLE[row.type];
                   return (
-                    <div key={row.id} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
+                    // On paper the closing balance hangs on the last row, so it never stands alone on
+                    // a page. Its words come from the style: the page itself has them once, below.
+                    <div key={row.id} className="print:break-inside-avoid">
+                    <div className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
                       <span className="text-xs font-semibold text-ink-2 tabular-nums">{row.date}</span>
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold w-fit ${ts.bg} ${ts.text}`}>{ts.label}</span>
                       <span className="text-xs font-semibold text-ink break-words tabular-nums">{row.description}</span>
@@ -285,17 +291,22 @@ const ClientStatementReport = () => {
                         {formatCurrency(Math.abs(row.balance))}{side(row.balance)}
                       </span>
                     </div>
+                    {i === ledgerRows.length - 1 && (
+                      <div aria-hidden="true" data-paper-closing className="hidden print:flex justify-end gap-8 px-4 py-3.5 border-t border-line bg-tile/30">
+                        <span data-t="Closing Balance" className="before:content-[attr(data-t)] text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]" />
+                        <span data-t={closing} className={`before:content-[attr(data-t)] text-sm font-semibold tabular-nums ${closingTone}`} />
+                      </div>
+                    )}
+                    </div>
                   );
                 })}
                 </div>
                 </div>
                 </div>
                 {/* Closing balance */}
-                <div className="flex justify-end gap-8 px-4 py-3.5 print:break-inside-avoid print:break-before-avoid border-t border-line bg-tile/30">
+                <div className="flex justify-end gap-8 px-4 py-3.5 print:hidden border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
-                  <span className={`text-sm font-semibold tabular-nums ${side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text'}`}>
-                    {formatCurrency(Math.abs(win.closing))}{side(win.closing)}
-                  </span>
+                  <span className={`text-sm font-semibold tabular-nums ${closingTone}`}>{closing}</span>
                 </div>
               </div>
             )}
