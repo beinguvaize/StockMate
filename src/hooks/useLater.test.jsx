@@ -22,6 +22,14 @@ it('runs once, a new call replaces the waiting one, cancel drops it', async () =
   await act(async () => root.unmount());
 });
 
+it('works under StrictMode, which takes the part off and puts it back at the start', async () => {
+  await act(async () => root.render(<React.StrictMode key="strict"><Part /></React.StrictMode>));
+  const [later] = made; const a = vi.fn();
+  later(a, 100); vi.advanceTimersByTime(500);
+  expect(a).toHaveBeenCalledTimes(1);
+  await act(async () => root.unmount());
+});
+
 it('nothing runs after the component is gone, asked before or after', async () => {
   const [later] = made; const a = vi.fn();
   later(a, 100);

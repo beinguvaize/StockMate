@@ -99,10 +99,18 @@ export function unplacedPayment(payloads, header) {
 /**
  * The server puts a new row on a bill of the same supplier, date and payment
  * type only within ten minutes. A line sent later is put on the first one's, as
- * Edit bill does for an added line. bill_id only groups the rows: no figure.
+ * Edit bill does for an added line. Cash and credit lines are two bills, each
+ * with a first line of its own. bill_id only groups the rows: no figure.
  */
-export async function joinFirstBill([first, ...others], { client, tenantId }) {
-  const mine = others.filter((p) => isCreditType(p.payment_type) === isCreditType(first.payment_type));
+export async function joinFirstBill(lines, ctx) {
+  for (const credit of [false, true]) {
+    const error = await joinOne(lines.filter((p) => isCreditType(p.payment_type) === credit), ctx);
+    if (error) return error;
+  }
+  return null;
+}
+
+async function joinOne([first, ...mine], { client, tenantId }) {
   if (!mine.length) return null;
   try {
     const { data, error } = await withTimeLimit(client.from('purchases').select('id, bill_id').in('id', [first.id, ...mine.map((p) => p.id)]));

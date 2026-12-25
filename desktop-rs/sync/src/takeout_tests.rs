@@ -327,7 +327,7 @@ fn it_is_noticed_while_a_shift_is_open() {
     for _ in 0..2 {
         let p = s.search_products("Item", 1).0.remove(0);
         let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
-        let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+        let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: s.tax_mode() };
         let total = b.totals().total;
         s.save_bill(crate::clock::Stamp::from_unix(1_798_000_100, 330), b, vec![(crate::store::Method::Cash, total)], 0).unwrap();
     }
