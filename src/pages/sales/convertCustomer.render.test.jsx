@@ -13,7 +13,13 @@ const shop = vi.hoisted(() => ({ clients: new Map(), oldServer: false, bill: '',
 const clientsTable = vi.hoisted(() => () => {
   const q = { where: {} };
   const run = async () => {
-    if (!q.row && shop.readWaits) await shop.readWaits;
+    // as lib/requestShare.js: a read joins the same one still running, unless it brings its own signal
+    if (!q.row && shop.readWaits) {
+      if (!q.signal && shop.running) return shop.running;
+      const mine = shop.readWaits.then(() => ({ data: shop.clients.get(q.where.id) || null, error: null, status: 200 }));
+      if (!q.signal) shop.running = mine;
+      return mine;
+    }
     if (!q.row && shop.readFails) return { data: null, error: new TypeError('Failed to fetch') };
     if (!q.row) return { data: shop.clients.get(q.where.id) || null, error: null, status: 200 };
     if (shop.refuseAdd) return { data: null, error: { ...shop.refuseAdd }, status: 403 };
@@ -27,6 +33,7 @@ const clientsTable = vi.hoisted(() => () => {
     update: () => { throw new Error('the page changed a customer'); },
     eq: (k, v) => { q.where[k] = v; return q; },
     select: () => q,
+    abortSignal: (s) => { q.signal = s; return q; },
     maybeSingle: run,
     then: (ok, no) => run().then(ok, no),
   });
@@ -76,7 +83,7 @@ const listed = () => [...shop.clients.values()].filter((c) => !c.deleted_at);
 let dom, root, act;
 const submit = async (form = FORM) => { let said = null; await act(async () => { try { await shop.sheet(form); } catch (e) { said = e.message; } }); return said; };
 beforeEach(async () => {
-  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, readWaits: null, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
+  Object.assign(shop, { clients: new Map(), oldServer: false, bill: '', invoice: null, lose: [], loseAdd: 0, addArrives: true, readFails: false, readWaits: null, running: null, refuseAdd: null, asked: [], notes: [], sheet: null, pick: null });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -191,6 +198,18 @@ describe('a server without 20270284', () => {
       const { said, ms } = await timed();
       expect(said).toBe(VOIDED);
       expect(ms).toBeLessThan(3500);
+    });
+    it('deleted on another device while the late read still runs: the next try asks afresh', async () => {
+      Object.assign(shop, { loseAdd: 1, lose: [undefined] });
+      const real = shop.clients.set.bind(shop.clients);
+      shop.clients.set = (k, v) => { shop.bill = 'voided'; return real(k, v); };
+      await timed();
+      shop.clients.set = real;
+      const [first] = listed();
+      first.deleted_at = '2026-12-24T10:00:00Z';
+      Object.assign(shop, { bill: '', readWaits: Promise.resolve() });   // put back; reads answer again, the old one does not
+      expect((await timed()).said).toBe(null);
+      expect(shop.invoice.client_id).not.toBe(first.id);
     });
     it('the next try made the invoice before the read answered: nothing is said about them', async () => {
       Object.assign(shop, { loseAdd: 1, lose: [undefined, 'before'] });
