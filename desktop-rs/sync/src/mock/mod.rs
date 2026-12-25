@@ -750,6 +750,10 @@ impl State {
         if self.bill_nos.contains_key(&format!("{tenant}/{no}")) {
             return Err(("BILL_NO_TAKEN", format!("bill number {no} is already on another bill of this shop")));
         }
+        // the books take no figure below zero (gl_lines_credit_check): the last step of all
+        if total < 0 {
+            return Err(("SERVER_REFUSED", "the total of the bill is below zero".into()));
+        }
         self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
         let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, voided_at: String::new() };
         self.sales.insert(sid.to_string(), sale);
