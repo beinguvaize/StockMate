@@ -46,8 +46,8 @@ migration that changes one of these functions goes live, change the file and its
 MANIFEST entry with it.
 
 **After every apply night** the Director runs `npm run reference:stale` on main. It prints each
-marked body that a migration after its `checked_through` changes, and exits with 1. Then the new
-body goes in, with its md5s and `checked_through`, or `prosrc_checked` is set to false. It is not
+marked body that a migration changes which is not in the body's `covers` list, whatever the
+file's number, and exits with 1. Then the new body goes in, with its md5s and the file in `covers`, or `prosrc_checked` is set to false. It is not
 part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
 
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
@@ -70,3 +70,7 @@ Four files whose body was compared still lack the line `SET search_path TO 'publ
 20270205 gave them: `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`,
 `_trg_payments_recalc_outstanding` and `sync_product_stock_sum`. The body md5 does not show that
 line; they are left alone until the settings are read on production.
+
+`scripts/rules-db/run.sh` builds today's functions another way as a check: the
+bodies of 5 Dec 2026 and every migration after them must give exactly the text
+of the files here, or it stops.
