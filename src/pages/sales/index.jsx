@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PageSkeleton } from '../../components/ui/States';
 import { useAuth } from '../../context/AuthContext';
@@ -47,6 +47,7 @@ import { NO_HOLD } from '../../lib/moneyGate';
 import { editFailureMessage } from './lib/saleSaveOutcome';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
+import { convertWithCustomer } from './lib/convertCustomer';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -62,6 +63,7 @@ const SalesPage = () => {
   // modal opens and collects customer / GSTIN info before firing the RPC.
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
+  const convertKept = useRef(null); // lib/convertCustomer
   const { addNotification } = useNotifications();
   const { hasPermission, currentUser, isOwner } = useAuth();
   const location = useLocation();
@@ -614,53 +616,62 @@ const SalesPage = () => {
             onSubmit={async (form) => {
               setConvertSubmitting(true);
               try {
-                // Brand-new customer → create the clients row first so the
-                // RPC has a stable client_id to attach the invoice to and
-                // future sales to the same customer can link directly.
-                let clientId = form.client_id;
-                if (!clientId && form.name && form.gstin) {
-                  try {
-                    const newId = generateRef('CLI');
-                    const { data: ins, error: insErr } = withStatus(await supabase
-                      .from('clients')
-                      .insert({
-                        id:                  newId,
-                        tenant_id:           currentTenantId,
-                        name:                form.name,
-                        phone:               form.phone || null,
-                        address:             form.address || null,
-                        gst_no:              form.gstin,
-                        gstin:               form.gstin,
-                        state:               form.place_of_supply || null,
-                        outstanding_balance: 0,
-                      })
-                      .select('id')
-                      .maybeSingle());
-                    if (insErr) {
+                const result = await convertWithCustomer({
+                  saleId: convertSale.id,
+                  form,
+                  kept: convertKept,
+                  addCustomer: async () => {
+                    try {
+                      const { data: ins, error: insErr } = withStatus(await supabase
+                        .from('clients')
+                        .insert({
+                          id:                  generateRef('CLI'),
+                          tenant_id:           currentTenantId,
+                          name:                form.name,
+                          phone:               form.phone || null,
+                          address:             form.address || null,
+                          gst_no:              form.gstin,
+                          gstin:               form.gstin,
+                          state:               form.place_of_supply || null,
+                          outstanding_balance: 0,
+                        })
+                        .select('id')
+                        .maybeSingle());
+                      if (!insErr) return ins?.id || null;
                       // eslint-disable-next-line no-console
                       console.warn('[convert] client auto-create failed (non-fatal)', insErr);
-                    } else if (ins?.id) {
-                      clientId = ins.id;
+                    } catch (cerr) {
+                      // eslint-disable-next-line no-console
+                      console.warn('[convert] client insert threw (non-fatal)', cerr);
                     }
-                  } catch (cerr) {
+                    return null;
+                  },
+                  removeCustomer: async (id) => {
+                    const { data: gone, error } = withStatus(await supabase
+                      .from('clients')
+                      .update({ deleted_at: new Date().toISOString() })
+                      .eq('id', id)
+                      .eq('tenant_id', currentTenantId)
+                      .select('id')
+                      .maybeSingle());
+                    return error || (gone ? null : new Error('No customer was changed.'));
+                  },
+                  onLeftBehind: (error) => {
                     // eslint-disable-next-line no-console
-                    console.warn('[convert] client insert threw (non-fatal)', cerr);
-                  }
-                }
-
-                const result = await convertSaleToInvoice(convertSale.id, {
-                  client_id:        clientId,
-                  client_name:      form.name,
-                  gstin:            form.gstin,
-                  address:          form.address,
-                  phone:            form.phone,
-                  place_of_supply:  form.place_of_supply,
-                  due_days:         form.due_days,
-                  notes:            form.notes,
+                    console.error('[convert] the customer added for a refused invoice stays', error);
+                    addNotification?.(`${form.name} was added to your customers, but not used on an invoice. Delete them in Clients if you do not need them.`, 'warning');
+                  },
+                  convert: (clientId) => convertSaleToInvoice(convertSale.id, {
+                    client_id:        clientId,
+                    client_name:      form.name,
+                    gstin:            form.gstin,
+                    address:          form.address,
+                    phone:            form.phone,
+                    place_of_supply:  form.place_of_supply,
+                    due_days:         form.due_days,
+                    notes:            form.notes,
+                  }),
                 });
-                if (result.error) {
-                  throw result.error;
-                }
                 addNotification?.(
                   result.already_existed
                     ? `Already converted: ${result.invoice_number}`
