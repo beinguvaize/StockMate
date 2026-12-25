@@ -36,10 +36,14 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<OutRow> {
     Ok(OutRow { seq: r.get(0)?, op_id: r.get(1)?, kind: r.get(2)?, ref_id: r.get(3)?, payload: r.get(4)?, state: r.get(5)?, attempts: r.get(6)? })
 }
 
+fn next_sql() -> String {
+    format!("SELECT o.seq, o.op_id, o.kind, o.ref_id, o.payload, o.state, o.attempts FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD} ORDER BY o.seq LIMIT 1")
+}
+
 /// The oldest row still owed to the server, skipping rows held by a refusal.
 pub fn next(c: &Connection) -> rusqlite::Result<Option<OutRow>> {
     c.query_row(
-        &format!("SELECT o.seq, o.op_id, o.kind, o.ref_id, o.payload, o.state, o.attempts FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD} ORDER BY o.seq LIMIT 1"),
+        &next_sql(),
         [],
         row,
     )
@@ -102,15 +106,18 @@ pub fn requeue_refused(c: &Connection, seq: Option<i64>) -> rusqlite::Result<usi
     }
 }
 
+/// `+`: not through the index on `state`, which holds nearly every entry as sent.
+const RECHECKS: &str = "SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox o WHERE o.recheck = 1 AND +o.state = 'sent'
+           AND NOT EXISTS (SELECT 1 FROM bills b JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale' WHERE b.shift_id = o.ref_id AND s.state <> 'sent')
+         ORDER BY o.seq";
+
 /// Shift closes answered as provisional, to send again now that nothing else is owed.
 pub fn rechecks(c: &Connection) -> rusqlite::Result<Vec<OutRow>> {
     let owed: i64 = c.query_row(&format!("SELECT COUNT(*) FROM outbox o WHERE o.state IN ('waiting','unconfirmed') AND NOT {HELD}"), [], |r| r.get(0))?;
     if owed > 0 {
         return Ok(vec![]);
     }
-    let mut st = c.prepare("SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox o WHERE o.recheck = 1 AND o.state = 'sent'
-           AND NOT EXISTS (SELECT 1 FROM bills b JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale' WHERE b.shift_id = o.ref_id AND s.state <> 'sent')
-         ORDER BY o.seq")?;
+    let mut st = c.prepare(RECHECKS)?;
     let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(v)
 }
@@ -130,6 +137,24 @@ mod tests {
     use crate::bill::{Bill, Line, TaxMode, MILLI};
     use crate::clock::Stamp;
     use crate::store::{MemoryStore, Method, Shift, TillStore};
+
+    /// The index on `state` finds the few that wait. To find what is sent it is the slow way: that
+    /// is nearly every entry, one by one.
+    #[test]
+    fn the_sent_entries_are_not_looked_up_one_by_one() {
+        let s = MemoryStore::sample();
+        let plan = |sql: &str| {
+            let mut st = s.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+            rows.join("; ")
+        };
+        let p = plan(RECHECKS);
+        assert!(p.contains("outbox_recheck") && !p.contains("outbox_state"), "{p}");
+        let p = plan(&crate::pull::STOCK.replace("?1", "NULL"));
+        assert!(p.contains("outbox") && !p.contains("SEARCH o USING INDEX outbox_state"), "{p}");
+        let p = plan(&next_sql());
+        assert!(p.contains("SEARCH o USING INDEX outbox_state"), "{p}");
+    }
 
     fn at() -> Stamp {
         Stamp::civil(2026, 12, 12, 9, 2, 330)

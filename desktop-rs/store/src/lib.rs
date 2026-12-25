@@ -31,6 +31,9 @@ pub mod usb;
 
 mod sample;
 
+#[cfg(test)]
+mod entries_tests;
+
 // The modules above were written inside the till and name the core's types as
 // `crate::money` etc., and print settings as `crate::printer`; these keep those paths.
 mod bill {
