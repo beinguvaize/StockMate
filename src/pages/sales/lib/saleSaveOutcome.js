@@ -19,6 +19,8 @@
  * not exist.
  */
 
+import { refusalSentence } from './posSaveFailure';
+
 export const SALE_NOT_SAVED_OFFLINE =
   'Bill NOT saved. This computer could not store it and there is no internet connection. '
   + 'Nothing was printed. The bill is still on screen: connect to the internet and press Complete again.';
@@ -53,7 +55,8 @@ export function editFailureMessage(result) {
   if (result.unconfirmed) return reason ? `${EDIT_UNCONFIRMED} (${reason})` : EDIT_UNCONFIRMED;
   // The bill is still being uploaded (lib/returnWaitsForBill): its words alone.
   if (result.error?.code === 'BILL_NOT_UPLOADED') return reason;
-  return 'Update failed: ' + reason;
+  // A shop rule's refusal (e.g. PAID_BELOW_COLLECTED): its sentence, no marker.
+  return 'Update failed: ' + refusalSentence(reason);
 }
 
 /**
