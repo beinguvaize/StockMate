@@ -4,20 +4,26 @@ import { installMiniDom } from '../../test/miniDom';
 
 /** A bill is saved line by line. Save pressed again books no line twice. */
 globalThis.React = React;
-const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null }));
+const server = vi.hoisted(() => ({ rows: null, refuse: null, lose: null, unread: false, calls: null, prices: null, dated: null, told: [], pays: null, payAnswer: null, late: false }));
 
 vi.mock('../../lib/supabase', () => ({
   supabase: {
     from: () => ({
-      select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => (server.unread
-        ? { data: null, error: { message: 'down' } } : { data: server.rows.has(id) ? { id } : null, error: null }) }) }),
-      update: (v) => ({ eq: (_c, id) => ({ eq: async () => { server.dated.push([id, v.expiry_date]); return { error: null, count: 1 }; } }) }),
+      select: () => ({
+        eq: (_c, id) => ({ maybeSingle: async () => (server.unread
+          ? { data: null, error: { message: 'down' } } : { data: server.rows.has(id) ? { id } : null, error: null }) }),
+        in: async (_c, ids) => ({ data: ids.filter((id) => server.rows.has(id)).map((id) => ({ id, bill_id: server.rows.get(id).bill_id })), error: null }),
+      }),
+      update: (v) => ({ eq: (_c, id) => ({ eq: async () => {
+        if (v.bill_id) server.rows.get(id).bill_id = v.bill_id; else server.dated.push([id, v.expiry_date]);
+        return { error: null, count: 1 };
+      } }) }),
     }),
   },
 }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: server.business }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
-vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
+vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.told.push(t) }) }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
 vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
@@ -26,6 +32,7 @@ const PRODUCTS = [
   { id: 'rice', name: 'Rice', unit: 'KG', stock: 1 }, { id: 'oil', name: 'Oil', unit: 'L', stock: 1 }, { id: 'salt', name: 'Salt', unit: 'KG', stock: 1 },
 ];
 vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PRODUCTS, inventoryLocations: [], loading: false, setSellingPrice: async (...a) => { server.prices.push(a); return {}; } }) }));
+const paidOn = (r) => r.paid_amount ?? (r.payment_type === 'CREDIT' ? 0 : r.total_amount);
 const LISTS = { purchases: [], purchaseReturns: [], supplierPayments: [], suppliers: [{ id: 'sup', name: 'Supplier' }] };
 vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
   ...LISTS, loading: false,
@@ -36,14 +43,26 @@ vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
     if (server.refuse?.(p)) return { error: { code: 'P0001', message: server.refuse(p) } };
     if (server.rows.has(p.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "purchases_pkey"' } };
     const lost = server.lose?.(p);
-    if (lost !== 'before') server.rows.set(p.id, p);
+    // purchases_assign_bill_id: joins the newest bill of the same payment type, for ten minutes.
+    const near = server.late ? null : [...server.rows.values()].reverse().find((r) => r.payment_type === p.payment_type);
+    if (lost !== 'before') server.rows.set(p.id, { ...p, bill_id: near ? near.bill_id : p.id });
+    if (lost === 'refused') return { error: { code: 'P0001', message: 'signed out' } };
     return lost ? { error: { message: 'Failed to fetch' } } : { success: true };
+  },
+  // settle_purchase_payment: never more than the line still owes.
+  payPurchase: async ({ purchaseId, amount }) => {
+    server.pays.push([server.rows.get(purchaseId)?.linked_product_id, amount]);
+    if (server.payAnswer) return { error: server.payAnswer };
+    const r = server.rows.get(purchaseId);
+    if (!r || amount > r.total_amount - paidOn(r) + 0.005) return { error: { code: 'P0001', message: 'more than this bill still owes' } };
+    r.paid_amount = paidOn(r) + amount;
+    return { success: true };
   },
 }) }));
 
 const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))];
 const all = (el, test, out = []) => { for (const c of el.childNodes || []) { if (c.nodeType === 1) { if (test(props(c) || {}, c)) out.push(c); all(c, test, out); } } return out; };
-let dom; let root;
+let dom; let root; let go;
 const find = (test) => all(dom.container, test);
 const text = () => dom.container.textContent;
 const wait = () => act(async () => { await new Promise((r) => { setTimeout(r, 15); }); });
@@ -64,21 +83,27 @@ const fill = async (lines) => {
   }
 };
 const booked = () => [...server.rows.values()].map((p) => `${p.linked_product_id} ${p.total_amount}`).sort();
+/** What the books say: money paid, and what the supplier is owed. */
+const books = () => { const r = [...server.rows.values()]; const sum = (f) => Math.round(r.reduce((s, x) => s + f(x), 0) * 100) / 100; return { paid: sum(paidOn), owed: sum((x) => x.total_amount - paidOn(x)) }; };
+const bills = () => new Set([...server.rows.values()].map((r) => r.bill_id)).size;
+const shown = (id) => find((p) => p['data-testid'] === id).map((e) => e.textContent)[0];
 const states = () => find((p) => p['data-testid'] === 'line-state').map((e) => e.textContent);
 const open = async () => {
   const { createRoot } = await import('react-dom/client');
-  const { MemoryRouter } = await import('react-router-dom');
+  const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom');
+  const Menu = () => { const nav = useNavigate(); React.useEffect(() => { go = nav; }, [nav]); return null; };
   const { default: Page } = await import('./index.jsx');
   root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter initialEntries={['/purchases?new=1']}><Page /></MemoryRouter>); });
+  await act(async () => { root.render(<MemoryRouter initialEntries={['/purchases?new=1']}><Menu /><Routes><Route path="/purchases" element={<Page />} /><Route path="*" element={null} /></Routes></MemoryRouter>); });
   await wait();
 };
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], gst: false, business: {} });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, gst: false, business: {} });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
+  vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   await open();
 });
@@ -109,7 +134,8 @@ describe('one line of a bill is refused', () => {
     server.refuse = noOil;
     await fill(THREE); await save();
     await removeLine(1);
-    expect(text()).toContain('Finish');
+    expect(button('Close')).toBeTruthy();
+    expect(text()).not.toContain('Save again');
     await save();
     expect(booked()).toEqual(['rice 50', 'salt 20']);
     expect(server.calls).toHaveLength(3);
@@ -121,7 +147,6 @@ describe('one line of a bill is refused', () => {
     const locked = (label) => { let e = find((p) => p['aria-label'] === label || p.id === label); e = Array.isArray(e) ? e : [e]; return e.map((x) => { for (let n = x; n; n = n.parentNode) if (n.nodeName === 'FIELDSET' && props(n)?.disabled) return true; return false; }); };
     expect(locked('pf-supplier')).toEqual([true]);
     expect(locked('pf-billno')).toEqual([true]);
-    expect(locked('Amount paid now')).toEqual([true]);
     expect(locked('Line total')).toEqual([true, false, true]);
   });
 
@@ -189,5 +214,138 @@ describe('a line whose answer was lost', () => {
     await save();
     expect(booked()).toEqual(['oil 200', 'rice 50', 'salt 20']);
     expect(new Set(server.calls.filter((p) => p.linked_product_id === 'oil').map((p) => p.id)).size).toBe(1);
+  });
+});
+
+const FOUR = [['rice', 100], ['oil', 100], ['salt', 120]];
+const noOil100 = (p) => (p.linked_product_id === 'oil' && p.total_amount === 100 ? 'no' : null);
+
+describe('the money of a bill saved in parts is what the books say', () => {
+  it.each([['150', { paid: 150, owed: 70 }], ['250', { paid: 220, owed: 0 }]])('part payment %s, the refused item taken off: its share is recorded on the items that stay', async (typed, want) => {
+    server.refuse = noOil100;
+    await fill(FOUR); await set('pf-paidnow', typed); await save();
+    await removeLine(1);
+    expect(shown('after-save')).toContain(`Paid₹${want.paid}.00`);
+    expect(shown('after-save')).toContain(`Owed to supplier₹${want.owed}.00`);
+    expect(button(' paid and close')).toBeTruthy();
+    await save();
+    expect(books()).toEqual(want);
+  });
+
+  it('part payment, the refused item made smaller: the rest of the money goes to the other items', async () => {
+    server.refuse = noOil100;
+    await fill(FOUR); await set('pf-paidnow', '250'); await save();
+    await set('Line total', '20', 1); await save();
+    expect(books()).toEqual({ paid: 240, owed: 0 });
+  });
+
+  it('cash bill, the refused item corrected upwards: the screen says what the books will say', async () => {
+    server.refuse = noOil100;
+    await fill(FOUR); await set('pf-paidnow', '320'); await save();
+    await set('Line total', '102.5', 1);
+    expect(shown('after-save')).toContain('Paid₹322.50');
+    expect(shown('after-save')).toContain('Owed to supplier₹0.00');
+    expect(text()).not.toContain('Pending');
+    await save();
+    expect(books()).toEqual({ paid: 322.5, owed: 0 });
+    expect(bills()).toBe(1);
+  });
+
+  it('cash bill, less paid for the corrected item: typed again, and said before the press', async () => {
+    server.refuse = noOil100;
+    await fill(FOUR); await set('pf-paidnow', '320'); await save();
+    await set('Line total', '102.5', 1); await set('pf-paidnow', '320');
+    expect(shown('after-save')).toContain('Paid₹320.00');
+    expect(shown('after-save')).toContain('Owed to supplier₹2.50');
+    expect(text()).toContain('bill of its own');
+    await save();
+    expect(books()).toEqual({ paid: 320, owed: 2.5 });
+  });
+
+  it('less than what is already paid cannot be typed', async () => {
+    server.refuse = noOil100;
+    await fill(FOUR); await save(); await set('pf-paidnow', '50');
+    expect(text()).toContain('₹220.00 of this bill is already paid');
+    await save();
+    expect(server.calls).toHaveLength(3);
+  });
+
+  it('credit bill with the full total typed, one item refused: all of it is recorded', async () => {
+    server.refuse = noOil100;
+    await fill(FOUR); await act(async () => props(button('Pay the supplier later')).onClick());
+    await set('pf-paidnow', '320'); await save();
+    server.refuse = null; await save();
+    expect(books()).toEqual({ paid: 320, owed: 0 });
+  });
+
+  it('the payment gets no answer: it is not sent twice', async () => {
+    server.refuse = noOil100; server.payAnswer = { message: 'Failed to fetch' };
+    await fill(FOUR); await set('pf-paidnow', '150'); await save();
+    await removeLine(1); await save();
+    expect(server.pays).toEqual([['salt', 50]]);
+    expect(server.told.join(' ')).toContain('could not be confirmed');
+  });
+});
+
+describe('a refusal is never taken on its word', () => {
+  it('booked, but the answer was a refusal: the row decides, and it is not booked again', async () => {
+    let once = true;
+    server.lose = (p) => (p.linked_product_id === 'oil' && once ? ((once = false), 'refused') : null);
+    await fill(THREE); await save();
+    expect(booked()).toEqual(['oil 200', 'rice 50', 'salt 20']);
+    await save();
+    expect(server.rows.size).toBe(3);
+  });
+});
+
+describe('one bill, also when the rest comes later', () => {
+  it('corrected after more than ten minutes: it joins the bill', async () => {
+    server.refuse = noOil;
+    await fill(THREE); await save();
+    server.late = true;
+    await set('Line total', '90', 1); await save();
+    expect(server.rows.size).toBe(3);
+    expect(bills()).toBe(1);
+  });
+});
+
+describe('the first item was the unconfirmed one', () => {
+  it('and it lands after more than ten minutes: still one bill', async () => {
+    let once = true;
+    server.lose = (p) => (p.linked_product_id === 'rice' && once ? ((once = false), 'before') : null);
+    await fill(THREE); await save();
+    server.late = true; await save();
+    expect(server.rows.size).toBe(3);
+    expect(bills()).toBe(1);
+  });
+});
+
+describe('leaving with half a bill', () => {
+  it('asks, and stays when told to; before anything is saved it does not ask', async () => {
+    server.refuse = noOil;
+    await fill(THREE); await save();
+    confirm.mockReturnValue(false);
+    await act(async () => props(button('Bills')).onClick());
+    expect(confirm.mock.calls.at(-1)[0]).toContain('2 items of this bill are saved');
+    expect(states()).toEqual(['Saved', 'Saved']);
+    confirm.mockReturnValue(true);
+    await act(async () => props(button('Bills')).onClick());
+    expect(states()).toEqual([]);
+    confirm.mockClear();
+  });
+
+  it('nothing saved yet: no question', async () => {
+    await fill([['rice', 50]]);
+    await act(async () => props(button('Bills')).onClick());
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('a menu link asks too', async () => {
+    server.refuse = noOil;
+    await fill(THREE); await save();
+    confirm.mockReturnValue(false);
+    await act(async () => { go('/clients'); });
+    expect(confirm).toHaveBeenCalled();
+    expect(states()).toEqual(['Saved', 'Saved']);
   });
 });
