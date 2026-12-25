@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { expenseRowActions } from './expenseRowActions';
+import { expenseRowActions, LOAN_EMI_READ_ONLY_TEXT } from './expenseRowActions';
 
 describe('expenseRowActions', () => {
   const perms = (...p) => (k) => p.includes(k);
@@ -11,5 +11,11 @@ describe('expenseRowActions', () => {
   it('nothing for no expense or no permission check', () => {
     expect(expenseRowActions(null, perms('EDIT_EXPENSE'))).toMatchObject({ canEdit: false, canDelete: false });
     expect(expenseRowActions({ id: 'a' }, undefined)).toMatchObject({ canEdit: false, canDelete: false });
+  });
+  it('loan EMI interest is read-only, with the reason, whatever the permissions', () => {
+    const all = perms('EDIT_EXPENSE', 'DELETE_EXPENSE');
+    expect(expenseRowActions({ id: 'EXP-EMI-k', payment_method: 'LOAN_EMI' }, all))
+      .toEqual({ canEdit: false, canDelete: false, readOnlyReason: LOAN_EMI_READ_ONLY_TEXT });
+    expect(expenseRowActions({ id: 'x', payment_method: 'BANK' }, all)).toMatchObject({ canEdit: true, canDelete: true });
   });
 });

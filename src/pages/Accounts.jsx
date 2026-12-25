@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, ArrowRightLeft, ArrowUpRight, ArrowDownLeft, Pencil, Wallet, AlertTriangle, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
-import { useAccounts, loanStats } from '../hooks/useAccounts';
-import { cn, formatDate } from '../lib/utils';
+import { useAccounts, loanStats, undoableEmi } from '../hooks/useAccounts';
+import { canPayLoanEmi, deleteBlockedReason } from '../lib/loanEmiAccess';
+import { cn, formatDate, generateUUID } from '../lib/utils';
 import {
   inr, visibleAccounts, upiHandlesFor, mergedBalance, totalBalance, linkedUpiIds, ledgerRows,
   accountSubline, LEDGER_FILTERS,
@@ -38,18 +40,27 @@ import {
  */
 const Accounts = () => {
   const { currentTenantId } = useTenant();
+  const { currentUser } = useAuth() || {};
   const { addNotification } = useNotifications();
+  // Pay EMI / Undo only for logins the server accepts (is_owner_or_daybook_editor).
+  const canEmi = canPayLoanEmi(currentUser);
   const {
     accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch,
-    createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI,
+    createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI, reverseEMI,
   } = useAccounts(currentTenantId);
 
   const [modal, setModal] = useState(null);       // 'add' | 'txn' | 'transfer' | null
   const [editAcc, setEditAcc] = useState(null);
   const [emiFor, setEmiFor] = useState(null);
-  const [active, setActive] = useState(null);     // account id whose ledger is open
+  // "Undo this payment": the EMI being undone, and one key for this undo
+  // (a retry after a lost answer is the same undo, not a second one).
+  // A refused undo keeps its reason here, shown in the undo bar.
+  const [undoing, setUndoing] = useState(null);   // { emi, key, busy, error }
+  const [active, setActiveRaw] = useState(null);  // account id whose ledger is open
   const [ledgerFilter, setLedgerFilter] = useState('ALL');
   const [failure, setFailure] = useState(null);   // a failed Set as default
+  // Another loan (or none) opened: an undo asked for on the last one is dropped.
+  const setActive = (id) => { setActiveRaw(id); setUndoing(null); };
 
   const cards = useMemo(() => visibleAccounts(accounts), [accounts]);
   const handles = useMemo(() => upiHandlesFor(accounts), [accounts]);
@@ -59,6 +70,21 @@ const Accounts = () => {
   const activeAcc = accounts.find((a) => a.id === active);
   const statsOf = (a) => loanStats(a, loanPayments?.[a.id] || []);
   const activeLoan = activeAcc?.type === 'LOAN' ? statsOf(activeAcc) : null;
+  const lastEmi = activeLoan ? undoableEmi(loanPayments?.[activeAcc.id] || []) : null;
+  const runUndo = async () => {
+    if (!undoing || undoing.busy) return;
+    setUndoing((u) => ({ ...u, busy: true, error: null }));
+    let res;
+    try { res = await reverseEMI({ emiId: undoing.emi.id, key: undoing.key }); } catch (err) { res = { error: err }; }
+    if (res?.error) {
+      console.error('[accounts] undo EMI failed', res.error);
+      // Next to the undo bar, with the server's own sentence.
+      setUndoing((u) => (u ? { ...u, busy: false, error: res.error } : u));
+      return;
+    }
+    addNotification('Payment undone', 'success');
+    setUndoing(null);
+  };
   const bal = (id) => mergedBalance(id, accounts, balances);
 
   const online = useOnline();
@@ -73,7 +99,8 @@ const Accounts = () => {
   const done = (res, word) => {
     if (res?.error) return res;
     addNotification(word, 'success');
-    // Part of the write did not land (payEMI's interest expense): say so.
+    // Something to know about a write that did land (payEMI: an earlier try
+    // of this payment was already recorded): say so.
     if (res?.warning) addNotification(res.warning, 'warning', 15000);
     return res;
   };
@@ -153,7 +180,7 @@ const Accounts = () => {
               </button>
               <div className="mt-auto flex gap-2 pt-3.5">
                 {isLoan ? (
-                  ls.outstanding > 0 && <Button variant="dark" size="xs" className="flex-1" onClick={() => setEmiFor(a)}>Pay EMI {inr(ls.emi)}</Button>
+                  ls.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="flex-1" onClick={() => setEmiFor(a)}>Pay EMI {inr(ls.emi)}</Button>
                 ) : (
                   <>
                     {!a.is_default && <Button variant="outline" size="xs" className="flex-1" onClick={() => makeDefault(a)}>Set as default</Button>}
@@ -212,7 +239,7 @@ const Accounts = () => {
               {activeLoan ? inr(activeLoan.outstanding) : inr(bal(active))}
             </b>
             {!activeLoan && <Button variant="outline" size="xs" className="ml-1.5 [&_svg]:size-[13px]" onClick={() => setModal('txn')}><Plus /> Entry</Button>}
-            {activeLoan && activeLoan.outstanding > 0 && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => setEmiFor(activeAcc)}>Pay</Button>}
+            {activeLoan && activeLoan.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => setEmiFor(activeAcc)}>Pay</Button>}
             <CloseButton onClick={() => setActive(null)} />
           </div>
 
@@ -245,12 +272,30 @@ const Accounts = () => {
                         <td className="px-4 py-2.5"><b className="font-tight font-semibold">{inr(p.amount)}</b> <small className="text-[12px] text-mute">#{i + 1}</small></td>
                         <td className="px-4 py-2.5 text-right text-amber-text">{inr(p.interest)}</td>
                         <td className="px-4 py-2.5 text-right text-good-text">{inr(p.principal)}</td>
-                        <td className="px-4 py-2.5 text-right text-ink-2">{inr(p.balanceAfter)}</td>
+                        <td className="px-4 py-2.5 text-right text-ink-2">
+                          {inr(p.balanceAfter)}
+                          {canEmi && lastEmi && p.id === lastEmi.id && (
+                            <Button variant="outline" size="xs" className="ml-2" disabled={!!undoing}
+                              onClick={() => setUndoing({ emi: p, key: generateUUID(), busy: false })}>Undo this payment</Button>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {undoing && (
+                <div role="alertdialog" aria-label="Undo this payment" className="flex flex-wrap items-center gap-2.5 border-t border-line bg-tile px-4 py-3 text-[13px]">
+                  <span className="min-w-0 flex-1 text-ink-2">
+                    Undo the {inr(undoing.emi.amount)} payment of {formatDate(undoing.emi.date)}? The payment and its interest expense are both removed, and the loan balance goes back.
+                  </span>
+                  <Button variant="secondary" size="xs" disabled={undoing.busy} onClick={() => setUndoing(null)}>Keep it</Button>
+                  <Button variant="dark" size="xs" disabled={undoing.busy} onClick={runUndo}>{undoing.busy ? 'Undoing…' : 'Undo payment'}</Button>
+                  {undoing.error && (
+                    <WriteFailure error={undoing.error} noun="undo" onReread={() => { setUndoing(null); reread(); }} className="basis-full" />
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -300,6 +345,7 @@ const Accounts = () => {
 
       {editAcc && (
         <EditAccountDialog key={editAcc.id} account={editAcc} accounts={accounts} onClose={() => setEditAcc(null)} onReread={reread}
+          deleteBlocked={deleteBlockedReason(editAcc, loanPayments?.[editAcc.id])}
           onSave={async (patch) => {
             const res = done(await updateAccount(editAcc.id, patch), 'Account updated');
             if (!res?.error) setEditAcc(null);
@@ -333,8 +379,8 @@ const Accounts = () => {
       {emiFor && (
         <PayEmiDialog key={emiFor.id} loan={emiFor} accounts={accounts.filter((a) => a.type !== 'LOAN')} stats={statsOf(emiFor)}
           onClose={() => setEmiFor(null)} onReread={reread}
-          onSave={async (fromAccountId, amount) => {
-            const res = done(await payEMI({ loan: emiFor, fromAccountId, amount }), 'Payment recorded');
+          onSave={async (fromAccountId, amount, key) => {
+            const res = done(await payEMI({ loan: emiFor, fromAccountId, amount, key }), 'Payment recorded');
             if (!res?.error) setEmiFor(null);
             return res;
           }} />
