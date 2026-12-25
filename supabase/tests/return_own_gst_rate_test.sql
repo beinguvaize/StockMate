@@ -98,11 +98,25 @@ BEGIN
       PERFORM pg_temp.eqt('8a', pg_temp.ret('R8', 'S8', '[[1,2,100,5]]'), '210.00/10.00/210.00');
       PERFORM pg_temp.sell('S9', '[[1,1,100,18],[1,1,100,5]]', 223);
       PERFORM pg_temp.eqt('9', split_part(pg_temp.ret('R9', 'S9', '[[1,2,100,18]]'), '/', 1), '223.00');
-      -- 9b. one product at two prices, discount 500: the share is per unit, so the
-      --     two part returns come to more than the bill; the last one is cut
+      -- 9b. one product at two prices, 1,000 and 10, discount 500: each line has its own
+      --     part of it by value (495.05 and 4.95), so the parts come to the bill in either
+      --     order. Shared per unit the 10 gave back 0.00 and the 1,000 more than its due.
       PERFORM pg_temp.sell('S9b', '[[1,1,1000,0],[1,1,10,0]]', 510, 500);
-      PERFORM pg_temp.eqt('9b1', pg_temp.ret('R9b1', 'S9b', '[[1,1,10,0]]'), '0.00/0.00/');
-      PERFORM pg_temp.eqt('9b2', pg_temp.ret('R9b2', 'S9b', '[[1,1,1000,0]]'), '510.00/0.00/510.00');
+      PERFORM pg_temp.eqt('9b1', pg_temp.ret('R9b1', 'S9b', '[[1,1,10,0]]'), '5.05/0.00/5.05');
+      PERFORM pg_temp.eqt('9b2', pg_temp.ret('R9b2', 'S9b', '[[1,1,1000,0]]'), '504.95/0.00/504.95');
+      -- 9c. five at 100, five free, another item at 1,000, less 300: the priced five give back
+      --     500 less their 100, plus GST; then the other item goes back in full, not refused
+      PERFORM pg_temp.sell('S9c', '[[1,5,100,5],[1,5,0,5],[2,1,1000,5]]', 1260, 300);
+      PERFORM pg_temp.eqt('9c1 priced', pg_temp.ret('R9c1', 'S9c', '[[1,5,100,5]]'), '420.00/20.00/420.00');
+      PERFORM pg_temp.eqt('9c2 free', pg_temp.ret('R9c2', 'S9c', '[[1,5,0,5]]'), '0.00/0.00/');
+      PERFORM pg_temp.eqt('9c3 other', pg_temp.ret('R9c3', 'S9c', '[[2,1,1000,5]]'), '840.00/40.00/840.00');
+      -- 9d. the same as 9c by the till, which names no price
+      PERFORM pg_temp.sell('S9d', '[[1,5,100,5],[1,5,0,5],[2,1,1000,5]]', 1260, 300);
+      PERFORM pg_temp.eqt('9d1', pg_temp.till('Q9d1', 'S9d', '[[1,5]]', 420), '420.00 ok');
+      PERFORM pg_temp.eqt('9d2', pg_temp.till('Q9d2', 'S9d', '[[1,5],[2,1]]', 840), '840.00 ok');
+      -- 9e. a price of three places, rounded to the paisa by a form
+      PERFORM pg_temp.sell('S9e', '[[1,1,10.005,5],[1,1,0,5],[2,1,1000,5]]', 1060.51);
+      PERFORM pg_temp.eqt('9e', pg_temp.ret('R9e', 'S9e', '[[1,1,10.01,5]]'), '10.51/0.50/10.51');
       -- 10. rounding: the bill says 5.38, the lines 5.39: the refund is the bill
       PERFORM pg_temp.sell('S10', '[[1,0.125,41,5]]', 5.38);
       PERFORM pg_temp.eqt('10', pg_temp.ret('R10', 'S10', '[[1,0.125,41,5]]'), '5.38/0.26/5.38');
@@ -142,7 +156,10 @@ BEGIN
       PERFORM pg_temp.sell('S1', '[[1,1,100,5],[1,1,100,18]]', 200);
       PERFORM pg_temp.eqt('i1', pg_temp.ret('R1', 'S1', '[[1,1,100,5],[1,1,100,18]]'), '200.00/20.02/200.00');
       PERFORM pg_temp.eq('i1 same as the bill', public.sale_gst_amount(current_setting('rr.k') || 'S1', m, 200), 20.02);
-      ok := ok || 'INCLUSIVE; ';
+      PERFORM pg_temp.sell('S2', '[[1,5,100,5],[1,5,0,5],[2,1,1000,5]]', 1200, 300);
+      PERFORM pg_temp.eqt('i2 priced', pg_temp.ret('R2', 'S2', '[[1,5,100,5]]'), '400.00/19.05/400.00');
+      PERFORM pg_temp.eqt('i2 other', pg_temp.ret('R2b', 'S2', '[[2,1,1000,5]]'), '800.00/38.10/800.00');
+      ok := ok || 'INCLUSIVE i1-i2; ';
     ELSE
       -- no GST, not marked, discount 10 on 100: was 100 back on 90 paid
       PERFORM pg_temp.sell('S1', '[[1,1,100,0]]', 90, 10, false);

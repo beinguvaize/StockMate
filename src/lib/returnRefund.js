@@ -34,8 +34,8 @@ export const billIsFlagged = (sale) => sale?.gst_after_discount === true || sale
 
 /**
  * Per product on the bill: the GST rate it was charged (its first line's)
- * and its discount share per unit sold; `byRate` the same for each rate the
- * product was sold at (one product can be on two lines at two rates).
+ * and its discount share per unit sold; `byRate` the same for each GST rate and
+ * price the product was sold at (one product can be on two lines).
  */
 export function billProductTerms(sale) {
   const items = Array.isArray(sale?.items) ? sale.items : [];
@@ -51,8 +51,8 @@ export function billProductTerms(sale) {
     const cur = byPid.get(pid) || { qty: 0, share: 0, taxRate, byRate: [] };
     cur.qty += num(it.quantity);
     cur.share += shares[i];
-    let own = cur.byRate.find((r) => r.taxRate === taxRate);
-    if (!own) { own = { qty: 0, share: 0, taxRate }; cur.byRate.push(own); }
+    let own = cur.byRate.find((r) => r.taxRate === taxRate && r.price === rateOf(it));
+    if (!own) { own = { qty: 0, share: 0, taxRate, price: rateOf(it) }; cur.byRate.push(own); }
     own.qty += num(it.quantity);
     own.share += shares[i];
     byPid.set(pid, cur);
@@ -69,15 +69,17 @@ function withoutGst(sale, value) {
 
 /**
  * The terms one return line takes (sales_return_line_terms, 20270253): those
- * of the rate it says while that rate has the units; else the first rate, in
- * bill order, that has them; else the product's. `used` counts the units this
+ * of the price, then the GST rate it says while they have the units; else the
+ * first, in bill order, that have them; else the product's. `used` counts the units this
  * return already placed. Units returned earlier are the server's to count.
  */
 function termsFor(t, line, qty, used) {
   if (!t || t.byRate.length < 2) return t;
   const said = num(line.taxRate);
   const fits = t.byRate.filter((r) => r.qty - (used.get(r) || 0) >= qty - 0.0005);
-  const own = fits.find((r) => r.taxRate === said) || fits[0];
+  const near = (r) => Math.abs(r.price - num(line.rate)) <= 0.00501;
+  const own = fits.find((r) => near(r) && r.taxRate === said) || fits.find(near)
+    || fits.find((r) => r.taxRate === said) || fits[0];
   if (!own) return t;
   used.set(own, (used.get(own) || 0) + qty);
   return own;

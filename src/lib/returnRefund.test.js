@@ -41,6 +41,18 @@ describe('returnRefund: a bill made by the GST-after-discount rule', () => {
     expect(billProductTerms(sale).get('A')).toMatchObject({ qty: 4, share: 40 });
     expect(returnRefund(sale, [{ id: 'A', quantity: 1, rate: 100 }], 'EXCLUSIVE').lines[0].share).toBe(10);
   });
+  it('one product at two prices: the discount share of its own line (server: 20270253)', () => {
+    const b = { items: [
+      { id: 'A', quantity: 5, rate: 100, taxRate: 5 }, { id: 'A', quantity: 5, rate: 0, taxRate: 5 }, { id: 'B', quantity: 1, rate: 1000, taxRate: 5 },
+    ], discount: 300, gst_after_discount: true };
+    const line = (rate) => ({ id: 'A', quantity: 5, rate, taxRate: 5 });
+    expect(returnRefund(b, [line(100)], 'EXCLUSIVE')).toMatchObject({ total: 420, gst: 20 }); // was 472.50
+    expect(returnRefund(b, [line(0), line(100)], 'EXCLUSIVE').total).toBe(420);
+    expect(returnRefund(b, [line(100)], 'INCLUSIVE').total).toBe(400);
+    expect(returnRefund({ ...b, items: [{ ...b.items[0], rate: 10.005 }, ...b.items.slice(1)] }, [line(10.01)], 'INCLUSIVE').lines[0].share)
+      .toBe(returnRefund({ ...b, items: [{ ...b.items[0], rate: 10.005 }, ...b.items.slice(1)] }, [line(10.005)], 'INCLUSIVE').lines[0].share);
+  });
+
   it('one product at two GST rates: each line gives back its own (server: 20270253)', () => {
     const two = (a, b, discount = 0) => ({ items: [
       { id: 'A', quantity: 1, rate: 100, taxRate: a }, { id: 'A', quantity: 1, rate: 100, taxRate: b },

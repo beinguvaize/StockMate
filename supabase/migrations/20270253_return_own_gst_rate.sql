@@ -16,13 +16,15 @@
 --
 -- The rules:
 --   1. A return line takes the terms (rate, discount share per unit) of the
---      bill's lines of that product AT THE RATE THE LINE SAYS ("taxRate", sent
---      by the web and the phone since 20270171, and by the till), while that
---      rate still has enough units not returned. Otherwise the first rate, in
---      bill order, that has enough. If none has (one return line covering
---      units sold at two rates), exactly the old terms: the first line's rate
---      and the product's whole share. A product sold at one rate keeps
---      exactly the figures it had.
+--      bill's lines of that product at the PRICE and the RATE the line says
+--      ("rate", "taxRate", sent by the web and the phone since 20270171, and by
+--      the till), while those lines still have enough units not returned. The
+--      price goes first: 5 at Rs 100 and 5 free carry the whole discount on the
+--      five that were paid. Otherwise the first lines, in bill order, that have
+--      enough. If none has (one return line covering units sold at two rates or
+--      prices), exactly the old terms: the first line's rate and the product's
+--      whole share. A product sold at one rate and one price keeps exactly the
+--      figures it had.
 --   2. A bill gives back at most its total, over all its standing returns:
 --        - over by Rs 1 or less: rounding (the bill rounds once, a return
 --          twice; a document's total is to the rupee). The refund is cut to
@@ -73,7 +75,7 @@ SET search_path TO 'public'
 AS $function$
 -- return_own_gst_rate (20270253)
 DECLARE
-  v_used jsonb := '{}'::jsonb;  -- units this return already placed: "product|rate" -> units
+  v_used jsonb := '{}'::jsonb;  -- units this return already placed: "product|rate|price" -> units
   l      record;
   g      record;
   v_key  text;
@@ -81,36 +83,37 @@ BEGIN
   FOR l IN
     SELECT e.ord AS n, e.it->>'id' AS pid,
            CASE WHEN (e.it->>'quantity') ~ '^[0-9]+(\.[0-9]+)?$' THEN (e.it->>'quantity')::numeric END AS q,
-           CASE WHEN (e.it->>'taxRate')  ~ '^[0-9]+(\.[0-9]+)?$' THEN (e.it->>'taxRate')::numeric END AS said
+           CASE WHEN (e.it->>'taxRate')  ~ '^[0-9]+(\.[0-9]+)?$' THEN (e.it->>'taxRate')::numeric END AS said,
+           CASE WHEN (e.it->>'rate')     ~ '^[0-9]+(\.[0-9]+)?$' THEN (e.it->>'rate')::numeric END AS price
       FROM jsonb_array_elements(p_items) WITH ORDINALITY AS e(it, ord)
      ORDER BY e.ord
   LOOP
     CONTINUE WHEN l.pid IS NULL OR COALESCE(l.q, 0) <= 0;
 
-    SELECT s.rate, s.sold, s.share, s.rates, s.all_sold, s.all_share, s.first_rate,
-           s.sold - COALESCE(b.back, 0) - COALESCE((v_used->>(l.pid || '|' || s.rate))::numeric, 0) >= l.q - 0.0005 AS fits
+    SELECT s.rate, s.price, s.sold, s.share, s.rates, s.all_sold, s.all_share, s.first_rate,
+           s.sold - COALESCE(b.back, 0) - COALESCE((v_used->>(l.pid || '|' || s.rate || '|' || s.price))::numeric, 0) >= l.q - 0.0005 AS fits
       INTO g
       FROM (
         SELECT x.*, count(*) OVER () AS rates, sum(x.sold) OVER () AS all_sold, sum(x.share) OVER () AS all_share,
                first_value(x.rate) OVER (ORDER BY x.first_line) AS first_rate
           FROM (
-            SELECT trim_scale(COALESCE(si.tax_rate, 0)) AS rate, min(si.line_no) AS first_line,
+            SELECT trim_scale(COALESCE(si.tax_rate, 0)) AS rate, trim_scale(COALESCE(si.rate, 0)) AS price, min(si.line_no) AS first_line,
                    sum(COALESCE(si.quantity, 0)) AS sold, sum(COALESCE(sh.share, 0)) AS share
               FROM public.sale_items si
               LEFT JOIN public.sale_order_discount_shares(p_sale_id) sh ON sh.line_no = si.line_no
              WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id
                AND si.deleted_at IS NULL AND si.product_id = l.pid
-             GROUP BY 1) x
+             GROUP BY 1, 2) x
       ) s
       LEFT JOIN (
-        SELECT trim_scale(COALESCE(ri.tax_rate, 0)) AS rate, sum(ri.quantity) AS back
+        SELECT trim_scale(COALESCE(ri.tax_rate, 0)) AS rate, ri.rate AS price, sum(ri.quantity) AS back
           FROM public.sales_return_items ri
           JOIN public.sales_returns r ON r.id = ri.return_id AND r.tenant_id = ri.tenant_id
          WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id AND r.deleted_at IS NULL
            AND r.id <> p_return_id AND ri.deleted_at IS NULL AND ri.product_id = l.pid
-         GROUP BY 1
-      ) b ON b.rate = s.rate
-     ORDER BY 8 DESC, (s.rate = l.said) DESC NULLS LAST, s.first_line
+         GROUP BY 1, 2
+      ) b ON b.rate = s.rate AND abs(b.price - s.price) <= 0.00501   -- a form may round the price to the paisa
+     ORDER BY 9 DESC, (abs(s.price - l.price) <= 0.00501) DESC NULLS LAST, (s.rate = l.said) DESC NULLS LAST, s.first_line
      LIMIT 1;
     CONTINUE WHEN NOT FOUND;
 
@@ -119,7 +122,7 @@ BEGIN
       tax_rate := g.first_rate; qty := g.all_sold; share := g.all_share;
     ELSE
       tax_rate := g.rate; qty := g.sold; share := g.share;
-      v_key := l.pid || '|' || g.rate;
+      v_key := l.pid || '|' || g.rate || '|' || g.price;
       v_used := v_used || jsonb_build_object(v_key, COALESCE((v_used->>v_key)::numeric, 0) + l.q);
     END IF;
     RETURN NEXT;

@@ -38,6 +38,21 @@ void main() {
     expect(returnRefund(billItems: items, billDiscount: 100, flagged: true, lines: all, taxMode: 'INCLUSIVE').total, 900);
   });
 
+  test('one product at two prices: the discount share of its own line (server: 20270253)', () {
+    double back(List<double> prices, String mode) => returnRefund(
+          billItems: [
+            {'id': 'A', 'quantity': 5, 'rate': 100, 'taxRate': 5},
+            {'id': 'A', 'quantity': 5, 'rate': 0, 'taxRate': 5},
+            {'id': 'B', 'quantity': 1, 'rate': 1000, 'taxRate': 5},
+          ],
+          billDiscount: 300, flagged: true, taxMode: mode,
+          lines: [for (final p in prices) (id: 'A', quantity: 5.0, rate: p, taxRate: 5.0)],
+        ).total;
+    expect(back([100], 'EXCLUSIVE'), 420); // was 472.50
+    expect(back([0, 100], 'EXCLUSIVE'), 420);
+    expect(back([100], 'INCLUSIVE'), 400);
+  });
+
   test('one product at two GST rates: each line gives back its own (server: 20270253)', () {
     double back(double a, double b, List<(double, double)> lines, {double discount = 0, String mode = 'EXCLUSIVE'}) =>
         returnRefund(
