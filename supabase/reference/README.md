@@ -46,8 +46,8 @@ migration that changes one of these functions goes live, change the file and its
 MANIFEST entry with it.
 
 **After every apply night** the Director runs `npm run reference:stale` on main. It prints each
-marked body that a migration after its `checked_through` changes, and exits with 1. Then the new
-body goes in, with its md5s and `checked_through`, or `prosrc_checked` is set to false. It is not
+marked body that a migration changes which is not in the body's `covers` list, whatever the
+file's number, and exits with 1. Then the new body goes in, with its md5s and the file in `covers`, or `prosrc_checked` is set to false. It is not
 part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
 
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
