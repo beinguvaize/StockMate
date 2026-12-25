@@ -242,6 +242,16 @@ export const refundTitle = (r, cur = '₹') => `Refund paid ${money(r?.amount, c
 export const refundToastText = ({ amount, method, name }, cur = '₹') =>
   `${money(amount, cur)} ${refundMethodPhrase(method)} to ${name || 'the customer'}.`;
 
+/**
+ * After a return: what to say when the server's value for it is not the form's.
+ * '' when they agree. `booked` null: the value could not be read back.
+ */
+export function returnValueNote(shown, booked, cur = '₹') {
+  if (booked == null || !Number.isFinite(Number(booked))) return 'The value of the return could not be read back: check it in the Returns list.';
+  if (Math.abs(Number(booked) - (Number(shown) || 0)) < 0.005) return '';
+  return `The return was booked at ${money(booked, cur)}, not the ${money(shown, cur)} on the form.`;
+}
+
 /** Pay back credit: the "Advance after this" line. */
 export function advanceAfter(held, amount, cur = '₹') {
   const a = amountOf(amount);
