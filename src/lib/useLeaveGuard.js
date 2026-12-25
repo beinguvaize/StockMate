@@ -44,10 +44,16 @@ export function useLeaveGuard(message, key) {
     const here = window.history?.state?.idx;
     let returning = false;
     onBack = (e) => {
-      if (returning) { returning = false; e.stopImmediatePropagation(); return; }
+      if (returning) {
+        returning = false;
+        if (e.state?.idx === here) { e.stopImmediatePropagation(); return; }
+      }
       if (mayLeave()) return;
       e.stopImmediatePropagation();
-      const steps = here - e.state?.idx;
+      // An entry the router did not make has no number: an address typed after
+      // the #, or an anchor. Such an entry is a new one, so back is one step.
+      const diff = here - e.state?.idx;
+      const steps = Number.isNaN(diff) ? -1 : diff;
       if (steps) { returning = true; window.history.go(steps); }
     };
     const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
