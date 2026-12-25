@@ -41,6 +41,7 @@ vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
   add: async (p) => {
     server.calls.push(p);
     if (server.hold) await server.hold;
+    if (server.queue?.(p)) return { success: true, queued: true };
     if (server.refuse?.(p)) return { error: { code: 'P0001', message: server.refuse(p) } };
     if (server.rows.has(p.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "purchases_pkey"' } };
     const lost = server.lose?.(p);
@@ -101,7 +102,7 @@ const open = async () => {
 
 beforeEach(async () => {
   for (const p of PRODUCTS) p.barcode = p.id;
-  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, gst: false, business: {}, hold: null });
+  Object.assign(server, { rows: new Map(), refuse: null, lose: null, unread: false, calls: [], prices: [], dated: [], told: [], pays: [], payAnswer: null, late: false, reads: 0, queue: null, gst: false, business: {}, hold: null });
   dom = installMiniDom();
   vi.stubGlobal('alert', vi.fn());
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -432,9 +433,9 @@ describe('the form closes a moment after "Saved"', () => {
   });
 
   /** Save, the answer is slow, "Bills" is pressed; then a new form, being typed in. Returns: the old answer comes. */
-  const leaveWhileSaving = async () => {
+  const leaveWhileSaving = async (lines = [['rice', 50]]) => {
     let answer; server.hold = new Promise((r) => { answer = r; });
-    await fill([['rice', 50]]); await save();
+    await fill(lines); await save();
     await act(async () => props(button('Bills')).onClick());
     expect(window.confirm).toHaveBeenCalledTimes(1);
     expect(window.confirm.mock.calls[0][0]).toContain('still being saved');
@@ -458,6 +459,46 @@ describe('the form closes a moment after "Saved"', () => {
     await answer();
     expect(formOpen() && typed()).toBe('sup');
     expect(globalThis.alert.mock.calls.at(-1)[0]).toMatch(/too much[^]*purchase you left[^]*enter it again/);
+  });
+
+  it('left, and one of three saved: the items that failed are named', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.refuse = (p) => (p.linked_product_id === 'rice' ? null : 'too much');
+    await answer();
+    const said = globalThis.alert.mock.calls.at(-1)[0];
+    expect(said).toContain('2 item(s) failed to save: Oil, Salt.');
+    expect(said).toContain('1 item(s) of it are saved. To add the others');
+  });
+
+  it('left, and no clear answer for some: those are named too', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.unread = true;
+    server.lose = (p) => p.linked_product_id === 'oil';
+    server.refuse = (p) => (p.linked_product_id === 'salt' ? 'too much' : null);
+    await answer();
+    expect(globalThis.alert.mock.calls.at(-1)[0]).toMatch(/could not be confirmed \(Oil/);
+  });
+
+  it('left, and it only reached this computer: that is what is said', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.queue = () => true;
+    await answer();
+    expect(server.told).toContain('The purchase you left is kept on this computer and will be sent.');
+    expect(server.told.join(' ')).not.toContain('is saved');
+  });
+
+  it('left, and part of it only reached this computer: both are said', async () => {
+    const answer = await leaveWhileSaving(THREE);
+    server.queue = (p) => p.linked_product_id === 'salt';
+    await answer();
+    expect(server.told).toContain('The purchase you left is saved, except Salt: kept on this computer and will be sent.');
+  });
+
+  it('the next form says why Save waits, and only while it does', async () => {
+    const answer = await leaveWhileSaving();
+    expect(text()).toContain('The purchase you left is still being saved.');
+    await answer();
+    expect(text()).not.toContain('still being saved');
   });
 
   it('"no" to the question: the form stays and closes after "Saved" as ever', async () => {

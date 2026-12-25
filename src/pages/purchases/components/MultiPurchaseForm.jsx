@@ -981,6 +981,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             disabled={loading || !!roundOffMsg || !!parts?.tooLow || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
+          {loading && !sending && <p role="status" className={`${sub} mt-2 text-center`}>The purchase you left is still being saved. You can save this one after that.</p>}
         </aside>
       </form>
 

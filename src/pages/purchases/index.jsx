@@ -398,18 +398,21 @@ const PurchasesPage = () => {
       addNotification(`Purchase saved, but the expiry date was not recorded for ${expiryMissed.join(', ')}. ${many ? 'These batches' : 'This batch'} will show no expiry; keep a note of the ${many ? 'dates' : 'date'}.`, 'error', 0); // stays until closed
     }
     const left = mine !== formNo.current;   // the form was closed while this was being saved
+    const named = (test) => items.filter((_, n) => test(results[n]))
+      .map((i) => productNameById[i.linked_product_id] || i.linked_product_id).join(', ');
+    const inQueue = results.filter((r) => r.queued).length;
     const onServer = kept.length - items.filter((i) => i.again).length + items.length - failed;
     if (unsure > 0) {
       refetchPurchases?.();
-      alert(`${unsure} item(s) could not be confirmed: the server did not answer, so they may have been saved.`
-        + (failed > unsure ? ` ${failed - unsure} more were refused.` : '')
+      alert(`${unsure} item(s) could not be confirmed (${named((r) => r.state === 'unsure')}): the server did not answer, so they may have been saved.`
+        + (failed > unsure ? ` ${failed - unsure} more were refused (${named((r) => r.state === 'refused')}).` : '')
         + `${firstError ? `\n\nReason: ${firstError}` : ''}`
         + (left ? '\n\nThis is the purchase you left while it was being saved. Check the Purchases list before entering it again.'
           : '\n\nPress Save again on this page: an item that was saved is not booked twice. If you leave this page, check the Purchases list before entering the bill again.')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (failed > 0) {
-      alert(`${failed} item(s) failed to save.${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
+      alert(`${failed} item(s) failed to save: ${named((r) => r.state === 'refused')}.${firstError ? `\n\nReason: ${firstError}` : ''}`
+        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved${inQueue ? `, ${inQueue} of them only on this computer until sent` : ''}. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
           : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved". Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
@@ -420,7 +423,9 @@ const PurchasesPage = () => {
         addNotification?.(`Selling price updated for ${priceUpdates.length} item${priceUpdates.length > 1 ? 's' : ''}`, 'success');
       }
       // Let the Save button's "Saved" tick be seen before the dialog closes.
-      if (left) addNotification('The purchase you left is saved.', 'success');
+      if (left) addNotification(!inQueue ? 'The purchase you left is saved.'
+        : inQueue === results.length ? 'The purchase you left is kept on this computer and will be sent.'
+          : `The purchase you left is saved, except ${named((r) => r.queued)}: kept on this computer and will be sent.`, 'success');
       else later(() => setShowAddModal(false), 700);
     }
     return { ok: failed === 0, lines: results };
