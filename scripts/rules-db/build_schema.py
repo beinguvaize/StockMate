@@ -16,9 +16,11 @@ REF = os.path.join(ROOT, "supabase", "reference")
 # applied-migrations.txt refuse any other, and the fixtures were recorded on them.
 CAPTURED = os.path.join(ROOT, "scripts", "rules-db", "as_captured")
 # Functions made by a migration since then: applied-migrations.txt and
-# pending-migrations.txt create them here, so they are not there before.
+# pending-migrations.txt create them here, so they are not there before. (The body of
+# reconcile_vehicle_route before 20270218 is not in the repo as production had it.)
 LATER = {"gl_input_gst_account", "gl_post_sales_return_row", "ledger_account_provision",
-         "purchase_line_input_gst", "purchase_paid_at_counter", "sale_void_for_books"}
+         "purchase_line_input_gst", "purchase_paid_at_counter", "sale_void_for_books",
+         "reconcile_vehicle_route"}
 
 # Everything here differs from production. Keep the list honest.
 STUBS = [

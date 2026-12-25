@@ -1,9 +1,12 @@
 // npm run reference:stale: which bodies of supabase/reference/prod-functions, marked as compared
-// with production, are older than the migrations on this branch? Run it on main after every apply
-// night (README of supabase/reference). Exit 1 when there is one.
+// with production, lack a migration of this branch? Run it on main after every apply night (README
+// of supabase/reference). Exit 1 when there is one.
+//
+// Each marked body lists in `covers` the migration files it already has in it. Files are compared
+// by name, not by number: a lower number is often applied after a higher one.
 //
 // A migration counts when it creates the function, or patches live bodies and names it. One that
-// names it while it patches another function is printed too: look, then move checked_through on.
+// names it while it patches another function is printed too: look, then add it to `covers`.
 import { readdirSync, readFileSync } from 'node:fs';
 
 const root = new URL('../supabase/', import.meta.url);
@@ -18,10 +21,10 @@ const changes = (name, sql) =>
 const marked = functions.filter((f) => f.prosrc_checked);
 let stale = 0;
 for (const f of marked) {
-  const later = migrations.filter((m) => m.file.split('_')[0] > (f.checked_through ?? '') && changes(f.name, m.sql));
-  if (!later.length) continue;
+  const missing = migrations.filter((m) => !(f.covers ?? []).includes(m.file) && changes(f.name, m.sql));
+  if (!missing.length) continue;
   stale += 1;
-  console.log(`${f.name}: compared up to ${f.checked_through ?? '(not said)'}, changed since by ${later.map((m) => m.file).join(', ')}`);
+  console.log(`${f.name}: not in the copy yet: ${missing.map((m) => m.file).join(', ')}`);
 }
 console.log(stale ? `${stale} of ${marked.length} marked bodies are stale: put in the new body, or take the mark off.` : `All ${marked.length} marked bodies are up to date.`);
 process.exitCode = stale ? 1 : 0;
