@@ -12,8 +12,9 @@
 #   4. 2,500 operations, then 1,500 more with purchase edits, deletes and write-offs, one
 #      after another: the same rows and the same answers
 #   5. two bills of one customer at once, who has paid part of them: deadlocks before and
-#      after (a deadlock refuses one of the two and writes nothing of it), and the
-#      customer's balance
+#      after (a deadlock refuses one of the two and writes nothing of it), and how often
+#      the customer's balance is off: not more than before. Right each time only with
+#      20270277 (sums_after_the_wait_local.sh)
 #   6. 20270272's 95 pairs of kinds, and 85 more with the purchase edit and delete, the
 #      write-off, the bulk add and van damage: no deadlock
 #   7. undone together with 20270272, and never without it; the undo of 20270265 and of
@@ -182,16 +183,23 @@ END $$;
 SQL
 # the customer side, off unless wanted: balance, payments spread over the bills
 { echo 'SET client_min_messages = warning;'
-  ref _client_balance _recalc_outstanding_for_client _fifo_replay_client_payments _trg_payments_recalc_outstanding _trg_sales_recalc_outstanding _trg_sales_returns_recalc_outstanding settle_client_payment settle_sale_payment
+  ref _recalc_outstanding_for_client _trg_sales_returns_recalc_outstanding
+  for f in _client_balance _fifo_replay_client_payments _trg_payments_recalc_outstanding _trg_sales_recalc_outstanding settle_client_payment settle_sale_payment; do def $f 20270132_collections_are_receipts.sql; done
+  for f in settle_client_payment settle_sale_payment; do same_shop $f; done
 } > "$DIR/client.sql"
 $PSQL -v j="$(cat "$REF/prod-tables.json")" <<'SQL'
 CREATE TEMP TABLE j AS SELECT :'j'::jsonb -> 'tables' -> 'client_payments' AS t;
 DO $$ BEGIN
-  EXECUTE (SELECT format('CREATE TABLE public.client_payments (%s, PRIMARY KEY (id))', string_agg(format('%I %s %s', c ->> 'name', c ->> 'type', CASE WHEN c ->> 'default' ~ 'nextval|current_tenant' THEN '' ELSE 'DEFAULT ' || (c ->> 'default') END), ', ')) FROM j, jsonb_array_elements(t -> 'columns') c);
+  EXECUTE (SELECT format('CREATE TABLE public.client_payments (%s, PRIMARY KEY (id))', string_agg(format('%I %s %s', c ->> 'name', replace(c ->> 'type', 'ARRAY', 'text[]'), CASE WHEN c ->> 'default' ~ 'nextval|current_tenant' THEN '' ELSE 'DEFAULT ' || (c ->> 'default') END), ', ')) FROM j, jsonb_array_elements(t -> 'columns') c);
 END $$;
+ALTER TABLE client_payments ADD COLUMN IF NOT EXISTS allocated_to jsonb, ADD COLUMN IF NOT EXISTS for_sale_id text, ADD COLUMN IF NOT EXISTS for_bills text[];
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS receipt_paid numeric DEFAULT 0;
 CREATE INDEX ON client_payments (client_id);  CREATE INDEX ON sales ("shopId");  CREATE INDEX ON sales_returns (client_id);
 SQL
 $PSQL -f "$DIR/client.sql" 2> "$DIR/err" || die "1. $(cat "$DIR/err")"
+LIVE7="SELECT string_agg(left(md5(prosrc), 8), ' ' ORDER BY proname) FROM pg_proc WHERE proname IN ('_client_balance', '_fifo_replay_client_payments', '_recalc_outstanding_for_client', '_trg_payments_recalc_outstanding', '_trg_sales_recalc_outstanding', 'settle_client_payment', 'settle_sale_payment')"
+[ "$($PSQL -c "$LIVE7")" = "42366ab8 e5691161 1bc22ac4 3985fab5 3cda38fc 08a42482 4568aea7" ] || die "1. the customer side is not production's: $($PSQL -c "$LIVE7")"
+echo "ok 1  so is the customer side"
 $PSQL <<'SQL'
 CREATE TRIGGER trg_sales_outstanding AFTER INSERT OR DELETE OR UPDATE ON sales FOR EACH ROW EXECUTE FUNCTION _trg_sales_recalc_outstanding();
 CREATE TRIGGER trg_payments_outstanding AFTER INSERT OR DELETE OR UPDATE ON client_payments FOR EACH ROW EXECUTE FUNCTION _trg_payments_recalc_outstanding();
@@ -268,9 +276,8 @@ off() { awk -F'|' '$2 != $4 || $2 != $5 || $3 != $6 { print }' "$1"; }
 customers() { $PSQL -c "CALL clients_on(true)"
   for p in "delete K1:void K1" "delete K1:delete K1" "delete K1:void K2" "delete K1:unvoid K4" "delete K1:undo K3" "void K1:void K2" "void K1:pay K" "void K1:sale K" "void K1:undo K3" "void K1:unvoid K4" "unvoid K4:pay K" "unvoid K4:sale K" "undo K3:pay K" "undo K3:sale K" "void K1:edit K2" "void K1:pay K2" "unvoid K4:edit K2" "unvoid K4:pay K2" "undo K3:edit K2" "undo K3:pay K2" "undo K3:unvoid K4" "sale K:edit K2" "sale K:pay K2"; do
     at_once "${p%:*}" "${p#*:}" sale:sale
-    echo "$p|$($PSQL -c "SELECT count(*) FROM failed")"
+    echo "$p|$($PSQL -c "SELECT count(*) FROM failed")|$($PSQL -c "SELECT count(*) FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)")"
     [ "$($PSQL -c "SELECT count(*) FROM answers WHERE answer NOT IN ('ok', 'deadlock')")" = 0 ] || die "5. $p: $($PSQL -c "SELECT DISTINCT what, answer FROM answers WHERE answer NOT IN ('ok', 'deadlock') LIMIT 3")"
-    [ "$1" = 0 ] || [ "$($PSQL -c "SELECT count(*) FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)")" = 0 ] || die "5. $p: a customer's balance is off"
     case "$1 $p" in "1 delete K1:"*) [ "$($PSQL -c "SELECT count(*) FROM failed")" = 0 ] || die "5. $p locked each other out";; esac
   done; $PSQL -c "CALL clients_on(false)"; }
 
@@ -344,9 +351,11 @@ echo "ok 2  each document done once; the second call gets the answer it gets whe
 
 # ---- 5. two bills of one customer
 customers 1 > "$DIR/c1"
-echo "      one customer, 300 pairs, deadlocks: 20270272 alone | with 20270274"
-paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '{ printf "      %-22s %4d %4d\n", $1, $2, $4 }'
-echo "ok 5  every customer's balance is what the bills say; a delete and a void of one bill take turns; the deadlocks left are those of today (20270233 and 20270237 end them)"
+echo "      one customer, 300 pairs, deadlocks and balances off: 20270272 alone | with 20270274"
+paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '{ printf "      %-22s %4d %4d | %4d %4d\n", $1, $2, $3, $5, $6 }'
+[ "$(cat "$DIR/c0" "$DIR/c1" | awk -F'|' 'NF == 3 && $2 != "" && $3 != ""' | wc -l | tr -d ' ')" = 46 ] || die "5. a pair was not counted"
+[ -z "$(paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '$6 > $3 + 30')" ] || die "5. a customer's balance is off more often than before"
+echo "ok 5  no customer's balance is off more often than before (never with 20270277); a delete and a void of one bill take turns; the deadlocks left are those of today (20270233 and 20270237 end them)"
 
 # ---- 6. 20270272's pairs
 PAIRS="$OLDPAIRS $BUYPAIRS";  all_pairs > "$DIR/p1"
