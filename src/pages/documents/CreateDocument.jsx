@@ -28,9 +28,10 @@ import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
-import { documentGst, documentDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
+import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
-import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { openBillsOf, clientSettlementBlocker, creditInvoiceTakesMoney, paymentInSavedText, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { billSentFirst } from '../../lib/billSentFirst';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
 // Was `${p}-${time}` with no random part: two documents in one millisecond
@@ -87,11 +88,11 @@ const CreateDocument = () => {
   const [params] = useSearchParams();
   const { currentTenantId, currentTenant, businessProfile = {} } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { products = [] } = useInventory(currentTenantId);
   const { create: createEstimate, createInvoiceOnly } = useEstimates(currentTenantId);
-  // Collect Payment's own call (settle_client_payment), reused for a payment
-  // in against a credit sale. No second copy of that write lives here.
+  // Collect Payment's own call (settle_client_payment), reused for every
+  // payment in. No second copy of that write lives here.
   const { recordClientPayment } = usePeople(currentTenantId);
 
   // An old Manual bill link (?type=MANUAL_INVOICE, or MANUAL_BILL) opens
@@ -248,6 +249,7 @@ const CreateDocument = () => {
     };
     try {
       let res;
+      const shadowDoc = (where) => shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal }, {}, where);
       if (cfg.save === 'invoice') {
         // A Credit invoice with money received: the ledger trigger posts
         // nothing for CREDIT, so the money would land nowhere. Refuse it.
@@ -268,6 +270,7 @@ const CreateDocument = () => {
           if (res.unconfirmed) return fail(plain || res.error, { maySaved: true });
           return fail(plain || res.error);
         }
+        shadowDoc('sales-invoice');
         // No ledger write here: post_sale_to_ledger posted the paid amount
         // when process_sale inserted the sale.
         if (res?.queued) {
@@ -287,7 +290,7 @@ const CreateDocument = () => {
       }
 
       if (cfg.save === 'estimate' || cfg.save === 'manual') {
-        shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal });
+        shadowDoc('estimate');
       }
 
       if (cfg.save === 'estimate') {
@@ -297,12 +300,13 @@ const CreateDocument = () => {
         res = await createEstimate({
           id: triedId.current,
           doc_type: docType,
+          estimate_date: date || todayISO(),
           client_id: party.id, client_name: party.name, client_gstin: party.gstin || null,
           client_address: party.address || null, place_of_supply: party.state || businessState || null,
           is_interstate: interstate, items: gst.items,
           taxable_amount: gst.taxable, tax_total: gst.totalTax, cgst_amount: gst.cgst,
           sgst_amount: gst.sgst, igst_amount: gst.igst,
-          discount_total: documentDiscountTotal(gst, billDiscount),
+          discount_total: estimateDiscountTotal(gst, charges, billDiscount),
           round_off: gst.roundOff, grand_total: estimateGrandTotal(cfg.gst, gst, finalTotal, charges, billDiscount),
           notes: notes || null, status: 'DRAFT',
         });
@@ -370,35 +374,25 @@ const CreateDocument = () => {
 
       if (cfg.save === 'payment') {
         // Payment In — settle the party's oldest open sale by the amount.
-        const open = sales
-          .filter((s) => (s.shopId ?? s.shop_id ?? s.clientId) === party.id
-            && Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.paidAmount) || 0)) > 0.5)
-          .sort((a, b) => new Date(a.date) - new Date(b.date));
+        const open = openBillsOf(sales, party.id);
         if (!open.length) return fail('No open invoice for this party to settle.');
-        if (collectionGoesToClientSettlement(open[0])) {
-          // Oldest open bill is on Credit: settle_sale_payment's trigger would
-          // post nothing, so this goes through Collect Payment's server path.
-          // settle_client_payment spreads the amount over the client's open
-          // bills, oldest first, and its client_payments row is posted to the
-          // ledger by the database.
-          // One recorded elsewhere that may have saved: checked first.
-          const inDoubt = unsurePayment(currentTenantId, party.id);
-          if (inDoubt) return fail(inDoubt);
-          const blocked = clientSettlementBlocker(party, open[0]);
-          if (blocked) return fail(blocked);
-          const r = await recordClientPayment(party.id, Number(payAmount), date, notes, [], payMethod);
-          // The error itself, with its status: a bare 504 may have saved.
-          if (r?.cause) return fail(r.cause);
-          if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
-          addNotification(r.queued
-            ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
-            : `Payment of ${inr(payAmount)} recorded`, 'success');
-          return navigate('/clients');
-        }
-        // Non-credit sale: settle_sale_payment's trigger posts the collection.
-        res = await settleSale(open[0].id, Number(payAmount));
-        if (res?.error) return fail(res.error);
-        addNotification(`Payment of ${inr(payAmount)} recorded`, 'success');
+        // Every payment in goes through Collect Payment's server call, naming
+        // the oldest open bill: one receipt, with the method and date chosen
+        // here, posted to the ledger by the database (lib/documentLedger).
+        // One recorded elsewhere that may have saved: checked first.
+        const inDoubt = unsurePayment(currentTenantId, party.id);
+        if (inDoubt) return fail(inDoubt);
+        const blocked = clientSettlementBlocker(party, open[0]);
+        if (blocked) return fail(blocked);
+        const waiting = await billSentFirst(open[0].id);
+        if (waiting) return fail(waiting);
+        const r = await recordClientPayment(party.id, Number(payAmount), date || todayISO(), notes, [open[0].id], payMethod);
+        // The error itself, with its status: a bare 504 may have saved.
+        if (r?.cause) return fail(r.cause);
+        if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
+        addNotification(r.queued
+          ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
+          : paymentInSavedText(payAmount, open[0].id, r.answer, inr), 'success');
         return navigate('/clients');
       }
     } catch (e) {
@@ -634,7 +628,7 @@ const CreateDocument = () => {
             <span className="mt-3.5 mb-1.5 block font-tight text-[12.5px] font-semibold text-ink-2">Paid by</span>
             <Seg value={payMethod} onChange={setPayMethod} ariaLabel="Paid by"
               options={[['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI']]} />
-            <p className="mt-3 text-[12px] text-mute">Settles the party's oldest open invoice. On a credit bill it spreads over their open bills, oldest first.</p>
+            <p className="mt-3 text-[12px] text-mute">Goes on the party's oldest open bill first, then their next open bills. Anything left is kept as an advance.</p>
           </div>
         )}
 

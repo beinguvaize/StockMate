@@ -88,6 +88,51 @@ pub fn till_num(v: &Value) -> Option<BigRational> {
     }
 }
 
+/// What a return gives back, in paise: `sales_return_refund_total` over the lines
+/// `write_sales_return_lines` writes. A NONE bill: `till_process_return`'s own share.
+pub fn refund(sold: &Value, bill_discount: &Value, back: &Value, tax_mode: &str) -> i64 {
+    let zero = BigRational::zero;
+    let num = |v: &Value| till_num(v).unwrap_or_else(zero);
+    // a line of the bill: product, quantity, rate, GST rate
+    let bill: Vec<(&Value, BigRational, BigRational, BigRational)> = sold
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let (q, p, ld) = (num(&l["qty"]), num(&l["unit_price"]), num(&l["line_discount"]));
+            let rate = if ld.is_zero() { p } else { round(&(p - &ld / &q), 4) };
+            (&l["product_id"], q, rate, num(&l["gst_rate"]))
+        })
+        .collect();
+    let sub: BigRational = bill.iter().map(|l| &l.1 * &l.2).sum();
+    let none = tax_mode.eq_ignore_ascii_case("NONE");
+    // at most all of the goods: with GST that is their value in whole paise, as in `till_bill_totals`
+    let most = if none { sub.clone() } else { round(&sub, 2) };
+    let discount = round(&num(bill_discount), 2).max(zero()).min(most);
+    let mut shares: Vec<BigRational> = bill.iter().map(|l| if sub.is_zero() { zero() } else { round(&(&discount * &l.1 * &l.2 / &sub), 2) }).collect();
+    if let Some(last) = shares.pop() {
+        let others: BigRational = shares.iter().sum();
+        shares.push(if discount.is_zero() { last } else { &discount - others });
+    }
+    let (mut net, mut gst) = (zero(), zero());
+    for l in back.as_array().into_iter().flatten() {
+        let q = num(&l["qty"]);
+        // the rate and the GST rate are those of the product's first line
+        let Some(first) = bill.iter().find(|b| *b.0 == l["product_id"]) else { continue };
+        let value = &q * &first.2;
+        let of_product = || bill.iter().zip(&shares).filter(|(b, _)| *b.0 == l["product_id"]);
+        let (sold, share): (BigRational, BigRational) = (of_product().map(|x| &x.0 .1).sum(), of_product().map(|x| x.1).sum());
+        let share = if none { zero() } else { round(&(&q * share / sold), 2).min(value.clone()) };
+        gst += (&value - &share) * &first.3 / r(100);
+        net += value - share;
+    }
+    if none && !sub.is_zero() {
+        net -= &discount * &net / &sub;
+    }
+    let total = round(&net, 2) + if tax_mode.eq_ignore_ascii_case("EXCLUSIVE") { round(&gst, 2) } else { zero() };
+    paise(&total).unwrap_or(0)
+}
+
 /// Postgres `ROUND(x, k)` on numeric: half away from zero.
 pub fn round(x: &BigRational, k: u32) -> BigRational {
     let scale = ten_pow(k);
@@ -207,6 +252,17 @@ mod tests {
     }
     fn d(s: &str) -> BigRational {
         decimal(s).unwrap()
+    }
+
+    /// A discount of more than the goods, which are 18.394: with GST it is 18.39. The first line's share of
+    /// that is 10.00 of its 10.005, and its return gives back the paisa that is left.
+    #[test]
+    fn a_discount_of_all_the_goods_is_whole_paise() {
+        let sold = json!([{"product_id":"a","qty":"2.001","unit_price":5,"gst_rate":18},{"product_id":"b","qty":"8.389","unit_price":1,"gst_rate":18}]);
+        let back = json!([{"product_id":"a","qty":"2.001"}]);
+        for (way, paise) in [("INCLUSIVE", 1), ("EXCLUSIVE", 1), ("NONE", 0)] {
+            assert_eq!(refund(&sold, &json!("50"), &back, way), paise, "{way}");
+        }
     }
 
     /// supabase/tests/till_sales_test.sql, part a (the reference itself, before the till).

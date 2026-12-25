@@ -7,6 +7,7 @@ import { RowMenu, MenuRule } from '../ui/RowMenu';
 import {
   docTypeLabel, statusOf, STATUSES, SETTABLE, estimateActions, estimateDay, longDay, validity, maskPhone, lineAmount,
 } from '../../lib/estimateView';
+import { estimateAdjustRows } from '../../lib/estimateEdit';
 import { amt2, rupees2, EstimateStatusPill, Tile, Tots, TotRow, SectionHead } from './parts';
 
 /** The "Set status" menu (estimates-08): Draft, Sent, Accepted, Rejected. */
@@ -124,6 +125,7 @@ export default function EstimatePanel({ estimate, today, onClose, onSetStatus, o
                 </>
               )}
             {round !== 0 && <TotRow label="Round off" value={`${round > 0 ? '+' : '−'}${amt2(Math.abs(round))}`} />}
+            {estimateAdjustRows(e).map((r) => <TotRow key={r.label} label={r.label} value={`${r.amount > 0 ? '+' : '−'}${amt2(Math.abs(r.amount))}`} />)}
             <TotRow strong label="Total" value={rupees2(e.grand_total)} />
           </Tots>
 

@@ -4,7 +4,7 @@
 // panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
 // slip. Behaviour is in src/app.rs (return mode); this file only draws it.
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
 import { S, Words, RetRow } from "state.slint";
 import { Pane } from "screens.slint";
 
@@ -39,11 +39,12 @@ global RCol {
     out property <length> refund: 100px;
 }
 
-// "Give back as" tile: name and key; off (Keep as credit without a customer) says why.
+// "Give back as" tile: name and key; one that is off says why.
 component MoneyTile inherits Rectangle {
     in property <int> method;
     in property <bool> on;
-    in property <bool> off;
+    property <int> shut: S.r-shut[root.method];
+    property <bool> off: shut != 0;
     height: 44px;
     border-radius: Tok.r-input;
     border-width: on ? 2px : 1px;
@@ -58,7 +59,7 @@ component MoneyTile inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             TightText { text: root.method == 3 ? @tr("Keep as credit") : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
-            if root.off: UiText { text: @tr("needs a customer"); font-size: 11px; color: Tok.mute; }
+            if root.off: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
         }
         VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
     }
@@ -221,8 +222,7 @@ component ReturnLines inherits Pane {
         VerticalLayout {
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            HintRow {
                 Hint { key: "↑ ↓"; label: @tr("line"); }
                 Hint { key: "0–9"; label: @tr("quantity"); }
                 HorizontalLayout {
@@ -296,7 +296,7 @@ component MoneyRail inherits Pane {
             HorizontalLayout {
                 spacing: 8px;
                 MoneyTile { method: 2; on: S.r-method == 2; }
-                MoneyTile { method: 3; on: S.r-method == 3; off: !S.r-has-customer; }
+                MoneyTile { method: 3; on: S.r-method == 3; }
             }
         }
         // the cash drawer: expected now -> after this pay-out
@@ -394,8 +394,7 @@ component SlipPane inherits Pane {
             vertical-stretch: 0;
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            HintRow {
                 Hint { key: @tr("Ctrl P"); label: @tr("print slip"); }
                 Hint { key: @tr("Enter"); label: @tr("done, back to billing"); }
                 Hint { key: "F9"; label: @tr("another return"); }
@@ -558,5 +557,40 @@ export component ReturnConfirmDialog inherits DialogShell {
             width: (parent.width - 8px) / 2;
             clicked => { S.press("Enter"); }
         }
+    }
+}
+
+// The shop's GST setting changed under an open bill: the old and the new total before any money is
+// taken (dialog 17). Built like the question above. F5, not Enter: a barcode scanner sends Enter.
+export component NewGstDialog inherits DialogShell {
+    title: @tr("The shop's GST setting has changed");
+    subtitle: S.g-way == 0 ? @tr("GST is now in the price.") : S.g-way == 1 ? @tr("GST is now added to the price.") : @tr("Bills now have no GST.");
+    card-width: 540px;
+    must-answer: true;
+    Does {
+        icon: Icons.cash;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("This bill was {}. With the new prices it is {}.", S.g-old, S.g-new);
+        rest: @tr("It cannot be paid with the old prices.");
+    }
+    Does {
+        icon: Icons.box;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("Every item gets the price that the shop has for it now, also where a rate was typed by hand.");
+    }
+    if S.g-discount != "": Does {
+        icon: Icons.check;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("The discount stays {}.", S.g-discount);
+    }
+    if S.msg != 0: UiText { text: Words.msg(S.msg, S.msg-arg); color: Tok.red-text; font-size: 13px; wrap: word-wrap; }
+    DialogFooter {
+        Btn { text: @tr("Cancel the bill"); key: @tr("Del"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Del"); } }
+        Btn { text: @tr("Use the new prices"); key: "F5"; width: (parent.width - 8px) / 2; clicked => { S.press("F5"); } }
     }
 }

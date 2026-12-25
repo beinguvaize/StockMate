@@ -17,7 +17,9 @@ const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
+import { todayISOInAppTZ } from '../lib/utils';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -42,6 +44,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   tenantRef.current = tenantId;
   const owner = useReadOwner();
   const [lateCopy] = useState(() => createLateCopyGuard());
+  const turns = useRef({ last: 0, shown: {} });
   // purchase_returns (capped at 200) and supplier_payments (not covered by the
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
@@ -54,7 +57,19 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
-    const load = lateCopy.begin();
+    // The server's answers, in the order they were asked: one from before a save
+    // that comes after a newer one is not shown.
+    const no = ++turns.current.last;
+    const inTurn = (list, show) => (rows) => {
+      if (no < (turns.current.shown[list] || 0)) return;
+      if (!reuse) turns.current.shown[list] = no;   // reuse may be the shared copy, not an answer
+      show(rows);
+    };
+    const begun = lateCopy.begin();
+    const load = {
+      server: (list, show) => begun.server(list, inTurn(list, show)),
+      copy: (list, show) => begun.copy(list, localFirstEnabled() ? show : inTurn(list, show)),
+    };
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     try {
@@ -80,7 +95,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         withReturns
           ? readCacheThenRevalidate(
               'purchase_returns',
-              () => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
+              () => fetchAllPages(() => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).order('id'), { label: 'purchase_returns' }),
               mine(load.server('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))),
               shared('purchase_returns'),
             )
@@ -107,7 +122,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // replaced it — HASSAN's consumed Rs 2,390 was counted twice, showing
           // a closing balance of Rs 3,420 against a real Rs 5,810.
           // Every sibling fetch above already filters it; this one did not.
-          () => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(500),
+          // Every payment, a page at a time: what is owed is worked out from them.
+          () => fetchAllPages(() => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).order('id'), { label: 'supplier_payments' }),
           mine(load.server('supplier_payments', (rows) => setSupplierPayments(rows))),
           shared('supplier_payments'),
         ).then(mine(load.copy('supplier_payments', setSupplierPayments)));
@@ -466,7 +482,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       p_supplier_id:  supplierId,
       p_amount:       Number(amount),
       p_method:       method,
-      p_date:         date || new Date().toISOString().slice(0, 10),
+      p_date:         date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null,
       p_note:         note || null,
     };
@@ -497,7 +513,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const params = {
       p_id: id, p_tenant_id: tenantId, p_supplier_id: supplierId, p_purchase_id: purchaseId,
       p_amount: Number(amount), p_method: method,
-      p_date: date || new Date().toISOString().slice(0, 10),
+      p_date: date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null, p_note: note || null,
     };
     // Desktop offline-first: queue the RPC.

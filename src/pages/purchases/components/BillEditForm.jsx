@@ -8,6 +8,7 @@ import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import { gstFieldsShown, buildPurchaseBill, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
 import { billMissingGst, lineHasGst } from '../../../lib/bills';
 import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NewBadge } from './PurchaseGstParts';
@@ -88,9 +89,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   })));
   const noGstAtOpen = billMissingGst(bill.lines || []);
 
-  // Keyed by id for saved lines; a new line carries a local key. The ABSENCE
-  // of an id is what tells the save handler this line has to be inserted.
-  const keyOf = (l) => l.id || l.__key;
+  // Keyed by id for the bill's lines; an added line keeps its local key, also
+  // once it is saved. The ABSENCE of an id is what tells the save handler this
+  // line has to be inserted. sent: how the last Save left it, see `save`.
+  const keyOf = (l) => l.__key || l.id;
   const setLine = (key, fieldName, value) =>
     setLines(prev => prev.map(l => {
       if (keyOf(l) !== key) return l;
@@ -183,11 +185,12 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     save();
   };
 
-  const save = () => {
+  const save = async () => {
     setPriceFlags(null);
     const b = billFor(lines);
+    shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, b);
     const anyRoundOffBefore = lines.some((l) => l.hadRoundOff);
-    onSave({
+    const res = await onSave({
       billId: bill.bill_id || bill.id,
       supplierId, paymentType: payType, date, billNo,
       paidNow: isCredit && payNum > 0 ? payNum : 0,
@@ -198,6 +201,9 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
           // null on an added line: saved lines go through edit_purchase_bill,
           // new ones are inserted the way any purchase is.
           id: l.id || null,
+          key: keyOf(l),
+          // unanswered, or saved but not on the bill yet: settled first
+          sent: l.sent,
           linked_product_id: l.linked_product_id,
           quantity: qty,
           total_amount: x.params.p_total_amount,
@@ -215,6 +221,18 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
         };
       }),
     });
+    // The bill was not finished: an added line that is saved is a line of the
+    // bill from now on, one without a clear answer goes out again as it was.
+    const said = new Map((res?.lines || []).map((r) => [r.key, r]));
+    if (said.size) {
+      setLines((prev) => prev.map((l) => {
+        const r = said.get(keyOf(l));
+        if (!r) return l;
+        if (r.state === 'refused') return { ...l, sent: undefined };
+        if (r.state === 'unsure') return { ...l, sent: r };
+        return { ...l, id: r.payload.id, sent: r.state === 'apart' ? r : undefined, hadRoundOff: num(r.payload.billGst?.p_round_off) !== 0 };
+      }));
+    }
   };
 
   const card = 'rounded-[14px] border border-line bg-surface px-5 py-[18px]';
@@ -341,7 +359,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           )}
                           {products.map(p2 => <option key={p2.id} value={p2.id}>{p2.name}</option>)}
                         </select>
-                        <span className={sub}>{l.id ? (savedDay ? `Saved ${dayLabel(savedDay)}` : 'Saved') : 'New line'}</span>
+                        <span className={sub} data-testid="line-state">{l.sent ? (l.id ? 'Saved, not on this bill yet. Press Save again' : 'Not confirmed. Press Save again') : l.id && l.__key ? 'Saved' : l.id ? (savedDay ? `Saved ${dayLabel(savedDay)}` : 'Saved') : 'New line'}</span>
                       </div>
                       <input type="number" step="any" min="0" value={l.quantity} aria-label="Quantity"
                         onChange={e => setLine(keyOf(l), 'quantity', e.target.value)}
@@ -364,7 +382,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           </span>
                         )}
                       </div>
-                      {l.id ? <span /> : (
+                      {l.id || l.sent ? <span /> : (
                         <button type="button" onClick={() => dropNewLine(keyOf(l))} aria-label="Remove this new line"
                           className="m-press grid h-[34px] w-[26px] place-items-center rounded-[9px] text-mute hover:bg-well hover:text-bad-text">
                           <X size={14} />

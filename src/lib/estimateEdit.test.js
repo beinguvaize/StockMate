@@ -56,8 +56,33 @@ describe('what an edit does', () => {
     expect(opened(est, 'NONE').total).toBe(105);
   });
 
+  it('a discount bigger than the goods is kept whole for the next change', () => {
+    const est = { ...saved([line(1, 100, 0)], 'EXCLUSIVE', '', '150') };
+    expect(est.grand_total).toBe(0);
+    expect(opened(est, 'EXCLUSIVE').total).toBe(0);
+    expect(opened(est, 'EXCLUSIVE', [{ ...est.items[0], qty: 2 }]).total).toBe(50); // was 100
+    // with a line discount too: discount_total holds both (documentDiscountTotal)
+    const both = saved([line(1, 100, 0, 10)], 'EXCLUSIVE', '', '150');
+    both.discount_total = 160;
+    expect(opened(both, 'EXCLUSIVE', [{ ...both.items[0], qty: 2 }]).total).toBe(30);
+    // a document that is 0 with no bill discount stays as it was
+    const free = saved([line(1, 0, 0)], 'EXCLUSIVE');
+    expect(opened(free, 'EXCLUSIVE', [{ ...free.items[0], qty: 2, rate: 40 }]).total).toBe(80);
+  });
+
   it('a discount bigger than what is left gives 0, not a total below it', () => {
     const est = saved([line(2, 100, 0)], 'EXCLUSIVE', '', '150');
     expect(opened(est, 'EXCLUSIVE', [{ ...est.items[0], qty: 1 }]).total).toBe(0);
+  });
+});
+
+describe('a total stopped at 0 keeps the charges through another save', () => {
+  it('goods 100, charges 50, discount 120; goods taken to 0 and back', () => {
+    const est = saved([line(1, 100, 0)], 'EXCLUSIVE', '50', '120');
+    const basis = estimateEditBasis(est, 'EXCLUSIVE');
+    const free = estimateEditTotals([{ ...est.items[0], rate: 0 }], basis, SHOP, SHOP);
+    expect(free.total).toBe(0);
+    const again = { ...est, items: free.gst.items, taxable_amount: 0, discount_total: free.discountTotal, grand_total: 0 };
+    expect(opened(again, 'EXCLUSIVE', [{ ...again.items[0], rate: 100 }]).total).toBe(30);
   });
 });

@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
@@ -14,13 +15,16 @@ final returnsRepositoryProvider = Provider<ReturnsRepository>((ref) {
 
 final salesReturnsProvider = FutureProvider.family<List<SalesReturn>, String>(
   (ref, tenantId) async {
-    final data = await supabase
-        .from('sales_returns')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', tenantId)
-        .order('created_at', ascending: false)
-        .limit(200);
-    return (data as List).map((r) => SalesReturn.fromMap(r as Map<String, dynamic>)).toList();
+    final data = await readAllRows(
+        'sales returns',
+        (from, to) => supabase
+            .from('sales_returns')
+            .select().isFilter('deleted_at', null)
+            .eq('tenant_id', tenantId)
+            .order('created_at', ascending: false)
+            .order('id')
+            .range(from, to));
+    return data.map(SalesReturn.fromMap).toList();
   },
 );
 

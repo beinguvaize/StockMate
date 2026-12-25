@@ -54,8 +54,9 @@ vi.mock('../hooks/useDashboardReads', () => ({
   useWindowRows: (tenantId, table) => state.window[table],
   useRecentRows: () => state.recent,
   useDashboardBalances: () => state.balances,
-  useAfterFirstFigures: () => true,
+  useAfterFirstFigures: (...args) => { state.waits?.push(args); return true; },
 }));
+vi.mock('../hooks/useGoneSupplierBills', () => ({ default: (tenantId) => ({ gone: (tenantId && state.gone) || [], refetch: () => {} }) }));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
 vi.mock('../components/reports/usePLRanged', () => ({ default: (from, to) => (from ? { forKey: `${from}|${to}`, ...state.pl, ...state.plBy?.(from, to) } : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
@@ -99,6 +100,7 @@ const running = () => {
     top: ok({ rows: [{ key: 'p1', name: 'Item A', qty: 2, value: 1200, rank: 1, share: 100 }], itemCount: 1 }),
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
     desk: false,
+    gone: [],
     shell: false,
     localFirst: false,
     onSyncNowDone: () => () => {},
@@ -123,6 +125,15 @@ describe('Dashboard renders', () => {
     expect(t).toContain('to 1 supplier');
     expect(t).toContain('Supplier One');
     expect(t).not.toContain('Set up your shop');
+  });
+
+  it('below the fold waits for the first figures, at most 2 seconds on desktop and 8 on the web', () => {
+    for (const [desk, limit] of [[true, 2000], [false, 8000]]) {
+      Object.assign(state, { desk, waits: [] });
+      render();
+      expect(state.waits.length).toBeGreaterThan(0);
+      for (const [, maxWaitMs] of state.waits) expect(maxWaitMs).toBe(limit);
+    }
   });
 
   it('a new shop shows the setup guide with steps ticked from its data', () => {
@@ -459,5 +470,34 @@ describe('Dashboard renders', () => {
         await m.done();
       }
     });
+  });
+});
+
+describe('unpaid bills of a supplier no longer listed', () => {
+  beforeEach(running);
+  const said = () => text(render().replace(/<!-- -->/g, ''));
+  const NOTE = /2 unpaid bills of Old Name \(₹630\.00\) are from a supplier who is not on the suppliers list/;
+
+  it('web: said on the You owe card', () => {
+    state.gone = [{ name: 'Old Name', count: 2, unpaid: 630 }];
+    expect(said()).toMatch(NOTE);
+  });
+
+  it('desktop: worked out from the lists it has, not while they load', () => {
+    state.desk = true;
+    const purchases = [{ id: 'g1', supplier_id: 'gone', supplier_name: 'Old Name', total_amount: 600, paid_amount: 0, date: '2026-11-03' },
+      { id: 'g2', supplier_id: 'gone', supplier_name: 'Old Name', total_amount: 30, paid_amount: 0, date: '2026-11-04' }];
+    state.purchases = ok({ purchases, suppliers: [{ id: 'v1', name: 'Supplier One' }] });
+    expect(said()).toMatch(NOTE);
+    state.purchases = ok({ purchases, suppliers: [], loading: true });
+    expect(said()).not.toContain('not on the suppliers list');
+    // Nor before the supplier list is answered, though nothing says "loading".
+    state.purchases = ok({ purchases, suppliers: [] });
+    state.answers = { suppliers: 'waiting' };
+    expect(said()).not.toContain('not on the suppliers list');
+  });
+
+  it('nothing to say when there are none', () => {
+    expect(said()).not.toContain('not on the suppliers list');
   });
 });

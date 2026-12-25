@@ -4,8 +4,11 @@
  * Handles precise tax calculations, Indian Rupee formatting,
  * and Number-to-Words conversion for GST Compliance.
  */
+import { formatDay } from './formatDay';
 import { computeLineTax } from './taxLine';
 import { noNegZero } from './utils';
+import { roundPaisa } from './orderDiscount';
+import { clientPhone } from './clientPhone';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -25,8 +28,6 @@ export const formatINR = (amount) => {
  * Example: 575 -> "Rupees Five Hundred Seventy Five Only"
  */
 export const amountToWords = (amount) => {
-  if (amount === 0) return "Rupees Zero Only";
-
   const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
   const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
@@ -43,13 +44,16 @@ export const amountToWords = (amount) => {
     return str.trim();
   };
 
-  const parts = amount.toString().split('.');
-  const whole = parseInt(parts[0]);
-  const decimal = parts[1] ? parseInt(parts[1].substring(0, 2)) : 0;
+  // To the paisa first, as the figure beside the words is printed. Reading the
+  // digits of the number itself took 10.5 as five paise.
+  const totalPaise = Math.round(roundPaisa(Math.abs(Number(amount) || 0)) * 100);
+  const whole = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+  if (!totalPaise) return "Rupees Zero Only";
 
-  let result = `Rupees ${inWords(whole)}`;
-  if (decimal > 0) {
-    result += ` and ${inWords(decimal)} Paise`;
+  let result = `Rupees ${whole ? inWords(whole) : 'Zero'}`;
+  if (paise) {
+    result += ` and ${inWords(paise)} Paise`;
   }
   return `${result} Only`.replace(/\s+/g, ' ');
 };
@@ -207,14 +211,10 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 export const shareToWhatsApp = (invoice, client, businessProfile) => {
   if (!invoice || !client || !businessProfile) return;
 
-  const formatDate = (date) => new Date(date).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  });
+  const formatDate = (date) => formatDay(date, 'en-IN');
 
-  const origin = (typeof window !== 'undefined' && window.location?.origin) || '';
-  const viewLink = (origin && invoice.id) ? `${origin}/embed/invoice/${invoice.id}` : '';
+  // No link: /embed/invoice opens only for the shop's signed-in staff, never
+  // for the customer. A link comes back with customer share links.
 
   // POS-sourced invoices store only grand_total (no taxable / tax split).
   // Derive the breakup from the line items so the message isn't blank/NaN.
@@ -235,7 +235,7 @@ export const shareToWhatsApp = (invoice, client, businessProfile) => {
 Date: ${formatDate(invoice.invoice_date)}
 
 *Bill To:* ${client.name}
-${client.gst_no ? `GSTIN: ${client.gst_no}` : 'GSTIN: URD'}
+GSTIN: ${client.gstin || client.gst_no || 'URD'}
 
 *Items:*
 ${(invoice.items || []).map(i => {
@@ -263,13 +263,12 @@ ${invoice.payment_status?.toUpperCase() === 'UNPAID' ?
 
 ${businessProfile.upi_id ?
   `💳 Pay via UPI: ${businessProfile.upi_id}` : ''}
-${viewLink ? `\n🔗 View invoice: ${viewLink}` : ''}
 
 Thank you for your business! 🙏
   `.trim();
 
   const encoded = encodeURIComponent(msg);
-  const phone = client.contact?.replace(/[^0-9]/g, '');
+  const phone = clientPhone(client).replace(/[^0-9]/g, '');
   
   // Use 91 prefix for Indian numbers if it's 10 digits
   const targetPhone = (phone && phone.length === 10) ? `91${phone}` : phone;

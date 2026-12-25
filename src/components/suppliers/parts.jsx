@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import HoldButton from '../motion/HoldButton';
 import { cn } from '../../lib/utils';
-import { initialsOf } from '../../lib/supplierView';
+import { initialsOf, unpaidBillsOf } from '../../lib/supplierView';
 
 /**
  * Small pieces the Suppliers screens share (approved mockups suppliers-01 … 14).
@@ -69,6 +69,48 @@ export const WarnBox = ({ children, className }) => (
     <span className="min-w-0 flex-1">{children}</span>
   </div>
 );
+
+/** Purchases recorded with only a name two suppliers share, which no supplier's figures can hold. */
+export const UnplacedNote = ({ unplaced, cur }) => unplaced.map((u) => (
+  <span key={u.name} className="block">
+    {u.count} older purchase {u.count === 1 ? 'entry carries' : 'entries carry'} only the name {u.name}, not which supplier it was,
+    so {u.count === 1 ? 'it is' : 'they are'} counted under neither{u.unpaid > 0.01 ? ` (${money(u.unpaid, cur)} unpaid)` : ''}. See {u.count === 1 ? 'it' : 'them'} in Purchases.
+  </span>
+));
+
+/** Unpaid bills whose supplier is not on the list (goneSupplierBills): deleted, or never on it. */
+export const GoneNote = ({ gone, cur }) => gone.map((g) => (
+  <span key={g.name} className="block">
+    {g.count} unpaid {g.count === 1 ? 'bill' : 'bills'} of {g.name} ({money(g.unpaid, cur)}) {g.count === 1 ? 'is' : 'are'} from a supplier who is not on the suppliers list,
+    so {g.count === 1 ? 'it is' : 'they are'} not in You owe. See {g.count === 1 ? 'it' : 'them'} in Purchases.
+  </span>
+));
+
+/** The supplier list or the bills could not be read, so nothing is claimed about them. */
+export const UncheckedNote = ({ what, onReadAgain }) => (
+  <WarnBox>
+    Could not check {what}: the suppliers or the bills could not be read from the server.{' '}
+    <button type="button" className="font-semibold underline" onClick={onReadAgain}>Try again</button>
+  </WarnBox>
+);
+
+/** Before a supplier is deleted: what is still unpaid, what happens to it, and the question. */
+export const DeleteSupplierWarning = ({ row, cur }) => {
+  const { count, unpaid } = unpaidBillsOf(row);
+  const owed = row._payable || 0;
+  if (!count && !(owed > 0.01)) return null;
+  const one = count === 1;
+  return (
+    <WarnBox>
+      {count
+        ? `${count} ${one ? 'bill' : 'bills'} from ${row.name} ${one ? 'is' : 'are'} not paid: ${money(unpaid, cur)}${one ? '' : ' in all'}.`
+        : `You still owe ${row.name} ${money(owed, cur)}.`}
+      {count > 0 && Math.abs(owed - unpaid) > 0.01 && ` After advances, returns and payments on account you owe them ${money(owed, cur)}.`}
+      {count > 0 && ` ${one ? 'It stays' : 'They stay'} in Purchases, but will no longer be in You owe.`}
+      <b className="mt-1 block font-semibold">Delete {row.name} anyway?</b>
+    </WarnBox>
+  );
+};
 
 /** Message line in a dialog: bad (red), warn (amber), info (grey). */
 export const Msg = ({ tone = 'bad', children }) => (

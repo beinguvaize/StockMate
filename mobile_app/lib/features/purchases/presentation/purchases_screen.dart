@@ -1,16 +1,18 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
-import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider;
+import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider, supplierOwedNote;
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart' show compactRupees;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, FunctionException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -118,17 +120,19 @@ class Purchase {
 
 final purchasesProvider =
     FutureProvider.family<List<Purchase>, String>((ref, tenantId) async {
-  final data = await supabase
-      .from('purchases')
-      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
-          'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
-      .eq('tenant_id', tenantId)
-      .isFilter('deleted_at', null)
-      .order('date', ascending: false);
+  final data = await readAllRows(
+      'purchases',
+      (from, to) => supabase
+          .from('purchases')
+          .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
+              'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
+          .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
+          .order('date', ascending: false)
+          .order('id')
+          .range(from, to));
 
-  return (data as List)
-      .map((row) => Purchase.fromMap(row as Map<String, dynamic>))
-      .toList();
+  return data.map(Purchase.fromMap).toList();
 });
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -438,7 +442,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         final monthStart = DateTime(now.year, now.month, 1);
         final live =
             all.where((p) => p.resolvedStatus != 'CANCELLED').toList();
-        final owed = derived != null
+        final owed = derived != null && supplierOwedNote(derived) == null
             ? derived.values.fold<double>(0, (s, v) => s + (v > 0 ? v : 0))
             : live.fold<double>(0, (s, p) => s + p.due);
         final unpaid = live.where((p) => p.due > 0.5).length;
@@ -483,6 +487,12 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                 Text(_compact(owed),
                     style: Bl.tight(36,
                         w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                if (supplierOwedNote(derived) != null)
+                  Text(
+                      supplierOwedNote(derived)!.startsWith('Offline')
+                          ? 'Offline: from the bills listed here.'
+                          : 'Could not read all bills: from the bills listed here.',
+                      style: Bl.inter(12, c: Bl.redDeep)),
                 const SizedBox(height: 14),
                 Row(
                   children: [
@@ -2470,19 +2480,32 @@ class _ProductSearchSheet extends StatefulWidget {
 class _ProductSearchSheetState extends State<_ProductSearchSheet> {
   final _search = TextEditingController();
   late List<Map<String, dynamic>> _filtered = widget.products;
+  // Built the first time a code is looked up, and again only for a new list.
+  CodeLookup<Map<String, dynamic>>? _lookup;
+  CodeLookup<Map<String, dynamic>> get _codes => _lookup ??= CodeLookup(widget.products,
+      barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
+
+  @override
+  void didUpdateWidget(_ProductSearchSheet old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.products, widget.products)) _lookup = null;
+  }
 
   @override
   void initState() {
     super.initState();
     _search.addListener(() {
       final q = _search.text.toLowerCase();
+      // A whole code lists every product on it, by the scan's rules.
+      final onCode = q.isEmpty ? const <Map<String, dynamic>>{} : _codes.find(q).toSet();
       setState(() {
         _filtered = q.isEmpty
             ? widget.products
             : widget.products.where((p) =>
                 ('${p['name']}').toLowerCase().contains(q) ||
                 ('${p['sku'] ?? ''}').toLowerCase().contains(q) ||
-                ('${p['barcode'] ?? ''}').contains(q)).toList();
+                ('${p['barcode'] ?? ''}').contains(q) ||
+                onCode.contains(p)).toList();
       });
     });
   }
@@ -2493,8 +2516,8 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
     super.dispose();
   }
 
-  // Scan a physical product barcode -> match products.barcode (or SKU) ->
-  // select instantly. The in-aisle way to pick from a large catalog.
+  // Scan a physical product barcode -> match products.barcode, then SKU, as
+  // New sale does (core/utils/barcode.dart) -> select instantly. The in-aisle way to pick from a large catalog.
   Future<void> _scanToPick() async {
     final code = await Navigator.push<String>(
       context,
@@ -2502,12 +2525,16 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
           builder: (_) => const BarcodeScannerScreen(title: 'Scan product barcode')),
     );
     if (code == null || code.isEmpty || !mounted) return;
-    final match = widget.products.firstWhere(
-      (p) => ('${p['barcode'] ?? ''}' == code) || ('${p['sku'] ?? ''}' == code),
-      orElse: () => <String, dynamic>{},
-    );
-    if (match.isNotEmpty) {
-      widget.onSelected(match['id'] as String?);
+    final hits = _codes.find(code);
+    if (hits.length == 1) {
+      widget.onSelected(hits.single['id'] as String?);
+    } else if (hits.length > 1) {
+      // Never pick: the list shows every product on the code.
+      _search.text = code;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${hits.length} products have this code. Choose one.'),
+        behavior: SnackBarBehavior.floating,
+      ));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('No product with barcode "$code"'),

@@ -10,7 +10,10 @@ Work on the copy. Never delete, rename or "repair" the original.
 - Key: Windows Credential Manager, Windows Credentials, name containing `bookledger-till` and
   `database-key`. It belongs to one Windows user on one PC. Do not remove it, and never ask
   for its value by phone, chat or mail.
-- `bookledger-till.exe --status` says in words what is wrong. It shows no key.
+- `bookledger-till.exe --status` says in words what is wrong. It shows no key. The till for shops has no
+  console window, so a command window does not wait for it and shows the answer after the next prompt.
+  In `cmd` this waits for it: `start /wait /b bookledger-till.exe --status`. To send the answer:
+  `bookledger-till.exe --status > status.txt`.
 
 ## Files in the folder
 
@@ -26,6 +29,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
 | `backup-state` | When each backup place last got a copy, and until when (`pause`) no more old copies are given up to make room there. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
+| `till.log`, `till.old.log` | What went wrong on this till and when, in words. No names, amounts, PINs or keys. Ask the shop for both. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
 

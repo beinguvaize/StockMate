@@ -128,8 +128,9 @@ const KNOWN = {
 
 const N = 5000;
 // Stage 2's generated run (see the stage 2 describe). 14 Dec 2026: 2871 / 129 / 102.
-// Two of those 129 were ours, not the web's: a price a hair off a short one was
-// rounded to 4 decimals on its way to the core (fixed in toCoreBill).
+// Then the core was handed a price as the server keeps it, where a price a hair
+// off a short one used to be rounded to 4 decimals first (toCoreBill). That moved
+// four bills: three that differed are now the same, one that was the same differs.
 const STAGE2_EXPECTED = {
   counts: { same: 2873, different: 127, skipped: 0, 'core-error': 0 },
   classes: { 'float-half-paisa': 100, 'none-subpaisa-discount': 27 },

@@ -11,6 +11,7 @@
  *                   { success, transferred, errors } (passed through untouched)
  *  fromNow / toNow — { productId: qty } at the source and destination, for the
  *                   before → after words on the results screen
+ *  warehouseName  — which warehouse, for a shop with more than one
  *  onRecheck      — re-read stock (after a dropped connection, or before a retry)
  *  onClose        — back to Vehicles
  */
@@ -24,21 +25,22 @@ import { transferOutcome, retryItems, plural } from '../lib/vehiclesView';
 import { BackLink, VehicleIcon, Initials, Stepper, IconBtn, Empty, Pill } from './vehicles/parts';
 import WriteFailure from './invoices/WriteFailure';
 
-const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode = 'load', fromNow = {}, toNow = {}, onRecheck }) => {
+const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode = 'load', fromNow = {}, toNow = {}, onRecheck, warehouseName }) => {
   const unload = mode === 'unload';
   const vanName = vehicle?.name || 'Vehicle';
   const vanPlate = vehicle?.plate || vehicle?.plateNumber || '';
+  const theWarehouse = warehouseName || 'the warehouse';
   const L = {
     title: `${unload ? 'Unload' : 'Load'} ${vanName}`,
-    way: unload ? 'from the van back to the warehouse' : 'from the warehouse onto the van',
+    way: unload ? `from the van back to ${theWarehouse}` : `from ${theWarehouse} onto the van`,
     list: unload ? 'Unload list' : 'Load list',
     search: unload ? 'Search van products' : 'Search warehouse products',
     tap: unload ? 'Tap products to unload' : 'Tap products to load',
-    stockTag: unload ? 'on van' : 'in warehouse',
+    stockTag: unload ? 'on van' : `in ${warehouseName || 'warehouse'}`,
     cta: unload ? 'Unload vehicle' : 'Load vehicle',
-    cap: unload ? 'Only %n on van' : 'Only %n in warehouse',
-    from: unload ? vanName : 'Warehouse',
-    to: unload ? 'Warehouse' : vanName,
+    cap: unload ? 'Only %n on van' : `Only %n in ${warehouseName || 'warehouse'}`,
+    from: unload ? vanName : warehouseName || 'Warehouse',
+    to: unload ? warehouseName || 'Warehouse' : vanName,
   };
   const { addNotification } = useNotifications();
   useDialogClose(onClose, { lockScroll: false });
@@ -145,7 +147,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
             </h3>
             <p className={cn('mt-0.5 text-[13px]', full ? 'text-good-text' : 'text-amber-text')}>
               {full
-                ? `${plural(all, 'product')} moved ${unload ? `from ${vanPlate || vanName} back to the warehouse` : `from the warehouse to ${vanPlate || vanName}`}`
+                ? `${plural(all, 'product')} moved ${unload ? `from ${vanPlate || vanName} back to ${theWarehouse}` : `from ${theWarehouse} to ${vanPlate || vanName}`}`
                 : [o.failed.length > 0 && `${o.failed.map((l) => l.name).join(', ')} did not move.`,
                   o.unconfirmed.length > 0 && `${o.unconfirmed.map((l) => l.name).join(', ')} could not be confirmed: check the van stock before trying again.`].filter(Boolean).join(' ')}
             </p>
@@ -194,7 +196,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
         </div>
       </div>
       {warehouseItems.length === 0 ? (
-        <Empty icon={Warehouse} title={unload ? 'Nothing on this vehicle' : 'No warehouse stock to load'} className="m-rise">
+        <Empty icon={Warehouse} title={unload ? 'Nothing on this vehicle' : warehouseName ? `No stock in ${warehouseName} to load` : 'No warehouse stock to load'} className="m-rise">
           {unload ? 'There is nothing on the van to take off.' : 'Add stock in Inventory or record a purchase first.'}
         </Empty>
       ) : (

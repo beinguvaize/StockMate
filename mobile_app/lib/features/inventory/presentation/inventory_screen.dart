@@ -12,6 +12,7 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart' show StockCountRefused;
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/core/utils/stock_levels.dart';
@@ -78,6 +79,8 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
       MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
     );
     if (code != null && code.isNotEmpty && mounted) {
+      // Low or Out would hide some of the products on the code.
+      setState(() => _filterIndex = 0);
       _searchController.text = code;
     }
   }
@@ -721,7 +724,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
   }
 
   Future<void> _showAdjustStock() async {
-    final currentStock = widget.product.stock.toInt();
+    final currentStock = widget.product.stock;
 
     double? lastCost;
     String? lastDate;
@@ -768,7 +771,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
 
     if (!mounted) return;
 
-    final result = await showBlCustomDialog<({double newStock, double? unitCost})>(
+    final result = await showBlCustomDialog<({bool isCount, double qty, double? unitCost})>(
       context: context,
       builder: (_) => _AdjustStockDialog(
         product: widget.product,
@@ -782,16 +785,28 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
 
     try {
       final repo = ref.read(productRepositoryProvider);
-      await repo.updateStock(
-        widget.product.id,
-        result.newStock,
-        unitCost: result.unitCost,
-      );
+      final String said;
+      if (result.isCount) {
+        final done = await repo.setStock(widget.product.id, result.qty,
+            unitCost: result.unitCost);
+        said = done.unchanged
+            ? 'Stock is already ${_exact(result.qty)}, nothing was changed'
+            : done.queued
+                ? 'Stock set to ${_exact(result.qty)} on this phone, not sent yet'
+                : 'Stock set to ${_exact(result.qty)}';
+      } else {
+        final queued = await repo.adjustStock(widget.product.id, result.qty,
+            unitCost: result.unitCost);
+        final what = result.qty > 0
+            ? 'Added ${_exact(result.qty)}'
+            : 'Removed ${_exact(-result.qty)}';
+        said = queued ? '$what on this phone, not sent yet' : what;
+      }
       ref.invalidate(productsProvider);
       if (mounted) {
         Navigator.pop(context); // close sheet
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Stock updated to ${result.newStock.toInt()}'),
+          content: Text(said),
           behavior: SnackBarBehavior.floating,
         ));
       }
@@ -799,8 +814,9 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
       debugPrint('[inventory] stock adjust failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'Stock may not have changed. Check this product before trying again. ($e)'),
+          content: Text(e is StockCountRefused
+              ? 'Nothing was changed. ${e.message}'
+              : 'Stock may not have changed. Check this product before trying again. ($e)'),
           backgroundColor: Bl.redDeep,
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
@@ -1065,12 +1081,18 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
   }
 }
 
+/// A quantity exactly as it is, to 4 places, without trailing zeros.
+String _exact(double v) =>
+    v.toStringAsFixed(4).replaceFirst(RegExp(r'\.?0+$'), '');
+
 /// "Adjust Stock" (canvas): set the new count; when stock goes up, say what
-/// each unit cost so profit on them is right. Returns the new count and cost,
-/// or null when cancelled. It does not save anything itself.
+/// each unit cost so profit on them is right. It does not save anything itself.
+///
+/// Returns null when cancelled. Minus and plus alone give a change to add or
+/// remove (`isCount` false); a typed number is a count to set (`isCount` true).
 class _AdjustStockDialog extends StatefulWidget {
   final Product product;
-  final int currentStock;
+  final double currentStock;
   final double? lastCost;
   final String? lastDate;
   final String? lastRef;
@@ -1087,15 +1109,20 @@ class _AdjustStockDialog extends StatefulWidget {
 }
 
 class _AdjustStockDialogState extends State<_AdjustStockDialog> {
-  late int _adjustment = 0;
-  late final _stockCtrl = TextEditingController(text: '${widget.currentStock}');
+  double _adjustment = 0;
+  bool _typed = false;
+  bool _unreadable = false;
+  late final _stockCtrl =
+      TextEditingController(text: _exact(widget.currentStock));
   late final _costCtrl = TextEditingController(
     text: (widget.lastCost != null && widget.lastCost! > 0)
         ? widget.lastCost!.toStringAsFixed(2)
         : '',
   );
 
-  int get _cur => widget.currentStock;
+  double get _cur => widget.currentStock;
+
+  double _to4(double v) => (v * 1e4).round() / 1e4;
 
   @override
   void dispose() {
@@ -1104,10 +1131,20 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
     super.dispose();
   }
 
+  /// The number in the field. Below zero only when the stock already is, or
+  /// minus is pressed on stock that is.
+  double get _count => _to4(_cur + _adjustment);
+
   void _step(int by) => setState(() {
-        _adjustment += by;
-        if (_cur + _adjustment < 0) _adjustment = -_cur;
-        _stockCtrl.text = '${(_cur + _adjustment).clamp(0, 999999)}';
+        final next = _to4(_adjustment + by);
+        // Each press sends exactly one. A minus that would take stock from
+        // zero or more to below zero does nothing: it is not cut to a part.
+        final count = _cur + _adjustment;
+        // Taking back a plus is always allowed, even from negative stock.
+        if (by < 0 && next < 0 && count >= 0 && _cur + next < 0) return;
+        _adjustment = next;
+        _unreadable = false;
+        _stockCtrl.text = _exact(_count);
       });
 
   Widget _round(String icon, String label, bool primary, VoidCallback onTap) =>
@@ -1134,7 +1171,7 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
       children: [
         Text('Adjust Stock', style: Bl.tight(16, w: FontWeight.w700)),
         const SizedBox(height: 2),
-        Text('${widget.product.name} · current stock $_cur',
+        Text('${widget.product.name} · current stock ${_exact(_cur)}',
             style: Bl.inter(12, w: FontWeight.w500, c: Bl.mute)),
         const SizedBox(height: 16),
         Row(
@@ -1147,9 +1184,12 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
               child: TextField(
                 controller: _stockCtrl,
                 textAlign: TextAlign.center,
-                keyboardType: TextInputType.number,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 cursorColor: Bl.brand,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                ],
                 style: Bl.tight(42, w: FontWeight.w700, ls: -0.04, h: 1.1),
                 decoration: const InputDecoration(
                   isDense: true,
@@ -1160,10 +1200,14 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
                   focusedBorder: InputBorder.none,
                 ),
                 onChanged: (v) {
-                  final n = int.tryParse(v.trim());
-                  if (n != null) {
-                    setState(() => _adjustment = n.clamp(0, 999999) - _cur);
-                  }
+                  final n = double.tryParse(v.trim());
+                  setState(() {
+                    _typed = true;
+                    _unreadable = n == null;
+                    if (n != null) {
+                      _adjustment = _to4(n.clamp(0, 999999) - _cur);
+                    }
+                  });
                 },
               ),
             ),
@@ -1175,7 +1219,7 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
         Text(
             _adjustment == 0
                 ? 'No change'
-                : '${up ? '+' : ''}$_adjustment from current ($_cur)',
+                : '${up ? '+' : ''}${_exact(_adjustment)} from current (${_exact(_cur)})',
             textAlign: TextAlign.center,
             style: Bl.inter(12.5,
                 w: FontWeight.w600,
@@ -1246,14 +1290,15 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
             const SizedBox(width: 8),
             Expanded(
               child: BlButton('Apply',
-                  onTap: _adjustment == 0
+                  // A typed count can differ from the server's stock even
+                  // when it equals this phone's figure.
+                  onTap: _unreadable || (!_typed && _adjustment == 0)
                       ? null
                       : () {
                           final cost = double.tryParse(_costCtrl.text.trim());
                           Navigator.pop(context, (
-                            newStock: (_cur + _adjustment)
-                                .clamp(0, 999999)
-                                .toDouble(),
+                            isCount: _typed,
+                            qty: _typed ? _count : _adjustment,
                             unitCost: (up && cost != null && cost > 0)
                                 ? cost
                                 : null,

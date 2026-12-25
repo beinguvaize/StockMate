@@ -112,6 +112,62 @@ export function sectionFigures({ gstr3b, setoff, tieoutRows = [], itcLedgerRows 
   };
 }
 
+/**
+ * GSTR-1 beside GSTR-3B 3.1, a row a figure: GSTR-1's bills less the period's
+ * returns against 3.1(a) + (c) (taxable) and 3.1(a) (tax). Under a rupee apart is matched.
+ */
+export function tieoutRowsOf(gstr3b, gstr1) {
+  const a = gstr3b.section3_1?.[0] || {};
+  const c = gstr3b.section3_1?.[2] || {};
+  const out = { ...a, taxable: (a.taxable || 0) + (c.taxable || 0) };
+  const t = gstr1.totals || {};
+  const r = gstr1.returns || {};
+  const g1 = {
+    taxable: (t.taxable || 0) - (r.taxable || 0), igst: (t.igst || 0) - (r.igst || 0),
+    cgst: (t.cgst || 0) - (r.cgst || 0), sgst: (t.sgst || 0) - (r.sgst || 0),
+  };
+  const row = (metric, a, b) => {
+    const variance = round2((a || 0) - (b || 0));
+    return { metric, gstr1: round2(a || 0), gstr3b: round2(b || 0), variance, status: Math.abs(variance) < 1 ? 'MATCHED' : 'REVIEW' };
+  };
+  return [
+    row('Taxable Value (3.1 a + c)', g1.taxable, out.taxable),
+    row('IGST', g1.igst, out.integratedTax),
+    row('CGST', g1.cgst, out.centralTax),
+    row('SGST / UTGST', g1.sgst, out.stateTax),
+    row('Total Tax', (g1.igst || 0) + (g1.cgst || 0) + (g1.sgst || 0),
+                     (out.integratedTax || 0) + (out.centralTax || 0) + (out.stateTax || 0)),
+  ];
+}
+
+/** The total row of 3.1, without its information rows. */
+export function outwardTotals(section3_1) {
+  const rows = section3_1.filter((r) => !r.notRecorded && !r.info);
+  return {
+    taxable: round2(rows.reduce((a, r) => a + r.taxable, 0)),
+    integratedTax: round2(rows.reduce((a, r) => a + r.integratedTax, 0)),
+    centralTax: round2(rows.reduce((a, r) => a + r.centralTax, 0)),
+    stateTax: round2(rows.reduce((a, r) => a + r.stateTax, 0)),
+    cess: 0,
+  };
+}
+
+/** The total row of 3.2. */
+export const interTotals = (rows) => ({
+  taxable: round2(rows.reduce((a, r) => a + r.taxable, 0)),
+  igst: round2(rows.reduce((a, r) => a + r.igst, 0)),
+});
+
+/** The total row of the credit ledger; `owed` only when a head has any, as its column. */
+export const ledgerTotals = (rows, loaded) => ({
+  opening:  round2(rows.reduce((a, r) => a + r.opening, 0)),
+  availed:  round2(rows.reduce((a, r) => a + r.availed, 0)),
+  reversed: round2(rows.reduce((a, r) => a + r.reversed, 0)),
+  ...(rows.some((r) => r.owed > 0) ? { owed: round2(rows.reduce((a, r) => a + r.owed, 0)) } : {}),
+  utilised: loaded ? round2(rows.reduce((a, r) => a + r.utilised, 0)) : null,
+  closing:  loaded ? round2(rows.reduce((a, r) => a + r.closing, 0)) : null,
+});
+
 /* ── Print and per-section PDF ─────────────────────────────────────────────── */
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));

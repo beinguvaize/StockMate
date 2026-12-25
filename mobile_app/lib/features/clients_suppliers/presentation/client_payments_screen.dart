@@ -127,7 +127,17 @@ class _ClientPaymentsScreenState extends ConsumerState<ClientPaymentsScreen> {
                   final clients =
                       payments.map((p) => p.clientId).toSet().length;
 
-                  final rows = <Widget>[];
+                  final rows = <Widget>[
+                    if (payments is PartialPayments)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                        child: Text(
+                            payments.offline
+                                ? 'Offline: some payments may be missing.'
+                                : 'Could not read all payments: some may be missing.',
+                            style: Bl.inter(12.5, c: Bl.redDeep)),
+                      ),
+                  ];
                   String? bucket;
                   for (final p in shown) {
                     final b = _bucket(p.date, now);

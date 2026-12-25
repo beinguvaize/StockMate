@@ -1381,6 +1381,13 @@ body {
     background: #fff !important;
     animation: none !important;
   }
+  /* The sheet's filled tiles (closing cash, cash deficit) would print black on
+     black or on red: text turns black on paper (`body *` above) but the fill
+     stays. On paper they are a heavy border on white instead. */
+  .print-sheet-scroll :is(.bg-ink, .bg-bad) {
+    background: #fff !important;
+    border: 2px solid #000;
+  }
   .print-sheet .print-sheet-scroll {
     overflow: visible !important;
     padding: 0 !important;
@@ -1396,6 +1403,21 @@ body {
   @page {
     margin: 14mm 10mm;
     size: A4;
+  }
+
+  /* --- Client Statement report ---
+     Ctrl+P prints the report alone: everything that is neither the report nor
+     around it (side menu, top bar, banners) is left out, and what is around it
+     gives up its margins, so the table has the whole width of the page. */
+  body:has(.client-statement-print) :not(.client-statement-print, .client-statement-print *, :has(.client-statement-print)) {
+    display: none !important;
+  }
+  body:has(.client-statement-print) :has(.client-statement-print) {
+    display: block !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   /* --- Supplier ledger: print as a statement of account ---

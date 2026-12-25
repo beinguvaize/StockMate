@@ -4,7 +4,7 @@ import { Button } from '../../../components/ui/button';
 import WriteFailure from '../../../components/invoices/WriteFailure';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
 import { returnClientOf } from '../../../lib/returnClient';
-import { returnRefund } from '../../../lib/returnRefund';
+import { returnRefund, returnableLines } from '../../../lib/returnRefund';
 import {
   settleState, startingMethod, refundAmountProblem, refundFinePrint, returnButtonLabel, amountOf, refundFailure,
 } from '../../../lib/clientRefund';
@@ -28,41 +28,16 @@ import ReturnSettle from './ReturnSettle';
  *   clientBalance    the client's stored balance (display)
  *   failure          the last failed save (the page keeps the form open)
  *   onReread         re-read after an unconfirmed save
+ *   known            what the server knows of the bill (readReturnBill), or null; with
+ *                    `unsure` ('asking' | 'failed') the figure can still change: said
+ *                    beside it, and the button names no amount
  */
 const SalesReturnForm = ({
   sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE',
   readLimit = null, canRefund = null, online = true, owingOn = [], clientBalance = null,
-  failure = null, onReread = null, cur = '₹',
+  failure = null, onReread = null, cur = '₹', known = null,
 }) => {
-  const items = useMemo(() => {
-    if (!sale) return [];
-    const raw = sale.items || [];
-
-    // Total qty across all items — used to distribute sale.totalAmount proportionally
-    // when per-item rate was not stored (legacy sales pre-fix).
-    const totalQty = raw.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
-    const saleTotal = Number(sale.totalAmount ?? sale.total_amount ?? 0);
-
-    return raw.map(it => {
-      const pid = it.productId || it.id;
-      const storedRate = Number(it.rate ?? it.price ?? it.unitPrice ?? 0);
-      const qty = Number(it.quantity) || 0;
-
-      // Derive rate from actual sale amount (proportional by qty share)
-      const derivedRate = (storedRate > 0)
-        ? storedRate
-        : (totalQty > 0 ? (saleTotal * (qty / totalQty)) / qty : 0);
-
-      return {
-        id:       pid,
-        name:     it.name || it.productName || 'Item',
-        maxQty:   qty,
-        rate:     Math.round(derivedRate * 100) / 100,
-        taxRate:  Number(it.taxRate ?? it.tax_rate ?? 0) || 0,
-        returnQty: 0,
-      };
-    });
-  }, [sale]);
+  const items = useMemo(() => returnableLines(sale), [sale]);
 
   const [returnItems, setReturnItems] = useState(
     () => items.map(it => ({ ...it, returnQty: '' }))
@@ -80,6 +55,7 @@ const SalesReturnForm = ({
   // The refund as the server records it (sales_return_refund_total): on a
   // bill made by the GST-after-discount rule, the units' value less their
   // share of the bill's discount, plus GST when prices were before GST.
+  // In a shop without GST: their value less their part of the discount.
   // Any other bill: units x rate, as before.
   const refund = useMemo(() => returnRefund(
     sale,
@@ -87,8 +63,11 @@ const SalesReturnForm = ({
       .map(it => ({ id: it.id, quantity: parseFloat(it.returnQty), rate: it.rate, taxRate: it.taxRate }))
       .filter(l => !isNaN(l.quantity) && l.quantity > 0),
     taxMode,
-  ), [sale, returnItems, taxMode]);
+    known,
+  ), [sale, returnItems, taxMode, known]);
   const returnTotal = refund.total;
+  const unsure = known?.unsure || null;
+  const picked = refund.lines.length > 0;
   const walkIn = !client.id;
   const value = Math.round(returnTotal * 100) / 100;
 
@@ -128,7 +107,7 @@ const SalesReturnForm = ({
     salePaid: Number(sale?.paidAmount ?? sale?.paid_amount ?? (String(sale?.paymentMethod || '').toUpperCase() === 'CREDIT' ? 0 : sale?.totalAmount)) || 0,
   });
   // Money back is only possible with both cards on screen.
-  const giveBack = walkIn || (choice === 'back' && state?.mode === 'choice');
+  const giveBack = (walkIn && value > 0) || (choice === 'back' && value > 0 && state?.mode === 'choice');
   // The amount starts at the most (Phone 1), until the person types.
   useEffect(() => {
     if (!amountTouched.current && limitNow != null) setAmount(limitNow > 0 ? String(limitNow) : '');
@@ -262,11 +241,18 @@ const SalesReturnForm = ({
         <span>Total return value</span>
         <span className="tabular-nums">{formatCurrency(returnTotal)}</span>
       </div>
-      {refund.flagged && returnTotal > 0 && (refund.gst > 0 || refund.lines.some(l => l.share > 0)) && (
+      {refund.lines.length > 0 && (refund.gst > 0 || refund.less > 0) && (
         <small className="block mt-1 text-[12px] text-mute tabular-nums">
-          {refund.lines.some(l => l.share > 0) ? `Less ${formatCurrency(refund.lines.reduce((a, l) => a + l.share, 0))} of the bill's discount. ` : ''}
-          {refund.gst > 0 ? `${String(taxMode).toUpperCase() === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
+          {refund.less > 0 ? `Less ${formatCurrency(refund.less)} of the bill's discount. ` : ''}
+          {refund.gst > 0 ? `${refund.mode === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
         </small>
+      )}
+
+      {unsure && picked && (
+        <p role="status" data-testid="figure-unsure" className="mt-2 rounded-[10px] bg-amber-soft px-3 py-2 text-[12.5px] text-amber-text">
+          {unsure === 'asking' ? 'Checking how this bill was made. The amount may still change.'
+            : 'This bill could not be checked, so the amount may change. The server works it out when you save.'}
+        </p>
       )}
 
       <div className="grid grid-cols-2 gap-3 mt-3.5">
@@ -294,11 +280,14 @@ const SalesReturnForm = ({
         </div>
       </div>
 
-      <ReturnSettle walkIn={walkIn} value={value} cur={cur} state={state} choice={choice}
+      {picked && value === 0 && (
+        <p className="mt-3 text-[12.5px] text-body" data-testid="nothing-back">Nothing was paid for these, so nothing goes back. They return to stock.</p>
+      )}
+      {!(picked && value === 0) && <ReturnSettle walkIn={walkIn} value={value} unsure={!!unsure} cur={cur} state={state} choice={choice}
         onChoice={(c) => setChoice(c)} method={method} onMethod={setMethod}
         amount={amount} onAmount={setAmountTyped} limit={limitNow} owingOn={owingOn}
         clientName={client.name || ''} balance={clientBalance} serverLine={serverLine}
-        onRetryLimit={() => fetchLimit(value)} disabled={loading || unconfirmed} />
+        onRetryLimit={() => fetchLimit(value)} disabled={loading || unconfirmed} />}
       {giveBack && !walkIn && amountProblem && !amountProblem.startsWith('Only') && (
         <p className="mt-2 text-[12.5px] text-body" data-testid="amount-hint">{amountProblem}</p>
       )}
@@ -318,9 +307,9 @@ const SalesReturnForm = ({
           {onCancel && <Button variant="secondary" onClick={onCancel} disabled={loading}>Cancel</Button>}
           <Button
             type="submit"
-            disabled={loading || returnTotal <= 0 || unconfirmed || (giveBack && !walkIn && !!amountProblem)}
+            disabled={loading || !picked || unconfirmed || (giveBack && !walkIn && !!amountProblem)}
           >
-            {returnButtonLabel({ busy: loading, value, giveBack, amount: walkIn ? value : amount, cur })}
+            {returnButtonLabel({ busy: loading, value: unsure ? 0 : value, giveBack, amount: unsure ? '' : walkIn ? value : amount, cur })}
           </Button>
         </div>
       </div>

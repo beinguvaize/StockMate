@@ -153,8 +153,8 @@ const TrialBalanceReport = () => {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Double-entry integrity banner */}
-      <div className={`no-print flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-sm ${
+      {/* Double-entry integrity banner: only over figures that were read. */}
+      {!loading && !failure && rows.length > 0 && <div className={`no-print flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-sm ${
         balanced ? 'bg-good-soft border-border/60' : 'bg-bad-soft border-border/60'
       }`}>
         {balanced ? <CheckCircle2 className="text-good-text" size={20} /> : <AlertTriangle className="text-bad-text" size={20} />}
@@ -167,7 +167,7 @@ const TrialBalanceReport = () => {
             {!balanced && <> · Difference: <span className="text-bad-text font-semibold">{formatINR(Math.abs(totals.diff))}</span></>}
           </div>
         </div>
-      </div>
+      </div>}
 
       <PremiumReportView error={failure} onRetry={() => setAttempt((n) => n + 1)} title="Trial Balance" tabs={[trialTab]} />
     </div>

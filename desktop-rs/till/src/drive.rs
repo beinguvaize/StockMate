@@ -6,7 +6,9 @@
 //! mid-flow. The screenshots use the in-memory sample store.
 
 use crate::app::Till;
+use crate::backups::Backups;
 use crate::clock::{Clock, FixedClock, Stamp};
+use crate::fitcheck::{on_the_border, SIZES};
 use crate::headless;
 use crate::money::{GST, INR};
 use crate::secure::{open_till_store, probe_os_store, KeySource, OpenFail};
@@ -33,6 +35,10 @@ pub fn sample_clock() -> Rc<FixedClock> {
 }
 
 pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
+    start_with(store, clock, None, None)
+}
+
+pub(crate) fn start_with(store: Box<dyn TillStore>, clock: Rc<FixedClock>, sync: Option<crate::sync::SyncHandle>, backups: Option<Rc<Backups>>) -> Driver {
     // tests see settled frames only, unless a motion check turned motion on
     if crate::motion::test_mode() == crate::motion::TestMode::Real {
         crate::motion::set_test_mode(crate::motion::TestMode::Off);
@@ -42,7 +48,7 @@ pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
     let ui = TillWindow::new().expect("window");
     let mut till = Till::new(store, clock.clone(), INR, GST);
     till.demo_keys = true;
-    let h = ui::wire(&ui, till);
+    let h = ui::wire_with(&ui, till, sync, backups);
     let win = platform.windows.borrow().last().expect("window").clone();
     win.set_size(slint::PhysicalSize::new(1366, 768));
     ui.show().expect("show");
@@ -79,6 +85,11 @@ impl Driver {
     }
     pub fn ctrl(&self, t: &str) {
         self.with(SK::Control, t);
+    }
+    pub fn ctrl_shift(&self, t: &str) {
+        self.ev(SK::Control.into(), true);
+        self.with(SK::Shift, t);
+        self.ev(SK::Control.into(), false);
     }
     pub fn shift_key(&self, k: SK) {
         self.ev(SK::Shift.into(), true);
@@ -143,6 +154,7 @@ pub fn selftest() -> i32 {
         Err(e) => c.check("OS credential store: write, read back, delete", false, e),
     }
     let _ = std::fs::remove_dir_all(selftest_dir());
+    crate::logfile::install();
     let clock = sample_clock();
     let store = match open_selftest_store(&clock) {
         Ok(st) => st,
@@ -151,6 +163,7 @@ pub fn selftest() -> i32 {
             return 1;
         }
     };
+    crate::logfile::open(&selftest_dir(), 330);
     let d = start(Box::new(store), clock);
     d.h.till.borrow_mut().demo_keys = false;
     let s = d.s();
@@ -560,6 +573,13 @@ pub fn selftest() -> i32 {
     c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
 
     busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    backup_flow(&mut c);
+    people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+
+    log_checks(&mut c);
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -648,11 +668,215 @@ fn busy_data_flow(shots: Option<&std::path::Path>, check: &mut dyn FnMut(&str, b
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The daily backup from the keys to the files: a folder stands for the USB drive, all else is
+/// real (the scheduler, the copy, its check, the drive's mark).
+fn backup_flow(c: &mut Checks) {
+    use crate::autobackup::Plan;
+    let base = std::env::temp_dir().join(format!("bookledger-till-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, usb, away) = (base.join("till"), base.join("SHOP BACKUP"), base.join("away"));
+    std::fs::create_dir_all(&usb).expect("folder");
+    let key = || KeySource::TestFile(dir.join("test.key"));
+    // the scheduler goes by the PC's clock
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+    let store = open_till_store(&dir, &key(), unix).expect("open");
+    let root = usb.clone();
+    let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
+    let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
+    let d = start_with(Box::new(store), clock, None, Some(backups.clone()));
+    let s = d.s();
+    let until = |ok: &dyn Fn() -> bool| {
+        let t = std::time::Instant::now();
+        while !ok() && t.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            d.h.poll_backup();
+        }
+        ok()
+    };
+    let now = || format!("screen={} state={} fail={} look={} copies={} alarm={} error={}", s.get_screen(), s.get_bk_state(), s.get_bk_fail(), s.get_bk_look(), s.get_bk_copies().row_count(), s.get_bk_alarm(), s.get_bk_error());
+    d.ctrl_shift("B");
+    c.check("Ctrl Shift B: the backup screen, no place chosen", s.get_screen() == 6 && s.get_bk_state() == 0 && !s.get_bk_chosen(), now());
+    d.key(SK::F3);
+    until(&|| !s.get_bk_looking());
+    let name = s.get_bk_drives().row_data(0).map(|r| r.name.to_string()).unwrap_or_default();
+    c.check("F3 lists the USB drives by name", s.get_bk_pick() && s.get_bk_drives().row_count() == 1 && name == "SHOP BACKUP", format!("{} name={name}", now()));
+    d.key(SK::Return);
+    c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
+    d.key(SK::F10);
+    // the copy is made after the clock of this test stood still
+    d.clock.set(Stamp::from_unix(unix + 120, 330));
+    let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
+    c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
+    let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
+    c.check("the place is in the till's data", matches!(kept, Ok(1)), "");
+    std::fs::rename(&usb, &away).expect("unplug");
+    d.key(SK::F5);
+    let told = until(&|| s.get_bk_state() == 4);
+    c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
+    std::fs::rename(&away, &usb).expect("plug in");
+    d.key(SK::F5);
+    c.check("plugged in again, F5 works", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1), now());
+    d.key(SK::Escape);
+    c.check("Esc goes back to where it was opened", s.get_screen() == 0, now());
+    c.check("the backup thread ends with the till", backups.stop(std::time::Duration::from_secs(20)), "");
+    drop((d, backups));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The backup screen in each of its states, and the strip while billing.
+fn backup_shots(dir: &std::path::Path) {
+    use crate::backup::{BackupFail, Copy, Moment};
+    use crate::backups::{BackupView, Look};
+    use crate::usb::Drive;
+    let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 24, 10, 52, 330)));
+    let mut d = start(Box::new(MemoryStore::sample()), clock);
+    let drive = |name: &str, root: &str, free| Drive { root: root.into(), name: name.into(), free: Some(free) };
+    let shop = drive("SHOP BACKUP", "E:\\", 25_100_000_000);
+    let copy = |day: u32, bill: u32, mb: u64| Copy {
+        file: PathBuf::new(),
+        number: day.into(),
+        made: format!("2026-12-{day} 21:30"),
+        bytes: mb * 100_000,
+        digest: true,
+        checked: String::new(),
+        state: Ok(Moment { version: 1, bills: 1, last_bill: Some(format!("C1/26-27/{bill}")), returns: 0, last_op: 1 }),
+    };
+    let mut copies = vec![copy(23, 168, 942), copy(22, 141, 940), copy(21, 118, 937), copy(20, 97, 935), copy(19, 71, 932), copy(18, 52, 929)];
+    let at = |day| Some(Stamp::civil(2026, 12, day, 21, 30, 330).unix);
+    let view = |done: u32, fail: Option<BackupFail>| BackupView {
+        at: crate::autobackup::DEFAULT_AT,
+        chosen: true,
+        done: at(done),
+        good: Some(format!("2026-12-{done} 21:30")),
+        days: 24 - i64::from(done),
+        alarm: fail.is_some(),
+        fail,
+        ..Default::default()
+    };
+    let show = |d: &Driver, v: BackupView, name: &str| {
+        d.h.till.borrow_mut().set_backup(v);
+        d.h.after();
+        d.shot(dir, name);
+    };
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, ..Default::default() }, "40-sign-in-no-backup-place");
+    d.ctrl_shift("B");
+    d.shot(dir, "40b-backup-not-set");
+    d.key(SK::F3);
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, drives: Some(vec![shop.clone(), drive("", "F:\\", 3_200_000_000)]), ..Default::default() }, "40c-backup-choose-a-drive");
+    d.h.till.borrow_mut().bk_error = Some(BackupFail::ReadOnly);
+    d.h.after();
+    d.shot(dir, "40d-backup-drive-refused");
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, drives: Some(vec![]), ..Default::default() }, "40e-backup-no-drive-found");
+    d.key(SK::Escape);
+    let good = BackupView { copies: Some(Look { drive: Some(shop.clone()), copies: Ok(copies.clone()) }), ..view(23, None) };
+    show(&d, good.clone(), "41-backup-good");
+    // another drive: the owner's PIN, or who can do it
+    d.size(1280, 720);
+    d.h.till.borrow_mut().cashier = Some(crate::store::Cashier { id: 1, name: "Meera".into(), role: crate::store::Role::Owner });
+    d.h.till.borrow_mut().bk_pin = Some("4829".into());
+    show(&d, good.clone(), "41e-backup-owners-pin-1280");
+    (d.h.till.borrow_mut().bk_pin, d.h.till.borrow_mut().msg) = (None, (crate::app::Msg::OwnersDrive, String::new()));
+    show(&d, good.clone(), "41f-backup-not-the-owner-1280");
+    (d.h.till.borrow_mut().cashier, d.h.till.borrow_mut().msg) = (None, (crate::app::Msg::None, String::new()));
+    d.size(1366, 768);
+    show(&d, view(23, None), "41b-backup-reading-the-drive");
+    show(&d, BackupView { running: true, ..good.clone() }, "41c-backup-running");
+    copies[3].state = Err(BackupFail::Damaged("it was found damaged at its last full check".into()));
+    show(&d, BackupView { copies: Some(Look { drive: Some(shop.clone()), copies: Ok(copies) }), ..view(23, None) }, "41d-backup-one-damaged");
+    let gone = Some(Look { drive: None, copies: Err(BackupFail::NoDrive) });
+    show(&d, BackupView { copies: gone.clone(), ..view(23, Some(BackupFail::NoDrive)) }, "42-backup-no-drive");
+    show(&d, BackupView { copies: gone, ..view(21, Some(BackupFail::NoDrive)) }, "42b-backup-3-days-old");
+    show(&d, BackupView { fail: Some(BackupFail::Full), alarm: true, ..good.clone() }, "42c-backup-full");
+    show(&d, BackupView { fail: Some(BackupFail::Io("E:\\bookledger-backup: The device is not ready. (os error 21)".into())), alarm: true, ..good }, "42d-backup-other-failure");
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, broken: Some("Resource temporarily unavailable (os error 35)".into()), alarm: true, ..Default::default() }, "42e-backup-not-running");
+    d.key(SK::Escape);
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    d.add("sugar 1");
+    // on the day the sample shop last reached the server, or that strip would come first
+    d.clock.set(Stamp::civil(2026, 12, 12, 9, 2, 330));
+    let gone = |days| BackupView { days, alarm: true, chosen: true, done: Some(0), fail: Some(BackupFail::NoDrive), at: crate::autobackup::DEFAULT_AT, ..Default::default() };
+    show(&d, gone(3), "43-billing-no-backup-3-days");
+    d.size(1280, 720);
+    show(&d, gone(1), "43b-billing-backup-failed-1280");
+    {
+        let mut t = d.h.till.borrow_mut();
+        (t.printer_bad, t.drawer_bad) = (true, true);
+    }
+    show(&d, gone(1), "43c-billing-three-faults-1280");
+    d.h.till.borrow_mut().backup = None;
+    d.h.after();
+    d.shot(dir, "43d-billing-two-faults-1280");
+}
+
 /// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
 fn settle_print(d: &Driver) -> bool {
     let idle = d.h.till.borrow().spool.wait_idle(20_000);
     d.h.poll_print();
     idle
+}
+
+/// What the whole self-test left in `till.log`: the faults it made, and nobody's secrets.
+fn log_checks(c: &mut Checks) {
+    crate::logfile::close();
+    let said: String = [crate::logfile::OLD, crate::logfile::FILE].iter().map(|f| std::fs::read_to_string(selftest_dir().join(f)).unwrap_or_default()).collect();
+    c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
+    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400 (other)\n") && !said.contains("Invalid login"), "");
+    let found = log_secrets(&said);
+    c.check("log: no PIN, password, key, customer, phone number or amount in it", found.is_empty(), format!("{found:?}"));
+}
+
+/// What must not stand in the log: the secrets and people of the self-test, and anything that looks
+/// like an amount or a phone number: a number that stands alone is one, unless the words beside it say
+/// what it counts. A new line with a number in it may need its word here.
+pub(crate) fn log_secrets(said: &str) -> Vec<String> {
+    use crate::mock;
+    let people = MemoryStore::sample().customers("");
+    let names = people.iter().flat_map(|p| [p.name.as_str(), p.gstin.as_str()]).filter(|n| !n.is_empty());
+    let fixed = [mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, mock::ANON, "wrong-password", "\u{20b9}", "[4, 0, 7, 1]"];
+    let mut found: Vec<String> = names.chain(fixed).filter(|w| said.contains(w)).map(String::from).collect();
+    let pins = ["1111", "2222", "9999", "4071", "5820", "482913"];
+    let secret = |w: &str| pins.contains(&w) || people.iter().any(|p| p.phone_last4 == w) || w.starts_with("at-") || w.starts_with("rt-");
+    found.extend(said.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| secret(w)).map(String::from));
+    // each line begins with its day and time
+    let split = |c: char| c.is_whitespace() || "(){}[]<>\"'".contains(c);
+    let words: Vec<&str> = said.lines().flat_map(|l| l.split_once("  ").map_or(l, |(_, text)| text).split(split)).filter(|w| w.contains(char::is_alphanumeric)).collect();
+    for (i, w) in words.iter().enumerate() {
+        // numbers that have a place in the log, by the word before or after them ("ms/frame": "ms")
+        let word = |i: Option<usize>| i.and_then(|i| words.get(i)).and_then(|w| w.split(|c: char| !c.is_alphanumeric()).find(|p| !p.is_empty())).unwrap_or_default();
+        let one = ["ms", "s", "second", "minute", "hour", "day", "time", "bill", "entry", "row", "table", "copy", "byte"];
+        let many = ["seconds", "minutes", "hours", "days", "more", "times", "bills", "entries", "rows", "tables", "copies", "bytes", "KB", "MB", "GB"];
+        let counts = |w: &str| one.contains(&w) || many.contains(&w);
+        // `3 bills`, `2 of 3 tables`; `500 days` is no number of days that the till counts to
+        let next = word(Some(i + 1));
+        let days = ["day", "days"].contains(&next) && w.parse().is_ok_and(|n: u32| n > 366);
+        let counted = counts(next) && !days || next == "of" && word(Some(i + 2)).parse::<u32>().is_ok() && counts(word(Some(i + 3)));
+        let id = ["error", "build"].contains(&word(i.checked_sub(1)));
+        let known = ["HTTP", "code", "version", "port", "attempt"].contains(&word(i.checked_sub(1))) || counted || w.ends_with('%');
+        let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let n = w.trim_matches(|c: char| !c.is_ascii_digit());
+        let digits = n.bytes().filter(u8::is_ascii_digit).count();
+        let only = |more: &[u8]| n.bytes().all(|b| b.is_ascii_digit() || more.contains(&b));
+        let parts = |at: char| n.split(at).map(str::len).collect::<Vec<_>>();
+        let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
+        let day = [vec![4, 2, 2], vec![2, 2, 4]].contains(&parts('-'));
+        let address = parts('.').len() == 4 && n.split('.').all(|p| p.parse::<u8>().is_ok());
+        // `phone:98470/12345`
+        let value = w.split_once([':', '=']).filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')).map_or("", |(_, v)| v.trim_matches(|c: char| !c.is_alphanumeric()));
+        // a phone number; a bill number (`C1/26-27/123456`) begins with a letter
+        let phone = digits >= 5 && only(b"-") && !day || digits >= 10 && (core == n || value == n) && only(b"-._/") && !address;
+        // `500`, `45.5`, `(500)`, `-500`, `500/-`, `total:500`, `paid=500`, `Rs.500`, `500rs`; not `app.rs:31` or `14:03`
+        let (named, last) = (w.split([':', '=']).next().unwrap_or_default(), core.rsplit([':', '=']).next().unwrap_or_default().to_ascii_lowercase());
+        let coin = ["rs", "inr", "rupees", "rupee"].iter().any(|c| last.strip_prefix(c).or(last.strip_suffix(c)).is_some_and(|r| r.trim_matches('.') == n));
+        let bare = digits > 0 && only(b".") && n.matches('.').count() < 2 && (coin || last == n && (core == n || named.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')));
+        if !id && (amount || phone || bare && !known) {
+            found.push(w.to_string());
+        }
+    }
+    found
 }
 
 fn print_flow(d: &Driver, c: &mut Checks) {
@@ -987,7 +1211,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shot(&dir, "25-shop-sign-in");
     {
         let mut t = d.h.till.borrow_mut();
-        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), sign_in_no: crate::sync::SignInNo::Wrong, ..Default::default() });
     }
     d.h.after();
     d.shot(&dir, "26-shop-sign-in-refused");
@@ -1055,10 +1279,194 @@ pub fn shots(dir: PathBuf) -> i32 {
     });
 
     pay_shots(&dir);
+    backup_shots(&dir);
     return_refused_shots(&dir);
+    new_gst_shots(&dir);
+    people_flow(Some(&dir), &mut |name, ok, detail| {
+        if !ok {
+            println!("FAIL {name}  {detail}");
+            bad = 1;
+        }
+    });
+    crate::setupcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
+    crate::synclook::looks(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
+    crate::fitcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
 
     println!("shots: done ({})", headless::mem_line());
     bad
+}
+
+/// A linked till with four people of the shop (mockups setup-13 to 15, shell-08, shell-09): the first
+/// PINs, signing in, changing over, the menu, a change of PIN. Through the real window.
+fn people_flow(dir: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, String)) {
+    use bookledger_store::staff::{take_list, OnlineSignIn, Person};
+    let someone = |id: &str, name: &str, role: &str| Person { user_id: id.into(), name: name.into(), roles: vec![role.into()], permissions: None, on: true };
+    let people = vec![someone("u1", "Meera", "OWNER"), someone("u2", "Anil", "SALES"), someone("u3", "Joseph", "SALES"), someone("u4", "Ravi", "INVENTORY")];
+    let linked = |user: Option<&str>, n: u64| crate::app::NetView {
+        phase: crate::sync::Phase::Linked,
+        online: true,
+        ready: true,
+        linked: true,
+        people: n,
+        signed_in: user.map(OnlineSignIn::just_now),
+        ..Default::default()
+    };
+    let store = |list: &[Person]| {
+        let mut m = MemoryStore::sample();
+        m.set_setting("link_tenant", "t1").expect("setting");
+        take_list(&mut m, list, sample_clock().now()).expect("people");
+        m
+    };
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut d = start(Box::new(store(&people)), sample_clock());
+    let net = |d: &Driver, v| {
+        d.h.till.borrow_mut().set_net(v);
+        d.h.after();
+    };
+    let mut shot = |d: &mut Driver, name: &str| {
+        // the menu and a message have their shadow on the border
+        if name != "66-user-menu" && d.h.till.borrow().toast.is_none() {
+            let was = (d.w, d.h_px);
+            for (w, h) in SIZES {
+                d.size(w, h);
+                if let Some(why) = on_the_border(d) {
+                    seen.push((format!("{w} x {h}, {name}"), why));
+                }
+            }
+            d.size(was.0, was.1);
+        }
+        if let Some(dir) = dir {
+            d.shot(dir, name);
+        }
+    };
+    net(&d, linked(None, 1));
+    shot(&mut d, "60-nobody-has-a-pin");
+    d.key(SK::F8);
+    check("F8 opens the sign-in for a PIN", d.s().get_screen() == 5, format!("screen={}", d.s().get_screen()));
+    shot(&mut d, "60b-sign-in-for-a-pin");
+    net(&d, linked(Some("u1"), 1));
+    check("the owner's sign-in opens the list of PINs", d.s().get_screen() == 7, format!("screen={}", d.s().get_screen()));
+    shot(&mut d, "61-people-and-pins");
+    let set = |d: &Driver, pin: &str| {
+        d.key(SK::Return);
+        d.typ(pin);
+        d.key(SK::Return);
+        d.typ(pin);
+        d.key(SK::Return);
+    };
+    set(&d, "4071");
+    d.key(SK::Return);
+    d.typ("5820");
+    d.key(SK::Return);
+    d.typ("582");
+    shot(&mut d, "62-choose-a-pin");
+    d.typ("1");
+    d.key(SK::Return);
+    shot(&mut d, "62b-pins-differ");
+    d.typ("5820");
+    d.key(SK::Return);
+    set(&d, "482913");
+    let set_now = d.s().get_people().iter().filter(|p| p.has_pin).count();
+    check("three PINs are set", set_now == 3, format!("{set_now}"));
+    shot(&mut d, "63-pins-are-set");
+    d.key(SK::Delete);
+    shot(&mut d, "63b-take-a-pin-away");
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+    check("and then the sign-in screen", d.s().get_screen() == 0 && d.s().get_cashiers().row_count() == 3, format!("screen={}", d.s().get_screen()));
+    shot(&mut d, "64-sign-in");
+    d.text("1");
+    d.typ("9999");
+    d.key(SK::Return);
+    shot(&mut d, "64b-wrong-pin");
+    d.typ("4071");
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    for q in ["wheat atta 5", "2*sugar 1"] {
+        d.add(q);
+    }
+    d.ctrl("l");
+    check("Ctrl L asks who is there", d.s().get_dialog() == 14, format!("dialog={}", d.s().get_dialog()));
+    shot(&mut d, "65-switch-person");
+    d.typ("111111");
+    d.key(SK::Return);
+    shot(&mut d, "65b-switch-wrong-pin");
+    d.key(SK::Escape);
+    d.ctrl("l");
+    d.typ("5820");
+    d.key(SK::Return);
+    let t = d.h.till.borrow();
+    let who = t.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+    check("the next person goes on with the open bill", who == "Joseph" && t.bill.lines.len() == 2, who);
+    drop(t);
+    d.ctrl("l");
+    d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
+    d.typ("482913");
+    d.key(SK::Return);
+    d.ctrl("u");
+    check("Ctrl U opens the menu", d.s().get_dialog() == 15, format!("dialog={}", d.s().get_dialog()));
+    shot(&mut d, "66-user-menu");
+    d.key(SK::DownArrow);
+    d.key(SK::DownArrow);
+    d.key(SK::Return);
+    d.typ("482913");
+    d.key(SK::Return);
+    d.typ("7703");
+    shot(&mut d, "67-change-my-pin");
+    d.key(SK::Escape);
+    d.ctrl("u");
+    for _ in 0..3 {
+        d.key(SK::DownArrow);
+    }
+    d.key(SK::Return);
+    check("the list asks for the owner's PIN", d.s().get_ask_open(), String::new());
+    d.typ("482");
+    shot(&mut d, "68-open-the-list");
+    d.key(SK::Escape);
+
+    // the smallest window
+    d.size(1280, 720);
+    d.ctrl("l");
+    shot(&mut d, "65c-switch-person-1280x720");
+    d.key(SK::Escape);
+
+    // ten people in pages, and an owner alone
+    let mut many = people.clone();
+    many.extend((0..9).map(|i| someone(&format!("p{i}"), &format!("Person with a long name {i}"), "SALES")));
+    let mut m = store(&many);
+    for p in m.people() {
+        let pin = if p.rights.owner() { "482913" } else { "5820" };
+        m.set_pin(p.id, pin, bookledger_store::staff::By::SignedIn(&OnlineSignIn::just_now(&p.user_id)), sample_clock().now()).expect("a PIN");
+    }
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    net(&d, linked(None, 1));
+    shot(&mut d, "69-sign-in-many-1280x720");
+    d.text("4");
+    for _ in 0..5 {
+        d.typ("9999");
+        d.key(SK::Return);
+    }
+    shot(&mut d, "69c-sign-in-many-and-wait-1280x720");
+    *d.h.till.borrow_mut() = Till::new(Box::new(store(&people[..1])), d.clock.clone(), INR, GST);
+    net(&d, linked(Some("u1"), 1));
+    shot(&mut d, "69b-only-the-owner-1280x720");
+    check("the screens for people fit in every size", seen.is_empty(), format!("{seen:?}"));
 }
 
 /// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved
@@ -1093,12 +1501,37 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.text("+");
     d.shot(dir, "19f-return-second");
     d.alt("2");
+    d.shot(dir, "19k-return-named-customer-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.key(SK::Return);
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
     d.key(SK::Escape);
+}
+
+/// The shop's GST setting changes under an open bill with a discount: the question, and Del once.
+fn new_gst_shots(dir: &std::path::Path) {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F6);
+    d.typ("10");
+    d.key(SK::Return);
+    d.h.till.borrow_mut().store.save_local_setting("tax_mode", "EXCLUSIVE").expect("setting");
+    d.key(SK::F10);
+    d.shot(dir, "20-gst-setting-changed");
+    d.key(SK::Delete);
+    d.shot(dir, "20b-gst-setting-changed-cancel");
+    d.key(SK::Delete);
+    d.add("3*sugar 1");
+    d.h.till.borrow_mut().store.save_local_setting("gst_waits", "1").expect("setting");
+    d.add("tea powder 250");
+    d.shot(dir, "20c-gst-prices-not-read");
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully
@@ -1118,6 +1551,8 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.key(SK::F9);
     d.key(SK::Return);
     d.ctrl("a");
+    d.alt("2");
+    d.shot(dir, "19l-return-walk-in-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.shot(dir, "19i-return-done-offline");
@@ -1209,5 +1644,13 @@ fn pay_shots(dir: &std::path::Path) {
     d.key(SK::F10);
     d.alt("4");
     d.shot(dir, "36-pay-long-customer-name-credit");
+    d.key(SK::Escape);
+    // the whole bill given away
+    let all = d.h.till.borrow().bill.totals().gross;
+    d.key(SK::F6);
+    d.typ(&format!("{}.{:02}", all / 100, all % 100));
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.shot(dir, "37-pay-nothing");
     d.key(SK::Escape);
 }

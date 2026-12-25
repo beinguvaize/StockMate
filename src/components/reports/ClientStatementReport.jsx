@@ -1,8 +1,9 @@
 /**
- * ClientStatementReport — per-client chronological ledger:
- * sales + invoices + payments with running balance.
+ * ClientStatementReport — one customer's account over a period: the balance it
+ * opens with, bills, payments, returns and money paid back, and the balance
+ * after each. The rows and figures are those of the customer's account page.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   UserCircle, TrendingUp, DollarSign, Clock, Search,
   ArrowUpRight, ArrowDownRight,
@@ -11,14 +12,30 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import ReportHeader from './ReportHeader';
 import { KPI, SectionHead } from './ReportBits';
-import { isCountableSale, presetRange } from './reportUtils';
+import { presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
+import { useTenant } from '../../context/TenantContext';
+import { supabase } from '../../lib/supabase';
+import { buildClientStatement } from '../../lib/clientStatement';
+import { ledgerWindow } from '../../lib/clientView';
+import { readSaleReceipts } from '../../lib/saleReceipts';
+import { shadowCustomerStatement } from '../../lib/rustcore/statementShadow';
 
 const TYPE_STYLE = {
   SALE:    { bg: 'bg-good-soft', text: 'text-good-text', label: 'Sale' },
   INVOICE: { bg: 'bg-info-soft',    text: 'text-info-text',    label: 'Invoice' },
   PAYMENT: { bg: 'bg-accent-signature/10',  text: 'text-amber-text',  label: 'Payment' },
+  RETURN:  { bg: 'bg-tile',      text: 'text-ink-2',  label: 'Return' },
+  REFUND:  { bg: 'bg-out-soft',  text: 'text-out',    label: 'Paid back' },
+  OPENING: { bg: 'bg-tile',      text: 'text-ink-2',  label: 'Opening' },
 };
+const LIVE = { deleted_at: null };
+/** 100 owed is "Dr", 100 in the customer's favour "Cr"; nothing either way has neither. */
+const side = (balance) => (balance >= 0.005 ? ' Dr' : balance <= -0.005 ? ' Cr' : '');
+
+// The header and every row share one set of columns. On paper they are narrower,
+// so that all six fit an A4 page upright.
+const COLS = 'grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 print:grid-cols-[84px_76px_1fr_96px_96px_116px] print:gap-2 print:px-2';
 
 const ClientStatementReport = () => {
   const [preset, setPreset]       = useState('TODAY');
@@ -29,16 +46,42 @@ const ClientStatementReport = () => {
   const [clientId, setClientId]   = useState('');
   const [search,   setSearch]     = useState('');
 
-  const dateFilters = useMemo(() => ({ dateRange: range }), [range]);
+  // Everything of the chosen client and of no other, of every date: a change of
+  // period reads nothing again.
+  // "Change" keeps the last one's until another is chosen: nobody has no rows to read.
+  const [readFor, setReadFor] = useState('');
+  const mine = useMemo(() => ({ client_id: readFor || 'none' }), [readFor]);
+  const bought = useMemo(() => ({ shopId: readFor || 'none' }), [readFor]);
 
   // Data fetching
-  const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
-  const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
-  const sales = useMemo(() => salesRaw.filter(isCountableSale), [salesRaw]);
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',         select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, date, sale_id', dateColumn: 'date', filters: dateFilters });
-  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments',  select: 'id, client_id, amount, date, payment_method', dateColumn: 'date', filters: dateFilters });
+  const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
+  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', filters: bought });
+  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', filters: mine });
+  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', filters: mine });
+  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', filters: mine });
+  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', filters: mine, nullFilters: LIVE });
 
-  const loading = cLoading || sLoading || iLoading || pLoading;
+  // The cash book's rows of those bills: they say on which day money came in.
+  const { currentTenantId } = useTenant();
+  const [taken, setTaken] = useState({ of: null, rows: [], error: null });
+  useEffect(() => {
+    if (!clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
+    let here = true;
+    readSaleReceipts(supabase, currentTenantId, sales.map((s) => s.id))
+      .then((rows) => { if (here) setTaken({ of: sales, rows, error: null }); })
+      .catch((err) => {
+        console.error('[client statement] cash book rows:', err);
+        if (here) setTaken({ of: sales, rows: [], error: err?.message || 'The payments of these bills could not be read.' });
+      });
+    return () => { here = false; };
+  }, [clientId, currentTenantId, sales, sLoading, rdErr2]);
+  const rdErr7 = taken.of === sales ? taken.error : null;
+
+  const failed = loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7);
+
+  // Rows of the customer chosen before are never this one's.
+  const ofAnother = sales.some((s) => s.shopId !== clientId) || [invoices, payments, salesReturns, refunds].some((rows) => rows.some((r) => r.client_id !== clientId));
+  const loading = cLoading || (!!clientId && (ofAnother || sLoading || iLoading || pLoading || rLoading || fLoading || taken.of !== sales));
 
   const applyPreset = (id) => {
     setPreset(id);
@@ -61,88 +104,38 @@ const ClientStatementReport = () => {
     [clients, clientId]
   );
 
-  // Build ledger rows for selected client
-  const { ledgerRows, kpis } = useMemo(() => {
-    if (!clientId) return { ledgerRows: [], kpis: { billed: 0, paid: 0, outstanding: 0 } };
+  // The customer's account, worked out where the account page's is
+  // (lib/clientStatement, lib/clientView), up to the period's last day.
+  const account = useMemo(() => ({
+    client: selectedClient, sales, invoices, salesReturns, refunds, saleReceipts: taken.rows,
+    paymentHistory: payments,
+  }), [selectedClient, sales, invoices, salesReturns, refunds, taken, payments]);
+  const allRows = useMemo(() => buildClientStatement({ ...account, includeSettled: true }), [account]);
+  const win = useMemo(() => ledgerWindow(allRows, range.start, range.end), [allRows, range]);
+  const ledgerRows = useMemo(() => [
+    ...(win.hiddenBefore > 0 ? [{ id: 'opening', date: range.start, type: 'OPENING', description: 'Opening balance', balance: win.opening }] : []),
+    ...win.inRange.map((r) => ({ ...r, date: String(r.date || '').slice(0, 10), debit: r.debit || r.paidBack || 0 })),
+  ], [win, range]);
+  const receivedNote = [
+    win.inRange.some((r) => r.type === 'RETURN') && 'with returns',
+    win.paidBack > 0 && `paid back ${formatCurrency(win.paidBack)}`,
+  ].filter(Boolean).join(', ');
 
-    const rows = [];
-
-    // Sales that already have an invoice (credit/delivery sales auto-create
-    // one) — skip the sale row so billed amount is not double-counted.
-    const invoicedSaleIds = new Set(
-      invoices.map(inv => inv.sale_id).filter(Boolean)
-    );
-
-    // Display helpers — IDs already carry a type prefix (e.g. "INV-XXXX",
-    // "SAL-XXXX"), so the table just shows them verbatim. Dates are stored
-    // either as YYYY-MM-DD or as full timestamps; show only the date part.
-    const refOf  = (id, fallback) => (id ? String(id).toUpperCase() : fallback);
-    const dateOf = (d) => (d ? String(d).slice(0, 10) : '');
-
-    // Sales: match by customerInfo.id or shopId
-    sales.forEach(s => {
-      const cid = s.customerInfo?.id || s.shopId;
-      if (cid === clientId && !invoicedSaleIds.has(s.id)) {
-        rows.push({
-          date:      dateOf(s.date),
-          type:      'SALE',
-          ref:       refOf(s.id, 'SALE'),
-          debit:     Number(s.totalAmount || 0),
-          credit:    0,
-          raw:       s,
-        });
-        // Money paid at the time of sale (cash/UPI at counter) is a credit too —
-        // otherwise the running balance overstates what the client still owes.
-        const atSale = Number(s.paidAmount || 0);
-        if (atSale > 0) rows.push({ date: dateOf(s.date), type: 'PAYMENT', ref: `Paid · ${refOf(s.id, 'SALE')}`, debit: 0, credit: atSale, raw: s });
-      }
-    });
-
-    // Invoices: match by client_id
-    invoices.forEach(inv => {
-      if (inv.client_id === clientId) {
-        rows.push({
-          date:      dateOf(inv.date),
-          type:      'INVOICE',
-          ref:       refOf(inv.id, 'INV'),
-          debit:     Number(inv.grand_total || 0),
-          credit:    0,
-          raw:       inv,
-        });
-        const atBill = Number(inv.paid_amount || 0);
-        if (atBill > 0) rows.push({ date: dateOf(inv.date), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
-      }
-    });
-
-    // NOTE: client_payments are NOT credited separately — settlement receipts
-    // are already folded into each bill's paidAmount (credited above), so
-    // adding them here would double-count. This keeps the closing balance
-    // equal to the client's outstanding_balance (Σ bill − Σ paidAmount).
-
-    // Sort chronologically
-    rows.sort((a, b) => a.date.localeCompare(b.date));
-
-    // Running balance
-    let balance = 0;
-    rows.forEach(r => {
-      balance += r.debit - r.credit;
-      r.balance = balance;
-    });
-
-    const totalBilled = rows.filter(r => r.type !== 'PAYMENT').reduce((s, r) => s + r.debit, 0);
-    const totalPaid   = rows.filter(r => r.type === 'PAYMENT').reduce((s, r) => s + r.credit, 0);
-    const outstanding = totalBilled - totalPaid;
-
-    return { ledgerRows: rows, kpis: { billed: totalBilled, paid: totalPaid, outstanding } };
-  }, [clientId, sales, invoices, payments]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes
+  // nothing. It has no last day, so it is asked about the account from the first day on.
+  const statementRead = !!selectedClient && !loading && !failed;
+  useEffect(() => {
+    if (statementRead) shadowCustomerStatement(currentTenantId, account, range.start, allRows, ledgerWindow(allRows, range.start));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementRead, allRows, range]);
 
   const exportCSV = () => {
     const name = selectedClient?.name || 'client';
     const rows = [
       ['Date','Type','Reference','Debit','Credit','Balance'],
-      ...ledgerRows.map(r => [r.date, r.type, r.ref, r.debit || '', r.credit || '', r.balance]),
+      ...ledgerRows.map(r => [r.date, TYPE_STYLE[r.type].label, r.description, r.debit || '', r.credit || '', Math.round(r.balance * 100) / 100]),
     ];
-    const csv  = rows.map(r => r.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
@@ -151,8 +144,8 @@ const ClientStatementReport = () => {
   };
 
   return (
-    <div className="space-y-4 pb-16">
-      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3, rdErr4)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }}
+    <div className="client-statement-print space-y-4 pb-16 print:pb-0">
+      <ReportHeader error={failed} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
         preset={preset}
@@ -163,12 +156,12 @@ const ClientStatementReport = () => {
         setCustomStart={setCustomStart}
         setCustomEnd={setCustomEnd}
         onApplyCustom={applyCustom}
-        onExport={exportCSV}
+        onExport={statementRead ? exportCSV : undefined}
         exportLabel="Export CSV"
       />
 
-      {/* Client Picker */}
-      <div className="bg-surface rounded-[14px] border border-line p-4">
+      {/* Client Picker (not on paper: the table's title names the client) */}
+      <div className="no-print bg-surface rounded-[14px] border border-line p-4">
         <SectionHead title="Select Client" sub="search by name" />
         <div className="relative max-w-sm">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-body" />
@@ -189,7 +182,7 @@ const ClientStatementReport = () => {
               : filteredClients.length === 0
               ? <div className="p-4 text-xs text-body">No clients match "{search}"</div>
               : filteredClients.map(c => (
-                <button key={c.id} onClick={() => { setClientId(c.id); setSearch(''); }}
+                <button key={c.id} onClick={() => { setClientId(c.id); setReadFor(c.id); setSearch(''); }}
                   className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-tile/60 transition-colors text-left border-b border-line last:border-0 ${clientId === c.id ? 'bg-accent-signature/5' : ''}`}>
                   <div className="w-8 h-8 rounded-full bg-accent-signature/10 flex items-center justify-center shrink-0">
                     <span className="text-[11.5px] font-semibold text-amber-text">{(c.name?.[0] || '?').toUpperCase()}</span>
@@ -223,19 +216,19 @@ const ClientStatementReport = () => {
         )}
       </div>
 
-      {/* KPIs — only after client selected */}
-      {selectedClient && (
+      {/* Figures only when every read has answered: a statement from part of the rows is a wrong one. */}
+      {selectedClient && !failed && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <KPI label="Total Billed"    loading={loading} value={formatCurrency(kpis.billed)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
-            <KPI label="Total Paid"      loading={loading} value={formatCurrency(kpis.paid)}        icon={DollarSign}   color="#10b981" />
-            <KPI label="Outstanding"     loading={loading} value={formatCurrency(kpis.outstanding)}  icon={Clock}        color="#ef4444" />
+            <KPI label="Total Billed"    loading={loading} value={formatCurrency(win.debit)}      icon={TrendingUp}   color="var(--color-accent-signature)" />
+            <KPI label="Total Paid"      loading={loading} value={formatCurrency(win.credit)} sub={receivedNote || undefined}      icon={DollarSign}   color="#10b981" />
+            <KPI label="Outstanding"     loading={loading} value={`${formatCurrency(Math.abs(win.closing))}${win.closing <= -0.005 ? ' Cr' : ''}`}  icon={Clock}        color="#ef4444" />
           </div>
 
           {/* Ledger Table */}
-          <div className="bg-surface rounded-[14px] border border-line overflow-hidden">
+          <div className="bg-surface rounded-[14px] border border-line overflow-hidden print:overflow-visible">
             <div className="px-4 pt-3.5 pb-3 border-b border-line flex items-center justify-between">
-              <SectionHead title={`${selectedClient.name} — Ledger`} sub={`${ledgerRows.length} entries`} />
+              <SectionHead title={`${selectedClient.name} — Ledger`} sub={loading ? 'Reading the account' : `${win.inRange.length} entries`} />
             </div>
 
             {loading ? (
@@ -246,40 +239,43 @@ const ClientStatementReport = () => {
               <div className="py-16 text-center text-sm text-body">No data for selected period</div>
             ) : (
               <div>
+                {/* Small screens scroll the table sideways; on paper it fits the page as before. */}
+                <div role="region" aria-label="Statement entries" tabIndex={0}
+                  className="overflow-x-auto focus-visible:-outline-offset-2! print:overflow-visible print:outline-none!">
+                <div className="min-w-[770px] print:min-w-0">
                 {/* Table header */}
-                <div className="grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 py-2 bg-tile border-b border-line">
+                <div className={`${COLS} py-2 bg-tile border-b border-line`}>
                   {['Date','Type','Reference','Debit','Credit','Balance'].map(h => (
                     <span key={h} className="font-tight text-[12px] font-semibold text-mute">{h}</span>
                   ))}
                 </div>
-                {ledgerRows.map((row, i) => {
-                  const ts = TYPE_STYLE[row.type] || TYPE_STYLE.SALE;
+                {ledgerRows.map((row) => {
+                  const ts = TYPE_STYLE[row.type];
                   return (
-                    <div key={i} className="grid grid-cols-[90px_80px_1fr_110px_110px_120px] gap-4 px-4 py-3.5 items-center border-b border-line last:border-0 hover:bg-tile/40 transition-colors">
+                    <div key={row.id} className={`${COLS} py-3.5 items-center border-b border-line print:break-inside-avoid hover:bg-tile/40 transition-colors`}>
                       <span className="text-xs font-semibold text-ink-2 tabular-nums">{row.date}</span>
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-[12px] font-semibold w-fit ${ts.bg} ${ts.text}`}>{ts.label}</span>
-                      <span className="text-xs font-semibold text-ink truncate tabular-nums">{row.ref}</span>
+                      <span className="text-xs font-semibold text-ink break-words tabular-nums">{row.description}</span>
                       <span className={`text-xs font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
                         {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                       </span>
                       <span className={`text-xs font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : 'text-body'}`}>
                         {row.credit > 0 ? formatCurrency(row.credit) : '—'}
                       </span>
-                      <span className={`text-xs font-semibold tabular-nums ${row.balance > 0 ? 'text-bad-text' : row.balance < 0 ? 'text-good-text' : 'text-body'}`}>
-                        {formatCurrency(Math.abs(row.balance))}{row.balance < 0 ? ' Cr' : row.balance > 0 ? ' Dr' : ''}
+                      <span className={`text-xs font-semibold tabular-nums ${{ ' Dr': 'text-bad-text', ' Cr': 'text-good-text' }[side(row.balance)] || 'text-body'}`}>
+                        {formatCurrency(Math.abs(row.balance))}{side(row.balance)}
                       </span>
                     </div>
                   );
                 })}
+                </div>
+                </div>
                 {/* Closing balance */}
-                <div className="flex justify-end gap-8 px-4 py-3.5 border-t border-line bg-tile/30">
+                <div className="flex justify-end gap-8 px-4 py-3.5 print:break-inside-avoid border-t border-line bg-tile/30">
                   <span className="text-[11.5px] font-semibold text-body uppercase tracking-[0.07em]">Closing Balance</span>
-                  {ledgerRows.length > 0 && (
-                    <span className={`text-sm font-semibold tabular-nums ${ledgerRows[ledgerRows.length-1].balance > 0 ? 'text-bad-text' : 'text-good-text'}`}>
-                      {formatCurrency(Math.abs(ledgerRows[ledgerRows.length-1].balance))}
-                      {ledgerRows[ledgerRows.length-1].balance > 0 ? ' Dr' : ' Cr'}
-                    </span>
-                  )}
+                  <span className={`text-sm font-semibold tabular-nums ${side(win.closing) === ' Dr' ? 'text-bad-text' : 'text-good-text'}`}>
+                    {formatCurrency(Math.abs(win.closing))}{side(win.closing)}
+                  </span>
                 </div>
               </div>
             )}

@@ -165,6 +165,10 @@ final routeStopsProvider = StreamProvider.family<List<RouteStop>, String>((ref, 
       .map((rows) => rows.map(RouteStop.fromJson).toList());
 });
 
+/// Van stock when this phone knows of no stock location for the vehicle: the
+/// same empty list on screen, told apart (by identity) in what a scan says.
+final noVanSaved = <VanStockItem>[];
+
 // ── Van stock for active route's vehicle ─────────────────────────────────────
 // StreamProvider: live-updates whenever inventory_balances change so VanSaleScreen
 // always shows fresh quantities after a sale without needing a manual refresh.
@@ -191,7 +195,7 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
     final locs = await cachedInventoryLocations(
         ref.read(databaseProvider), ctx.tenantId, type: 'VEHICLE');
     final match = locs.where((l) => l['reference_id'] == vehicleId);
-    if (match.isEmpty) { yield []; return; }
+    if (match.isEmpty) { yield noVanSaved; return; }
     locationId = match.first['id'] as String;
     final locId = locationId;
 
@@ -201,6 +205,8 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
         ref.read(databaseProvider), ctx.tenantId, locationId: locationId);
     final withStock =
         balances.where((r) => ((r['quantity'] as num?)?.toDouble() ?? 0) > 0).toList();
+    // Saved, and all of it at 0: an empty van, not one still loading.
+    if (balances.isNotEmpty && withStock.isEmpty) yield [];
     if (withStock.isNotEmpty) {
       final db = ref.read(databaseProvider);
       final prods = await db.select(db.products).get();
