@@ -43,6 +43,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+#[path = "takeout.rs"]
+mod takeout;
+pub use takeout::{NotOut, TakeOut};
+
 /// Where the refresh token lives.
 #[derive(Clone, Debug)]
 pub enum Secrets {
@@ -108,6 +112,8 @@ pub enum Cmd {
     RetryRefused(Option<i64>),
     /// Read the shop's lists now, not only when they are due.
     ReadNow,
+    /// The owner takes this PC out of the shop (`takeout`).
+    TakeOut { email: String, password: String },
     Quit,
 }
 
@@ -179,6 +185,7 @@ pub struct SyncStatus {
     pub ready: bool,
     /// This file is linked to a shop.
     pub linked: bool,
+    pub take_out: TakeOut,
 }
 
 impl SyncStatus {
@@ -212,6 +219,11 @@ impl SyncHandle {
     }
     pub fn retry_refused(&self, one: Option<i64>) {
         let _ = self.tx.send(Cmd::RetryRefused(one));
+    }
+    pub fn take_out(&self, email: String, password: String) {
+        // at once: the answer to an earlier question is not the answer to this one
+        set(&self.status, |s| s.take_out = TakeOut::Asking);
+        let _ = self.tx.send(Cmd::TakeOut { email, password });
     }
     pub fn read_now(&self) {
         let _ = self.tx.send(Cmd::ReadNow);
@@ -368,6 +380,8 @@ struct Worker {
     key_backoff: Backoff,
     key_final: bool,
     key_done: bool,
+    /// This PC is being taken out of the shop: nothing else goes on.
+    going: Option<takeout::Going>,
 }
 
 impl Worker {
@@ -422,9 +436,20 @@ impl Worker {
             key_backoff,
             key_final: false,
             key_done: false,
+            going: None,
         };
+        w.resume_take_out();
+        if w.going.as_ref().is_some_and(|g| !g.out) && w.auth.has_session() {
+            w.ask_take_out().await;
+        }
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
+            if w.going.is_some() {
+                if w.wait_take_out(&mut rx, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
             // Not signed in: nothing to do but wait for the sign-in screen.
             if !w.auth.has_session() {
                 let linked = !w.link.tenant_id.is_empty();
@@ -490,6 +515,7 @@ impl Worker {
         match c {
             Cmd::Quit => return true,
             Cmd::Wake => {}
+            Cmd::TakeOut { email, password } => self.take_out(&email, &password).await,
             Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
             Cmd::RetryRefused(one) => {
                 if let Err(e) = outbox::requeue_refused(self.store.conn(), one) {
@@ -615,6 +641,9 @@ impl Worker {
         let token = self.token().await?;
         let body = format!("{{\"p_device_id\":{}}}", wire::js(&self.link.device_id));
         let v = self.rpc_json(&token, "till_status", &body).await.map_err(|b| self.link_stop(b))?;
+        if let Some(b) = self.taken_out_by_now(&token, &v).await {
+            return Err(b);
+        }
         match self.apply_link(&token, &v).await {
             Ok(()) => {}
             Err(Ok(b)) => return Err(self.link_stop(b)),
@@ -1008,6 +1037,12 @@ impl Worker {
                     let st = body.get("server_time").and_then(Value::as_str).and_then(parse_ts);
                     let r = outbox::mark_refused(c, row.seq, &code, &message, &body.to_string(), now_unix());
                     self.touch(st);
+                    if r.is_ok() && code == "TILL_DEVICE_UNKNOWN" {
+                        // taken out of the shop since the start? Then nothing more is sent
+                        if let Err(b) = self.link().await {
+                            return b;
+                        }
+                    }
                     r.map(|_| Burst::Done)
                 }
                 Outcome::Retry(why) => {

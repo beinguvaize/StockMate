@@ -6,7 +6,7 @@ import { PayPanel, PayWords } from "paypanel.slint";
 
 // White card used by the sign-in and open-shift screens (card.jsx: 14px corners,
 // 1px hairline, no shadow).
-component Card inherits Rectangle {
+export component Card inherits Rectangle {
     background: Tok.surface;
     border-radius: Tok.r-big;
     border-width: 1px;
@@ -14,7 +14,7 @@ component Card inherits Rectangle {
 }
 
 // Label over a sign-in box (AuthParts AuthField: 13px Inter 500 ink-2, 6px above the box).
-component FieldLabel inherits UiText {
+export component FieldLabel inherits UiText {
     font-size: 13px;
     font-weight: 500;
     color: Tok.ink2;
@@ -193,6 +193,31 @@ export component SignInScreen inherits Rectangle {
     }
 }
 
+// The password of the shop's sign-in, as dots.
+export component PasswordBox inherits Rectangle {
+    height: 46px;
+    border-radius: Tok.r-card;
+    background: Tok.surface;
+    border-width: S.si-field == 1 ? 2px : 1px;
+    border-color: S.si-field == 1 ? Tok.ink : Tok.line;
+    TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 5px;
+        alignment: start;
+        if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 14.5px; color: Tok.mute; vertical-alignment: center; }
+        for i in min(S.si-pass-len, 36): VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
+        }
+        if S.si-field == 1: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 1.5px; height: 15px; background: Tok.ink; }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 5 shop sign-in
 // Once per PC: the owner signs the till in to the shop. Typed on the keyboard like every
 // other screen (the till's key handler owns the keys). The password shows as dots and is
@@ -253,29 +278,7 @@ export component ShopSignInScreen inherits Rectangle {
                     Rectangle { height: 14px; }
                     FieldLabel { text: @tr("Password"); }
                     Rectangle { height: 6px; }
-                    Rectangle {
-                        height: 46px;
-                        border-radius: Tok.r-card;
-                        background: Tok.surface;
-                        border-width: S.si-field == 1 ? 2px : 1px;
-                        border-color: S.si-field == 1 ? Tok.ink : Tok.line;
-                        TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            spacing: 5px;
-                            alignment: start;
-                            if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 14.5px; color: Tok.mute; vertical-alignment: center; }
-                            for i in min(S.si-pass-len, 36): VerticalLayout {
-                                alignment: center;
-                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
-                            }
-                            if S.si-field == 1: VerticalLayout {
-                                alignment: center;
-                                Rectangle { width: 1.5px; height: 15px; background: Tok.ink; }
-                            }
-                        }
-                    }
+                    PasswordBox { }
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
                     if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
                     if S.si-error != "" && S.si-why != 8: UiText {
@@ -401,7 +404,9 @@ export component OpenShiftScreen inherits Rectangle {
                         TightText { text: @tr("Opening cash"); font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
                         NumText { text: S.opening-total; font-weight: 600; font-size: 28px; color: Tok.ink; }
                     }
-                    if S.open-diff-kind != 0: od := HorizontalLayout {
+                    if S.msg != 0: Rectangle { height: 6px; }
+                    ErrorLine { code: S.msg; }
+                    if S.msg == 0 && S.open-diff-kind != 0: od := HorizontalLayout {
                         padding-top: 6px;
                         spacing: 6px;
                         property <color> fg: S.open-diff-kind == 1 ? Tok.green-text : Tok.amber-deep;
@@ -469,6 +474,7 @@ component Banner inherits Rectangle {
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
                 : kind == 10 ? (!S.bk-ever ? @tr("There is no backup yet. Billing carries on. Please tell the owner.") : S.bk-days >= 2 ? @tr("No backup for {} days. Billing carries on. Please tell the owner.", S.bk-days) : @tr("The daily backup did not work. Billing carries on. Please tell the owner."))
+                : kind == 11 ? @tr("This PC was taken out of the shop: no new bills. Not sent: {}. Do not delete anything. Call bookledger support.", S.taken-left)
                 : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
                 : @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once.");
         }

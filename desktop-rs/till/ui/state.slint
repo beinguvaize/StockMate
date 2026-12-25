@@ -75,7 +75,8 @@ export global S {
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
     // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop),
     // 9 signed out, 10 no daily backup
-    in property <int> banner;
+    in property <int> banner;              // 11 taken out of the shop
+    in property <string> taken-left;       // ... and so many entries are only on this PC
     in property <int> banner-days;
     in property <int> banner-plan;
     in property <int> banner-day;
@@ -98,6 +99,11 @@ export global S {
     in property <bool> si-dead;            // setting up, and the network part did not start
     in property <bool> si-linked;          // ... after the first step: the PINs wait for it
     in property <bool> si-refused;     // linking refused (another shop, series ...)
+    // taking this PC out of the shop (screen 10): 0 for the sign-in, 1 asking, 2 not known yet,
+    // 3 the same and nobody is signed in, 4 the network part did not start, 5 it is out
+    in property <int> to-page;
+    in property <int> to-why;          // why it was not done, see takeout.slint
+    in property <string> to-words;     // the server's or the OS's words
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
     // printing: a printer is set (the pay button says "Save and print"); why the last
@@ -608,6 +614,7 @@ export global Words {
         if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
         if (code == 95) { return @tr("That came from a barcode scanner. Type the PIN on the keyboard."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
+        if (code == 96) { return arg == "0" ? @tr("This PC was taken out of the shop, so no new bills can be made on it. Call bookledger support.") : @tr("This PC was taken out of the shop, so no new bills can be made on it. Entries that are only on this PC: {}. Do not delete anything. Call bookledger support.", arg); }
         if (code == 91) { return @tr("It is sent to the server again."); }
         return "";
     }

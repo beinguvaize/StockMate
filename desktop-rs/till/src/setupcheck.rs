@@ -3,7 +3,7 @@
 //! And a look at each step in every size.
 
 use crate::app::setup::Step;
-use crate::app::{NetView, Till};
+use crate::app::{takeout, NetView, Till};
 use crate::autobackup::{Plan, DEFAULT_AT};
 use crate::backups::{BackupView, Backups};
 use crate::clock::{Clock, FixedClock, Stamp};
@@ -12,9 +12,10 @@ use crate::fitcheck::{on_the_border, pixels, SIZES};
 use crate::mock::{Mock, EMAIL, PASSWORD};
 use crate::money::{GST, INR};
 use crate::secure::open_till_store;
-use crate::store::MemoryStore;
-use crate::sync::{Phase, SignInNo};
+use crate::store::{MemoryStore, Shift};
+use crate::sync::{NotOut, Phase, SignInNo, TakeOut};
 use crate::synccheck::{fast_knobs, key_source, test_spec};
+use bookledger_store::removal::{self, Removal};
 use bookledger_store::staff::{take_list, OnlineSignIn, Person};
 use slint::platform::Key as SK;
 use slint::Model;
@@ -30,6 +31,7 @@ const ANIL: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
 pub fn run(shots: Option<&Path>, check: Check) {
     flow(check);
+    out_again(check);
     looks(shots, check);
 }
 
@@ -92,7 +94,10 @@ impl Run {
         if let Some(h) = &self.d.h.sync {
             h.shutdown(Duration::from_secs(10));
         }
-        self.backups.stop(Duration::from_secs(20))
+        let ended = self.backups.stop(Duration::from_secs(20));
+        // as main.rs: Windows keeps a file that is open
+        self.d.h.till.borrow_mut().close_data();
+        ended
     }
 }
 
@@ -109,7 +114,12 @@ fn flow(check: Check) {
     let open = || Run::open(&dir, &usb, &m.url);
     // a job that is still being written is a .part
     let printed = || std::fs::read_dir(&paper).map_or(0, |d| d.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "bin")).count());
-    // that many, and once nothing waits for the printer any more, still that many
+    // that many, and once nothing waits for the printer any more, still that many; a job done twice
+    // writes the same file again, so the printer's own counts are asked too: (test, jobs on paper, drawer)
+    let counts = |r: &Run| {
+        let st = r.d.h.till.borrow().spool.status();
+        (st.tested, st.printed, st.kicked)
+    };
     let exactly = |r: &Run, n: usize| r.until(|_| printed() >= n) && r.until(|r| r.d.h.till.borrow().spool.status().pending == 0) && printed() == n;
 
     let r = open();
@@ -169,9 +179,9 @@ fn flow(check: Check) {
     r.d.s().invoke_pick("pf-field".into(), 4);
     r.d.typ(&paper.to_string_lossy());
     r.d.key(SK::F5);
-    check("F5 prints a test", exactly(&r, 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
+    check("F5 prints a test", exactly(&r, 1) && counts(&r) == (1, 1, 0), format!("{} {:?} msg={}", printed(), counts(&r), r.d.s().get_msg()));
     r.d.key(SK::F6);
-    check("F6 opens the drawer", exactly(&r, 2), format!("{}", printed()));
+    check("F6 opens the drawer", exactly(&r, 2) && counts(&r) == (1, 1, 1), format!("{} {:?}", printed(), counts(&r)));
     let on = r.until(|r| {
         if r.at().0 == 4 {
             r.d.key(SK::F10);
@@ -217,6 +227,75 @@ fn flow(check: Check) {
     r.until(|r| r.d.h.till.borrow().net.as_ref().is_some_and(|n| n.linked));
     check("the setup is over for good", r.at() == (0, 0), format!("{:?}", r.at()));
     check("the backup thread ends with the till", r.close(), String::new());
+    drop(m);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Linked to the wrong shop: out again with F9, once with the till killed before the server was asked,
+/// and then a new link from the start.
+fn out_again(check: Check) {
+    let base = std::env::temp_dir().join(format!("bookledger-till-takeout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, usb) = (base.join("till"), base.join("USB"));
+    std::fs::create_dir_all(&usb).expect("folder");
+    let m = Mock::start(10);
+    m.seed_catalogue(5);
+    m.seed_people(&[(OWNER, "Meera", "OWNER")]);
+    // as main.rs
+    let open = || {
+        let begun = removal::read(&dir).is_some();
+        let r = Run::open(&dir, &usb, &m.url);
+        if begun {
+            r.d.h.till.borrow_mut().resume_take_out();
+            r.d.h.after();
+        }
+        r
+    };
+    let secrets = || test_spec(&dir, &m.url, fast_knobs()).expect("settings").secrets;
+    let end = || takeout::finish(&dir, &key_source(&dir), &secrets(), 1_798_000_000);
+    let here = |r: &Run| r.at() == (2, 8) && r.d.s().get_su_items() && r.d.s().get_su_people();
+    let page = |r: &Run| (r.at(), r.d.s().get_to_page(), r.d.s().get_to_why());
+
+    let r = open();
+    r.until(|r| r.at() == (1, 5));
+    r.sign_in();
+    r.until(here);
+    r.d.key(SK::F9);
+    check("F9 on the page with the shop's name: the page to take this PC out", page(&r) == ((2, 10), 0, 0), format!("{:?}", page(&r)));
+    r.d.key(SK::Escape);
+    check("Esc: back", here(&r), format!("{:?}", page(&r)));
+    r.d.key(SK::F9);
+    r.d.typ(EMAIL);
+    r.d.key(SK::Return);
+    r.d.typ("wrong");
+    r.d.key(SK::Return);
+    check("a wrong password changes nothing", r.until(|r| page(r) == ((2, 10), 0, 1)) && removal::read(&dir).is_none(), format!("{:?}", page(&r)));
+    r.close();
+
+    removal::write(&dir, Removal::Begun).expect("the file");
+    m.with(|s| s.unregister_busy());
+    let r = open();
+    check("killed after it began: no way past it", page(&r) == ((2, 10), 2, 0), format!("{:?}", page(&r)));
+    for k in [SK::Escape, SK::F1, SK::F10, SK::Return] {
+        r.d.key(k);
+    }
+    check("not with a key either", r.at() == (2, 10), format!("{:?}", page(&r)));
+    check("until the server says that nothing has changed", r.until(|r| page(r) == ((2, 10), 0, 5)), format!("{:?} {}", page(&r), r.d.s().get_to_words()));
+    r.d.key(SK::Escape);
+    check("then the setup is where it was", r.until(here), format!("{:?}", page(&r)));
+    r.d.key(SK::F9);
+    m.with(|s| s.lose_unregister = 2);
+    r.sign_in();
+    check("the owner signs in, two answers are lost, and it is out", r.until(|r| page(r) == ((2, 10), 5, 0)), format!("{:?} {}", page(&r), r.d.s().get_to_words()));
+    r.close();
+    check("the data are gone", end() == Ok(true) && !dir.join("till.db").exists() && removal::read(&dir).is_none(), format!("{:?}", end()));
+
+    let r = open();
+    check("and it begins as new", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
+    r.sign_in();
+    let prefix = |r: &Run| r.d.h.till.borrow().store.peek_bill_number(&r.d.clock.now());
+    check("it can be linked again, with bill numbers of its own", r.until(here) && prefix(&r).starts_with("C2/"), format!("{:?} {}", r.at(), prefix(&r)));
+    r.close();
     drop(m);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -275,6 +354,26 @@ fn looks(shots: Option<&Path>, check: Check) {
     net(&d, NetView { people: 2, pulls: 1, ..linked.clone() });
     d.h.till.borrow_mut().store.save_local_setting("shop_name", "Sample Provision Store & Coffee Works, Market Road, Perinthalmanna").expect("setting");
     look(&mut d, "05-data-here");
+    d.key(SK::F9);
+    d.typ("owner@example.com");
+    look(&mut d, "17-take-out");
+    let no = |w: NotOut| NetView { people: 2, pulls: 1, take_out: TakeOut::No(w), ..linked.clone() };
+    let refused = "sign-in refused: HTTP 400: Invalid login credentials".to_string();
+    for (name, w) in [("sign-in", NotOut::SignIn(refused)), ("other-shop", NotOut::OtherShop), ("not-owner", NotOut::NotOwner), ("has-entries", NotOut::HasEntries), ("ask-again", NotOut::AskAgain),
+        ("no-contact", NotOut::NoContact("no connection to the server: connection refused (os error 61)".into())), ("other", NotOut::Other("device_unknown".into()))] {
+        net(&d, no(w));
+        look(&mut d, &format!("17-take-out-no-{name}"));
+    }
+    let going = |t: TakeOut, phase: Phase| NetView { people: 2, pulls: 1, take_out: t, phase, ..linked.clone() };
+    let lost = || TakeOut::Waiting("no answer from the server: operation timed out".into());
+    for (name, v) in [("asking", going(TakeOut::Asking, Phase::Linked)), ("waiting", going(lost(), Phase::Linked)), ("signed-out", going(lost(), Phase::SignedOut)),
+        ("no-network-part", NetView { error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..going(TakeOut::None, Phase::Failed) }), ("out", going(TakeOut::Out, Phase::Linked))] {
+        net(&d, v);
+        look(&mut d, &format!("18-take-out-{name}"));
+    }
+    net(&d, no(NotOut::AskAgain));
+    d.key(SK::Escape);
+    net(&d, NetView { people: 2, pulls: 1, ..linked.clone() });
     d.key(SK::F10);
     look(&mut d, "05-pins");
     d.key(SK::F10);
@@ -343,6 +442,47 @@ fn looks(shots: Option<&Path>, check: Check) {
     }
     net(&d, NetView { phase: Phase::Failed, error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..Default::default() });
     look(&mut d, "16-pins-no-network-part");
+    // taken out of the shop although something was made here
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.store.save_local_setting(removal::TAKEN_OUT, "1").expect("setting");
+        t.store.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: Stamp::civil(2026, 12, 24, 10, 0, 330), opening_cash: 0, count_skipped: true }).expect("shift");
+        (t.setup, t.screen) = (None, crate::app::Screen::Billing);
+    }
+    net(&d, linked.clone());
+    look(&mut d, "19-taken-out-billing");
+    check("taken out with a shift open: said on the billing page", d.s().get_banner() == 11, d.s().get_banner().to_string());
+    // pages that were open when it was noticed
+    let out = |d: &Driver, v: &str| d.h.till.borrow_mut().store.save_local_setting(removal::TAKEN_OUT, v).expect("setting");
+    out(&d, "");
+    d.typ("sugar 1");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Delete);
+    out(&d, "1");
+    d.key(SK::Return);
+    look(&mut d, "19-taken-out-void");
+    let said = (d.s().get_dialog(), d.s().get_msg());
+    check("a bill that is being cancelled stays", said == (8, 96), format!("{said:?}"));
+    out(&d, "");
+    d.key(SK::Escape);
+    d.key(SK::Return);
+    d.typ("1");
+    d.key(SK::Return);
+    out(&d, "1");
+    d.key(SK::Return);
+    look(&mut d, "19-taken-out-return");
+    let said = (d.s().get_dialog(), d.s().get_msg());
+    check("a return that is being paid out is not", said == (12, 96), format!("{said:?}"));
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+    d.h.till.borrow_mut().screen = crate::app::Screen::OpenShift;
+    d.key(SK::Return);
+    look(&mut d, "19-taken-out-open-shift");
+    let said = (d.s().get_screen(), d.s().get_msg());
+    check("and no new shift, with the reason", said.1 == 96, format!("{said:?}"));
     check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
 }
 

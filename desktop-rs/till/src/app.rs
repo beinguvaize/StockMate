@@ -22,6 +22,8 @@ use std::rc::Rc;
 pub mod people;
 #[path = "setup.rs"]
 pub mod setup;
+#[path = "takeout.rs"]
+pub mod takeout;
 #[path = "synccentre.rs"]
 pub mod synccentre;
 use people::StaffUi;
@@ -67,6 +69,8 @@ pub enum Screen {
     People = 7,
     /// A step of the first start that has no screen of its own (`setup`).
     Setup = 8,
+    /// This PC is taken out of the shop (`takeout`).
+    TakeOut = 10,
     /// What waits for the server, what it refused (Ctrl+Shift+S, or the words at the top).
     SyncCentre = 9,
 }
@@ -255,6 +259,8 @@ pub enum Msg {
     OwnersDrive = 92,
     /// One refused entry goes to the server again.
     RetryOne = 91,
+    /// The server has taken this PC out of the shop. arg = entries that it does not have.
+    TakenOut = 96,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -440,6 +446,8 @@ pub enum Banner {
     SignedOut = 9,
     /// The daily backup could not be made (`backups::alarm`). Billing carries on.
     Backup = 10,
+    /// The server has taken this PC out of the shop although it made something: new bills stopped
+    TakenOut = 11,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -497,6 +505,7 @@ pub struct NetView {
     pub pulls: u64,
     /// Why they, or the people, could not be read.
     pub read_problem: String,
+    pub take_out: crate::sync::TakeOut,
     /// The sending stands still for a reason that trying again does not put right.
     pub stopped: String,
     /// When it tries again by itself. None: nothing failed.
@@ -657,6 +666,14 @@ pub struct Till {
     pub si_field: usize,
     /// Typed sign-in for the UI to hand to the sync thread (taken once).
     pub si_submit: Option<(String, String)>,
+    /// As `si_submit`, to take this PC out of the shop.
+    pub to_submit: Option<(String, String)>,
+    /// From then until the server has said that this PC is still in the shop. No bill is made.
+    pub taking_out: bool,
+    /// Why it was not done is from the last time this page was open: not shown again.
+    no_seen: bool,
+    /// The program ends (taken once by the UI).
+    pub quit: bool,
     /// The password is asked for a PIN only: the till is signed in and stays so.
     pub si_confirm: bool,
     /// The owner asked for refused items to be sent again (taken once by the UI).
@@ -810,6 +827,10 @@ impl Till {
             si_password: String::new(),
             si_field: 0,
             si_submit: None,
+            to_submit: None,
+            taking_out: false,
+            no_seen: false,
+            quit: false,
             si_confirm: false,
             retry_refused: false,
             retry_one: None,
@@ -1014,7 +1035,9 @@ impl Till {
         let signed_out = net.is_some_and(|n| n.linked && n.phase.needs_sign_in());
         let sending = net.and_then(|n| n.sending).is_some();
         let offline = net.map(|n| !n.online).unwrap_or(false);
-        let banner = if behind > CLOCK_STOP_SECS {
+        let banner = if self.taken_out().is_some() {
+            Banner::TakenOut
+        } else if behind > CLOCK_STOP_SECS {
             Banner::ClockStop
         } else if days >= oc.plan_days {
             Banner::HardStop
@@ -1044,6 +1067,7 @@ impl Till {
     pub fn bill_stop(&self) -> Option<(Msg, String)> {
         let v = self.offline_view();
         match v.banner {
+            Banner::TakenOut => Some((Msg::TakenOut, self.taken_out().unwrap_or(0).to_string())),
             Banner::ClockStop => Some((Msg::ClockBehind, String::new())),
             Banner::HardStop => Some((Msg::OfflineTooLong, v.days.to_string())),
             _ => None,
@@ -1144,13 +1168,16 @@ impl Till {
             self.leave_if_gone();
         }
         let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
-        if v.phase == Phase::Failed && !was_failed && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
+        if v.phase == Phase::Failed && !was_failed && self.screen != Screen::TakeOut && !(self.setup.is_some() && self.screen == Screen::ShopSignIn) {
             // the network thread could not start: say why (bills still save on this PC). In the
             // setup the page for the password says it itself
             self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
         }
         let seen = v.signed_in.clone();
         self.net = Some(v);
+        if self.follow_take_out() {
+            return;
+        }
         self.follow_sign_in(seen);
         self.follow_setup();
     }
@@ -1171,6 +1198,23 @@ impl Till {
         if busy || self.sign_in_dead() {
             return;
         }
+        match k {
+            // Linked before: back to billing (bills keep waiting).
+            Key::Esc if self.setup.is_some() => {}
+            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
+                self.leave_shop_sign_in();
+            }
+            k => {
+                if let Some(who) = self.type_sign_in(k, m) {
+                    self.si_submit = Some(who);
+                }
+            }
+        }
+    }
+
+    /// A key in the boxes for an email and a password. Both, when they are sent: once, and the
+    /// password is not kept here.
+    fn type_sign_in(&mut self, k: Key, m: Mods) -> Option<(String, String)> {
         match k {
             Key::Tab | Key::BackTab | Key::Up | Key::Down => self.si_field = 1 - self.si_field.min(1),
             Key::Backspace => {
@@ -1194,17 +1238,12 @@ impl Till {
                     self.si_field = 1;
                 } else if !self.si_email.trim().is_empty() && !self.si_password.is_empty() {
                     self.clear_msg();
-                    // handed to the sync thread once; this copy is cleared now
-                    self.si_submit = Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
+                    return Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
                 }
-            }
-            // Linked before: back to billing (bills keep waiting).
-            Key::Esc if self.setup.is_some() => {}
-            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
-                self.leave_shop_sign_in();
             }
             _ => {}
         }
+        None
     }
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
@@ -1320,6 +1359,10 @@ impl Till {
             }
             Screen::Setup => {
                 self.key_setup(k, m);
+                true
+            }
+            Screen::TakeOut => {
+                self.key_take_out(k, m);
                 true
             }
             Screen::SyncCentre => {
@@ -1507,6 +1550,9 @@ impl Till {
     }
 
     fn start_shift(&mut self, skipped: bool) {
+        if self.stopped_taken_out() {
+            return;
+        }
         let opening = if skipped { 0 } else { self.opening_total() };
         let cashier_id = self.cashier.as_ref().map(|c| c.id).unwrap_or(0);
         let now = self.clock.now();
@@ -2338,6 +2384,9 @@ impl Till {
                         self.set_msg(Msg::NameNeeded, "");
                         return;
                     }
+                    if self.stopped_taken_out() {
+                        return;
+                    }
                     let now = self.clock.now();
                     match self.store.add_customer(&self.qa[0], &self.qa[1], &self.qa[2], now) {
                         Ok(c) => self.use_customer(Some(c.id)),
@@ -2525,7 +2574,7 @@ impl Till {
             "cashier" => self.pick_cashier(i),
             "user" | "menu" | "switch" | "pin-field" | "person" | "person-set" | "person-del" => self.pick_person(what, i),
             "sync" | "sync-row" | "sync-again" => self.pick_centre(what, i),
-            "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
+            "si-field" if matches!(self.screen, Screen::ShopSignIn | Screen::TakeOut) => self.si_field = i.min(1),
             "count" => {
                 if i < self.counts.len() {
                     self.count_sel = i;
@@ -2721,6 +2770,10 @@ impl Till {
             self.set_msg(Msg::AlreadyVoid, "");
             return;
         }
+        if self.taken_out().is_some() {
+            self.stopped_taken_out();
+            return;
+        }
         if b.send != SendState::Waiting {
             self.set_msg(Msg::VoidNeedsInternet, "");
             return;
@@ -2778,6 +2831,10 @@ impl Till {
 
     fn do_void(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        // the page was open already
+        if self.stopped_taken_out() {
+            return;
+        }
         let pin = self.v_pin.clone();
         let Some(sup) = self.approval(&pin) else {
             self.v_pin.clear();
@@ -2810,6 +2867,9 @@ impl Till {
     /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
     fn open_return(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        if self.stopped_taken_out() {
+            return;
+        }
         if b.voided {
             self.set_msg(Msg::BillIsVoid, "");
             return;
@@ -3023,6 +3083,10 @@ impl Till {
 
     fn do_return(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
+        // the page was open already: no money goes out
+        if self.stopped_taken_out() {
+            return;
+        }
         let now = self.clock.now();
         let qty = self.r_values();
         match self.store.save_return(now, &b.id, &qty, self.r_method) {

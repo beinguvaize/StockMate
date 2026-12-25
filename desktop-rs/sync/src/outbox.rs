@@ -141,7 +141,7 @@ mod tests {
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at(), opening_cash: 0, count_skipped: false }).unwrap();
         let p = s.search_products("sugar 1", 1).0.remove(0);
         let l = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
-        let mut sell = |s: &mut crate::store::SqlStore| {
+        let sell = |s: &mut crate::store::SqlStore| {
             let b = Bill { lines: vec![l.clone()], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
             s.save_bill(at(), b, vec![(Method::Cash, 4_600)], 0).unwrap()
         };
