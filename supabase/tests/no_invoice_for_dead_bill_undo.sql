@@ -1,10 +1,10 @@
--- Undo of 20270282_void_or_gst_invoice.sql: both bodies as they were, exactly. Before the undo of 20270279
--- (one_invoice_per_bill_undo.sql) and of 20270274. Run twice, the second run changes nothing.
+-- Undo of 20270282_no_invoice_for_dead_bill.sql: the body as it was, exactly. Before the undo of 20270279.
+-- Run twice, the second run changes nothing.
 SET LOCAL lock_timeout = '10s';
 
 DO $patch$
 DECLARE
-  v_mark text := 'void_or_gst_invoice (20270282)';
+  v_mark text := 'no_invoice_for_dead_bill (20270282)';
   r      record;
   v_oid  oid;
   v_n    int;
@@ -12,10 +12,13 @@ DECLARE
   v_code text;
   v_meta text;
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND position('void_waits_for_invoice (20270283)' IN prosrc) > 0) THEN
+    RAISE EXCEPTION '20270283 is still in: undo it first; nothing changed';
+  END IF;
   FOR r IN SELECT * FROM (VALUES
     ('convert_sale_to_invoice', '5f6115b4637598b4d61f3a24264ccc75 090174a441a52f047715afcdc9966a23 10b6dae02b7b5b31bfd68dc06abeaeff',
 $was$  IF NOT FOUND THEN RAISE EXCEPTION 'Sale % not found for tenant %', p_sale_id, v_tenant_id; END IF;
-  -- void_or_gst_invoice (20270282): read with the bill held, so a void or a delete that was running
+  -- no_invoice_for_dead_bill (20270282): read with the bill held, so a void or a delete that was running
   -- has finished. No number is taken.
   IF v_sale.deleted_at IS NOT NULL THEN
     RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'BILL_IS_DELETED',
@@ -27,26 +30,6 @@ $was$  IF NOT FOUND THEN RAISE EXCEPTION 'Sale % not found for tenant %', p_sale
   END IF;
 $was$,
 $new$  IF NOT FOUND THEN RAISE EXCEPTION 'Sale % not found for tenant %', p_sale_id, v_tenant_id; END IF;
-$new$),
-    ('void_sale', '3bb1791e7cd0120fd2e208db548541c1 0ac92deb20f1a472ee283d070ee89d7e e8827d2380318b3a57ba18aae18f429f',
-$was$  SELECT * INTO v_sale FROM public.sales WHERE id = v_sale.id FOR NO KEY UPDATE;
-  IF v_sale.voided_at IS NOT NULL THEN RETURN; END IF;
-  -- void_or_gst_invoice (20270282): asked with the bill held, so an invoice that was being made for it
-  -- is seen. The automatic invoice 'INV-' || bill is not one: it is cancelled with the bill.
-  DECLARE v_no text; BEGIN
-    SELECT COALESCE(i.invoice_number, i.id) INTO v_no FROM public.invoices i
-     WHERE i.tenant_id = v_sale.tenant_id AND i.deleted_at IS NULL
-       AND (i.sale_id = v_sale.id OR i.id = v_sale.invoice_id) AND i.id <> 'INV-' || v_sale.id
-       AND upper(COALESCE(i.status, '')) NOT IN ('CANCELLED', 'VOID', 'VOIDED')
-     ORDER BY i.created_at NULLS LAST, i.id LIMIT 1;
-    IF v_no IS NOT NULL THEN
-      RAISE EXCEPTION USING ERRCODE = 'P0001', HINT = 'BILL_IS_GST_INVOICE',
-        MESSAGE = format('This bill has GST invoice %s. Cancel the invoice first, then the bill can be voided.', v_no);
-    END IF;
-  END;
-$was$,
-$new$  SELECT * INTO v_sale FROM public.sales WHERE id = v_sale.id FOR NO KEY UPDATE;
-  IF v_sale.voided_at IS NOT NULL THEN RETURN; END IF;
 $new$)) x(fn, bodies, was, new)
   LOOP
     SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = r.fn;
