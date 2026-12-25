@@ -13,7 +13,7 @@ vi.mock('../../../lib/clientRefundApi', async (real) => ({
   ...(await real()),
   readCanRefund: async () => true,
   readReturnRefunds: async () => ({ rows: [] }),
-  readRefundOfReturn: async () => ({ refund: srv.refund }),
+  readRefundOfReturn: async () => (srv.hangs ? new Promise(() => {}) : { refund: srv.refund }),
   readReturnValue: async () => (srv.hangs ? new Promise(() => {}) : srv.fails ? { error: new Error('no answer') } : { value: srv.value }),
 }));
 vi.mock('../../../lib/rustcore/probe', () => ({ runReturnCheck: () => {} }));
@@ -47,6 +47,7 @@ const save = async (payload, wait = true) => {
   await act(async () => seen.flow.openReturn({ id: 'S1', items: [] }));
   await act(async () => { const done = seen.flow.submit({ items: [], total_amount: 1000, date: '2026-12-25', ...payload }); if (wait) await done; });
 };
+const toast = () => seen.flow.overlays.props.children.find((c) => c?.props?.toast).props;
 const toastText = () => JSON.stringify(seen.flow.overlays.props.children.map((c) => c?.props?.toast?.text ?? ''));
 
 describe('a return booked at another value than the form showed', () => {
@@ -58,6 +59,8 @@ describe('a return booked at another value than the form showed', () => {
     srv.refund = { id: 'RFD-1', amount: 900, method: 'CASH' };
     await save({ refund_method: 'CASH' });
     expect(toastText()).toContain('₹900 in cash');
+    expect(toast().toast.title).toBe('Return done.');
+    expect(toast().onPrint).toBeTypeOf('function');
     expect(notes).toEqual([['info', 'The return was booked at ₹900, not the ₹1,000 on the form.']]);
   });
   it('the same value: nothing more is said', async () => {
@@ -81,11 +84,12 @@ describe('a return booked at another value than the form showed', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
       expect(notes[1][1]).toContain('could not be read back');
       await save({ refund_method: 'CASH' }, false);
-      expect(toastText()).toContain('₹1,000 in cash');
-      const slip = () => seen.flow.overlays.props.children.find((c) => c?.props?.toast).props.onPrint;
-      expect(slip()).toBeNull();
+      // No figure before the server's is read.
+      expect(toast().toast).toMatchObject({ title: 'Return saved.', text: '' });
+      expect(toast().onPrint).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
-      expect(slip()).toBeTypeOf('function');
+      expect(toast().toast).toMatchObject({ title: 'Return saved.', text: 'On the form: ₹1,000 in cash to the customer. The amount booked could not be read back.' });
+      expect(toast().onPrint).toBeNull();
     } finally { vi.useRealTimers(); }
   });
 });

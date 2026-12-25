@@ -5,7 +5,7 @@ import { supabase, restRpc } from '../../../lib/supabase';
 import {
   readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, deleteClientRefund, paidBackByReturn,
 } from '../../../lib/clientRefundApi';
-import { refundFailure, refundIdForReturn, refundToastText, returnValueNote, owingBillNames } from '../../../lib/clientRefund';
+import { refundFailure, refundToastText, returnValueNote, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
 import { returnClientOf } from '../../../lib/returnClient';
 import { runReturnCheck } from '../../../lib/rustcore/probe';
@@ -96,24 +96,22 @@ export default function useReturnRefunds({
     const walkIn = !payload.client_id;
     const gaveBack = walkIn || payload.refund_amount > 0;
     const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
-    const done = (r, slip) => ({
-      id, title: 'Return done.', text: refundToastText({ amount: r.amount, method: r.method, name }, cur),
-      refund: slip ? r : null, name: walkIn ? '' : name, sale,
-    });
-    const local = {
-      id: refundIdForReturn(id), amount: walkIn ? payload.total_amount : payload.refund_amount,
-      method: payload.refund_method || 'CASH', date: payload.date, client_id: payload.client_id || null,
-      return_id: id, created_at: new Date().toISOString(),
-    };
-    // Saved: said at once. What the server booked is read after it, for a few seconds at most.
-    if (gaveBack) setToast(done(local, false)); else addNotification('Return processed, stock restored.', 'success');
+    const toastOf = (title, text = '', refund = null) => ({ id, title, text, refund, name: walkIn ? '' : name, sale });
+    // Saved: said at once, with no amount: what the server booked is read after it, for a few seconds at most.
+    if (gaveBack) setToast(toastOf('Return saved.')); else addNotification('Return processed, stock restored.', 'success');
     const [booked, back] = await Promise.all([
       withinSeconds(readReturnValue({ tenantId, returnId: id })),
       gaveBack ? withinSeconds(readRefundOfReturn({ tenantId, returnId: id })) : {},
     ]);
     if (booked.error) console.error('[returns] the booked value could not be read:', booked.error);
-    // The slip has the refund as booked; the form's figures stand in when it cannot be read.
-    if (gaveBack) setToast((t) => (t?.id === id ? done(back.refund || local, true) : t));
+    // The refund as booked, with its slip. Not read: the form's amount, called that, and no slip.
+    if (back.error) console.error('[returns] the money paid back could not be read:', back.error);
+    if (gaveBack) {
+      const said = (refund) => refundToastText({ amount: refund.amount, method: refund.method, name }, cur);
+      const onForm = { amount: walkIn ? payload.total_amount : payload.refund_amount, method: payload.refund_method || 'CASH' };
+      setToast((t) => (t?.id !== id ? t : back.refund ? toastOf('Return done.', said(back.refund), back.refund)
+        : toastOf('Return saved.', `On the form: ${said(onForm)} The amount booked could not be read back.`)));
+    }
     // The server works the value out itself: one that is not the form's is said.
     const note = returnValueNote(payload.total_amount, booked.value, cur);
     if (note) addNotification(note, 'info', 12000);
