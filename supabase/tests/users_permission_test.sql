@@ -41,7 +41,7 @@ BEGIN
   passed := passed + 1;
 
   INSERT INTO public.tenants (id, name, slug, plan) VALUES
-    (t1, 'Users perm test', 'users-perm-test-' || left(t1::text, 8), 'PRO'),
+    (t1, 'Users perm test', 'users-perm-test-' || left(t1::text, 8), 'ENTERPRISE'),  -- six logins: more than Pro allows
     (t2, 'Users perm other', 'users-perm-other-' || left(t2::text, 8), 'PRO');
 
   INSERT INTO public.users (id, name, email, roles, status, permissions, tenant_id) VALUES
