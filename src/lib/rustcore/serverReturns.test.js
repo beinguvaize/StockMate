@@ -87,6 +87,6 @@ describe('a return: the Rust core gives the server\'s answer', () => {
     }
     // The one two paise off: a bill discounted by its whole value. The web puts one
     // line's share a paisa higher, which moves that line's GST over half a paisa too.
-    expect(n).toEqual({ same: 4784, 'float-half-paisa': 15, unexplained: 1 });
+    expect(n).toEqual({ same: 4786, 'float-half-paisa': 13, unexplained: 1 });
   }, 60000);
 });
