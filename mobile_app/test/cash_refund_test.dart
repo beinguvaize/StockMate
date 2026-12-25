@@ -629,6 +629,27 @@ void main() {
       expect(find.text('This login cannot pay money back.'), findsOneWidget);
     });
 
+    testWidgets('a free line stays free: no price is made up for it', (t) async {
+      await pump(t,
+          invoice: Invoice(
+            id: 'SAL-S1',
+            clientId: 'C1',
+            clientName: 'Test Client',
+            invoiceDate: _today(),
+            grandTotal: 1000,
+            paidAmount: 1000,
+            paymentMethod: 'CASH',
+            saleId: 'SAL-S1',
+            items: const [
+              {'id': 'P1', 'name': 'Rice 5kg', 'quantity': 2, 'rate': 500, 'taxRate': 0},
+              {'id': 'P2', 'name': 'Oil 1L', 'quantity': 3, 'rate': 0, 'taxRate': 0},
+            ],
+          ));
+      await pickTwo(t);
+      expect(find.textContaining('₹500'), findsWidgets);
+      expect(find.textContaining('₹700'), findsNothing); // 500 + 1000 / 5 units
+    });
+
     testWidgets('bill still being saved: nothing is sent, says so', (t) async {
       api.limit = (v) => v ?? 0;
       await pump(t, sync: _FakeSync(kBillStillSavingText));

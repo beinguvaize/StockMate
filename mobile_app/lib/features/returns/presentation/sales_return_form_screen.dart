@@ -48,6 +48,9 @@ class _ParsedItem {
   });
 }
 
+double _priceOf(Map<String, dynamic> m) =>
+    double.tryParse('${m['rate'] ?? m['price'] ?? m['unit_price'] ?? m['unitPrice'] ?? m['sellingPrice']}') ?? 0;
+
 List<_ParsedItem> _parseItems(Invoice invoice) {
   final raw = invoice.items;
   if (raw == null || raw.isEmpty) return [];
@@ -60,6 +63,9 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
             (m['quantity'] ?? m['qty'])?.toString() ?? '1') ??
         1;
   }
+
+  // A line without a price on a bill that has prices was free: it stays free.
+  final priced = raw.any((item) => _priceOf(item as Map<String, dynamic>? ?? {}) > 0);
 
   return raw.map((item) {
     final m = item as Map<String, dynamic>? ?? {};
@@ -74,19 +80,10 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
 
     final itemUnit = m['unit']?.toString();
 
-    double rate = double.tryParse(
-          (m['rate'] ??
-                  m['price'] ??
-                  m['unit_price'] ??
-                  m['unitPrice'] ??
-                  m['sellingPrice'])
-              ?.toString() ??
-              '0',
-        ) ??
-        0.0;
+    double rate = _priceOf(m);
 
-    // Proportional fallback when no rate is recorded.
-    if (rate == 0 && invoice.grandTotal > 0 && totalAllQty > 0) {
+    // The bill's average, when no line of it has a price recorded.
+    if (!priced && invoice.grandTotal > 0 && totalAllQty > 0) {
       rate = invoice.grandTotal * (itemQty / totalAllQty) / itemQty;
     }
 
@@ -318,8 +315,36 @@ class _SalesReturnFormScreenState
         setState(() => _bill = row);
         _scheduleLimit();
       }
+      if (mounted) await _loadKnown(saleId);
     } catch (e) {
       debugPrint('[return] could not read the bill for its refund rule: $e');
+    }
+  }
+
+  // The GST way the bill was made in, what was paid for its goods and what is
+  // back already. Null until read, and on a server that cannot say it yet: the
+  // preview then goes by the shop's setting today.
+  KnownBill? _known;
+
+  Future<void> _loadKnown(String saleId) async {
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (tenantId == null) return;
+    try {
+      final db = Supabase.instance.client;
+      final r = await Future.wait<dynamic>([
+        db.rpc('sale_gst_way', params: {'p_sale_id': saleId, 'p_tenant_id': tenantId}),
+        db
+            .from('sales_returns')
+            .select('items, total_amount')
+            .eq('tenant_id', tenantId)
+            .eq('sale_id', saleId)
+            .isFilter('deleted_at', null),
+      ]);
+      if (!mounted) return;
+      setState(() => _known = KnownBill.fromRows(r[0], r[1] as List));
+      _scheduleLimit();
+    } catch (e) {
+      debugPrint('[return] could not read how the bill was made: $e');
     }
   }
 
@@ -340,6 +365,7 @@ class _SalesReturnFormScreenState
             double.tryParse('${_bill?['discount'] ?? widget.invoice.discount}') ?? 0,
         flagged: _bill?['gst_after_discount'] == true,
         taxMode: _taxMode,
+        known: _known,
         lines: [
           for (int i = 0; i < _parsedItems.length; i++)
             if ((_returnQtys[i] ?? 0) > 0)
@@ -1194,13 +1220,13 @@ class _SalesReturnFormScreenState
             ? checkRefundAmount(_typedAmount, _limit!)
             : AmountCheck.empty)
         : AmountCheck.ok;
-    final String? paidBackLine = _walkIn && units > 0
+    final String? paidBackLine = _walkIn && units > 0 && _returnTotal > 0
         ? rupees(_returnTotal)
         : payNow && _typedAmount != null && _typedAmount! > 0
             ? rupees(_typedAmount!)
             : null;
     final slideOn = units > 0 && (!payNow || check == AmountCheck.ok);
-    final slideLabel = _walkIn && units > 0
+    final slideLabel = _walkIn && units > 0 && _returnTotal > 0
         ? 'Slide to return and pay ${rupees(_returnTotal)}'
         : payNow && !_limitFresh && units > 0
             ? 'Checking how much can go back'

@@ -18,6 +18,12 @@
 /// given all the same: the refund is units x rate less their part by value of
 /// it (20270294; the till's rule too). Any other bill keeps the old figure:
 /// units x rate. The web has the same function (src/lib/returnRefund.js).
+///
+/// Told what the server knows of the bill ([KnownBill]; 20270295), the bill's
+/// own GST way counts, not the shop's setting today, and a return that brings
+/// back the last of the bill closes on what was paid for its goods less the
+/// returns before it, so the parts add up to the bill. Only a rounding, up to
+/// a rupee: a larger difference is a wrong price and stays, as on the server.
 library;
 
 import 'package:mobile_app/core/utils/order_discount.dart';
@@ -29,6 +35,51 @@ String? _pidOf(Map<String, dynamic> it) =>
 
 double _rateOf(Map<String, dynamic> it) =>
     _num(it['rate'] ?? it['price'] ?? it['unitPrice'] ?? it['unit_price']);
+
+/// What the server knows of a bill before a return. [way]: the GST way it was
+/// made in; [paid]: what was paid for its goods, null when its lines do not
+/// explain its total; [back]: units already returned per product; [returned]:
+/// their value.
+class KnownBill {
+  final String way;
+  final double? paid;
+  final Map<String, double> back;
+  final double returned;
+  const KnownBill(this.way, this.paid, [this.back = const {}, this.returned = 0]);
+
+  /// From the row of sale_gst_way and the bill's live returns; null without a way.
+  static KnownBill? fromRows(dynamic bill, List<dynamic> returns) {
+    final row = bill is List ? (bill.isEmpty ? null : bill.first) : bill;
+    if (row is! Map || row['way'] == null) return null;
+    final back = <String, double>{};
+    var returned = 0.0;
+    for (final r in returns.cast<Map>()) {
+      returned += _num(r['total_amount']);
+      final items = r['items'];
+      for (final it in items is List ? items.cast<Map>() : const <Map>[]) {
+        final pid = '${it['id'] ?? it['productId'] ?? it['product_id'] ?? ''}';
+        back[pid] = (back[pid] ?? 0) + _num(it['quantity']);
+      }
+    }
+    return KnownBill('${row['way']}', row['paid'] == null ? null : _num(row['paid']), back, returned);
+  }
+}
+
+/// With [lines], is everything on the bill back?
+bool _allBack(List<dynamic> billItems, List<ReturnLine> lines, Map<String, double> back) {
+  final left = <String, double>{};
+  for (final it in billItems) {
+    final m = (it as Map).cast<String, dynamic>();
+    final pid = _pidOf(m);
+    if (pid == null) return false;
+    left[pid] = (left[pid] ?? 0) + _num(m['quantity'] ?? m['qty']);
+  }
+  back.forEach((pid, q) => left[pid] = (left[pid] ?? 0) - q);
+  for (final l in lines) {
+    left[l.id] = (left[l.id] ?? 0) - l.quantity;
+  }
+  return lines.isNotEmpty && left.isNotEmpty && left.values.every((q) => q <= 0.0005);
+}
 
 class ReturnLine {
   final String id;
@@ -83,7 +134,29 @@ double _withoutGst(List<dynamic> billItems, double billDiscount, double value) {
 
 /// [billItems] and [billDiscount] are the bill's; [flagged] its
 /// gst_after_discount. [lines]: what is going back (id, quantity, rate).
+/// With [known], by the bill's own way, and closing on what was paid.
 ReturnRefund returnRefund({
+  required List<dynamic> billItems,
+  required double billDiscount,
+  required bool flagged,
+  required List<({String id, double quantity, double rate, double taxRate})> lines,
+  String? taxMode,
+  KnownBill? known,
+}) {
+  final r = _refundOf(
+      billItems: billItems,
+      billDiscount: billDiscount,
+      flagged: flagged,
+      lines: lines,
+      taxMode: known?.way ?? taxMode);
+  final paid = known?.paid;
+  if (paid == null || !_allBack(billItems, r.lines, known!.back)) return r;
+  final left = roundPaisa(paid - known.returned);
+  final rest = left < 0 ? 0.0 : left;
+  return (r.total - rest).abs() <= 1 ? ReturnRefund(rest, r.gst, r.flagged, r.lines) : r;
+}
+
+ReturnRefund _refundOf({
   required List<dynamic> billItems,
   required double billDiscount,
   required bool flagged,
