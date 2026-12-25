@@ -623,7 +623,9 @@ const SalesPage = () => {
                   newId: () => generateRef('CLI'),
                   look: async (id) => {
                     try {
-                      const { data, error } = await supabase.from('clients').select('deleted_at').eq('id', id).maybeSingle();
+                      // Its own signal: never joins the last try's read, which may still be running (lib/requestShare).
+                      const { data, error } = await supabase.from('clients').select('deleted_at').eq('id', id)
+                        .abortSignal(new AbortController().signal).maybeSingle();
                       if (error) return 'unknown';
                       if (!data) return 'absent';
                       return data.deleted_at ? 'deleted' : 'listed';
