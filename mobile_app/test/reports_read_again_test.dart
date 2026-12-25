@@ -79,6 +79,7 @@ Future<void> _back(WidgetTester t) async {
 
 final _before = find.byKey(const Key('report-from-before'));
 final _again = find.byKey(const Key('report-read-again'));
+final _refreshing = find.byKey(const Key('report-refreshing'));
 
 void main() {
   setUpAll(() async {
@@ -175,6 +176,34 @@ void main() {
     }
   });
 
+  testWidgets('while it reads again a line says the figures are from before', (t) async {
+    Completer<List<Map<String, dynamic>>>? slow = Completer();
+    await _app(t, const SalesSummaryScreen(), overrides: [
+      reportSalesProvider.overrideWith((ref, p) => slow?.future ?? Future.value([_bill(350)])),
+    ]);
+    await _open(t);
+    expect(_refreshing, findsNothing); // a first read has no figures from before
+    slow.complete([_bill(100)]);
+    await _settle(t);
+    expect(_refreshing, findsNothing);
+    await _back(t);
+    slow = Completer();
+    await _open(t);
+    expect(find.textContaining('₹100'), findsWidgets);
+    expect(_refreshing, findsOneWidget);
+    slow.completeError('no answer');
+    await _settle(t);
+    expect([_refreshing.evaluate().length, _before.evaluate().length], [0, 1]);
+    slow = Completer();
+    await t.tap(_again);
+    await _settle(t);
+    expect([_refreshing.evaluate().length, _before.evaluate().length], [0, 1]); // its own button says Reading…
+    slow.complete([_bill(350)]);
+    await _settle(t);
+    expect(find.textContaining('₹350'), findsWidgets);
+    expect([_refreshing.evaluate().length, _before.evaluate().length], [0, 0]);
+  });
+
   testWidgets('two reads: the figures change together, and one failure keeps both', (t) async {
     var stock = 1;
     Completer<List<Map<String, dynamic>>>? slow;
@@ -192,6 +221,7 @@ void main() {
     await _settle(t);
     expect(find.textContaining('₹70'), findsNothing); // the bills are not in yet
     expect(find.textContaining('₹10'), findsWidgets);
+    expect(_refreshing, findsOneWidget);
     slow.completeError('no answer');
     await _settle(t);
     expect(find.textContaining('₹70'), findsNothing);

@@ -11,9 +11,9 @@ typedef ReportRead = AsyncValue<T> Function<T>(FutureProvider<T> read);
 /// after Sync now. A read that has never been asked, or is on its way, is not
 /// asked twice.
 ///
-/// The figures change together. Until every read is back the old ones stay, and
-/// when one fails they stay too, with a word that they are from before and a
-/// Try again. Give it a key per shop and period: another period is another
+/// The figures change together. Until every read is back the old ones stay, under
+/// a line that says so, and when one fails they stay too, with a word that they
+/// are from before and a Try again. Give it a key per shop and period: another period is another
 /// report.
 class ReportReads extends ConsumerStatefulWidget {
   final List<FutureProvider<Object?>> reads;
@@ -82,7 +82,8 @@ class _ReportReadsState extends ConsumerState<ReportReads> {
   Widget build(BuildContext context) {
     ref.listen(syncNowDoneProvider, (_, _) => _again());
     final now = [for (final p in widget.reads) ref.watch(p)];
-    if (!now.any((v) => v.isLoading)) {
+    final reading = now.any((v) => v.isLoading);
+    if (!reading) {
       _failed = now.any((v) => v.hasError);
       if (!_failed) _shown = [for (final v in now) v.value];
     }
@@ -91,8 +92,9 @@ class _ReportReadsState extends ConsumerState<ReportReads> {
       child: Column(
         children: [
           if (_failed && _shown != null)
-            _FromBefore(
-                reading: now.any((v) => v.isLoading), onRetry: _again),
+            _FromBefore(reading: reading, onRetry: _again)
+          else if (reading && _shown != null)
+            const _Refreshing(),
           Expanded(
             child: RefreshIndicator(
               color: Bl.amber,
@@ -112,6 +114,20 @@ class _Retry extends InheritedWidget {
 
   @override
   bool updateShouldNotify(_Retry old) => false;
+}
+
+/// The web's own words for it.
+class _Refreshing extends StatelessWidget {
+  const _Refreshing();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const Key('report-refreshing'),
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+        child: Text('Refreshing… the figures below are from before.',
+            style: Bl.inter(12.5, c: Bl.body, h: 1.4)),
+      );
 }
 
 class _FromBefore extends StatelessWidget {
