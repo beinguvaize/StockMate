@@ -259,6 +259,8 @@ pub enum Msg {
     OwnersDrive = 92,
     RefundFromTheWebApp = 97,
     RefundNotYet = 98,
+    /// The discount takes the whole bill, or by half a paisa more: see `open_pay`.
+    NothingToPay = 99,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -2082,6 +2084,12 @@ impl Till {
         }
         if let Some((m, a)) = self.bill_stop() {
             self.show_toast(Toast::Msg(m, a));
+            return;
+        }
+        // Said here: the payment panel has nothing to take, and Enter in it would do nothing. A total below
+        // zero (0.3 x 10.05 with 3.02 off) is refused by the server, with the goods gone.
+        if self.bill.totals().total <= 0 {
+            self.show_toast(Toast::Msg(Msg::NothingToPay, String::new()));
             return;
         }
         self.p_method = Method::Cash;
@@ -4014,6 +4022,36 @@ mod tests {
 
     fn alt(t: &mut Till, c: &str) {
         t.key(ch(c), Mods { alt: true, ..Default::default() });
+    }
+
+    /// Goods that end in half a paisa and a discount of the whole: a paisa below zero, which the server
+    /// refuses. It is not saved, and the cashier is told why; so is a bill of exactly zero.
+    #[test]
+    fn a_bill_that_comes_to_nothing_is_not_saved_and_says_why() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        for (qty, rate, discount, total) in [(300, 1_005, 302, -1), (MILLI, 1_000, 1_000, 0)] {
+            let line = &mut t.bill.lines[0];
+            (line.qty, line.rate, line.loose, line.tax_bp) = (qty, rate, true, 0);
+            t.bill.discount = discount;
+            assert_eq!(t.bill.totals().total, total);
+            let waiting = t.store.outbox_mark();
+            press(&mut t, Key::F(10));
+            assert_eq!(t.toast, Some(Toast::Msg(Msg::NothingToPay, String::new())), "{total}");
+            assert_eq!((&t.dialog, t.bill.lines.len(), t.store.outbox_mark()), (&Dialog::None, 1, waiting), "the bill stays, nothing is saved");
+        }
+        // the store says no to the one below zero whatever the screen did
+        t.bill.lines[0].qty = 300;
+        (t.bill.lines[0].rate, t.bill.discount) = (1_005, 302);
+        let (now, bill) = (t.clock.now(), t.bill.clone());
+        for pays in [vec![], vec![(Method::Cash, 0)], vec![(Method::Cash, -1)]] {
+            assert_eq!(t.store.save_bill(now, bill.clone(), pays, 0), Err(StoreError::Payments));
+        }
+        // a smaller discount, and it goes on
+        t.bill.discount = 301;
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::Pay);
     }
 
     #[test]

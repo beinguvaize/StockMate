@@ -3,9 +3,9 @@ import { generateRef } from '../../../lib/utils';
 import { writeSession } from '../../../lib/writeSession';
 import { supabase, restRpc } from '../../../lib/supabase';
 import {
-  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, deleteClientRefund, paidBackByReturn,
+  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, deleteClientRefund, paidBackByReturn,
 } from '../../../lib/clientRefundApi';
-import { refundFailure, refundIdForReturn, refundToastText, owingBillNames } from '../../../lib/clientRefund';
+import { refundFailure, refundIdForReturn, refundToastText, returnValueNote, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
 import { returnClientOf } from '../../../lib/returnClient';
 import { runReturnCheck } from '../../../lib/rustcore/probe';
@@ -88,7 +88,14 @@ export default function useReturnRefunds({
     setReturnSale(null); setReturnId(null); setFailure(null);
     const walkIn = !payload.client_id;
     const gaveBack = walkIn || payload.refund_amount > 0;
-    if (!gaveBack) { addNotification('Return processed, stock restored.', 'success'); return; }
+    // The server works the value out itself: one that is not the form's is said.
+    const { value, error } = await readReturnValue({ tenantId, returnId: id });
+    if (error) console.error('[returns] the booked value could not be read:', error);
+    const note = returnValueNote(payload.total_amount, value, cur);
+    if (!gaveBack) {
+      addNotification(`Return processed, stock restored.${note ? ` ${note}` : ''}`, note ? 'info' : 'success', note ? 12000 : undefined);
+      return;
+    }
     // Read the refund back for the slip; the local figures stand in until then.
     const local = {
       id: refundIdForReturn(id), amount: walkIn ? payload.total_amount : payload.refund_amount,
@@ -98,7 +105,7 @@ export default function useReturnRefunds({
     const { refund } = await readRefundOfReturn({ tenantId, returnId: id });
     const r = refund || local;
     const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
-    setToast({ title: 'Return done.', text: `${refundToastText({ amount: r.amount, method: r.method, name }, cur)}`, refund: r, name: walkIn ? '' : name, sale });
+    setToast({ title: 'Return done.', text: `${refundToastText({ amount: r.amount, method: r.method, name }, cur)}${note ? ` ${note}` : ''}`, refund: r, name: walkIn ? '' : name, sale });
     loadRefunds();
   }, [returnSale, tenantId, addNotification, cur, loadRefunds]); // eslint-disable-line react-hooks/exhaustive-deps
 
