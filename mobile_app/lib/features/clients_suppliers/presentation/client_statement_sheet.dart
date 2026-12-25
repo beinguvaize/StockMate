@@ -799,9 +799,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       // Voided bills are not in the stored balance, so neither they nor
       // their cancelled invoices are rows here (statement_live.dart). A
       // receipt still names the invoice its money was put on.
+      // An invoice stands by when its bill was made: the server makes the
+      // invoice when the bill arrives, for a bill made offline hours later.
       final allInvoices = oldestFirst(
           invoicesAsync.valueOrNull ?? const <Invoice>[],
-          (i) => i.createdAt, (i) => i.id);
+          (i) => saleById[i.saleId]?.createdAt ?? i.createdAt, (i) => i.id);
       for (final inv in allInvoices) {
         if (inv.clientId == client.id && inv.saleId != null) {
           billNames[inv.saleId!] = 'Bill ${inv.displayNumber}';
