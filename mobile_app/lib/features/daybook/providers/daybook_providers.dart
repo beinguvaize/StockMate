@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
@@ -27,14 +29,40 @@ final dayBookListProvider = FutureProvider.autoDispose<List<DayBookRecord>>((ref
   return ref.read(daybookRepositoryProvider).fetchDayBookList(ctx.tenantId);
 });
 
+/// How long a day that could not be read in full waits before it is read again.
+const dayReadAgainAfter = Duration(seconds: 20);
+
+/// The day on screen. While some of it cannot be read it is read again by
+/// itself, so it is whole soon after the connection returns.
 final dayLedgerProvider = FutureProvider.autoDispose
     .family<DayBookLedger, String>((ref, date) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) throw StateError('no tenant');
-  final list = await ref.watch(dayBookListProvider.future);
-  return ref.read(daybookRepositoryProvider).buildLedger(
-    tenantId: ctx.tenantId, date: date, dayBookList: list,
-  );
+  var left = false;
+  Timer? again;
+  ref.onDispose(() {
+    left = true;
+    again?.cancel();
+  });
+  void readAgainLater() {
+    if (left) return;
+    again = Timer(dayReadAgainAfter, () {
+      ref.invalidate(dayBookListProvider);
+      ref.invalidateSelf();
+    });
+  }
+
+  try {
+    final list = await ref.watch(dayBookListProvider.future);
+    final ledger = await ref.read(daybookRepositoryProvider).buildLedger(
+      tenantId: ctx.tenantId, date: date, dayBookList: list,
+    );
+    if (ledger.incomplete) readAgainLater();
+    return ledger;
+  } catch (_) {
+    readAgainLater();
+    rethrow;
+  }
 });
 
 /// The server refused the write because the day is closed.
@@ -49,6 +77,17 @@ bool dayReadIsOld(Object e) =>
 /// was not sent.
 class DayNotChecked implements Exception {
   const DayNotChecked();
+}
+
+/// The last closing balance is not the one offered as the opening any more
+/// ([now]; null: there is none), or could not be asked for. Nothing was saved.
+class LastClosingChanged implements Exception {
+  const LastClosingChanged(this.now);
+  final double? now;
+}
+
+class LastClosingNotRead implements Exception {
+  const LastClosingNotRead();
 }
 
 class DaybookMutations extends AsyncNotifier<void> {
@@ -87,6 +126,25 @@ class DaybookMutations extends AsyncNotifier<void> {
 
   Future<void> saveOpening({required String date, required double amount}) =>
       _save({'p_action': 'OPENING', 'p_date': date, 'p_opening': amount});
+
+  /// The last closing balance as the opening. [shown] can have been on screen
+  /// for a while, so it is asked for again and saved only when it still stands.
+  Future<void> useLastClosing({required String date, required double shown}) async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) throw StateError('no shop is open');
+    final double? now;
+    try {
+      now = (await _repo.dayBefore(ctx.tenantId, date))?.closingBalance;
+    } catch (e) {
+      debugPrint('[daybook] the day before $date could not be read: $e');
+      throw const LastClosingNotRead();
+    }
+    if (now != shown) {
+      _readAgain(date);
+      throw LastClosingChanged(now);
+    }
+    await saveOpening(date: date, amount: shown);
+  }
 
   Future<void> savePhysicalCash({
     required String date, required double physical,

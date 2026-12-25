@@ -424,7 +424,7 @@ void main() {
       await db.into(db.inventoryBalances).insert(inventoryBalanceFromServer(
           {'id': 'B1', 'tenant_id': tenant, 'product_id': 'P1', 'location_id': 'L', 'quantity': 0}));
     }, 'No stock on your van'),
-    ('no van saved', (db) async {}, 'No van is set for you'),
+    ('no van saved', (db) async {}, "Your van's stock has not loaded"),
   ]) {
     testWidgets('van sale scan, $what: says so', (t) async {
       await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, seed: seed);
@@ -433,6 +433,15 @@ void main() {
       expect(find.textContaining('Add to basket'), findsNothing);
     });
   }
+
+  testWidgets('van sale: the van not read and nothing saved is not an empty van', (t) async {
+    await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, seed: (db) async {});
+    expect(find.text("This van's stock could not be read"), findsOneWidget);
+    expect(find.text('No products found.'), findsNothing);
+    await t.tap(find.text('Try again'));
+    await pumps(t);
+    expect(find.text("This van's stock could not be read"), findsOneWidget);
+  });
 
   test('the code lookup is kept until the product list changes', () async {
     var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];

@@ -62,9 +62,12 @@ class DaybookRepository {
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
   }
 
-  Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
+  /// The newest saved day before [date], from the server; null when there is
+  /// none. Throws when it cannot be read.
+  Future<DayBookRecord?> dayBefore(String tenantId, String date) async {
     final rows = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
+        .eq('location_id', allStoresLocationId)
         .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
@@ -92,15 +95,15 @@ class DaybookRepository {
     final openingBal = rec?.openingBalance ?? 0.0;
     final isLocked = rec?.isClosed ?? false;
 
-    // prevClosing: most recent day_book before this date
-    final sorted = [...dayBookList]..sort((a, b) => b.date.compareTo(a.date));
-    var prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
-    if (prev == null && dayBookList.length >= dayBookListSize) {
-      try {
-        prev = await _dayBefore(tenantId, date);
-      } catch (e) {
-        debugPrint('[daybook] the day before $date could not be read: $e');
-      }
+    // prevClosing: the newest day_book before this date, asked for with the day.
+    // The list can be older, and its closing would be offered as this opening.
+    DayBookRecord? prev;
+    try {
+      prev = await dayBefore(tenantId, date);
+    } catch (e) {
+      debugPrint('[daybook] the day before $date could not be read: $e');
+      final sorted = [...dayBookList]..sort((a, b) => b.date.compareTo(a.date));
+      prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
     }
     final prevClosing = prev?.closingBalance;
 
@@ -239,6 +242,7 @@ class DaybookRepository {
       unsynced: unsynced,
       stamp: stamp,
       dayUnknown: dayUnknown,
+      countUnread: rowUnread,
     );
   }
 
@@ -297,6 +301,7 @@ DayBookLedger computeDayBookLedger({
   String? stamp,
   Set<String> voidedBillIds = const {},
   bool dayUnknown = false,
+  bool countUnread = false,
 }) {
   const bankMethods = dayBookBankMethods;
 
@@ -627,6 +632,7 @@ DayBookLedger computeDayBookLedger({
 
   return DayBookLedger(
     dayUnknown: dayUnknown,
+    countUnread: countUnread,
     // A day whose sale cash book or refunds could not be read is not complete
     // either: the same state, so it cannot be closed.
     fromCache: servedFromCache || saleLedger == null || refunds == null,
@@ -647,8 +653,9 @@ DayBookLedger computeDayBookLedger({
     closingBal: closingBal,
     isLocked: isLocked, closedAt: rec?.closedAt,
     hasOpening: hasOpening,
-    savedPhysicalCash: rec?.physicalCash,
-    savedVariance: rec?.variance,
+    // The list's count can be an older one: not shown as the saved one.
+    savedPhysicalCash: countUnread ? null : rec?.physicalCash,
+    savedVariance: countUnread ? null : rec?.variance,
     prevClosing: prevClosing,
     entries: entries,
   );
