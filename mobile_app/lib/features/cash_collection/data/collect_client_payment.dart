@@ -1,6 +1,7 @@
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/utils/ids.dart';
+import 'package:mobile_app/features/cash_collection/data/open_collections.dart' show deletedSince;
 
 /// What one Collect came to.
 class CollectOutcome {
@@ -9,6 +10,7 @@ class CollectOutcome {
     required this.queued,
     required this.answer,
     required this.recorded,
+    this.deleted = false,
   });
 
   /// The payment id that was sent (CP-…).
@@ -25,6 +27,9 @@ class CollectOutcome {
   /// The money the books now hold for this Collect: what the server took in,
   /// 0 when it was not recorded, the amount itself while it is queued.
   final double recorded;
+
+  /// Already recorded by an earlier try, and deleted from the books since.
+  final bool deleted;
 }
 
 /// A client's payment in: ONE settle_client_payment call through the offline
@@ -72,6 +77,9 @@ Future<CollectOutcome> collectClientPayment(
     id: id,
     queued: queued,
     answer: what,
-    recorded: what == SettleAnswer.notRecorded ? 0 : settleRecordedAmount(answer, amount),
+    recorded: what == SettleAnswer.notRecorded || (what == SettleAnswer.alreadyRecorded && deletedSince(answer))
+        ? 0
+        : settleRecordedAmount(answer, amount),
+    deleted: what == SettleAnswer.alreadyRecorded && deletedSince(answer),
   );
 }

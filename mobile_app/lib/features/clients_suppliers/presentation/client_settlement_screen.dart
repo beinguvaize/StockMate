@@ -9,6 +9,8 @@ import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/errors/error_report.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/cash_collection/data/open_collections.dart';
+import 'package:mobile_app/features/cash_collection/presentation/open_payment_card.dart';
 import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +20,7 @@ import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart' show PendingBillPayment;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -41,9 +44,11 @@ class _ClientSettlementScreenState
   String _method = 'CASH';
   Set<String> _selectedInvoiceIds = {};
   bool _isLoading = false;
-  // One payment id per payment, kept when the person presses Record again
-  // after a failure, so a send that landed is recognised, not paid twice.
-  final ActionId _payId = ActionId('CP');
+  // The payments of this client the server has not answered (kept on the phone).
+  // While one is open the person says which payment a press is.
+  List<PendingBillPayment> _open = const [];
+  ErrorReport? _openReport;
+  bool _asking = false;
 
   // The last failed save, shown as the outcome card. What was typed stays in
   // the fields; nothing here is cleared on failure.
@@ -62,6 +67,32 @@ class _ClientSettlementScreenState
   void initState() {
     super.initState();
     _refreshOnOpen();
+    _showOpen();
+  }
+
+  Future<List<PendingBillPayment>> _readOpen() async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) return const [];
+    final open = await openCollections(ctx.tenantId, widget.client.id);
+    final report = open.isEmpty
+        ? null
+        : await openPaymentReport(open.first, screen: 'Collect Payment');
+    if (mounted) {
+      setState(() {
+        _open = open;
+        _openReport = report;
+      });
+    }
+    return open;
+  }
+
+  Future<void> _showOpen() async {
+    try {
+      await _readOpen();
+    } catch (e) {
+      // Read again before anything is sent (_submit).
+      debugPrint('[collect payment] open payments could not be read: $e');
+    }
   }
 
   /// One read of this client's balance when the screen opens. Offline or
@@ -190,15 +221,41 @@ class _ClientSettlementScreenState
 
   // ─── submit ───────────────────────────────────────────────────────────────
 
-  Future<void> _submit() async {
-    final amt =
+  Future<void> _submit({OpenPaymentChoice? choice}) async {
+    if (_asking || _isLoading) return;
+    _asking = true;
+    try {
+      await _askThenSend(choice);
+    } finally {
+      _asking = false;
+    }
+  }
+
+  Future<void> _askThenSend(OpenPaymentChoice? choice) async {
+    final typed =
         double.tryParse(_amountController.text.replaceAll(',', '')) ?? 0;
-    if (amt <= 0) {
+    if (typed <= 0 && choice != OpenPaymentChoice.same) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Enter a valid amount')),
       );
       return;
     }
+    // An earlier payment of this client has no answer: is this that one?
+    PendingBillPayment? again;
+    final open = await _readOpen();
+    if (!mounted) return;
+    final asked = openToAsk(open, typed, _method);
+    if (asked != null) {
+      final said = choice ??
+          await askAboutOpenPayment(context, asked,
+              clientName: widget.client.name ?? 'this client',
+              open: open.length,
+              screen: 'Collect Payment');
+      if (!mounted || said == null) return;
+      if (said == OpenPaymentChoice.same) again = asked;
+    }
+    if (again == null && typed <= 0) return;
+    final amt = again?.amount ?? typed;
     // A bill of this client still waiting on this phone (send_bills_mode)
     // goes first: the payment is spread over the client's bills.
     if (!await ensureClientBillsOnServer(context, widget.client.id)) return;
@@ -213,12 +270,7 @@ class _ClientSettlementScreenState
     // there is no earlier write that could have landed.
     var sent = false;
     String? tenantId;
-    final paymentId = _payId.forAction([
-      widget.client.id, amt, _method, _date, _notesController.text.trim(),
-      ...(_selectedInvoiceIds.toList()..sort()),
-    ].join('|'));
-    final resend = _payId.sentBefore;
-    var already = false;
+    PendingBillPayment? pay = again;
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) return;
@@ -229,25 +281,34 @@ class _ClientSettlementScreenState
       // in tick order (p_bills, collect_with_bills.dart), then the client's
       // open bills oldest first, then an advance. The phone writes no
       // invoice, sale or payment row. Same function web and desktop use.
-      sent = true;
-      _payId.markSent();
-      final answer = await sendClientCollection(
-        (name, params) => supabase.rpc(name, params: params),
-        id: paymentId,
+      final p = pay ??= newCollection(
         tenantId: ctx.tenantId,
         clientId: widget.client.id,
         amount: amt,
         date: _date,
         method: _method,
         notes: _notesController.text,
-        recordedBy: supabase.auth.currentUser?.id,
         bills: billsForServer(_selectedInvoiceIds),
       );
-      final what = readSettleAnswer(answer, resend: resend);
+      sent = true;
+      final answer = await sendCollection(p,
+          again: again != null,
+          send: () => sendClientCollection(
+                (name, params) => supabase.rpc(name, params: params),
+                id: p.id,
+                tenantId: p.tenantId,
+                clientId: widget.client.id,
+                amount: p.amount,
+                date: p.date,
+                method: p.method,
+                notes: p.notes,
+                recordedBy: supabase.auth.currentUser?.id,
+                bills: p.bills,
+              ));
+      final what = readSettleAnswer(answer, resend: again != null);
       if (what == SettleAnswer.notRecorded) {
         // Another payment already used this id: this money is NOT in the
         // books. Say so and stay on the form; the next try gets a new id.
-        _payId.done();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text(kSettleNotRecorded),
@@ -257,26 +318,42 @@ class _ClientSettlementScreenState
         }
         return;
       }
-      already = what == SettleAnswer.alreadyRecorded;
-      _payId.done();
+      final already = what == SettleAnswer.alreadyRecorded;
 
       ref.invalidate(clientPaymentsProvider);
       ref.invalidate(clientPaymentsForClientProvider(widget.client.id));
       ref.invalidate(clientsProvider);
       ref.invalidate(invoicesProvider);
 
-      if (mounted) {
+      if (already && mounted) {
+        await showAlreadyRecorded(context, p,
+            clientName: widget.client.name ?? 'this client',
+            text: deletedSince(answer) ? kSettleDeletedSince : kSettleAlreadyRecorded,
+            screen: 'Collect Payment');
+      } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(already
-                ? kSettleAlreadyRecorded
-                : '${Money.inr(amt)} payment recorded'),
+            content: Text('${Money.inr(amt)} payment recorded'),
             behavior: SnackBarBehavior.floating,
           ),
         );
-        Navigator.pop(context);
       }
+      if (!mounted) return;
+      // The earlier payment is settled; a different amount on the form is not
+      // recorded yet, so the form stays. The same while another one is open.
+      final left = await _readOpen();
+      if (!mounted) return;
+      final done = again == null ||
+          (left.isEmpty && !deletedSince(answer) && (typed <= 0 || (typed - amt).abs() < 0.005));
+      if (done) Navigator.pop(context);
     } catch (e, st) {
+      final kept = pay != null &&
+          (await openCollections(pay.tenantId, widget.client.id)).any((p) => p.id == pay!.id);
+      // Sent again and refused, or never sent: that says nothing about the
+      // first try, so never "nothing was added".
+      final base = classifyError(e);
+      final unproven =
+          again != null && kept && base.outcome != ErrorOutcome.mayHaveSaved;
       // captureError prints the full error and stack first, then logs it.
       final report = await captureError(e, st,
           // The server has no p_bills: nothing ran, nothing was written.
@@ -284,12 +361,17 @@ class _ClientSettlementScreenState
               ? ErrorResult(errorCodeInfo('DB-06'),
                   outcome: errorCodeInfo('DB-06').outcome,
                   serverReason: kTickedBillsNotOnServer)
-              : null,
+              : unproven
+                  ? ErrorResult(base.info,
+                      outcome: ErrorOutcome.mayHaveSaved, serverReason: base.serverReason)
+                  : null,
           screen: 'Collect Payment',
           action: 'Record payment',
           tenantId: tenantId ?? ref.read(tenantContextProvider).valueOrNull?.tenantId,
           userId: supabase.auth.currentUser?.id,
           sent: sent);
+      if (kept) rememberOpenReport(pay.id, report);
+      if (mounted) await _showOpen();
       if (mounted) {
         setState(() {
           _failure = report;
@@ -318,37 +400,11 @@ class _ClientSettlementScreenState
     return '${Money.inr(amt)}, $method, $day$bills is kept on screen';
   }
 
-  /// "Try again". After "May have saved" it asks once, so a payment that did
-  /// land is not recorded twice.
+  /// "Try again". After "May have saved" the payment is still open, so [_submit]
+  /// asks whether this is that one.
   Future<void> _retry() async {
     final f = _failure;
     if (f == null) return;
-    if (f.result.outcome == ErrorOutcome.mayHaveSaved) {
-      final amt =
-          double.tryParse(_amountController.text.replaceAll(',', '')) ?? 0;
-      final ok = await showBlDialog<bool>(
-        context: context,
-        title: 'Record ${Money.inr(amt)} again?',
-        message: 'Only if it is not in the client\'s payments. If you are not '
-            'sure, tap Check client first.',
-        actions: (ctx) => [
-          Row(children: [
-            Expanded(
-              child: BlButton('Cancel',
-                  kind: BlButtonKind.soft,
-                  onTap: () => Navigator.pop(ctx, false)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: BlButton('Record again',
-                  key: const Key('confirm-record-again'),
-                  onTap: () => Navigator.pop(ctx, true)),
-            ),
-          ]),
-        ],
-      );
-      if (ok != true || !mounted) return;
-    }
     await _submit();
   }
 
@@ -380,6 +436,11 @@ class _ClientSettlementScreenState
       if (!mounted) return;
       _openRead.supersede();
       setState(() => _checkedOutstanding = owes);
+      // An open payment whose receipt is among these is recorded: answered.
+      await foundInBooks([for (final p in pays) '${p['id']}'],
+          tenantId: ctx.tenantId, clientId: widget.client.id);
+      await _showOpen();
+      if (!mounted) return;
       await _showChecked(owes, (pays as List).cast<Map<String, dynamic>>());
     } catch (e, st) {
       // A read changes nothing in the books, whatever the cause.
@@ -462,7 +523,21 @@ class _ClientSettlementScreenState
 
   Widget _failureSlot(bool? online) {
     final f = _failure;
-    if (f == null) return const SizedBox.shrink();
+    if (f == null) {
+      final report = _openReport;
+      if (_open.isEmpty || report == null) return const SizedBox.shrink();
+      final typed =
+          double.tryParse(_amountController.text.replaceAll(',', '')) ?? 0;
+      return BlErrorCard(
+        report: report,
+        margin: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+        message: openPaymentText(openToAsk(_open, typed, _method)!,
+            widget.client.name ?? 'this client',
+            open: _open.length),
+        actions: openPaymentActions(
+            _isLoading ? null : (c) => _submit(choice: c)),
+      );
+    }
     final name = widget.client.name;
     final where = name == null || name.isEmpty
         ? "the client's payments"

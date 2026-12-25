@@ -26,6 +26,8 @@ class PendingBillPayment {
     required this.method,
     required this.date,
     this.route = receiptRoute,
+    this.notes,
+    this.bills = const [],
   });
 
   /// settle_client_payment: [id] is the receipt's own id.
@@ -33,6 +35,10 @@ class PendingBillPayment {
 
   /// settle_sale_payment: [id] is the op id (p_op_id).
   static const saleRoute = 'sale';
+
+  /// A payment from a client, no one bill's (open_collections.dart): [saleId]
+  /// names the client, [id] is the receipt's own id.
+  static const collectionRoute = 'collection';
 
   final String id;
   final String tenantId;
@@ -44,6 +50,10 @@ class PendingBillPayment {
   final String method;
   final String date;
   final String route;
+
+  /// Of a collection: sent again as they were the first time.
+  final String? notes;
+  final List<String> bills;
 
   /// How long an attempt is resent without being asked (same id, its own
   /// date). After that, only the sheet session that sent it, or the person
@@ -62,6 +72,8 @@ class PendingBillPayment {
         'method': method,
         'date': date,
         'route': route,
+        if (notes != null) 'notes': notes,
+        if (bills.isNotEmpty) 'bills': bills,
       };
 
   static PendingBillPayment fromJson(Map<String, dynamic> j) =>
@@ -74,6 +86,8 @@ class PendingBillPayment {
         method: j['method'] as String,
         date: j['date'] as String,
         route: j['route'] as String? ?? receiptRoute,
+        notes: j['notes'] as String?,
+        bills: [for (final b in j['bills'] as List? ?? const []) '$b'],
       );
 }
 

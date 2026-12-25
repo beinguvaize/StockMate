@@ -540,7 +540,14 @@ void main() {
               f.readAsStringSync().contains('.forget('))
             f.path.split('/').last,
       ];
-      expect(users, ['client_bill_payment.dart']);
+      // Collections (open_collections.dart) keep their own notes in the same
+      // store, under the client and never under a bill.
+      expect(users.toSet(), {'client_bill_payment.dart', 'open_collections.dart'});
+      final collections = File('lib/features/cash_collection/data/open_collections.dart').readAsStringSync();
+      expect(collections, contains("String _slot(String clientId) => 'client:\$clientId';"));
+      expect(RegExp(r'_store\.forBill\(').allMatches(collections).length, 1);
+      expect(collections, contains('_store.forBill(tenantId, _slot(clientId))'));
+      expect(collections, contains('assert(p.route == PendingBillPayment.collectionRoute)'));
       // The other remover, the check's release, is private to that file.
       final outside = [
         for (final f
