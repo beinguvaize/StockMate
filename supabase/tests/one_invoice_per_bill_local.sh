@@ -35,6 +35,7 @@ SQL
   ref current_indian_fy next_invoice_number _fifo_replay_client_payments _trg_sales_recalc_outstanding _trg_payments_recalc_outstanding _client_balance \
       apply_supplier_advances settle_supplier_payment settle_purchase_payment delete_supplier_payment edit_supplier_payment offset_supplier_credit_note
   echo 'DROP FUNCTION IF EXISTS settle_client_payment(text, uuid, text, numeric, date, text, text, text);'
+  echo 'DROP FUNCTION IF EXISTS settle_client_payment(text, uuid, text, numeric, date, text, text, text, text[]);'
   def settle_client_payment 20270132_collections_are_receipts.sql
   def convert_sale_to_invoice 20270197_record_convert_sale_to_invoice.sql
   for f in settle_client_payment settle_supplier_payment settle_purchase_payment delete_supplier_payment edit_supplier_payment offset_supplier_credit_note; do same_shop $f; done

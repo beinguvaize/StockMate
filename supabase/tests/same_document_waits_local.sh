@@ -12,8 +12,10 @@
 #   4. 2,500 operations, then 1,500 more with purchase edits, deletes and write-offs, one
 #      after another: the same rows and the same answers
 #   5. two bills of one customer at once, who has paid part of them: deadlocks before and
-#      after (a deadlock refuses one of the two and writes nothing of it), and the
-#      customer's balance
+#      after (a deadlock refuses one of the two and writes nothing of it), and how often
+#      the customer's balance is off: not more than before, counted by turns (how often
+#      hangs on how busy the machine is). Right each time only with
+#      20270277 (sums_after_the_wait_local.sh)
 #   6. 20270272's 95 pairs of kinds, and 85 more with the purchase edit and delete, the
 #      write-off, the bulk add and van damage: no deadlock
 #   7. undone together with 20270272, and never without it; the undo of 20270265 and of
@@ -100,7 +102,9 @@ INSERT INTO products (id, tenant_id, name, "costPrice", stock, product_type) SEL
 INSERT INTO inventory_balances (location_id, product_id, tenant_id, quantity) SELECT w(), 'P' || i, t(), 3 FROM generate_series(1, 24) i;
 DROP TABLE todo;
 CREATE UNLOGGED TABLE todo AS SELECT n, 1 + floor(random() * 12)::int AS k, 1 + floor(random() * n)::int AS b, 1 + floor(random() * 9)::numeric AS q, random() AS r,
-  (SELECT jsonb_agg(li('P' || (1 + floor(random() * 30)), (1 + floor(random() * 3))::numeric)) FROM generate_series(1, 1 + (n * 7 % 3))) AS items FROM generate_series(1, 1500) n;
+  (SELECT jsonb_agg(li('P' || p, (1 + floor(random() * 3))::numeric) ORDER BY p) FROM (SELECT DISTINCT 1 + floor(random() * 30)::int AS p FROM generate_series(1, 1 + (n * 7 % 3))) z) AS items FROM generate_series(1, 1500) n;
+-- no product twice on one bill: its two batches have one date and one time, and nothing says which of them is sold first
+CREATE OR REPLACE FUNCTION other_item(p_bill text, p_new text, p_old text) RETURNS text LANGUAGE sql AS $$ SELECT CASE WHEN EXISTS (SELECT 1 FROM purchases WHERE bill_id = p_bill AND linked_product_id = p_new) THEN p_old ELSE p_new END $$;
 CREATE OR REPLACE FUNCTION buy_one(n int, k int, b int, q numeric, r float8, items jsonb) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE a text; v text; l text; i text; c bigint; x text := 'ok'; s text := '00000000-0000-0000-0000-00000000005' || (1 + n % 4); y text := CASE n % 3 WHEN 0 THEN 'CREDIT' ELSE 'CASH' END; BEGIN
   SELECT p.bill_id, p.id, p.linked_product_id INTO v, l, i FROM purchases p WHERE p.deleted_at IS NULL OR r < 0.1 ORDER BY abs(split_part(substr(p.id, 2), '-', 1)::int - b), p.id LIMIT 1;
@@ -108,8 +112,8 @@ DECLARE a text; v text; l text; i text; c bigint; x text := 'ok'; s text := '000
   BEGIN
     IF n < 60 OR k <= 4 THEN a := 'buy';  PERFORM buy('B' || n, items, s, y);
     ELSIF k <= 6 THEN a := 'edit bill';
-      x := rebuy(v, (SELECT jsonb_agg(CASE WHEN r > 0.7 AND o = 1 THEN li('P' || (1 + b % 30)) ELSE li(p.linked_product_id) END ORDER BY o) FROM (SELECT z.*, row_number() OVER (ORDER BY z.id) o FROM purchases z WHERE z.bill_id = v AND z.deleted_at IS NULL) p WHERE o < c OR r < 0.95), q, s, y)::text;
-    ELSIF k = 7 THEN a := 'edit line';  PERFORM edit_purchase(l, t(), CASE WHEN r > 0.8 THEN 'P' || (1 + b % 30) ELSE i END, s, q, q * 11, CASE WHEN r < 0.6 THEN 11 END, y, '2026-12-06', 'x', 'x');
+      x := rebuy(v, (SELECT jsonb_agg(CASE WHEN r > 0.7 AND o = 1 THEN li(other_item(v, 'P' || (1 + b % 30), p.linked_product_id)) ELSE li(p.linked_product_id) END ORDER BY o) FROM (SELECT z.*, row_number() OVER (ORDER BY z.id) o FROM purchases z WHERE z.bill_id = v AND z.deleted_at IS NULL) p WHERE o < c OR r < 0.95), q, s, y)::text;
+    ELSIF k = 7 THEN a := 'edit line';  PERFORM edit_purchase(l, t(), CASE WHEN r > 0.8 THEN other_item(v, 'P' || (1 + b % 30), i) ELSE i END, s, q, q * 11, CASE WHEN r < 0.6 THEN 11 END, y, '2026-12-06', 'x', 'x');
     ELSIF k = 8 THEN a := 'delete';  x := delete_purchase(t(), CASE WHEN r < 0.05 THEN 'none' ELSE l END, r < 0.7)::text;
     ELSIF k = 9 THEN a := 'preturn';  PERFORM process_purchase_return('PR' || n, t(), CASE WHEN r < 0.8 THEN l END, s::uuid, 'x', i, i, LEAST(q, 5), 5, q * 5, 'x', '2026-12-05', w());
     ELSIF k = 10 THEN a := 'write-off';  SELECT z.id::text INTO v FROM product_batches z WHERE z.tenant_id = t() AND (z.qty_remaining > 0 OR r < 0.2) ORDER BY abs(hashtext(z.product_id || z.unit_cost || z.qty_received || z.received_date || COALESCE(z.purchase_id, '')) % 1000 - b), z.product_id, z.purchase_id LIMIT 1;
@@ -128,6 +132,7 @@ SQL
   echo "SELECT 'expense', category, amount, payment_method, note FROM expenses ORDER BY 2, 5, 3;"
 } | sed "s/reason, warehouse_id FROM movement_log/regexp_replace(reason, 'batch [0-9a-f-]*', 'batch'), warehouse_id FROM movement_log/" > "$DIR/buys.sql"
 buys() { $PSQL -f "$DIR/buys.sql" > "$DIR/buys.$1" 2> "$DIR/err" && [ ! -s "$DIR/err" ] || die "4. $(head -5 "$DIR/err")"
+  [ "$($PSQL -c "SELECT count(*) FROM (SELECT FROM product_batches WHERE purchase_id IS NOT NULL GROUP BY product_id, received_date, created_at HAVING count(*) > 1) z")" = 0 ] || die "4. two batches of one product with one date and time"
   LC_ALL=C sort -o "$DIR/buys.$1" "$DIR/buys.$1"; }   # equal rows come in any order
 
 $PSQL <<'SQL'
@@ -169,10 +174,12 @@ CREATE FUNCTION act(p_what text, e bigint, n bigint) RETURNS text LANGUAGE plpgs
   END CASE;
   RETURN 'ok';
 END $$;
-CREATE FUNCTION same_turn() RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION same_turn(p_apart int DEFAULT 0) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE n bigint := nextval('turn'); e bigint := n / 2 * 2; me text; a text; BEGIN
   SELECT CASE WHEN n % 2 = 0 THEN one ELSE two END INTO me FROM pair;
   WHILE (SELECT last_value FROM turn) < e + 1 LOOP EXIT WHEN clock_timestamp() > now() + interval '2 seconds'; END LOOP;   -- both start together
+  -- or one of them up to p_apart ms later: evenly spread over the documents, as often the one as the other
+  IF p_apart > 0 THEN PERFORM pg_sleep(GREATEST(0, (CASE WHEN n % 2 = 0 THEN 1 ELSE -1 END) * ((e / 2 * 7) % 30 - 14.5)) / 15 * p_apart / 1000.0); END IF;
   BEGIN a := act(me, e, n);
   EXCEPTION WHEN deadlock_detected THEN DECLARE d text; c text; BEGIN
       GET STACKED DIAGNOSTICS d = PG_EXCEPTION_DETAIL, c = PG_EXCEPTION_CONTEXT;  INSERT INTO failed VALUES (SQLSTATE, concat_ws(E'\n', me, d, c));  a := 'deadlock'; END;
@@ -182,16 +189,23 @@ END $$;
 SQL
 # the customer side, off unless wanted: balance, payments spread over the bills
 { echo 'SET client_min_messages = warning;'
-  ref _client_balance _recalc_outstanding_for_client _fifo_replay_client_payments _trg_payments_recalc_outstanding _trg_sales_recalc_outstanding _trg_sales_returns_recalc_outstanding settle_client_payment settle_sale_payment
+  ref _recalc_outstanding_for_client _trg_sales_returns_recalc_outstanding
+  for f in _client_balance _fifo_replay_client_payments _trg_payments_recalc_outstanding _trg_sales_recalc_outstanding settle_client_payment settle_sale_payment; do def $f 20270132_collections_are_receipts.sql; done
+  for f in settle_client_payment settle_sale_payment; do same_shop $f; done
 } > "$DIR/client.sql"
 $PSQL -v j="$(cat "$REF/prod-tables.json")" <<'SQL'
 CREATE TEMP TABLE j AS SELECT :'j'::jsonb -> 'tables' -> 'client_payments' AS t;
 DO $$ BEGIN
-  EXECUTE (SELECT format('CREATE TABLE public.client_payments (%s, PRIMARY KEY (id))', string_agg(format('%I %s %s', c ->> 'name', c ->> 'type', CASE WHEN c ->> 'default' ~ 'nextval|current_tenant' THEN '' ELSE 'DEFAULT ' || (c ->> 'default') END), ', ')) FROM j, jsonb_array_elements(t -> 'columns') c);
+  EXECUTE (SELECT format('CREATE TABLE public.client_payments (%s, PRIMARY KEY (id))', string_agg(format('%I %s %s', c ->> 'name', replace(c ->> 'type', 'ARRAY', 'text[]'), CASE WHEN c ->> 'default' ~ 'nextval|current_tenant' THEN '' ELSE 'DEFAULT ' || (c ->> 'default') END), ', ')) FROM j, jsonb_array_elements(t -> 'columns') c);
 END $$;
+ALTER TABLE client_payments ADD COLUMN IF NOT EXISTS allocated_to jsonb, ADD COLUMN IF NOT EXISTS for_sale_id text, ADD COLUMN IF NOT EXISTS for_bills text[];
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS receipt_paid numeric DEFAULT 0;
 CREATE INDEX ON client_payments (client_id);  CREATE INDEX ON sales ("shopId");  CREATE INDEX ON sales_returns (client_id);
 SQL
 $PSQL -f "$DIR/client.sql" 2> "$DIR/err" || die "1. $(cat "$DIR/err")"
+LIVE7="SELECT string_agg(left(md5(prosrc), 8), ' ' ORDER BY proname) FROM pg_proc WHERE proname IN ('_client_balance', '_fifo_replay_client_payments', '_recalc_outstanding_for_client', '_trg_payments_recalc_outstanding', '_trg_sales_recalc_outstanding', 'settle_client_payment', 'settle_sale_payment')"
+[ "$($PSQL -c "$LIVE7")" = "42366ab8 e5691161 1bc22ac4 3985fab5 3cda38fc 08a42482 4568aea7" ] || die "1. the customer side is not production's: $($PSQL -c "$LIVE7")"
+echo "ok 1  so is the customer side"
 $PSQL <<'SQL'
 CREATE TRIGGER trg_sales_outstanding AFTER INSERT OR DELETE OR UPDATE ON sales FOR EACH ROW EXECUTE FUNCTION _trg_sales_recalc_outstanding();
 CREATE TRIGGER trg_payments_outstanding AFTER INSERT OR DELETE OR UPDATE ON client_payments FOR EACH ROW EXECUTE FUNCTION _trg_payments_recalc_outstanding();
@@ -214,7 +228,7 @@ END $$;
 SQL
 
 # at_once "one" "two" DATA: 300 documents, each called by both at the same moment
-at_once() {
+ready() {
   $PSQL -c "CALL set_pair('${3%:*}', '${3#*:}')" -c "TRUNCATE answers" -c "SELECT count(buy('B' || n, mix(n, 0))::text) FROM generate_series(2, 601) n WHERE '$3' = 'buy:buy'" > /dev/null
   $PSQL -c "UPDATE pair SET one = '$1', two = '$2'"
   [ "$3" != sale:sale ] || $PSQL -c "CALL set_clients()"
@@ -222,6 +236,8 @@ at_once() {
   $PSQL -c "$TOTAL" > "$DIR/t0"
   $PSQL -c "ALTER SEQUENCE turn RESTART 2"
   echo "SELECT same_turn();" > "$DIR/turn.sql"
+}
+at_once() { ready "$@"
   "$BIN/pgbench" -n -c 2 -j 2 -t 300 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 || die "$1 with $2: $(grep -m3 -i error "$DIR/bench")"
   $PSQL -c "$TOTAL" > "$DIR/t1"
 }
@@ -265,13 +281,14 @@ writeoff B|writeoff B|buy:buy|one
 LIST
 }
 off() { awk -F'|' '$2 != $4 || $2 != $5 || $3 != $6 { print }' "$1"; }
+# the twelve as they are, to put them back
+TEXTS="SELECT pg_get_functiondef(oid) || ';' FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($TEN) ORDER BY proname"
 customers() { $PSQL -c "CALL clients_on(true)"
-  for p in "delete K1:void K1" "delete K1:delete K1" "delete K1:void K2" "delete K1:unvoid K4" "delete K1:undo K3" "void K1:void K2" "void K1:pay K" "void K1:sale K" "void K1:undo K3" "void K1:unvoid K4" "unvoid K4:pay K" "unvoid K4:sale K" "undo K3:pay K" "undo K3:sale K" "void K1:edit K2" "void K1:pay K2" "unvoid K4:edit K2" "unvoid K4:pay K2" "undo K3:edit K2" "undo K3:pay K2" "undo K3:unvoid K4" "sale K:edit K2" "sale K:pay K2"; do
+  n=$1; shift;  for p in "$@"; do
     at_once "${p%:*}" "${p#*:}" sale:sale
-    echo "$p|$($PSQL -c "SELECT count(*) FROM failed")"
+    echo "$p|$($PSQL -c "SELECT count(*) FROM failed")|$($PSQL -c "SELECT count(*) FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)")"
     [ "$($PSQL -c "SELECT count(*) FROM answers WHERE answer NOT IN ('ok', 'deadlock')")" = 0 ] || die "5. $p: $($PSQL -c "SELECT DISTINCT what, answer FROM answers WHERE answer NOT IN ('ok', 'deadlock') LIMIT 3")"
-    [ "$1" = 0 ] || [ "$($PSQL -c "SELECT count(*) FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)")" = 0 ] || die "5. $p: a customer's balance is off"
-    case "$1 $p" in "1 delete K1:"*) [ "$($PSQL -c "SELECT count(*) FROM failed")" = 0 ] || die "5. $p locked each other out";; esac
+    case "$n $p" in "1 delete K1:"*) [ "$($PSQL -c "SELECT count(*) FROM failed")" = 0 ] || die "5. $p locked each other out";; esac
   done; $PSQL -c "CALL clients_on(false)"; }
 
 # ---- 2. with 20270272 alone
@@ -288,7 +305,7 @@ for a in buy 'edit bill' 'edit line' delete preturn write-off sale 'edit sale'; 
   [ "$(grep -cE "^said\|[0-9]+\|$a\|(ok|\{)" "$DIR/buys.before")" -ge 25 ] || die "4. too few $a: $(grep -E "^said\|[0-9]+\|$a\|" "$DIR/buys.before" | head -5)"
 done
 PAIRS="writeoff:preturn pdelete:pdelete pdelete:pedit pedit:pedit";  all_pairs > "$DIR/q0"
-customers 0 > "$DIR/c0"
+$PSQL -c "$TEXTS" > "$DIR/as_before.sql"
 
 # ---- 3. the migration
 $PSQL -c "$DEFS" > "$DIR/defs1"
@@ -343,10 +360,31 @@ grep -q "edit X|This bill is cancelled" "$A.void_X.edit_X" && ! grep -q deadlock
 echo "ok 2  each document done once; the second call gets the answer it gets when it comes later"
 
 # ---- 5. two bills of one customer
-customers 1 > "$DIR/c1"
-echo "      one customer, 300 pairs, deadlocks: 20270272 alone | with 20270274"
-paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '{ printf "      %-22s %4d %4d\n", $1, $2, $4 }'
-echo "ok 5  every customer's balance is what the bills say; a delete and a void of one bill take turns; the deadlocks left are those of today (20270233 and 20270237 end them)"
+$PSQL -c "$TEXTS" > "$DIR/as_after.sql"
+use() { $PSQL -f "$DIR/as_$([ $1 = 0 ] && echo before || echo after).sql" 2> "$DIR/err" || die "5. $(cat "$DIR/err")"; }
+for k in 0 1; do use $k;  customers $k "delete K1:void K1" "delete K1:delete K1" "delete K1:void K2" "delete K1:unvoid K4" "delete K1:undo K3" "void K1:void K2" "void K1:pay K" "void K1:sale K" "void K1:undo K3" "void K1:unvoid K4" "unvoid K4:pay K" "unvoid K4:sale K" "undo K3:pay K" "undo K3:sale K" "void K1:edit K2" "void K1:pay K2" "unvoid K4:edit K2" "unvoid K4:pay K2" "undo K3:edit K2" "undo K3:pay K2" "undo K3:unvoid K4" "sale K:edit K2" "sale K:pay K2" > "$DIR/c$k"; done
+[ "$(cat "$DIR/c0" "$DIR/c1" | awk -F'|' 'NF == 3 && $2 != "" && $3 != ""' | wc -l | tr -d ' ')" = 46 ] || die "5. a pair was not counted"
+# How often two calls started together leave a balance off hangs on how busy the machine is. So the pairs that
+# have one off are counted again with starts up to 15 ms apart, evenly spread: that counts how long the one can
+# disturb the other. 8 times 300 documents, and the bodies change every 30: both meet the same machine.
+# Counted for 300 documents, the migration may have 20 more; 30 more is a slip.
+cat "$DIR/c0" "$DIR/c1" | awk -F'|' '$3 > 0 && !had[$1]++ { print $1 }' > "$DIR/again"
+$PSQL -c "CALL clients_on(true)"
+: > "$DIR/turns"
+while read -r p; do for i in 1 2 3 4 5 6 7 8; do
+  ready "${p%:*}" "${p#*:}" sale:sale;  echo "SELECT same_turn(15);" > "$DIR/turn.sql"
+  for b in 0 1 2 3 4 5 6 7 8 9; do use $(((b + i) % 2))
+    "$BIN/pgbench" -n -c 2 -j 2 -t 30 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 < /dev/null || die "5. $p: $(grep -m3 -i error "$DIR/bench")"; done
+  echo "$p|$($PSQL -c "SELECT count(*) FILTER (WHERE k = 0), count(*) FILTER (WHERE k = 1) FROM (SELECT ((substr(id, 2)::int - 2) / 60 + $i) % 2 AS k FROM clients WHERE outstanding_balance IS DISTINCT FROM _client_balance(tenant_id, id)) z")" >> "$DIR/turns"
+done; done < "$DIR/again"
+$PSQL -c "CALL clients_on(false)"
+use 1;  $PSQL -c "$DEFS" | cmp -s - "$DIR/defs2" || die "5. not the migration's bodies"
+echo "      one customer, 300 pairs, deadlocks and balances off: 20270272 alone | with 20270274"
+paste -d'|' "$DIR/c0" "$DIR/c1" | awk -F'|' '{ printf "      %-22s %4d %4d | %4d %4d\n", $1, $2, $3, $5, $6 }'
+awk -F'|' '{ a[$1] += $2; b[$1] += $3 } END { for (p in a) printf "%s|%.0f|%.0f\n", p, a[p] / 4, b[p] / 4 }' "$DIR/turns" > "$DIR/off"
+awk -F'|' '{ printf "      %-22s balances off, 0 to 15 ms apart: %4d | %4d\n", $1, $2, $3 }' "$DIR/off"
+[ -z "$(awk -F'|' '$3 > $2 + 20' "$DIR/off")" ] || die "5. a customer's balance is off more often than before"
+echo "ok 5  no customer's balance is off more often than before (never with 20270277); a delete and a void of one bill take turns; the deadlocks left are those of today (20270233 and 20270237 end them)"
 
 # ---- 6. 20270272's pairs
 PAIRS="$OLDPAIRS $BUYPAIRS";  all_pairs > "$DIR/p1"
