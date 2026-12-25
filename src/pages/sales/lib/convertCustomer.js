@@ -19,14 +19,15 @@ const customerNotThere = (error) => error?.code === '23503' && /invoices_client_
  *   form            what the sheet sent
  *   kept            { current } the id of the last try that was not made
  *   newId           () => id
- *   wasDeleted      async (id) => is that customer deleted by now
+ *   look            async (id) => 'listed' | 'deleted' | 'absent' | 'unknown' (could not be read)
  *   addCustomer     async (id) => error or null
  *   convert         async (clientId) => { error } or the invoice
- *   onLeftBehind    () => void, the customer was added and is not on an invoice
+ *   onLeftBehind    (sure) => void, the customer is there and not on an invoice; not sure:
+ *                   adding them got no answer, and they could not be read either
  *
  * Returns the invoice; throws the refusal.
  */
-export async function convertWithCustomer({ saleId, form, kept, newId, wasDeleted, addCustomer, convert, onLeftBehind }) {
+export async function convertWithCustomer({ saleId, form, kept, newId, look, addCustomer, convert, onLeftBehind }) {
   const ask = async (clientId) => {
     try { return await convert(clientId); } catch (error) { return { error }; }
   };
@@ -38,8 +39,8 @@ export async function convertWithCustomer({ saleId, form, kept, newId, wasDelete
   }
 
   const key = JSON.stringify([saleId, form.name, form.gstin]);
-  if (kept.current?.key !== key || (kept.current.added && await wasDeleted(kept.current.id))) {
-    kept.current = { key, id: newId(), added: false };
+  if (kept.current?.key !== key || (kept.current.added && await look(kept.current.id) === 'deleted')) {
+    kept.current = { key, id: newId(), added: false, sure: false };
   }
   const mine = kept.current;
 
@@ -49,6 +50,7 @@ export async function convertWithCustomer({ saleId, form, kept, newId, wasDelete
     // Already there: an earlier try added them and its answer was lost.
     const there = !addError || addError.code === '23505' || mayHaveCommitted(addError);
     mine.added = there;
+    mine.sure = !addError || addError.code === '23505';
     if (there) result = await ask(mine.id);
     // Could not be added: the invoice is made without a customer, as before.
     if (!there || customerNotThere(result.error)) {
@@ -57,7 +59,10 @@ export async function convertWithCustomer({ saleId, form, kept, newId, wasDelete
     }
   }
   if (result.error) {
-    if (mine.added && !mayHaveCommitted(result.error)) onLeftBehind();
+    if (mine.added && !mayHaveCommitted(result.error)) {
+      const row = mine.sure ? 'listed' : await look(mine.id);
+      if (row === 'listed' || row === 'unknown') onLeftBehind(row === 'listed');
+    }
     throw result.error;
   }
   kept.current = null;
