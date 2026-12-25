@@ -46,6 +46,10 @@ const statusOf = (sale) => {
   return isVoidStatus(status) || countsAsSale(sale) ? status : 'VOIDED';
 };
 
+/** Voided itself. statusOf also reads a refunded bill as voided. */
+const isVoidedBill = (sale) => !!sale.voided_at
+  || [sale.paymentStatus, sale.status].some((s) => String(s ?? '').toUpperCase() === 'VOIDED');
+
 /** What the badge of a bill that does not count says, in the Dashboard's words. */
 const voidLabel = (sale) => {
   const why = notCountedReason(sale) || 'voided'; // null: a deleted bill
@@ -357,7 +361,8 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
       ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
       retWhy:   onReturn ? returnHeldReason(sale) : '',
-      convert:  !!onConvertToInvoice,
+      // Not on a voided bill, unless only to say that it has one.
+      convert:  !!onConvertToInvoice && (!isVoidedBill(sale) || !!sale.invoice_id),
       converted: !!sale.invoice_id,
     };
   };
