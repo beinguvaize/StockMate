@@ -1,4 +1,4 @@
-CREATE OR REPLACE FUNCTION public.process_purchase(p_id text, p_product_id text, p_quantity numeric, p_total_amount numeric, p_supplier_id text, p_payment_type text, p_date text, p_notes text, p_user_id text, p_location_id uuid DEFAULT NULL::uuid, p_tenant_id uuid DEFAULT NULL::uuid, p_bill_no text DEFAULT NULL::text, p_paid_amount numeric DEFAULT NULL::numeric, p_taxable_amount numeric DEFAULT NULL::numeric, p_tax_rate numeric DEFAULT NULL::numeric, p_cgst_amount numeric DEFAULT NULL::numeric, p_sgst_amount numeric DEFAULT NULL::numeric, p_igst_amount numeric DEFAULT NULL::numeric, p_itc_eligible boolean DEFAULT NULL::boolean, p_supplier_gstin text DEFAULT NULL::text, p_place_of_supply text DEFAULT NULL::text)
+CREATE OR REPLACE FUNCTION public.process_purchase(p_id text, p_product_id text, p_quantity numeric, p_total_amount numeric, p_supplier_id text, p_payment_type text, p_date text, p_notes text, p_user_id text, p_location_id uuid DEFAULT NULL::uuid, p_tenant_id uuid DEFAULT NULL::uuid, p_bill_no text DEFAULT NULL::text, p_paid_amount numeric DEFAULT NULL::numeric, p_taxable_amount numeric DEFAULT NULL::numeric, p_tax_rate numeric DEFAULT NULL::numeric, p_cgst_amount numeric DEFAULT NULL::numeric, p_sgst_amount numeric DEFAULT NULL::numeric, p_igst_amount numeric DEFAULT NULL::numeric, p_itc_eligible boolean DEFAULT NULL::boolean, p_supplier_gstin text DEFAULT NULL::text, p_place_of_supply text DEFAULT NULL::text, p_round_off numeric DEFAULT NULL::numeric, p_prices_include_gst boolean DEFAULT NULL::boolean)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -19,8 +19,17 @@ DECLARE
   v_mode TEXT;
   v_shop_gstin TEXT;
   v_itc BOOLEAN;
+  v_stock_amount NUMERIC;
+  v_bill_round NUMERIC;
+  v_line public.purchases;
 BEGIN
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  -- caller check (20270209): the login named in p_user_id must be a login of the caller's own shop
+  IF p_user_id IS NOT NULL AND NOT public.is_global_admin()
+     AND NOT EXISTS (SELECT 1 FROM public.users cc_u
+                      WHERE cc_u.id = p_user_id::text AND cc_u.tenant_id = public.current_tenant_id()) THEN
+    RAISE EXCEPTION 'Access denied';
+  END IF;
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 
@@ -69,7 +78,7 @@ BEGIN
     IF abs(v_tax - round(p_taxable_amount * p_tax_rate / 100, 2)) > 0.05 THEN
       RAISE EXCEPTION 'PURCHASE_TAX_MISMATCH: tax % is not % %% of %', v_tax, p_tax_rate, p_taxable_amount;
     END IF;
-    IF p_taxable_amount > COALESCE(p_total_amount, 0) + 0.05 THEN
+    IF p_taxable_amount > COALESCE(p_total_amount, 0) - COALESCE(p_round_off, 0) + 0.05 THEN
       RAISE EXCEPTION 'PURCHASE_TAX_INVALID: taxable value % is more than the line amount %', p_taxable_amount, p_total_amount;
     END IF;
 
@@ -96,12 +105,23 @@ BEGIN
     v_itc := NULL;
   END IF;
 
+  -- purchase_bill_total_with_gst (20270163): the round-off, and a line from
+  -- an app that knows "Prices on the bill are" must add up: its total is
+  -- the taxable value plus the GST (plus the round-off it carries).
+  IF p_round_off IS NOT NULL AND abs(p_round_off) > 1.00 THEN
+    RAISE EXCEPTION 'PURCHASE_ROUND_OFF_TOO_BIG: a bill''s round-off can be at most 1.00 either way (got %)', p_round_off;
+  END IF;
+  IF v_has_tax AND p_prices_include_gst IS NOT NULL
+     AND abs(COALESCE(p_total_amount, 0) - COALESCE(p_round_off, 0) - (round(p_taxable_amount, 2) + v_tax)) > 0.05 THEN
+    RAISE EXCEPTION 'PURCHASE_TOTAL_MISMATCH: line total % is not its taxable value % plus GST %', p_total_amount, p_taxable_amount, v_tax;
+  END IF;
+
   -- product_id dropped from this INSERT: linked_product_id is the only
   -- product reference now.
   INSERT INTO public.purchases (
     id, total_amount, date, linked_product_id,
     supplier_id, supplier_name, payment_type, notes, quantity, tenant_id, status, bill_no, paid_amount,
-    taxable_amount, tax_rate, cgst_amount, sgst_amount, igst_amount, itc_eligible, supplier_gstin, place_of_supply
+    taxable_amount, tax_rate, cgst_amount, sgst_amount, igst_amount, itc_eligible, supplier_gstin, place_of_supply, prices_include_gst, round_off
   )
   VALUES (
     p_id, p_total_amount, p_date, p_product_id,
@@ -113,12 +133,31 @@ BEGIN
     CASE WHEN v_has_tax THEN round(COALESCE(p_igst_amount, 0), 2) END,
     v_itc,
     v_supplier_gstin,
-    CASE WHEN v_has_tax THEN NULLIF(trim(p_place_of_supply), '') END
+    CASE WHEN v_has_tax THEN NULLIF(trim(p_place_of_supply), '') END,
+    p_prices_include_gst,
+    NULLIF(round(COALESCE(p_round_off, 0), 2), 0)
   );
 
+  -- A bill's round-offs add to at most 1.00 either way (20270163).
+  IF COALESCE(p_round_off, 0) <> 0 THEN
+    SELECT COALESCE(sum(b.round_off), 0) INTO v_bill_round
+      FROM public.purchases b
+     WHERE b.tenant_id = v_tenant_id AND b.deleted_at IS NULL
+       AND b.bill_id = (SELECT n.bill_id FROM public.purchases n WHERE n.id = p_id AND n.tenant_id = v_tenant_id);
+    IF abs(v_bill_round) > 1.00 THEN
+      RAISE EXCEPTION 'PURCHASE_ROUND_OFF_TOO_BIG: this bill''s round-off would be % (at most 1.00 either way)', v_bill_round;
+    END IF;
+  END IF;
+
   IF p_product_id IS NOT NULL AND p_quantity > 0 THEN
-    -- Stock cost: the line amount as sent, per unit. Unchanged by the tax.
-    v_unit_cost := p_total_amount::numeric / p_quantity::numeric;
+    -- Stock cost, per unit (20270163), from the line as saved: before GST
+    -- exactly when its GST is claimed back (purchase_line_input_gst, the
+    -- rule the GL split uses), else what it paid; never the round-off. A
+    -- line from an older app (no basis, no round-off) costs total_amount, as
+    -- before.
+    SELECT * INTO v_line FROM public.purchases WHERE id = p_id AND tenant_id = v_tenant_id;
+    v_stock_amount := public.purchase_line_stock_amount(v_line);
+    v_unit_cost := v_stock_amount::numeric / p_quantity::numeric;
     BEGIN
       v_received_date := p_date::date;
     EXCEPTION WHEN OTHERS THEN
