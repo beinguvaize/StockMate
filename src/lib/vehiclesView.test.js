@@ -112,6 +112,9 @@ describe('stock on vehicles', () => {
       expect(vehicleLocOf(list.filter((l) => l.id !== 'c'), 'v1').id).toBe('a');
     }
     expect(vehicleLocOf(two, 'v2')).toBe(null);
+    // one with no date comes last, as the server orders it
+    const undated = [{ id: '0', type: 'VEHICLE', reference_id: 'v1', created_at: null }, ...two];
+    for (const list of [undated, [...undated].reverse()]) expect(vehicleLocOf(list, 'v1').id).toBe('c');
   });
   it('stock on board, current stock, unload and warehouse lists', () => {
     expect(stockOnBoard('v1', locations, balances)).toBe(54);
