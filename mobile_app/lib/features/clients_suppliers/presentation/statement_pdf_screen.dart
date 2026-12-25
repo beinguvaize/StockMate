@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/utils/money.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -49,19 +50,12 @@ class StatementPdfData {
   });
 }
 
-String _num(double v) {
-  final neg = v < 0;
-  final s = v.abs().round().toString();
-  String out;
-  if (s.length <= 3) {
-    out = s;
-  } else {
-    final rest = s.substring(0, s.length - 3).replaceAllMapped(
-        RegExp(r'(\d)(?=(\d{2})+$)'), (m) => '${m[1]},');
-    out = '$rest,${s.substring(s.length - 3)}';
-  }
-  return neg ? '-$out' : out;
-}
+/// An amount on the paper, to the paisa: it has to agree with the bills.
+String _num(double v) => Money.inrExact(v).replaceFirst('₹', '');
+
+/// A balance: money paid ahead is said in words, never as a minus.
+String _bal(double v) =>
+    v < -0.004 ? '${_num(-v)} advance' : _num(v < 0 ? 0 : v);
 
 /// Builds the statement as an A4 PDF. Returns the file and its page count.
 Future<({Uint8List bytes, int pages})> buildStatementPdf(
@@ -71,11 +65,14 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
   pw.ThemeData? theme;
   var rupee = 'Rs ';
   try {
-    theme = pw.ThemeData.withFont(
-      base: await PdfGoogleFonts.notoSansRegular(),
-      bold: await PdfGoogleFonts.notoSansBold(),
-    );
-    rupee = '₹';
+    final base = await PdfGoogleFonts.notoSansRegular();
+    final bold = await PdfGoogleFonts.notoSansBold();
+    // The loader does not throw without internet: it hands back Helvetica,
+    // which has no rupee sign.
+    if (base is pw.TtfFont && bold is pw.TtfFont) {
+      theme = pw.ThemeData.withFont(base: base, bold: bold);
+      rupee = '₹';
+    }
   } catch (e) {
     debugPrint('[statement pdf] font not available, using built-in: $e');
   }
@@ -92,16 +89,9 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
           fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal);
 
   pw.Widget cell(String t,
-          {bool right = false,
-          bool head = false,
-          bool bold = false,
-          PdfColor line = rule,
-          double lineW = 0.7}) =>
+          {bool right = false, bool head = false, bool bold = false}) =>
       pw.Container(
         padding: const pw.EdgeInsets.symmetric(vertical: 7),
-        decoration: pw.BoxDecoration(
-            border: pw.Border(
-                bottom: pw.BorderSide(color: line, width: lineW))),
         alignment: right ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
         child: pw.Text(head ? t.toUpperCase() : t,
             style: head
@@ -109,19 +99,59 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
                 : st(10, bold: bold)),
       );
 
+  // The line belongs to the row: under each cell by itself it stood higher
+  // where a cell is empty.
+  pw.TableRow row(List<pw.Widget> cells,
+          {PdfColor line = rule, double lineW = 0.7}) =>
+      pw.TableRow(
+          decoration: pw.BoxDecoration(
+              border: pw.Border(
+                  bottom: pw.BorderSide(color: line, width: lineW))),
+          children: cells);
+
   const widths = <int, pw.TableColumnWidth>{
-    0: pw.FixedColumnWidth(74),
+    0: pw.FixedColumnWidth(60),
     1: pw.FlexColumnWidth(),
-    2: pw.FixedColumnWidth(78),
-    3: pw.FixedColumnWidth(78),
-    4: pw.FixedColumnWidth(82),
+    2: pw.FixedColumnWidth(74),
+    3: pw.FixedColumnWidth(74),
+    4: pw.FixedColumnWidth(112),
   };
+
+  pw.Widget table(List<pw.TableRow> rows) =>
+      pw.Table(columnWidths: widths, children: rows);
+  final headings = row([
+    cell('Date', head: true),
+    cell('Details', head: true),
+    cell('Billed', head: true, right: true),
+    cell('Received', head: true, right: true),
+    cell('Balance', head: true, right: true),
+  ], line: ink);
+  final rows = [
+    row([
+      cell(d.openingDate),
+      cell('Opening balance'),
+      cell(''),
+      cell(''),
+      cell(_bal(d.opening), right: true),
+    ]),
+    for (final l in d.lines)
+      row([
+        cell(l.date),
+        cell(l.details),
+        cell(l.billed > 0 ? _num(l.billed) : '', right: true),
+        cell(l.received > 0 ? _num(l.received) : '', right: true),
+        cell(_bal(l.balance), right: true),
+      ]),
+  ];
 
   final doc = pw.Document(theme: theme);
   doc.addPage(
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.fromLTRB(34, 36, 34, 30),
+      // The headings of every page after the first (there they stand in the body).
+      header: (ctx) =>
+          ctx.pageNumber > 1 ? table([headings]) : pw.SizedBox(),
       footer: (ctx) => pw.Padding(
         padding: const pw.EdgeInsets.only(top: 14),
         child: pw.Row(
@@ -190,7 +220,7 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
               pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.end,
                 children: [
-                  pw.Text(d.closing < -0.5 ? 'PAID IN ADVANCE' : 'BALANCE DUE',
+                  pw.Text(d.closing < -0.004 ? 'PAID IN ADVANCE' : 'BALANCE DUE',
                       style: st(7.5, c: mute).copyWith(letterSpacing: 0.4)),
                   pw.SizedBox(height: 3),
                   pw.Text('$rupee${_num(d.closing.abs())}',
@@ -201,42 +231,22 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
           ),
         ),
         pw.SizedBox(height: 12),
-        pw.Table(
-          columnWidths: widths,
-          children: [
-            pw.TableRow(repeat: true, children: [
-              cell('Date', head: true, line: ink),
-              cell('Details', head: true, line: ink),
-              cell('Billed', head: true, right: true, line: ink),
-              cell('Received', head: true, right: true, line: ink),
-              cell('Balance', head: true, right: true, line: ink),
-            ]),
-            pw.TableRow(children: [
-              cell(d.openingDate),
-              cell('Opening balance'),
+        table([headings, ...rows.take(rows.length - 1)]),
+        // The last row and the totals are never parted by a page.
+        pw.Inseparable(
+          child: table([
+            rows.last,
+            row([
               cell(''),
-              cell(''),
-              cell(_num(d.opening), right: true),
-            ]),
-            for (final l in d.lines)
-              pw.TableRow(children: [
-                cell(l.date),
-                cell(l.details),
-                cell(l.billed > 0 ? _num(l.billed) : '', right: true),
-                cell(l.received > 0 ? _num(l.received) : '', right: true),
-                cell(_num(l.balance), right: true),
-              ]),
-            pw.TableRow(children: [
-              cell('', line: ink, lineW: 1.2),
-              cell('Totals', bold: true, line: ink, lineW: 1.2),
+              cell('Totals', bold: true),
               cell(_num(d.billed),
-                  right: true, bold: true, line: ink, lineW: 1.2),
+                  right: true, bold: true),
               cell(_num(d.received),
-                  right: true, bold: true, line: ink, lineW: 1.2),
-              cell(_num(d.closing),
-                  right: true, bold: true, line: ink, lineW: 1.2),
-            ]),
-          ],
+                  right: true, bold: true),
+              cell(_bal(d.closing),
+                  right: true, bold: true),
+            ], line: ink, lineW: 1.2),
+          ]),
         ),
       ],
     ),
