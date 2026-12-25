@@ -9,6 +9,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
@@ -334,6 +335,25 @@ void main() {
       expect(find.text('Sale recorded!'), findsNothing);
       expect(find.text('Saved'), findsNothing);
     }, cancelled: true);
+
+    // The internet went just before "Not received": the void only waits on the phone.
+    await sell(t, {'void_sale'}, false, () async {
+      expect(find.text('Bill cancelled'), findsNothing);
+      expect(find.text('Bill not cancelled yet'), findsOneWidget);
+      expect(find.textContaining('will be sent when the internet is back'), findsOneWidget);
+      expect(log.rows, isEmpty);
+    }, error: const SocketException('Failed host lookup'), cancelled: true);
+
+    // Only the amount received was not saved: where money for old dues goes.
+    await sell(t, {'amount_received'}, null, () async {
+      expect(find.textContaining("old dues can be recorded from Ramesh's page"), findsOneWidget);
+      expect(find.text('Collect now'), findsNothing);
+    }, client: true);
+    for (final step in [{'void_sale'}, {'paymentStatus', 'amount_received'}]) {
+      await sell(t, step, step.length == 2, () async {
+        expect(find.textContaining('old dues can be recorded'), findsNothing);
+      }, client: true);
+    }
 
     // Nothing refused: nothing is said.
     await sell(t, {}, true, () async {

@@ -747,6 +747,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
+      bool voidWaits = false; // kept on this phone, not on the server yet
       final notDone = <_FollowUpFailure?>[];
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
@@ -774,7 +775,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
           if (!withdrawn) {
             notDone.add(await _followUp(
-                () => sync.rpcOnlineOrQueue('void_sale', {
+                () async => voidWaits = await sync.rpcOnlineOrQueue('void_sale', {
                       'p_id': saleId,
                       'p_reason': 'UPI payment not received',
                       'p_user_id': userId,
@@ -813,8 +814,12 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         _lastCancelled = true;
         await showBlDialog<void>(
           context: context,
-          title: 'Bill cancelled',
-          message: 'No payment was received.',
+          title: voidWaits ? 'Bill not cancelled yet' : 'Bill cancelled',
+          message: voidWaits
+              ? 'No payment was received. The cancellation is kept on this phone '
+                  'and will be sent when the internet is back. Until then the '
+                  'bill still shows in Sales. Do not collect on it.'
+              : 'No payment was received.',
           actions: (ctx) => [
             BlButton('OK',
                 kind: BlButtonKind.soft, onTap: () => Navigator.of(ctx).pop()),
@@ -3299,6 +3304,15 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
     }
   }
 
+  /// The bill itself is in order and only the amount received was not saved: the
+  /// old-dues block below is hidden, so say where that money goes.
+  bool get _duesFromClientPage =>
+      widget.client != null &&
+      widget.outstanding > 0 &&
+      widget.notDone.isNotEmpty &&
+      widget.notDone.every((f) =>
+          f.tell == _kReceivedNotSaved.refused || f.tell == _kReceivedNotSaved.unsure);
+
   @override
   Widget build(BuildContext context) {
     // Not while a step is not done: money for old dues beside "was not received"
@@ -3370,6 +3384,15 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
                         ),
                       ),
                     ]),
+                  ),
+                if (_duesFromClientPage)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                    child: Text(
+                        'Extra money for old dues can be recorded from '
+                        "${widget.client!.name ?? 'the client'}'s page.",
+                        textAlign: TextAlign.center,
+                        style: Bl.inter(12.5, c: Bl.body, h: 1.5)),
                   ),
               ],
             ),
