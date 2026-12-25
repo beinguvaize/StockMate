@@ -124,9 +124,11 @@ GST is rounded only as a whole (`ROUND(Σ, 2)`), never per line. The tax mode
 is the shop's (`till_status.shop.tax_mode`).
 
 **Held change (20270293, not applied).** In every tax mode `d` is capped at the
-exact `subtotal`, not the rounded one, and when `d` equals all the goods the GST
-is 0 and the total 0. Today such a bill can come to -0.01 with GST (goods of
-2.675, discount 2.68), and `till_process_sale` refuses it. The till's own rule
+exact `subtotal`, not the rounded one, and when `d` equals the goods, exact or
+rounded to paise, the GST is 0 and the total 0:
+`all = d > 0 AND d >= LEAST(subtotal, ROUND(subtotal, 2))`. Today such a bill can
+come to -0.01 with GST (goods of 2.675, discount 2.68), and `till_process_sale`
+refuses it, or to 0.01 (goods of 4.444868, discount 4.44). The till's own rule
 (`desktop-rs/core/src/bill.rs`, `server_rule`) still does what the table says. It
 follows later, on the owner's word; the server and the till change together.
 

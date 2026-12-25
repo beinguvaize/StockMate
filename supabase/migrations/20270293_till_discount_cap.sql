@@ -9,10 +9,13 @@
 --   2. each line's share of the discount is rounded to paise. Four lines of
 --      10.005 at 28% and one of 10.00 at 0%, all discounted, exclusive: the
 --      first four end half a paisa below zero and the GST at -0.0056.
+--   3. (0.01 instead of -0.01) the goods are a fraction of a paisa more than
+--      the discount: goods of 4.444868, discount 4.44. That fraction was taxed.
 -- Now the cap is the exact goods in every tax mode, and a discount equal to
--- all the goods means GST 0 and total 0.
+-- the goods, exact or rounded to paise, means GST 0 and total 0.
 --
--- A bill whose discount is less than its goods gets the same figures as before.
+-- A bill whose discount is less than its rounded goods gets the same figures as
+-- before.
 --
 -- HELD: the till works the same figures out itself (desktop-rs/core/src/bill.rs,
 -- server_rule). Both change together.
@@ -29,10 +32,10 @@ BEGIN
     RAISE EXCEPTION '20270293: till_bill_totals is not the body this was written against; nothing changed';
   END IF;
   v_def := replace(pg_get_functiondef(v_fn), '0), ROUND(v_sub, 2));', '0), v_sub);  -- 20270293: the exact goods');
-  v_def := replace(v_def, 'CASE WHEN gr[i] <= 0 THEN 0', 'CASE WHEN gr[i] <= 0 OR d = v_sub THEN 0  -- 20270293: nothing left to tax');
+  v_def := replace(v_def, 'CASE WHEN gr[i] <= 0 THEN 0', 'CASE WHEN gr[i] <= 0 OR (d > 0 AND d >= LEAST(v_sub, ROUND(v_sub, 2))) THEN 0  -- 20270293: nothing left to tax');
   EXECUTE v_def;
   SELECT prosrc INTO v_src FROM pg_proc WHERE oid = v_fn;
-  IF md5(v_src) <> '1a2665fc7ce37ce4378326c3f085c1f1' THEN
+  IF md5(v_src) <> 'c284ccf4c70e0fa32bc8242cd8610483' THEN
     RAISE EXCEPTION '20270293: till_bill_totals did not come out as expected (%); nothing changed', md5(v_src);
   END IF;
 END
