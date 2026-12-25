@@ -4,8 +4,10 @@
 #
 #   1. wants 20270282 first, runs twice, keeps grants, refuses another body; 20270282 cannot be undone under it
 #   2. one call: a new customer with the invoice; refused, or an invoice already there: nobody added;
-#      a customer who exists is not touched; the same id again; before it, such an id is refused
-#   3. 300 bills each, both at once: the same try twice; the try beside a void, a till void, a delete
+#      a customer who exists is not touched; the same id again; before it, such an id is refused;
+#      a deleted customer and one not in the shop's list are refused, no number taken
+#   3. 300 bills each, both at once: the same try twice; the try beside a void, a till void, a delete;
+#      the invoice beside the delete of its customer
 #   4. undone exactly
 #
 #   supabase/tests/new_customer_with_invoice_local.sh     (about a minute)
@@ -44,11 +46,18 @@ $PSQL -c "$DEFS" > "$DIR/defs0"
 RACES='invoice X to C|invoice X to C
 invoice X to C|void X
 invoice X to C|till void X
-invoice X to C|delete X'
-# 300 bills of nobody; the customer C<n> named by each call does not exist
+invoice X to C|delete X
+invoice X to C|drop C'
+# 300 bills of nobody; the customer C<n> named by each call does not exist (beside "drop C" they do)
+$PSQL <<'SQL'
+DO $x$ BEGIN EXECUTE replace(pg_get_functiondef('act'::regproc), '  END CASE;', $n$
+    WHEN 'drop C' THEN UPDATE clients SET deleted_at = now() WHERE id = 'C' || e;
+  END CASE;$n$); END $x$;
+SQL
 races() { echo "$RACES" | while IFS='|' read -r A B; do
     $PSQL -c "CALL clients_on(false)" -c "TRUNCATE answers, clients, client_payments, invoices, invoice_counters, processed_ops, failed" -c "CALL set_pair('void', 'void')" > /dev/null
     $PSQL -c "INSERT INTO invoices (id, tenant_id, sale_id, invoice_number, status) SELECT 'INV-' || id, t(), id, 'INV-' || id, 'SENT' FROM sales ON CONFLICT DO NOTHING"
+    [ "$B" != 'drop C' ] || $PSQL -c "INSERT INTO clients (id, tenant_id, name) SELECT 'C' || substr(id, 2), t(), 'C' FROM sales"
     $PSQL -c "UPDATE pair SET one = '$A', two = '$B'" -c "TRUNCATE failed" -c "VACUUM ANALYZE" -c "ALTER SEQUENCE turn RESTART 2"
     echo "SELECT same_turn();" > "$DIR/turn.sql"
     "$BIN/pgbench" -n -c 2 -j 2 -t 300 -f "$DIR/turn.sql" -h 127.0.0.1 -p "$PORT" -U postgres postgres > "$DIR/bench" 2>&1 || die "$A with $B: $(grep -m3 -i error "$DIR/bench")"
@@ -92,17 +101,30 @@ no "$(make X6 NEW6 'New Buyer')" 22023 'This bill was deleted, so a GST invoice 
 [ "$(tally)" = "1|1|1" ] || die "2. a refusal left somebody: $(tally)"
 make X8 NEW1 'Another name' > /dev/null
 [ "$($PSQL -c "SELECT name FROM clients")|$(tally)" = "New Buyer|1|2|2" ] || die "2. a customer who exists: $(tally)"
-no "$(make X10 NEW10 ' ')" 23503 'insert or update on table "invoices" violates foreign key constraint'
+no "$(make X10 NEW10 ' ')" 22023 "This customer is not in the shop's list"
 q "SELECT convert_sale_to_invoice('X10', u(), NULL, 'Name', '32ABCDE1234F1Z5')" > /dev/null
 [ "$(tally)" = "1|3|3" ] || die "2. without a customer: $(tally)"
+$PSQL -c "INSERT INTO clients (id, tenant_id, name, deleted_at) VALUES ('GONE', t(), 'Gone', now()), ('ELSE', 'e0000000-0000-0000-0000-0000000000ee', 'Else', NULL)" > /dev/null
+$PSQL -c "SELECT * FROM clients WHERE id IN ('GONE', 'ELSE') ORDER BY id" > "$DIR/c0";  T=$(tally)
+for n in 'New Buyer' ' '; do
+  no "$(make X12 GONE "$n")" 22023 'This customer was deleted, so a GST invoice cannot be made for them.'
+  no "$(make X12 ELSE "$n")" 22023 "This customer is not in the shop's list, so a GST invoice cannot be made for them."
+done
+[ "$(tally)" = "$T" ] && [ "$($PSQL -c "SELECT \"shopId\" IS NULL AND invoice_id IS NULL FROM sales WHERE id = 'X12'")" = t ] || die "2. a refused customer: $(tally)"
+$PSQL -c "SELECT * FROM clients WHERE id IN ('GONE', 'ELSE') ORDER BY id" | cmp -s - "$DIR/c0" || die "2. a refused customer was changed"
+case "$(make X2 GONE 'New Buyer')" in "$N") ;; *) die "2. the invoice already there, asked for with a deleted customer";; esac
+$PSQL -c "UPDATE clients SET deleted_at = NULL WHERE id = 'GONE'" > /dev/null
+case "$(make X12 GONE ' ')" in INV/*) ;; *) die "2. put back: $(make X12 GONE ' ')";; esac
 echo "ok 2  the new customer comes with the invoice; refused, or an invoice already there: nobody; one who exists is not touched"
 
 # ---- 3.
 races > "$DIR/r1"
 echo "      300 bills, both at once: bills; invoice and its customer; neither; one without the other, or two; counter; deadlocks"
 sed "s/^/      /" "$DIR/r1"
-awk -F'|' '$2 != 300 || $3 + $4 != 300 || $5 || $6 != $3 || $7 || (NR == 1 && $3 != 300) { bad = 1 } { n++; g += $4 } END { exit bad || n != 4 || g < 100 }' "$DIR/r1" || die "3. $(cat "$DIR"/said.*)"
-echo "ok 3  the customer is there when the invoice is, and only then"
+D=$(awk -F'|' '/This customer was deleted/ { n += $3 } END { print n + 0 }' "$DIR/said.invoice_X_to_C.drop_C")
+awk -F'|' -v d="$D" '/drop C/ { if ($2 != 300 || $3 + $5 != 300 || $5 != d || $6 != $3 || $7) bad = 1; n++; next }
+  $2 != 300 || $3 + $4 != 300 || $5 || $6 != $3 || $7 || (NR == 1 && $3 != 300) { bad = 1 } { n++; g += $4 } END { exit bad || n != 5 || g < 100 }' "$DIR/r1" || die "3. $(cat "$DIR"/said.*)"
+echo "ok 3  the customer is there when the invoice is, and only then; beside their delete, $D refused and the rest made first"
 
 # ---- 4.
 for i in 1 2; do $PSQL -1 -f "$U" 2> "$DIR/err" || die "4. $(cat "$DIR/err")"

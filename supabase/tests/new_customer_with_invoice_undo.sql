@@ -34,6 +34,18 @@ $was$  -- new_customer_with_invoice (20270284): a customer the shop does not hav
             upper(btrim(p_gstin)), upper(btrim(p_gstin)), NULLIF(btrim(p_place_of_supply), ''), 0)
     ON CONFLICT (id) DO NOTHING;
   END IF;
+  -- The customer named is a live customer of the bill's shop, and is held until the end.
+  IF p_client_id IS NOT NULL THEN
+    PERFORM 1 FROM public.clients c WHERE c.id = p_client_id AND c.tenant_id = v_tenant_id AND c.deleted_at IS NULL FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+      IF EXISTS (SELECT 1 FROM public.clients c WHERE c.id = p_client_id AND c.tenant_id = v_tenant_id) THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'CUSTOMER_IS_DELETED',
+          MESSAGE = 'This customer was deleted, so a GST invoice cannot be made for them.';
+      END IF;
+      RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'CUSTOMER_NOT_FOUND',
+        MESSAGE = 'This customer is not in the shop''s list, so a GST invoice cannot be made for them.';
+    END IF;
+  END IF;
   v_fy       := public.current_indian_fy();
 $was$,
 $new$  v_fy       := public.current_indian_fy();

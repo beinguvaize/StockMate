@@ -14,7 +14,11 @@
 -- a refused invoice leaves nobody, nobody sees the customer before the invoice is there, and the same id
 -- sent again adds nobody. Until now such an id was refused by the key invoices_client_id_fkey.
 --
--- For apps already in use nothing changes: they send the id of a customer who exists, or none.
+-- The customer named on a GST invoice is a live customer of the bill's shop. A deleted one is refused with
+-- a sentence (until now the invoice was made); so is an id with no name that is not in the list. No number
+-- is taken. A bill that has its GST invoice already answers with it, as before.
+--
+-- For apps already in use nothing else changes: they send the id of a customer in their list, or none.
 -- The customer goes into the bill's own shop. No signature, grant or setting changes; one place, checked
 -- by the md5 of the code without comments, without the line of 20270210 and without the part of 20270282.
 -- Run twice, the second run changes nothing.
@@ -62,6 +66,18 @@ $new$  -- new_customer_with_invoice (20270284): a customer the shop does not hav
     VALUES (p_client_id, v_tenant_id, btrim(p_client_name), NULLIF(btrim(p_phone), ''), NULLIF(btrim(p_address), ''),
             upper(btrim(p_gstin)), upper(btrim(p_gstin)), NULLIF(btrim(p_place_of_supply), ''), 0)
     ON CONFLICT (id) DO NOTHING;
+  END IF;
+  -- The customer named is a live customer of the bill's shop, and is held until the end.
+  IF p_client_id IS NOT NULL THEN
+    PERFORM 1 FROM public.clients c WHERE c.id = p_client_id AND c.tenant_id = v_tenant_id AND c.deleted_at IS NULL FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+      IF EXISTS (SELECT 1 FROM public.clients c WHERE c.id = p_client_id AND c.tenant_id = v_tenant_id) THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'CUSTOMER_IS_DELETED',
+          MESSAGE = 'This customer was deleted, so a GST invoice cannot be made for them.';
+      END IF;
+      RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'CUSTOMER_NOT_FOUND',
+        MESSAGE = 'This customer is not in the shop''s list, so a GST invoice cannot be made for them.';
+    END IF;
   END IF;
   v_fy       := public.current_indian_fy();
 $new$)) x(fn, bodies, was, new)
