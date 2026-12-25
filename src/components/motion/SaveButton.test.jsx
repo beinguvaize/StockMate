@@ -36,6 +36,17 @@ it('Saving, then the "Saved" tick for a second and a half, then as before', asyn
   expect(label()).toBe('Save bill');
 });
 
+it('saved, but only on this computer: a clock, no tick and no green', async () => {
+  const { default: SaveButton } = await import('./SaveButton');
+  const look = async (waiting) => {
+    await act(async () => root.render(<SaveButton status="saved" savedLabel="Kept on this computer" waiting={waiting} />));
+    const found = []; const walk = (el) => { for (const c of el.childNodes || []) { found.push(String(c.getAttribute?.('class') || c.className || '')); walk(c); } }; walk(dom.container);
+    return ['save-btn-saved', 'lucide-clock', 'lucide-check'].map((w) => found.some((c) => c.includes(w)));
+  };
+  expect(await look(true)).toEqual([false, true, false]);
+  expect(await look(false)).toEqual([true, false, true]);
+});
+
 it('a refused save gives the button back; a new save ends the wait of the last', async () => {
   await act(async () => save.fail());
   expect(label()).toBe('Save bill');
