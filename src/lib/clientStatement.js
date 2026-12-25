@@ -283,10 +283,9 @@ export function buildClientStatement({
       // as a debit with no payment under it -- a settled bill shown as money
       // owed.
       //
-      // On KUZHIVILA STORE that was five invoices from May, ₹27,970, which is
-      // exactly the gap between the balance this statement closed at and the
-      // outstanding figure in its own header. Two numbers for one thing, on one
-      // screen.
+      // Example: five such invoices, ₹10,000 in all, and this statement closed
+      // ₹10,000 away from the outstanding figure in its own header. Two numbers
+      // for one thing, on one screen.
       //
       // Only the one shape is safe to assume: PAID with paid_amount 0 is the
       // signature of a sale settled at the counter, where the money sits on the
