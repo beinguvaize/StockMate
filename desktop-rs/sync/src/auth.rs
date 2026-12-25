@@ -81,6 +81,8 @@ pub enum AuthError {
     NoSession,
     /// Wrong email or password (the server's words).
     BadLogin(String),
+    /// The server said no to a sign-in for another reason (its code and words).
+    Refused(String),
     /// The server ended the session (password changed, user removed, token reused):
     /// sign in again. Waiting bills stay on the PC.
     Revoked(String),
@@ -94,10 +96,46 @@ impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AuthError::NoSession => write!(f, "not signed in on this PC"),
-            AuthError::BadLogin(m) => write!(f, "sign-in refused: {m}"),
+            AuthError::BadLogin(m) | AuthError::Refused(m) => write!(f, "sign-in refused: {m}"),
             AuthError::Revoked(m) => write!(f, "the server ended this sign-in: {m}"),
             AuthError::Transport(m) => write!(f, "no answer from the server: {m}"),
             AuthError::Store(m) => write!(f, "the credential store failed: {m}"),
+        }
+    }
+}
+
+/// Why a sign-in did not work, for the words on the screen. The reason itself is the text of
+/// [`AuthError`]; what is not known for sure is `Other`, never a wrong password.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SignInNo {
+    #[default]
+    Other = 0,
+    /// The email or the password is wrong.
+    Wrong = 1,
+    NoAnswer = 2,
+    /// The server answered, but could not check it (5xx).
+    Busy = 3,
+    TooMany = 4,
+    NotConfirmed = 5,
+    SwitchedOff = 6,
+    /// It was right, and this PC could not keep it.
+    NotKept = 7,
+    /// The server ended the sign-in that was here.
+    Ended = 8,
+}
+
+impl SignInNo {
+    pub fn of(e: &AuthError) -> SignInNo {
+        match e {
+            AuthError::BadLogin(_) => SignInNo::Wrong,
+            AuthError::Refused(m) if m.contains("email_not_confirmed") => SignInNo::NotConfirmed,
+            AuthError::Refused(m) if m.contains("user_banned") => SignInNo::SwitchedOff,
+            AuthError::Refused(_) => SignInNo::Other,
+            AuthError::Transport(m) if m.starts_with("HTTP 429") => SignInNo::TooMany,
+            AuthError::Transport(m) if m.starts_with("HTTP ") => SignInNo::Busy,
+            AuthError::Transport(_) => SignInNo::NoAnswer,
+            AuthError::Store(_) => SignInNo::NotKept,
+            AuthError::Revoked(_) | AuthError::NoSession => SignInNo::Ended,
         }
     }
 }
@@ -147,7 +185,17 @@ async fn by_password(api: &Api, email: &str, password: &str) -> Reply {
 fn refused(r: Reply) -> AuthError {
     match r {
         Reply::Http(s, b) if s == 429 || s >= 500 => AuthError::Transport(format!("HTTP {s}: {}", reason(&b))),
-        Reply::Http(s, b) => AuthError::BadLogin(format!("HTTP {s}: {}", reason(&b))),
+        Reply::Http(s, b) => {
+            let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
+            let code = v["error_code"].as_str().unwrap_or("");
+            let why = reason(&b);
+            // older servers give only the words
+            if code == "invalid_credentials" || (code.is_empty() && s == 400 && why == "Invalid login credentials") {
+                AuthError::BadLogin(format!("HTTP {s}: {why}"))
+            } else {
+                AuthError::Refused(format!("HTTP {s}: {why} ({code})"))
+            }
+        }
         Reply::NoConnect(w) | Reply::Lost(w) => AuthError::Transport(w),
     }
 }
@@ -259,5 +307,30 @@ impl Auth {
     pub async fn forget(&self) -> Result<(), AuthError> {
         self.mem.lock().await.access = None;
         self.store.clear().map_err(AuthError::Store)
+    }
+}
+
+#[cfg(test)]
+mod sign_in_words {
+    use super::*;
+
+    #[test]
+    fn only_a_wrong_password_is_called_one() {
+        let http = |s: u16, b: &str| SignInNo::of(&refused(Reply::Http(s, b.into())));
+        assert_eq!(http(400, r#"{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}"#), SignInNo::Wrong);
+        assert_eq!(http(400, r#"{"error":"invalid_grant","error_description":"Invalid login credentials"}"#), SignInNo::Wrong);
+        assert_eq!(http(400, r#"{"code":400,"error_code":"email_not_confirmed","msg":"Email not confirmed"}"#), SignInNo::NotConfirmed);
+        assert_eq!(http(400, r#"{"code":400,"error_code":"user_banned","msg":"User is banned"}"#), SignInNo::SwitchedOff);
+        assert_eq!(http(400, r#"{"code":400,"error_code":"validation_failed","msg":"missing email or phone"}"#), SignInNo::Other);
+        assert_eq!(http(401, r#"{"message":"Invalid API key"}"#), SignInNo::Other);
+        assert_eq!(http(403, "<html>captive portal</html>"), SignInNo::Other);
+        assert_eq!(http(429, r#"{"error_code":"over_request_rate_limit","msg":"Request rate limit reached"}"#), SignInNo::TooMany);
+        assert_eq!(http(503, "<html></html>"), SignInNo::Busy);
+        assert_eq!(SignInNo::of(&refused(Reply::NoConnect("refused".into()))), SignInNo::NoAnswer);
+        assert_eq!(SignInNo::of(&refused(Reply::Lost("timed out".into()))), SignInNo::NoAnswer);
+        assert_eq!(SignInNo::of(&AuthError::Store("full".into())), SignInNo::NotKept);
+        assert_eq!(SignInNo::of(&AuthError::Revoked("HTTP 400: gone".into())), SignInNo::Ended);
+        // the reason itself is kept
+        assert_eq!(refused(Reply::Http(422, r#"{"error_code":"new","msg":"words"}"#.into())).to_string(), "sign-in refused: HTTP 422: words (new)");
     }
 }

@@ -23,6 +23,7 @@
 //! What the screens see is [`SyncStatus`], polled twice a second.
 
 use crate::api::{classify, Api, Outcome};
+pub use crate::auth::SignInNo;
 use crate::auth::{Auth, AuthError, FileSecret, KeyringSecret, SecretStore};
 use crate::config::Config;
 use crate::link::{self, LinkError};
@@ -148,7 +149,9 @@ pub struct SyncStatus {
     pub error: String,
     /// The sender is paused on a call it cannot fix by sending again (shown as it is).
     pub stopped: String,
+    /// "" = none; `sign_in_no` says what kind it is.
     pub sign_in_error: String,
+    pub sign_in_no: SignInNo,
     pub link_error: String,
     /// Completed pull rounds in this run, and why the last one was not ("" = it was).
     pub pulls: u64,
@@ -176,6 +179,15 @@ pub struct SyncStatus {
     pub ready: bool,
     /// This file is linked to a shop.
     pub linked: bool,
+}
+
+impl SyncStatus {
+    fn not_signed_in(&mut self, e: &AuthError) {
+        self.sign_in_error = e.to_string();
+        self.sign_in_no = SignInNo::of(e);
+        // the screen says it in plain words; the reason itself is here
+        eprintln!("bookledger till: {e}");
+    }
 }
 
 pub struct SyncHandle {
@@ -497,7 +509,7 @@ impl Worker {
                     s.confirming = false;
                     match &r {
                         Ok(who) => s.signed_in = Some(OnlineSignIn::just_now(&who.user_id)),
-                        Err(e) => s.sign_in_error = e.to_string(),
+                        Err(e) => s.not_signed_in(e),
                     }
                 });
                 // somebody the shop added today
@@ -526,7 +538,7 @@ impl Worker {
                         let linked = !self.link.tenant_id.is_empty();
                         set(&self.st, |s| {
                             s.phase = if linked { Phase::SignedOut } else { Phase::NeedSignIn };
-                            s.sign_in_error = e.to_string();
+                            s.not_signed_in(&e);
                             s.online = !matches!(e, AuthError::Transport(_));
                         });
                     }
@@ -591,7 +603,7 @@ impl Worker {
                 let why = e.to_string();
                 set(&self.st, |s| {
                     s.phase = Phase::SignedOut;
-                    s.sign_in_error = why.clone();
+                    s.not_signed_in(&e);
                 });
                 Err(Burst::SignedOut(why))
             }

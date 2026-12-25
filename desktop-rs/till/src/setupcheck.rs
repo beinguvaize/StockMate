@@ -13,7 +13,7 @@ use crate::mock::{Mock, EMAIL, PASSWORD};
 use crate::money::{GST, INR};
 use crate::secure::open_till_store;
 use crate::store::MemoryStore;
-use crate::sync::Phase;
+use crate::sync::{Phase, SignInNo};
 use crate::synccheck::{fast_knobs, key_source, test_spec};
 use bookledger_store::staff::{take_list, OnlineSignIn, Person};
 use slint::platform::Key as SK;
@@ -117,6 +117,26 @@ fn flow(check: Check) {
     r.close();
     let r = open();
     check("closed there: the sign-in again", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
+    // what is said when it does not work
+    let why = |r: &Run| (r.d.s().get_si_why(), r.d.s().get_si_error().to_string());
+    for (answer, no, words) in [
+        (None, 1, "Invalid login credentials"),
+        (Some((503, r#"{"msg":"upstream"}"#.to_string())), 3, "HTTP 503"),
+        (Some((429, r#"{"error_code":"over_request_rate_limit","msg":"rate limit"}"#.to_string())), 4, "HTTP 429"),
+        (Some((403, r#"{"error_code":"something_new","msg":"no"}"#.to_string())), 0, "something_new"),
+    ] {
+        let wrong = answer.is_none();
+        m.with(|s| s.sign_in_answer = answer);
+        if r.d.s().get_si_field() == 0 {
+            r.d.typ(EMAIL);
+            r.d.key(SK::Return);
+        }
+        r.d.typ(if wrong { "not-it" } else { PASSWORD });
+        r.d.key(SK::Return);
+        let said = r.until(|r| !r.d.s().get_si_busy() && why(r).0 == no && why(r).1.contains(words));
+        check("a sign-in that does not work: the right words", said && r.at() == (1, 5), format!("{no} {:?}", why(&r)));
+    }
+    m.with(|s| s.sign_in_answer = None);
     r.sign_in();
     let here = |r: &Run| r.at() == (2, 8) && r.d.s().get_su_items() && r.d.s().get_su_people();
     check("signed in, linked, and the shop's data is here, with its name", r.until(here) && !r.d.s().get_shop_name().is_empty(), format!("{:?} {:?} {:?}", r.at(), r.d.s().get_shop_name(), r.d.h.till.borrow().net));
@@ -232,8 +252,19 @@ fn looks(shots: Option<&Path>, check: Check) {
     let linked = NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() };
     net(&d, NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });
     look(&mut d, "01-sign-in");
-    net(&d, NetView { phase: Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
-    look(&mut d, "02-sign-in-refused");
+    for (name, no, error) in [
+        ("wrong", SignInNo::Wrong, "sign-in refused: HTTP 400: Invalid login credentials"),
+        ("no-answer", SignInNo::NoAnswer, "no answer from the server: no connection to the server: tcp connect error: Connection refused (os error 61)"),
+        ("busy", SignInNo::Busy, "no answer from the server: HTTP 503: an HTML page (proxy or gateway)"),
+        ("too-many", SignInNo::TooMany, "no answer from the server: HTTP 429: Request rate limit reached"),
+        ("not-confirmed", SignInNo::NotConfirmed, "sign-in refused: HTTP 400: Email not confirmed (email_not_confirmed)"),
+        ("off", SignInNo::SwitchedOff, "sign-in refused: HTTP 400: User is banned (user_banned)"),
+        ("not-kept", SignInNo::NotKept, "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION"),
+        ("other", SignInNo::Other, "sign-in refused: HTTP 422: something new (something_new)"),
+    ] {
+        net(&d, NetView { phase: Phase::NeedSignIn, ready: true, sign_in_error: error.into(), sign_in_no: no, ..Default::default() });
+        look(&mut d, &format!("02-sign-in-{name}"));
+    }
     net(&d, NetView { phase: Phase::Failed, error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..Default::default() });
     look(&mut d, "02-no-network-part");
     net(&d, NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });

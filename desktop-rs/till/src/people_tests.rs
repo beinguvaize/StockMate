@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::setup::tests::hand;
 use crate::clock::FixedClock;
 use crate::money::{GST, INR};
 use crate::store::{MemoryStore, SqlStore};
@@ -487,4 +488,161 @@ fn a_scanned_barcode_is_no_wrong_pin() {
     typ(&mut t, MEERA);
     press(&mut t, Key::Enter);
     assert!(t.cashier.is_some(), "{:?}", t.msg);
+}
+
+/// The till's time, in ms, for the tests of a scanner.
+fn timed(t: &mut Till) -> Rc<std::cell::Cell<u64>> {
+    let now = Rc::new(std::cell::Cell::new(10_000));
+    let c = now.clone();
+    t.key_time = Some(Box::new(move || Duration::from_millis(c.get())));
+    now
+}
+
+/// The screen's timer runs until `ms` have gone by, and nothing is typed.
+fn idle(t: &mut Till, now: &std::cell::Cell<u64>, ms: u64) {
+    let end = now.get() + ms;
+    while now.get() < end {
+        now.set((now.get() + 300).min(end));
+        t.alive();
+    }
+}
+
+fn scan(t: &mut Till, now: &std::cell::Cell<u64>, code: &str, gap: u64) {
+    idle(t, now, 900);
+    for c in code.chars() {
+        typ(t, &c.to_string());
+        now.set(now.get() + gap);
+    }
+}
+
+/// A void whose bill is this PC's own, at the PIN box. The tries that are left are read with a wrong PIN.
+fn at_a_void() -> Till {
+    let mut t = billing();
+    t.search_edited("sugar 1");
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::F(10));
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Delete);
+    assert_eq!(t.dialog, Dialog::Void);
+    t
+}
+
+/// Scanned into the PIN box, then Tab, a click or Enter, then a reason with a number in it.
+#[test]
+fn a_scan_into_the_voids_pin_box_is_seen_when_the_box_is_left() {
+    let mut t = at_a_void();
+    let now = timed(&mut t);
+    for _ in 0..6 {
+        for (code, leave) in [("96385074", 0), ("40718", 1), ("8901234567894", 2)] {
+            scan(&mut t, &now, code, 8);
+            match leave {
+                0 => press(&mut t, Key::Tab),
+                1 => t.pick("void-field", 1),
+                _ => press(&mut t, Key::Enter),
+            }
+            assert_eq!((t.msg.0, t.v_field, t.v_pin.as_str()), (Msg::PinScanned, 0, ""), "{code}");
+            idle(&mut t, &now, 900);
+        }
+    }
+    // no try was counted: the first wrong one leaves four
+    let reason = |t: &mut Till, now: &std::cell::Cell<u64>| {
+        press(t, Key::Tab);
+        assert_eq!(t.v_field, 1);
+        hand(t, now, "bill 12");
+        press(t, Key::Enter);
+    };
+    hand(&mut t, &now, "771133");
+    reason(&mut t, &now);
+    assert_eq!(t.msg, (Msg::NotApprover, "4".into()));
+    hand(&mut t, &now, MEERA);
+    t.v_reason.clear();
+    reason(&mut t, &now);
+    assert!(t.store.recent_bills(1)[0].voided, "{:?}", t.msg);
+}
+
+/// "No sale" has the same two boxes.
+#[test]
+fn a_scan_into_the_pin_box_of_no_sale_too() {
+    let mut t = billing();
+    // the key asks for a printer first; nothing is sent to this one
+    t.spool.set_settings(PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port: 9 }, ..PrintSettings::default() });
+    let now = timed(&mut t);
+    ctrl(&mut t, "d");
+    assert_eq!(t.dialog, Dialog::NoSale);
+    scan(&mut t, &now, "96385074", 8);
+    press(&mut t, Key::Tab);
+    assert_eq!((t.msg.0, t.ns_field, t.ns_pin.as_str()), (Msg::PinScanned, 0, ""));
+    scan(&mut t, &now, "96385074", 8);
+    t.pick("ns-field", 1);
+    assert_eq!((t.msg.0, t.ns_field, t.ns_pin.as_str()), (Msg::PinScanned, 0, ""));
+}
+
+/// Short codes, slow scanners, codes that are longer than a PIN: none is a wrong try.
+#[test]
+fn short_codes_and_slow_scanners_are_no_wrong_pins() {
+    let mut t = till(store(true));
+    let now = timed(&mut t);
+    typ(&mut t, "2");
+    for _ in 0..3 {
+        for (code, gap, said) in [
+            ("40718", 2, Msg::PinScanned),
+            ("40718", 15, Msg::PinScanned),
+            ("123456", 45, Msg::PinScanned),
+            ("96385074", 60, Msg::PinScanned),
+            ("96385074", 75, Msg::PinScanned),
+            ("8901234567894", 60, Msg::PinScanned),
+            // as slow as this it is only too long
+            ("8901234567894", 95, Msg::PinTooLong),
+            ("890123456", 200, Msg::PinTooLong),
+        ] {
+            scan(&mut t, &now, code, gap);
+            press(&mut t, Key::Enter);
+            assert_eq!((t.msg.0, t.cashier.is_none(), t.pin.as_str()), (said, true, ""), "{code} {gap}");
+        }
+    }
+    hand(&mut t, &now, "771133");
+    press(&mut t, Key::Enter);
+    assert_eq!(t.msg, (Msg::NotTheirPin, "4".into()), "the first try that counts");
+    hand(&mut t, &now, MEERA);
+    press(&mut t, Key::Enter);
+    assert!(t.cashier.is_some(), "{:?}", t.msg);
+}
+
+/// The screen stood still while a PIN was typed: its digits come all at once.
+#[test]
+fn a_pin_that_a_busy_screen_gets_at_once_is_a_pin() {
+    // how long the screen stood still, and whether its timer or the keys come first after that
+    for (stood, timer_first) in [(420, true), (420, false), (900, true), (900, false), (5_000, true)] {
+        let mut t = till(store(true));
+        let now = timed(&mut t);
+        typ(&mut t, "2");
+        idle(&mut t, &now, 900);
+        now.set(now.get() + stood);
+        if timer_first {
+            t.alive();
+        }
+        typ(&mut t, MEERA);
+        press(&mut t, Key::Enter);
+        assert!(t.cashier.is_some(), "{stood} {timer_first} {:?}", t.msg);
+    }
+    // the first two digits were there before it stood still
+    let mut t = till(store(true));
+    let now = timed(&mut t);
+    typ(&mut t, "2");
+    idle(&mut t, &now, 900);
+    typ(&mut t, &MEERA[..2]);
+    now.set(now.get() + 600);
+    typ(&mut t, &MEERA[2..]);
+    press(&mut t, Key::Enter);
+    assert!(t.cashier.is_some(), "{:?}", t.msg);
+    // it stood still before, not now: a scan
+    let mut t = till(store(true));
+    let now = timed(&mut t);
+    typ(&mut t, "2");
+    now.set(now.get() + 5_000);
+    t.alive();
+    scan(&mut t, &now, MEERA, 5);
+    press(&mut t, Key::Enter);
+    assert_eq!((t.msg.0, t.cashier.is_none()), (Msg::PinScanned, true));
 }

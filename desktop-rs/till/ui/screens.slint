@@ -278,7 +278,22 @@ export component ShopSignInScreen inherits Rectangle {
                     }
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
                     if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
-                    if S.si-error != "": UiText { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    if S.si-error != "" && S.si-why != 8: UiText {
+                        text: S.si-why == 1 ? @tr("The email or password is wrong.")
+                            : S.si-why == 2 ? @tr("The server did not answer. Check the internet and try again.")
+                            : S.si-why == 3 ? @tr("The server cannot check it right now. Try again in a few minutes.")
+                            : S.si-why == 4 ? @tr("Too many tries. Wait a few minutes and try again.")
+                            : S.si-why == 5 ? @tr("This email is not confirmed yet. Open the link that was sent to it, then sign in here.")
+                            : S.si-why == 6 ? @tr("This sign-in is switched off. Ask the shop's owner.")
+                            : S.si-why == 7 ? @tr("The sign-in was right, but this PC could not keep it. Try again. If it stays like this, call bookledger support.")
+                            : S.si-why == 0 ? @tr("The sign-in did not work. Try again. If it stays like this, call bookledger support.")
+                            : S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error;
+                        font-size: 13px;
+                        color: Tok.red-text;
+                        wrap: word-wrap;
+                    }
+                    // the server's or the system's own words, not translated
+                    if S.si-error != "" && S.si-why >= 0 && S.si-why != 1: UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
                     Rectangle { height: S.msg != 0 && !S.si-busy ? 12px : 0; }
                     ErrorLine { code: S.si-busy ? 0 : S.msg; }
                     Rectangle { height: 22px; }
