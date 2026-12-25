@@ -1405,6 +1405,21 @@ body {
     size: A4;
   }
 
+  /* --- Client Statement report ---
+     Ctrl+P prints the report alone: everything that is neither the report nor
+     around it (side menu, top bar, banners) is left out, and what is around it
+     gives up its margins, so the table has the whole width of the page. */
+  body:has(.client-statement-print) :not(.client-statement-print, .client-statement-print *, :has(.client-statement-print)) {
+    display: none !important;
+  }
+  body:has(.client-statement-print) :has(.client-statement-print) {
+    display: block !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
   /* --- Supplier ledger: print as a statement of account ---
      Export PDF is a plain window.print(), so without this the "statement" a
      supplier receives carries the nav, the search box, the filter pills and a
