@@ -180,7 +180,8 @@ fn the_self_test_would_find_each_secret() {
         "pin 4071", "pin: [4, 0, 7, 1]", "1111", "mock-password-1", "owner@mock.test", "at-12-5f", "rt-3-a0", crate::mock::ANON,
         "9847012345", "+91 98470 12345", "98470-12345", "Ramesh K.", "4417", "32ABCDE1234F1Z5", "\u{20b9}5", "1250.00", "1,250.00", "12,34,567", "total: 48250",
         "total 500", "total: 500", "total:500", "paid=500", "(500)", "-500", "500/-", "Rs 500", "Rs.500", "Rs500", "5000.", "7", "500 of 700", "HTTP 400 500", "3 bills, 480", "1,250.00 more", "9847012345 times",
-        "984-701-2345", "9847-01-2345", "98-47-01-23-45", "984 701 2345", "2026-12-250",
+        "balance 45.5", "{\"total\":500}", "{\"n\":1,\"total\":500,\"x\":\"y\"}", "500rs", "500 rs", "45.5rs.", "INR 45.5",
+        "98470.12345", "984_701_2345", "98470/12345", "98.47.01.23.45", "984-701-2345", "9847-01-2345", "98-47-01-23-45", "984 701 2345", "2026-12-250",
     ] {
         assert!(!found(&line(w)).is_empty(), "{w}");
     }
@@ -189,6 +190,7 @@ fn the_self_test_would_find_each_secret() {
         "till/src/app.rs:3114", "start: version 0.1.0, build 70358716, Windows 10.0.19045 (x86_64)",
         "3 bills wait", "12 entries, 1 more, 5 times", "the line before this one, 499 more times", "end, code 101", "at 14:03", "at 14:03:07.", "from 2026-12-25 on", "HTTP 503",
         "return against bill C1/26-27/12 not saved", "CRASH at till/src/app.rs:88 (thread main)", "tables not read: sales (HTTP 500)", "127.0.0.1:80 did not answer in 10 s",
+        "waited 10 seconds", "512 KB", "1.5 MB free", "25-12-2026", "192.168.100.200 did not answer", "bill C1/26-27/123456", "(HTTP 500)", "median 45.5 ms/frame",
     ] {
         assert_eq!(found(&line(w)), Vec::<String>::new(), "{w}");
     }
