@@ -1,8 +1,8 @@
 #!/bin/sh
 # Run void_takes_its_cash_rows_test.sql on a throwaway local Postgres 17,
-# never on Supabase. Production's captured definitions (supabase/reference,
-# as scripts/rules-db/run.sh loads them) plus 20270132, 20270161 and 20270167:
-# post_sale_to_ledger then has production's md5 (2acd0a87..., 20270148).
+# never on Supabase. The tables and bodies of supabase/reference, with the cash
+# book and GL bodies of 20270109, 20270122, 20270132 and 20270167: post_sale_to_ledger then
+# has production's md5 (2acd0a87..., 20270148).
 # Shows: the test fails without 20270255, passes with it, a second apply is
 # refused, and the undo gives back the exact function text.
 #
@@ -24,26 +24,28 @@ trap cleanup EXIT INT TERM
   -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c TimeZone=Asia/Kolkata" start >/dev/null
 PSQL="$BIN/psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $PORT -U postgres -d postgres"
 
-python3 "$RIG/build_schema.py" > "$DIR/schema.sql"
+# The tables and bodies of supabase/reference as they are (not rules-db's older bodies).
+python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import build_schema as b; b.CAPTURED = "/none"; b.main()' "$RIG" > "$DIR/schema.sql"
 $PSQL -f "$DIR/schema.sql" >/dev/null
 $PSQL -f "$RIG/harness.sql" >/dev/null
-$PSQL -f "$RIG/prod_like_grants.sql" >/dev/null
-grep -v '^[[:space:]]*\(#\|$\)' "$RIG/applied-migrations.txt" | while read -r m; do $PSQL -1 -f "$ROOT/$m" >/dev/null; done
-# audit_sale_ledger's text before 20270132 is not in the repo, so that one
-# line of its guard is left out here; the grants are the ones it asks for.
-python3 - "$MIG/20270132_collections_are_receipts.sql" > "$DIR/132.sql" <<'PY'
-import re, sys
-s, n = re.subn(r",\n\s*\('public\.audit_sale_ledger\(uuid\)',\s*'[0-9a-f]{32}'\)", "", open(sys.argv[1]).read(), count=1)
-assert n == 1
-sys.stdout.write(s)
-PY
-$PSQL -c "REVOKE ALL ON FUNCTION public.settle_client_payment(text,uuid,text,numeric,date,text,text,text) FROM PUBLIC, anon;
-          GRANT EXECUTE ON FUNCTION public.settle_client_payment(text,uuid,text,numeric,date,text,text,text) TO authenticated, service_role;"
-$PSQL -1 -f "$DIR/132.sql" >/dev/null
-$PSQL -1 -f "$RIG/prod_today.sql" >/dev/null
-$PSQL -1 -f "$MIG/20270161_void_restores_only_unreturned.sql" >/dev/null
-$PSQL -1 -f "$MIG/20270167_void_bill_drops_its_returns.sql" >/dev/null
-
+# Bodies main's migrations gave the cash book and the books, taken from there:
+# not every one is in supabase/reference.
+def() { # migration, function names
+  m=$1; shift
+  for f in "$@"; do
+    awk -v n="$f" '$0 ~ "^CREATE.* FUNCTION public\\." n "\\(" { sub(/^CREATE FUNCTION/, "CREATE OR REPLACE FUNCTION"); on = 1 } on { print } on && /^(END *)?\$(function|fn)?\$;/ { exit }' "$MIG"/$m
+  done
+}
+$PSQL -c 'CREATE ROLE anon' -c 'CREATE ROLE authenticated' -c 'CREATE ROLE service_role' >/dev/null
+{ echo 'SET check_function_bodies = off;'
+  def '20270109_*' ledger_account_provision
+  def '20270122_*' tg_account_transactions_updated_at_filled
+  def '20270132_*' post_sale_to_ledger audit_sale_ledger
+  def '20270167_*' sale_void_for_books gl_post_sales_return_row gl_post_sales_returns gl_post_sales get_pl_ranged
+  echo 'CREATE OR REPLACE TRIGGER trg_account_transactions_updated_at_filled BEFORE INSERT ON public.account_transactions
+          FOR EACH ROW EXECUTE FUNCTION public.tg_account_transactions_updated_at_filled();'
+} > "$DIR/bodies.sql"
+$PSQL -f "$DIR/bodies.sql" >/dev/null
 md5() { $PSQL -At -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.post_sale_to_ledger()'::regprocedure"; }
 run() { $PSQL -f "$T/void_takes_its_cash_rows_test.sql" 2>&1 | sed -n 's/.*ERROR: *//p' | head -1; }
 BEFORE=$(md5)
