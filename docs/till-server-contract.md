@@ -480,6 +480,14 @@ Nothing new is needed for these; the till uses what the phone uses.
    `product_aliases` (barcode aliases) has no `updated_at`: re-read it whole
    (it is small) on each refresh.
 4. Plan and offline allowance: `till_status` (section 4).
+5. A column the till keeps before every server has it (`sales.gst_mode`, 20270295):
+   the till asks for it alone once a round (`GET /rest/v1/sales?select=gst_mode&limit=1`)
+   and leaves it out of every other read until the answer is a list of rows with it (an
+   empty list too). Any other answer, or none within 5 seconds, is "not yet" and does not
+   keep the round from going on. Once it is there, all bills of the kept years are read
+   again once. If the bills are then refused because of the column, the till reads them
+   without it and asks for it again a day later. A migration that adds such a column
+   does not have to touch `updated_at`.
 
 Stock on the till = the server's `inventory_balances` for the till's
 location, minus what this till sold since. Deleted products are soft

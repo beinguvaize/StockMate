@@ -741,6 +741,7 @@ ALTER TABLE products ADD COLUMN price_inclusive INTEGER NOT NULL DEFAULT 0;
 DELETE FROM sync_marks WHERE tbl = 'products';
 "#,
     ),
+    (11, include_str!("shop_gst_mode.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -2565,7 +2566,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500"],
             "make a new data version instead"
         );
     }
