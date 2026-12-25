@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
+import { useOffline } from '../../context/OfflineContext';
 import { realtimeEnabled } from '../../lib/realtime';
 import { usePageRead } from '../../hooks/usePageRead';
 import { fetchAllPages } from '../../lib/fetchAllPages';
@@ -185,6 +186,11 @@ const useReportData = ({
     // long as the page stayed open.
     return () => { supabase.removeChannel(channel); };
   }, [table, currentTenantId, skipTenantFilter]);
+
+  // "Sync now" pressed and finished: read again, as the Dashboard does. Never
+  // after the automatic sync (OfflineContext tells its listeners only of the button).
+  const { onSyncNowDone } = useOffline();
+  useEffect(() => onSyncNowDone?.(() => fetchDataRef.current?.(true)), [onSyncNowDone]);
 
   const retry = useCallback(() => fetchDataRef.current?.(), []);
   useShortRead(short, retry);
