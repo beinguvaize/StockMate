@@ -94,6 +94,7 @@ function RefusedBody({ item, lk, till }) {
       <Heading>What to do</Heading>
       <Steps steps={steps} />
 
+      {/* A till sends only product and quantity for a return: no price, no customer. */}
       {lines.length > 0 && (
         <>
           <Heading>{isReturn ? 'The return as the till sent it' : 'The bill as the till sent it'}</Heading>
@@ -101,18 +102,18 @@ function RefusedBody({ item, lk, till }) {
             <thead>
               <tr className="text-mute font-tight text-[11.5px]">
                 <th className="text-left font-semibold pb-1.5">Item</th>
-                <th className="text-right font-semibold pb-1.5">Qty × rate</th>
-                <th className="text-right font-semibold pb-1.5">GST</th>
-                <th className="text-right font-semibold pb-1.5">Value</th>
+                <th className="text-right font-semibold pb-1.5">{isReturn ? 'Quantity' : 'Qty × rate'}</th>
+                {!isReturn && <th className="text-right font-semibold pb-1.5">GST</th>}
+                {!isReturn && <th className="text-right font-semibold pb-1.5">Value</th>}
               </tr>
             </thead>
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i} className="border-t border-sep">
                   <td className="py-1.5 pr-2 text-ink">{l.name || lk.products?.[l.product_id] || l.product_id}</td>
-                  <td className="py-1.5 text-right tabular-nums text-ink-2 whitespace-nowrap">{qty(l.qty)} × {money(l.unit_price)}</td>
-                  <td className="py-1.5 text-right tabular-nums text-ink-2">{qty(l.gst_rate)}%</td>
-                  <td className="py-1.5 text-right tabular-nums text-ink">{money(n(l.qty) * n(l.unit_price) - n(l.line_discount))}</td>
+                  <td className="py-1.5 text-right tabular-nums text-ink-2 whitespace-nowrap">{qty(l.qty)}{!isReturn && <> × {money(l.unit_price)}</>}</td>
+                  {!isReturn && <td className="py-1.5 text-right tabular-nums text-ink-2">{qty(l.gst_rate)}%</td>}
+                  {!isReturn && <td className="py-1.5 text-right tabular-nums text-ink">{money(n(l.qty) * n(l.unit_price) - n(l.line_discount))}</td>}
                 </tr>
               ))}
             </tbody>
@@ -126,7 +127,7 @@ function RefusedBody({ item, lk, till }) {
                 {p.cash_tendered != null && n(p.cash_tendered) > 0 ? ` · handed ${money(p.cash_tendered)}` : ''}
               </Row>
             )}
-            <Row label="Customer">{customer}</Row>
+            {!isReturn && <Row label="Customer">{customer}</Row>}
             <Row label="Tried">{n(item.attempts) === 1 ? 'Once' : `${item.attempts} times`}{item.last_at ? ` · last ${formatTime(item.last_at)}` : ''}</Row>
           </div>
         </>
@@ -261,7 +262,7 @@ function FlaggedBody({ item, lk, onOpenBill }) {
           <Heading>What to do</Heading>
           <p className="text-[13px] text-ink-2">
             {m === 'CREDIT' ? 'Nothing: it was kept as credit, so no money moved.'
-              : isReturn && d.amount != null ? `When you look at that till's shift, ${!m || m === 'CASH' ? 'the drawer' : `the ${methodWord(m)} figure`} will be ${money(d.amount)} below what the shift expects. This return is the reason.`
+              : isReturn && d.amount != null ? `When you look at the shift of the till that made this return, ${!m || m === 'CASH' ? 'the drawer' : `the ${methodWord(m)} figure`} will be ${money(d.amount)} below what the shift expects. This return is the reason.`
                 : 'When you look at that till\'s shift, remember that this one is not in its expected figures.'}
           </p>
         </>
@@ -385,7 +386,7 @@ export default function TillBillPanel({
   const offline = item.payload?.offline || item.detail?.offline || (item.op !== 'RETURN' && item.sale_id && lk.tillSales?.[item.sale_id]?.offline);
   const subtitle = [till ? tillName(till) : null, cashier, when, offline ? 'made offline' : null].filter(Boolean).join(' · ');
   const eyebrow = done ? 'Dealt with' : refused ? 'Refused · not in your books' : isShift(item) ? 'Flagged · shift close' : 'Flagged · booked';
-  const title = isShift(item) ? `${till ? tillName(till) : 'Till'} shift${cashier ? ` · ${cashier}` : ''}` : item.op === 'RETURN' ? billLabel(item) : `Bill ${billLabel(item)}`;
+  const title = isShift(item) ? `${till ? tillName(till) : 'Till'} shift${cashier ? ` · ${cashier}` : ''}` : item.op === 'RETURN' || item.op === 'VOID' ? billLabel(item) : `Bill ${billLabel(item)}`;
   const productId = refused ? refusedProductId(item, lk) : null;
   const stockProduct = item.kind === 'STOCK_BELOW_ZERO' ? item.detail?.lines?.[0]?.product_id : null;
   const provisional = item.kind === 'SHIFT_DIFFERENCE' && !!item.detail?.provisional;

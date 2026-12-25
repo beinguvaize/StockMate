@@ -43,12 +43,26 @@ describe('a refused till return says what happened to the money', () => {
       expect(said(it)).not.toMatch(/drawer|ask the customer for the money/);
     }
   });
+  it('shows item and quantity only: the till sends no price and no customer', () => {
+    const lines = [{ product_id: 'p1', qty: 2 }];
+    const it = ret('TILL_RETURN_TOO_MANY', 'CREDIT', { payload: { client_total: '230.00', refund_method: 'CREDIT', lines } });
+    const words = said(it, { products: { p1: 'Item A' } });
+    expect(words).toContain('Item Quantity Item A 2 Till');
+    expect(words).not.toMatch(/₹0\.00|0%|Walk-in/);
+    expect(said({ ...it, op: 'SALE' }, { products: { p1: 'Item A' } })).toContain('Walk-in');
+  });
+  it('a refused void is not called "Bill Void of"', () => {
+    expect(said({ ...ret('X'), op: 'VOID' })).toMatch(new RegExp(`^ *Void of ${NO}`));
+  });
   it('each reason has its own words', () => {
     expect(describeItem(ret('TILL_RETURN_ON_VOID', 'CASH')).title).toBe('Return refused: the bill was voided');
     expect(describeItem(ret('TILL_SALE_UNKNOWN', 'CASH')).title).toBe('Return refused: its bill is not on the server');
     expect(describeItem(ret('TILL_RETURN_NOT_ON_BILL', 'CASH')).title).toBe('Return refused: the item is no longer on the bill');
     expect(describeItem(ret('REFUND_NOT_ALLOWED', 'CASH')).title).toBe('Return refused: this login may not pay money back');
-    expect(refusalInfo(ret('TILL_SALE_UNKNOWN', 'CASH')).todo[0]).toBe('Look for the bill in this list and settle it first.');
+    const sale = { op: 'SALE', kind: 'REFUSED', sale_id: 's1', payload: { bill_no: NO } };
+    const todo = (list) => refusalInfo(withBillNos(list)[0]).todo[0];
+    expect(todo([ret('TILL_SALE_UNKNOWN', 'CASH'), sale])).toBe('Look for the bill in this list and settle it first.');
+    expect(todo([ret('TILL_SALE_UNKNOWN', 'CASH', { bill_no: null })])).toContain('not in this list either');
     expect(refusalInfo(ret('SOMETHING_NEW')).title).toBe('The server refused this');
   });
 });
@@ -80,18 +94,23 @@ describe('the bill number of a refused return', () => {
     const other = flag('RETURN', 'SHIFT_NOT_COUNTED', { reason: 'UNKNOWN' }, { device_id: 'd2' });
     expect(devicePrefixes([other])).toEqual({});
     expect(tillOf(other, { d2: 'C2' })).toBe('C2');
+    const refused = ret('TILL_RETURN_TOO_MANY', 'CASH', { payload: { device_id: 'd2' } });
+    expect(tillOf(refused, { d1: 'C1', d2: 'C2' })).toBe('C2');
+    expect(tillOf(refused, { d1: 'C1' })).toBe(null);
   });
 });
 
 describe('flagged returns', () => {
   it('the difference and the amount come from the two totals of the return', () => {
     const more = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 236, server_total: 230 });
-    expect(describeItem(more)).toEqual({ title: 'Till paid back ₹6.00 more', sub: 'Till paid ₹236.00; ₹230.00 was booked' });
+    expect(describeItem(more)).toEqual({ title: "Till's refund was ₹6.00 more", sub: 'Till said ₹236.00; ₹230.00 was booked' });
     expect(amountOf(more, { tillSales: { s1: { server_total: 999 } } })).toBe('₹230.00');
     expect(said(more, { tillSales: { s1: { server_total: 999 } } })).toContain('This return is in your books: ₹230.00.');
     expect(said(more)).toContain('the drawer holds ₹6.00 less than your books say');
     const less = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 224.1, server_total: 230 });
-    expect(describeItem(less).title).toBe('Till paid back ₹5.90 less');
+    expect(describeItem(less).title).toBe("Till's refund was ₹5.90 less");
+    const by = (m) => describeItem(flag('RETURN', 'TOTAL_DIFFERS', { client_total: 236, server_total: 230, refund_method: m })).title;
+    expect([by('CASH'), by('CREDIT')]).toEqual(['Till paid back ₹6.00 more', 'Till gave ₹6.00 more credit']);
     expect(said(less)).toContain('the drawer holds ₹5.90 more than your books say');
   });
   it('the time and the cashier are never its bill\'s', () => {
@@ -106,7 +125,7 @@ describe('flagged returns', () => {
     expect(describeItem(shift('OTHER_TILL', 'CASH')).sub).toBe('It names the shift of another till');
     expect(describeItem(shift('NO_DEVICE', 'CASH')).sub).toBe('It names a shift, but not its till');
     expect(describeItem(shift('UNKNOWN', 'CASH')).sub).toBe('It names a shift the server does not have');
-    expect(said(shift('UNKNOWN', 'CASH'))).toContain('the drawer will be ₹230.00 below what the shift expects');
+    expect(said(shift('UNKNOWN', 'CASH'))).toContain('the shift of the till that made this return, the drawer will be ₹230.00 below what the shift expects');
     expect(said(shift('UNKNOWN', 'CREDIT'))).toContain('no money moved');
     const twice = flag('RETURN', 'DUPLICATE_DIFFERS', {});
     expect(describeItem(twice).title).toBe('Return sent twice, different');

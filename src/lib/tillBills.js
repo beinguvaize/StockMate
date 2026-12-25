@@ -83,7 +83,9 @@ export function tillPrefix(billNo) {
  */
 export function tillOf(item, devicePrefix = {}) {
   // A return may be made on another till than its bill: its own device decides.
-  if (item?.op === 'RETURN' && item.device_id) return devicePrefix[item.device_id] || null;
+  // A refused one has it only in what the till sent.
+  const own = item?.op === 'RETURN' ? item.device_id || item.payload?.device_id : null;
+  if (own) return devicePrefix[own] || null;
   return tillPrefix(item?.bill_no) || (item?.device_id && devicePrefix[item.device_id]) || null;
 }
 
@@ -110,7 +112,8 @@ export function billLabel(item) {
 /**
  * The server files a refused return without its bill's number, only its id.
  * Fill the number in from the bill (`billNos`: id -> number), or from the
- * bill's own row in this list when the server refused the bill as well.
+ * bill's own row in this list when the server refused the bill as well
+ * (`bill_listed`).
  */
 const lacksBillNo = (item) => item?.op === 'RETURN' && !item.bill_no && !!item.sale_id;
 
@@ -123,8 +126,10 @@ export function withBillNos(items, billNos = {}) {
     if (no && it.sale_id) inList[it.sale_id] = no;
   }
   return (items || []).map((it) => {
-    const no = lacksBillNo(it) ? (billNos[it.sale_id] || inList[it.sale_id]) : null;
-    return no ? { ...it, bill_no: no } : it;
+    if (it?.op !== 'RETURN' || !it.sale_id) return it;
+    const no = it.bill_no || billNos[it.sale_id] || inList[it.sale_id];
+    const listed = !!inList[it.sale_id];
+    return no || listed ? { ...it, bill_no: no, bill_listed: listed } : it;
   });
 }
 
@@ -200,8 +205,9 @@ const RETURN_REFUSAL = {
     'The bill was voided or deleted before this return arrived.',
     left ? `Check whether the customer got the money twice. ${left}` : 'The credit given on the till is not in your books.',
   ] },
-  TILL_SALE_UNKNOWN: { title: 'its bill is not on the server', todo: ({ left }) => [
-    'Look for the bill in this list and settle it first.',
+  TILL_SALE_UNKNOWN: { title: 'its bill is not on the server', todo: ({ left }, item) => [
+    item.bill_listed ? 'Look for the bill in this list and settle it first.'
+      : 'Its bill is not in this list either. Let the till that made the bill connect and send its waiting bills.',
     'After that, send the return again from the till.',
     left,
   ] },
@@ -240,7 +246,7 @@ export function refusalInfo(item) {
   const ret = item?.op === 'RETURN' ? RETURN_REFUSAL[item.code] : null;
   if (ret) {
     const m = returnMoney(item);
-    return { title: ret.title, sub: m.sub, todo: ret.todo(m).filter(Boolean) };
+    return { title: ret.title, sub: m.sub, todo: ret.todo(m, item).filter(Boolean) };
   }
   return REFUSAL[item?.code] || REFUSAL_DEFAULT;
 }
@@ -314,6 +320,9 @@ export function describeItem(item, lk = {}) {
       const diff = Math.abs(by);
       if (item.op === 'RETURN') {
         const more = by >= 0 ? 'more' : 'less';
+        if (!refundMethod(item)) {   // cash, UPI or credit: the server does not say
+          return { title: `Till's refund was ${money(diff)} ${more}`, sub: `Till said ${money(d.client_total)}; ${money(d.server_total)} was booked` };
+        }
         return {
           title: refundMethod(item) === 'CREDIT' ? `Till gave ${money(diff)} ${more} credit` : `Till paid back ${money(diff)} ${more}`,
           sub: `Till ${refundMethod(item) === 'CREDIT' ? 'gave' : 'paid'} ${money(d.client_total)}; ${money(d.server_total)} was booked`,
