@@ -246,6 +246,29 @@ pub struct Pdf {
     /// What the person who prints should know: a picture that could not be read, letters that no
     /// font of the app has. Empty = all well.
     pub problems: Vec<String>,
+    pub(crate) doc: PagedDocument,
+}
+
+impl Pdf {
+    /// Of a page (from 0), in thousandths of a millimetre.
+    pub fn size(&self, page: usize) -> Option<(i64, i64)> {
+        let s = self.doc.pages().get(page)?.frame.size();
+        let um = |a: Abs| (a.to_mm() * 1000.0).round() as i64;
+        Some((um(s.x), um(s.y)))
+    }
+
+    /// A page (from 0) as a picture for a printer: width and height in dots, then blue, green, red and
+    /// 255 for each dot, row by row from the top.
+    pub fn draw(&self, page: usize, dpi: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let p = self.doc.pages().get(page)?;
+        let made = typst_render::render(p, &typst_render::RenderOptions { pixel_per_pt: (f64::from(dpi) / 72.0).into(), render_bleed: false });
+        let (w, h) = (made.width(), made.height());
+        let mut dots = made.take();
+        for d in dots.chunks_exact_mut(4) {
+            d.swap(0, 2);
+        }
+        Some((w, h, dots))
+    }
 }
 
 const COMPOSITION: &str = "Composition taxable person, not eligible to collect tax on supplies";
@@ -553,7 +576,7 @@ pub fn pdf(inv: &Invoice, model: Model) -> Result<Pdf, String> {
     }
     let bytes = typst_pdf::pdf(&doc, &typst_pdf::PdfOptions::default()).map_err(|e| e.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))?;
     let text = doc.pages().iter().map(|p| text_of(&p.frame)).collect();
-    Ok(Pdf { bytes, pages: doc.pages().len(), text, problems })
+    Ok(Pdf { bytes, pages: doc.pages().len(), text, problems, doc })
 }
 
 
