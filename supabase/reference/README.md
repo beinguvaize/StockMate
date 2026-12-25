@@ -45,12 +45,28 @@ one; `src/lib/referenceBodies.test.js` compares the files with MANIFEST. When a
 migration that changes one of these functions goes live, change the file and its
 MANIFEST entry with it.
 
+**After every apply night** the Director runs `npm run reference:stale` on main. It prints each
+marked body that a migration after its `checked_through` changes, and exits with 1. Then the new
+body goes in, with its md5s and `checked_through`, or `prosrc_checked` is set to false. It is not
+part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
+
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
-on: the twenty older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
+on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
 in the `RULES-*.md` files are those of the older bodies too.
 
 Derived the same day from the migrations on main, and NOT YET COMPARED WITH PRODUCTION
-(`prosrc_checked: false`): `adjust_inventory_atomic`, `edit_purchase`, `edit_purchase_bill`,
-`edit_sale`, `process_purchase`, `process_purchase_return`, `process_sales_return`,
-`reverse_sales_return`, `unvoid_sale`, `void_sale`. Until somebody has compared the md5 of
-`prosrc`, `ref` does not check them.
+(`prosrc_checked: false`): `current_tenant_id`, `delete_supplier_payment`,
+`edit_supplier_payment`, `get_account_balances`, `get_pl_ranged`, `gl_post_client_payments`,
+`gl_post_purchases`, `gl_post_sales`, `gl_post_sales_returns`,
+`gl_post_supplier_payment_row`, `is_global_admin`, `offset_supplier_credit_note`,
+`post_client_payment_to_ledger`, `post_sale_to_ledger`,
+`sale_gst_amount`, `sales_return_gst_amount`,
+`settle_purchase_payment`, `soft_delete_row`, and five helpers those bodies call
+(`build_schema.py`, `LATER`). Until somebody has compared the md5 of `prosrc`, `ref` does not
+check them. `settle_supplier_payment` was compared, but this copy is redacted, so `ref` does
+not check it either.
+
+Four files whose body was compared still lack the line `SET search_path TO 'public'` that
+20270205 gave them: `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`,
+`_trg_payments_recalc_outstanding` and `sync_product_stock_sum`. The body md5 does not show that
+line; they are left alone until the settings are read on production.
