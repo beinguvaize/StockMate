@@ -19,6 +19,9 @@ import { money, rangeStartFor, ledgerWindow, whatsappUrl } from '../../lib/clien
  */
 export const RANGES = [['1M', 'Month'], ['3M', '3 months'], ['FY', 'This FY'], ['ALL', 'All']];
 
+/** The fifth choice, there only when a report opens the sheet with its own period. */
+const OF_REPORT = 'REPORT';
+
 const PRINT_CSS = `@media print{
   @page{size:A4 portrait;margin:12mm;}
   html,body{background:#fff!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
@@ -45,9 +48,11 @@ export function statementShareText({ client, shopName, from, to, w, cur, upi }) 
   ].join('\n');
 }
 
-export default function StatementViewer({ open, client, business = {}, rows = [], today, initialRange = '1M', cur = '₹', onClose }) {
-  const [range, setRange] = useState(initialRange);
-  useEffect(() => { if (open) setRange(initialRange); }, [open, initialRange]);
+/** `period` ({ start, end }): the report's own days, offered as a fifth choice and opened first. */
+export default function StatementViewer({ open, client, business = {}, rows = [], today, initialRange = '1M', period = null, cur = '₹', onClose }) {
+  const first = period ? OF_REPORT : initialRange;
+  const [range, setRange] = useState(first);
+  useEffect(() => { if (open) setRange(first); }, [open, first]);
   useEffect(() => {
     if (!open) return undefined;
     const el = document.createElement('style');
@@ -57,8 +62,11 @@ export default function StatementViewer({ open, client, business = {}, rows = []
     window.addEventListener('keydown', onKey);
     return () => { el.remove(); window.removeEventListener('keydown', onKey); };
   }, [open, onClose]);
-  const from = rangeStartFor(range, today);
-  const w = useMemo(() => ledgerWindow(rows, from), [rows, from]);
+  const ofReport = range === OF_REPORT && period;
+  const from = ofReport ? period.start : rangeStartFor(range, today);
+  const to = ofReport ? period.end : today;
+  const lastDay = ofReport ? period.end : null;
+  const w = useMemo(() => ledgerWindow(rows, from, lastDay), [rows, from, lastDay]);
   if (!open || !client) return null;
   // Refunds (money paid back) get their own column whenever the statement
   // has any, on screen and on paper.
@@ -67,8 +75,8 @@ export default function StatementViewer({ open, client, business = {}, rows = []
   const shopName = business?.businessName || business?.name || '';
   const shopGst = business?.gst_no || business?.gstin || '';
   const upi = business?.upi_id || '';
-  const periodWords = from ? `${formatDate(from)} to ${formatDate(today)}` : `All entries to ${formatDate(today)}`;
-  const share = () => window.open(whatsappUrl(client.phone, statementShareText({ client, shopName, from, to: today, w, cur, upi })), '_blank', 'noopener');
+  const periodWords = from ? `${formatDate(from)} to ${formatDate(to)}` : `All entries to ${formatDate(today)}`;
+  const share = () => window.open(whatsappUrl(client.phone, statementShareText({ client, shopName, from, to, w, cur, upi })), '_blank', 'noopener');
   const th = 'border-b border-[#E3E4E6] px-1.5 py-1.5 text-left text-[9.5px] font-semibold uppercase tracking-[0.04em] text-[#80868d]';
   const td = 'border-b border-[#F0F0F1] px-1.5 py-1.5 text-[11px]';
 
@@ -82,7 +90,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
           <p className="text-[12px] text-mute">{client.name} · {periodWords}</p>
         </div>
         <div className="flex-1" />
-        <Seg value={range} onChange={setRange} options={RANGES} ariaLabel="Period" />
+        <Seg value={range} onChange={setRange} options={period ? [[OF_REPORT, 'Report period'], ...RANGES] : RANGES} ariaLabel="Period" />
         <Button variant="secondary" onClick={() => window.print()}><Printer /> Print or save PDF</Button>
         <Button className="bg-[#1FA855] hover:bg-[#178a45]" onClick={share}><MessageCircle /> Share on WhatsApp</Button>
       </div>
