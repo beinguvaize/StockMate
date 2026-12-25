@@ -3,7 +3,7 @@ import { generateRef } from '../../../lib/utils';
 import { writeSession } from '../../../lib/writeSession';
 import { supabase, restRpc } from '../../../lib/supabase';
 import {
-  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, deleteClientRefund, paidBackByReturn,
+  readCanRefund, readRefundLimit, readReturnRefunds, readRefundOfReturn, readReturnValue, readReturnBill, deleteClientRefund, paidBackByReturn,
 } from '../../../lib/clientRefundApi';
 import { refundFailure, refundIdForReturn, refundToastText, returnValueNote, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
@@ -65,6 +65,15 @@ export default function useReturnRefunds({
     if (error) { console.error('[returns] refunds could not be read:', error); return; }
     setRefunds(rows || []);
   }, [tenantId]);
+  // The opened bill's GST way and earlier returns, for the form's figure.
+  const [known, setKnown] = useState(null);
+  const saleId = returnSale?.id;
+  useEffect(() => {
+    let alive = true;
+    if (!tenantId || !saleId) return undefined;
+    readReturnBill({ tenantId, saleId }).then((k) => { if (alive) setKnown(k && { ...k, saleId }); });
+    return () => { alive = false; };
+  }, [tenantId, saleId]);
   const retKey = (salesReturns || []).map((r) => r.id).join(',');
   useEffect(() => { loadRefunds(); }, [loadRefunds, retKey]);
 
@@ -190,7 +199,7 @@ export default function useReturnRefunds({
 
   const formProps = {
     readLimit, canRefund, online, owingOn, clientBalance: knownBalance(client), failure,
-    onReread: reread, cur,
+    onReread: reread, cur, known: known?.saleId === saleId ? known : null,
   };
 
   const overlays = (

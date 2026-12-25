@@ -12,6 +12,7 @@ vi.mock('../../../lib/supabase', () => ({ supabase: {}, restRpc: vi.fn() }));
 vi.mock('../../../lib/clientRefundApi', async (real) => ({
   ...(await real()),
   readCanRefund: async () => true,
+  readReturnBill: async ({ saleId }) => ({ way: 'INCLUSIVE', paid: 10, back: new Map(), returned: 0, asked: saleId }),
   readReturnRefunds: async () => ({ rows: [] }),
   readRefundOfReturn: async () => ({ refund: srv.refund }),
   readReturnValue: async () => (srv.fails ? { error: new Error('no answer') } : { value: srv.value }),
@@ -64,6 +65,13 @@ describe('a return booked at another value than the form showed', () => {
     srv.value = 1000;
     await save({ client_id: 'C1' });
     expect(notes).toEqual([['success', 'Return processed, stock restored.']]);
+  });
+  it('the form is given what the server knows of the opened bill, and of no other', async () => {
+    expect(seen.flow.formProps.known).toBeNull();
+    await act(async () => seen.flow.openReturn({ id: 'S1', items: [] }));
+    expect(seen.flow.formProps.known).toMatchObject({ way: 'INCLUSIVE', asked: 'S1' });
+    await act(async () => seen.flow.openReturn(null));
+    expect(seen.flow.formProps.known).toBeNull();
   });
   it('the value could not be read back: said and logged', async () => {
     srv.fails = true;

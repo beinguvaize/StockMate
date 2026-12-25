@@ -141,6 +141,43 @@ export async function readReturnValue({ tenantId, returnId }, client = supabase)
   }
 }
 
+/**
+ * What the server knows of a bill before a return: { way, paid, back, returned }.
+ * way: the GST way it was made in; paid: what was paid for its goods, or null when
+ * its lines do not explain its total; back: units already returned per product;
+ * returned: their value. Null when it cannot be read (or the server has no
+ * sale_gst_way yet): the form then works by the shop's setting, as before, and the
+ * figure the server books is said after the save.
+ */
+export async function readReturnBill({ tenantId, saleId }, client = supabase, rpc = restRpc) {
+  try {
+    const [bill, before] = await Promise.all([
+      rpc('sale_gst_way', { p_sale_id: saleId, p_tenant_id: tenantId }),
+      client.from('sales_returns').select('items, total_amount').eq('tenant_id', tenantId).eq('sale_id', saleId).is('deleted_at', null),
+    ]);
+    const error = bill.error || before.error;
+    if (error) {
+      if (error.code !== 'PGRST202') console.error('[returns] the bill could not be read:', error);
+      return null;
+    }
+    const row = (bill.data || [])[0];
+    if (!row?.way) return null;
+    const back = new Map();
+    let returned = 0;
+    for (const r of before.data || []) {
+      returned += Number(r.total_amount) || 0;
+      for (const it of Array.isArray(r.items) ? r.items : []) {
+        const pid = String(it.id ?? it.productId ?? it.product_id ?? '');
+        back.set(pid, (back.get(pid) || 0) + (Number(it.quantity) || 0));
+      }
+    }
+    return { way: row.way, paid: row.paid == null ? null : Number(row.paid), back, returned };
+  } catch (err) {
+    console.error('[returns] the bill could not be read:', err);
+    return null;
+  }
+}
+
 /** Sum of live refunds per return id. */
 export function paidBackByReturn(rows = []) {
   const m = new Map();

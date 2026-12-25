@@ -28,11 +28,12 @@ import ReturnSettle from './ReturnSettle';
  *   clientBalance    the client's stored balance (display)
  *   failure          the last failed save (the page keeps the form open)
  *   onReread         re-read after an unconfirmed save
+ *   known            what the server knows of the bill (readReturnBill), or null
  */
 const SalesReturnForm = ({
   sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE',
   readLimit = null, canRefund = null, online = true, owingOn = [], clientBalance = null,
-  failure = null, onReread = null, cur = '₹',
+  failure = null, onReread = null, cur = '₹', known = null,
 }) => {
   const items = useMemo(() => {
     if (!sale) return [];
@@ -88,7 +89,8 @@ const SalesReturnForm = ({
       .map(it => ({ id: it.id, quantity: parseFloat(it.returnQty), rate: it.rate, taxRate: it.taxRate }))
       .filter(l => !isNaN(l.quantity) && l.quantity > 0),
     taxMode,
-  ), [sale, returnItems, taxMode]);
+    known,
+  ), [sale, returnItems, taxMode, known]);
   const returnTotal = refund.total;
   const walkIn = !client.id;
   const value = Math.round(returnTotal * 100) / 100;
@@ -266,7 +268,7 @@ const SalesReturnForm = ({
       {refund.lines.length > 0 && (refund.gst > 0 || refund.less > 0) && (
         <small className="block mt-1 text-[12px] text-mute tabular-nums">
           {refund.less > 0 ? `Less ${formatCurrency(refund.less)} of the bill's discount. ` : ''}
-          {refund.gst > 0 ? `${String(taxMode).toUpperCase() === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
+          {refund.gst > 0 ? `${refund.mode === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
         </small>
       )}
 
