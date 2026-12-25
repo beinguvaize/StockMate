@@ -82,6 +82,8 @@ export function tillPrefix(billNo) {
  * same device. `null` = not known (shown as a plain "Till").
  */
 export function tillOf(item, devicePrefix = {}) {
+  // A return may be made on another till than its bill: its own device decides.
+  if (item?.op === 'RETURN' && item.device_id) return devicePrefix[item.device_id] || null;
   return tillPrefix(item?.bill_no) || (item?.device_id && devicePrefix[item.device_id]) || null;
 }
 
@@ -89,7 +91,7 @@ export function tillOf(item, devicePrefix = {}) {
 export function devicePrefixes(items) {
   const out = {};
   for (const it of items || []) {
-    const p = tillPrefix(it?.bill_no);
+    const p = it?.op === 'RETURN' ? null : tillPrefix(it?.bill_no);   // a return's number is its bill's
     if (p && it.device_id && !out[it.device_id]) out[it.device_id] = p;
   }
   return out;
@@ -103,6 +105,27 @@ export function billLabel(item) {
   const no = item?.bill_no || item?.payload?.bill_no || '';
   if (item?.op === 'VOID' || item?.op === 'RETURN') return no ? `${OP_WORD[item.op]} of ${no}` : OP_WORD[item.op];
   return no || 'Bill';
+}
+
+/**
+ * The server files a refused return without its bill's number, only its id.
+ * Fill the number in from the bill (`billNos`: id -> number), or from the
+ * bill's own row in this list when the server refused the bill as well.
+ */
+const lacksBillNo = (item) => item?.op === 'RETURN' && !item.bill_no && !!item.sale_id;
+
+export const billsWithoutNumber = (items) => [...new Set((items || []).filter(lacksBillNo).map((it) => String(it.sale_id)))];
+
+export function withBillNos(items, billNos = {}) {
+  const inList = {};
+  for (const it of items || []) {
+    const no = it?.op !== 'RETURN' && (it?.bill_no || it?.payload?.bill_no);
+    if (no && it.sale_id) inList[it.sale_id] = no;
+  }
+  return (items || []).map((it) => {
+    const no = lacksBillNo(it) ? (billNos[it.sale_id] || inList[it.sale_id]) : null;
+    return no ? { ...it, bill_no: no } : it;
+  });
 }
 
 // NEGATIVE_STOCK_BLOCKED: <name> has <have> in stock and this bill needs <want>
@@ -149,7 +172,98 @@ const REFUSAL = {
 const REFUSAL_DEFAULT = { title: 'The server refused this', sub: null,
   todo: ['Call support with the code below. The server\'s words are shown above.'] };
 
-export const refusalInfo = (code) => REFUSAL[code] || REFUSAL_DEFAULT;
+const METHOD_WORD = { CASH: 'Cash', UPI: 'UPI', CARD: 'Card', BANK: 'Bank', CHEQUE: 'Cheque', CREDIT: 'Credit' };
+export const methodWord = (m) => METHOD_WORD[String(m || '').toUpperCase()] || (m ? String(m) : '');
+
+// ── a refused return: the customer has usually been paid already ──────────
+const refundMethod = (item) => String(item?.payload?.refund_method || item?.detail?.refund_method || '').toUpperCase();
+
+/** What the till did with the money, as far as the return says. */
+function returnMoney(item) {
+  const m = refundMethod(item);
+  const amount = num(item?.payload?.client_total);
+  const what = amount === null ? 'Money' : money(amount);
+  const on = item?.bill_no ? ` on bill ${item.bill_no}` : '';
+  if (m === 'CREDIT') return { sub: `The customer was given credit on the till${item?.bill_no ? `, bill ${item.bill_no}` : ''}`, left: null };
+  if (m === 'CASH') return { sub: `${what} cash already paid out${on}`, left: `${what} left the drawer and is not in your books.` };
+  if (m) return { sub: `${what} already paid back by ${methodWord(m)}${on}`, left: `${what} went back by ${methodWord(m)} and is not in your books.` };
+  return { sub: `The till may already have paid this out${on}`, left: 'If the till paid the money out, it is not in your books.' };
+}
+
+const RETURN_REFUSAL = {
+  TILL_RETURN_TOO_MANY: { title: 'already returned', todo: ({ left }) => [
+    'These goods were already returned, on another till or on the web.',
+    left ? `Check the bill's returns and the drawer. ${left}` : 'Check the bill\'s returns. The credit given on the till is not in your books.',
+    left && 'If the same goods were paid back twice by mistake, ask the customer for the money.',
+  ] },
+  TILL_RETURN_ON_VOID: { title: 'the bill was voided', todo: ({ left }) => [
+    'The bill was voided or deleted before this return arrived.',
+    left ? `Check whether the customer got the money twice. ${left}` : 'The credit given on the till is not in your books.',
+  ] },
+  TILL_SALE_UNKNOWN: { title: 'its bill is not on the server', todo: ({ left }) => [
+    'Look for the bill in this list and settle it first.',
+    'After that, send the return again from the till.',
+    left,
+  ] },
+  TILL_RETURN_NOT_ON_BILL: { title: 'the item is no longer on the bill', todo: ({ left }) => [
+    'The bill was changed after the sale. Compare it with the customer\'s receipt.',
+    left,
+  ] },
+  REFUND_NOT_ALLOWED: { title: 'this login may not pay money back', todo: ({ left }) => [
+    'Only the owner, or a login allowed to edit Sales, can pay money back.',
+    'Give the login that right, or sign the till in with one that has it. After that, send the return again from the till.',
+    left,
+  ] },
+};
+
+/** Refused as unpaid, though the till took the bill's whole total: the
+ *  server's total was higher. The customer owes nothing. */
+export function paidInFullOnTill(item) {
+  if (!isRefused(item) || item.code !== 'TILL_UNPAID_NEEDS_CUSTOMER') return false;
+  const total = num(item.payload?.client_total);
+  const pays = Array.isArray(item.payload?.payments) ? item.payload.payments : [];
+  const paid = pays.reduce((s, p) => s + (String(p?.method).toUpperCase() === 'CREDIT' ? 0 : num(p?.amount) ?? 0), 0);
+  return total !== null && total > 0 && Math.round(paid * 100) >= Math.round(total * 100);
+}
+
+/** { title, sub, todo } of a refused row. */
+export function refusalInfo(item) {
+  if (paidInFullOnTill(item)) {
+    return {
+      title: 'Paid in full on the till, but our total is higher',
+      sub: `The customer paid ${money(item.payload.client_total)}. The server worked out a higher total, so the bill is not booked yet`,
+      todo: ['The customer owes nothing: do not ask for more money.',
+        'This happens when the shop\'s GST setting was changed after the bill was made.',
+        'The bill stays here and is not lost. Call support with the code below.'],
+    };
+  }
+  const ret = item?.op === 'RETURN' ? RETURN_REFUSAL[item.code] : null;
+  if (ret) {
+    const m = returnMoney(item);
+    return { title: ret.title, sub: m.sub, todo: ret.todo(m).filter(Boolean) };
+  }
+  return REFUSAL[item?.code] || REFUSAL_DEFAULT;
+}
+
+// ── flags with figures ────────────────────────────────────────────────────
+/** Till's total less the server's. The server sends the difference for a bill
+ *  and only the two totals for a return. */
+export function totalDifference(detail) {
+  const d = num(detail?.difference);
+  if (d !== null) return d;
+  const c = num(detail?.client_total); const s = num(detail?.server_total);
+  return c === null || s === null ? 0 : Math.round((c - s) * 100) / 100;
+}
+
+const GST_WAY = { EXCLUSIVE: 'GST added on top', INCLUSIVE: 'GST inside the price', NONE: 'no GST' };
+export const gstWayWord = (m) => GST_WAY[m] || 'another GST setting';
+
+const NOT_COUNTED = {
+  OTHER_TILL: 'It names the shift of another till',
+  NO_DEVICE: 'It names a shift, but not its till',
+  UNKNOWN: 'It names a shift the server does not have',
+};
+export const notCountedReason = (detail) => NOT_COUNTED[detail?.reason] || 'Its shift could not be found';
 
 const attemptsNote = (item) => (Number(item?.attempts) > 1 ? `sent ${item.attempts} times` : null);
 
@@ -164,7 +278,7 @@ export function describeItem(item, lk = {}) {
   const join = (...xs) => xs.filter(Boolean).join(' · ');
 
   if (isRefused(item)) {
-    const info = refusalInfo(item.code);
+    const info = refusalInfo(item);
     const prefix = item.op && item.op !== 'SALE' ? `${OP_WORD[item.op] || 'Item'} refused: ` : '';
     if (item.code === 'NEGATIVE_STOCK_BLOCKED') {
       const s = parseStockRefusal(item.message);
@@ -196,7 +310,15 @@ export function describeItem(item, lk = {}) {
       return { title: 'Customer passed credit limit', sub: `${who} now owes ${money(owes)}, limit ${money(d.limit)}` };
     }
     case 'TOTAL_DIFFERS': {
-      const diff = Math.abs(num(d.difference) ?? 0);
+      const by = totalDifference(d);
+      const diff = Math.abs(by);
+      if (item.op === 'RETURN') {
+        const more = by >= 0 ? 'more' : 'less';
+        return {
+          title: refundMethod(item) === 'CREDIT' ? `Till gave ${money(diff)} ${more} credit` : `Till paid back ${money(diff)} ${more}`,
+          sub: `Till ${refundMethod(item) === 'CREDIT' ? 'gave' : 'paid'} ${money(d.client_total)}; ${money(d.server_total)} was booked`,
+        };
+      }
       return {
         title: `Till's total was ${money(diff)} different`,
         sub: `Till said ${money(d.client_total)}; the server's total was booked ${money(d.server_total)}`,
@@ -214,7 +336,16 @@ export function describeItem(item, lk = {}) {
     case 'SALE_TIME_NOT_KEPT':
       return { title: 'Bill time not kept', sub: d.booked_date ? `Booked on ${formatShortDateTime(d.booked_date)}; the time is when it arrived` : 'The time is when it arrived' };
     case 'DUPLICATE_DIFFERS':
-      return { title: 'Sent twice, different', sub: 'The first copy is booked; the second was kept, not booked' };
+      return { title: item.op === 'RETURN' ? 'Return sent twice, different' : 'Sent twice, different', sub: 'The first copy is booked; the second was kept, not booked' };
+    case 'SHIFT_NOT_COUNTED':
+      return { title: 'Not counted in any shift', sub: notCountedReason(d) };
+    case 'GST_SETTING_CHANGED':
+      return { title: 'GST setting changed after this bill was made',
+        sub: `Made with ${gstWayWord(d.sold_in)}; the shop now has ${gstWayWord(d.shop_now)}` };
+    case 'REFUND_NOT_ALLOWED': {
+      const who = (d.login && lk.users?.[d.login]) || 'A login';
+      return { title: 'Paid back by a login that may not', sub: `${who} paid back ${money(d.amount)}${d.refund_method ? ` (${methodWord(d.refund_method)})` : ''}; it is booked` };
+    }
     case 'SHIFT_DIFFERENCE': {
       const cash = shiftLine(d, 'CASH');
       const prov = d.provisional ? 'Not final yet' : null;
@@ -227,9 +358,6 @@ export function describeItem(item, lk = {}) {
       return { title: 'Worth a look', sub: null };
   }
 }
-
-const METHOD_WORD = { CASH: 'Cash', UPI: 'UPI', CARD: 'Card', BANK: 'Bank', CHEQUE: 'Cheque', CREDIT: 'Credit' };
-export const methodWord = (m) => METHOD_WORD[String(m || '').toUpperCase()] || (m ? String(m) : '');
 
 /** One payment method's expected / counted / difference from a shift flag. */
 export function shiftLine(detail, method) {
@@ -254,7 +382,8 @@ export function shiftLines(detail) {
 
 /**
  * The amount column. Refused: the till's own total (the bill is not booked).
- * Flagged bill: the booked total (till_sales.server_total, a lookup). Shift:
+ * Flagged bill: the booked total (till_sales.server_total, a lookup). Flagged
+ * return: the refund that was booked, never its bill's total. Shift:
  * the cash difference in words. `null` = not known; the cell stays empty.
  */
 export function amountOf(item, lk = {}) {
@@ -271,6 +400,10 @@ export function amountOf(item, lk = {}) {
     const d = item.detail || {};
     const over = (num(d.owed_before) ?? 0) + (num(d.this_bill_adds) ?? 0) - (num(d.limit) ?? 0);
     if (over > 0) return money(over);
+  }
+  if (item?.op === 'RETURN') {
+    const back = num(item.detail?.server_total) ?? num(item.detail?.amount);
+    return back === null ? null : money(back);
   }
   const booked = item?.sale_id ? num(lk.tillSales?.[item.sale_id]?.server_total) : null;
   return booked === null ? null : money(booked);
@@ -371,6 +504,7 @@ export function lookupIds(items) {
     if (p.customer_id) clients.add(String(p.customer_id));
     if (p.cashier_id) users.add(String(p.cashier_id));
     if (it.detail?.customer_id) clients.add(String(it.detail.customer_id));
+    if (it.detail?.login) users.add(String(it.detail.login));
     if (!isRefused(it) && it.sale_id) sales.add(String(it.sale_id));
     if (isShift(it) && it.ref_id) shifts.add(String(it.ref_id));
   }

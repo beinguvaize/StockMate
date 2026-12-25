@@ -7,6 +7,7 @@ import { formatCurrency, formatShortDateTime, formatTime } from '../../../lib/ut
 import {
   isRefused, isShift, describeItem, refusalInfo, parseStockRefusal, tillOf, billLabel, cashierOf, whenOf,
   whenLabel, supportRef, shiftLines, methodWord, refusedProductId, dealtWithLabel, writeErrorText,
+  paidInFullOnTill, totalDifference, notCountedReason,
 } from '../../../lib/tillBills';
 
 /**
@@ -60,7 +61,9 @@ const tillName = (p) => (p ? `Counter ${p.replace(/^[A-Z]/, '')} (${p})` : 'the 
 // ── refused ──────────────────────────────────────────────────────────────
 function RefusedBody({ item, lk, till }) {
   const p = item.payload || {};
-  const info = refusalInfo(item.code);
+  const info = refusalInfo(item);
+  const paidInFull = paidInFullOnTill(item);
+  const isReturn = item.op === 'RETURN';
   const { title } = describeItem(item, lk);
   const stock = item.code === 'NEGATIVE_STOCK_BLOCKED' ? parseStockRefusal(item.message) : null;
   const payments = Array.isArray(p.payments) ? p.payments.filter((x) => String(x?.method).toUpperCase() !== 'CREDIT') : [];
@@ -71,7 +74,9 @@ function RefusedBody({ item, lk, till }) {
   const steps = (stock
     ? [`Add the stock for ${stock.name} (a purchase or a stock count).`, onTill || info.todo[1]]
     : info.todo.map((s) => (s.startsWith('Then on the till') && onTill ? onTill : s)))
-    .concat('Not wanted? Set it aside: it stays out of your books for good.');
+    .concat(paidInFull ? []
+      : isReturn ? 'Settled? Set it aside: this return stays out of your books for good.'
+        : 'Not wanted? Set it aside: it stays out of your books for good.');
   const isBill = !item.op || item.op === 'SALE';
 
   return (
@@ -79,8 +84,9 @@ function RefusedBody({ item, lk, till }) {
       <Box tone="bad">
         <b className="font-tight font-semibold">{title}.</b>{' '}
         {stock && <>The bill needed {qty(stock.want)} {stock.name} and the books had {qty(Math.max(0, n(stock.have)))}. Your shop stops sales below zero, so this bill was not booked. </>}
-        {!stock && <>{info.sub ? `${info.sub}. ` : ''}{isBill ? 'This bill was not booked. ' : 'The server did not do it. '}</>}
-        {isBill && paid > 0 && <>The customer paid {money(paid)}{payments.length === 1 ? (String(payments[0].method).toUpperCase() === 'CASH' ? ' in cash' : ` by ${methodWord(payments[0].method)}`) : ''}; that money is not in your sales.</>}
+        {!stock && <>{info.sub ? `${info.sub}. ` : ''}{paidInFull ? '' : isBill ? 'This bill was not booked. ' : isReturn ? 'This return was not booked. ' : 'The server did not do it. '}</>}
+        {paidInFull && 'That money is not in your sales.'}
+        {isBill && !paidInFull && paid > 0 && <>The customer paid {money(paid)}{payments.length === 1 ? (String(payments[0].method).toUpperCase() === 'CASH' ? ' in cash' : ` by ${methodWord(payments[0].method)}`) : ''}; that money is not in your sales.</>}
         {isBill && paid <= 0 && p.client_total != null && <>Its total, {money(p.client_total)}, is not in your sales.</>}
       </Box>
       {!stock && item.message && <p className="mt-2 text-[12px] text-mute">The server said: {item.message}</p>}
@@ -90,7 +96,7 @@ function RefusedBody({ item, lk, till }) {
 
       {lines.length > 0 && (
         <>
-          <Heading>The bill as the till sent it</Heading>
+          <Heading>{isReturn ? 'The return as the till sent it' : 'The bill as the till sent it'}</Heading>
           <table className="w-full text-[13px]">
             <thead>
               <tr className="text-mute font-tight text-[11.5px]">
@@ -134,7 +140,11 @@ function RefusedBody({ item, lk, till }) {
 function FlaggedBody({ item, lk, onOpenBill }) {
   const d = item.detail || {};
   const booked = item.sale_id ? lk.tillSales?.[item.sale_id]?.server_total : null;
-  const bookedLine = booked != null ? <>This bill is in your books: {money(booked)}. </> : <>This bill is in your books. </>;
+  const isReturn = item.op === 'RETURN';
+  const returned = d.server_total ?? d.amount;
+  const bookedLine = isReturn
+    ? <>This return is in your books{returned != null ? `: ${money(returned)}` : ''}. </>
+    : booked != null ? <>This bill is in your books: {money(booked)}. </> : <>This bill is in your books. </>;
   const offline = d.offline || (item.sale_id && lk.tillSales?.[item.sale_id]?.offline);
   let body = null;
 
@@ -169,10 +179,24 @@ function FlaggedBody({ item, lk, onOpenBill }) {
       break;
     }
     case 'TOTAL_DIFFERS': {
-      const diff = Math.abs(n(d.difference));
-      body = (
+      const by = totalDifference(d);
+      const diff = Math.abs(by);
+      body = isReturn ? (
         <>
-          <Box tone="good">{bookedLine}The server works out every total itself from the prices on the bill. It came to {money(diff)} {n(d.difference) > 0 ? 'less' : 'more'} than the till printed.</Box>
+          <Box tone="good">{bookedLine}The server works out every refund itself from the bill. It came to {money(diff)} {by > 0 ? 'less' : 'more'} than the till's.</Box>
+          <Heading>The two figures</Heading>
+          <Row label="Till's refund">{money(d.client_total)}</Row>
+          <Row label="Booked" strong>{money(d.server_total)}</Row>
+          <Row label="Difference">{money(diff)}</Row>
+          <p className="mt-3 text-[13px] text-ink-2">
+            {diff <= 0.02
+              ? 'A paisa or two is rounding; nothing to do.'
+              : `${String(d.refund_method || '').toUpperCase() === 'CREDIT' ? '' : `If it was paid in cash, the drawer holds ${money(diff)} ${by > 0 ? 'less' : 'more'} than your books say. `}Tell support: the till and the server are working refunds out differently.`}
+          </p>
+        </>
+      ) : (
+        <>
+          <Box tone="good">{bookedLine}The server works out every total itself from the prices on the bill. It came to {money(diff)} {by > 0 ? 'less' : 'more'} than the till printed.</Box>
           <Heading>The two figures</Heading>
           <Row label="Till printed">{money(d.client_total)}</Row>
           <Row label="Booked" strong>{money(d.server_total)}</Row>
@@ -180,7 +204,7 @@ function FlaggedBody({ item, lk, onOpenBill }) {
           <p className="mt-3 text-[13px] text-ink-2">
             {diff <= 0.02
               ? 'A paisa or two is rounding; nothing to do. If you see bigger differences often, tell support: the till and the server are working totals out differently.'
-              : 'The server\'s total was booked. Tell support: the till and the server are working totals out differently.'}
+              : 'The server\'s total was booked. If the shop\'s GST setting was changed around that time, that is most likely the reason; the customer was charged the till\'s total. If not, tell support: the till and the server are working totals out differently.'}
           </p>
         </>
       );
@@ -229,8 +253,45 @@ function FlaggedBody({ item, lk, onOpenBill }) {
         </>
       );
       break;
-    case 'DUPLICATE_DIFFERS':
+    case 'SHIFT_NOT_COUNTED': {
+      const m = String(d.refund_method || '').toUpperCase();
       body = (
+        <>
+          <Box tone="good">{bookedLine}{notCountedReason(d)}, so no shift counts it.</Box>
+          <Heading>What to do</Heading>
+          <p className="text-[13px] text-ink-2">
+            {m === 'CREDIT' ? 'Nothing: it was kept as credit, so no money moved.'
+              : isReturn && d.amount != null ? `When you look at that till's shift, ${!m || m === 'CASH' ? 'the drawer' : `the ${methodWord(m)} figure`} will be ${money(d.amount)} below what the shift expects. This return is the reason.`
+                : 'When you look at that till\'s shift, remember that this one is not in its expected figures.'}
+          </p>
+        </>
+      );
+      break;
+    }
+    case 'GST_SETTING_CHANGED': {
+      const { sub } = describeItem(item, lk);
+      body = (
+        <>
+          <Box tone="good">{bookedLine}{sub}. It was booked the way it was made, so the total is the one the customer was charged.</Box>
+          <Heading>What to do</Heading>
+          <p className="text-[13px] text-ink-2">Nothing for this bill. If the setting was changed by mistake, correct it in Settings.</p>
+        </>
+      );
+      break;
+    }
+    case 'REFUND_NOT_ALLOWED':
+      body = (
+        <>
+          <Box tone="good">{bookedLine}{describeItem(item, lk).sub}. Only the owner, or a login allowed to edit Sales, may pay money back.</Box>
+          <Heading>What to do</Heading>
+          <p className="text-[13px] text-ink-2">Ask who paid it back and why. If this login should be able to, give it the right to edit Sales.</p>
+        </>
+      );
+      break;
+    case 'DUPLICATE_DIFFERS':
+      body = isReturn ? (
+        <Box tone="good">{bookedLine}The till sent this return again with something different in it. The first copy stays booked; the second was kept for you and not booked. If the second is the right one, call support with the code below.</Box>
+      ) : (
         <Box tone="good">{bookedLine}The till sent this bill again with different lines or payments. The first copy stays booked; the second was kept for you and not booked. If the second is the right one, call support with the code below.</Box>
       );
       break;
@@ -324,7 +385,7 @@ export default function TillBillPanel({
   const offline = item.payload?.offline || item.detail?.offline || (item.sale_id && lk.tillSales?.[item.sale_id]?.offline);
   const subtitle = [till ? tillName(till) : null, cashier, when, offline ? 'made offline' : null].filter(Boolean).join(' · ');
   const eyebrow = done ? 'Dealt with' : refused ? 'Refused · not in your books' : isShift(item) ? 'Flagged · shift close' : 'Flagged · booked';
-  const title = isShift(item) ? `${till ? tillName(till) : 'Till'} shift${cashier ? ` · ${cashier}` : ''}` : `Bill ${billLabel(item)}`;
+  const title = isShift(item) ? `${till ? tillName(till) : 'Till'} shift${cashier ? ` · ${cashier}` : ''}` : item.op === 'RETURN' ? billLabel(item) : `Bill ${billLabel(item)}`;
   const productId = refused ? refusedProductId(item, lk) : null;
   const stockProduct = item.kind === 'STOCK_BELOW_ZERO' ? item.detail?.lines?.[0]?.product_id : null;
   const provisional = item.kind === 'SHIFT_DIFFERENCE' && !!item.detail?.provisional;
@@ -384,12 +445,12 @@ export default function TillBillPanel({
           : isShift(item) ? <ShiftBody item={item} lk={lk} cashier={cashier} />
           : <FlaggedBody item={item} lk={lk} onOpenBill={onOpenBill} />}
       </SidePanel>
-      <Dialog open={confirming} onClose={() => !busy && setConfirming(false)} title="Set this bill aside?" width={420}
+      <Dialog open={confirming} onClose={() => !busy && setConfirming(false)} title={item.op === 'RETURN' ? 'Set this return aside?' : 'Set this bill aside?'} width={420}
         footer={<>
           <Button variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
           <Button disabled={busy} onClick={run}>{busy ? 'Saving' : 'Set aside'}</Button>
         </>}>
-        <p className="text-[13.5px] text-ink-2">This bill stays out of your books. The till keeps it in Waiting bills.</p>
+        <p className="text-[13.5px] text-ink-2">{item.op === 'RETURN' ? 'This return stays out of your books.' : 'This bill stays out of your books. The till keeps it in Waiting bills.'}</p>
         {note.trim() && <p className="mt-2 text-[12.5px] text-body">Note: {note.trim()}</p>}
       </Dialog>
     </>
