@@ -4,16 +4,18 @@
 # directory, listening on 127.0.0.1 only (no unix socket).
 # It never contains shop data and never talks to Supabase.
 #
-#   scripts/rules-db/run.sh [--mark] [--migrated] [fixture.json ...]
+#   scripts/rules-db/run.sh [--captured | --migrated] [--mark] [fixture.json ...]
 #
-# Both modes: the captured definitions (a body the reference has replaced since comes
-# from as_captured/), prod_like_grants.sql (the grants the
-# repo's migrations gave the functions), then every file in
-# applied-migrations.txt (on production, not yet re-captured), then prod_today.sql
-# (production's text of bodies rewritten in place): production today.
-# --migrated: then every file listed in pending-migrations.txt in order, then
-# migration_checks.sql; fixtures marked "runs_on": "captured" are skipped.
-# Without it, "runs_on": "migrated" ones are.
+# With no mode: production as the repo describes it today (replay.sh: the definitions
+# captured on 5 Dec 2026 and every migration after them). Every fixture that does not
+# run is printed with its reason.
+#
+# --captured: production of 6 Dec 2026: the captured definitions (a body the reference
+# has replaced since comes from as_captured/), prod_like_grants.sql (the grants the
+# repo's migrations gave the functions), then every file in applied-migrations.txt,
+# then prod_today.sql (production's text, that day, of bodies rewritten in place).
+# --migrated: the same, then every file in pending-migrations.txt in order, then
+# migration_checks.sql.
 #
 # Env: RULES_DB_DIR (default: a new mktemp dir), RULES_DB_PORT (default 54329).
 set -eu
@@ -26,8 +28,15 @@ case "$PORT" in 5432) echo "refusing the default port 5432" >&2; exit 2;; esac
 "$BIN/postgres" --version | grep -q ' 17\.' || { echo "need Postgres 17" >&2; exit 2; }
 
 DATA="$DIR/data"; HOST=127.0.0.1
+case " $* " in *" --captured "*|*" --migrated "*) MODE=december;; *) MODE=today;; esac
 cleanup() { "$BIN/pg_ctl" -D "$DATA" -m fast stop >/dev/null 2>&1 || true; [ -n "${RULES_DB_KEEP_LOG:-}" ] && cp "$DIR/pg.log" "$RULES_DB_KEEP_LOG" 2>/dev/null; rm -rf "$DIR"; }
 trap cleanup EXIT INT TERM
+
+if [ "$MODE" = today ]; then
+  RULES_DB_DIR="$DIR" sh "$HERE/replay.sh" "$PORT"
+  python3 "$HERE/run_fixtures.py" "$PORT" "$HOST" --today "$@"
+  exit
+fi
 
 # Same collation as production: ICU, en-US (datcollate en_US.UTF-8, provider i).
 "$BIN/initdb" -D "$DATA" -U postgres -A trust -E UTF8 --locale-provider=icu --icu-locale=en-US --locale=en_US.UTF-8 >/dev/null
