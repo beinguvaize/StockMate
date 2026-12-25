@@ -144,6 +144,8 @@ pub enum Dialog {
     ChangePin = 16,
     /// The bill on screen is priced in another GST way than the shop's: see `look_at_gst`.
     NewGst = 17,
+    /// A saved bill's receipt on the screen (Space in F9). Only to look at.
+    Receipt = 18,
 }
 
 /// Message codes. The .slint side owns the (translated) wording.
@@ -637,6 +639,10 @@ pub struct Till {
     /// that changes with it.
     pub r_slip: Option<crate::raster::Bitmap>,
     pub r_slip_seq: u64,
+    /// The receipt of the bill looked at from F9 (its picture shares the counter above),
+    /// and how far Up and Down have moved it.
+    pub b_slip: Option<crate::raster::Bitmap>,
+    pub b_slip_step: i32,
     /// The drawer was told to open when the return was saved.
     pub r_kicked: bool,
     ts: Option<crate::raster::Typesetter>,
@@ -821,6 +827,8 @@ impl Till {
             r_method: Method::Cash,
             r_slip: None,
             r_slip_seq: 0,
+            b_slip: None,
+            b_slip_step: 0,
             r_kicked: false,
             ts: None,
             demo_keys: cfg!(debug_assertions),
@@ -1295,6 +1303,11 @@ impl Till {
         // A toast goes away on the next key (it also times out after 4 s).
         let had_toast = self.toast.is_some();
         self.hide_toast();
+        // only to look at: before every other key, so that none prints, saves or sends
+        if self.dialog == Dialog::Receipt && self.screen == Screen::Billing {
+            self.key_receipt(k);
+            return true;
+        }
         // Demo keys (debug builds, --demo-keys, --shots only), anywhere.
         if k == Key::F(11) && self.demo_keys {
             if m.shift {
@@ -1437,6 +1450,7 @@ impl Till {
                     true
                 }
                 Dialog::About => true, // has had its keys above
+                Dialog::Receipt => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true
@@ -2713,6 +2727,10 @@ impl Till {
 
     /// Mouse clicks on things that are not keys (rows, chips, tiles).
     pub fn pick(&mut self, what: &str, i: usize) {
+        // a receipt is only looked at: nothing under it is picked
+        if self.dialog == Dialog::Receipt {
+            return;
+        }
         if self.screen == Screen::Blocked {
             return;
         }
@@ -2894,6 +2912,7 @@ impl Till {
             Key::Down if self.b_cur + 1 < n => self.b_cur += 1,
             Key::Enter => self.open_return(),
             Key::Delete => self.open_void(),
+            Key::Char(ref c) if c == " " && !m.ctrl && !m.alt => self.open_receipt(),
             Key::Backspace => {
                 if self.b_query.pop().is_some() {
                     self.b_cur = 0;
@@ -2918,6 +2937,37 @@ impl Till {
         if self.dialog == Dialog::Bills {
             self.note_bill_cur();
         }
+    }
+
+    /// Space: the bill's receipt as a picture, from what this PC saved. Nothing is printed.
+    fn open_receipt(&mut self) {
+        let Some((id, number)) = self.b_rows.get(self.b_cur).map(|b| (b.id.clone(), b.number.clone())) else { return };
+        let Some(r) = self.store.bill_receipt(&id) else {
+            self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number));
+            return;
+        };
+        self.b_slip = Some(self.picture(&r));
+        self.r_slip_seq = next_picture();
+        self.b_slip_step = 0;
+        self.dialog = Dialog::Receipt;
+        self.clear_msg();
+    }
+
+    fn key_receipt(&mut self, k: Key) {
+        match k {
+            Key::Up => self.b_slip_step -= 1,
+            Key::Down => self.b_slip_step += 1,
+            Key::Esc => self.close_receipt(),
+            Key::Char(ref c) if c == " " => self.close_receipt(),
+            _ => {}
+        }
+    }
+
+    fn close_receipt(&mut self) {
+        self.b_slip = None;
+        self.back_to_bills();
+        self.clear_msg();
+        self.note_bill_cur();
     }
 
     fn open_void(&mut self) {
@@ -3259,7 +3309,7 @@ impl Till {
                     self.spool.kick();
                 }
                 self.r_slip = self.slip_picture(&r.id);
-                self.r_slip_seq += 1;
+                self.r_slip_seq = next_picture();
                 self.last_return = Some(r);
                 self.dialog = Dialog::ReturnDone;
                 self.clear_msg();
@@ -3285,11 +3335,16 @@ impl Till {
     /// The saved return's slip, drawn as the printer gets it (the done screen's preview).
     fn slip_picture(&mut self, return_id: &str) -> Option<crate::raster::Bitmap> {
         let r = self.store.return_receipt(return_id)?;
+        Some(self.picture(&r))
+    }
+
+    /// A receipt drawn with the printer's paper and words. Goes nowhere but the screen.
+    fn picture(&mut self, r: &crate::receipt::Receipt) -> crate::raster::Bitmap {
         let words = self.spool.words();
         let paper = self.spool.settings().paper;
         let look = crate::printer::Look { words: &words, currency: &self.cur, tax_label: self.tax.label };
         let ts = self.ts.get_or_insert_with(crate::raster::Typesetter::new);
-        Some(crate::printer::receipt_picture(&r, &look, paper, ts))
+        crate::printer::receipt_picture(r, &look, paper, ts)
     }
 
     fn key_return_done(&mut self, k: Key, m: Mods) {
@@ -3649,9 +3704,20 @@ pub fn split_qty_prefix(s: &str) -> (i64, &str) {
     (MILLI, s)
 }
 
+/// One number for each picture in the whole program: the screen keeps the last picture by it,
+/// and a second till in the same program must not get the first one's.
+fn next_picture() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 #[path = "gst_tests.rs"]
 mod gst_tests;
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 mod tests {

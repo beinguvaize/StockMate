@@ -66,6 +66,7 @@ pub fn named_press(name: &str) -> Option<(Key, Mods)> {
         "Enter" => (Key::Enter, none),
         "Esc" => (Key::Esc, none),
         "Del" => (Key::Delete, none),
+        "Space" => (Key::Char(" ".into()), none),
         "Plus" => (Key::Char("+".into()), none),
         "Ctrl+P" => (Key::Char("p".into()), ctrl),
         "Ctrl+W" => (Key::Char("w".into()), ctrl),
@@ -655,7 +656,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // bills on this PC (F9)
-    if matches!(t.dialog, Dialog::Bills | Dialog::Void) {
+    if matches!(t.dialog, Dialog::Bills | Dialog::Void | Dialog::Receipt) {
         s.set_b_query(t.b_query.clone().into());
         s.set_b_rows(model(
             t.b_rows
@@ -687,6 +688,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 .collect(),
         ));
         s.set_b_cur(t.b_cur as i32);
+        s.set_b_slip_step(t.b_slip_step);
+        if let Some(bm) = &t.b_slip {
+            s.set_b_slip(slip_image(t.r_slip_seq, bm));
+        }
     }
     if t.dialog == Dialog::Void {
         if let Some(b) = t.b_rows.get(t.b_cur) {
@@ -832,7 +837,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 }
 
 thread_local! {
-    /// The slip preview as a picture, made once per saved return.
+    /// The slip preview as a picture, made once per slip or receipt.
     static SLIP: RefCell<Option<(u64, slint::Image)>> = const { RefCell::new(None) };
 }
 
