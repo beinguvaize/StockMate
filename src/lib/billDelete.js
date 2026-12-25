@@ -13,6 +13,8 @@
  * a number from the series, a client GSTIN. Same rule as edit_sale.
  */
 
+import { E_INVOICING_LIVE } from './eInvoice';
+
 export const autoInvoiceId = (saleId) => `INV-${saleId}`;
 
 const live = (r) => r && !r.deleted_at;
@@ -39,11 +41,21 @@ export function irnInvoiceOf(sale, invoices) {
 
 const invoiceLabel = (inv) => String(inv?.invoice_number || inv?.id || '').replace(/^#+/, '');
 
+const NO_E_INVOICE = 'E-invoicing is not available yet: no e-invoice was made on the GST portal.';
+
 export const REASONS = {
   returned: 'This bill has a return. Undo the return first (Sales, Returns), then the bill can be changed or deleted.',
   gst: (inv) => `${invoiceLabel(inv)} is a GST invoice. Its number has to stay in your series, so it cannot be changed or deleted here. Fixing it needs a credit note, which bookledger cannot make yet.`,
-  irnExtra: ' It has an e-invoice number (IRN), which is cancelled on the GST portal within 24 hours.',
-  irn: (inv) => `${invoiceLabel(inv)} has an e-invoice number (IRN), or one is being generated, so it cannot be changed or deleted here. An IRN is cancelled on the GST portal within 24 hours.`,
+  // Not live: the mark in the books came from no portal. The server still
+  // refuses these bills (BILL_HAS_IRN), so the block stays and says why.
+  get irnExtra() {
+    return E_INVOICING_LIVE
+      ? ' It has an e-invoice number (IRN), which is cancelled on the GST portal within 24 hours.'
+      : ` It is also marked for an e-invoice (IRN). ${NO_E_INVOICE}`;
+  },
+  irn: (inv) => (!E_INVOICING_LIVE
+    ? `${invoiceLabel(inv)} is marked for an e-invoice (IRN), so it cannot be changed or deleted here. ${NO_E_INVOICE}`
+    : `${invoiceLabel(inv)} has an e-invoice number (IRN), or one is being generated, so it cannot be changed or deleted here. An IRN is cancelled on the GST portal within 24 hours.`),
   standalone: (inv) => `${invoiceLabel(inv)} was made on the Invoices page. No server function changes or deletes an invoice yet, so it cannot be changed or deleted here.`,
   voided: 'This bill was voided. It cannot be changed.',
   noRights: 'Needs the Sales edit permission. Ask the shop owner.',

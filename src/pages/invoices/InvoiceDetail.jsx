@@ -14,6 +14,7 @@ import { documentRules } from '../../lib/gstDocument';
 import { resolveInvoiceTemplate, INVOICE_MODELS, isInvoiceModel } from '../../lib/printSettings';
 import { resolveInvoiceStatus, invoiceOutstanding, dueWords, paymentCheck } from '../../lib/invoiceList';
 import { paymentsSummary, buildTimeline, creditTermsDays, collectedShare, whenWords } from '../../lib/invoiceDetail';
+import { E_INVOICING_LIVE, E_INVOICING_NOT_YET } from '../../lib/eInvoice';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { Skeleton } from '../../components/ui/States';
@@ -127,7 +128,8 @@ const InvoiceDetail = () => {
   const share = collectedShare(inv);
   const terms = creditTermsDays(inv);
   const returns = salesReturns.filter((r) => (inv.sale_id && r.sale_id === inv.sale_id) || r.invoice_id === inv.id);
-  const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency });
+  const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency })
+    .filter((e) => E_INVOICING_LIVE || e.kind !== 'irn');
   const dueLine = inv.due_date ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
   const creator = inv.created_by ? (staff.find((u) => u.id === inv.created_by)?.name || null) : null;
 
@@ -344,7 +346,7 @@ const InvoiceDetail = () => {
           </Card>
 
           {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 8 }}>
-            <StatusRow label="E-invoice IRN"
+            {!E_INVOICING_LIVE ? <StatusRow label="E-invoice IRN" value={E_INVOICING_NOT_YET} /> : <StatusRow label="E-invoice IRN"
               value={inv.irn_status === 'SUCCESS' ? `Generated · ${String(inv.irn || '').slice(0, 16)}…`
                 : inv.irn_status === 'FAILED' ? 'Failed'
                 : inv.irn_status === 'PENDING' ? 'Queued for NIC'
@@ -353,7 +355,7 @@ const InvoiceDetail = () => {
               sub={inv.ack_no ? `Ack ${inv.ack_no}${inv.ack_date ? ` · ${inv.ack_date}` : ''}` : null}
               action={(!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
                 <Button variant="secondary" size="xs" onClick={() => actions.generateIrn(inv)}>Generate IRN</Button>
-              )} />
+              )} />}
             <div className="my-3 border-t border-sep" />
             <StatusRow label="e-Way bill" value={inv.eway_no || 'Not made'} sub={inv.vehicle_no ? `Vehicle ${inv.vehicle_no}` : null}
               action={<Button variant="secondary" size="xs" onClick={() => setEwayOpen(true)}>{inv.eway_no ? 'Open' : 'Make'}</Button>} />
