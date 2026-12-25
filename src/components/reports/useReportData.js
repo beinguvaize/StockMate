@@ -5,6 +5,7 @@ import { realtimeEnabled } from '../../lib/realtime';
 import { usePageRead } from '../../hooks/usePageRead';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { inPageOrder } from '../../lib/pageOrder';
+import { useReadTogether } from './reportRefresh';
 import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 
 /**
@@ -36,6 +37,9 @@ const useReportData = ({
   params = {}, // Additional static equality params
   nullFilters = {}, // Columns that must be NULL e.g. { deleted_at: null }
   skipTenantFilter = false, // Opt-out for global/admin reports
+  // (rows) => a promise of a function: what a refresh must read for these rows and
+  // show in the same swap.
+  withRows = null,
 }) => {
   const { currentTenantId } = useTenant();
   const [data, setData] = useState([]);
@@ -49,19 +53,8 @@ const useReportData = ({
   // Only the latest read is shown: an earlier, slower one must not land over it.
   const asked = useRef(0);
 
-  const fetchData = useCallback(async (isSilent = false) => {
-    const mine = ++asked.current;
-    const current = () => isMounted.current && mine === asked.current;
-    // Wait for tenant context to resolve before firing any query. Skipping
-    // this guard lets the report briefly fetch across all tenants before
-    // RLS kicks in — a defence-in-depth regression we avoid here.
-    if (!skipTenantFilter && !currentTenantId) {
-      if (isMounted.current) setLoading(false);
-      return;
-    }
-    if (!isSilent) setLoading(true);
-    if (isMounted.current) setError(null);
-
+  // All the rows, or why they are not all there. Changes nothing on screen.
+  const readRows = useCallback(async () => {
     const build = (options) => {
       let query = supabase.from(table).select(select, options);
 
@@ -101,22 +94,57 @@ const useReportData = ({
       return query;
     };
 
-    try {
-      // The server answers at most 1,000 rows a request, whatever is asked:
-      // every report read goes a page at a time to the end.
-      const res = await fetchAllPages(
-        () => inPageOrder(build(), table),
-        { label: table, ceiling: REPORT_CEILING },
-      );
-      if (res.error && !res.data.length) throw res.error;
+    // The server answers at most 1,000 rows a request, whatever is asked:
+    // every report read goes a page at a time to the end.
+    const res = await fetchAllPages(
+      () => inPageOrder(build(), table),
+      { label: table, ceiling: REPORT_CEILING },
+    );
+    if (res.error && !res.data.length) throw res.error;
 
-      // Part of the rows is not an answer: none are handed to the report.
-      const problem = res.complete ? null
-        : shortMessage(table, res.data.length, await countRows(build));
+    // Part of the rows is not an answer: none are handed to the report.
+    const problem = res.complete ? null
+      : shortMessage(table, res.data.length, await countRows(build));
+    return { rows: problem ? [] : res.data, problem };
+  }, [table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter]);
+
+  // After "Sync now", together with the report's other reads.
+  const alone = useReadTogether(async () => {
+    if (!skipTenantFilter && !currentTenantId) return null;
+    const { rows, problem } = await readRows();
+    if (problem) throw new Error(problem);
+    const showMore = await withRows?.(rows);
+    return () => {
+      if (!isMounted.current) return;
+      asked.current += 1; // a read still on its way is older than these rows
+      setShort(null);
+      setError(null);
+      setData(rows);
+      setLastUpdated(new Date().toISOString());
+      setLoading(false);
+      showMore?.();
+    };
+  }, !!error);
+
+  const fetchData = useCallback(async (isSilent = false) => {
+    const mine = ++asked.current;
+    const current = () => isMounted.current && mine === asked.current;
+    // Wait for tenant context to resolve before firing any query. Skipping
+    // this guard lets the report briefly fetch across all tenants before
+    // RLS kicks in — a defence-in-depth regression we avoid here.
+    if (!skipTenantFilter && !currentTenantId) {
+      if (isMounted.current) setLoading(false);
+      return;
+    }
+    if (!isSilent) { setLoading(true); alone(); }
+    if (isMounted.current) setError(null);
+
+    try {
+      const { rows, problem } = await readRows();
       if (current()) {
         setShort(problem);
         setError(problem);
-        setData(problem ? [] : res.data);
+        setData(rows);
         if (!problem) setLastUpdated(new Date().toISOString());
       }
 
@@ -131,7 +159,7 @@ const useReportData = ({
         setLoading(false);
       }
     }
-  }, [table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter]);
+  }, [readRows, alone, table, currentTenantId, skipTenantFilter]);
 
   // Initial Fetch on Perspective Change
   useEffect(() => {
