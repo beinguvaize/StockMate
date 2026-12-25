@@ -165,11 +165,8 @@ export const tripCounts = (stops) => {
 
 // ── Stock on vehicles ────────────────────────────────────────────────────────
 /** A van's stock place. Of two (made before 20270281) always the oldest, then by id: the one a load goes on. */
-export const vehicleLocOf = (locations, vehicleId) => {
-  const age = (l) => `${l.created_at || ''} ${l.id}`;
-  return (locations || []).filter((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId)
-    .reduce((first, l) => (first && age(first) <= age(l) ? first : l), null);
-};
+export const vehicleLocOf = (locations, vehicleId) =>
+  (locations || []).filter((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId).sort(olderFirst)[0] || null;
 
 /** The Fleet card's "Stock on board": every balance at the vehicle's location (as before). */
 export const stockOnBoard = (vehicleId, locations, balances) => {
