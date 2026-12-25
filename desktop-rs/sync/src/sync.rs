@@ -387,6 +387,7 @@ struct Worker {
 impl Worker {
     async fn run(spec: Spec, mut rx: UnboundedReceiver<Cmd>, st: Arc<Mutex<SyncStatus>>) {
         let fail = |st: &Arc<Mutex<SyncStatus>>, e: String| {
+            log::warn!("the network part stopped at its start: {e}");
             set(st, |s| {
                 s.phase = Phase::Failed;
                 s.error = e;

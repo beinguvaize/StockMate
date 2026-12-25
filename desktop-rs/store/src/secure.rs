@@ -599,7 +599,7 @@ fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
     let Ok(all) = std::fs::read_dir(temp) else { return };
     for name in all.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)) {
         if let Err(why) = crate::folder::remove_ours(temp, &name, UNDO_MARKER, &UNDO_FILES, &old, &|| {}) {
-            eprintln!("bookledger till: could not remove {}: {why}", temp.join(name).display());
+            log::warn!("could not remove {}: {why}", temp.join(name).display());
         }
     }
 }
