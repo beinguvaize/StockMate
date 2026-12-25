@@ -109,6 +109,9 @@ pub fn run(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     d.key(SK::Return);
     set(&d, SyncDemo::NeedsOwner, true);
     d.key(SK::F9);
+    d.text(" ");
+    look(&mut d, "a receipt looked at");
+    d.key(SK::Escape);
     d.key(SK::Return);
     set(&d, SyncDemo::NeedsOwner, true);
     look(&mut d, "return, all faults");
