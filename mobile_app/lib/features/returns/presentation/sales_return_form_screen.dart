@@ -97,6 +97,61 @@ List<_ParsedItem> _parseItems(Invoice invoice) {
   }).toList();
 }
 
+// ─── The bill, as the server knows it ─────────────────────────────────────────
+
+/// [bill]: the source bill's rule, discount and lines (the phone's saved copy of
+/// a sale does not keep them). [known]: its GST way and earlier returns; null on
+/// a server without sale_gst_way, where the shop's setting counts as before.
+/// [failed]: something could not be read, so the figure can still change.
+typedef ReturnBillAnswer = ({Map<String, dynamic>? bill, KnownBill? known, bool failed});
+
+final returnBillReaderProvider =
+    Provider<Future<ReturnBillAnswer> Function(String saleId)>((ref) => (saleId) async {
+          final tenantId = (await ref.read(tenantContextProvider.future))?.tenantId;
+          final db = Supabase.instance.client;
+          var failed = tenantId == null;
+          Future<T?> tried<T>(String what, Future<T> Function() read) async {
+            try {
+              return await read();
+            } catch (e) {
+              if (e is PostgrestException && e.code == 'PGRST202') rethrow;
+              debugPrint('[return] could not read $what: $e');
+              failed = true;
+              return null;
+            }
+          }
+
+          final bill = tried('the bill', () => db
+              .from('sales')
+              .select('gst_after_discount, discount, items')
+              .eq('id', saleId)
+              .maybeSingle());
+          final before = tried('the earlier returns', () => db
+              .from('sales_returns')
+              .select('items, total_amount')
+              .eq('tenant_id', tenantId ?? '')
+              .eq('sale_id', saleId)
+              .isFilter('deleted_at', null));
+          var hasWay = true;
+          final way = await tried<dynamic>('how the bill was made', () => db.rpc(
+                  'sale_gst_way', params: {'p_sale_id': saleId, 'p_tenant_id': tenantId}))
+              .catchError((Object _) {
+            hasWay = false; // the server does not have the function yet
+            return null;
+          });
+          final row = await bill;
+          final back = await before;
+          if (row == null) failed = true;
+          if (!hasWay) return (bill: row, known: null, failed: row == null);
+          final known = KnownBill.fromRows(way, back ?? const []);
+          return (
+            bill: row,
+            // Without the earlier returns the way counts, the closing does not.
+            known: back == null && known != null ? KnownBill(known.way, null) : known,
+            failed: failed || known == null,
+          );
+        });
+
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 class SalesReturnFormScreen extends ConsumerStatefulWidget {
@@ -295,57 +350,34 @@ class _SalesReturnFormScreenState
 
   double? get _typedAmount => parseRefundAmount(_amount.text);
 
-  // The source bill's rule, discount and lines, read once from the server
-  // (the phone's saved copy of a sale does not keep them). Null until read,
-  // or when it could not be: the preview then shows units x rate, and the
-  // server still records the right refund (sales_return_refund_total).
+  // Read once per opened form (returnBillReaderProvider). Until it is there, or
+  // when it could not be read, the figure can still change: said beside it, and
+  // the slide names no amount. The server books the right one either way.
   Map<String, dynamic>? _bill;
+  KnownBill? _known;
+  bool _billAsked = false;
+  bool _billFailed = false;
+  bool get _unsure => _billAsked || _billFailed;
 
   Future<void> _loadBill() async {
     final saleId = widget.invoice.saleId ??
         (widget.invoice.isSaleSource ? widget.invoice.id : null);
     if (saleId == null) return;
+    _billAsked = true;
+    ReturnBillAnswer? a;
     try {
-      final row = await Supabase.instance.client
-          .from('sales')
-          .select('gst_after_discount, discount, items')
-          .eq('id', saleId)
-          .maybeSingle();
-      if (mounted && row != null) {
-        setState(() => _bill = row);
-        _scheduleLimit();
-      }
-      if (mounted) await _loadKnown(saleId);
+      a = await ref.read(returnBillReaderProvider)(saleId);
     } catch (e) {
       debugPrint('[return] could not read the bill for its refund rule: $e');
     }
-  }
-
-  // The GST way the bill was made in, what was paid for its goods and what is
-  // back already. Null until read, and on a server that cannot say it yet: the
-  // preview then goes by the shop's setting today.
-  KnownBill? _known;
-
-  Future<void> _loadKnown(String saleId) async {
-    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
-    if (tenantId == null) return;
-    try {
-      final db = Supabase.instance.client;
-      final r = await Future.wait<dynamic>([
-        db.rpc('sale_gst_way', params: {'p_sale_id': saleId, 'p_tenant_id': tenantId}),
-        db
-            .from('sales_returns')
-            .select('items, total_amount')
-            .eq('tenant_id', tenantId)
-            .eq('sale_id', saleId)
-            .isFilter('deleted_at', null),
-      ]);
-      if (!mounted) return;
-      setState(() => _known = KnownBill.fromRows(r[0], r[1] as List));
-      _scheduleLimit();
-    } catch (e) {
-      debugPrint('[return] could not read how the bill was made: $e');
-    }
+    if (!mounted) return;
+    setState(() {
+      _billAsked = false;
+      _billFailed = a == null || a.failed;
+      _bill = a?.bill;
+      _known = a?.known;
+    });
+    _scheduleLimit();
   }
 
   String? get _taxMode {
@@ -898,7 +930,7 @@ class _SalesReturnFormScreenState
                             child: Text('Goes back to the customer',
                                 style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
                           ),
-                          Text(rupees(_returnTotal),
+                          Text('${_unsure ? 'About ' : ''}${rupees(_returnTotal)}',
                               style: Bl.tight(22, w: FontWeight.w700, ls: -0.02)),
                         ],
                       ),
@@ -1221,15 +1253,17 @@ class _SalesReturnFormScreenState
             : AmountCheck.empty)
         : AmountCheck.ok;
     final String? paidBackLine = _walkIn && units > 0 && _returnTotal > 0
-        ? rupees(_returnTotal)
+        ? '${_unsure ? 'About ' : ''}${rupees(_returnTotal)}'
         : payNow && _typedAmount != null && _typedAmount! > 0
             ? rupees(_typedAmount!)
             : null;
     final slideOn = units > 0 && (!payNow || check == AmountCheck.ok);
     final slideLabel = _walkIn && units > 0 && _returnTotal > 0
-        ? 'Slide to return and pay ${rupees(_returnTotal)}'
+        ? (_unsure ? 'Slide to return and pay' : 'Slide to return and pay ${rupees(_returnTotal)}')
         : payNow && !_limitFresh && units > 0
             ? 'Checking how much can go back'
+            : payNow && _unsure && units > 0 && check == AmountCheck.ok
+            ? 'Slide to return and pay'
             : returnSlideLabel(
                 units: units,
                 payBack: payNow,
@@ -1530,6 +1564,15 @@ class _SalesReturnFormScreenState
                       ],
                     ),
                   ),
+                  if (_unsure && units > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: RefundReasonLine(
+                          _billAsked
+                              ? 'Checking how this bill was made. The amount may still change.'
+                              : 'This bill could not be checked, so the amount may change. The server works it out when you save.',
+                          key: const ValueKey('return-unsure')),
+                    ),
                   if (paidBackLine != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),

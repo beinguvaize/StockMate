@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_errors.dart' show kBillStillSavingText;
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/utils/return_refund.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/statement_window.dart';
@@ -430,7 +431,7 @@ void main() {
     setUp(() => api = _Api());
 
     Future<void> pump(WidgetTester t,
-        {Invoice? invoice, List<Sale> sales = const [], _FakeSync? sync}) async {
+        {Invoice? invoice, List<Sale> sales = const [], _FakeSync? sync, Future<ReturnBillAnswer>? bill}) async {
       t.view.physicalSize = const Size(400, 2400);
       t.view.devicePixelRatio = 1.0;
       addTearDown(t.view.reset);
@@ -438,6 +439,7 @@ void main() {
         overrides: [
           refundsApiProvider.overrideWithValue(api),
           syncServiceProvider.overrideWithValue(sync ?? _FakeSync()),
+          returnBillReaderProvider.overrideWithValue((_) => bill ?? Future.value((bill: null, known: null, failed: false))),
           tenantContextProvider.overrideWith((ref) async => _ctx(['OWNER'])),
           tenantProfileProvider.overrideWith((ref) async => null),
           recentSalesProvider.overrideWith((ref) async => sales),
@@ -627,6 +629,50 @@ void main() {
       await _slide(t, slide);
       expect(find.byKey(const ValueKey('refund-error')), findsOneWidget);
       expect(find.text('This login cannot pay money back.'), findsOneWidget);
+    });
+
+    group('the figure is not sure', () {
+      // 500 paid with its GST inside, in a shop that now adds GST on top.
+      final paid500 = Invoice(
+        id: 'SAL-S1',
+        clientName: 'Walk-in',
+        invoiceDate: _today(),
+        grandTotal: 500,
+        paidAmount: 500,
+        paymentMethod: 'CASH',
+        saleId: 'SAL-S1',
+        items: const [
+          {'id': 'P1', 'name': 'Rice 5kg', 'quantity': 1, 'rate': 500, 'taxRate': 18},
+        ],
+      );
+      const note = ValueKey('return-unsure');
+      Future<void> pick(WidgetTester t) async {
+        await t.tap(find.text('Rice 5kg'));
+        await t.pumpAndSettle();
+      }
+
+      testWidgets('while the bill is asked for; sure once the answer is there', (t) async {
+        final answer = Completer<ReturnBillAnswer>();
+        await pump(t, invoice: paid500, bill: answer.future);
+        expect(find.byKey(note), findsNothing);
+        await pick(t);
+        expect(find.textContaining('Checking how this bill was made'), findsOneWidget);
+        expect(_slideLabel(t, slide), 'Slide to return and pay');
+        answer.complete((bill: null, known: const KnownBill('INCLUSIVE', 500), failed: false));
+        await t.pumpAndSettle();
+        expect(find.byKey(note), findsNothing);
+        expect(_slideLabel(t, slide), 'Slide to return and pay ₹500');
+      });
+
+      testWidgets('when it could not be read: said, and it can still be sent', (t) async {
+        await pump(t, invoice: paid500, bill: Future.value((bill: null, known: null, failed: true)));
+        await pick(t);
+        expect(find.textContaining('This bill could not be checked'), findsOneWidget);
+        expect(find.text('About ₹500'), findsWidgets);
+        expect(_slideLabel(t, slide), 'Slide to return and pay');
+        await _slide(t, slide);
+        expect(api.returns, hasLength(1));
+      });
     });
 
     testWidgets('a free line stays free: no price is made up for it', (t) async {
