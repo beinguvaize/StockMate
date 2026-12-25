@@ -4,6 +4,7 @@ import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from 're
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Search, X, TrendingUp, TrendingDown, ArrowLeft, Banknote, Landmark, Clock } from 'lucide-react';
 import Dialog from '../../../components/ui/Dialog';
+import { useLater } from '../../../hooks/useLater';
 import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
@@ -133,6 +134,7 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
   const [query, setQuery] = useState('');
   const [rect, setRect] = useState(null);
   const inputWrapRef = useRef(null);
+  const [later, cancelLater] = useLater();
   const selected = products.find(p => p.id === value);
 
   const filtered = useMemo(() => {
@@ -174,9 +176,9 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
           // blanking the box. Clearing on focus made tabbing through a row look
           // like the product had been wiped, so it got re-entered every time.
           // Text is selected, so typing still replaces it in one keystroke.
-          onFocus={e => { setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
+          onFocus={e => { cancelLater(); setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
           onChange={e => { setQuery(e.target.value); setOpen(true); }}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onBlur={() => later(() => setOpen(false), 150)}
         />
         {selected && !open && (
           <button

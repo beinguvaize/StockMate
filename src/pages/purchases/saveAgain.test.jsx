@@ -364,3 +364,40 @@ describe('leaving with half a bill', () => {
     expect(states()).toEqual(['Saved', 'Saved']);
   });
 });
+
+describe('the form closes a moment after "Saved"', () => {
+  const pause = (ms) => act(async () => { await new Promise((r) => { setTimeout(r, ms); }); });
+  const formOpen = () => find((p) => p.id === 'pf-supplier').length > 0;
+  /** Timers of 700 ms still waiting. */
+  const spyTimers = () => {
+    const waiting = new Set(); const set0 = globalThis.setTimeout; const clear0 = globalThis.clearTimeout;
+    vi.stubGlobal('setTimeout', (fn, ms, ...a) => { const id = set0(() => { waiting.delete(id); fn(...a); }, ms); if (ms === 700) waiting.add(id); return id; });
+    vi.stubGlobal('clearTimeout', (id) => { waiting.delete(id); clear0(id); });
+    return waiting;
+  };
+
+  it('by itself', async () => {
+    await fill([['rice', 50]]); await save();
+    expect(formOpen()).toBe(true);
+    await pause(750);
+    expect(formOpen()).toBe(false);
+  });
+
+  it('the page is left before that: no timer stays behind', async () => {
+    const waiting = spyTimers();
+    await fill([['rice', 50]]); await save();
+    expect(waiting.size).toBe(1);
+    await act(async () => { go('/clients'); });
+    expect(waiting.size).toBe(0);
+  });
+
+  it('closed by hand and opened again at once: the new form stays open', async () => {
+    await fill([['rice', 50]]); await save();
+    await act(async () => props(button('Bills')).onClick());
+    expect(formOpen()).toBe(false);
+    await act(async () => { go('/purchases?new=1'); }); await wait();
+    expect(formOpen()).toBe(true);
+    await pause(750);
+    expect(formOpen()).toBe(true);
+  });
+});
