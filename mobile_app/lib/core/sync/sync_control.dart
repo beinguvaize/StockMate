@@ -299,6 +299,10 @@ class SyncNowResult {
   final ErrorResult? head;
 }
 
+/// Goes up by one when a Sync now has reached the server (never after a timed
+/// round): an open report then reads its figures again.
+final syncNowDoneProvider = StateProvider<int>((_) => 0);
+
 /// Sync now and Send now, as the sheet calls them. Tests replace this.
 class SyncActions {
   SyncActions(this._ref);
@@ -314,6 +318,7 @@ class SyncActions {
       await svc.sync(force: true);
       // RealtimeSync logs a failed round and keeps the lists as they were.
       final reached = await _ref.read(realtimeSyncProvider).syncNow();
+      if (reached) _ref.read(syncNowDoneProvider.notifier).state++;
       final left = (await svc.pendingCount()) - (await svc.waitingBillCount());
       return SyncNowResult(
           left: left < 0 ? 0 : left, reached: reached, head: left > 0 ? await headCode(svc) : null);

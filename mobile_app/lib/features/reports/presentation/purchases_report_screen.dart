@@ -24,8 +24,9 @@ class _PurchasesReportScreenState extends ConsumerState<PurchasesReportScreen> {
     return ReportPage(
       title: 'Purchases',
       range: _range,
-      builder: (context, params) {
-        final async = ref.watch(reportPurchasesProvider(params));
+      reads: (p) => [reportPurchasesProvider(p)],
+      builder: (context, params, read) {
+        final async = read(reportPurchasesProvider(params));
         return async.when(
           loading: () => const ReportLoading(),
           error: (e, _) => ReportError(e),

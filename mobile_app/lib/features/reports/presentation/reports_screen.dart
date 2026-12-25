@@ -17,6 +17,7 @@ import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
 import 'package:mobile_app/features/reports/presentation/inventory_report_screen.dart';
 import 'package:mobile_app/features/reports/presentation/purchases_report_screen.dart';
 import 'package:mobile_app/features/reports/presentation/sales_summary_screen.dart';
+import 'package:mobile_app/features/reports/presentation/widgets/report_reads.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
 
 // ---------------------------------------------------------------------------
@@ -313,220 +314,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   }
 
                   final params = (tenantId: ctx.tenantId, range: _dateRange);
-                  final summaryAsync =
-                      ref.watch(_reportSummaryProvider(params));
-                  final s = summaryAsync.valueOrNull;
-
-                  // Tile figures. Each loads on its own; a tile shows "…"
-                  // until its figure arrives and is still tappable meanwhile.
-                  final clients = ref.watch(clientsProvider).valueOrNull;
-                  final toCollect = clients
-                      ?.where((c) => (c.outstandingBalance ?? 0) > 0.5)
-                      .fold<double>(
-                          0, (t, c) => t + (c.outstandingBalance ?? 0));
-                  final suppliers = ref.watch(suppliersProvider).valueOrNull;
-                  final derived =
-                      ref.watch(supplierOutstandingProvider).valueOrNull;
-                  final toPay = suppliers
-                      ?.map((x) => supplierOutstanding(x, derived))
-                      .where((v) => v > 0.5)
-                      .fold<double>(0, (t, v) => t + v);
-                  final products = ref
-                      .watch(reportProductsProvider(
-                          reportProductsKey(ctx.tenantId)))
-                      .valueOrNull;
-                  final stockValue = products?.fold<double>(
-                      0,
-                      (t, p) =>
-                          t +
-                          ((p['stock'] as num?)?.toDouble() ?? 0) *
-                              ((p['costPrice'] as num?)?.toDouble() ?? 0));
-                  final now = shopNow();
-                  // The month the GST screens open on.
-                  final gstMonth = '${reportMonths[now.month - 1]} ${now.year}';
-
-                  final margin = s == null || s.totalSales <= 0
-                      ? null
-                      : s.netProfit / s.totalSales * 100;
-                  final loss = (s?.netProfit ?? 0) < 0;
-
-                  return ListView(
-                    padding: const EdgeInsets.only(bottom: 24),
-                    children: [
-                      ReportRangeBar(
-                          range: _dateRange,
-                          onChanged: (r) => setState(() => _dateRange = r)),
-                      if (summaryAsync.hasError && s == null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
-                          child: Text(
-                              'Could not load the profit figures. Check your internet and try again. (${summaryAsync.error})',
-                              style: Bl.inter(13, c: Bl.redDeep, h: 1.5)),
-                        )
-                      else ...[
-                        // The card keeps one dark ground whatever the result;
-                        // only the figure carries the sign.
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                              color: Bl.ink,
-                              borderRadius: BorderRadius.circular(22)),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                        loss ? 'Net loss' : 'Net profit',
-                                        style: Bl.inter(13,
-                                            w: FontWeight.w500,
-                                            c: const Color(0xFFB8BCC2))),
-                                  ),
-                                  if (margin != null)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 9, vertical: 3),
-                                      decoration: BoxDecoration(
-                                          color: loss
-                                              ? const Color(0x2EF87171)
-                                              : const Color(0x2E22C55E),
-                                          borderRadius:
-                                              BorderRadius.circular(999)),
-                                      child: Text(
-                                          '${margin.abs().toStringAsFixed(1)}% of revenue',
-                                          style: Bl.tight(11.5,
-                                              w: FontWeight.w600,
-                                              ls: 0,
-                                              c: loss
-                                                  ? const Color(0xFFF87171)
-                                                  : const Color(0xFF4ADE80))),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                    s == null
-                                        ? '₹ …'
-                                        : loss
-                                            ? '− ${Money.inr(-s.netProfit)}'
-                                            : Money.inr(s.netProfit),
-                                    style: Bl.tight(36,
-                                        w: FontWeight.w700,
-                                        ls: -0.04,
-                                        h: 1.05,
-                                        c: loss
-                                            ? const Color(0xFFF87171)
-                                            : Bl.white)),
-                              ),
-                              Container(
-                                margin: const EdgeInsets.only(top: 14),
-                                padding: const EdgeInsets.only(top: 12),
-                                decoration: const BoxDecoration(
-                                    border: Border(
-                                        top: BorderSide(
-                                            color: Color(0x1FFFFFFF)))),
-                                child: Row(
-                                  children: [
-                                    _dark('Money in',
-                                        s == null ? '…' : Money.inr(s.totalSales)),
-                                    const SizedBox(width: 10),
-                                    _dark(
-                                        'Money out',
-                                        s == null
-                                            ? '…'
-                                            : Money.inr(s.totalCogs +
-                                                s.totalExpenses)),
-                                    const SizedBox(width: 10),
-                                    _dark(
-                                        'Stock bought',
-                                        s == null
-                                            ? '…'
-                                            : Money.inr(s.totalPurchases)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (s != null)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
-                            child: Column(
-                              children: [
-                                _line('Revenue', Money.inr(s.totalSales)),
-                                _line('Cost of goods',
-                                    '− ${Money.inr(s.totalCogs)}'),
-                                _line('Expenses',
-                                    '− ${Money.inr(s.totalExpenses)}'),
-                                // Shown, not subtracted: see the note on
-                                // netProfit above.
-                                if (s.totalReturns == null)
-                                  _line('Returns · could not be read', '—',
-                                      muted: true)
-                                else if (s.totalReturns! > 0)
-                                  _line('Returns · not taken off profit',
-                                      Money.inr(s.totalReturns!),
-                                      muted: true),
-                                _line(
-                                    loss ? 'Net loss' : 'Net profit',
-                                    loss
-                                        ? '− ${Money.inr(-s.netProfit)}'
-                                        : Money.inr(s.netProfit),
-                                    total: true,
-                                    color: loss ? Bl.redDeep : reportGreen),
-                              ],
-                            ),
-                          ),
-                      ],
-                      _tiles('Money', [
-                        _tile(BlIcons.chart, 'Sales',
-                            s == null ? null : Money.inr(s.totalSales),
-                            const SalesSummaryScreen()),
-                        _tile(BlIcons.cash, 'Expenses',
-                            s == null ? null : Money.inr(s.totalExpenses),
-                            const ExpensesReportScreen()),
-                        _tile(BlIcons.cart, 'Purchases',
-                            s == null ? null : Money.inr(s.totalPurchases),
-                            const PurchasesReportScreen()),
-                      ]),
-                      _tiles('Dues', [
-                        _tile(
-                            '<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>',
-                            'Money to collect',
-                            toCollect == null ? null : Money.inr(toCollect),
-                            const ArAgingScreen(),
-                            color: Bl.redDeep),
-                        _tile(
-                            '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
-                            'Money to pay',
-                            toPay == null ? null : Money.inr(toPay),
-                            const ApAgingScreen(),
-                            color: const Color(0xFFB86A0A)),
-                      ]),
-                      if (supplierOwedNote(derived) != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
-                          child: Text(supplierOwedNote(derived)!,
-                              style: Bl.inter(12, c: Bl.redDeep)),
-                        ),
-                      _tiles('Stock & GST', [
-                        _tile(BlIcons.box, 'Inventory',
-                            stockValue == null ? null : Money.inr(stockValue),
-                            const InventoryReportScreen()),
-                        _tile(BlIcons.doc, 'GSTR-1', gstMonth,
-                            const Gstr1Screen()),
-                        _tile(
-                            '<path d="M6 3h9l4 4v14H6z"/><path d="M9 13l2 2 4-4"/>',
-                            'GSTR-3B',
-                            gstMonth,
-                            const Gstr3bScreen()),
-                      ]),
-                    ],
+                  final summary = _reportSummaryProvider(params);
+                  final stock =
+                      reportProductsProvider(reportProductsKey(ctx.tenantId));
+                  return ReportReads(
+                    key: ValueKey(params),
+                    reads: [summary, stock],
+                    builder: (context, read) => _figures(
+                        context, read(summary), read(stock)),
                   );
                 },
               ),
@@ -534,6 +329,227 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _figures(BuildContext context,
+      AsyncValue<_ReportSummary> summaryAsync,
+      AsyncValue<List<Map<String, dynamic>>> stockAsync) {
+    final s = summaryAsync.valueOrNull;
+
+    // Tile figures. Each loads on its own; a tile shows "…"
+    // until its figure arrives and is still tappable meanwhile.
+    final clients = ref.watch(clientsProvider).valueOrNull;
+    final toCollect = clients
+        ?.where((c) => (c.outstandingBalance ?? 0) > 0.5)
+        .fold<double>(
+            0, (t, c) => t + (c.outstandingBalance ?? 0));
+    final suppliers = ref.watch(suppliersProvider).valueOrNull;
+    final derived =
+        ref.watch(supplierOutstandingProvider).valueOrNull;
+    final toPay = suppliers
+        ?.map((x) => supplierOutstanding(x, derived))
+        .where((v) => v > 0.5)
+        .fold<double>(0, (t, v) => t + v);
+    final products = stockAsync.valueOrNull;
+    final stockValue = products?.fold<double>(
+        0,
+        (t, p) =>
+            t +
+            ((p['stock'] as num?)?.toDouble() ?? 0) *
+                ((p['costPrice'] as num?)?.toDouble() ?? 0));
+    final now = shopNow();
+    // The month the GST screens open on.
+    final gstMonth = '${reportMonths[now.month - 1]} ${now.year}';
+
+    final margin = s == null || s.totalSales <= 0
+        ? null
+        : s.netProfit / s.totalSales * 100;
+    final loss = (s?.netProfit ?? 0) < 0;
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        ReportRangeBar(
+            range: _dateRange,
+            onChanged: (r) => setState(() => _dateRange = r)),
+        if (summaryAsync.hasError && s == null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    'Could not load the profit figures. Check your internet and try again. (${summaryAsync.error})',
+                    style: Bl.inter(13, c: Bl.redDeep, h: 1.5)),
+                ReportTryAgain(ReportReads.retryOf(context)!),
+              ],
+            ),
+          )
+        else ...[
+          // The card keeps one dark ground whatever the result;
+          // only the figure carries the sign.
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+                color: Bl.ink,
+                borderRadius: BorderRadius.circular(22)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                          loss ? 'Net loss' : 'Net profit',
+                          style: Bl.inter(13,
+                              w: FontWeight.w500,
+                              c: const Color(0xFFB8BCC2))),
+                    ),
+                    if (margin != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                            color: loss
+                                ? const Color(0x2EF87171)
+                                : const Color(0x2E22C55E),
+                            borderRadius:
+                                BorderRadius.circular(999)),
+                        child: Text(
+                            '${margin.abs().toStringAsFixed(1)}% of revenue',
+                            style: Bl.tight(11.5,
+                                w: FontWeight.w600,
+                                ls: 0,
+                                c: loss
+                                    ? const Color(0xFFF87171)
+                                    : const Color(0xFF4ADE80))),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                      s == null
+                          ? '₹ …'
+                          : loss
+                              ? '− ${Money.inr(-s.netProfit)}'
+                              : Money.inr(s.netProfit),
+                      style: Bl.tight(36,
+                          w: FontWeight.w700,
+                          ls: -0.04,
+                          h: 1.05,
+                          c: loss
+                              ? const Color(0xFFF87171)
+                              : Bl.white)),
+                ),
+                Container(
+                  margin: const EdgeInsets.only(top: 14),
+                  padding: const EdgeInsets.only(top: 12),
+                  decoration: const BoxDecoration(
+                      border: Border(
+                          top: BorderSide(
+                              color: Color(0x1FFFFFFF)))),
+                  child: Row(
+                    children: [
+                      _dark('Money in',
+                          s == null ? '…' : Money.inr(s.totalSales)),
+                      const SizedBox(width: 10),
+                      _dark(
+                          'Money out',
+                          s == null
+                              ? '…'
+                              : Money.inr(s.totalCogs +
+                                  s.totalExpenses)),
+                      const SizedBox(width: 10),
+                      _dark(
+                          'Stock bought',
+                          s == null
+                              ? '…'
+                              : Money.inr(s.totalPurchases)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (s != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+              child: Column(
+                children: [
+                  _line('Revenue', Money.inr(s.totalSales)),
+                  _line('Cost of goods',
+                      '− ${Money.inr(s.totalCogs)}'),
+                  _line('Expenses',
+                      '− ${Money.inr(s.totalExpenses)}'),
+                  // Shown, not subtracted: see the note on
+                  // netProfit above.
+                  if (s.totalReturns == null)
+                    _line('Returns · could not be read', '—',
+                        muted: true)
+                  else if (s.totalReturns! > 0)
+                    _line('Returns · not taken off profit',
+                        Money.inr(s.totalReturns!),
+                        muted: true),
+                  _line(
+                      loss ? 'Net loss' : 'Net profit',
+                      loss
+                          ? '− ${Money.inr(-s.netProfit)}'
+                          : Money.inr(s.netProfit),
+                      total: true,
+                      color: loss ? Bl.redDeep : reportGreen),
+                ],
+              ),
+            ),
+        ],
+        _tiles('Money', [
+          _tile(BlIcons.chart, 'Sales',
+              s == null ? null : Money.inr(s.totalSales),
+              const SalesSummaryScreen()),
+          _tile(BlIcons.cash, 'Expenses',
+              s == null ? null : Money.inr(s.totalExpenses),
+              const ExpensesReportScreen()),
+          _tile(BlIcons.cart, 'Purchases',
+              s == null ? null : Money.inr(s.totalPurchases),
+              const PurchasesReportScreen()),
+        ]),
+        _tiles('Dues', [
+          _tile(
+              '<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>',
+              'Money to collect',
+              toCollect == null ? null : Money.inr(toCollect),
+              const ArAgingScreen(),
+              color: Bl.redDeep),
+          _tile(
+              '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
+              'Money to pay',
+              toPay == null ? null : Money.inr(toPay),
+              const ApAgingScreen(),
+              color: const Color(0xFFB86A0A)),
+        ]),
+        if (supplierOwedNote(derived) != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+            child: Text(supplierOwedNote(derived)!,
+                style: Bl.inter(12, c: Bl.redDeep)),
+          ),
+        _tiles('Stock & GST', [
+          _tile(BlIcons.box, 'Inventory',
+              stockValue == null ? null : Money.inr(stockValue),
+              const InventoryReportScreen()),
+          _tile(BlIcons.doc, 'GSTR-1', gstMonth,
+              const Gstr1Screen()),
+          _tile(
+              '<path d="M6 3h9l4 4v14H6z"/><path d="M9 13l2 2 4-4"/>',
+              'GSTR-3B',
+              gstMonth,
+              const Gstr3bScreen()),
+        ]),
+      ],
     );
   }
 }

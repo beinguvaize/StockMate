@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
+import 'package:mobile_app/features/reports/presentation/widgets/report_reads.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_load_failed.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.dart';
@@ -100,10 +101,15 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
       title: 'GSTR-3B',
       range: DateTimeRange(
           start: DateTime(_year, _month, 1), end: DateTime(_year, _month + 1, 0)),
-      builder: (context, params) {
-        final outwardAsync = ref.watch(reportGstr3bOutwardProvider(params));
-        final inwardAsync = ref.watch(reportGstr3bInwardProvider(params));
-        final setoffAsync = ref.watch(reportGstr3bSetoffProvider(params));
+      reads: (p) => [
+        reportGstr3bOutwardProvider(p),
+        reportGstr3bInwardProvider(p),
+        reportGstr3bSetoffProvider(p),
+      ],
+      builder: (context, params, read) {
+        final outwardAsync = read(reportGstr3bOutwardProvider(params));
+        final inwardAsync = read(reportGstr3bInwardProvider(params));
+        final setoffAsync = read(reportGstr3bSetoffProvider(params));
         final bar = ReportMonthBar(
             year: _year,
             month: _month,
@@ -127,11 +133,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                 stack: failedAsync.stackTrace,
                 what: 'GSTR-3B',
                 tenantId: params.tenantId,
-                onRetry: () {
-                  ref.invalidate(reportGstr3bOutwardProvider(params));
-                  ref.invalidate(reportGstr3bInwardProvider(params));
-                  ref.invalidate(reportGstr3bSetoffProvider(params));
-                },
+                onRetry: ReportReads.retryOf(context)!,
               ),
             ),
           ]);
