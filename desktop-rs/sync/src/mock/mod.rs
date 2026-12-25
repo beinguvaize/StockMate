@@ -170,6 +170,8 @@ pub struct Sale {
     pub flags: Vec<String>,
     tenant: String,
     total: i64,
+    /// The shop's GST way when the bill came: a server with 20270295 keeps it with the bill.
+    way: String,
     voided_at: String,
 }
 
@@ -209,13 +211,15 @@ pub struct State {
     pub hidden: HashSet<String>,
     /// Every read of this table fails.
     pub broken: Option<&'static str>,
-    /// `sales.gst_mode` is there (20270295).
+    /// The server has 20270295: `sales.gst_mode` is there, a return goes by the GST way of its bill, and
+    /// the last one settles the roundings.
     pub bill_gst_way: bool,
     /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
     /// connection ends; 1: none, and it stays open.
     pub way_answer: Option<(u16, String)>,
     /// How often that was read.
     pub way_asked: u64,
+    /// The server has 20270295: the last return of a bill settles the roundings, and `sales` has `gst_mode`.
     /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
     pub row_limit: usize,
     /// Rows the last read would have given without its limit.
@@ -290,6 +294,8 @@ pub struct State {
     pub unregister_script: std::collections::VecDeque<(u16, Value)>,
     /// The next answers of `till_unregister` get lost after it was done.
     pub lose_unregister: u32,
+    /// The next answers of `till_process_sale` get lost after it was done.
+    pub lose_sales: u32,
     /// (access token, scope) of every sign-out.
     pub sign_outs: Vec<(String, String)>,
     /// Seconds added to the real clock for `server_time` / `now`.
@@ -762,7 +768,7 @@ impl State {
             return Err(("SERVER_REFUSED", "the total of the bill is below zero".into()));
         }
         self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
-        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, voided_at: String::new() };
+        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
         self.sales.insert(sid.to_string(), sale);
         self.applied("sale", sid);
         Ok(json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
@@ -838,13 +844,24 @@ impl State {
             }
             *add.entry(pid).or_default() += q;
         }
-        let refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), &self.tax_mode);
+        let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), if self.bill_gst_way { &s.way } else { &self.tax_mode });
+        if self.bill_gst_way && s.sold.iter().all(|(p, sold)| s.returned.get(p).copied().unwrap_or(0) + add.get(p).copied().unwrap_or(0) >= *sold) {
+            let earlier: i64 = self.returns.iter().filter(|(_, bill)| **bill == sid).map(|(id, _)| self.refunds[id]).sum();
+            let rest = (s.total - earlier).max(0);
+            if (refund - rest).abs() <= 100 {
+                refund = rest;
+            }
+        }
         if crate::wire::scaled(&r["client_total"], 2).is_some_and(|t| t != refund) {
             self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));
         }
         let s = self.sales.get_mut(&sid).expect("sale");
         for (k, v) in add {
             *s.returned.entry(k).or_default() += v;
+        }
+        self.upsert("sales_returns", json!({"id": rid, "tenant_id": tenant, "sale_id": sid, "total_amount": crate::wire::money(refund), "date": "2026-12-12", "deleted_at": null}));
+        for (i, l) in r["lines"].as_array().into_iter().flatten().enumerate() {
+            self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "deleted_at": null}));
         }
         self.returns.insert(rid.clone(), sid.clone());
         self.refunds.insert(rid.clone(), refund);
@@ -1444,6 +1461,9 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     } else if write_fn == Some("till_unregister") && st.lose_unregister > 0 {
         st.lose_unregister -= 1;
+        Fault::DropAfter
+    } else if write_fn == Some("till_process_sale") && st.lose_sales > 0 {
+        st.lose_sales -= 1;
         Fault::DropAfter
     } else if is_write {
         st.writes += 1;

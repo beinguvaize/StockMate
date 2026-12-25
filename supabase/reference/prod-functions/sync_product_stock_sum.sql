@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public.sync_product_stock_sum()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 DECLARE
     v_product_id text;

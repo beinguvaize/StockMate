@@ -70,7 +70,7 @@ const ClientStatementReport = () => {
 
   // Data fetching
   const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, address, gstin, outstanding_balance' });
-  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', enabled, filters: bought, withRows: withReceipts });
+  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, sold_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', enabled, filters: bought, withRows: withReceipts });
   const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', enabled, filters: mine });
   const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', enabled, filters: mine });
   const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', enabled, filters: mine });
