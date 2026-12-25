@@ -18,8 +18,11 @@ export function useStopInvoiceNumbers(stops, deliveryInvoices) {
     if (!missing || !currentTenantId) return undefined;
     let on = true;
     (async () => {
-      const { data, error } = await supabase.from('invoices').select('id, invoice_number')
-        .eq('tenant_id', currentTenantId).in('id', missing.split('\n'));
+      let data; let error;
+      try {
+        ({ data, error } = await supabase.from('invoices').select('id, invoice_number')
+          .eq('tenant_id', currentTenantId).in('id', missing.split('\n')));
+      } catch (thrown) { error = thrown || new Error('no reason given'); }
       if (error) { console.warn('[deliveries] the invoice numbers of the stops could not be read:', error); return; }
       const found = (data || []).filter((i) => i.invoice_number);
       if (on && found.length) setRead((was) => ({ ...was, ...Object.fromEntries(found.map((i) => [i.id, invoiceNo(i)])) }));
