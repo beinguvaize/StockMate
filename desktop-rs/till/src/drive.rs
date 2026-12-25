@@ -1147,7 +1147,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shot(&dir, "25-shop-sign-in");
     {
         let mut t = d.h.till.borrow_mut();
-        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), sign_in_no: crate::sync::SignInNo::Wrong, ..Default::default() });
     }
     d.h.after();
     d.shot(&dir, "26-shop-sign-in-refused");
