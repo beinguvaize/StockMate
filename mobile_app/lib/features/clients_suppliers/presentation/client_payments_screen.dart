@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/clients_suppliers/data/statement_credits.dart';
+import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart'
+    show invoicesProvider;
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 
@@ -110,6 +114,17 @@ class _ClientPaymentsScreenState extends ConsumerState<ClientPaymentsScreen> {
                   final now = DateTime.now();
                   final sorted = [...payments]
                     ..sort((a, b) => b.date.compareTo(a.date));
+                  // Money taken with a credit bill: the server's note holds the
+                  // bill's id, and the list names the bill as its statement does.
+                  final billNames = <String, String>{
+                    if (payments.any((p) => paidOnBillId(p.notes) != null))
+                      for (final i in ref.watch(invoicesProvider).valueOrNull ??
+                          const <Invoice>[])
+                        if (i.saleId != null)
+                          i.saleId!: 'Bill ${i.displayNumber}',
+                  };
+                  String noteOf(ClientPayment p) => receiptNote(p.notes,
+                      (id) => billNames[id] ?? 'Bill #${id.split('-').last}');
                   final q = _query.toLowerCase().trim();
                   String nameOf(ClientPayment p) =>
                       (names[p.clientId] ?? '').isEmpty
@@ -120,7 +135,7 @@ class _ClientPaymentsScreenState extends ConsumerState<ClientPaymentsScreen> {
                       : sorted
                           .where((p) =>
                               nameOf(p).toLowerCase().contains(q) ||
-                              (p.notes ?? '').toLowerCase().contains(q))
+                              noteOf(p).toLowerCase().contains(q))
                           .toList();
                   final total =
                       payments.fold<double>(0, (s, p) => s + p.amount);
@@ -187,8 +202,7 @@ class _ClientPaymentsScreenState extends ConsumerState<ClientPaymentsScreen> {
                                     [
                                       when,
                                       label,
-                                      if ((p.notes ?? '').trim().isNotEmpty)
-                                        p.notes!.trim(),
+                                      if (noteOf(p).isNotEmpty) noteOf(p),
                                     ].join(' · '),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,

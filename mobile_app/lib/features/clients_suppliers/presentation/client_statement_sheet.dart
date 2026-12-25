@@ -722,8 +722,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     final waitingIds =
         ref.watch(waitingBillIdsProvider).valueOrNull ?? const <String>{};
     if (!isLoading && error == null) {
-      final sales = salesAsync.valueOrNull ?? const [];
-      final payments = paymentsAsync.valueOrNull ?? const <ClientPayment>[];
+      final sales = oldestFirst(salesAsync.valueOrNull ?? const <Sale>[],
+          (s) => s.createdAt, (s) => s.id);
+      final payments = oldestFirst(
+          paymentsAsync.valueOrNull ?? const <ClientPayment>[],
+          (p) => p.createdAt, (p) => p.id);
       // What receipts put on each bill (server 20270104; all 0 on an older
       // server). That money is shown by the receipt row, so the bill's own
       // "paid at sale" credit leaves it out.
@@ -796,7 +799,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       // Voided bills are not in the stored balance, so neither they nor
       // their cancelled invoices are rows here (statement_live.dart). A
       // receipt still names the invoice its money was put on.
-      final allInvoices = invoicesAsync.valueOrNull ?? const <Invoice>[];
+      // An invoice stands by when its bill was made: the server makes the
+      // invoice when the bill arrives, for a bill made offline hours later.
+      final allInvoices = oldestFirst(
+          invoicesAsync.valueOrNull ?? const <Invoice>[],
+          (i) => saleById[i.saleId]?.createdAt ?? i.createdAt, (i) => i.id);
       for (final inv in allInvoices) {
         if (inv.clientId == client.id && inv.saleId != null) {
           billNames[inv.saleId!] = 'Bill ${inv.displayNumber}';
@@ -920,12 +927,18 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       // 2. Client payment rows (post-sale cash collections). A receipt the
       // server spread over bills names them.
       for (final payment in payments) {
-        final notes = (payment.notes ?? '').trim();
+        String billName(String id) =>
+            billNames[id] ?? 'Bill #${id.split('-').last}';
+        // The bill is not named twice when the receipt's own bills name it.
+        final noteBill = paidOnBillId(payment.notes);
+        final notes = payment.allocatedTo?.any((a) => a.saleId == noteBill) ?? false
+            ? ''
+            : receiptNote(payment.notes, billName);
         final label = _methodLabel(payment.paymentMethod);
         final on = receiptBillsLine(
             allocations: payment.allocatedTo,
             amount: payment.amount,
-            billName: (id) => billNames[id] ?? 'Bill #${id.split('-').last}');
+            billName: billName);
         rows.add(_StatementRow(
           date: payment.date,
           title: 'Payment received',
@@ -951,7 +964,10 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       final moneyBack = moneyBackAsync.valueOrNull;
       if (moneyBack != null) {
         final returnBill = <String, String>{};
-        for (final r in moneyBack.returns) {
+        for (final r in oldestFirst(
+            moneyBack.returns,
+            (r) => DateTime.tryParse('${r['created_at']}'),
+            (r) => '${r['id']}')) {
           final saleId = r['sale_id']?.toString();
           final sale = saleId == null ? null : saleById[saleId];
           if (sale != null &&
@@ -986,7 +1002,8 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             type: 'RETURN',
           ));
         }
-        for (final f in moneyBack.refunds) {
+        for (final f in oldestFirst(
+            moneyBack.refunds, (f) => f.createdAt, (f) => f.id)) {
           final forBill = f.returnId == null ? null : returnBill[f.returnId];
           rows.add(_StatementRow(
             date: f.date,
