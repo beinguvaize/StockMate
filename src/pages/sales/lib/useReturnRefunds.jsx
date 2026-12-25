@@ -94,7 +94,7 @@ export default function useReturnRefunds({
     session.close();
     setReturnSale(null); setReturnId(null); setFailure(null);
     const walkIn = !payload.client_id;
-    const gaveBack = walkIn || payload.refund_amount > 0;
+    const gaveBack = (walkIn && payload.total_amount > 0) || payload.refund_amount > 0;
     const name = payload.client_name || (walkIn ? 'the customer' : clientName(payload.client_id));
     const done = (r, slip) => ({
       id, title: 'Return done.', text: refundToastText({ amount: r.amount, method: r.method, name }, cur),
