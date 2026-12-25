@@ -10,7 +10,7 @@ import { BackupScreen } from "backups.slint";
 import { TakeOutScreen } from "takeout.slint";
 import { StepBar, SetupScreen } from "setup.slint";
 import { SyncScreen } from "sync.slint";
-import { ReturnScreen, ReturnConfirmDialog } from "returnmode.slint";
+import { ReturnScreen, ReturnConfirmDialog, NewGstDialog } from "returnmode.slint";
 import { RcptWords } from "receipt.slint";
 import { PayWords } from "paypanel.slint";
 
@@ -170,6 +170,7 @@ export component TillWindow inherits Window {
             if S.screen == 2 && S.dialog == 14: SwitchDialog { }
             if S.screen == 2 && S.dialog == 15: UserMenu { }
             if S.screen == 2 && S.dialog == 16: ChangePinDialog { }
+            if S.screen == 2 && S.dialog == 17: NewGstDialog { }
         }
 
         // NotificationStack: bottom right, 24px from the edges. Lives all the time so it
