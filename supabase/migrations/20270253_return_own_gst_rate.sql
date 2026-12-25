@@ -72,6 +72,57 @@
 
 SET LOCAL lock_timeout = '10s';
 
+-- What the bill's standing returns gave back of one product, per price and rate
+-- of the bill. A returned line goes to the bill's price nearest to its own,
+-- within half a paisa (a form may round the price: 10.005 goes back as 10.01).
+-- A price takes no more than the bill sold at it: what does not fit goes to the
+-- next price within half a paisa. Units that fit none (an older return at another
+-- price or rate) come as one row with price NULL.
+--   p_except: the return being written; p_taken: its items so far (the till).
+CREATE OR REPLACE FUNCTION public.sale_units_back(
+  p_tenant_id uuid, p_sale_id text, p_product_id text, p_except text, p_taken jsonb)
+RETURNS TABLE (price numeric, tax numeric, units numeric)
+LANGUAGE plpgsql STABLE
+SET search_path TO 'public'
+AS $function$
+-- return_own_gst_rate (20270253)
+DECLARE
+  bp numeric[]; bt numeric[]; bq numeric[];              -- given back: price, rate, units still to place
+  gp numeric[]; gt numeric[]; gs numeric[]; gl numeric[];  -- the bill: price, rate, sold, room left
+  r  record;
+  m  numeric;
+BEGIN
+  SELECT array_agg(b.p ORDER BY b.p, b.t), array_agg(b.t ORDER BY b.p, b.t), array_agg(b.q ORDER BY b.p, b.t) INTO bp, bt, bq
+    FROM (SELECT x.p, x.t, sum(x.q) AS q
+            FROM (SELECT COALESCE(ri.rate, 0) AS p, COALESCE(ri.tax_rate, 0) AS t, COALESCE(ri.quantity, 0) AS q
+                    FROM public.sales_return_items ri JOIN public.sales_returns sr ON sr.id = ri.return_id AND sr.tenant_id = ri.tenant_id
+                   WHERE sr.sale_id = p_sale_id AND sr.tenant_id = p_tenant_id AND sr.deleted_at IS NULL AND ri.deleted_at IS NULL
+                     AND ri.product_id = p_product_id AND sr.id IS DISTINCT FROM p_except
+                  UNION ALL
+                  SELECT COALESCE((i->>'rate')::numeric, 0), COALESCE((i->>'taxRate')::numeric, 0), (i->>'quantity')::numeric
+                    FROM jsonb_array_elements(p_taken) i WHERE i->>'id' = p_product_id) x
+           GROUP BY 1, 2) b;
+  IF bp IS NULL THEN RETURN; END IF;
+  SELECT array_agg(g.p ORDER BY g.ln, g.p), array_agg(g.t ORDER BY g.ln, g.p), array_agg(g.q ORDER BY g.ln, g.p) INTO gp, gt, gs
+    FROM (SELECT COALESCE(si.rate, 0) AS p, COALESCE(si.tax_rate, 0) AS t, min(si.line_no) AS ln, sum(COALESCE(si.quantity, 0)) AS q
+            FROM public.sale_items si
+           WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = p_product_id
+           GROUP BY 1, 2) g;
+  gl := gs;
+  FOR r IN
+    SELECT g.i, b.j FROM unnest(gp, gt) WITH ORDINALITY g(p, t, i)
+      JOIN unnest(bp, bt) WITH ORDINALITY b(p, t, j) ON b.t = g.t AND abs(g.p - b.p) <= 0.00501
+     ORDER BY abs(g.p - b.p), g.i, b.j
+  LOOP
+    m := LEAST(gl[r.i], bq[r.j]);
+    CONTINUE WHEN m <= 0;
+    gl[r.i] := gl[r.i] - m; bq[r.j] := bq[r.j] - m;
+  END LOOP;
+  RETURN QUERY SELECT g.p, g.t, g.s - g.l FROM unnest(gp, gt, gs, gl) g(p, t, s, l) WHERE g.s <> g.l
+     UNION ALL SELECT NULL, NULL, sum(b.q) FROM unnest(bq) b(q) HAVING sum(b.q) > 0;
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.sales_return_line_terms(
   p_return_id text, p_tenant_id uuid, p_sale_id text, p_items jsonb)
 RETURNS TABLE (ord bigint, product_id text, tax_rate numeric, qty numeric, share numeric)
@@ -96,7 +147,7 @@ BEGIN
     CONTINUE WHEN l.pid IS NULL OR COALESCE(l.q, 0) <= 0;
 
     SELECT s.rate, s.price, s.sold, s.share, s.rates, s.all_sold, s.all_share, s.first_rate,
-           s.sold - COALESCE(b.back, 0) - COALESCE((v_used->>(l.pid || '|' || s.rate || '|' || s.price))::numeric, 0) >= l.q - 0.0005 AS fits
+           s.sold - COALESCE(b.units, 0) - COALESCE((v_used->>(l.pid || '|' || s.rate || '|' || s.price))::numeric, 0) >= l.q - 0.0005 AS fits
       INTO g
       FROM (
         SELECT x.*, count(*) OVER () AS rates, sum(x.sold) OVER () AS all_sold, sum(x.share) OVER () AS all_share,
@@ -110,22 +161,7 @@ BEGIN
                AND si.deleted_at IS NULL AND si.product_id = l.pid
              GROUP BY 1, 2) x
       ) s
-      LEFT JOIN (
-        -- each returned line goes to the bill's price nearest to its own, within half a paisa (a
-        -- form may round the price), and only then are the units added up
-        SELECT m.rate, m.price, sum(ri.quantity) AS back
-          FROM public.sales_return_items ri
-          JOIN public.sales_returns r ON r.id = ri.return_id AND r.tenant_id = ri.tenant_id
-         CROSS JOIN LATERAL (
-           SELECT trim_scale(COALESCE(si.tax_rate, 0)) AS rate, trim_scale(COALESCE(si.rate, 0)) AS price
-             FROM public.sale_items si
-            WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = l.pid
-              AND COALESCE(si.tax_rate, 0) = COALESCE(ri.tax_rate, 0) AND abs(COALESCE(si.rate, 0) - ri.rate) <= 0.00501
-            ORDER BY abs(COALESCE(si.rate, 0) - ri.rate), si.line_no LIMIT 1) m
-         WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id AND r.deleted_at IS NULL
-           AND r.id <> p_return_id AND ri.deleted_at IS NULL AND ri.product_id = l.pid
-         GROUP BY 1, 2
-      ) b ON b.rate = s.rate AND b.price = s.price
+      LEFT JOIN public.sale_units_back(p_tenant_id, p_sale_id, l.pid, p_return_id, '[]'::jsonb) b ON b.price = s.price AND b.tax = s.rate
      ORDER BY 9 DESC, (abs(s.price - l.price) <= 0.00501) DESC NULLS LAST, (s.rate = l.said) DESC NULLS LAST, s.first_line
      LIMIT 1;
     CONTINUE WHEN NOT FOUND;
@@ -219,24 +255,13 @@ AS $function$
      WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = p_product_id
      GROUP BY 1, 2
   ), back AS (
-    SELECT ri.rate AS price, COALESCE(ri.tax_rate, 0) AS tax, ri.quantity AS q
-      FROM public.sales_return_items ri JOIN public.sales_returns r ON r.id = ri.return_id
-     WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id AND r.deleted_at IS NULL AND ri.deleted_at IS NULL
-       AND ri.product_id = p_product_id
-    UNION ALL
-    SELECT (x->>'rate')::numeric, COALESCE((x->>'taxRate')::numeric, 0), (x->>'quantity')::numeric
-      FROM jsonb_array_elements(p_taken) x WHERE x->>'id' = p_product_id
-  ), was AS ( -- each returned line at the bill's price nearest to it, within half a paisa (a form may round the price)
-    SELECT m.ln, sum(b.q) AS q
-      FROM back b CROSS JOIN LATERAL (
-        SELECT g.ln FROM g WHERE abs(g.price - b.price) <= 0.00501 AND COALESCE(g.tax, 0) = b.tax
-         ORDER BY abs(g.price - b.price), g.ln LIMIT 1) m
-     GROUP BY 1
+    SELECT * FROM public.sale_units_back(p_tenant_id, p_sale_id, p_product_id, NULL, p_taken)
   ), own AS (
-    SELECT g.*, LEAST(g.sold, COALESCE((SELECT was.q FROM was WHERE was.ln = g.ln), 0)) AS used FROM g
+    SELECT g.*, COALESCE(b.units, 0) AS used
+      FROM g LEFT JOIN back b ON b.price = COALESCE(g.price, 0) AND b.tax = COALESCE(g.tax, 0)
   ), spill AS ( -- returned units that match no line (an older return): taken off in order
     SELECT o.*, o.sold - o.used AS free,
-           COALESCE((SELECT sum(b.q) FROM back b), 0) - sum(o.used) OVER () AS loose,
+           COALESCE((SELECT b.units FROM back b WHERE b.price IS NULL), 0) AS loose,
            COALESCE(sum(o.sold - o.used) OVER (ORDER BY o.ln ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
       FROM own o
   ), l AS (
@@ -254,6 +279,7 @@ AS $function$
 $function$;
 
 -- Internal: called by the return writers only (SECURITY DEFINER, as their owner).
+REVOKE ALL ON FUNCTION public.sale_units_back(uuid, text, text, text, jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb, integer) FROM PUBLIC, anon, authenticated;

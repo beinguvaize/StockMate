@@ -1,7 +1,7 @@
 -- ==============================================================
 -- Undo 20270253_return_own_gst_rate
 -- ==============================================================
--- Puts back the three bodies byte for byte (md5 checked) and drops the three
+-- Puts back the three bodies byte for byte (md5 checked) and drops the four
 -- new functions. Writes no data: returns recorded meanwhile keep their figures.
 -- Run only with the owner's yes.
 SET LOCAL lock_timeout = '10s';
@@ -70,4 +70,5 @@ END $undo$;
 DROP FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric);
 DROP FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb, integer);
 DROP FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb);
+DROP FUNCTION public.sale_units_back(uuid, text, text, text, jsonb);
 NOTIFY pgrst, 'reload schema';

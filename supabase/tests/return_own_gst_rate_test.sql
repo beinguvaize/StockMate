@@ -126,6 +126,16 @@ BEGIN
       PERFORM pg_temp.sell('S9g', '[[1,4,10.005,0],[1,4,20,0]]', 108.02, 12);
       PERFORM pg_temp.ret('R9g1', 'S9g', '[[1,3,10.01,0]]'), pg_temp.till('Q9g2', 'S9g', '[[1,1]]', 9);
       PERFORM pg_temp.eqt('9g', (SELECT trim_scale(x.qty) || ' ' || trim_scale(x.share) FROM public.sales_return_line_terms('zz', t, current_setting('rr.k') || 'S9g', pg_temp.its('[[1,1,10.005,0]]')) x), '4 8');
+      -- 9h. two prices half a paisa apart. The web gives back the four at 10.01, then one at 10.005 which it
+      --     writes as 10.01: it is the 10.005 line's, not the first line's, so the till's last six are 2 at 40 and 4 at 10.005
+      PERFORM pg_temp.sell('S9h', '[[1,3,40,0],[1,5,10.005,0],[1,4,10.01,0]]', 210.07);
+      PERFORM pg_temp.eqt('9h web 1', pg_temp.ret('R9h1', 'S9h', '[[1,4,10.01,0]]'), '40.04/0.00/40.04');
+      PERFORM pg_temp.eqt('9h web 2', pg_temp.ret('R9h2', 'S9h', '[[1,1,10.01,0]]'), '10.01/0.00/10.01');
+      PERFORM pg_temp.eqt('9h units back', (SELECT string_agg(trim_scale(x.price) || ':' || trim_scale(x.units), ' ' ORDER BY x.price) FROM public.sale_units_back(t, current_setting('rr.k') || 'S9h', current_setting('rr.k') || 'P1', NULL, '[]') x), '10.005:1 10.01:4');
+      PERFORM pg_temp.eqt('9h one at 40', pg_temp.till('Q9h3', 'S9h', '[[1,1,1]]', 40), '40.00 ok');
+      PERFORM pg_temp.eqt('9h the last six', pg_temp.till('Q9h4', 'S9h', '[[1,6]]', 120.02), '120.02 ok');
+      PERFORM pg_temp.eqt('9h which lines', (SELECT string_agg(trim_scale(ri.quantity) || 'x' || trim_scale(ri.rate), ' ' ORDER BY ri.rate DESC) FROM public.sales_return_items ri WHERE ri.return_id = current_setting('rr.k') || 'Q9h4'), '2x40 4x10.005');
+      PERFORM pg_temp.eqt('9h nothing left', pg_temp.till('Q9h5', 'S9h', '[[1,1]]', 10), 'refused TILL_RETURN_TOO_MANY');
       -- 10. rounding: the bill says 5.38, the lines 5.39: the refund is the bill
       PERFORM pg_temp.sell('S10', '[[1,0.125,41,5]]', 5.38);
       PERFORM pg_temp.eqt('10', pg_temp.ret('R10', 'S10', '[[1,0.125,41,5]]'), '5.38/0.26/5.38');
@@ -217,7 +227,8 @@ BEGIN
   END LOOP;
 
   -- not callable by a signed-in user
-  PERFORM pg_temp.eqt('grants', (has_function_privilege('authenticated', 'public.sales_return_line_terms(text,uuid,text,jsonb)', 'EXECUTE')
+  PERFORM pg_temp.eqt('grants', (has_function_privilege('authenticated', 'public.sale_units_back(uuid,text,text,text,jsonb)', 'EXECUTE')
+    OR has_function_privilege('authenticated', 'public.sales_return_line_terms(text,uuid,text,jsonb)', 'EXECUTE')
     OR has_function_privilege('authenticated', 'public.till_return_split(uuid,text,text,numeric,jsonb,integer)', 'EXECUTE')
     OR has_function_privilege('anon', 'public.sales_return_refund_capped(text,uuid,text,text,numeric)', 'EXECUTE'))::text, 'false');
   RAISE EXCEPTION 'ALL OK (rolled back): %grants', ok;
