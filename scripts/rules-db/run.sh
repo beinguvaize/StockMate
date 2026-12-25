@@ -6,7 +6,8 @@
 #
 #   scripts/rules-db/run.sh [--mark] [--migrated] [fixture.json ...]
 #
-# Both modes: the captured definitions, prod_like_grants.sql (the grants the
+# Both modes: the captured definitions (a body the reference has replaced since comes
+# from as_captured/), prod_like_grants.sql (the grants the
 # repo's migrations gave the functions), then every file in
 # applied-migrations.txt (on production, not yet re-captured), then prod_today.sql
 # (production's text of bodies rewritten in place): production today.
@@ -51,8 +52,8 @@ case " $* " in *" --migrated "*)
   "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -f "$HERE/snapshot_before.sql" >/dev/null
   "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -f "$HERE/applied_md5.sql" >/dev/null
   # what the reference says production hashes to, for migration_checks.sql
-  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print('CREATE TABLE harness.manifest_md5 AS SELECT unnest(ARRAY[' + ','.join(repr(f['md5']) for f in m['functions']) + ']) AS md5;')" \
-    "$HERE/../../supabase/reference/prod-functions/MANIFEST.json" | "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules >/dev/null
+  python3 -c "import glob,hashlib,json,sys; m=json.load(open(sys.argv[1])); m['functions'] += [{'md5': hashlib.md5(open(f,'rb').read()).hexdigest()} for f in glob.glob(sys.argv[2] + '/*.sql')]; print('CREATE TABLE harness.manifest_md5 AS SELECT unnest(ARRAY[' + ','.join(repr(f['md5']) for f in m['functions']) + ']) AS md5;')" \
+    "$HERE/../../supabase/reference/prod-functions/MANIFEST.json" "$HERE/as_captured" | "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules >/dev/null
   grep -v '^[[:space:]]*\(#\|$\)' "$HERE/pending-migrations.txt" | while read -r m; do
     "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -1 -f "$HERE/../../$m" >/dev/null
     echo "migration applied (pending): $m"
