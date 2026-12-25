@@ -1100,9 +1100,19 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
 
                 // ── Products, two to a row ──────────────────────────────
                 Expanded(
-                  child: filtered.isEmpty
-                      ? const BlEmpty(
-                          icon: BlIcons.box, title: 'No products found.')
+                  child: vanStockAsync != null && vanStockAsync.hasError && !vanStockAsync.hasValue
+                      ? Column(children: [
+                          const BlEmpty(
+                              icon: BlIcons.box,
+                              title: "This van's stock could not be read",
+                              message: 'Check your internet and try again.'),
+                          TextButton(
+                              onPressed: () => ref.invalidate(vanStockProvider(widget.vehicleId!)),
+                              child: const Text('Try again')),
+                        ])
+                      : filtered.isEmpty
+                          ? const BlEmpty(
+                              icon: BlIcons.box, title: 'No products found.')
                       : GridView.builder(
                           padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
                           itemCount: filtered.length,

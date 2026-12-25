@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/features/logistics/data/van_load_words.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -123,16 +124,11 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       if (tenantId == null) throw 'No tenant';
 
       // Resolve / create the vehicle inventory location
-      Future<List<Map<String, dynamic>>> vanPlace() => supabase
-          .from('inventory_locations')
-          .select('id').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId)
-          .eq('type', 'VEHICLE')
-          .eq('reference_id', widget.vehicleId);
-      final vRows = await vanPlace();
+      Future<String?> vanPlace() => readVanPlace(supabase, widget.vehicleId, tenantId: tenantId);
+      final place = await vanPlace();
       String vehicleLocId;
-      if (vRows.isNotEmpty) {
-        vehicleLocId = vRows[0]['id'].toString();
+      if (place != null) {
+        vehicleLocId = place;
       } else {
         try {
           final ins = await supabase.from('inventory_locations').insert({
@@ -146,8 +142,8 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
           // Made elsewhere since the read above (20270281): use that one.
           if (e.hint != 'VAN_PLACE_EXISTS') rethrow;
           final made = await vanPlace();
-          if (made.isEmpty) rethrow;
-          vehicleLocId = made[0]['id'].toString();
+          if (made == null) rethrow;
+          vehicleLocId = made;
         }
       }
 
@@ -202,18 +198,30 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       // their errors do not come here. An earlier try may still have moved them.
       final tenantId = ref.read(tenantContextProvider).value?.tenantId;
       var open = 0;
+      final other = <String>[]; // open with another number than the one picked now
       for (final MapEntry(key: pid, value: qty) in Map.of(_qty).entries) {
-        if (tenantId != null &&
-            await OpenVanMoves.isOpenOn(widget.vehicleId, tenantId: tenantId, productId: pid, quantity: qty)) {
+        if (tenantId == null) break;
+        final numbers = await OpenVanMoves.openNumbers(widget.vehicleId, tenantId: tenantId, productId: pid);
+        if (numbers.contains(qty)) {
           open++;
+        } else {
+          final name = _items.where((i) => i.productId == pid).firstOrNull?.name ?? 'Unnamed';
+          other.addAll(numbers.map((n) => '$n $name'));
         }
       }
       final why = refusedBusy(e) ? 'the server was busy. (SRV-02)' : 'the stock places could not be read. ($e)';
       if (mounted) {
-        setState(() => _notice = open > 0
-            ? 'Nothing was sent this time: $why The earlier try of $open product${open == 1 ? '' : 's'} is still not '
-                'confirmed. Load the same number again: what already moved is not moved twice.'
-            : 'Nothing was loaded: $why Try again.');
+        setState(() => _notice = open == 0 && other.isEmpty
+            ? 'Nothing was loaded: $why Try again.'
+            : [
+                'Nothing was sent this time: $why',
+                if (open > 0)
+                  'The earlier try of $open product${open == 1 ? '' : 's'} is still not '
+                      'confirmed. Load the same number again: what already moved is not moved twice.',
+                if (other.isNotEmpty)
+                  'An earlier load of ${other.join(', ')} is still not confirmed. Load that number again first: '
+                      'another number is a new load.',
+              ].join(' '));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/location/location_service.dart';
@@ -62,13 +63,7 @@ class _DriverRouteScreenState extends ConsumerState<DriverRouteScreen> {
     String? locationId;
     try {
       // Look up van's inventory location, then open AddSaleScreen
-      final locRes = await supabase
-          .from('inventory_locations')
-          .select('id').isFilter('deleted_at', null)
-          .eq('type', 'VEHICLE')
-          .eq('reference_id', route.vehicleId ?? '')
-          .maybeSingle();
-      locationId = locRes?['id'] as String?;
+      locationId = await readVanPlace(supabase, route.vehicleId ?? '');
     } catch (e) {
       debugPrint('[my route] van location lookup failed: $e');
       messenger.showSnackBar(SnackBar(

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -61,7 +62,9 @@ class _FleetStockScreenState extends ConsumerState<FleetStockScreen> {
           .from('inventory_locations')
           .select('id, reference_id').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId)
-          .eq('type', 'VEHICLE');
+          .eq('type', 'VEHICLE')
+          .order('created_at', ascending: true)
+          .order('id', ascending: true);
       final bals = await supabase
           .from('inventory_balances')
           .select('location_id, quantity');
@@ -75,11 +78,7 @@ class _FleetStockScreenState extends ConsumerState<FleetStockScreen> {
         stockByLoc.putIfAbsent(loc, () => []).add(qty);
       }
       // vehicleId → location_id
-      final locByVehicle = {
-        for (final l in vLocs)
-          if (l['reference_id'] != null)
-            l['reference_id'].toString(): l['id'].toString()
-      };
+      final locByVehicle = firstPlaceByVan(vLocs);
 
       final rows = <_VanStock>[];
       for (final v in vehicles) {

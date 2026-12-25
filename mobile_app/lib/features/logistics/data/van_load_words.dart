@@ -106,14 +106,15 @@ class OpenVanMoves {
     return m != null && clock().difference(m.at) < keepFor;
   }
 
-  /// An earlier try of this load has no answer yet, for when the places could not
-  /// be read.
-  static Future<bool> isOpenOn(String van, {required String tenantId, required String productId, required int quantity}) async =>
-      (await _read()).entries.any((e) =>
-          e.value.van == van &&
-          e.key.startsWith('$tenantId|$productId|') &&
-          e.key.endsWith('|$quantity') &&
-          clock().difference(e.value.at) < keepFor);
+  /// The numbers of this product whose load onto [van] has no answer yet, for when
+  /// the places could not be read.
+  static Future<Set<int>> openNumbers(String van, {required String tenantId, required String productId}) async => {
+        for (final MapEntry(:key, :value) in (await _read()).entries)
+          if (value.van == van &&
+              key.startsWith('$tenantId|$productId|') &&
+              clock().difference(value.at) < keepFor)
+            int.parse(key.split('|').last),
+      };
 
   static Future<void> answered(String key) async {
     final moves = await _read();

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -69,15 +70,9 @@ class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
           .eq('delivery_status', 'PENDING');
 
       // Vehicle current stock → loadedStock snapshot
-      final vLocRows = await supabase
-          .from('inventory_locations')
-          .select('id').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId)
-          .eq('type', 'VEHICLE')
-          .eq('reference_id', widget.vehicleId);
+      final vLocId = await readVanPlace(supabase, widget.vehicleId, tenantId: tenantId);
       final loaded = <Map<String, dynamic>>[];
-      if (vLocRows.isNotEmpty) {
-        final vLocId = vLocRows[0]['id'];
+      if (vLocId != null) {
         final bals = await supabase
             .from('inventory_balances')
             .select('product_id, quantity')

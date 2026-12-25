@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/features/logistics/data/van_load_words.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/features/logistics/presentation/load_van_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -24,6 +25,9 @@ final calls = <String>[];
 
 /// The order the warehouse was asked for in.
 String? warehouseOrder;
+
+/// And the van's place.
+String? vanOrder;
 
 /// The van has no place when first asked for; another device makes one meanwhile.
 bool madeElsewhere = false;
@@ -46,6 +50,7 @@ Future<http.Response> server(http.Request r) async {
     }
     if (madeElsewhere && r.url.queryParameters['type'] == 'eq.VEHICLE') return _json([], r);
     if (r.url.queryParameters['type'] == 'eq.$placeDown') return _json({'code': 'XX000', 'message': 'down'}, r, 400);
+    if (r.url.queryParameters['type'] == 'eq.VEHICLE') vanOrder = r.url.queryParameters['order'];
     if (r.url.queryParameters['type'] == 'eq.WAREHOUSE') warehouseOrder = r.url.queryParameters['order'];
     return _json([{'id': r.url.queryParameters['type'] == 'eq.VEHICLE' ? 'VAN' : 'WH'}], r);
   }
@@ -290,6 +295,32 @@ void main() {
     placeDown = null;
     await load(t);
     expect((warehouse, van), (8, 2));
+  });
+
+  testWidgets('of two places of the van it is always the oldest, then by id', (t) async {
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    expect(vanOrder, matches(r'^created_at\.asc[^,]*,id\.asc'));
+    expect(firstPlaceByVan([
+      {'id': 'old', 'reference_id': 'V1'},
+      {'id': 'new', 'reference_id': 'V1'},
+      {'id': 'x', 'reference_id': null},
+    ]), {'V1': 'old'});
+  });
+
+  testWidgets('a lost load of 2, then 3 picked and the place not read: the open 2 is named', (t) async {
+    next = ['lost'];
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    await pick(t, 1);
+    expect(find.text('3 units'), findsOneWidget);
+    placeDown = 'VEHICLE';
+    await load(t);
+    expect(calls, hasLength(1));
+    expect(find.textContaining('Nothing was loaded'), findsNothing);
+    expect(find.textContaining('An earlier load of 2 Soap is still not confirmed.'), findsOneWidget);
   });
 
   testWidgets("the van's place was made elsewhere in the same moment: the load goes on it", (t) async {

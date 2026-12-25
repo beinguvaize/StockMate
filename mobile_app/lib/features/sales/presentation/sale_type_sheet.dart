@@ -1,6 +1,7 @@
 // ignore_for_file: use_build_context_synchronously
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
@@ -61,7 +62,7 @@ Future<void> _resolveAndOpenVanSale(
   if (tenantId != null && tenantId.isNotEmpty) {
     locQuery = locQuery.eq('tenant_id', tenantId);
   }
-  final locs = (await locQuery) as List<dynamic>;
+  final locs = await locQuery.order('created_at', ascending: true).order('id', ascending: true);
 
   if (locs.isEmpty) {
     onBeforeNavigate?.call();
@@ -72,9 +73,7 @@ Future<void> _resolveAndOpenVanSale(
   }
 
   // Map vehicleId → locationId
-  final locMap = <String, String>{
-    for (final l in locs) l['reference_id'] as String: l['id'] as String,
-  };
+  final locMap = firstPlaceByVan(locs);
 
   final vehicleIds = locMap.keys.toList();
 

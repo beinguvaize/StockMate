@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/logistics/data/van_place.dart';
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -177,15 +178,11 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
   // This await is what breaks the whole stream offline — it throws before a
   // single item is yielded, so the van shows nothing rather than last-known stock.
   String? locationId;
+  Object? notRead;
   try {
-    final locRes = await supabase
-        .from('inventory_locations')
-        .select('id').isFilter('deleted_at', null)
-        .eq('type', 'VEHICLE')
-        .eq('reference_id', vehicleId)
-        .maybeSingle();
-    locationId = locRes?['id'] as String?;
+    locationId = await readVanPlace(supabase, vehicleId);
   } catch (e) {
+    notRead = e;
     debugPrint('[vanStock] location lookup failed, using Drift cache: $e');
   }
 
@@ -195,6 +192,8 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
     final locs = await cachedInventoryLocations(
         ref.read(databaseProvider), ctx.tenantId, type: 'VEHICLE');
     final match = locs.where((l) => l['reference_id'] == vehicleId);
+    // Not read and nothing saved is not "no van": the screen says so, and can try again.
+    if (match.isEmpty && notRead != null) throw notRead;
     if (match.isEmpty) { yield noVanSaved; return; }
     locationId = match.first['id'] as String;
     final locId = locationId;
@@ -311,17 +310,10 @@ Future<({bool success, String? error})> placeVanSale({
   String? routeId,
 }) async {
   // Resolve van inventory location
-  final locRes = await supabase
-      .from('inventory_locations')
-      .select('id').isFilter('deleted_at', null)
-      .eq('type', 'VEHICLE')
-      .eq('reference_id', vehicleId)
-      .maybeSingle();
-
-  if (locRes == null) {
+  final locationId = await readVanPlace(supabase, vehicleId);
+  if (locationId == null) {
     return (success: false, error: 'Van inventory location not found');
   }
-  final locationId = locRes['id'] as String;
 
   try {
     await supabase.rpc('process_sale', params: {
