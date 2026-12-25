@@ -70,7 +70,12 @@ describe('Client Statement columns', () => {
     expect(cls(group)).toContain('print:break-inside-avoid');
     expect(cls(group.parentNode)).toContain('print:table ');
     expect(group.textContent).toBe('DateTypeReferenceDebitCreditBalance');
+    // On paper it hangs on the last row, in one block that may not break; on the screen it stays below the table.
     const closing = nodes.find((n) => n.textContent.startsWith('Closing Balance') && n.childNodes.length === 2);
-    expect(cls(closing)).toContain('print:break-before-avoid');
+    expect(cls(closing)).toContain('print:hidden');
+    const paper = nodes.find((n) => cls(n).includes('hidden print:flex'));
+    expect(paper.childNodes.map((n) => n.getAttribute('data-t'))).toEqual(closing.childNodes.map((n) => n.textContent));
+    expect(cls(paper.parentNode)).toContain('print:break-inside-avoid');
+    expect(paper.parentNode.childNodes.length).toBe(2);
   });
 });
