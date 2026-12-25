@@ -75,6 +75,8 @@ const ClientStatementReport = () => {
   }, [clientId, currentTenantId, sales, sLoading, rdErr2]);
   const rdErr7 = taken.of === sales ? taken.error : null;
 
+  const failed = loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7);
+
   // Rows of the customer chosen before are never this one's.
   const ofAnother = sales.some((s) => s.shopId !== clientId) || [invoices, payments, salesReturns, refunds].some((rows) => rows.some((r) => r.client_id !== clientId));
   const loading = cLoading || (!!clientId && (ofAnother || sLoading || iLoading || pLoading || rLoading || fLoading || taken.of !== sales));
@@ -119,7 +121,7 @@ const ClientStatementReport = () => {
 
   // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes
   // nothing. It has no last day, so it is asked about the account from the first day on.
-  const statementRead = !!selectedClient && !loading && !(rdErr1 || rdErr2 || rdErr3 || rdErr4 || rdErr5 || rdErr6 || rdErr7);
+  const statementRead = !!selectedClient && !loading && !failed;
   useEffect(() => {
     if (statementRead) shadowCustomerStatement(currentTenantId, account, range.start, allRows, ledgerWindow(allRows, range.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,7 +143,7 @@ const ClientStatementReport = () => {
 
   return (
     <div className="client-statement-print space-y-4 pb-16 print:pb-0">
-      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }}
+      <ReportHeader error={failed} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
         preset={preset}
@@ -212,8 +214,8 @@ const ClientStatementReport = () => {
         )}
       </div>
 
-      {/* KPIs — only after client selected */}
-      {selectedClient && (
+      {/* Figures only when every read has answered: a statement from part of the rows is a wrong one. */}
+      {selectedClient && !failed && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <KPI label="Total Billed"    loading={loading} value={formatCurrency(win.debit)}      icon={TrendingUp}   color="var(--color-accent-signature)" />

@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import accounts from './__fixtures__/customerAccounts.json';
 
 /** The report follows the customer's account: every balance is the one the server keeps. */
-const asked = vi.hoisted(() => ({ reads: [], receipts: [], shadow: [], range: null, fail: null, slow: null, of: null, csv: null }));
+const asked = vi.hoisted(() => ({ reads: [], receipts: [], shadow: [], range: null, fail: null, slow: null, of: null, csv: null, again: [] }));
 const rowsOf = vi.hoisted(() => new Map());
 vi.mock('./useReportData', () => ({ default: ({ table, filters = {}, nullFilters = {} }) => {
   asked.reads.push([table, filters, nullFilters]);
@@ -13,7 +13,7 @@ vi.mock('./useReportData', () => ({ default: ({ table, filters = {}, nullFilters
     const all = table === 'clients' ? accounts.customers.map((c) => ({ id: c.id, name: `Customer ${c.id}` })) : accounts[table];
     rowsOf.set(key, all.filter((r) => Object.entries(filters).every(([k, v]) => r[k] === v)));
   }
-  return { data: asked.of?.[table] || rowsOf.get(key), loading: asked.slow === table, error: asked.fail === table ? 'no answer' : null, refetch: () => {} };
+  return { data: asked.of?.[table] || rowsOf.get(key), loading: asked.slow === table, error: asked.fail === table ? 'no answer' : null, refetch: () => { asked.again.push(table); rowsOf.set(key, [...rowsOf.get(key)]); } };
 } }));
 vi.mock('./reportUtils', async (real) => ({ ...(await real()), presetRange: () => asked.range }));
 vi.mock('../../lib/supabase', () => ({ supabase: {} }));
@@ -50,7 +50,7 @@ async function open(id, range) {
   done = async () => { await act(async () => root.unmount()); cleanup(); };
   const rows = all(container).filter((n) => cls(n).includes('print:grid-cols-[')).slice(1).map((n) => n.childNodes.map((c) => c.textContent));
   const text = container.textContent;
-  return { rows, text, click, closing: /Closing Balance(.*?)$/.exec(text)?.[1] ?? null };
+  return { rows, text, click, now: () => container.textContent, closing: /Closing Balance(.*?)$/.exec(text)?.[1] ?? null };
 }
 const written = (b) => `₹${Math.abs(b).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${b > 0 ? ' Dr' : b < 0 ? ' Cr' : ''}`;
 
@@ -130,8 +130,25 @@ describe('what it reads', () => {
 
   it.each(['sales', 'invoices', 'client_payments', 'sales_returns', 'client_refunds', 'cash book'])('no figure when %s cannot be read', async (table) => {
     asked.fail = table;
-    try { expect((await open('C13', ALL)).text).toContain('could not load'); } finally { asked.fail = null; }
+    try {
+      const { text, rows } = await open('C13', ALL);
+      expect(text).toContain('could not load');
+      expect(text).not.toMatch(/₹|Export CSV|No data|Reading the account/);
+      expect(rows).toEqual([]);
+    } finally { asked.fail = null; }
     expect(asked.shadow).toEqual([]);
+  });
+
+  it('Retry reads everything again, the cash book rows too, and then the statement is there', async () => {
+    asked.fail = 'cash book'; asked.again = [];
+    let page;
+    try { page = await open('C13', ALL); } finally { asked.fail = null; }
+    await page.click('Retry');
+    expect(asked.again.sort()).toEqual(['client_payments', 'client_refunds', 'clients', 'invoices', 'sales', 'sales_returns']);
+    await page.click('This Year'); // the stand-in for the reader does not draw again by itself
+    expect(asked.receipts).toHaveLength(2);
+    expect(page.now()).toMatch(/Closing Balance₹/);
+    expect(page.now()).not.toContain('could not load');
   });
 
   const nothingShown = async () => {
