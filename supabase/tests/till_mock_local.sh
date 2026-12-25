@@ -7,13 +7,14 @@
 #   supabase/tests/till_mock_local.sh [--seed N] <replay folder> [cargo test options, e.g. --offline --locked]
 #
 # <replay folder>: holds build.sh ("sh build.sh PORT" makes the database "rules", "sh build.sh stop"
-# removes it). It is copied, not used in place. --seed N: also some 1200 requests with 450 bills by
-# chance, the same ones for the same N (a number above 0). Env: PG_BIN (default Postgres.app 17), TILL_PG_PORT.
+# removes it). It is copied, not used in place. Also some 1200 requests with 450 bills by chance, the
+# same ones for the same --seed N (a number above 0). Without it 1234, which once found a difference:
+# the bill discount takes all of the goods, and the goods do not end in whole paise. Env: PG_BIN (default Postgres.app 17), TILL_PG_PORT.
 set -eu
 BIN=${PG_BIN:-/Applications/Postgres.app/Contents/Versions/17/bin}
 PORT=${TILL_PG_PORT:-54417}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-SEED=
+SEED=1234
 [ "${1:-}" != --seed ] || { SEED=${2:?a number}; shift 2; }
 FROM=$(cd "${1:?the replay folder}" && pwd); shift
 [ "$PORT" != 5432 ] || { echo "refusing the default port 5432" >&2; exit 2; }
