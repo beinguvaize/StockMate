@@ -829,7 +829,9 @@ class _NoRouteView extends ConsumerWidget {
       final locRows = await supabase
           .from('inventory_locations')
           .select('id, reference_id, name').isFilter('deleted_at', null)
-          .eq('type', 'VEHICLE');
+          .eq('type', 'VEHICLE')
+          .order('created_at', ascending: true)
+          .order('id', ascending: true);
 
       if (!context.mounted) return;
       if (locRows.isEmpty) {
@@ -837,8 +839,11 @@ class _NoRouteView extends ConsumerWidget {
         return;
       }
 
-      // Check which have stock > 0
+      // Check which have stock > 0. A van with two places is on the list once,
+      // with the place whose stock the sale screen shows (van_place.dart).
+      final first = firstPlaceByVan(locRows).values.toSet();
       for (final loc in locRows as List) {
+        if (!first.contains('${loc['id']}')) continue;
         final bal = await supabase
             .from('inventory_balances')
             .select('quantity')
