@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
 import { dropNote, isOldNote, keepNote, markNote, notesOf, onNote } from '../lib/billPaymentNotes';
-import { PAYMENT_NOT_READ, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
+import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
+import { ON_THE_WAY, paymentOnTheWay } from '../lib/paymentOnTheWay';
 import { formatCurrency } from '../lib/utils';
 
 /**
@@ -80,6 +81,8 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
   const pay = async (p, { still, askFirst } = {}) => {
     let id = sentAs.current.get(p.id);   // "Try again": the same payment, already asked about
     if (!id) {
+      // No question about a payment whose answer is still to come.
+      if (paymentOnTheWay({ lines: null, suppliers: [p.supplierId] })) return { stopped: `Nothing was sent: ${ON_THE_WAY}.` };
       const said = await ask(p.supplierId, { amount: p.amount, still, whole: true });
       if (said.say !== 'go') return { stopped: said.words };
       const other = askFirst ? await askFirst() : null;
@@ -95,9 +98,10 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     // A refusal is not taken on its word: it may answer a second arrival of what was recorded.
     if (res.error && !res.held && !mayHaveCommitted(res.error) && !notSent(res.error)) {
       const { supabase } = await import('../lib/supabase');
-      const there = await wholePaymentThere(supabase, id);
+      let why;
+      const there = await wholePaymentThere(supabase, id, (readError) => { why = readError; });
       if (there === 'there') { res = { success: true, id, found: true }; reread(); }
-      else if (!there) res = { error: new Error(PAYMENT_NOT_READ) };
+      else if (!there) res = { error: notLookedUp(why) };
     }
     sending.current.delete(id);
     sentAs.current.delete(p.id);

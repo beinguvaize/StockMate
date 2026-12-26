@@ -51,7 +51,6 @@ vi.mock('../../lib/supabase', () => {
       if (S.slow) await S.slow;
       const lost = { data: null, error: new TypeError('Failed to fetch') };
       S.noted = notes();
-      if (S.fault === 'never') return new Promise(() => {});
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
       if (S.fault === 'busy') return { data: null, error: { code: '57014', status: 500, message: 'canceling statement due to statement timeout' } };
       const error = settle(p);
@@ -335,42 +334,36 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(money()).toBe(200);
   });
 
-  it('the page went away before the answer: the next one looks for the payment before it pays', async () => {
-    S.fault = 'never';
-    await open(); await act(async () => props(box()).onChange({ target: { value: '200' } }));
-    act(() => { props(button('Record payment')).onClick(); });
-    await wait(); await leave();
-    S.fault = null; settle(S.sent[0]); S.copy = unpaid(); S.oldList = unpaid;
+  it('reloaded before the answer: the next page looks for the payment before it pays', async () => {
+    await leave();   // what a reload leaves behind: the note, and the payment on the server
+    const p = { p_id: 'SUPP-OTHER', p_purchase_id: 'B1', p_supplier_id: 'sup', p_amount: 200 };
+    put('t1', lost({ at: Date.now(), state: 'sent' })); S.sent.push(p); settle(p); S.copy = unpaid(); S.oldList = unpaid;
     await show(); await open(); await press('Record payment'); await wait();
     S.oldList = null;
     expect(S.sent).toHaveLength(1);
     expect(said(/^Nothing was sent/)).toHaveLength(1);
   });
 
-  it('Purchases is left while a payment is on its way, and opened again: the same bill is asked about before anything is sent', async () => {
+  it('Purchases is left while a payment is on its way, and opened again: the bill is held until the answer, then the rest is offered', async () => {
     let answer; S.slow = new Promise((r) => { answer = r; });
     await open(); await act(async () => props(box()).onChange({ target: { value: '200' } }));
     act(() => { props(button('Record payment')).onClick(); }); await wait();
     expect(S.sent).toHaveLength(1); S.slow = null;
     await leave(); await show();
-    globalThis.confirm.mockImplementation((t) => !/may still arrive|still arrives/.test(t));
-    await pay('200'); await wait(150);
-    expect(globalThis.confirm.mock.calls.filter(([t]) => /still arrive/.test(t))).toHaveLength(1);
-    expect(S.sent).toHaveLength(1);
-    answer(); await wait(100);
-    expect(money()).toBe(200);
+    await open();
+    expect(held().textContent).toMatch(/Another payment here is still on its way/);
+    expect(box()).toBeFalsy();
+    answer(); await wait(200);
+    expect(props(box()).value).toBe('300.00');
+    expect([S.sent.length, money(), notes()]).toEqual([1, 200, []]);
   });
 
-  it('Purchases is left while a payment is on its way, and opened again: the same bill is asked about, and "yes" sends the same id', async () => {
-    let answer; S.slow = new Promise((r) => { answer = r; });
-    await open(); await act(async () => props(box()).onChange({ target: { value: '200' } }));
-    act(() => { props(button('Record payment')).onClick(); }); await wait();
-    expect(S.sent).toHaveLength(1); S.slow = null;
-    await leave(); await show();
+  it('reloaded before the answer, and the payment is not there yet: asked about, and "yes" sends the same id', async () => {
+    await leave(); put('t1', lost({ at: Date.now(), state: 'sent' })); await show();
     await pay('200'); await wait(150);
     expect(globalThis.confirm.mock.calls.filter(([t]) => /still arrive/.test(t))).toHaveLength(1);
-    expect(S.sent).toHaveLength(2); expect(S.sent[1].p_id).toBe(S.sent[0].p_id);
-    answer(); await wait(100);
+    expect(S.sent.map((p) => p.p_id)).toEqual(['SUPP-OTHER']);
+    expect(settle(S.sent[0])?.code).toBe('23505');   // the one from before the reload arrives after all
     expect(money()).toBe(200);
   });
 
@@ -485,12 +478,12 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(notes()).toEqual([]);
   });
 
-  it('the earlier one arrives while the question is open: recorded, never "not saved", and once', async () => {
+  it('the earlier one arrives while the question is open: seen before anything is sent, and said', async () => {
     globalThis.confirm.mockImplementation((t) => { if (SAME.test(t)) S.arrive(); return true; });
     await pay('200'); await wait(200);
-    expect(ids()[1]).toBe(ids()[0]);
+    expect(ids()).toHaveLength(1);
     expect(money()).toBe(200);
-    expect(said(/^Payment of ₹200\.00 recorded/)).toHaveLength(1);
+    expect(said(/^Nothing was sent: ₹200\.00 is paid here now/)).toHaveLength(1);
     expect(said(/not saved|not recorded|duplicate key/i)).toEqual([]);
     expect(bill().paid).toBe(200);
   });

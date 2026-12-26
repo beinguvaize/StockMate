@@ -11,6 +11,7 @@ import {
   MARKABLE_STATUSES,
 } from '../lib/register';
 import { Figure } from '../../../components/ui/FigureStrip';
+import { dialogOpen, pageCovered } from '../../../hooks/useCoversPage';
 import './BillRegister.css';
 
 const nf = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -206,7 +207,7 @@ export default function BillRegister({
     if (!toast?.run) return undefined;
     const k = (e) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z' || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (dialogOpen()) return;
       e.preventDefault(); toast.run();
     };
     document.addEventListener('keydown', k);
@@ -218,12 +219,14 @@ export default function BillRegister({
   const closeMenu = useCallback((refocus) => {
     setMenu((m) => { if (refocus && m?.anchor) setTimeout(() => m.anchor.focus?.({ preventScroll: true }), 0); return null; });
   }, []);
+  // Chosen: the focus goes to the menu's button first, so a dialog the choice opens gives it back there.
+  const chosen = () => { menu?.anchor?.focus?.({ preventScroll: true }); closeMenu(); };
   const openMenu = (kind, e, extra = {}) => {
     const anchor = e.currentTarget;
     setMenu((m) => (m?.kind === kind && m.anchor === anchor ? null : { kind, anchor, ...extra }));
   };
   // The rows and their buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
-  const handlers = paying ? {} : { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill };
+  const handlers = paying ? {} : { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus };
 
   // ── export ───────────────────────────────────────────────────────────────
   const exportCsv = (list) => {
@@ -254,7 +257,7 @@ export default function BillRegister({
     const row = e.target.closest?.('.row');
     // Keys belong to the row itself. On its own buttons and checkbox, Enter
     // and Space must do what those controls do.
-    if (!row || e.target !== row || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (pageCovered() || !row || e.target !== row || e.metaKey || e.ctrlKey || e.altKey) return;
     const b = shown.find((x) => x.id === row.dataset.id);
     if (!b) return;
     const k = e.key;
@@ -271,7 +274,7 @@ export default function BillRegister({
   useEffect(() => {
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"], .breg-pop')) return;
+      if (dialogOpen() || document.querySelector('.breg-pop')) return;
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); onNew?.(); }
     };
@@ -515,16 +518,16 @@ export default function BillRegister({
             <React.Fragment key={a.label}>
               {a.danger && i > 0 && !all[i - 1].danger && <div className="sep" />}
               <MenuItem icon={a.icon} danger={a.danger} hint={a.key ? <kbd>{a.key === 'Delete' ? '⌫' : a.key.toUpperCase()}</kbd> : undefined}
-                onSelect={() => { closeMenu(); a.run(); }}>{a.label}</MenuItem>
+                onSelect={() => { chosen(); a.run(); }}>{a.label}</MenuItem>
             </React.Fragment>
           ))}
-          {onSetStatus && (
+          {handlers.onSetStatus && (
             <>
               <div className="sep" />
               <div className="hd">Mark as</div>
               {MARKABLE_STATUSES.map((st) => (
                 <MenuItem key={st} role="menuitemradio" checked={String(menu.bill.status || 'RECEIVED').toUpperCase() === st}
-                  onSelect={() => { closeMenu(); onSetStatus(menu.bill, st); }}>{st.charAt(0) + st.slice(1).toLowerCase()}</MenuItem>
+                  onSelect={() => { chosen(); handlers.onSetStatus?.(menu.bill, st); }}>{st.charAt(0) + st.slice(1).toLowerCase()}</MenuItem>
               ))}
             </>
           )}
@@ -534,11 +537,11 @@ export default function BillRegister({
       {menu?.kind === 'line' && menu.line && (
         <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${nameOf(menu.line.linked_product_id) || 'line'}`}>
           <div className="hd">{nameOf(menu.line.linked_product_id) || 'This line'}</div>
-          <MenuItem icon={LineChart} onSelect={() => { closeMenu(); onHistory?.(menu.line); }}>Price history</MenuItem>
-          <MenuItem icon={Copy} onSelect={() => { closeMenu(); onDuplicate?.(menu.line); }}>Duplicate as a new purchase</MenuItem>
-          <MenuItem icon={RotateCcw} onSelect={() => { closeMenu(); onReturn?.(menu.line); }}>Return to supplier</MenuItem>
+          <MenuItem icon={LineChart} onSelect={() => { chosen(); handlers.onHistory?.(menu.line); }}>Price history</MenuItem>
+          <MenuItem icon={Copy} onSelect={() => { chosen(); handlers.onDuplicate?.(menu.line); }}>Duplicate as a new purchase</MenuItem>
+          <MenuItem icon={RotateCcw} onSelect={() => { chosen(); handlers.onReturn?.(menu.line); }}>Return to supplier</MenuItem>
           <div className="sep" />
-          <MenuItem icon={Trash2} danger onSelect={() => { closeMenu(); onDelete?.(menu.line); }}>Delete this line</MenuItem>
+          <MenuItem icon={Trash2} danger onSelect={() => { chosen(); handlers.onDelete?.(menu.line); }}>Delete this line</MenuItem>
         </Pop>
       )}
 

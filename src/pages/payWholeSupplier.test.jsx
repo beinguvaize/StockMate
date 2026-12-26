@@ -61,13 +61,13 @@ vi.mock('../lib/supabase', () => {
   };
   const channel = () => { const c = { on: () => c, subscribe: () => c }; return c; };
   return {
-    supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
+    supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: S.refuse }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
     restRpc: async (fn, p) => {
       const settle = fn === 'settle_supplier_payment' ? settleWhole : fn === 'settle_purchase_payment' ? settleLine : null;
       if (!settle) return { data: null, error: null };
       S.sent.push(p);
       const lost = { data: null, error: new TypeError('Failed to fetch') };
-      if (S.fault === 'never') { S.arrive = () => settle(p); return new Promise(() => {}); }
+      if (S.fault === 'never') { S.arrive = () => settle(p); return new Promise((ok) => { S.end = () => ok(lost); }); }
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
       if (S.fault === 'busy') return { data: null, error: { code: '57014', status: 500, message: 'canceling statement due to statement timeout' } };
       const error = settle(p);
@@ -139,13 +139,13 @@ beforeEach(() => {
   const b = { bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 };
   Object.assign(S, {
     bills: [{ ...b, id: 'B1' }, { ...b, id: 'B3', bill_id: 'B3', bill_no: 'N-9', date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', total_amount: 300 }, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }],
-    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, register: null, list: null, edit: null,
+    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, end: null, refuse: null, register: null, list: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { await act(async () => root.unmount()); await quiet(60); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { S.end?.(); await act(async () => root.unmount()); await quiet(60); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const MODES = [['the server first', false], ['an ordinary web shop: this device\'s copy first', true]];
 const cases = MODES.flatMap(([m, local]) => [['ledger', m, local], ['list', m, local]]);
@@ -266,6 +266,20 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(globalThis.confirm).not.toHaveBeenCalled();
   });
 
+  it('refused, and another device had paid: the list is read again, without a reload', async () => {
+    S.bills[0].paid_amount = 200;
+    S.fault = 'busy'; await pay('100');
+    expect(money()).toBe(0);
+    if (where === 'list') expect(owed()).toBe(600); else expect(text()).toMatch(/Amount due ₹600/);
+  });
+
+  it('the answer lost, Cancel, then Pay again with the old due still shown: not sent twice', async () => {
+    freeze(); S.fault = 'lost'; await pay('20'); await press(/^Cancel/);
+    S.fault = null; await open(); await type('20'); await press(PAY); await wait(120);
+    expect([S.sent.length, money()]).toEqual([1, 20]);
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹20\.00 to Supplier is recorded/);
+  });
+
   it('another device paid it all meanwhile: taken as an advance, once, and the list says so', async () => {
     S.bills.filter((b) => b.supplier_id === 'sup').forEach((b, i) => { b.paid_amount = b.total_amount; row(`SUPP-X${i}Z`, { p_supplier_id: 'sup' }, b.total_amount, b.id); });
     await pay('200');
@@ -273,6 +287,18 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(S.pays.get(S.sent[0].p_id)).toMatchObject({ amount: 200, purchase_id: null });
     if (where === 'list') expect(owed()).toBe(0);
   });
+});
+
+it.each(MODES)('the ledger, "Delete payment" refused: the list is read again, %s', async (_m, local) => {
+  S.local = local; row('SUPP-1A', { p_supplier_id: 'sup' }, 100, 'B1'); S.bills[0].paid_amount = 100;
+  await show('ledger');
+  S.bills[0].paid_amount = 300; S.refuse = { code: '42501', status: 403, message: 'not allowed' };
+  await act(async () => props(find((p) => /^Payment actions/.test(p['aria-label'] || ''))[0]).onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) } }));
+  await act(async () => props(find((p, el) => p.role === 'menuitem' && /^Delete payment/.test(el.textContent))[0]).onClick({ stopPropagation() {}, preventDefault() {} }));
+  await act(async () => props(button(/^Hold to delete/)).onPointerDown({})); await wait(1700);
+  expect(text()).toMatch(/not allowed/);
+  await press(/^(Cancel|Keep)/); await open();
+  expect(text()).toMatch(/Amount due ₹500/);
 });
 
 describe.each(MODES)('a lost payment of one kind, then a payment of the other, %s', (_m, local) => {
