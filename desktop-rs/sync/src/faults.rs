@@ -23,10 +23,10 @@ pub fn for_the_log(why: &str) -> String {
 
 /// The codes that are written down. One that is not here is "other": a word that only looks like a code
 /// can be a name (`KUMAR_STORES`).
-const KNOWN: [&str; 50] = [
+const KNOWN: [&str; 51] = [
     // the till's own functions on the server (migrations 20270184 and later, the key's function)
     "ACCESS_DENIED", "BILL_NO_INVALID", "BILL_NO_TAKEN", "BILL_NO_UNKNOWN_SERIES", "BILL_NO_WRONG_YEAR",
-    "DEVICE_INVALID", "DEVICE_LIMIT", "DUPLICATE_DIFFERS", "REFUND_CUT", "SERVER_REFUSED",
+    "DEVICE_INVALID", "DEVICE_LIMIT", "DUPLICATE_DIFFERS", "REFUND_CUT", "REFUND_OVER_CREDIT", "SERVER_REFUSED",
     "TILL_BILL_INVALID", "TILL_BILL_SERIES_MISMATCH", "TILL_CUSTOMER_UNKNOWN", "TILL_DEVICE_UNKNOWN",
     "TILL_EXCEPTION_UNKNOWN", "TILL_LOCATION_UNKNOWN", "TILL_PRODUCT_UNKNOWN", "TILL_RETURN_NOT_ON_BILL",
     "TILL_RETURN_ON_VOID", "TILL_RETURN_TOO_MANY", "TILL_SALE_ID_TAKEN", "TILL_SALE_UNKNOWN", "TILL_SHIFT_UNKNOWN",

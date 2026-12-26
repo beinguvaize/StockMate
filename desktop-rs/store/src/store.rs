@@ -1240,15 +1240,16 @@ impl SqlStore {
         self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
 
-    /// Are the server's lines of this bill, in its order, other ones than those this PC sent? No lines: the
-    /// server does not have the bill, or does not say. A product without the server's id: not known either.
-    pub fn other_lines(&self, bill_id: &str, server: &[ServerLine]) -> bool {
+    /// Are the server's lines of this bill, in its order, other ones than those this PC sent? None: not
+    /// known. No lines: the server does not have the bill, or does not say; and a product without the server's id.
+    pub fn other_lines(&self, bill_id: &str, server: &[ServerLine]) -> Option<bool> {
         let read = || -> rusqlite::Result<Vec<ServerLine>> {
             let mut st = self.conn.prepare_cached("SELECT COALESCE(l.product_sid, p.server_id), l.qty_milli, l.rate FROM bill_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.bill_id = ?1 ORDER BY l.line_no")?;
             let rows = st.query_map([bill_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? * 1_000, r.get::<_, i64>(2)? * 10_000)))?;
             rows.collect()
         };
-        !server.is_empty() && read().is_ok_and(|own| !own.is_empty() && own != server)
+        let own = read().ok().filter(|own| !own.is_empty() && !server.is_empty())?;
+        Some(own != server)
     }
 
     /// Has the server another total or discount (millionths of a rupee) for this bill than this PC? A return

@@ -224,7 +224,12 @@ export function buildClientStatement({ client, includeSettled = false, ...read }
       receiptPaidBySale.set(a.saleId, (receiptPaidBySale.get(a.saleId) || 0) + a.amount);
     }
   }
-  const ownPaid = (saleId, paid) => Math.max(0, paid - (receiptPaidBySale.get(String(saleId)) || 0));
+  // Binary numbers can leave a hair above 0 where receipts paid all of it: that is
+  // no payment. The phone has the same rule (statement_credits.dart ownPaid).
+  const ownPaid = (saleId, paid) => {
+    const own = paid - (receiptPaidBySale.get(String(saleId)) || 0);
+    return own > 0.004 ? own : 0;
+  };
 
   const saleMethodMap = {};
   const salePaidMap = {};

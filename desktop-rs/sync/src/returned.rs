@@ -19,6 +19,28 @@ pub struct Returned {
     pub bill_id: String,
     /// Every return that is not this till's own. None: there is no answer.
     pub others: Option<Elsewhere>,
+    /// Nothing more comes. Until then this is what was said so far.
+    pub ended: bool,
+}
+
+/// What the server said so far. Each part is handed on as it comes: the till waits no longer than the sender
+/// does, and what was said must not be lost in between.
+pub(crate) struct SoFar<'a> {
+    said: RefCell<Elsewhere>,
+    tell: &'a dyn Fn(&Elsewhere),
+}
+
+impl<'a> SoFar<'a> {
+    pub(crate) fn new(tell: &'a dyn Fn(&Elsewhere)) -> Self {
+        SoFar { said: RefCell::default(), tell }
+    }
+    fn add(&self, part: impl FnOnce(&mut Elsewhere)) {
+        part(&mut self.said.borrow_mut());
+        (self.tell)(&self.said.borrow());
+    }
+    pub(crate) fn all(self) -> Elsewhere {
+        self.said.into_inner()
+    }
 }
 
 fn rows(v: Value) -> Result<Vec<Value>, PullError> {
@@ -32,7 +54,8 @@ fn list(ids: &[&str]) -> String {
 }
 
 /// Was the bill edited on the web? Then its lines on the server are not those this PC sent, and a line's
-/// number may be that of another line. None: no answer.
+/// number may be that of another line. None: not known. That is also a list without any line, which this login
+/// may not read: a bill always has some.
 async fn edited(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str) -> Option<bool> {
     let q = format!("sale_items?select=line_no,product_id,quantity,rate,deleted_at&tenant_id=eq.{}&sale_id=in.{}&order=id.asc", enc(tenant), list(&[bill_id]));
     let mut lines = answer(api.get(token, &q).await).and_then(rows).ok()?;
@@ -40,7 +63,7 @@ async fn edited(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id:
     let n = |v: &Value| crate::wire::scaled(v, 6);
     let lines: Option<Vec<ServerLine>> = lines.iter().map(|l| Some((l["product_id"].as_str()?.to_string(), n(&l["quantity"])?, n(&l["rate"])?))).collect();
     // a line without a product or a price is none that this PC sent
-    Some(lines.is_none_or(|l| store.other_lines(bill_id, &l)))
+    lines.map_or(Some(true), |l| store.other_lines(bill_id, &l))
 }
 
 /// Is this value of a bill's `shopId` a customer? Blank and WALKIN are none, as in the web app (dayBookView.js).
@@ -89,49 +112,50 @@ fn lines_edited_in_copy(store: &SqlStore, bill_id: &str) -> bool {
             Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<i64>>(1)?.unwrap_or(0), r.get::<_, Option<i64>>(2)?.unwrap_or(0)))
         })
     });
-    read.is_ok_and(|seen| store.other_lines(bill_id, &seen.with_states().1))
+    read.is_ok_and(|seen| store.other_lines(bill_id, &seen.with_states().1) == Some(true))
 }
 
-/// What came back elsewhere: the money and the goods of every return that is not this till's own.
-async fn back(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str, so_far: &RefCell<Elsewhere>) -> Result<(), PullError> {
+/// What came back elsewhere: the money and the goods of every return that is not this till's own. False: of one
+/// of them the goods are not known, or not all.
+async fn back(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str, so_far: &SoFar<'_>) -> Result<bool, PullError> {
     let q = format!("sales_returns?select=id,total_amount,deleted_at&tenant_id=eq.{}&sale_id=in.{}&order=id.asc", enc(tenant), list(&[bill_id]));
     let found = rows(answer(api.get(token, &q).await)?)?;
     let found: Vec<(&str, i64)> = found.iter().filter_map(|r| Some((r["id"].as_str()?, crate::wire::scaled(&r["total_amount"], 2).unwrap_or(0)))).filter(|(id, _)| !store.own_return(id)).collect();
     if found.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let (others, given): (Vec<&str>, Vec<i64>) = found.into_iter().unzip();
     // known already, whatever becomes of the next read: no more than what is left of the bill's money is paid
-    so_far.borrow_mut().given = given.iter().sum();
-    let q = format!("sales_return_items?select=product_id,quantity,rate,tax_rate,deleted_at&tenant_id=eq.{}&return_id=in.{}&order=id.asc", enc(tenant), list(&others));
+    so_far.add(|e| e.given = given.iter().sum());
+    let q = format!("sales_return_items?select=return_id,product_id,quantity,rate,tax_rate,deleted_at&tenant_id=eq.{}&return_id=in.{}&order=id.asc", enc(tenant), list(&others));
     let lines = rows(answer(api.get(token, &q).await)?)?;
-    let goods = lines.iter().filter_map(|l| {
+    let goods: Vec<Back> = lines.iter().filter_map(|l| {
         let n = |k: &str, places| crate::wire::scaled(&l[k], places);
         Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6).unwrap_or(0), tax_bp: n("tax_rate", 2).unwrap_or(0) })
-    });
-    so_far.borrow_mut().goods = goods.collect();
-    Ok(())
+    }).collect();
+    let all = goods.len() == lines.len() && others.iter().all(|id| lines.iter().any(|l| l["return_id"] == *id));
+    so_far.add(|e| e.goods = goods);
+    Ok(all)
 }
 
 /// Asks for all of it at once. Each answer goes into `so_far` as it comes, so what is there counts when the
 /// time is over or one read fails. When the bill itself is another one there, the rest is not waited for.
 /// Also looks whether the server settles roundings with the last return of a bill, and keeps that.
-pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, bill_id: &str, so_far: &RefCell<Elsewhere>) -> Result<(), PullError> {
+pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, bill_id: &str, so_far: &SoFar<'_>) -> Result<(), PullError> {
     let q = format!("sales?select=gst_mode&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
     let open = Cell::new(3);
     let said = || {
         open.set(open.get() - 1);
-        so_far.borrow_mut().checked = open.get() == 0;
+        so_far.add(|e| e.checked = open.get() == 0);
     };
     let all = {
         let store = &*store;
         let bill = async {
             if let Some(b) = head(api, token, store, tenant, bill_id).await {
-                {
-                    let mut e = so_far.borrow_mut();
+                so_far.add(|e| {
                     (e.voided, e.named) = (b.voided, b.named);
                     e.edited |= b.edited;
-                }
+                });
                 said();
                 if b.other_bill() {
                     return Err(());
@@ -141,14 +165,14 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
         };
         let lines = async {
             if let Some(other) = edited(api, token, store, tenant, bill_id).await {
-                so_far.borrow_mut().edited |= other;
+                so_far.add(|e| e.edited |= other);
                 said();
             }
             Ok(())
         };
         let back = async {
             let got = back(api, token, store, tenant, bill_id, so_far).await;
-            if got.is_ok() {
+            if matches!(got, Ok(true)) {
                 said();
             }
             Ok(got)
@@ -167,5 +191,5 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
     if let Some(v) = closes.filter(|v| store.setting(SERVER_CLOSES).unwrap_or_default() != **v) {
         store.set_setting(SERVER_CLOSES, v).map_err(|e| PullError::Other(format!("the data file on this PC: {e:?}")))?;
     }
-    back
+    back.map(|_| ())
 }

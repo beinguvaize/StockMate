@@ -581,6 +581,45 @@ describe('a collection is one receipt (allocated_to)', () => {
   });
 });
 
+describe('a counter bill paid whole by later receipts', () => {
+  // 150.4 - (100.1 + 50.3) leaves 0.00000000000003 in binary numbers.
+  const C = 'CLI-H';
+  const bill = (paid) => ({ id: 'SAL-H1', shopId: C, date: '2026-12-01', created_at: '2026-12-01T10:00:00Z', totalAmount: 150.4, paidAmount: paid, paymentMethod: 'UPI', paymentStatus: paid === 150.4 ? 'PAID' : 'PARTIAL', items: [] });
+  const invoice = (paid) => ({ id: 'INV-H1', client_id: C, sale_id: 'SAL-H1', invoice_number: '9', invoice_date: '2026-12-01', created_at: '2026-12-01T10:00:00Z', grand_total: 150.4, paid_amount: paid, payment_status: paid === 150.4 ? 'PAID' : 'PARTIAL', items: [] });
+  const receipt = (id, amount) => ({ id, client_id: C, date: '2026-12-02', created_at: '2026-12-02T10:00:00Z', amount, payment_method: 'CASH', notes: null, allocated_to: [{ sale_id: 'SAL-H1', amount }] });
+  const rowsOf = ({ invoiced, paid = 150.4, receipts = [receipt('P1', 100.1), receipt('P2', 50.3)], saleReceipts }) => buildClientStatement({
+    client: { id: C }, sales: [bill(paid)], invoices: invoiced ? [invoice(paid)] : [], paymentHistory: receipts, saleReceipts, includeSettled: true,
+  });
+  const sum = (rows, k) => Math.round(rows.reduce((t, r) => t + r[k], 0) * 100) / 100;
+
+  describe.each([['with an invoice', true], ['without one', false]])('%s', (_what, invoiced) => {
+    it('has the receipts as its payments and no payment of 0; it closes at 0', () => {
+      const rows = rowsOf({ invoiced });
+      expect(rows.filter((r) => r.type === 'PAYMENT').map((r) => [r.id, r.credit])).toEqual([['P1', 100.1], ['P2', 50.3]]);
+      expect([sum(rows, 'debit'), sum(rows, 'credit')]).toEqual([150.4, 150.4]);
+      expect(closingBalance(rows)).toBeCloseTo(0, 6);
+    });
+
+    it('a payment in the cash book that was taken back is not listed either', () => {
+      const book = [{ id: 1, amount: 150.4, date: '2026-12-01' }, { id: 2, amount: -150.4, date: '2026-12-02' }].map((r) => ({ ref_type: 'SALE', ref_id: 'SAL-H1', ...r }));
+      const rows = rowsOf({ invoiced, saleReceipts: book });
+      expect(rows.filter((r) => r.type === 'PAYMENT').map((r) => r.id)).toEqual(['P1', 'P2']);
+      expect(closingBalance(rows)).toBeCloseTo(0, 6);
+    });
+
+    it('one paisa paid at the counter still shows', () => {
+      const own = rowsOf({ invoiced, receipts: [receipt('P1', 100.1), receipt('P2', 50.29)] }).filter((r) => r.type === 'PAYMENT' && !/^P/.test(r.id));
+      expect(own.map((r) => Math.round(r.credit * 100))).toEqual([1]);
+    });
+
+    it('what it still owes stays owed', () => {
+      const rows = rowsOf({ invoiced, paid: 100.1, receipts: [receipt('P1', 100.1)] });
+      expect(rows.filter((r) => r.type === 'PAYMENT').map((r) => r.id)).toEqual(['P1']);
+      expect(closingBalance(rows)).toBeCloseTo(50.3, 6);
+    });
+  });
+});
+
 describe('entries of one day', () => {
   describe('a bill made offline on the phone in the morning, sent after a noon bill', () => {
     const D = '2026-12-25';

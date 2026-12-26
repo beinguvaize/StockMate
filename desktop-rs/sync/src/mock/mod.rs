@@ -219,6 +219,9 @@ pub struct State {
     /// The server does not have 20270253 yet: a return is booked at its own figure, also when the bill has less
     /// left. With the step it is held to what is left, and never refused for it.
     pub no_limit_on_returns: bool,
+    /// The server has 20270291, and what customers owe before a return. Money paid to a named customer is at most
+    /// the credit they hold after the return: for more the whole return is refused, also with 20270253.
+    pub pays_back: Option<HashMap<String, i64>>,
     /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
     /// connection ends; 1: none, and it stays open.
     pub way_answer: Option<(u16, String)>,
@@ -872,6 +875,14 @@ impl State {
         let goods = refund;
         if !self.no_limit_on_returns {
             refund = refund.min(rest);
+        }
+        let named = self.tables.get("sales").into_iter().flatten().find(|x| x["id"] == sid.as_str()).and_then(|x| x["shopId"].as_str());
+        if let (Some(owes), Some(client), Some("CASH" | "UPI" | "CARD")) = (&self.pays_back, named, r["refund_method"].as_str()) {
+            let credit = (refund - owes.get(client).copied().unwrap_or(0)).max(0);
+            if refund > credit {
+                let words = format!("Only Rs {} can be paid back: that is the credit this customer holds.", crate::wire::money(credit));
+                return self.refuse("return", &rid, "REFUND_OVER_CREDIT", &words);
+            }
         }
         if goods - refund > 100 {
             self.refund_cuts.push(format!("{}: goods {} booked {}", s.bill_no, crate::wire::money(goods), crate::wire::money(refund)));

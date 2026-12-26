@@ -19,7 +19,8 @@ import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../..
 import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import { useLeaveGuard } from '../../../lib/useLeaveGuard';
 import { isCreditType } from '../../../lib/bills';
-import { billMoney, billPayloads, unplacedPayment } from '../lib/saveBill';
+import { isElectron } from '../../../lib/offline/hookAdapter';
+import { billMoney, billPayloads, restOfPaidNow } from '../lib/saveBill';
 import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
   previewStockLine, billTotalLabel,
@@ -582,10 +583,12 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     const fresh = billPayloads({ header, kept: before, newId: () => '', items: rest.map((_, i) => ({ total_amount: toSend.lines[i].params.p_total_amount })) });
     const now = billMoney([...kept.values()].filter(k => k.state === 'saved').map(k => k.payload));
     const after = billMoney([...before, ...fresh]);
-    const record = Math.round(unplacedPayment([...before, ...fresh], header).reduce((s, x) => s + x.amount, 0) * 100) / 100;
+    // An item that is sent only now may still end up waiting here: the page says so after the press.
+    const { amount, recorded } = restOfPaidNow([...before, ...fresh], header, { waited: [...kept.values()].some(k => k.queued), desktop: isElectron() });
+    const record = recorded ? amount : 0;
     const paid = Math.round((after.paid + record) * 100) / 100;
     return {
-      now, record, total: after.total, paid, owed: Math.round((after.total - paid) * 100) / 100,
+      now, record, notRecorded: recorded ? 0 : amount, total: after.total, paid, owed: Math.round((after.total - paid) * 100) / 100,
       unsure: before.length - [...kept.values()].filter(k => k.state === 'saved').length,
       // Less paid than the cash items left cost: all of them go as credit, and
       // the server keeps cash and credit items on separate bills.
@@ -946,7 +949,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               {(left > 0 || parts.record > 0) && <MoneyRows testId="after-save" title="After you press the button" {...parts} />}
               {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
               {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
-              {!parts.tooLow && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
+              {!parts.tooLow && !parts.notRecorded && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
+              {parts.notRecorded > 0 && <p data-testid="not-recorded" className={`${sub} font-semibold !text-amber-text`}>{inr(parts.notRecorded)} of "Paid now" will not be recorded: an item of this bill was kept on this computer. When the bill is on the server, open it and record the payment there.</p>}
               {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved {parts.apart.joins ? 'on the credit bill' : 'as a separate credit bill'}: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}{parts.apart.owed > 0 && `, owed ${inr(parts.apart.owed)}`}.</p>}
             </div>
           )}
@@ -984,6 +988,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             idleLabel={begun
               ? (left ? `Save again · ${left} item${left !== 1 ? 's' : ''} left`
                 : parts.record > 0 ? `Record ${inr(parts.record)} paid and close`
+                : parts.notRecorded > 0 ? `Close. ${inr(parts.notRecorded)} paid not recorded`
                   : pricesWait ? 'Set the new selling prices and close' : 'Close. Every item is saved')
               : `Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ${billTotalLabel(grandTotal)}` : ''}`}
             disabled={loading || !!roundOffMsg || !!parts?.tooLow || !header.supplier_id || lines.every(l => !l.linked_product_id)}

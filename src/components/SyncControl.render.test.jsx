@@ -95,6 +95,14 @@ describe('SyncControl: word and colour per state', () => {
     expect(buttonClass(html)).toContain('bg-amber-soft');
     expect(html).toContain('rounded-pill bg-amber"');
   });
+  it('a bill queued a moment ago: still Synced; the menu counts it', () => {
+    state.offline = offline({ pendingCount: 2, sendingSoonCount: 2 });
+    const html = render({ defaultOpen: true });
+    expect([label(html), tone(html)]).toEqual(['Synced', 'quiet']);
+    expect(text(html)).toContain('Waiting to send 2');
+    state.offline = offline({ pendingCount: 3, sendingSoonCount: 2 });
+    expect(label(render())).toBe('3 to send');
+  });
   it('Offline: grey', () => {
     state.offline = offline({ online: false });
     const html = render();

@@ -113,8 +113,28 @@ describe('returns and money paid back', () => {
     const lines = asked.csv.split('\n').map((l) => l.slice(1, -1).split('","'));
     expect(lines[0]).toEqual(['Date', 'Type', 'Reference', 'Debit', 'Credit', 'Balance']);
     expect(lines.slice(1).map((l) => [l[1], l[3], l[4], l[5]])).toEqual([
-      ['Invoice', '1000', '', '1000'], ['Payment', '', '1000', '0'], ['Return', '', '300', '-300'], ['Paid back', '100', '', '-200'],
+      ['Invoice', '1000.00', '', '1000.00'], ['Payment', '', '1000.00', '0.00'], ['Return', '', '300.00', '-300.00'], ['Paid back', '100.00', '', '-200.00'],
     ]);
+  });
+
+  it('every amount in the CSV has two places, however the numbers add up', async () => {
+    const bill = (id, total) => ({ id, shopId: 'C06', date: '2026-12-01', created_at: '2026-12-01T10:00:00Z', totalAmount: total, paidAmount: total, paymentMethod: 'CASH', paymentStatus: 'PAID', status: 'COMPLETED' });
+    const on = (id, sale_id, amount) => ({ id, client_id: 'C06', date: '2026-12-02', created_at: '2026-12-02T10:00:00Z', amount, payment_method: 'CASH', notes: null, allocated_to: [{ sale_id, amount }] });
+    // 100.1 - 70.1 is 29.999999999999986 in binary numbers, and 150.4 - 100.1 - 50.3 is a hair, not 0.
+    asked.of = { sales: [bill('S-a', 100.1), bill('S-b', 150.4)], invoices: [], sales_returns: [], client_refunds: [], client_payments: [on('P1', 'S-a', 70.1), on('P2', 'S-b', 100.1), on('P3', 'S-b', 50.3)] };
+    try {
+      const shown = await open('C06', DEC);
+      vi.stubGlobal('Blob', class { constructor(parts) { asked.csv = parts.join(''); } });
+      vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL() {} });
+      const make = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation((t) => Object.assign(make(t), { click() {} }));
+      await shown.click('Export CSV');
+      const lines = asked.csv.split('\n').slice(1).map((l) => l.slice(1, -1).split('","'));
+      expect(lines.map((l) => l.slice(3))).toEqual([
+        ['100.10', '', '100.10'], ['', '30.00', '70.10'], ['150.40', '', '220.50'],
+        ['', '70.10', '150.40'], ['', '100.10', '50.30'], ['', '50.30', '0.00'],
+      ]);
+    } finally { asked.of = null; }
   });
 });
 

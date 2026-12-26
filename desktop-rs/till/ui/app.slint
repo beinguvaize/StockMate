@@ -96,6 +96,9 @@ export component TillWindow inherits Window {
         capture-key-pressed(e) => {
             // first start: a key held a moment too long must not go past the next page as well
             if (S.setup != 0 && e.repeat && e.text != Key.Backspace && e.text != Key.UpArrow && e.text != Key.DownArrow) { return accept; }
+            // a return: Enter held a moment too long must not open the question, answer
+            // it, and close the page that says what to give
+            if (e.repeat && e.text == Key.Return && (S.dialog == 9 || S.dialog == 12 || S.dialog == 13)) { return accept; }
             // paying: PgUp / PgDn scroll the locked bill (the view only)
             if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {
                 if (e.text == Key.PageUp) { billing.page(-1); return accept; }

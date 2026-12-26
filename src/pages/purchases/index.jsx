@@ -22,7 +22,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { arrivedLines, billPayloads, joinBill, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, restOfPaidNow, saveLine } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -351,11 +351,10 @@ const PurchasesPage = () => {
     }
     // A bill saved in parts: "Paid now" is settled once, against what was
     // really booked, when every line is in. On the server, as Edit bill does it.
-    const slices = failed === 0 && kept.length
-      ? unplacedPayment([...savedBefore, ...results.map((r) => r.payload)], header) : [];
-    if (slices.length) {
-      const amount = Math.round(slices.reduce((t, x) => t + x.amount, 0) * 100) / 100;
-      if ((waiting.length || results.some((r) => r.queued)) && !isElectron()) {
+    const { slices, amount, recorded } = restOfPaidNow([...savedBefore, ...results.map((r) => r.payload)], header,
+      { waited: waiting.length > 0 || results.some((r) => r.queued), desktop: isElectron() });
+    if (failed === 0 && kept.length && slices.length) {
+      if (!recorded) {
         addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
       } else {
         let done = 0;
