@@ -79,3 +79,24 @@ it('"Change", then another: nothing is asked in between', async () => {
   expect(srv.asked.sort()).toEqual(OF_ONE.map((t) => [t, 'C2']));
   expect(dom.container.textContent).toContain('No data for selected period');
 });
+
+it('"Change", then refreshed: the customers only; the same customer again is read anew', async () => {
+  const { ReportRefresh } = await import('./reportRefresh');
+  const { default: Report } = await import('./ClientStatementReport');
+  const readers = new Map();
+  const group = { join: (k, read) => { readers.set(k, read); return () => readers.delete(k); }, alone() {}, setFailed() {} };
+  // As RefreshTogether does after "Sync now".
+  const syncNow = () => act(async () => { (await Promise.all([...readers.values()].map((r) => r()))).forEach((show) => show?.()); });
+  await act(async () => root.render(<ReportRefresh.Provider value={group}><Report /></ReportRefresh.Provider>));
+  await click('First');
+  srv.asked = []; await syncNow();
+  expect(srv.asked.sort()).toEqual([...OF_ONE, 'clients'].sort().map((t) => [t, t === 'clients' ? null : 'C1']));
+  await click('Change');
+  srv.asked = []; await syncNow();
+  expect(srv.asked).toEqual([['clients', null]]);
+  srv.asked = []; await act(async () => { await refreshAll(); });
+  expect(srv.asked).toEqual([['clients', null]]);
+  srv.asked = []; await click('First');
+  expect(srv.asked.sort()).toEqual(OF_ONE.map((t) => [t, 'C1']));
+  expect(dom.container.textContent).toMatch(/Closing Balance₹500\.00 Dr/);
+});
