@@ -56,7 +56,7 @@ describe('payPurchase: a refusal is looked up once', () => {
   it.each([['the id is taken', TAKEN], ['the bill owes less', OWES_LESS]])('%s, by our own payment: it is recorded', async (_n, error) => {
     const before = server.reads;
     const res = await pay(error, found());
-    expect(res).toEqual({ success: true, id: server.sent[0][1].p_id });
+    expect(res).toEqual({ success: true, id: server.sent[0][1].p_id, found: true });
     expect(server.lookups).toEqual([res.id]);
     expect(server.sent).toHaveLength(1);
     expect(server.reads).toBeGreaterThan(before);   // the list shows the payment
