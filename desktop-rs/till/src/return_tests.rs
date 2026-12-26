@@ -881,3 +881,99 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
         h.stop();
     }
 }
+
+/// The web edited the walk-in bill to less money received. The till does not hear of that yet and pays 118.00; the
+/// server books no more than was paid.
+#[test]
+fn a_return_on_a_bill_with_less_money_received_is_booked_with_that() {
+    for (paid, status, booked, cut) in [("60.00", "PARTIAL", 6_000, 1), ("0", "UNPAID", 0, 1), ("354.00", "PAID", 11_800, 0)] {
+        let shop = Shop::new(&format!("less-{status}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap();
+            (row["paidAmount"], row["paymentStatus"]) = (json!(paid), json!(status));
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("1".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let id = t.last_return.clone().expect("a return").id;
+        h.wake();
+        assert_eq!(shop.booked(), (1, 0), "{status}");
+        shop.m.with(|s| assert_eq!((s.refunds[&id], s.refund_cuts.len(), s.refusals.len()), (booked, cut, 0), "{status}: {:?}", s.refund_cuts));
+        h.stop();
+    }
+}
+
+/// Never refused for the money has one exception: the bill got a customer on the web who owes, the till did not hear
+/// of it and paid cash. With 20270291 that return is refused whole, and the drawer is short of it.
+#[test]
+fn cash_paid_to_a_customer_who_owes_is_refused_whole() {
+    for (owes, refused) in [(0, false), (35_400, true)] {
+        let shop = Shop::new(&format!("owes-{owes}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()["shopId"] = json!("client-1");
+            s.pays_back = Some([("client-1".to_string(), owes)].into());
+            s.broken = Some("sales");
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("3".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let paid = t.last_return.clone().expect("a return");
+        assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{owes}");
+        h.wake();
+        shop.booked();
+        shop.m.with(|s| {
+            let said: Vec<_> = s.refusals.iter().map(|r| (r.1.as_str(), r.2.as_str())).collect();
+            assert_eq!(said, if refused { vec![(paid.id.as_str(), "REFUND_OVER_CREDIT")] } else { vec![] }, "{owes}");
+            assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), if refused { 0 } else { 3 * MILLI }, "{owes}: the goods");
+            assert_eq!(s.refunds.get(&paid.id).copied(), (!refused).then_some(35_400), "{owes}");
+        });
+        h.stop();
+    }
+}
+
+/// The till has paid when the server answers, so its return is booked and not refused for the money: with
+/// what the bill has left when that is less, down to nothing. The goods are back either way.
+#[test]
+fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
+    // given back on the web before, what the server books of the 354.00, and whether the owner is told of a cut
+    for (web, booked, cut) in [("0.60", 35_340, false), ("1.00", 35_300, false), ("1.01", 35_299, true), ("300.00", 5_400, true), ("354.00", 0, true)] {
+        let shop = Shop::new(&format!("cut-{web}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            s.table_mut("sales_returns").push(json!({"id": "web-1", "tenant_id": crate::mock::TENANT, "sale_id": bill, "total_amount": web, "deleted_at": null}));
+            // the till does not hear of it
+            s.broken = Some("sales_returns");
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("3".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let paid = t.last_return.clone().expect("a return");
+        assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{web}");
+        h.wake();
+        // `booked`: nothing waits and nothing was refused
+        assert_eq!(shop.booked(), (1, 0), "{web}");
+        shop.m.with(|s| {
+            assert_eq!((s.refunds[&paid.id], s.refunds.len(), s.refusals.len()), (booked, 1, 0), "{web}");
+            assert_eq!((s.refund_differs.len(), s.refund_cuts.len()), (1, cut as usize), "{web}: {:?} {:?}", s.refund_differs, s.refund_cuts);
+            assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), 3 * MILLI, "{web}: the goods");
+        });
+        h.stop();
+    }
+}
