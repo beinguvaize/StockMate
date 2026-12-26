@@ -98,6 +98,10 @@ export async function handle(req, deps) {
       // True only when a line would genuinely be paid twice. When earlier pay
       // has simply been taken off the amounts, there is nothing to agree to.
       must_confirm_already_paid: needsOverlapConfirmation(run.items, overlapping),
+      // Every live run these figures took into account. The apps send it back
+      // with the save; process_payroll_run (20270224) refuses only a run saved
+      // since, which these figures could not have netted off.
+      seen_run_ids: records.map((r) => String(r.id)),
     });
   } catch (e) {
     console.error("payroll-run read failed:", e);
