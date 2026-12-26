@@ -6,7 +6,7 @@ import { newSupplierPaymentId, paidOf } from '../lib/bills';
 import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, notesOf, onNote } from '../lib/billPaymentNotes';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../lib/paymentOnTheWay';
 import { formatCurrency } from '../lib/utils';
-import { paymentThere } from '../pages/purchases/lib/saveBill';
+import { paymentThere } from '../lib/supplierPaymentLookup';
 import { fmtDate } from '../pages/purchases/lib/register';
 import { voucherNo } from '../pages/purchases/lib/voucher';
 
@@ -83,14 +83,15 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     try { res = await payPurchase({ ...p, paymentId: id }) || {}; } catch (error) { res = { error }; }
     sending.current.delete(id);
     if (!res.error) {
+      if (!res.found) {
+        dropNote(tenantId, id);
+        return res;
+      }
+      markNote(tenantId, id, 'lost');   // refused, but looked up and there (payPurchase): gone once the list shows it
+    } else if (res.held) {   // stopped before it was sent
       dropNote(tenantId, id);
       return res;
-    }
-    if (res.held) {   // stopped before it was sent
-      dropNote(tenantId, id);
-      return res;
-    }
-    markNote(tenantId, id, mayHaveCommitted(res.error) ? 'lost' : 'refused');
+    } else markNote(tenantId, id, mayHaveCommitted(res.error) ? 'lost' : 'refused');
     wait.current.add(p.purchaseId);
     start();
     return res;

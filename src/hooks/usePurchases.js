@@ -5,6 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
+import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
@@ -556,7 +557,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       }
     }
     const { error } = await restRpc('settle_purchase_payment', params);
-    if (error) return { error, id };
+    if (error) {
+      // A caller with its own id sends it again and looks it up itself (payRest).
+      const there = attemptId ? { error } : await lookUpFailedPayment(error, { client: supabase, id, purchaseId });
+      if (there.error) return { error: there.error, id };
+      await fetchPurchases();
+      return { success: true, id, found: true };   // not a plain yes: the Purchases page makes sure the list shows it
+    }
     await fetchPurchases();
     return { success: true, id };
   };
