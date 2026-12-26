@@ -337,3 +337,29 @@ describe.each(MODES)('the page shows another supplier while an earlier payment i
     expect(box()).toBeFalsy();
   });
 });
+
+describe.each(MODES)('a bill line and another supplier with the very same id, %s', (_m, local) => {
+  // N-9 is a bill of "Supplier"; its line's id is the id of the supplier "Other".
+  beforeEach(() => { S.local = local; Object.assign(S.bills[1], { id: 'sup2', bill_id: 'sup2' }); });
+  const notes = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k) => k.startsWith('sm:bill-payment:')).map((k) => JSON.parse(localStorage.getItem(k)));
+  const payLine = async (v) => { await act(async () => S.register.onPay(S.register.bills.find((b) => b.bill_no === 'N-9'))); await type(v); await press(/^Record/); await wait(120); };
+  const payOther = async (v) => { await act(async () => S.list.onPay(S.list.rows.find((r) => r.id === 'sup2'))); await type(v); await press(PAY); await wait(120); };
+
+  it('a lost payment on the line says nothing about the supplier, whose payment goes at once', async () => {
+    await show('purchases'); S.fault = 'late'; await payLine('200'); await leave(); S.fault = null;
+    expect(notes()).toEqual([expect.objectContaining({ line: 'sup2', amount: 200 })]); expect(notes()[0]).not.toHaveProperty('supplier');
+    await show('list'); const before = globalThis.confirm.mock.calls.length; await payOther('200');
+    expect(globalThis.confirm.mock.calls).toHaveLength(before);
+    expect(S.sent.map((p) => [p.p_supplier_id, p.p_purchase_id])).toEqual([['sup', 'sup2'], ['sup2', undefined]]);
+    expect(notes()).toEqual([expect.objectContaining({ line: 'sup2' })]);
+  });
+
+  it('a lost payment to the supplier says nothing about the line, which can be paid', async () => {
+    await show('list'); S.fault = 'late'; await payOther('200'); await leave(); S.fault = null;
+    expect(notes()).toEqual([expect.objectContaining({ supplier: 'sup2', amount: 200 })]); expect(notes()[0]).not.toHaveProperty('line');
+    await show('purchases'); await payLine('200');
+    expect([asked(SAME), asked(BOTH)]).toEqual([0, 0]);
+    expect(S.sent.map((p) => [p.p_supplier_id, p.p_purchase_id])).toEqual([['sup2', undefined], ['sup', 'sup2']]);
+    expect(notes()).toEqual([expect.objectContaining({ supplier: 'sup2' })]);
+  });
+});

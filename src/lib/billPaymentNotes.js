@@ -5,7 +5,8 @@
  * Kept on the device, one entry per shop and payment, and written BEFORE the
  * payment is sent: a reload, another tab, or the page opened again still knows of
  * it. Holds the payment's id, the bill line's id or, for a whole supplier, the supplier's id,
- * the amount, the time and a state; no names. lib/unsurePayments does the same for client payments.
+ * the amount, the time and a state; no names. Which of the two it is, is the field that holds it
+ * (`line` or `supplier`, never both). lib/unsurePayments does the same for client payments.
  *
  * Unlike those, these stay when someone signs out: a shop computer is shared, and the
  * next person at it must find the payment held too. Another shop never reads them, and
@@ -67,7 +68,7 @@ export function notesOf(tenantId) {
       let note = null;
       try { note = JSON.parse(window.localStorage.getItem(key)); } catch { /* not ours to read: dropped below */ }
       // A payment that was looked for and not there does not arrive a day later.
-      if (!note?.id || !(note.line || note.supplier) || ageOf(note) > KEEP_MS || (note.state === 'missing' && isOldNote(note))) window.localStorage.removeItem(key);
+      if (!note?.id || !note.line === !note.supplier || ageOf(note) > KEEP_MS || (note.state === 'missing' && isOldNote(note))) window.localStorage.removeItem(key);
       else if (!found.has(key)) found.set(key, note);
     }
   } catch (err) { console.error('[payments] could not read the bill payments without an answer:', err); }

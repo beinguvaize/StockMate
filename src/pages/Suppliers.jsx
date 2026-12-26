@@ -80,6 +80,8 @@ export default function Suppliers() {
     onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
   });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
+  // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
+  const openPay = (r) => setPaying((now) => now || r);
 
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
@@ -93,7 +95,7 @@ export default function Suppliers() {
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
-        onPay={(r) => setPaying(r)}
+        onPay={openPay}
         onLedger={ledger}
         onNewBill={newBill}
         onEdit={(r) => setForm({ supplier: r })}
@@ -103,7 +105,7 @@ export default function Suppliers() {
 
       <SupplierPanel row={panelRow} cur={cur} onClose={() => setPanelId(null)}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
-        onPay={() => setPaying(panelRow)}
+        onPay={() => openPay(panelRow)}
         onLedger={() => ledger(panelRow)}
         onNewBill={newBill}
         onEdit={() => { setPanelId(null); setForm({ supplier: panelRow }); }}

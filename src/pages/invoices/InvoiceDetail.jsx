@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, BellRing, Share2, Printer, ChevronDown, CheckCircle2, ReceiptText, FileText, Wallet, Copy,
@@ -8,6 +8,7 @@ import { useNotifications } from '../../context/NotificationContext';
 import { useSales } from '../../hooks/useSales';
 import { usePeople } from '../../hooks/usePeople';
 import { supabase } from '../../lib/supabase';
+import { classifyWrite } from '../../lib/serverReach';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { formatCurrency, formatDate, todayISOInAppTZ } from '../../lib/utils';
 import { documentRules } from '../../lib/gstDocument';
@@ -63,6 +64,19 @@ const InvoiceDetail = () => {
   const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients = [], users: staff = [] } = usePeople(currentTenantId);
   const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
+
+  const here = useRef(true);                         // false once this invoice's page is left
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  // An answer that comes after the page was left is said as a notice, with the client and the number.
+  const record = async (of, amt) => {
+    const res = await actions.recordPayment(of, amt);
+    if (res?.error && !here.current) {
+      const f = classifyWrite(res.error, { noun: 'payment' });
+      addNotification(`Payment of ${formatCurrency(amt)} from ${client?.name || 'the client'} on ${of.invoice_number || 'an invoice'}: ${f.title}. ${f.maySaved
+        ? `It may have been saved: check the invoice before recording it again. (${f.detail})` : f.detail}`, 'error', 0);
+    }
+    return res;
+  };
 
   const refused = useRefusedPayments(currentTenantId);
 
@@ -141,9 +155,9 @@ const InvoiceDetail = () => {
   const quickAmount = quick === 'full' ? String(out) : other;
   const cardCheck = paymentCheck(inv, quickAmount);
   const submitCard = async () => {
-    if (!cardCheck.ok || cardBusy) return;
+    if (!cardCheck.ok || cardBusy || payOpen) return;
     setCardBusy(true); setCardErr(null);
-    const res = await actions.recordPayment(inv, cardCheck.amount);
+    const res = await record(inv, cardCheck.amount);
     setCardBusy(false);
     if (res?.error) { setCardErr(res.error); return; }
     setOther(''); setQuick('full');
@@ -190,7 +204,7 @@ const InvoiceDetail = () => {
             </RowMenu>
           </div>}
           <Button variant="secondary" onClick={duplicate}><Copy /> Duplicate</Button>
-          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)}>Record payment</Button>}
+          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)} disabled={cardBusy}>Record payment</Button>}
         </div>
       </div>
 
@@ -375,7 +389,7 @@ const InvoiceDetail = () => {
 
       {payOpen && (
         <RecordPaymentDialog invoice={inv} clientName={client?.name} onClose={() => setPayOpen(false)}
-          onRecord={(amt) => actions.recordPayment(inv, amt)}
+          onRecord={(amt) => record(inv, amt)}
           onReread={() => { refetch?.(); setPayOpen(false); }} />
       )}
       {ewayOpen && (
@@ -422,4 +436,8 @@ const StatusRow = ({ label, value, sub, action }) => (
   </div>
 );
 
-export default InvoiceDetail;
+/** Another invoice in the address is another page: what was typed belongs to the invoice it was for. */
+export default function InvoiceDetailPage() {
+  const { invoiceId } = useParams();
+  return <InvoiceDetail key={invoiceId} />;
+}

@@ -22,6 +22,8 @@ export default function RecordPaymentDialog({ invoice, clientName, onClose, onRe
   const total = Number(invoice.grand_total) || 0;
   const paid = Number(invoice.paid_amount) || 0;
 
+  // Not closed before the answer: opened again, it would take a second payment on the old figures.
+  const close = () => { if (!busy) onClose(); };
   const submit = async (e) => {
     e?.preventDefault?.();
     if (!check.ok || busy) return;
@@ -34,11 +36,11 @@ export default function RecordPaymentDialog({ invoice, clientName, onClose, onRe
   };
 
   return (
-    <Dialog open onClose={onClose} width={440} title="Record payment"
+    <Dialog open onClose={close} width={440} title="Record payment"
       subtitle={`${invoice.invoice_number ? invoice.invoice_number : 'Invoice'} · ${clientName || 'Walk-in'}`}
       footer={(
         <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="secondary" onClick={close} disabled={busy}>Cancel</Button>
           <Button onClick={submit} disabled={!check.ok || busy}>
             {busy ? 'Saving…' : check.ok ? `Record ${formatCurrency(check.amount)}` : 'Record payment'}
           </Button>
