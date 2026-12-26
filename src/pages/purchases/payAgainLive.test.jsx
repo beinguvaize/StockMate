@@ -358,16 +358,12 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect([S.sent.length, money(), notes()]).toEqual([1, 200, []]);
   });
 
-  it('Purchases is left while a payment is on its way, and opened again: the same bill is asked about, and "yes" sends the same id', async () => {
-    let answer; S.slow = new Promise((r) => { answer = r; });
-    await open(); await act(async () => props(box()).onChange({ target: { value: '200' } }));
-    act(() => { props(button('Record payment')).onClick(); }); await wait();
-    expect(S.sent).toHaveLength(1); S.slow = null;
-    await leave(); await show();
+  it('reloaded before the answer, and the payment is not there yet: asked about, and "yes" sends the same id', async () => {
+    await leave(); put('t1', lost({ at: Date.now(), state: 'sent' })); await show();
     await pay('200'); await wait(150);
     expect(globalThis.confirm.mock.calls.filter(([t]) => /still arrive/.test(t))).toHaveLength(1);
-    expect(S.sent).toHaveLength(2); expect(S.sent[1].p_id).toBe(S.sent[0].p_id);
-    answer(); await wait(100);
+    expect(S.sent.map((p) => p.p_id)).toEqual(['SUPP-OTHER']);
+    expect(settle(S.sent[0])?.code).toBe('23505');   // the one from before the reload arrives after all
     expect(money()).toBe(200);
   });
 
@@ -482,12 +478,12 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(notes()).toEqual([]);
   });
 
-  it('the earlier one arrives while the question is open: recorded, never "not saved", and once', async () => {
+  it('the earlier one arrives while the question is open: seen before anything is sent, and said', async () => {
     globalThis.confirm.mockImplementation((t) => { if (SAME.test(t)) S.arrive(); return true; });
     await pay('200'); await wait(200);
-    expect(ids()[1]).toBe(ids()[0]);
+    expect(ids()).toHaveLength(1);
     expect(money()).toBe(200);
-    expect(said(/^Payment of ₹200\.00 recorded/)).toHaveLength(1);
+    expect(said(/^Nothing was sent: ₹200\.00 is paid here now/)).toHaveLength(1);
     expect(said(/not saved|not recorded|duplicate key/i)).toEqual([]);
     expect(bill().paid).toBe(200);
   });
