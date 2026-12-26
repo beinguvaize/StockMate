@@ -630,8 +630,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 13th after the last one
-        let steps = if i % 13 == 12 { usize::MAX - 1 } else { i % 13 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 19th after the last one
+        let steps = if i % 19 == 18 { usize::MAX - 1 } else { i % 19 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
@@ -659,7 +659,7 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         assert!(after.len() >= 3);
     }
     println!("{kills} kills, after step: {hit:?}; {parts} times a .part was left");
-    for step in ["Copying", "Copied", "Flushed", "Checked", "Renamed", "Looking", "Removing"] {
+    for step in ["Forcing", "Copying", "Copied", "Flushed", "Checked", "Renamed", "Looking", "Removing"] {
         assert!(hit.get(step).is_some_and(|n| *n > kills / 20), "{step}: {hit:?}");
     }
     assert!(parts > 0);
@@ -668,6 +668,81 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
     made(p.back_up(day(0)));
     // it clears up what the kills left
     assert!(p.names().len() == 3 && p.names().iter().all(|n| n.ends_with(".db")), "{:?}", p.names());
+}
+
+/// A save that comes while the disk is told to write must wait for no more than a small piece of the copy.
+#[test]
+fn a_copy_is_forced_to_the_disk_in_small_pieces() {
+    let (p, s) = place("pieces");
+    drop(s);
+    fatten(&p, 12);
+    // how much of the new file is not on the disk yet when a flush begins
+    let (there, most, flushes) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let part = || std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "part")).unwrap();
+    let at = |step| {
+        if matches!(step, Step::Forcing | Step::Copied) {
+            let len = std::fs::metadata(part()).unwrap().len();
+            most.set(most.get().max(len - there.replace(len)));
+            flushes.set(flushes.get() + 1);
+        }
+    };
+    let (file, ..) = made(p.with(&at, None));
+    let len = std::fs::metadata(&file).unwrap().len();
+    assert!(len > 12_000_000 && there.get() == len, "{len}, seen {}", there.get());
+    println!("{len} bytes in {} flushes, at most {} at once", flushes.get(), most.get());
+    assert!(most.get() <= 4_500_000, "one flush had {} of {len} bytes to write", most.get());
+}
+
+/// A copy that is made while the till sells is a till's own file: put into an empty data folder it opens as the
+/// till does, and it has every bill up to one moment, with its lines and its money, as the till has them.
+#[test]
+fn a_copy_made_while_selling_opens_as_the_tills_own_file() {
+    let _alone = alone();
+    let (p, s) = place("reopen");
+    drop(s);
+    fatten(&p, 4);
+    let mut child = Seller(start_child(&p, "sell"));
+    let mut out = BufReader::new(child.0.stdout.take().unwrap()).lines().map_while(Result::ok).filter(|l| l.starts_with("BILL "));
+    out.next().expect("a bill");
+    // read on, or the seller would stand still with its pipe full
+    let reader = std::thread::spawn(move || out.count());
+    // time for bills between the steps
+    let slow = |_| std::thread::sleep(Duration::from_millis(15));
+    let copies: Vec<_> = (0..5)
+        .map(|i| {
+            let (file, m, _) = made(p.with(&slow, None));
+            // at once: a later backup may let this copy go
+            let dir = p.root.join(format!("again-{i}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::copy(file, dir.join(DB_FILE)).unwrap();
+            std::fs::copy(p.dir.join("test.key"), dir.join("test.key")).unwrap();
+            (dir, m)
+        })
+        .collect();
+    drop(child);
+    reader.join().unwrap();
+    let sold = open_till_store(&p.dir, &p.src, 0).unwrap();
+    let rows = |s: &SqlStore, most: i64| -> Vec<String> {
+        [
+            "SELECT number || ' ' || total || ' ' || tax FROM bills WHERE n <= ?1 ORDER BY n",
+            "SELECT b.number || ' ' || l.name || ' ' || l.qty_milli || ' ' || l.amount FROM bill_lines l JOIN bills b ON b.id = l.bill_id WHERE b.n <= ?1 ORDER BY b.n, l.line_no",
+            "SELECT b.number || ' ' || y.method || ' ' || y.amount FROM bill_payments y JOIN bills b ON b.id = y.bill_id WHERE b.n <= ?1 ORDER BY b.n, y.n",
+        ]
+        .iter()
+        .flat_map(|q| s.conn().prepare(q).unwrap().query_map([most], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap())
+        .collect()
+    };
+    let all: i64 = sold.conn().query_row("SELECT COUNT(*) FROM bills", [], |r| r.get(0)).unwrap();
+    for (i, (dir, m)) in copies.iter().enumerate() {
+        let src = KeySource::TestFile(dir.join("test.key"));
+        let mut again = open_till_store(dir, &src, 0).unwrap_or_else(|e| panic!("copy {i}: {e:?}"));
+        let got = rows(&again, i64::MAX);
+        assert_eq!(got.len() as i64, m.bills * 3, "copy {i}: a bill, its line and its payment each");
+        assert!(got == rows(&sold, m.bills), "copy {i}: other bills than the till's first {}", m.bills);
+        assert!(m.bills < all, "copy {i}: nothing was sold after it began");
+        // and it sells on from there
+        assert_eq!(number(&sell(&mut again)), m.bills + 1, "copy {i}");
+    }
 }
 
 /// Something on the disk: when it began and how long it took.
@@ -686,7 +761,7 @@ const TOO_SLOW: Duration = Duration::from_millis(3_000);
 /// the disk busy too, and then the probe is slow because of the till. One save without the excuse is enough.
 ///
 /// It is a hint, not proof, either way. A stuck machine whose save touches a forced copy for 1 ms reads as the till's
-/// fault: that is the safe side. And "forced" is only the flush between Copied and Flushed: the backup also forces its
+/// fault: that is the safe side. And "forced" is only the flushes of the copy itself, each piece and the rest: the backup also forces its
 /// list file and, on Mac and Linux, the folder; the system may write out a copy by itself while it is being made; and
 /// a save that itself forced far more than it should would hold up the probe too.
 fn meaning(saves: &[Took], forced: &[Took], disk: &[Took]) -> &'static str {
@@ -794,11 +869,11 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     for i in 0..25 {
         let written = Cell::new(None);
         let at = |step| {
-            if let (Step::Flushed, Some(t)) = (step, written.take()) {
+            if let (Step::Flushed | Step::Copying, Some(t)) = (step, written.take()) {
                 forced.borrow_mut().push((t, t.elapsed()));
             }
             std::thread::sleep(Duration::from_millis(15));
-            if step == Step::Copied {
+            if matches!(step, Step::Forcing | Step::Copied) {
                 written.set(Some(Instant::now()));
             }
         };
@@ -865,7 +940,7 @@ fn big_file_timing() {
     drop(c);
     let t = Instant::now();
     let last = Cell::new(Duration::ZERO);
-    let (file, ..) = made(p.with(&|at| if at != Step::Copying { println!("{at:?} at {:?}", t.elapsed()); last.set(t.elapsed()) }, None));
+    let (file, ..) = made(p.with(&|at| if !matches!(at, Step::Forcing | Step::Copying) { println!("{at:?} at {:?}", t.elapsed()); last.set(t.elapsed()) }, None));
     println!("{} MB: whole backup {:?}", std::fs::metadata(&file).unwrap().len() / 1_000_000, t.elapsed());
     let t = Instant::now();
     check(&file, &p.key()).unwrap();

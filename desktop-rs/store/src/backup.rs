@@ -31,7 +31,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "bookledger-till-";
-/// Pages copied at a time.
+/// Pages copied at a time (1 MB). Each such piece is flushed to the disk before the next one: a bill that is saved
+/// meanwhile waits for one piece at most, not for the whole copy.
 const STEP_PAGES: i32 = 256;
 
 /// What a file holds: enough to say which moment of the till it is.
@@ -363,8 +364,11 @@ fn rows_hash(c: &Connection, table: &str) -> rusqlite::Result<u64> {
 /// Where a backup has got to. The tests stop, kill or break it there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
+    /// A piece is written and is flushed to the disk now,
+    Forcing,
+    /// and is there.
     Copying,
-    /// Now it is flushed to the disk,
+    /// Now the rest is flushed,
     Copied,
     /// and now it is read back.
     Flushed,
@@ -907,9 +911,13 @@ fn no_room(part: &Path) -> bool {
 fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
     let mut c = Connection::open_with_flags(part, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     with_key(&c, key, salt)?;
-    // No undo file beside it and no flush at every step: a .part that is cut off is thrown
-    // away, and `run` flushes the whole file once.
-    c.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+    // No undo file beside it and no flush by SQLite: a .part that is cut off is thrown away. The
+    // pieces are flushed below, and `run` flushes what is left. The small cache makes SQLite
+    // write a piece when it is copied instead of keeping it.
+    c.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = 64;")?;
+    // Windows flushes only through a handle that may write. Held until the copy is closed: closing
+    // it drops SQLite's lock on the file on macOS and Linux.
+    let disk = File::options().write(true).open(part).map_err(|e| io(part, e))?;
     if let Some(n) = (knobs.max_pages)() {
         c.query_row(&format!("PRAGMA max_page_count = {n}"), [], |_| Ok(()))?;
     }
@@ -922,7 +930,11 @@ fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, kn
             }
             match b.step(STEP_PAGES)? {
                 StepResult::Done => break,
-                StepResult::More => (knobs.at)(Step::Copying),
+                StepResult::More => {
+                    (knobs.at)(Step::Forcing);
+                    disk.sync_all().map_err(|e| io(part, e))?;
+                    (knobs.at)(Step::Copying);
+                }
                 _ if waits < 50 => {
                     waits += 1;
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -931,7 +943,9 @@ fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, kn
             }
         }
     }
-    c.close().map_err(|(_, e)| e.into())
+    let closed = c.close().map_err(|(_, e)| e.into());
+    drop(disk);
+    closed
 }
 
 /// The list of the copies made in a folder, held locked.

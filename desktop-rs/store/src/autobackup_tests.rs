@@ -608,6 +608,7 @@ fn doing() -> String {
     // the name of a step is what was done last
     match *STEP.lock().unwrap() {
         None => "no-backup".into(),
+        Some(Step::Forcing) => "flushing-a-piece".into(),
         Some(Step::Copied) => "flushing".into(),
         Some(Step::Flushed) => "reading-back".into(),
         Some(s) => format!("after-{s:?}"),
