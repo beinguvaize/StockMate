@@ -36,7 +36,7 @@ export default function PayBillsDialog({
     <Dialog open={open} onClose={onClose} title="Record payment" subtitle={subtitle} width={440}
       footer={target && (
         <>
-          <Button variant="secondary" className="!flex-none px-[18px]" onClick={onClose}>Cancel</Button>
+          <Button variant="secondary" className="!flex-none px-[18px]" onClick={onClose} disabled={submitting}>Cancel</Button>
           <Button onClick={onSubmit} disabled={submitting || !(amt > 0)}>
             {submitting ? 'Recording…' : `Record payment${amt > 0 ? ` · ${whole(amt)}` : ''}`}
           </Button>
