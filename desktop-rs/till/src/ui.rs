@@ -395,6 +395,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // billing
+    s.set_searching(t.searching());
     if t.search_dirty {
         s.set_search_text(t.search.clone().into());
         t.search_dirty = false;
