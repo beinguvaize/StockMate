@@ -3,17 +3,19 @@
  * opens with, bills, payments, returns and money paid back, and the balance
  * after each. The rows and figures are those of the customer's account page.
  */
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   UserCircle, TrendingUp, DollarSign, Clock, Search,
-  ArrowUpRight, ArrowDownRight,
+  ArrowUpRight, ArrowDownRight, Printer,
 } from 'lucide-react';
 import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import ReportHeader from './ReportHeader';
+import { ReportButton } from './frame';
 import { KPI, SectionHead } from './ReportBits';
+import StatementViewer from '../clients/StatementViewer';
 import { presetRange } from './reportUtils';
-import { formatCurrency } from '../../lib/utils';
+import { formatCurrency, todayISOInAppTZ } from '../../lib/utils';
 import { useTenant } from '../../context/TenantContext';
 import { supabase } from '../../lib/supabase';
 import { buildClientStatement } from '../../lib/clientStatement';
@@ -45,27 +47,34 @@ const ClientStatementReport = () => {
   const [showCustom,  setShowCustom]  = useState(false);
   const [clientId, setClientId]   = useState('');
   const [search,   setSearch]     = useState('');
+  const [viewing,  setViewing]    = useState(false);
+  const closeSheet = useCallback(() => setViewing(false), []);
 
   // Everything of the chosen client and of no other, of every date: a change of
   // period reads nothing again.
-  // "Change" keeps the last one's until another is chosen: nobody has no rows to read.
-  const [readFor, setReadFor] = useState('');
-  const mine = useMemo(() => ({ client_id: readFor || 'none' }), [readFor]);
-  const bought = useMemo(() => ({ shopId: readFor || 'none' }), [readFor]);
-
-  // Data fetching
-  const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, outstanding_balance' });
-  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', filters: bought });
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', filters: mine });
-  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', filters: mine });
-  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', filters: mine });
-  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', filters: mine, nullFilters: LIVE });
+  // Nobody chosen, at first or after "Change": nothing is asked, by "Sync now" either.
+  const enabled = !!clientId;
+  const mine = useMemo(() => ({ client_id: clientId }), [clientId]);
+  const bought = useMemo(() => ({ shopId: clientId }), [clientId]);
 
   // The cash book's rows of those bills: they say on which day money came in.
   const { currentTenantId, businessProfile } = useTenant();
   const [taken, setTaken] = useState({ of: null, rows: [], error: null });
+  const withReceipts = async (bills) => {
+    const rows = await readSaleReceipts(supabase, currentTenantId, bills.map((s) => s.id));
+    return () => setTaken({ of: bills, rows, error: null });
+  };
+
+  // Data fetching
+  const { data: clients, loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients', select: 'id, name, phone, address, gstin, outstanding_balance' });
+  const { data: sales, loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales', select: 'id, date, created_at, sold_at, totalAmount, paidAmount, paymentMethod, paymentStatus, status, shopId, voided_at', enabled, filters: bought, withRows: withReceipts });
+  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices', select: 'id, invoice_number, client_id, grand_total, paid_amount, payment_status, status, invoice_date, created_at, sale_id', enabled, filters: mine });
+  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments', select: 'id, client_id, amount, date, payment_method, notes, created_at, allocated_to', enabled, filters: mine });
+  const { data: salesReturns, loading: rLoading, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'sales_returns', select: 'id, client_id, sale_id, date, created_at, total_amount', enabled, filters: mine });
+  const { data: refunds, loading: fLoading, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'client_refunds', select: 'id, client_id, return_id, amount, method, date, notes, created_at', enabled, filters: mine, nullFilters: LIVE });
+
   useEffect(() => {
-    if (!clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
+    if (taken.of === sales || !clientId || sLoading || rdErr2 || sales.some((s) => s.shopId !== clientId)) return undefined;
     let here = true;
     readSaleReceipts(supabase, currentTenantId, sales.map((s) => s.id))
       .then((rows) => { if (here) setTaken({ of: sales, rows, error: null }); })
@@ -74,7 +83,7 @@ const ClientStatementReport = () => {
         if (here) setTaken({ of: sales, rows: [], error: err?.message || 'The payments of these bills could not be read.' });
       });
     return () => { here = false; };
-  }, [clientId, currentTenantId, sales, sLoading, rdErr2]);
+  }, [clientId, currentTenantId, sales, sLoading, rdErr2, taken.of]);
   const rdErr7 = taken.of === sales ? taken.error : null;
 
   const failed = loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7);
@@ -169,6 +178,7 @@ const ClientStatementReport = () => {
         setCustomStart={setCustomStart}
         setCustomEnd={setCustomEnd}
         onApplyCustom={applyCustom}
+        actions={statementRead && <ReportButton tone="ghost" icon={Printer} onClick={() => setViewing(true)}>Print statement</ReportButton>}
         onExport={statementRead ? exportCSV : undefined}
         exportLabel="Export CSV"
       />
@@ -195,7 +205,7 @@ const ClientStatementReport = () => {
               : filteredClients.length === 0
               ? <div className="p-4 text-xs text-body">No clients match "{search}"</div>
               : filteredClients.map(c => (
-                <button key={c.id} onClick={() => { setClientId(c.id); setReadFor(c.id); setSearch(''); }}
+                <button key={c.id} onClick={() => { setClientId(c.id); setSearch(''); }}
                   className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-tile/60 transition-colors text-left border-b border-line last:border-0 ${clientId === c.id ? 'bg-accent-signature/5' : ''}`}>
                   <div className="w-8 h-8 rounded-full bg-accent-signature/10 flex items-center justify-center shrink-0">
                     <span className="text-[11.5px] font-semibold text-amber-text">{(c.name?.[0] || '?').toUpperCase()}</span>
@@ -308,6 +318,9 @@ const ClientStatementReport = () => {
           </div>
         </>
       )}
+
+      <StatementViewer open={viewing && statementRead} client={selectedClient} business={businessProfile || {}} rows={allRows}
+        today={todayISOInAppTZ()} period={range} cur={businessProfile?.currencySymbol || '₹'} onClose={closeSheet} />
 
       {!selectedClient && !cLoading && (
         <div className="py-20 text-center text-sm text-body bg-surface rounded-[14px] border border-line">

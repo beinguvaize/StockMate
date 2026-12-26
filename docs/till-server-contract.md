@@ -159,7 +159,8 @@ discount above the line, GST outside 0 to 100).
   "bill_discount": "0",
   "payments": [ { "method": "CASH", "amount": "215.20" } ],
   "cash_tendered": "500",
-  "client_total": "215.20"
+  "client_total": "215.20",
+  "tax_mode": "INCLUSIVE"
 } }
 ```
 
@@ -168,6 +169,7 @@ discount above the line, GST outside 0 to 100).
 | `sale_id` | yes | 8 to 64 of `A-Z a-z 0-9 - _`, first a letter or digit. THE idempotency key; never reuse |
 | `device_id` | yes | This till, registered to this shop |
 | `bill_no` | yes | In this till's series (`<prefix>/…`); year must match `billed_at`'s date in India |
+| `tax_mode` | no, and NOT read by the server yet | EXCLUSIVE, INCLUSIVE or NONE: the GST way the bill was sold in. Today the server prices every bill in the way the shop has when the bill arrives, so a bill from before a change that arrives after it gets another total (`TOTAL_DIFFERS`), or is refused (`TILL_UNPAID_NEEDS_CUSTOMER`) |
 | `billed_at` | yes | ISO 8601 with offset. The bill's own time |
 | `offline` | no (false) | true when the bill was made with no server answer. Changes refusals into flags (below) |
 | `customer_id` | if any amount is unpaid | A `clients.id` of this shop |
@@ -179,6 +181,16 @@ discount above the line, GST outside 0 to 100).
 | `payments[]` | no | `{method, amount}`; method CASH, UPI, CARD, BANK, CHEQUE or CREDIT. Amounts as applied to the bill (not cash handed over) |
 | `cash_tendered` | no | Cash handed over (change = tendered − cash due); stored on the bill |
 | `client_total` | no | The till's own total, compared with the server's |
+
+**A repeat is the same text.** The server compares a repeated bill with the
+saved one by the md5 of the whole `p_bill`. So the till keeps what it sent until
+the answer is there, and sends that text again, byte for byte, also when an update
+in between would write more into it. New keys, those of today and any later one, go
+only into a bill or a return that was never sent, or that the server has refused
+(then nothing of it is booked, and it is written anew). For one that an older till
+sent and did not keep, the text is written as that till wrote it, without the keys
+`tax_mode`, `line_no`, `bill_no`, `refund_method`, `device_id` and `shift_id`
+(the last two of a return).
 
 What the server does:
 
@@ -281,20 +293,61 @@ bill first), plus anything `void_sale` raises.
   "sale_id": "3f6c…",
   "returned_at": "2026-12-12T12:02:00+05:30",
   "reason": "damaged",
-  "lines": [ { "product_id": "PRD-123", "qty": "1" } ],
-  "client_total": "65.10"
+  "lines": [ { "product_id": "PRD-123", "qty": "1", "line_no": 1 } ],
+  "client_total": "65.10",
+  "bill_no": "C1/26-27/194",
+  "refund_method": "CASH",
+  "device_id": "5a90…",
+  "shift_id": "b41c…",
+  "tax_mode": "INCLUSIVE"
 } }
 ```
 
-The till sends product and quantity only. Name, rate, GST rate and HSN come
-from the ORIGINAL bill's lines: a product on several lines is taken in bill
-order, by what each line has left (20270253). A line may also say which line
-of the bill came back: `"line_no": 2`, its place in the `lines` of the bill as
-the till sent it, from 1. It counts when that is a line of the product and its
-price still has the units left; otherwise, and without it, the bill's order.
-Without it, returning only a later line of such a product is booked at an
-earlier line's price and flagged `TOTAL_DIFFERS`. After an edit of the bill on
-the web the places are those of the edited bill. The refund is worked out by the server
+`line_no` (the bill's line, from 1 in the order the till sent them), `bill_no`,
+`refund_method` (CASH or CREDIT), `device_id` and `shift_id` (the till that pays
+and its shift) and `tax_mode` (the way the bill was sold in, not the shop's of
+today) are sent but NOT read by the server yet; a refused return is kept for the
+owner as sent, with them.
+
+Step 20270253 (held) reads `line_no`: the server takes the price, GST rate and
+discount share of that line when it is a line of the product and its price and
+rate have the units left, and otherwise the bill's lines in order. Its number is
+the line's place in the list the till sent, from 1, until the bill is edited on
+the web, which numbers the lines anew: a till that still has the old bill can then
+name another line of the same product. The return is booked at that line's price
+and flagged, never for more units than the product has left. So the till takes no
+return on a bill that was edited there: with the question for earlier returns it also
+reads the bill's `sale_items`, and when product, quantity and price are not, line by
+line, those it sent, it pays nothing and says that the return is taken in the web app.
+
+**Voided, or another amount.** With the same question the till reads the bill itself
+(`sales`: `totalAmount`, `discount`, `voided_at`, `deleted_at`, `shopId`). It pays nothing when
+the bill is voided or deleted there, or when its total or discount is not this PC's:
+so an edit of only the discount, or of only the GST rate on a bill with GST on top,
+is seen. A return changes neither figure on the server. `updated_at` is not used:
+every return changes it. A bill whose total was booked differently from the start
+(`TOTAL_DIFFERS`) is refused here for the same reason.
+It also pays nothing when a bill made here without a customer has one there: the
+server puts the refund on that customer's account, so cash from the drawer would be
+the same money twice. The cashier takes that return in the web app. When the customer
+is taken off the bill again, the till pays as before.
+What the server says of the bill stands also when the earlier returns cannot be read.
+Without an answer, and once more when the pay-out key is pressed, the till goes by
+its copy of the shop's bills.
+
+What the till still cannot see:
+
+- Offline: any void or edit that its copy has not brought yet. The till pays; the
+  server then refuses the return (`TILL_RETURN_ON_VOID`) or books its own figure and
+  flags it. The same when the server does not answer within 3 seconds, and when the
+  bill is voided between the answer and the pay-out.
+- A bill made here WITH a customer that was given another one, or none, on the web:
+  no cash goes out here, but the credit goes to whom the server has on the bill.
+- An edit of only the GST rate on a bill with the GST in its prices, or with none:
+  total and refund stay the same, only the GST in them is another.
+- A bill that is not voided any more: the till may refuse until its copy has heard.
+
+Name, rate, GST rate and HSN come from the ORIGINAL bill's line. The refund is worked out by the server
 (`process_sales_return`'s own rule for EXCLUSIVE/INCLUSIVE bills: the lines'
 value less their share of the bill discount, plus GST; for NONE bills the
 lines' value less their share of the bill discount). Wraps
@@ -310,6 +363,59 @@ Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
 `TILL_RETURN_NOT_ON_BILL`, `TILL_RETURN_TOO_MANY` (more than sold less what
 was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
 A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
+
+The refund is rounded once per return: the lines' values less their shares are
+added up and rounded, and for an EXCLUSIVE bill their GST is added up and
+rounded on its own. The till works it out the same way, so rounding raises NO
+flag. Flags to expect are true ones (first three points below).
+
+The till never gives back more than was paid for the bill, less what it gave
+back on it before (`client_total` is what it gave). It knows only its own
+returns, and those of others when it could ask (below).
+
+A server with step 20270295 settles these roundings itself: the return that
+brings back the last of a bill is booked with what is left of what was paid, if
+that is within a rupee of its own figure. The till pays that return the same way,
+once it knows that the server does. The sign is the column `sales.gst_mode`,
+which comes with that step: the till asks for it together with what is back
+already, and offline goes by the last answer. So on a server without the step
+nothing changes, and until a till has asked once after it a last return can be
+flagged for a paisa or two.
+
+A return names its shift, so it waits (it is not sent) while the opening of that
+shift is refused.
+
+Known, not decided or not cured yet:
+
+- One product on two lines of a bill at ONE price: the refund can differ by a paisa
+  or two, because the till takes the share of the line that comes back and the server
+  that of the product. Flagged.
+- One product on a bill at two prices: the server takes the price, GST rate
+  and discount share of the product's FIRST line, the till those of the line
+  that comes back. Flagged when they differ. Cured by step 20270253 (`line_no`
+  above), except after an edit of the bill on the web.
+- A bill that is not marked `gst_after_discount`, with GST on top: the server gives
+  back the lines' value without the GST (100 of 105 paid), before and after 20270253.
+  The till's own bills are marked.
+- Until 20270262 is live two stock movements of one second can get the same id
+  (five random characters). The server then refuses a right bill or return as
+  `SERVER_REFUSED`, "duplicate key value ... movement_log_pkey". Nothing is
+  wrong with it: sent again from the list of refused entries, it is booked.
+- The server uses the shop's GST mode of the day of the return, the till the
+  bill's own. Flagged when they differ.
+- Each return is rounded on its own, and a bill once for the whole. So a full
+  return, or several that make one, can come to a paisa or a few more or less
+  than was paid (0.01 on a bill of 0.00). The till stops at what was paid; the
+  server books its own figure and flags it.
+- A walk-in bill that is given a customer on the web after the sale (Sales >
+  Edit), when the till has not heard of it (offline, or no answer in 3 seconds): the
+  till pays cash and the server also credits the customer. No flag. A till that has
+  heard of it pays nothing.
+- A till that is online reads `sales_returns` and `sales_return_items` of the
+  bill before it pays (it waits 3 seconds at most). Without an answer, or when
+  two tills pay at the same moment, cash can go out for goods that are back
+  already: the return is refused later (`TILL_RETURN_TOO_MANY`) and is on the
+  owner's list with the bill, the till's refund and how it was paid.
 
 ---
 

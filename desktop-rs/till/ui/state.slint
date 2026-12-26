@@ -41,7 +41,7 @@ export global S {
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
-    // 14 switch person, 15 user menu, 16 change my PIN
+    // 14 switch person, 15 user menu, 16 change my PIN, 17 new GST, 18 a bill's receipt
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
     // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
@@ -304,6 +304,11 @@ export global S {
     in property <[BillRow]> b-rows;
     in property <int> b-cur;
     in property <string> b-query;          // bill number typed or scanned
+    // the receipt looked at (dialog 18), 1 px per dot: its parts from the top down (SlipPaper), and the whole
+    in property <[image]> b-slip;
+    in property <int> b-slip-w;
+    in property <int> b-slip-h;
+    in property <int> b-slip-step;         // Up and Down there, counted
     in property <string> v-number;
     in property <string> v-total;
     in property <int> v-pin-len;
@@ -341,6 +346,9 @@ export global S {
     in property <string> r-drawer-now;
     in property <string> r-drawer-after;
     in property <bool> r-kick;             // the drawer opens on pay out
+    in property <int> r-owed;              // the refund goes off the customer's dues: 0 no, 1 all of it, 2 r-off of it
+    in property <string> r-off;
+    in property <string> r-kept;           // and the rest is credit
     // return saved (dialog 13)
     in property <string> rd-number;
     in property <string> rd-bill;
@@ -350,7 +358,9 @@ export global S {
     in property <string> rd-drawer;
     in property <int> rd-net;              // 0 online, 1 no internet now, 2 not linked
     in property <bool> rd-has-slip;
-    in property <image> rd-slip;
+    in property <[image]> rd-slip;
+    in property <int> rd-slip-w: 1;
+    in property <int> rd-slip-h;
 
     // ---- printer settings (dialog 10). kind: 0 none, 1 Windows printer, 2 network, 3 folder
     // fields: 0 kind, 1 printer, 2 address, 3 port, 4 folder, 5 paper, 6 print as,
@@ -580,9 +590,13 @@ export global Words {
         if (code == 41) { return @tr("No bills on this PC yet."); }
         if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
-        if (code == 97) { return @tr("Refund the money from the web app. Here it is kept as credit."); }
+        if (code == 97) { return @tr("Refund the money from the web app. Here it goes on the customer's account."); }
         if (code == 99) { return @tr("The total is below zero, and the till cannot save such a bill. Make the discount smaller."); }
         if (code == 100) { return @tr("The shop's GST setting has changed. New bills have the new prices."); }
+        if (code == 102) { return @tr("Asking the shop what has come back already. Press Enter again in a moment."); }
+        if (code == 103) { return @tr("The shop has this bill with other items or another amount than this PC. Nothing is paid here. Take the return in the web app."); }
+        if (code == 104) { return @tr("This bill was voided in the web app or on another till, so nothing is paid back for it. If the customer did not get the money, ask the owner."); }
+        if (code == 105) { return @tr("This bill was given a customer in the web app. Do not pay cash here: take the return in the web app, where the money goes to that customer's account."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
@@ -596,6 +610,7 @@ export global Words {
         if (code == 53) { return @tr("Type a folder for the print files."); }
         if (code == 54) { return @tr("Test slip sent. The top bar shows if it did not reach the printer."); }
         if (code == 55) { return @tr("Bill {} is saved, but its receipt could not be read back. Reprint it from F9.", arg); }
+        if (code == 106) { return @tr("The items of bill {} could not be read, so there is no receipt to show or print. The bill itself is on record.", arg); }
         if (code == 56) { return @tr("Type why the drawer is being opened."); }
         if (code == 57) { return @tr("Everything on this bill has come back already."); }
         if (code == 58) { return @tr("Printing return slip {}.", arg); }

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useReadTogether } from './reportRefresh';
 import { usePageRead } from '../../hooks/usePageRead';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
+
+const readPl = (tenantId, from, to) => supabase
+  .rpc('get_pl_ranged', { p_tenant_id: tenantId, p_from: from, p_to: to })
+  .then(({ data, error }) => {
+    if (error) throw error;
+    return Array.isArray(data) ? data[0] : data;
+  });
 
 /**
  * Period P&L straight from get_pl_ranged — the same figures the books use.
@@ -31,14 +39,32 @@ export default function usePLRanged(from, to) {
   const waiters = useRef([]);
   const settle = () => { const w = waiters.current; waiters.current = []; for (const fn of w) fn(); };
 
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const show = (next) => {
+    setPl(next);
+    setForKey(`${from}|${to}`);
+    setFetchedAt(Date.now());
+    setError(null);
+    setLoading(false);
+    settle();
+  };
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId || !from || !to) return null;
+    const next = await readPl(currentTenantId, from, to);
+    return () => { turn.current += 1; show(next); };
+  }, !!error);
+
   useEffect(() => {
     if (!currentTenantId || !from || !to) { settle(); return undefined; }
     let dead = false;
+    const mine = ++turn.current;
     setLoading(true);
+    alone();
     supabase
       .rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: from, p_to: to })
       .then(({ data, error }) => {
-        if (dead) return;
+        if (dead || mine !== turn.current) return;
         // Surface the reason — a silent catch here would show an empty P&L
         // strip that looks like "no trade this period" rather than a failure.
         if (error) console.error('[usePLRanged] get_pl_ranged failed:', error.message, error);
@@ -49,7 +75,7 @@ export default function usePLRanged(from, to) {
         setLoading(false);
         settle();
       }, (err) => {
-        if (dead) return;
+        if (dead || mine !== turn.current) return;
         console.error('[usePLRanged] get_pl_ranged threw:', err?.message || err, err);
         setPl(null);
         setForKey(`${from}|${to}`);
@@ -58,7 +84,7 @@ export default function usePLRanged(from, to) {
         settle();
       });
     return () => { dead = true; };
-  }, [currentTenantId, from, to, nonce]);
+  }, [currentTenantId, from, to, nonce, alone]);
 
   const refetch = useCallback(() => new Promise((res) => { waiters.current.push(res); setNonce(n => n + 1); }), []);
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).

@@ -13,6 +13,8 @@ vi.mock('./useReportData', () => ({ default: ({ table }) => ({ data: ROWS[table]
 vi.mock('../../lib/supabase', () => ({ supabase: {} }));
 vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async () => [] }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1', businessProfile: { businessName: 'Example Traders', gst_no: '29ABCDE1234F1Z5' } }) }));
+const sheet = vi.hoisted(() => ({ props: null }));
+vi.mock('../clients/StatementViewer', () => ({ default: (p) => { sheet.props = p; return null; } }));
 vi.mock('../../lib/rustcore/statementShadow', () => ({ shadowCustomerStatement: () => {} }));
 
 const cls = (n) => String(n.getAttribute?.('class') || n.className || '');
@@ -77,5 +79,18 @@ describe('Client Statement columns', () => {
     expect(paper.childNodes.map((n) => n.getAttribute('data-t'))).toEqual(closing.childNodes.map((n) => n.textContent));
     expect(cls(paper.parentNode)).toContain('print:break-inside-avoid');
     expect(paper.parentNode.childNodes.length).toBe(2);
+  });
+
+  it('"Print statement" stands before the export and opens the sheet with the report\'s own days and rows', async () => {
+    const nodes = await open();
+    const words = nodes.filter((n) => n.nodeName.toLowerCase() === 'button').map((n) => n.textContent);
+    expect(words.indexOf('Export CSV') - words.indexOf('Print statement')).toBe(1);
+    expect(sheet.props.open).toBe(false);
+    await act(async () => props(nodes.find((n) => n.nodeName.toLowerCase() === 'button' && n.textContent === 'Print statement')).onClick());
+    const today = sheet.props.today;
+    expect(sheet.props).toMatchObject({ open: true, client: { id: 'C1' }, period: { start: today, end: today } });
+    expect(sheet.props.rows.length).toBeGreaterThan(0);
+    await act(async () => sheet.props.onClose());
+    expect(sheet.props.open).toBe(false);
   });
 });

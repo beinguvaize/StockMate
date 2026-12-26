@@ -173,6 +173,7 @@ fn a_return_that_is_open_is_not_paid_out() {
     let mut t = after_a_bill();
     press(&mut t, Key::F(9));
     press(&mut t, Key::Enter);
+    t.r_ask = None; // no answer about returns on other tills: the wait for it is over
     typ(&mut t, "1");
     press(&mut t, Key::Enter);
     assert_eq!(t.dialog, Dialog::ReturnConfirm);

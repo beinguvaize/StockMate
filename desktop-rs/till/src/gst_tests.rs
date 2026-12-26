@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(20);
 
-struct Shop {
+pub(super) struct Shop {
     dir: PathBuf,
-    m: Mock,
+    pub(super) m: Mock,
 }
 
 impl Drop for Shop {
@@ -26,10 +26,10 @@ impl Drop for Shop {
 
 impl Shop {
     /// GST on top of the price, one item of 100.00 at 18 %. The till is linked and has a shift open.
-    fn new(name: &str) -> Shop {
+    pub(super) fn new(name: &str) -> Shop {
         Shop::with(name, |_| {})
     }
-    fn with(name: &str, more: impl FnOnce(&mut State)) -> Shop {
+    pub(crate) fn with(name: &str, more: impl FnOnce(&mut State)) -> Shop {
         let dir = std::env::temp_dir().join(format!("till-gst-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shop = Shop { dir, m: Mock::start(9) };
@@ -43,12 +43,16 @@ impl Shop {
         s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: now(), opening_cash: 0, count_skipped: false }).unwrap();
         shop
     }
-    fn file(&self) -> SqlStore {
+    pub(super) fn file(&self) -> SqlStore {
         open_till_store(&self.dir, &key_source(&self.dir), now().unix).unwrap()
     }
     /// The network thread. Without it the till has no internet.
-    fn online(&self) -> SyncHandle {
+    pub(super) fn online(&self) -> SyncHandle {
         crate::sync::start(test_spec(&self.dir, &self.m.url, fast_knobs()).unwrap()).unwrap()
+    }
+    /// The same without the copy of the shop's bills: what is changed there is seen in the server's answer only.
+    pub(super) fn online_without_the_copy(&self) -> SyncHandle {
+        crate::sync::start(test_spec(&self.dir, &self.m.url, crate::sync::Knobs { shop_copy: false, timeout: Duration::from_secs(10), ..fast_knobs() }).unwrap()).unwrap()
     }
     /// The file as data version 9 left it: no GST way on a held bill, no price as the shop typed it.
     fn as_version_9(&self) {
@@ -62,7 +66,7 @@ impl Shop {
             .unwrap();
     }
     /// The till as it starts, with somebody at it.
-    fn till(&self) -> Till {
+    pub(super) fn till(&self) -> Till {
         let mut t = Till::new(Box::new(self.file()), Rc::new(SystemClock { offset_minutes: 330 }), INR, GST);
         t.screen = Screen::Billing;
         tick(&mut t);
@@ -72,7 +76,7 @@ impl Shop {
         self.m.with(|s| set_way(s, way));
     }
     /// Everything is sent. (bills on the server, of these with another total than the till's)
-    fn booked(&self) -> (usize, u64) {
+    pub(super) fn booked(&self) -> (usize, u64) {
         let (s, end) = (self.file(), Instant::now() + LONG);
         while owed(&s) > 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -105,12 +109,12 @@ fn until(t: &mut Till, ok: impl Fn(&Till) -> bool) {
     }
 }
 
-fn press(t: &mut Till, k: Key) {
+pub(super) fn press(t: &mut Till, k: Key) {
     t.key(k, Mods::default());
 }
 
 /// As a scanner does: the digits and Enter.
-fn scan(t: &mut Till) {
+pub(super) fn scan(t: &mut Till) {
     for c in "8900000000017".chars() {
         if !t.key(Key::Char(c.to_string()), Mods::default()) {
             let q = format!("{}{c}", t.search);
@@ -126,7 +130,7 @@ fn discount(t: &mut Till, typed: &str) {
     press(t, Key::Enter);
 }
 
-fn pay(t: &mut Till) {
+pub(super) fn pay(t: &mut Till) {
     press(t, Key::F(10));
     assert_eq!(t.dialog, Dialog::Pay, "{:?}", t.toast);
     press(t, Key::Enter);
@@ -304,12 +308,19 @@ fn offline_at_the_change() {
     pay(&mut t);
     scan(&mut t);
     assert_eq!(t.dialog, Dialog::None);
+    shop.m.with(|s| s.heard = Some(Vec::new()));
     let _h = shop.online();
     until(&mut t, |t| t.dialog == Dialog::NewGst);
     assert_eq!(asked(&t), (11_800, 10_000));
     press(&mut t, Key::F(5));
     pay(&mut t);
     assert_eq!(shop.booked(), (2, 1));
+    // each says in which way it was sold, and a return says the bill's way, not the shop's of today
+    let first = t.store.recent_bills(9).iter().find(|b| b.totals.total == 11_800).unwrap().id.clone();
+    shop.file().save_return(now(), &first, &[MILLI], Method::Cash).unwrap();
+    shop.booked();
+    let ways: Vec<String> = shop.m.with(|s| s.heard.take().unwrap().iter().filter_map(|x| x.2.pointer("/p_bill/tax_mode").or(x.2.pointer("/p_return/tax_mode")).map(|w| w.as_str().unwrap().to_string())).collect());
+    assert_eq!(ways, ["EXCLUSIVE", "NONE", "EXCLUSIVE"]);
 }
 
 /// A file of data version 9 kept neither the way of an open bill nor the price as the shop typed it.
@@ -436,5 +447,44 @@ fn a_bill_of_25_29_does_not_become_21_43_by_itself() {
         press(&mut t, Key::F(5));
         pay(&mut t);
         assert_eq!(shop.booked(), (2, 0));
+    }
+}
+
+/// Sold with GST in the price and sent when the shop adds it on top: the server refuses the bill, and the
+/// answer is lost. The till cannot know, so the very same text goes again. When the owner has it sent once
+/// more, it is written anew. `old`: the first try was that of a till that knew no `tax_mode`.
+#[test]
+fn a_refusal_whose_answer_is_lost_is_repeated_as_it_was() {
+    for old in [false, true] {
+        let shop = Shop::new(if old { "lost-old" } else { "lost" });
+        shop.set_way("INCLUSIVE");
+        let h = shop.online();
+        assert!(wait(&h, LONG, |_| shop.file().tax_mode() == TaxMode::Inclusive && owed(&shop.file()) == 0));
+        h.stop();
+        let mut t = shop.till();
+        scan(&mut t);
+        pay(&mut t);
+        let s = shop.file();
+        if old {
+            s.conn().execute("UPDATE outbox SET state = 'unconfirmed', attempts = 1 WHERE kind = 'sale'", []).unwrap();
+        }
+        shop.set_way("EXCLUSIVE");
+        shop.m.with(|m| {
+            m.heard = Some(Vec::new());
+            m.lose_sales = 2;
+        });
+        let texts = || -> Vec<String> { shop.m.with(|m| m.heard.as_ref().unwrap().iter().filter(|x| x.1 == "till_process_sale").map(|x| x.2.to_string()).collect()) };
+        let h = shop.online();
+        assert!(wait(&h, LONG, |_| s.refused().len() == 1), "{:?}", h.status());
+        let said = texts();
+        assert!(said.len() == 3 && said.iter().all(|x| *x == said[0]), "{said:?}");
+        assert_eq!((said[0].contains("tax_mode"), s.refused()[0].code.as_str()), (!old, "TILL_UNPAID_NEEDS_CUSTOMER"));
+        // the shop's way is the bill's again, and the owner has it sent
+        shop.set_way("INCLUSIVE");
+        h.retry_refused(None);
+        assert!(wait(&h, LONG, |_| s.refused().is_empty()), "{:?}", h.status());
+        assert_eq!(shop.booked(), (1, 0));
+        assert!(texts().last().unwrap().contains(r#""tax_mode":"INCLUSIVE""#));
+        h.stop();
     }
 }

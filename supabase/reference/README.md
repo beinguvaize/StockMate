@@ -50,31 +50,28 @@ marked body that a migration changes which is not in the body's `covers` list, w
 file's number, and exits with 1. Then the new body goes in, with its md5s and the file in `covers`, or `prosrc_checked` is set to false. It is not
 part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
 
-It does not see: files in `supabase/manual`; an old migration edited in place, once its name is in
-`covers`; a function named only in a pattern or built from pieces; and `ALTER FUNCTION ... SET`
-(20270205 did that). Such a change leaves the body as it was, so the mark still holds, but it can
-leave the saved copy's header (`SET search_path`) and the md5 of the whole file out of date.
+It does not see, so look by hand:
+- files in `supabase/manual`, and an old migration edited in place once its name is in `covers`;
+- a function named only in a pattern or built from pieces, such as `format('... FUNCTION public.%I', name)`;
+- a quoted schema (`"public".name`);
+- another function renamed INTO the name (only a rename away from it is seen);
+- the second and later functions of one `DROP FUNCTION a(...), b(...)`;
+- `ALTER FUNCTION ... SET` (20270205 did that), `SET SCHEMA` and `SECURITY DEFINER | INVOKER`. `SET` and
+  `SECURITY` leave the body as it was, so the mark still holds, but the saved copy's header and the
+  md5 of the whole file are then out of date. `SET SCHEMA` takes the function away from `public`.
 
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
 on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
 in the `RULES-*.md` files are those of the older bodies too.
 
-Derived the same day from the migrations on main, and NOT YET COMPARED WITH PRODUCTION
-(`prosrc_checked: false`): `current_tenant_id`, `delete_supplier_payment`,
-`edit_supplier_payment`, `get_account_balances`, `get_pl_ranged`, `gl_post_client_payments`,
-`gl_post_purchases`, `gl_post_sales`, `gl_post_sales_returns`,
-`gl_post_supplier_payment_row`, `is_global_admin`, `offset_supplier_credit_note`,
-`post_client_payment_to_ledger`, `post_sale_to_ledger`,
-`sale_gst_amount`, `sales_return_gst_amount`,
-`settle_purchase_payment`, `soft_delete_row`, and five helpers those bodies call
-(`build_schema.py`, `LATER`). Until somebody has compared the md5 of `prosrc`, `ref` does not
-check them. `settle_supplier_payment` was compared, but this copy is redacted, so `ref` does
-not check it either.
-
-Four files whose body was compared still lack the line `SET search_path TO 'public'` that
-20270205 gave them: `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`,
-`_trg_payments_recalc_outstanding` and `sync_product_stock_sum`. The body md5 does not show that
-line; they are left alone until the settings are read on production.
+**All 87 bodies were compared with production on 25 Dec 2026** (a catalog read by the Director: md5 of
+each body and of the whole definition, and the settings; no rows), and all 87 are the same. The whole
+definition is the same too, but for five files on that day:
+- `settle_supplier_payment`: this copy is redacted, so its md5s are its own. `prosrc_checked` stays
+  `false` and `ref` does not check it; `prosrc_md5_unredacted` is production's.
+- `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`, `_trg_payments_recalc_outstanding`
+  and `sync_product_stock_sum` lacked the line `SET search_path TO 'public'` that 20270205 gave them.
+  They have it now.
 
 `scripts/rules-db/run.sh` builds today's functions another way as a check: the
 bodies of 5 Dec 2026 and every migration after them must give exactly the text

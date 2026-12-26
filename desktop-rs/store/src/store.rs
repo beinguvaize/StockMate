@@ -22,7 +22,7 @@
 
 use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
-use crate::bill::{refund_share, Bill, Line, TaxMode, Totals};
+use crate::bill::{Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
 use crate::receipt::{DocKind, DocLine, Receipt, Shop};
 use crate::sample;
@@ -282,6 +282,33 @@ pub fn left_to_return(sold: &[i64], before: &[i64]) -> Vec<i64> {
     sold.iter().enumerate().map(|(i, s)| (s - before.get(i).copied().unwrap_or(0)).max(0)).collect()
 }
 
+/// What came back on a bill on other tills or on the web, as the server says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// The server's product id and the quantity (thousandths).
+    pub goods: Vec<(String, i64)>,
+    /// What the server booked for it, in paise.
+    pub given: i64,
+    /// The bill has other lines, another total or another discount on the server than on this PC: it was
+    /// edited there.
+    pub edited: bool,
+    /// The bill was voided or deleted there: goods and money are settled, nothing is paid for it.
+    pub voided: bool,
+    /// A bill without a customer here has one there: the server puts the refund on that account, so cash
+    /// from the drawer would be the same money a second time.
+    pub named: bool,
+}
+
+impl Elsewhere {
+    /// The server has another bill than this PC: nothing is paid for it here, whatever else is known.
+    pub fn other_bill(&self) -> bool {
+        self.voided || self.edited || self.named
+    }
+}
+
+/// A line of a bill on the server: the product's id, quantity and price in millionths.
+pub type ServerLine = (String, i64, i64);
+
 /// The return limit, one rule for the screen and for the save: the first line asking for
 /// more than is left on it, with what is left. Lines asking for 0 or less are not returns.
 pub fn over_limit(sold: &[i64], before: &[i64], want: &[i64]) -> Option<(usize, i64)> {
@@ -398,11 +425,25 @@ pub trait TillStore {
     fn find_bills(&self, q: &str, limit: usize) -> Vec<SavedBill>;
     /// Quantity already returned per line of a bill (thousandths, line order).
     fn returned_qty(&self, bill_id: &str) -> Vec<i64>;
+    /// The same with what came back elsewhere (the server's product id, quantity): on the first line of
+    /// the product that still has some left. Never more than was sold.
+    fn returned_with(&self, bill_id: &str, others: &[(String, i64)]) -> Vec<i64>;
+    /// The data file itself, for what is asked of it outside this trait. None: there is no file.
+    fn file(&self) -> Option<&SqlStore> {
+        None
+    }
     /// Refunded on this bill so far, all its returns on this PC (minor units).
     fn returned_amount(&self, bill_id: &str) -> i64;
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError>;
     /// `qty` per bill line (thousandths, 0 = not returned).
-    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError>;
+    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError> {
+        self.save_return_with(at, bill_id, qty, method, &Elsewhere::default())
+    }
+    /// The same, when it is known what came back elsewhere: that counts for the money, not for the limit
+    /// (`over_limit` with `returned_with` is the screen's).
+    fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError>;
+    /// What the customer gets back for `qty`, per line: the figure on the screen and the one that is saved.
+    fn refund_of(&self, bill: &SavedBill, qty: &[i64], elsewhere: &Elsewhere) -> Vec<i64>;
 
     // ---- printing (receipt.rs, printer.rs)
 
@@ -984,6 +1025,12 @@ fn new_id() -> String {
 /// Setting: see `TillStore::gst_waits`.
 pub const GST_WAITS: &str = "gst_waits";
 
+/// "1": the server settles the roundings of a bill with the return that brings back the last of it
+/// (20270295). It is seen by the column `sales.gst_mode`, which came with that. Not the setting of the
+/// shop's copy for that column (`server_has`): a "no" there also means "not asked for a day", and a "yes"
+/// has all bills read again.
+pub const SERVER_CLOSES: &str = "server_closes_returns";
+
 /// JSON string literal (payloads are built by hand; no serde in the till).
 fn js(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
@@ -1164,8 +1211,36 @@ impl SqlStore {
         Ok(true)
     }
 
+    /// Is this return one that this PC took?
+    pub fn own_return(&self, return_id: &str) -> bool {
+        self.conn.query_row("SELECT 1 FROM returns WHERE id = ?1", [return_id], |_| Ok(())).is_ok()
+    }
+
     pub fn setting(&self, key: &str) -> Option<String> {
         self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    /// Are the server's lines of this bill, in its order, other ones than those this PC sent? No lines: the
+    /// server does not have the bill, or does not say. A product without the server's id: not known either.
+    pub fn other_lines(&self, bill_id: &str, server: &[ServerLine]) -> bool {
+        let read = || -> rusqlite::Result<Vec<ServerLine>> {
+            let mut st = self.conn.prepare_cached("SELECT COALESCE(l.product_sid, p.server_id), l.qty_milli, l.rate FROM bill_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.bill_id = ?1 ORDER BY l.line_no")?;
+            let rows = st.query_map([bill_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? * 1_000, r.get::<_, i64>(2)? * 10_000)))?;
+            rows.collect()
+        };
+        !server.is_empty() && read().is_ok_and(|own| !own.is_empty() && own != server)
+    }
+
+    /// Has the server another total or discount (millionths of a rupee) for this bill than this PC? A return
+    /// changes neither there. A bill that this PC does not have: not known.
+    pub fn other_money(&self, bill_id: &str, total: i64, discount: i64) -> bool {
+        let own = self.conn.query_row("SELECT total, discount FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)));
+        own.is_ok_and(|(t, d)| (t * 10_000, d * 10_000) != (total, discount))
+    }
+
+    /// Was this bill made here without a customer? A bill that this PC does not have: no.
+    pub fn walk_in(&self, bill_id: &str) -> bool {
+        self.conn.query_row("SELECT customer_id IS NULL FROM bills WHERE id = ?1", [bill_id], |r| r.get(0)).unwrap_or(false)
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
@@ -1903,6 +1978,25 @@ impl TillStore for SqlStore {
         }
         v
     }
+    fn returned_with(&self, bill_id: &str, others: &[(String, i64)]) -> Vec<i64> {
+        let mut v = self.returned_qty(bill_id);
+        let Ok(mut st) = self.conn.prepare_cached("SELECT line_no, qty_milli FROM bill_lines WHERE bill_id = ?1 AND product_sid = ?2 ORDER BY line_no") else { return v };
+        for (sid, q) in others {
+            let Ok(rows) = st.query_map([bill_id, sid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) else { continue };
+            let mut rest = (*q).max(0);
+            for (at, sold) in rows.flatten() {
+                if let Some(x) = v.get_mut(at as usize) {
+                    let here = rest.min((sold - *x).max(0));
+                    *x += here;
+                    rest -= here;
+                }
+            }
+        }
+        v
+    }
+    fn file(&self) -> Option<&SqlStore> {
+        Some(self)
+    }
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         let head: Option<(String, String)> = tx.query_row("SELECT number, status FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
@@ -1922,17 +2016,23 @@ impl TillStore for SqlStore {
         // Contract (section 7): a bill still waiting on the PC is voided here and sent
         // as the bill followed by the void, so the server's books show both and the
         // number is used (no gap). The sale row stays on the list; the void goes behind it.
-        tx.execute("UPDATE products SET stock_milli = stock_milli + (SELECT qty_milli FROM bill_lines l WHERE l.bill_id = ?1 AND l.product_id = products.id) WHERE id IN (SELECT product_id FROM bill_lines WHERE bill_id = ?1)", [bill_id])
+        tx.execute("UPDATE products SET stock_milli = stock_milli + (SELECT SUM(l.qty_milli) FROM bill_lines l WHERE l.bill_id = ?1 AND l.product_id = products.id) WHERE id IN (SELECT product_id FROM bill_lines WHERE bill_id = ?1)", [bill_id])
             .map_err(db_err)?;
         let payload = format!("{{\"bill_id\":{},\"number\":{},\"voided_by\":{},\"at\":{},\"reason\":{}}}", js(bill_id), js(&number), by.id, at.unix, js(reason));
         tx.execute("INSERT INTO outbox (op_id, kind, ref_id, payload, created_unix) VALUES (?1, 'void', ?2, ?3, ?4)", params![new_id(), bill_id, payload, at.unix]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }
-    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError> {
+    fn refund_of(&self, bill: &SavedBill, qty: &[i64], elsewhere: &Elsewhere) -> Vec<i64> {
+        let before = self.returned_with(&bill.id, &elsewhere.goods);
+        let all = bill.bill.lines.iter().enumerate().all(|(i, l)| before.get(i).copied().unwrap_or(0) + qty.get(i).copied().unwrap_or(0) >= l.qty);
+        let closes = all && self.setting(SERVER_CLOSES).is_some_and(|v| v == "1");
+        bill.bill.refund(qty, self.returned_amount(&bill.id) + elsewhere.given, closes)
+    }
+    fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError> {
         let shift_id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let bill = self.bills_where("WHERE b.id = ?1", &[&bill_id]).pop().ok_or(StoreError::NotFound)?;
-        if bill.voided {
+        if bill.voided || elsewhere.voided {
             return Err(StoreError::AlreadyVoided);
         }
         if let Some(why) = refund_shut(method, bill.bill.customer_id.is_some()) {
@@ -1943,15 +2043,14 @@ impl TillStore for SqlStore {
         if let Some((i, left)) = over_limit(&sold, &before, qty) {
             return Err(StoreError::TooMuch(i, left));
         }
-        let nets = bill.bill.line_nets();
+        let refunds = self.refund_of(&bill, qty, elsewhere);
         let mut lines = Vec::new();
         for (i, l) in bill.bill.lines.iter().enumerate() {
             let want = qty.get(i).copied().unwrap_or(0);
             if want <= 0 {
                 continue;
             }
-            let done = before.get(i).copied().unwrap_or(0);
-            lines.push((i, l.product_id, want, refund_share(nets[i], l.qty, done, want)));
+            lines.push((i, l.product_id, want, refunds[i]));
         }
         if lines.is_empty() {
             return Err(StoreError::NothingToReturn);
@@ -2378,6 +2477,23 @@ mod tests {
         assert_eq!((q, a), (500, 2_263));
     }
 
+    /// One product on two lines (two prices): both quantities go back into stock.
+    #[test]
+    fn a_void_puts_back_every_line_of_a_product() {
+        let mut s = MemoryStore::sample();
+        open(&mut s);
+        let (one, mut two) = (line(&s, "sugar 1", MILLI), line(&s, "sugar 1", 3 * MILLI));
+        two.rate += 100;
+        let (id, had) = (one.product_id, s.product(one.product_id).unwrap().stock);
+        let b = Bill { lines: vec![one, two], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        let t = b.totals().total;
+        let saved = s.save_bill(at(), b, vec![(Method::Cash, t)], 0).unwrap();
+        assert_eq!(s.product(id).unwrap().stock, had - 4 * MILLI);
+        let owner = s.supervisor_for_pin("9999").unwrap();
+        s.void_bill(&saved.id, &owner, "wrong", at()).unwrap();
+        assert_eq!(s.product(id).unwrap().stock, had);
+    }
+
     #[test]
     fn void_only_while_waiting_and_keeps_the_number() {
         let mut s = MemoryStore::sample();
@@ -2434,6 +2550,18 @@ mod tests {
         assert_eq!(s.returned_amount(&saved.id), t);
         assert_eq!(s.find_bills("1", 50).iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![saved.id.clone()]);
         assert!(s.find_bills("11", 50).is_empty(), "the last part must match whole");
+    }
+
+    /// 2.00 paid for three: one at a time they would be 0.67 each, 2.01 in all.
+    #[test]
+    fn a_bill_in_parts_never_gives_back_more_than_was_paid() {
+        let mut s = MemoryStore::sample();
+        open(&mut s);
+        let l = Line { rate: 100, ..line(&s, "sugar 1", 3 * MILLI) };
+        let saved = s.save_bill(at(), Bill { lines: vec![l], discount: 100, customer_id: None, mode: TaxMode::Inclusive }, vec![(Method::Cash, 200)], 0).unwrap();
+        let back: Vec<i64> = (0..3).map(|_| s.save_return(at(), &saved.id, &[MILLI], Method::Cash).unwrap().amount).collect();
+        assert_eq!((back, s.returned_amount(&saved.id), s.expected_cash()), (vec![67, 67, 66], 200, 100_000));
+        assert!(integrity_problems(&s.conn).is_empty(), "{:?}", integrity_problems(&s.conn));
     }
 
     /// One limit rule for the screen and the save: sold less returned before, per line.
@@ -2552,6 +2680,23 @@ mod tests {
             s.set_setting("tax_mode", "INCLUSIVE").unwrap();
             assert_eq!((s.load_cart(), s.held().last().map(|h| h.bill.mode)), (Some(other), Some(TaxMode::None)));
         }
+    }
+
+    /// The first version knew no other way than prices with GST in them, so that is what its bills are,
+    /// not the way the shop has now. (It could not send: a file with such bills is not linked to a shop.)
+    #[test]
+    fn a_bill_of_data_version_1_has_the_only_way_there_was() {
+        let mut c = Connection::open_in_memory().unwrap();
+        prepare_to(&mut c, 1).unwrap();
+        c.execute_batch(
+            "INSERT INTO settings (key, value) VALUES ('tax_mode', 'NONE');
+             INSERT INTO shifts (id, cashier_id, opened_unix, offset_min, opening_cash, count_skipped) VALUES ('s', 1, 100, 330, 0, 0);
+             INSERT INTO bills (id, number, series, fy, n, shift_id, cashier_id, at_unix, offset_min, line_count, pay_count, gross, discount, total, taxable, tax, change_given)
+               VALUES ('b', 'C1/26-27/1', 'C1', '26-27', 1, 's', 1, 100, 330, 1, 1, 11800, 0, 11800, 10000, 1800, 0)",
+        )
+        .unwrap();
+        prepare(&mut c).unwrap();
+        assert_eq!(c.query_row("SELECT tax_mode FROM bills", [], |r| r.get::<_, String>(0)).unwrap(), "INCLUSIVE");
     }
 
     /// A till that has a data version never runs its SQL again: a change to it would reach new tills

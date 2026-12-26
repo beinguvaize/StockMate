@@ -504,7 +504,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
       priceUpdates,
       header,
       kept: before,
-      waiting: [...kept.values()].some(k => k.queued),
+      waiting: [...kept.values()].filter(k => k.queued).map(k => k.payload),
       items: [...valid.filter(l => kept.get(l._key)?.state === 'unsure').map(l => ({
         key: l._key, again: kept.get(l._key).payload, linked_product_id: l.linked_product_id, expiry_date: l.expiry_date || null,
       })), ...rest.map((l, i) => {
@@ -540,7 +540,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         };
       })],
     }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
-    const next = new Map(kept);
+    // One that waited here may have reached the server since.
+    const next = new Map([...kept].map(([key, k]) => [key, k.queued && res?.arrived?.includes(k.payload.id) ? { ...k, queued: false } : k]));
     if (res?.lines) {
       for (const { key, state, payload, queued } of res.lines) {
         if (state === 'refused') next.delete(key); else next.set(key, { state, payload, queued });
@@ -979,6 +980,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             size="lg"
             status={saveState.status}
             savedLabel={onlyHere ? KEPT_HERE : undefined}
+            waiting={onlyHere}
             idleLabel={begun
               ? (left ? `Save again · ${left} item${left !== 1 ? 's' : ''} left`
                 : parts.record > 0 ? `Record ${inr(parts.record)} paid and close`

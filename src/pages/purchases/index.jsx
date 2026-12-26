@@ -22,7 +22,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { billPayloads, joinBill, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, saveLine, unplacedPayment } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -283,9 +283,10 @@ const PurchasesPage = () => {
   // ── Multi-item purchase save ─────────────────────────────────────────────────
   // items: the lines to save now. One with `again` is a payload that had no
   // clear answer; it goes out as it was. kept: what this bill's earlier Save
-  // left saved or unanswered; waiting: one of those is still in this computer's
-  // queue. The result says it line by line, by item.key.
-  const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = false, priceUpdates = [] }) => {
+  // left saved or unanswered; waiting: those of them that went into this computer's
+  // queue. The result says it line by line, by item.key; arrived: the ids of
+  // `waiting` that the server has by now.
+  const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = [], priceUpdates = [] }) => {
     setAddLoading(true);
     const mine = formNo.current;
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
@@ -332,6 +333,10 @@ const PurchasesPage = () => {
         }
       }
     }
+    const arrived = await arrivedLines(supabase, waiting);
+    // Every item of the bill that is only here, also from an earlier Save.
+    const here = [...waiting.filter((p) => !arrived.includes(p.id)), ...results.filter((r) => r.queued).map((r) => r.payload)];
+    const stillHere = here.length;
     // A line of a later Save goes on the bill the first one made.
     const savedNow = results.filter((r) => r.state === 'saved' && !r.queued).map((r) => r.payload);
     const savedBefore = kept.filter((p) => !items.some((i) => i.again === p));
@@ -350,8 +355,8 @@ const PurchasesPage = () => {
       ? unplacedPayment([...savedBefore, ...results.map((r) => r.payload)], header) : [];
     if (slices.length) {
       const amount = Math.round(slices.reduce((t, x) => t + x.amount, 0) * 100) / 100;
-      if ((waiting || results.some((r) => r.queued)) && !isElectron()) {
-        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: the bill is still waiting to be sent. When it is on the server, open the bill and record the payment there.`, 'error', 0);
+      if ((waiting.length || results.some((r) => r.queued)) && !isElectron()) {
+        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
       } else {
         let done = 0;
         for (const sl of slices) {
@@ -400,8 +405,9 @@ const PurchasesPage = () => {
     const left = mine !== formNo.current;   // the form was closed while this was being saved
     const named = (test) => items.filter((_, n) => test(results[n]))
       .map((i) => productNameById[i.linked_product_id] || i.linked_product_id).join(', ');
-    const inQueue = results.filter((r) => r.queued).length;
     const onServer = kept.length - items.filter((i) => i.again).length + items.length - failed;
+    const allHere = stillHere === savedBefore.length + results.length;
+    const keptHere = `${allHere ? 'The purchase' : 'Part of the purchase'} is kept on this computer and will be sent.`;
     if (unsure > 0) {
       refetchPurchases?.();
       alert(`${unsure} item(s) could not be confirmed (${named((r) => r.state === 'unsure')}): the server did not answer, so they may have been saved.`
@@ -412,23 +418,28 @@ const PurchasesPage = () => {
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (failed > 0) {
       alert(`${failed} item(s) failed to save: ${named((r) => r.state === 'refused')}.${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved${inQueue ? `, ${inQueue} of them only on this computer until sent` : ''}. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
-          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved"${inQueue ? ' or "Kept on this computer"' : ''}. Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
+        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved${stillHere ? `, ${stillHere} of them only on this computer until sent` : ''}. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
+          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved"${stillHere ? ' or "Kept on this computer"' : ''}. Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
-      alert(`The purchase is saved, but these selling prices were not updated:\n\n${priceFailed.join('\n')}`);
+      alert(`${stillHere ? `${keptHere} These` : 'The purchase is saved, but these'} selling prices were not updated:\n\n${priceFailed.join('\n')}`);
       if (!left) setShowAddModal(false);
     } else {
       if (priceUpdates.length) {
         addNotification?.(`Selling price updated for ${priceUpdates.length} item${priceUpdates.length > 1 ? 's' : ''}`, 'success');
       }
       // Let the Save button's "Saved" tick be seen before the dialog closes.
-      if (left) addNotification(!inQueue ? 'The purchase you left is saved.'
-        : inQueue === results.length ? 'The purchase you left is kept on this computer and will be sent.'
-          : `The purchase you left is saved, except ${named((r) => r.queued)}: kept on this computer and will be sent.`, 'success');
-      else later(() => setShowAddModal(false), 700);
+      if (left) addNotification(!stillHere ? 'The purchase you left is saved.'
+        : allHere ? 'The purchase you left is kept on this computer and will be sent.'
+          : `The purchase you left is saved, except ${here.map((p) => productNameById[p.linked_product_id] || p.linked_product_id).join(', ')}: kept on this computer and will be sent.`, 'success');
+      else {
+        // The button says it for less than a second: said here for as long as any message.
+        // Not on the desktop app, where every purchase goes to the queue first.
+        if (stillHere && !isElectron()) addNotification(keptHere, 'info');
+        later(() => setShowAddModal(false), 700);
+      }
     }
-    return { ok: failed === 0, lines: results };
+    return { ok: failed === 0, lines: results, arrived };
   };
 
   const closeDuplicate = () => { setDupTarget(null); setDupSent(null); };
