@@ -72,7 +72,7 @@ impl Shop {
         tick(&mut t);
         t
     }
-    fn set_way(&self, way: &str) {
+    pub(super) fn set_way(&self, way: &str) {
         self.m.with(|s| set_way(s, way));
     }
     /// Everything is sent. (bills on the server, of these with another total than the till's)

@@ -745,3 +745,33 @@ fn a_click_leaves_the_boxes_of_a_changed_pin_like_a_key() {
     }
     assert!(matches!(t.toast, Some(Toast::Msg(Msg::PinSaved, _))), "no try was counted: {:?}", t.msg);
 }
+
+/// Delete held a moment too long does not answer its own question.
+#[test]
+fn a_held_delete_takes_no_pin_away() {
+    use slint::platform::{Key as SK, WindowEvent};
+    let d = crate::drive::start(Box::new(store(true)), clock());
+    {
+        let mut t = d.h.till.borrow_mut();
+        typ(&mut t, "2");
+        typ(&mut t, MEERA);
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Esc);
+        ctrl(&mut t, "u");
+        t.pick("menu", 3);
+        typ(&mut t, MEERA);
+        press(&mut t, Key::Enter);
+        assert!(t.screen == Screen::People && t.staff.ask.is_none(), "{:?}", t.msg);
+        let anil = t.staff.rows.iter().position(|p| p.name == "Anil").unwrap();
+        t.pick("person", anil);
+    }
+    d.h.after();
+    d.ev(SK::Delete.into(), true);
+    for _ in 0..5 {
+        d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: SK::Delete.into() });
+    }
+    d.ev(SK::Delete.into(), false);
+    assert_eq!((names(&d.h.till.borrow()).len(), d.h.till.borrow().staff.sure), (2, true));
+    d.key(SK::Delete);
+    assert_eq!(names(&d.h.till.borrow()), ["Meera"]);
+}

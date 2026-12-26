@@ -1,0 +1,143 @@
+//! A key held a moment too long, in the real window: its repeats answer no page that the first press opened.
+use super::gst_tests::Shop;
+use super::*;
+use crate::drive::{sample_clock, start, start_with, Driver};
+use crate::store::MemoryStore;
+use slint::platform::{Key as SK, WindowEvent};
+use std::time::{Duration, Instant};
+
+/// Pressed, and held for a second as Windows repeats it. Let go at the end.
+fn hold(d: &Driver, k: SK) {
+    d.ev(k.into(), true);
+    for _ in 0..30 {
+        d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: k.into() });
+    }
+    d.ev(k.into(), false);
+}
+
+fn signing_in() -> Driver {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d
+}
+
+fn billing() -> Driver {
+    let d = signing_in();
+    d.key(SK::Return);
+    d.key(SK::Return);
+    assert_eq!(d.h.till.borrow().screen, Screen::Billing);
+    d
+}
+
+#[test]
+fn enter_after_the_pin_does_not_start_the_shift() {
+    let d = signing_in();
+    hold(&d, SK::Return);
+    let at = || (d.h.till.borrow().screen, d.h.till.borrow().store.shift().is_some());
+    assert_eq!(at(), (Screen::OpenShift, false));
+    d.text("2");
+    d.key(SK::Return);
+    assert_eq!(at(), (Screen::Billing, true));
+}
+
+#[test]
+fn enter_on_a_part_payment_does_not_take_the_rest() {
+    let d = billing();
+    d.add("sugar 1");
+    let bills = d.h.till.borrow().store.recent_bills(100).len();
+    d.key(SK::F10);
+    d.typ("10");
+    hold(&d, SK::Return);
+    {
+        let t = d.h.till.borrow();
+        assert_eq!((t.dialog, t.p_splits.as_slice(), t.store.recent_bills(100).len()), (Dialog::Pay, &[(Method::Cash, 1_000)][..], bills));
+    }
+    // pressed anew it takes the rest, once
+    hold(&d, SK::Return);
+    let t = d.h.till.borrow();
+    assert_eq!((t.dialog, t.bill.is_empty(), t.store.recent_bills(100).len()), (Dialog::None, true, bills + 1));
+}
+
+#[test]
+fn delete_on_the_held_bills_asks_and_waits() {
+    let d = billing();
+    let held = || d.h.till.borrow().store.held().len();
+    let before = held();
+    for _ in 0..2 {
+        d.add("sugar 1");
+        d.key(SK::F8);
+    }
+    assert_eq!(held(), before + 2);
+    d.key(SK::F7);
+    hold(&d, SK::Delete);
+    assert_eq!((held(), d.h.till.borrow().msg.0), (before + 2, Msg::DelAgain));
+    hold(&d, SK::Delete);
+    assert_eq!(held(), before + 1);
+}
+
+#[test]
+fn delete_on_the_new_gst_question_asks_and_waits() {
+    let shop = Shop::new("held-delete");
+    let d = start_with(Box::new(shop.file()), sample_clock(), Some(shop.online()), None);
+    d.h.till.borrow_mut().screen = Screen::Billing;
+    d.h.after();
+    d.add("8900000000017");
+    assert_eq!(d.h.till.borrow().bill.lines.len(), 1);
+    shop.set_way("INCLUSIVE");
+    let end = Instant::now() + Duration::from_secs(20);
+    while d.h.till.borrow().dialog != Dialog::NewGst {
+        assert!(Instant::now() < end, "no question");
+        std::thread::sleep(Duration::from_millis(20));
+        d.h.poll_sync();
+    }
+    let at = || (d.h.till.borrow().dialog, d.h.till.borrow().msg.0, d.h.till.borrow().bill.lines.len());
+    hold(&d, SK::Delete);
+    assert_eq!(at(), (Dialog::NewGst, Msg::CancelAgain, 1));
+    d.key(SK::Delete);
+    assert_eq!((at().0, at().2), (Dialog::None, 0));
+    d.h.sync.as_ref().unwrap().shutdown(Duration::from_secs(10));
+}
+
+/// As before: a held Delete empties the cart, a held Backspace what was typed.
+#[test]
+fn delete_in_the_cart_and_backspace_still_repeat() {
+    let d = billing();
+    for what in ["sugar 1", "sunflower", "tea"] {
+        d.add(what);
+    }
+    assert!(d.h.till.borrow().bill.lines.len() > 1);
+    hold(&d, SK::Delete);
+    assert!(d.h.till.borrow().bill.lines.is_empty());
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.typ("125");
+    hold(&d, SK::Backspace);
+    let t = d.h.till.borrow();
+    assert_eq!((t.dialog, t.p_input.as_str()), (Dialog::Pay, ""));
+}
+
+/// Escape there means "start without a count": a held one that closed a page over it does not.
+#[test]
+fn escape_that_closed_a_page_does_not_start_the_shift() {
+    let mut said = Vec::new();
+    for (key, screen, dialog) in [("a", Screen::OpenShift, Dialog::About), ("s", Screen::SyncCentre, Dialog::None), ("b", Screen::Backups, Dialog::None)] {
+        let d = signing_in();
+        d.key(SK::Return);
+        {
+            let mut t = d.h.till.borrow_mut();
+            t.set_net(NetView { phase: crate::sync::Phase::Linked, linked: true, ready: true, online: true, ..Default::default() });
+            t.set_backup(BackupView::default());
+        }
+        d.ctrl_shift(key);
+        let at = || (d.h.till.borrow().screen, d.h.till.borrow().dialog, d.h.till.borrow().store.shift().is_some());
+        assert_eq!(at(), (screen, dialog, false), "{key}");
+        hold(&d, SK::Escape);
+        said.push((key, at()));
+        if at().0 == Screen::OpenShift {
+            d.key(SK::Escape);
+            assert_eq!(at(), (Screen::Billing, Dialog::None, true), "{key}");
+        }
+    }
+    assert_eq!(said, ["a", "s", "b"].map(|k| (k, (Screen::OpenShift, Dialog::None, false))));
+}

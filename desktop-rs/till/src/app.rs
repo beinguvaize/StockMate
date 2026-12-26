@@ -3851,6 +3851,9 @@ fn next_picture() -> u64 {
 #[path = "gst_tests.rs"]
 mod gst_tests;
 #[cfg(test)]
+#[path = "held_tests.rs"]
+mod held_tests;
+#[cfg(test)]
 #[path = "return_tests.rs"]
 mod return_tests;
 
