@@ -47,6 +47,25 @@ LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); o jsonb; BEGIN
   RETURN (o->>'total_amount') || CASE WHEN EXISTS (SELECT 1 FROM public.till_bill_exceptions x WHERE x.ref_id = k || p_id AND x.code = 'TOTAL_DIFFERS')
                                      THEN ' differs' ELSE ' ok' END;
 END $$;
+-- what the owner's list says of a till's return: 'code: message {figures}', or 'not on the list'
+CREATE OR REPLACE FUNCTION pg_temp.listed(p_id text) RETURNS text LANGUAGE sql AS $$
+  SELECT COALESCE((SELECT string_agg(x.code || ': ' || x.message || ' ' || COALESCE(x.detail->>'client_total', '-') || '/' || (x.detail->>'server_total') || '/' || COALESCE(x.detail->>'goods_value', '-'), ' + ')
+                     FROM public.till_bill_exceptions x WHERE x.ref_id = current_setting('rr.k') || p_id), 'not on the list') $$;
+-- goods booked back by a return: rows of its own and units
+CREATE OR REPLACE FUNCTION pg_temp.goods(p_id text) RETURNS text LANGUAGE sql AS $$
+  SELECT count(*) || ' of ' || COALESCE(trim_scale(sum(ri.quantity))::text, '0') FROM public.sales_return_items ri WHERE ri.return_id = current_setting('rr.k') || p_id $$;
+-- item 2 (one at 50) comes back on the web, and its return stands at p_total: what an older return may have given back
+CREATE OR REPLACE FUNCTION pg_temp.stands(p_id text, p_sale text, p_total numeric, p_client text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+  PERFORM pg_temp.eqt(p_id || ' web', split_part(pg_temp.ret(p_id, p_sale, '[[2,1,50,0]]', 50, p_client), '/', 1)::numeric(9,2)::text, '50.00');
+  PERFORM set_config('app.restoring', 'on', true);  -- as it would come back from a backup
+  UPDATE public.sales_returns SET total_amount = p_total WHERE id = current_setting('rr.k') || p_id;
+  PERFORM set_config('app.restoring', '', true);
+END $$;
+-- a bill of item 1 (one of it at p_one) and item 2 (one at 50), with p_total of it given back for item 2
+CREATE OR REPLACE FUNCTION pg_temp.over(p_sale text, p_one numeric, p_total numeric, p_mark boolean) RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+  PERFORM pg_temp.sell(p_sale, jsonb_build_array(jsonb_build_array(1, 1, p_one, 0), jsonb_build_array(2, 1, 50, 0)), p_one + 50, 0, p_mark);
+  PERFORM pg_temp.stands('W' || p_sale, p_sale, p_total);
+END $$;
 
 DO $t$
 DECLARE
@@ -186,7 +205,57 @@ BEGIN
       -- one line, part of it: as before
       PERFORM pg_temp.sell('T5', '[[1,4,100,18],[2,1,50,5]]', 524.50);
       PERFORM pg_temp.eqt('14 plain', pg_temp.till('Q5', 'T5', '[[1,1.5]]', 177), '177.00 ok');
-      ok := ok || 'EXCLUSIVE 1-15; ';
+      -- 16. more is back on the bill than is left for the till's return: cut and on the owner's list, never refused
+      PERFORM pg_temp.over('O1', 17.51, 55.78, true), pg_temp.over('O2', 17.51, 55.78, true), pg_temp.over('O3', 17.51, 51.00, true), pg_temp.over('O4', 17.51, 51.01, true),
+              pg_temp.over('O5', 17.51, 67.51, true), pg_temp.over('O6', 0.90, 50.90, true), pg_temp.over('O7', 17.51, 55.78, true), pg_temp.over('O8', 17.51, 50.50, true);
+      PERFORM pg_temp.eqt('16 paid what is left', pg_temp.till('V1', 'O1', '[[1,1]]', 11.73) || ', ' || pg_temp.goods('V1') || ', ' || pg_temp.listed('V1'),
+        '11.73 ok, 1 of 1, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. 11.73/11.73/17.51');
+      PERFORM pg_temp.eqt('16 paid more', pg_temp.till('V2', 'O2', '[[1,1]]', 17.51) || ', ' || pg_temp.goods('V2') || ', ' || pg_temp.listed('V2'),
+        '11.73 ok, 1 of 1, REFUND_CUT: Till paid Rs 5.78 more than the bill had left: enter it by hand. Rs 11.73 was booked. 17.51/11.73/17.51');
+      PERFORM pg_temp.eqt('16 paid less', pg_temp.till('V7', 'O7', '[[1,1]]', 5) || ', ' || pg_temp.listed('V7'),
+        '11.73 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. The till paid Rs 5.00. 5/11.73/17.51');
+      PERFORM pg_temp.eqt('16 a rupee over', pg_temp.till('V3', 'O3', '[[1,1]]', 16.51) || ', ' || pg_temp.listed('V3'), '16.51 ok, not on the list');
+      PERFORM pg_temp.eqt('16 1.01 over', pg_temp.till('V4', 'O4', '[[1,1]]', 16.50) || ', ' || pg_temp.listed('V4'),
+        '16.50 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 16.50 left to give back. Rs 16.50 was booked. 16.50/16.50/17.51');
+      PERFORM pg_temp.eqt('16 under a rupee, paid more', pg_temp.till('V8', 'O8', '[[1,1]]', 17.51) || ', ' || regexp_replace(pg_temp.listed('V8'), '/[^/]*$', ''),
+        '17.01 differs, TOTAL_DIFFERS: Till paid Rs 0.50 more than the bill had left: enter it by hand. Rs 17.01 was booked. 17.51/17.01');
+      PERFORM pg_temp.eqt('16 nothing left', pg_temp.till('V5', 'O5', '[[1,1]]', 0) || ', ' || pg_temp.goods('V5') || ', ' || pg_temp.listed('V5'),
+        '0.00 ok, 1 of 1, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 0.00 left to give back. Rs 0.00 was booked. 0/0.00/17.51');
+      PERFORM pg_temp.eqt('16 nothing left, goods of 0.90', pg_temp.till('V6', 'O6', '[[1,1]]', 0) || ', ' || pg_temp.goods('V6') || ', ' || pg_temp.listed('V6'), '0.00 ok, 1 of 1, not on the list');
+      PERFORM pg_temp.eqt('16 sent again', pg_temp.till('V2', 'O2', '[[1,1]]', 17.51) || ', ' || pg_temp.goods('V2'), '11.73 ok, 1 of 1');
+      PERFORM pg_temp.eqt('16 cash out is what is booked', (SELECT string_agg(f.amount::text, ' ' ORDER BY f.id) FROM public.client_refunds f WHERE f.id ~ ('^RFD-' || current_setting('rr.k') || 'V[1-8]$')), '11.73 11.73 16.51 16.50 11.73 17.01');
+      -- one product on two lines at one price
+      PERFORM pg_temp.sell('O9', '[[1,1,17.51,0],[1,1,17.51,0],[2,1,50,0]]', 85.02, 0, true);
+      PERFORM pg_temp.stands('WO9', 'O9', 73.29);
+      PERFORM pg_temp.eqt('16 two lines', pg_temp.till('V9', 'O9', '[[1,1]]', 11.73) || ', ' || pg_temp.listed('V9'),
+        '11.73 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. 11.73/11.73/17.51');
+      -- a customer's bill: the till gave credit, not cash
+      PERFORM public.process_sale(p_id => current_setting('rr.k') || 'O10', p_shop_id => current_setting('rr.k') || 'C1', p_items => pg_temp.its('[[1,1,17.51,0],[2,1,50,0]]'),
+        p_total_amount => 67.51, p_payment_method => 'CASH', p_payment_status => 'PAID', p_date => '2026-12-01', p_user_id => u, p_tenant_id => t, p_paid_amount => 67.51, p_discount => 0, p_gst_after_discount => true);
+      PERFORM pg_temp.stands('WO10', 'O10', 55.78, 'C1');
+      PERFORM pg_temp.eqt('16 a customer', pg_temp.till('V10', 'O10', '[[1,1]]', 17.51) || ', ' || pg_temp.listed('V10'),
+        '11.73 ok, REFUND_CUT: Till gave the customer Rs 5.78 more credit than the bill had left. Rs 11.73 was booked on the account; tell the customer. 17.51/11.73/17.51');
+      -- 17. only the till's own return. All of this runs in one transaction, after the till's returns above
+      PERFORM pg_temp.eqt('17 nothing stays behind', COALESCE(current_setting('app.till_return', true), ''), '');
+      PERFORM pg_temp.over('N1', 17.51, 55.78, true);
+      PERFORM pg_temp.eqt('17 the web on such a bill', pg_temp.ret('X1', 'N1', '[[1,1,17.51,0]]', 11.73), 'REFUND_ABOVE_BILL');
+      -- a till's return first, a web return on the same bill after it
+      PERFORM pg_temp.sell('N2', '[[1,1,17.51,0],[2,1,50,0],[3,1,20,0]]', 87.51);
+      PERFORM pg_temp.stands('WN2', 'N2', 75.78);
+      PERFORM pg_temp.eqt('17 till', pg_temp.till('X2', 'N2', '[[1,1]]', 11.73), '11.73 ok');
+      PERFORM pg_temp.eqt('17 then the web', pg_temp.ret('X3', 'N2', '[[3,1,20,0]]'), 'REFUND_ABOVE_BILL');
+      -- the setting left on with another return's id does nothing
+      PERFORM set_config('app.till_return', current_setting('rr.k') || 'X2', true);
+      PERFORM pg_temp.eqt('17 another id', pg_temp.ret('X3', 'N2', '[[3,1,20,0]]'), 'REFUND_ABOVE_BILL');
+      PERFORM set_config('app.till_return', '', true);
+      -- a till's return that fails inside takes the setting back with it
+      CREATE FUNCTION pg_temp.fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'seen %', current_setting('app.till_return', true); END $f$;
+      CREATE TRIGGER zz_rr_fail BEFORE INSERT ON public.sales_returns FOR EACH ROW WHEN (NEW.id LIKE 'RR%X4') EXECUTE FUNCTION pg_temp.fail();
+      PERFORM pg_temp.eqt('17 fails inside', pg_temp.till('X4', 'N1', '[[1,1]]', 11.73), 'refused SERVER_REFUSED');
+      PERFORM pg_temp.eqt('17 with its own id in the setting', (SELECT x.message FROM public.till_bill_exceptions x WHERE x.ref_id = current_setting('rr.k') || 'X4'), 'seen ' || current_setting('rr.k') || 'X4');
+      PERFORM pg_temp.eqt('17 and nothing stays behind', COALESCE(current_setting('app.till_return', true), ''), '');
+      PERFORM pg_temp.eqt('17 the web after it', pg_temp.ret('X1', 'N1', '[[1,1,17.51,0]]', 11.73), 'REFUND_ABOVE_BILL');
+      ok := ok || 'EXCLUSIVE 1-17; ';
     ELSIF m = 'INCLUSIVE' THEN
       -- the refund was right; the GST taken back is now the bill's too
       PERFORM pg_temp.sell('S1', '[[1,1,100,5],[1,1,100,18]]', 200);
@@ -222,6 +291,30 @@ BEGIN
       PERFORM pg_temp.eq('n6 above paid', (SELECT count(*) FROM (
         SELECT s.id FROM public.sales s JOIN public.sales_returns r ON r.sale_id = s.id JOIN public.client_refunds f ON f.return_id = r.id
          WHERE s.tenant_id = t GROUP BY s.id, s."paidAmount" HAVING sum(f.amount) > s."paidAmount") z), 0);
+      -- n7. an unmarked bill: cut as before, and now on the owner's list too
+      PERFORM pg_temp.over('O1', 17.51, 55.78, false), pg_temp.over('O2', 17.51, 55.78, false), pg_temp.over('O3', 17.51, 51.00, false), pg_temp.over('O4', 17.51, 51.01, false),
+              pg_temp.over('O5', 17.51, 67.51, false), pg_temp.over('O6', 0.90, 50.90, false), pg_temp.over('O7', 17.51, 55.78, false), pg_temp.over('O8', 17.51, 50.50, false);
+      PERFORM pg_temp.eqt('16 paid what is left', pg_temp.till('V1', 'O1', '[[1,1]]', 11.73) || ', ' || pg_temp.goods('V1') || ', ' || pg_temp.listed('V1'),
+        '11.73 ok, 1 of 1, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. 11.73/11.73/17.51');
+      PERFORM pg_temp.eqt('16 paid more', pg_temp.till('V2', 'O2', '[[1,1]]', 17.51) || ', ' || pg_temp.goods('V2') || ', ' || pg_temp.listed('V2'),
+        '11.73 ok, 1 of 1, REFUND_CUT: Till paid Rs 5.78 more than the bill had left: enter it by hand. Rs 11.73 was booked. 17.51/11.73/17.51');
+      PERFORM pg_temp.eqt('16 paid less', pg_temp.till('V7', 'O7', '[[1,1]]', 5) || ', ' || pg_temp.listed('V7'),
+        '11.73 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. The till paid Rs 5.00. 5/11.73/17.51');
+      PERFORM pg_temp.eqt('16 a rupee over', pg_temp.till('V3', 'O3', '[[1,1]]', 16.51) || ', ' || pg_temp.listed('V3'), '16.51 ok, not on the list');
+      PERFORM pg_temp.eqt('16 1.01 over', pg_temp.till('V4', 'O4', '[[1,1]]', 16.50) || ', ' || pg_temp.listed('V4'),
+        '16.50 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 16.50 left to give back. Rs 16.50 was booked. 16.50/16.50/17.51');
+      PERFORM pg_temp.eqt('16 under a rupee, paid more', pg_temp.till('V8', 'O8', '[[1,1]]', 17.51) || ', ' || regexp_replace(pg_temp.listed('V8'), '/[^/]*$', ''),
+        '17.01 differs, TOTAL_DIFFERS: Till paid Rs 0.50 more than the bill had left: enter it by hand. Rs 17.01 was booked. 17.51/17.01');
+      PERFORM pg_temp.eqt('16 nothing left', pg_temp.till('V5', 'O5', '[[1,1]]', 0) || ', ' || pg_temp.goods('V5') || ', ' || pg_temp.listed('V5'),
+        '0.00 ok, 1 of 1, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 0.00 left to give back. Rs 0.00 was booked. 0/0.00/17.51');
+      PERFORM pg_temp.eqt('16 nothing left, goods of 0.90', pg_temp.till('V6', 'O6', '[[1,1]]', 0) || ', ' || pg_temp.goods('V6') || ', ' || pg_temp.listed('V6'), '0.00 ok, 1 of 1, not on the list');
+      PERFORM pg_temp.eqt('16 sent again', pg_temp.till('V2', 'O2', '[[1,1]]', 17.51) || ', ' || pg_temp.goods('V2'), '11.73 ok, 1 of 1');
+      PERFORM pg_temp.eqt('16 cash out is what is booked', (SELECT string_agg(f.amount::text, ' ' ORDER BY f.id) FROM public.client_refunds f WHERE f.id ~ ('^RFD-' || current_setting('rr.k') || 'V[1-8]$')), '11.73 11.73 16.51 16.50 11.73 17.01');
+      -- one product on two lines at one price
+      PERFORM pg_temp.sell('O9', '[[1,1,17.51,0],[1,1,17.51,0],[2,1,50,0]]', 85.02, 0, false);
+      PERFORM pg_temp.stands('WO9', 'O9', 73.29);
+      PERFORM pg_temp.eqt('16 two lines', pg_temp.till('V9', 'O9', '[[1,1]]', 11.73) || ', ' || pg_temp.listed('V9'),
+        '11.73 ok, REFUND_CUT: Goods worth Rs 17.51 came back, but the bill had only Rs 11.73 left to give back. Rs 11.73 was booked. 11.73/11.73/17.51');
       ok := ok || 'NONE; ';
     END IF;
   END LOOP;

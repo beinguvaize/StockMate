@@ -35,6 +35,14 @@
 --          its discount is shared per unit over those lines, and an old app
 --          can send them as one line, so an honest return can come out above.
 --          That one is cut.
+--          Nor for a till's return (till_process_return): the till has paid before the
+--          server answers, and a refusal would leave stock and books without the return.
+--          It is cut, and put on the owner's list when more than Rs 1 is cut (REFUND_CUT)
+--          or the till paid another figure. What a till paid above what was left is booked
+--          nowhere: the list says to enter it by hand.
+--          How it is known: till_process_return says its return id in app.till_return for the
+--          one call, and only a return with that id is cut. Not by the bill: a web return of a
+--          till's bill is refused as any other.
 --        - an unmarked bill, over by more: cut to what is left, NOT refused.
 --          Its refund is the client's units x price, which never took off the
 --          bill's discount (all old bills, and shops with no GST today), so a
@@ -213,7 +221,8 @@ BEGIN
        AND si.product_id IN (SELECT ri.product_id FROM public.sales_return_items ri
                               WHERE ri.return_id = p_return_id AND ri.tenant_id = p_tenant_id AND ri.deleted_at IS NULL)
      GROUP BY si.product_id HAVING count(*) > 1) INTO v_split;
-  IF v_marked AND NOT v_split AND v_refund - v_left > 1 THEN
+  IF v_marked AND NOT v_split AND v_refund - v_left > 1
+     AND current_setting('app.till_return', true) IS DISTINCT FROM p_return_id THEN  -- a till has paid already: cut
     RAISE EXCEPTION USING
       MESSAGE = format('This return comes to Rs %s, but only Rs %s of this bill is left to give back.',
                        to_char(v_refund, 'FM999999999990.00'), to_char(v_left, 'FM999999999990.00')),
@@ -292,6 +301,7 @@ DECLARE
   v_def   text;
   v_a     text;
   v_b     text;
+  v_pair  text[];
   v_was   record;
 BEGIN
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_lines::regprocedure) <> '3fa691a1cdc30df6b5c97d218bcf2c75' THEN
@@ -366,7 +376,52 @@ $b$;
   IF (length(v_def) - length(replace(v_def, v_a, ''))) / length(v_a) <> 1 THEN
     RAISE EXCEPTION 'till_process_return anchor not found exactly once';
   END IF;
-  EXECUTE replace(v_def, v_a, v_b);
+  v_def := replace(v_def, v_a, v_b);
+
+  -- 4. and is cut to what the bill has left, not refused, and flagged
+  FOREACH v_pair SLICE 1 IN ARRAY ARRAY[
+    [$a$  v_value   numeric := 0;
+$a$, $b$  v_value   numeric := 0;
+  v_goods   numeric;  -- 20270253: what the goods are worth, before the bill's limit
+  v_over    numeric;  -- 20270253: what the till paid above what was booked
+$b$],
+    [$a$    PERFORM public.process_sales_return(
+$a$, $b$    v_goods := v_total;
+    -- 20270253: this return is cut to what the bill has left, not refused (sales_return_refund_capped)
+    PERFORM set_config('app.till_return', v_id, true);
+    PERFORM public.process_sales_return(
+$b$],
+    [$a$    IF v_client_total IS NOT NULL AND ROUND(v_client_total, 2) <> v_total THEN
+      PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'TOTAL_DIFFERS', 'TOTAL_DIFFERS',
+        'The till''s refund is not the server''s; the server''s refund was booked',
+        jsonb_build_object('client_total', v_client_total, 'server_total', v_total), NULL);
+    END IF;
+$a$, $b$    PERFORM set_config('app.till_return', '', true);
+    v_goods := public.sales_return_refund_total(v_id, v_tenant, v_sale_id, v_goods);
+    v_over := ROUND(v_client_total, 2) - v_total;
+    IF v_over <> 0 OR v_goods - v_total > 1 THEN
+      PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'TOTAL_DIFFERS',
+        CASE WHEN v_goods - v_total > 1 THEN 'REFUND_CUT' ELSE 'TOTAL_DIFFERS' END,
+        CASE WHEN v_goods <= v_total AND NOT (v_over > 0 AND (SELECT sum(r.total_amount) FROM public.sales_returns r  -- all of the bill is back
+                    WHERE r.sale_id = v_sale_id AND r.tenant_id = v_tenant AND r.deleted_at IS NULL)
+                 >= (SELECT ROUND(s."totalAmount", 2) FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = v_tenant)) THEN 'The till''s refund is not the server''s; the server''s refund was booked'
+             WHEN v_over > 0 AND NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NOT NULL
+                  AND upper(btrim(COALESCE(p_return ->> 'refund_method', 'CREDIT'))) IN ('', 'CREDIT')
+               THEN format('Till gave the customer Rs %s more credit than the bill had left. Rs %s was booked on the account; tell the customer.', v_over, v_total)
+             WHEN v_over > 0
+               THEN format('Till paid Rs %s more than the bill had left: enter it by hand. Rs %s was booked.', v_over, v_total)
+             ELSE format('Goods worth Rs %s came back, but the bill had only Rs %s left to give back. Rs %s was booked.', v_goods, v_total, v_total)
+               || CASE WHEN v_over < 0 THEN format(' The till paid Rs %s.', ROUND(v_client_total, 2)) ELSE '' END END,
+        jsonb_build_object('client_total', v_client_total, 'server_total', v_total)
+          || CASE WHEN v_goods > v_total THEN jsonb_build_object('goods_value', v_goods) ELSE '{}' END, NULL);
+    END IF;
+$b$]] LOOP
+    IF (length(v_def) - length(replace(v_def, v_pair[1], ''))) / length(v_pair[1]) <> 1 THEN
+      RAISE EXCEPTION 'till_process_return anchor not found exactly once: %', left(v_pair[1], 60);
+    END IF;
+    v_def := replace(v_def, v_pair[1], v_pair[2]);
+  END LOOP;
+  EXECUTE v_def;
 END $patch$;
 
 NOTIFY pgrst, 'reload schema';
