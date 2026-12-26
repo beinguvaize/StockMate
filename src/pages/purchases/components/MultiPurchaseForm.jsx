@@ -20,7 +20,7 @@ import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import { useLeaveGuard } from '../../../lib/useLeaveGuard';
 import { isCreditType } from '../../../lib/bills';
 import { isElectron } from '../../../lib/offline/hookAdapter';
-import { billMoney, billPayloads, restOfPaidNow } from '../lib/saveBill';
+import { addPaid, billMoney, billPayloads, restOfPaidNow } from '../lib/saveBill';
 import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
   previewStockLine, billTotalLabel,
@@ -39,7 +39,7 @@ const KEPT_HERE = 'Kept on this computer';
  * an item costs. Each changed item can get a new selling price here; leaving
  * the field as it is keeps the current one.
  */
-const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loading, total }) => {
+const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loading, saved, total }) => {
   const ups = changes.filter((c) => c.direction === 'UP').length;
   const downs = changes.length - ups;
   return (
@@ -49,8 +49,8 @@ const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loadi
       footer={(
         <>
           <Button variant="secondary" className="!flex-none px-5" onClick={onBack}><ArrowLeft /> Back to bill</Button>
-          <Button onClick={onConfirm} disabled={loading} data-testid="price-change-confirm">
-            {loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ${billTotalLabel(total)}` : ''}`}
+          <Button onClick={onConfirm} disabled={loading || !!saved} data-testid="price-change-confirm">
+            {saved || (loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ${billTotalLabel(total)}` : ''}`)}
           </Button>
         </>
       )}>
@@ -489,7 +489,13 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const saveState = useSaveStatus();
   const [onlyHere, setOnlyHere] = useState(false);   // some of the bill went into this computer's queue, not to the server
   const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
+  // One press at a time, and none once the bill is saved: the form closes a moment
+  // later. Not `loading`: a second click can come before the screen has changed.
+  const busy = useRef(false);
+  useEffect(() => { if (saveState.status === 'idle') busy.current = false; }, [saveState.status]);
   const save = async (valid, chosen) => {
+    if (busy.current) return;
+    busy.current = true;
     saveState.start();
     let res;
     for (const u of chosen) chosenPrices.current.set(u.productId, u);
@@ -540,13 +546,15 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           } : undefined,
         };
       })],
-    }); } catch (e) { saveState.fail(); throw e; } finally { setSending(false); }
+    }); } catch (e) { busy.current = false; saveState.fail(); throw e; } finally { setSending(false); }
     // One that waited here may have reached the server since.
     const next = new Map([...kept].map(([key, k]) => [key, k.queued && res?.arrived?.includes(k.payload.id) ? { ...k, queued: false } : k]));
     if (res?.lines) {
       for (const { key, state, payload, queued } of res.lines) {
         if (state === 'refused') next.delete(key); else next.set(key, { state, payload, queued });
       }
+      // Paid after the lines were saved: theirs now, so no later press counts it as left.
+      for (const [key, k] of next) next.set(key, { ...k, payload: addPaid(k.payload, res.paid) });
       setKept(next);
       setPricesWait(chosenPrices.current.size > 0);
       // Saved as paid in full: "Paid now" follows the bill, whose total may
@@ -558,7 +566,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     }
     setOnlyHere([...next.values()].some(k => k.queued));   // every line of the bill, not only this save's
     // Mirrors the real outcome only: handleSaveMultiPurchase reports ok.
-    if (res && res.ok === false) saveState.fail(); else if (res && res.ok) saveState.ok(); else saveState.fail();
+    if (res?.ok) saveState.ok(); else { busy.current = false; saveState.fail(); }
   };
 
   // "+ Expiry" opens a line's date field; a set date shows as a chip.
@@ -1005,7 +1013,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           setPrice={(id, v) => setNewPrices(p => ({ ...p, [id]: v }))}
           onBack={() => setReview(null)}
           onConfirm={confirmReview}
-          loading={loading}
+          loading={loading || saveState.status === 'saving'}
+          saved={saveState.status === 'saved' && (onlyHere ? KEPT_HERE : 'Saved')}
           total={grandTotal}
         />
       )}

@@ -13,8 +13,9 @@
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefLine {
@@ -88,22 +89,61 @@ pub fn till_num(v: &Value) -> Option<BigRational> {
     }
 }
 
+/// The bill's lines that a returned product takes with 20270253 (`till_return_split`): lines of one product at one
+/// price and one GST rate are a group, named here by the place of its first line. The group of the line the
+/// till names, when it has enough left; else the first group that has; else all of them in order.
+/// `back`: thousandths that came back already, by group. (group, thousandths) for each part.
+pub fn split(sold: &Value, product: &Value, qty: i64, line_no: &Value, back: &HashMap<usize, i64>) -> Vec<(usize, i64)> {
+    let lines = unit_prices(sold);
+    // the first line of the group, what it has left, the places of its lines
+    let mut groups: Vec<(usize, i64, Vec<usize>)> = Vec::new();
+    for (i, l) in lines.iter().enumerate().filter(|(_, l)| l.0 == product) {
+        let q = (&l.1 * r(1000)).to_integer().to_i64().unwrap_or(0);
+        match groups.iter_mut().find(|g| lines[g.0].2 == l.2 && lines[g.0].3 == l.3) {
+            Some(g) => {
+                g.1 += q;
+                g.2.push(i);
+            }
+            None => groups.push((i, q, vec![i])),
+        }
+    }
+    groups.iter_mut().for_each(|g| g.1 -= back.get(&g.0).copied().unwrap_or(0));
+    let at = line_no.to_string().trim_matches('"').parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let enough = || groups.iter().filter(|g| g.1 >= qty);
+    if let Some(g) = enough().find(|g| at.is_some_and(|at| g.2.contains(&at))).or_else(|| enough().next()) {
+        return vec![(g.0, qty)];
+    }
+    let (mut open, mut parts) = (qty, Vec::new());
+    for g in &groups {
+        let q = g.1.min(open).max(0);
+        open -= q;
+        if q > 0 {
+            parts.push((g.0, q));
+        }
+    }
+    parts
+}
+
+/// The lines of a bill: product, quantity, price after the line's own discount, GST rate.
+fn unit_prices(sold: &Value) -> Vec<(&Value, BigRational, BigRational, BigRational)> {
+    let num = |v: &Value| till_num(v).unwrap_or_else(BigRational::zero);
+    let line = |l| {
+        let l: &Value = l;
+        let (q, p, ld) = (num(&l["qty"]), num(&l["unit_price"]), num(&l["line_discount"]));
+        let rate = if ld.is_zero() { p } else { round(&(p - &ld / &q), 4) };
+        (&l["product_id"], q, rate, num(&l["gst_rate"]))
+    };
+    sold.as_array().into_iter().flatten().map(line).collect()
+}
+
 /// What a return gives back, in paise: `sales_return_refund_total` over the lines
 /// `write_sales_return_lines` writes. A NONE bill: `till_process_return`'s own share.
+/// A line of `back` with a `group` is a part of [`split`]; without one it goes by the product's first line.
 pub fn refund(sold: &Value, bill_discount: &Value, back: &Value, tax_mode: &str) -> i64 {
     let zero = BigRational::zero;
     let num = |v: &Value| till_num(v).unwrap_or_else(zero);
     // a line of the bill: product, quantity, rate, GST rate
-    let bill: Vec<(&Value, BigRational, BigRational, BigRational)> = sold
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|l| {
-            let (q, p, ld) = (num(&l["qty"]), num(&l["unit_price"]), num(&l["line_discount"]));
-            let rate = if ld.is_zero() { p } else { round(&(p - &ld / &q), 4) };
-            (&l["product_id"], q, rate, num(&l["gst_rate"]))
-        })
-        .collect();
+    let bill = unit_prices(sold);
     let sub: BigRational = bill.iter().map(|l| &l.1 * &l.2).sum();
     let none = tax_mode.eq_ignore_ascii_case("NONE");
     // at most all of the goods: with GST that is their value in whole paise, as in `till_bill_totals`
@@ -117,10 +157,11 @@ pub fn refund(sold: &Value, bill_discount: &Value, back: &Value, tax_mode: &str)
     let (mut net, mut gst) = (zero(), zero());
     for l in back.as_array().into_iter().flatten() {
         let q = num(&l["qty"]);
-        // the rate and the GST rate are those of the product's first line
-        let Some(first) = bill.iter().find(|b| *b.0 == l["product_id"]) else { continue };
+        // the rate and the GST rate are those of the product's first line, or of the group's
+        let group = l["group"].as_u64().map(|g| g as usize);
+        let Some(first) = group.map_or_else(|| bill.iter().find(|b| *b.0 == l["product_id"]), |g| bill.get(g)) else { continue };
         let value = &q * &first.2;
-        let of_product = || bill.iter().zip(&shares).filter(|(b, _)| *b.0 == l["product_id"]);
+        let of_product = || bill.iter().zip(&shares).filter(|(b, _)| *b.0 == l["product_id"] && (group.is_none() || b.2 == first.2 && b.3 == first.3));
         let (sold, share): (BigRational, BigRational) = (of_product().map(|x| &x.0 .1).sum(), of_product().map(|x| x.1).sum());
         let share = if none || !share.is_positive() { zero() } else { round(&(&q * share / sold), 2).min(value.clone()) };
         gst += (&value - &share) * &first.3 / r(100);

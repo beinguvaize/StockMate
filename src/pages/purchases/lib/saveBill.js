@@ -12,7 +12,7 @@
 import { mayHaveCommitted, withStatus } from '../../../lib/serverReach';
 import { sameIdOutcome } from '../../../lib/sameIdResend';
 import { withTimeLimit } from '../../../lib/writeOutcome';
-import { isCreditType } from '../../../lib/bills';
+import { isCreditType, newSupplierPaymentId } from '../../../lib/bills';
 import { allocatePayment } from './register';
 
 const paise = (n) => Math.round(n * 100) / 100;
@@ -111,6 +111,36 @@ export function restOfPaidNow(payloads, header, { waited, desktop }) {
 }
 
 /**
+ * Record those slices, one payment for each line. ids (a Map the page keeps): the
+ * same money of the same line keeps its payment id, so sent again it is the same
+ * payment to the server, not a second one. Stops at the first that fails.
+ *
+ * paid: what is recorded, { purchaseId, amount } each; the form keeps it (addPaid).
+ */
+export async function payRest(slices, { payloads, ids, pay, client }) {
+  const paid = [];
+  for (const { purchaseId, amount } of slices) {
+    const slot = `${purchaseId}|${paidOn(payloads.find((p) => p.id === purchaseId) || {})}`;
+    const again = ids.has(slot);
+    if (!again) ids.set(slot, newSupplierPaymentId());
+    const attemptId = ids.get(slot);
+    const { error } = await pay({ purchaseId, amount, attemptId }).catch((err) => ({ error: err })) || {};
+    if (error) {
+      // Sent before without a clear answer: the first try may be what stands in the way.
+      if (!again || !await rowThere(client, attemptId, 'supplier_payments')) return { paid, error };
+    }
+    paid.push({ purchaseId, amount });
+  }
+  return { paid, error: null };
+}
+
+/** A saved line, with the payment recorded on it after it was saved. */
+export function addPaid(payload, paid = []) {
+  const more = paid.filter((x) => x.purchaseId === payload.id).reduce((t, x) => t + x.amount, 0);
+  return more > 0 ? { ...payload, paid_amount: paise(paidOn(payload) + more) } : payload;
+}
+
+/**
  * The server puts a new row on a bill of the same supplier, date and payment
  * type only within ten minutes. A line sent later is put on the first one's, as
  * Edit bill does for an added line. Cash and credit lines are two bills, each
@@ -143,9 +173,9 @@ async function joinOne([first, ...mine], { client, tenantId }) {
 }
 
 /** Is the row there? null: could not be read. */
-async function rowThere(client, id) {
+async function rowThere(client, id, table = 'purchases') {
   try {
-    const { data, error } = await withTimeLimit(client.from('purchases').select('id').eq('id', id).maybeSingle());
+    const { data, error } = await withTimeLimit(client.from(table).select('id').eq('id', id).maybeSingle());
     return error ? null : !!data;
   } catch { return null; }
 }

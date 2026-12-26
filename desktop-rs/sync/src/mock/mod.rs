@@ -166,6 +166,8 @@ pub struct Sale {
     pub voided: bool,
     pub sold: HashMap<String, i64>,
     pub returned: HashMap<String, i64>,
+    /// The same by the bill's lines (`reference::split`), for a server with 20270253.
+    returned_at: HashMap<usize, i64>,
     pub body: Value,
     pub flags: Vec<String>,
     tenant: String,
@@ -217,7 +219,8 @@ pub struct State {
     /// the last one settles the roundings.
     pub bill_gst_way: bool,
     /// The server does not have 20270253 yet: a return is booked at its own figure, also when the bill has less
-    /// left. With the step it is held to what is left, and never refused for it.
+    /// left, and at the price of the product's first line. With the step it is held to what is left of the bill, and
+    /// of the money paid on a walk-in bill, and it goes by the bill's own lines (`line_no`).
     pub no_limit_on_returns: bool,
     /// The server has 20270291, and what customers owe before a return. Money paid to a named customer is at most
     /// the credit they hold after the return: for more the whole return is refused, also with 20270253.
@@ -258,7 +261,8 @@ pub struct State {
     pub total_differs_seen: Vec<String>,
     /// "bill: till X server Y" for each refund that is another one on the server.
     pub refund_differs: Vec<String>,
-    /// "bill: goods X booked Y" for each REFUND_CUT: more than Rs 1 above what the bill had left.
+    /// "bill: goods X booked Y" for each REFUND_CUT: more than Rs 1 above what the bill had left, or
+    /// ("PAID") the money that was paid on it.
     pub refund_cuts: Vec<String>,
     pub refuse_products: HashSet<String>,
     /// Key versions stored by the till-key function (all tills).
@@ -778,14 +782,14 @@ impl State {
             return Err(("SERVER_REFUSED", "the total of the bill is below zero".into()));
         }
         self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
-        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
+        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), returned_at: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
         self.sales.insert(sid.to_string(), sale);
         // the shop's own tables, as the web app and the copy read them
         for (i, l) in b["lines"].as_array().into_iter().flatten().enumerate() {
             self.upsert("sale_items", json!({"id": format!("{sid}-{i}"), "tenant_id": tenant, "sale_id": sid, "line_no": i + 1, "product_id": l["product_id"], "quantity": l["qty"], "rate": l["unit_price"], "deleted_at": null}));
         }
         let cut = disc.as_ref().and_then(|d| reference::paise(&reference::round(d, 2))).unwrap_or(0);
-        self.upsert("sales", json!({"id": sid, "tenant_id": tenant, "date": b["billed_at"].as_str().unwrap_or("").get(..10), "bill_no": no, "totalAmount": crate::wire::money(total), "discount": crate::wire::money(cut), "shopId": cust, "voided_at": null, "deleted_at": null}));
+        self.upsert("sales", json!({"id": sid, "tenant_id": tenant, "date": b["billed_at"].as_str().unwrap_or("").get(..10), "bill_no": no, "totalAmount": crate::wire::money(total), "discount": crate::wire::money(cut), "shopId": cust, "paidAmount": crate::wire::money(paid_all.min(total)), "paymentStatus": if unpaid == 0 { "PAID" } else if paid_all > 0 { "PARTIAL" } else { "UNPAID" }, "voided_at": null, "deleted_at": null}));
         self.applied("sale", sid);
         Ok(json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
     }
@@ -866,26 +870,50 @@ impl State {
         // what the bill has left to give back, after every return that stands: also those of the web
         let earlier: i64 = self.tables.get("sales_returns").into_iter().flatten().filter(|x| x["sale_id"] == sid.as_str() && x["deleted_at"].is_null()).filter_map(|x| crate::wire::scaled(&x["total_amount"], 2)).sum();
         let rest = (s.total - earlier).max(0);
-        let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), if self.bill_gst_way { &s.way } else { &self.tax_mode });
+        let mut returned_at = s.returned_at.clone();
+        let mut items = Vec::new();
+        for l in &lines {
+            if self.no_limit_on_returns {
+                items.push(l.clone());
+                continue;
+            }
+            for (group, q) in reference::split(&s.body["lines"], &l["product_id"], qmilli(&l["qty"]), &l["line_no"], &returned_at) {
+                *returned_at.entry(group).or_default() += q;
+                items.push(json!({"product_id": l["product_id"], "qty": format!("{}.{:03}", q / 1000, q % 1000), "group": group}));
+            }
+        }
+        let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(items.clone()), if self.bill_gst_way { &s.way } else { &self.tax_mode });
         if self.bill_gst_way && s.sold.iter().all(|(p, sold)| s.returned.get(p).copied().unwrap_or(0) + add.get(p).copied().unwrap_or(0) >= *sold) {
             if (refund - rest).abs() <= 100 {
                 refund = rest;
             }
         }
         let goods = refund;
+        let row = self.tables.get("sales").into_iter().flatten().find(|x| x["id"] == sid.as_str()).cloned().unwrap_or_default();
+        let named = row["shopId"].as_str().filter(|c| !c.is_empty());
+        let mut by_paid = false;
         if !self.no_limit_on_returns {
             refund = refund.min(rest);
+            // A walk-in is paid back at once: no more than came in. Not all paid is only what the web made of the
+            // bill (`edit_sale`): the till sells to a walk-in for the whole amount.
+            if named.is_none() && ["UNPAID", "PARTIAL", "PENDING"].iter().any(|p| row["paymentStatus"] == *p) {
+                let paid = (crate::wire::scaled(&row["paidAmount"], 2).unwrap_or(0) - earlier).max(0);
+                by_paid = paid < refund;
+                refund = refund.min(paid);
+            }
         }
-        let named = self.tables.get("sales").into_iter().flatten().find(|x| x["id"] == sid.as_str()).and_then(|x| x["shopId"].as_str());
         if let (Some(owes), Some(client), Some("CASH" | "UPI" | "CARD")) = (&self.pays_back, named, r["refund_method"].as_str()) {
             let credit = (refund - owes.get(client).copied().unwrap_or(0)).max(0);
             if refund > credit {
-                let words = format!("Only Rs {} can be paid back: that is the credit this customer holds.", crate::wire::money(credit));
+                let words = match credit {
+                    0 => "This customer holds no credit to pay back. A return on an unpaid bill only lowers what they owe.".into(),
+                    c => format!("Only Rs {} can be paid back: that is the credit this customer holds.", crate::wire::money(c)),
+                };
                 return self.refuse("return", &rid, "REFUND_OVER_CREDIT", &words);
             }
         }
         if goods - refund > 100 {
-            self.refund_cuts.push(format!("{}: goods {} booked {}", s.bill_no, crate::wire::money(goods), crate::wire::money(refund)));
+            self.refund_cuts.push(format!("{}: goods {} booked {}{}", s.bill_no, crate::wire::money(goods), crate::wire::money(refund), if by_paid { ", PAID" } else { "" }));
         }
         if crate::wire::scaled(&r["client_total"], 2).is_some_and(|t| t != refund) {
             self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));
@@ -895,10 +923,16 @@ impl State {
         for (k, v) in add {
             *s.returned.entry(k).or_default() += v;
         }
+        s.returned_at = returned_at;
         self.upsert("sales_returns", json!({"id": rid, "tenant_id": tenant, "sale_id": sid, "total_amount": crate::wire::money(refund), "date": "2026-12-12", "deleted_at": null}));
-        for (i, l) in r["lines"].as_array().into_iter().flatten().enumerate() {
-            // the price and GST rate of the product's first line, as before 20270253
-            let first = body["lines"].as_array().into_iter().flatten().find(|x| x["product_id"] == l["product_id"]).cloned().unwrap_or_default();
+        for (i, l) in items.iter().enumerate() {
+            // the price and GST rate of the group; before 20270253 of the product's first line
+            let mut on_bill = body["lines"].as_array().into_iter().flatten();
+            let first = match l["group"].as_u64() {
+                Some(g) => on_bill.nth(g as usize),
+                None => on_bill.find(|x| x["product_id"] == l["product_id"]),
+            };
+            let first = first.cloned().unwrap_or_default();
             self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "rate": first["unit_price"], "tax_rate": first["gst_rate"], "deleted_at": null}));
         }
         self.returns.insert(rid.clone(), sid.clone());
