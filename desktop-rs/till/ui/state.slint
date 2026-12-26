@@ -33,7 +33,7 @@ export struct MomentRow { when: int, day: int, mon: int, min: int }
 // one entry of the waiting list. kind: 0 bill, 1 void, 2 return, 3 shift opened, 4 shift closed,
 // 5 customer; state as in BillRow, 9 held back by a refused one; holds: how many a refused one
 // holds back; why: ui.rs refusal
-export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, state: int, holds: int, why: int, detail: string }
+export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, booked: string, credit: bool, state: int, holds: int, why: int, detail: string }
 
 export global S {
     // ---- shell
