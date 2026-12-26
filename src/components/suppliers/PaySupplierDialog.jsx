@@ -62,6 +62,7 @@ export default function PaySupplierDialog({
   // One id per payment attempt: made when the dialog opens, reused on every
   // retry, dropped when the dialog closes.
   const attemptId = useRef(null);
+  const seenPaid = useRef(null);   // paid on the line when the dialog opened, or as last told
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
 
@@ -72,6 +73,8 @@ export default function PaySupplierDialog({
     setDate(todayISOInAppTZ());
     setBusy(false); setMsg(null); setUnconfirmed(false);
     attemptId.current = newSupplierPaymentId();
+    seenPaid.current = target ? linePaid(target) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- what is paid when it opens, not each new figure
   }, [open, prefill, target?.id]);
 
   const amt = Number(amount);
@@ -89,7 +92,7 @@ export default function PaySupplierDialog({
     let res;
     try {
       res = target
-        ? await payPurchase({ supplierId, purchaseId: target.id, amount: amt, ...common })
+        ? await payPurchase({ supplierId, purchaseId: target.id, amount: amt, seenPaid: seenPaid.current, ...common })
         : await paySupplier({ id: attemptId.current, supplierId, amount: amt, ...common });
     } catch (e) {
       res = { error: e };
@@ -102,6 +105,7 @@ export default function PaySupplierDialog({
       if (!here.current) { onLateFailure?.({ amount: amt, text: payOutcome(res.error, { line: true }).text }); return; }
       // Transport failure: may have saved, never "Not saved". Rejection: the
       // server's own reason, and nothing was written for this id.
+      if (res.paid !== undefined) seenPaid.current = res.paid;   // told now: the next press knows it
       const o = payOutcome(res.error, { line: !!target });
       setUnconfirmed(o.unconfirmed);
       setMsg({ tone: o.tone, text: o.text });

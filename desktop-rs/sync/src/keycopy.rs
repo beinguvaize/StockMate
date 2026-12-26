@@ -237,8 +237,99 @@ mod live {
         if !t.dir.join("session.test").exists() {
             h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
         }
-        assert!(wait(&h, Duration::from_secs(10), |st| st.phase == Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+        if let Err(why) = linked(t, &h) {
+            panic!("{why}");
+        }
         h
+    }
+
+    /// How long a start may take. The slowest of 1,344 on the test machines of GitHub took 6.2 s, on a disk that was
+    /// stuck; the usual one takes 0.6 s.
+    const CEILING: Duration = Duration::from_secs(20);
+    /// How long nothing new may happen in it.
+    const QUIET: Duration = Duration::from_secs(10);
+
+    /// The steps of a start. Each counts once: a phase the till was not in before, or a table it had not read before.
+    /// Trying again is no step, so a till that only repeats itself stands still here, however busy it is.
+    #[derive(Default)]
+    struct Steps {
+        seen: Vec<(String, Duration)>,
+    }
+
+    impl Steps {
+        /// `at`: the time since the start. Err: it takes too long, or stands still.
+        fn look(&mut self, at: Duration, now: impl IntoIterator<Item = String>) -> Result<(), String> {
+            for step in now {
+                if self.seen.iter().all(|(s, _)| *s != step) {
+                    self.seen.push((step, at));
+                }
+            }
+            let last = self.seen.last().map_or(Duration::ZERO, |s| s.1);
+            let why = if at >= CEILING {
+                "it took too long"
+            } else if at - last >= QUIET {
+                "nothing new happened any more"
+            } else {
+                return Ok(());
+            };
+            Err(format!("not linked after {} ms, {why}: {}", at.as_millis(), self.list()))
+        }
+        fn list(&self) -> String {
+            self.seen.iter().map(|(s, at)| format!("{s} at {} ms", at.as_millis())).collect::<Vec<_>>().join(", ")
+        }
+    }
+
+    /// Until the till is linked and has read the shop's data once.
+    fn linked(t: &T, h: &SyncHandle) -> Result<(), String> {
+        let (from, mut steps) = (std::time::Instant::now(), Steps::default());
+        loop {
+            let st = h.status();
+            if st.phase == Phase::Linked && st.pulls >= 1 {
+                let took = from.elapsed();
+                if took > Duration::from_secs(5) {
+                    // past the test's capture: a slow start that passes is still seen
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("key copy: a start took {} ms: {}\n", took.as_millis(), steps.list()).as_bytes());
+                }
+                return if took < CEILING { Ok(()) } else { Err(format!("linked only after {} ms: {}", took.as_millis(), steps.list())) };
+            }
+            let mut tables: Vec<String> = t.m.with(|x| x.reads.keys().map(|k| format!("read {k}")).collect());
+            tables.sort();
+            steps.look(from.elapsed(), std::iter::once(format!("{:?}", st.phase)).chain(tables)).map_err(|why| format!("{why}; {st:?}"))?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_start_that_stands_still_or_takes_too_long_is_none() {
+        let s = Duration::from_secs;
+        let step = |n: u64| vec![format!("step {n}")];
+        // one new step every nine seconds: alive, and still ended by the ceiling
+        let mut slow = Steps::default();
+        for n in 0..=2 {
+            assert_eq!(slow.look(s(n * 9), step(n)), Ok(()));
+        }
+        assert!(slow.look(s(19), step(3)).is_ok());
+        assert!(slow.look(s(20), step(4)).unwrap_err().contains("took too long"));
+        // the same steps over and over are no progress
+        let mut round = Steps::default();
+        for at in 0..10 {
+            assert_eq!(round.look(s(at), [step(0), step(1)].concat()), Ok(()));
+        }
+        assert!(round.look(s(10), [step(0), step(1)].concat()).unwrap_err().contains("nothing new"));
+        // and nothing at all is none either
+        assert!(Steps::default().look(s(10), vec![]).is_err());
+    }
+
+    /// The real till against a server that never gives the products: it tries again and again, and is not taken for
+    /// one that gets on.
+    #[test]
+    fn a_till_that_only_tries_again_is_not_linked() {
+        let t = setup("again", |s| s.broken = Some("products"));
+        let h = sync::start(test_spec(&t.dir, &t.m.url, fast_knobs()).unwrap()).unwrap();
+        h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
+        let why = linked(&t, &h).unwrap_err();
+        assert!(why.contains("nothing new happened") && why.contains("read products"), "{why}");
+        done(t, h);
     }
 
     fn deposited(t: &T, h: &SyncHandle) -> bool {

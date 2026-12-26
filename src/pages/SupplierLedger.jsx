@@ -87,6 +87,7 @@ const SupplierLedger = () => {
   const [payTarget, setPayTarget] = useState(null);
   const [payPrefill, setPayPrefill] = useState('');
   const openPay = (purchase = null, prefill = '') => {
+    if (payOpen) return;   // the buttons behind the dialog are within reach of Tab: one payment at a time
     setPayTarget(purchase);
     setPayPrefill(prefill);
     setPayOpen(true);
@@ -256,7 +257,7 @@ const SupplierLedger = () => {
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
-  const { payLine: sendLinePayment, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+  const { payLine: sendLinePayment, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
@@ -498,8 +499,8 @@ const SupplierLedger = () => {
                               <RowMenu label={`Actions for bill ${billRef(b)}`} width={220}>
                                 {(close) => (
                                   <>
-                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
-                                    <MenuItem icon={Trash2} danger onClick={() => { close(); setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
+                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); if (payOpen) return; navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
+                                    <MenuItem icon={Trash2} danger onClick={() => { close(); if (!payOpen) setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
                                   </>
                                 )}
                               </RowMenu>
@@ -578,8 +579,8 @@ const SupplierLedger = () => {
                               are a saved copy. Purchases edit right only. */}
                           {r.pay?.id && canPay && (
                             <PaymentRowMenu target={{ id: r.pay.id, amount: r.credit, date: r.date }} cur={cur} hold={moneyHold}
-                              onEdit={() => setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
-                              onDelete={() => setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
+                              onEdit={() => !payOpen && setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
+                              onDelete={() => !payOpen && setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
                           )}
                         </td>
                       </tr>
@@ -715,7 +716,8 @@ const SupplierLedger = () => {
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
         cur={cur} paySupplier={paySupplier} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : refetch}
         hold={payLine && isHeld([payLine])
-          ? { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
+          ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
+          : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
           : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
