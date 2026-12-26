@@ -104,6 +104,8 @@ const PurchasesPage = () => {
   const [paySubmitting, setPaySubmitting] = useState(false);
   // Which opening of the pay dialog this is: a payment still being checked belongs to its own.
   const payNo = useRef(0);
+  // A payment has gone out and is not answered yet: its dialog stays as it is, with its button off.
+  const paySent = useRef(false);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
   const [dupSent, setDupSent]       = useState(null); // its payload, while the server has not answered clearly
   const [detailId, setDetailId] = useState(null); // bill open in the side panel
@@ -193,6 +195,7 @@ const PurchasesPage = () => {
   // first, never past what a line owes; each slice is recorded against its own
   // purchase row by settle_purchase_payment, so balances move on the server.
   const openPay = (bills) => {
+    if (paySent.current) return;
     const list = [...bills].sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (!list.length) return;
     const total = list.reduce((s2, b) => s2 + b.total, 0);
@@ -214,7 +217,7 @@ const PurchasesPage = () => {
   };
 
   // Cancelled, also while an earlier payment is being looked up: this one is not sent any more.
-  const cancelPay = () => { payNo.current += 1; setPaySubmitting(false); setPayTarget(null); };
+  const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
   const { payLine, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
@@ -255,12 +258,14 @@ const PurchasesPage = () => {
     }
     let done = 0;
     let failure = null;
-    for (const sl of slices) {
-      const { error } = await payLine({ supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
-      if (error) { failure = error; break; }
-      done += sl.amount;
-    }
-    setPaySubmitting(false);
+    paySent.current = true;
+    try {
+      for (const sl of slices) {
+        const { error } = await payLine({ supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        if (error) { failure = error; break; }
+        done += sl.amount;
+      }
+    } finally { paySent.current = false; setPaySubmitting(false); }
     // The Cash/Bank posting is NOT done here any more.
     // trg_supplier_payments_post_ledger writes it from the payment row itself,
     // which covers every path that records one -- this button, the supplier
@@ -891,6 +896,7 @@ const PurchasesPage = () => {
           onNew={() => setShowAddModal(true)}
           onPay={(b) => openPay([b])}
           onBulkPay={(bs) => openPay(bs)}
+          paying={!!payTarget}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
           onEdit={(b) => setEditBillTarget(b)}
