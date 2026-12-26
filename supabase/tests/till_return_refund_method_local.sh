@@ -19,7 +19,7 @@ grep -q 'this migration has run' "$out" || die "$(cat "$out")"
 q -1 -f "$U"; defs > "$RULES_DB_DIR/without"
 case "$(q -c "SELECT md5(prosrc) FROM pg_proc WHERE proname IN ('till_process_return', '_till_shift_expected') ORDER BY proname" | tr '\n' ' ')" in
   "f15e24e2574ad7070a41b5e5ad0f86a0 e0fe3d4e4e89b6171981b7536204f63d ") parts=10 ;;
-  "f15e24e2574ad7070a41b5e5ad0f86a0 104109475f4b1bb2408b841138123cf6 ") parts=11 ;;  # 20270253 is in the repo too
+  "f15e24e2574ad7070a41b5e5ad0f86a0 a8f56c55cee45bcf06a6790f5a1a7f94 ") parts=11 ;;  # 20270253 is in the repo too
   *) die "the undo does not give back the bodies of 20270184 and 20270185 (or 20270253)" ;;
 esac
 q -f "$T" > "$out" 2>&1 || true

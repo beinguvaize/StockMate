@@ -444,6 +444,10 @@ return the same goods at once, the second gets `TILL_RETURN_TOO_MANY`.
 With 20270253 a return above what the bill has left is cut. A named customer sent with
 CASH, UPI or CARD is then paid back in the books what was booked, and the shift gives
 that much; what the till paid above it is on the owner's list only.
+The one refusal for the money left is the one above: a named customer who holds no credit,
+because the bill is still owed, sent with CASH, UPI or CARD. `REFUND_OVER_CREDIT` refuses
+the return whole: no goods back, nothing booked, and it waits on the owner's list, although
+the till has paid. Sent with CREDIT it is booked.
 
 Known, not changed by it:
 

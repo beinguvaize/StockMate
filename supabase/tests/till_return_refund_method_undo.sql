@@ -3,7 +3,7 @@
 DO $chk$
 BEGIN
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) IS NULL
-     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('d092c13425961000acdf715b19c70499', '15d7896e8a281dcef0bf545db75acf8c')  -- the second: with 20270253
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('d092c13425961000acdf715b19c70499', '15962060be8d2683fffcfee2125988e6')  -- the second: with 20270253
      OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public._till_shift_expected(uuid,uuid,numeric)')) IS DISTINCT FROM '70e3381fb3aa9bb7ae39b01f3d64b6df' THEN
     RAISE EXCEPTION 'undo 20270291: till_process_return or _till_shift_expected is not the body 20270291 left; nothing changed';
   END IF;
@@ -132,7 +132,7 @@ BEGIN
     v_def := replace(v_def, a[i][2], a[i][1]);
   END LOOP;
   EXECUTE v_def;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.till_process_return(jsonb)'::regprocedure) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', '104109475f4b1bb2408b841138123cf6') THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.till_process_return(jsonb)'::regprocedure) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'a8f56c55cee45bcf06a6790f5a1a7f94') THEN
     RAISE EXCEPTION 'undo 20270291: the body from before did not come back; nothing changed';
   END IF;
 END $patch$;
