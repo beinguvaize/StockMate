@@ -83,6 +83,7 @@ DECLARE
   j jsonb; err text; n int; want int;
   ok text[] := '{}';
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   INSERT INTO public.tenants (id, name, slug, plan, plan_paid_until)
   VALUES (ta, 'Off test ' || k, lower('off-test-' || k), 'ENTERPRISE', now() + interval '30 days');
   INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES
