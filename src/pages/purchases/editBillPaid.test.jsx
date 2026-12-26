@@ -24,11 +24,19 @@ vi.mock('./components/BillRegister', () => ({ default: (p) => { S.register = p; 
 const PRODUCTS = [{ id: 'rice', name: 'Rice', unit: 'KG', stock: 1 }, { id: 'oil', name: 'Oil', unit: 'L', stock: 1 }];
 vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PRODUCTS, inventoryLocations: [], loading: false, setSellingPrice: async () => ({}) }) }));
 const NONE = []; const SUPPLIERS = [{ id: 'sup', name: 'Supplier' }];
-vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
-  purchases: NONE, purchaseReturns: NONE, supplierPayments: S.payments, suppliers: SUPPLIERS,
+const isCredit = (t) => ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(t);
+vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => { [, S.redraw] = React.useReducer((x) => x + 1, 0); return ({
+  purchases: S.list, purchaseReturns: NONE, supplierPayments: S.payments, suppliers: SUPPLIERS,
   loading: false, taxColumns: false, billGst: false, refetch() {}, setSupplierGstin: async () => ({}),
   add: async (p) => { S.rows.set(p.id, { ...p, paid_amount: 0 }); return { success: true }; },
-  editPurchaseBill: async ({ lines }) => { for (const l of lines) S.rows.get(l.id).total_amount = l.total_amount; return { error: null }; },
+  editPurchaseBill: async ({ lines, paymentType }) => {
+    for (const l of lines) {
+      const row = S.rows.get(l.id);
+      if (!isCredit(row.payment_type) && isCredit(paymentType)) row.paid_amount = 0;   // the server's rule
+      Object.assign(row, { total_amount: l.total_amount, payment_type: paymentType });
+    }
+    return { error: null };
+  },
   // the server's rule: never more than the line owes
   payPurchase: async (p) => {
     const row = S.rows.get(p.purchaseId);
@@ -36,7 +44,7 @@ vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
     row.paid_amount += p.amount; S.sent.push(p.amount);
     return {};
   },
-}) }));
+}); } }));
 
 const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))];
 const find = (test, el = document.body, out = []) => { for (const c of el.childNodes || []) { if (c.nodeType === 1) { if (test(props(c) || {}, c)) out.push(c); find(test, c, out); } } return out; };
@@ -75,7 +83,7 @@ const payAll = async (due) => {
   expect(S.said.filter((t) => /^Only |refused|could not/i.test(t))).toEqual([]);
   expect([...S.rows.values()].every((r) => r.paid_amount === r.total_amount)).toBe(true);
 };
-beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
+beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false, list: NONE }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.restoreAllMocks(); });
 
 describe('Edit bill: what is paid and what is due', () => {
@@ -131,5 +139,23 @@ describe('Edit bill: what is paid and what is due', () => {
     await open([line('P1', 500, 0)]);
     expect(figures()).toEqual(['₹0.00', '₹500.00']);
     await payAll('500.00');
+  });
+
+  // On that change the server starts the bill unpaid.
+  it.each([['paid in full', 500], ['part paid', 200]])('a cash bill, %s, changed to credit: the whole bill is due, and can be paid', async (_n, paid) => {
+    await open([{ ...line('P1', 500, paid), payment_type: 'CASH' }]);
+    await act(async () => props(find((p) => p.id === 'be-paytype')[0]).onChange({ target: { value: 'CREDIT' } }));
+    expect(figures()).toEqual(['₹0.00', '₹500.00']);
+    await payAll('500.00');
+  });
+
+  it('another device pays while the form is open: once the list is read again, the form says so and pays the rest', async () => {
+    await open([line('P1', 300, 0), line('P2', 200, 0)]);
+    expect(figures()).toEqual(['₹0.00', '₹500.00']);
+    S.rows.get('P1').paid_amount = 200;
+    S.list = [...S.rows.values()].map((r) => ({ ...r }));
+    await act(async () => S.redraw());
+    expect(figures()).toEqual(['₹200.00', '₹300.00']);
+    await payAll('300.00');
   });
 });

@@ -15,6 +15,7 @@
  * allocatePayment.
  */
 import { allocatePayment } from './register';
+import { isCreditType } from '../../../lib/bills';
 import { classifyWrite } from '../../../lib/serverReach';
 import { formatCurrency } from '../../../lib/utils';
 
@@ -41,6 +42,19 @@ export function savedBillLines(formLines = [], originalLines = [], addedIds = []
     });
   }
   return out;
+}
+
+/**
+ * The bill's lines before the edit, as a payment after it finds them: the list's own row where
+ * it has one (another device may have paid since the form was opened), and nothing paid on a
+ * bill that was not on credit and is now, because the server starts it unpaid
+ * (reconcile_purchase_money).
+ */
+export function linesBeforePay(originalLines = [], purchases = [], paymentType = '') {
+  return originalLines.map((l) => {
+    const now = (purchases || []).find((x) => x.id === l.id) || l;
+    return isCreditType(paymentType) && !isCreditType(now.payment_type) ? { ...now, paid_amount: 0 } : now;
+  });
 }
 
 /** The slices to pay: [{ purchaseId, amount }], never past what a line owes. */

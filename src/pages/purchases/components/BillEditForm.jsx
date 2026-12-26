@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { formatCurrency } from '../../../lib/utils';
 import { priceCheck } from '../lib/priceCheck';
-import { billEditFigures } from '../lib/billEditPayment';
+import { billEditFigures, linesBeforePay } from '../lib/billEditPayment';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { AlertTriangle, ArrowLeft, Plus, X, Wand2 } from 'lucide-react';
@@ -151,7 +151,8 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
 
   // The same lines and the same rule the page pays by.
   const { paid: alreadyPaid, due: stillDue } = billEditFigures(
-    lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount })), bill.lines || []);
+    lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount })),
+    linesBeforePay(bill.lines, purchases, payType));
   const payNum = parseFloat(paidNow) || 0;
   const isCredit = ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(payType);
   const payTooMuch = payNum > stillDue + 0.005;
