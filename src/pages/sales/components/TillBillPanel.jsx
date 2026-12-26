@@ -188,7 +188,7 @@ function FlaggedBody({ item, lk, onOpenBill }) {
         const drawer = cut.method === 'CASH' && by !== 0 ? ` The drawer holds ${money(diff)} ${by > 0 ? 'less' : 'more'} than your books say.` : '';
         body = (
           <>
-            <Box tone={by > 0 ? 'warn' : 'good'}>{bookedLine}Goods worth {money(cut.goods)} came back, but the bill had only {money(cut.booked)} left to give back.</Box>
+            <Box tone={by > 0 ? 'warn' : 'good'}>{bookedLine}Goods worth {money(cut.goods)} came back, but {cut.unpaid ? `only ${money(cut.booked)} was left of the money paid on this bill` : `the bill had only ${money(cut.booked)} left to give back`}.</Box>
             <Heading>The figures</Heading>
             <Row label="Worth of the goods">{money(cut.goods)}</Row>
             <Row label="Booked" strong>{money(cut.booked)}</Row>
@@ -197,9 +197,9 @@ function FlaggedBody({ item, lk, onOpenBill }) {
             <Steps steps={[
               by > 0 && (credit
                 ? `Tell the customer: the till gave ${money(diff)} more credit than the bill had left. It is not on their account.`
-                : `Till paid ${money(diff)} more than the bill had left: enter it by hand. It is not in your books.${drawer}`),
+                : `Till paid ${money(diff)} more than ${cut.unpaid ? 'was left of the money paid on this bill' : 'the bill had left'}: enter it by hand. It is not in your books.${drawer}`),
               by < 0 && !credit && `The till paid ${money(diff)} less than was booked.${drawer}`,
-              'Look at the earlier returns of this bill.',
+              cut.unpaid ? 'Look at the payments and the earlier returns of this bill.' : 'Look at the earlier returns of this bill.',
             ].filter(Boolean)} />
           </>
         );

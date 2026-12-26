@@ -40,6 +40,8 @@
 --          It is cut, and put on the owner's list when more than Rs 1 is cut (REFUND_CUT)
 --          or the till paid another figure. What a till paid above what was left is booked
 --          nowhere: the list says to enter it by hand.
+--          When the money paid on a walk-in bill was the limit (3.) and not the bill, the
+--          list says that instead (detail limited_by PAID).
 --          How it is known: till_process_return says its return id in app.till_return for the
 --          one call, and only a return with that id is cut. Not by the bill: a web return of a
 --          till's bill is refused as any other.
@@ -222,7 +224,8 @@ BEGIN
                               WHERE ri.return_id = p_return_id AND ri.tenant_id = p_tenant_id AND ri.deleted_at IS NULL)
      GROUP BY si.product_id HAVING count(*) > 1) INTO v_split;
   IF v_marked AND NOT v_split AND v_refund - v_left > 1
-     AND current_setting('app.till_return', true) IS DISTINCT FROM p_return_id THEN  -- a till has paid already: cut
+     -- a till has paid already: cut. The setting reads '' once it was used on a connection: that names no return.
+     AND COALESCE(NULLIF(current_setting('app.till_return', true), '') <> p_return_id, true) THEN
     RAISE EXCEPTION USING
       MESSAGE = format('This return comes to Rs %s, but only Rs %s of this bill is left to give back.',
                        to_char(v_refund, 'FM999999999990.00'), to_char(v_left, 'FM999999999990.00')),
@@ -385,6 +388,7 @@ $a$, $b$  v_value   numeric := 0;
   v_goods   numeric;  -- 20270253: what the goods are worth, before the bill's limit
   v_over    numeric;  -- 20270253: what the till paid above what was booked
   v_how     text;     -- 20270253: how the till gave it: CASH, UPI, CARD or CREDIT
+  v_paid    boolean;  -- 20270253: the money paid on a walk-in bill was the limit, not the bill
 $b$],
     [$a$    PERFORM public.process_sales_return(
 $a$, $b$    v_goods := v_total;
@@ -402,6 +406,10 @@ $a$, $b$    PERFORM set_config('app.till_return', '', true);
     v_over := ROUND(v_client_total, 2) - v_total;
     v_how := COALESCE(NULLIF(upper(btrim(left(p_return ->> 'refund_method', 20))), ''),
                       CASE WHEN NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NULL THEN 'CASH' ELSE 'CREDIT' END);
+    -- cut although the bill has more to give back: only the money paid can have been the limit
+    v_paid := v_goods > v_total AND NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NULL
+          AND (SELECT ROUND(s."totalAmount", 2) FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = v_tenant)
+            > (SELECT sum(r.total_amount) FROM public.sales_returns r WHERE r.sale_id = v_sale_id AND r.tenant_id = v_tenant AND r.deleted_at IS NULL);
     IF v_over <> 0 OR v_goods - v_total > 1 THEN
       PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'TOTAL_DIFFERS',
         CASE WHEN v_goods - v_total > 1 THEN 'REFUND_CUT' ELSE 'TOTAL_DIFFERS' END,
@@ -410,12 +418,16 @@ $a$, $b$    PERFORM set_config('app.till_return', '', true);
                  >= (SELECT ROUND(s."totalAmount", 2) FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = v_tenant)) THEN 'The till''s refund is not the server''s; the server''s refund was booked'
              WHEN v_over > 0 AND v_how = 'CREDIT' AND NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NOT NULL
                THEN format('Till gave the customer Rs %s more credit than the bill had left. Rs %s was booked on the account; tell the customer.', v_over, v_total)
+             WHEN v_paid AND v_over > 0
+               THEN format('Till paid Rs %s more than was left of the money paid on this bill: enter it by hand. Rs %s was booked.', v_over, v_total)
              WHEN v_over > 0
                THEN format('Till paid Rs %s more than the bill had left: enter it by hand. Rs %s was booked.', v_over, v_total)
-             ELSE format('Goods worth Rs %s came back, but the bill had only Rs %s left to give back. Rs %s was booked.', v_goods, v_total, v_total)
+             ELSE format(CASE WHEN v_paid THEN 'Goods worth Rs %s came back, but only Rs %s was left of the money paid on this bill. Rs %s was booked.'
+                              ELSE 'Goods worth Rs %s came back, but the bill had only Rs %s left to give back. Rs %s was booked.' END, v_goods, v_total, v_total)
                || CASE WHEN v_over < 0 THEN format(' The till paid Rs %s.', ROUND(v_client_total, 2)) ELSE '' END END,
         jsonb_build_object('client_total', v_client_total, 'server_total', v_total, 'refund_method', v_how)
-          || CASE WHEN v_goods > v_total THEN jsonb_build_object('goods_value', v_goods) ELSE '{}' END, NULL);
+          || CASE WHEN v_goods > v_total THEN jsonb_build_object('goods_value', v_goods) ELSE '{}' END
+          || CASE WHEN v_paid THEN jsonb_build_object('limited_by', 'PAID') ELSE '{}' END, NULL);
     END IF;
 $b$]] LOOP
     IF (length(v_def) - length(replace(v_def, v_pair[1], ''))) / length(v_pair[1]) <> 1 THEN

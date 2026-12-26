@@ -36,6 +36,15 @@ EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT, m = MESSAGE_TEXT;
   RETURN COALESCE(NULLIF(h, ''), m);
 END $$;
+-- item 1 of p_sale back on the web under exactly this return id: 'booked', or the HINT of the refusal
+CREATE OR REPLACE FUNCTION pg_temp.bare(p_id text, p_sale text) RETURNS text LANGUAGE plpgsql AS $$ DECLARE h text; m text; BEGIN
+  PERFORM public.process_sales_return(p_id => p_id, p_tenant_id => current_setting('rr.t')::uuid, p_sale_id => current_setting('rr.k') || p_sale, p_invoice_id => NULL,
+    p_client_id => NULL, p_client_name => NULL, p_items => pg_temp.its('[[1,1,17.51,0]]'), p_total_amount => 11.73, p_reason => 'rr', p_date => DATE '2026-12-05');
+  RETURN 'booked';
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT, m = MESSAGE_TEXT;
+  RETURN COALESCE(NULLIF(h, ''), m);
+END $$;
 -- the Rust till's call: [[product no, qty, line_no if it names one], ...] -> '<refund> ok' (or 'differs'), or 'refused <code>'
 CREATE OR REPLACE FUNCTION pg_temp.till(p_id text, p_sale text, p_lines jsonb, p_client_total numeric) RETURNS text
 LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); o jsonb; BEGIN
@@ -49,8 +58,13 @@ LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); o jsonb; BEGIN
 END $$;
 -- what the owner's list says of a till's return: 'code: message {figures}', or 'not on the list'
 CREATE OR REPLACE FUNCTION pg_temp.listed(p_id text) RETURNS text LANGUAGE sql AS $$
-  SELECT COALESCE((SELECT string_agg(x.code || ': ' || x.message || ' ' || COALESCE(x.detail->>'client_total', '-') || '/' || (x.detail->>'server_total') || '/' || COALESCE(x.detail->>'goods_value', '-'), ' + ')
+  SELECT COALESCE((SELECT string_agg(x.code || ': ' || x.message || ' ' || COALESCE(x.detail->>'client_total', '-') || '/' || (x.detail->>'server_total') || '/' || COALESCE(x.detail->>'goods_value', '-') || COALESCE(' ' || (x.detail->>'limited_by'), ''), ' + ')
                      FROM public.till_bill_exceptions x WHERE x.ref_id = current_setting('rr.k') || p_id), 'not on the list') $$;
+-- a walk-in bill of two of item 1 at 50, p_paid of its 100 paid
+CREATE OR REPLACE FUNCTION pg_temp.owes(p_id text, p_paid numeric) RETURNS void LANGUAGE sql AS $$
+  SELECT public.process_sale(p_id => current_setting('rr.k') || p_id, p_shop_id => NULL, p_items => pg_temp.its('[[1,2,50,0]]'),
+    p_total_amount => 100, p_payment_method => 'CASH', p_payment_status => CASE WHEN p_paid = 0 THEN 'UNPAID' ELSE 'PARTIAL' END, p_date => '2026-12-01',
+    p_user_id => current_setting('rr.u')::uuid, p_tenant_id => current_setting('rr.t')::uuid, p_paid_amount => p_paid, p_discount => 0, p_gst_after_discount => true) $$;
 -- goods booked back by a return: rows of its own and units
 CREATE OR REPLACE FUNCTION pg_temp.goods(p_id text) RETURNS text LANGUAGE sql AS $$
   SELECT count(*) || ' of ' || COALESCE(trim_scale(sum(ri.quantity))::text, '0') FROM public.sales_return_items ri WHERE ri.return_id = current_setting('rr.k') || p_id $$;
@@ -236,6 +250,24 @@ BEGIN
       PERFORM pg_temp.eqt('16 a customer', pg_temp.till('V10', 'O10', '[[1,1]]', 17.51) || ', ' || pg_temp.listed('V10'),
         '11.73 ok, REFUND_CUT: Till gave the customer Rs 5.78 more credit than the bill had left. Rs 11.73 was booked on the account; tell the customer. 17.51/11.73/17.51');
       PERFORM pg_temp.eqt('16 how the till gave it', (SELECT string_agg(x.detail->>'refund_method', ' ' ORDER BY x.ref_id) FROM public.till_bill_exceptions x WHERE x.code = 'REFUND_CUT' AND x.ref_id ~ ('^' || current_setting('rr.k') || 'V(1|10)$')), 'CASH CREDIT');
+      -- a walk-in bill of 100 not paid in full: the money paid is the limit, and the list says so
+      PERFORM pg_temp.owes('U1', 0), pg_temp.owes('U2', 60), pg_temp.owes('U3', 60), pg_temp.owes('U4', 60), pg_temp.owes('U5', 60);
+      PERFORM pg_temp.eqt('16 unpaid', pg_temp.till('Y1', 'U1', '[[1,1]]', 50) || ', ' || pg_temp.goods('Y1') || ', ' || pg_temp.listed('Y1'),
+        '0.00 ok, 1 of 1, REFUND_CUT: Till paid Rs 50.00 more than was left of the money paid on this bill: enter it by hand. Rs 0.00 was booked. 50/0.00/50.00 PAID');
+      PERFORM pg_temp.eqt('16 part paid', pg_temp.till('Y2', 'U2', '[[1,2]]', 100) || ', ' || pg_temp.listed('Y2'),
+        '60.00 ok, REFUND_CUT: Till paid Rs 40.00 more than was left of the money paid on this bill: enter it by hand. Rs 60.00 was booked. 100/60.00/100.00 PAID');
+      PERFORM pg_temp.eqt('16 part paid, within it', pg_temp.till('Y3a', 'U3', '[[1,1]]', 50) || ', ' || pg_temp.listed('Y3a'), '50.00 ok, not on the list');
+      PERFORM pg_temp.eqt('16 part paid, the rest', pg_temp.till('Y3b', 'U3', '[[1,1]]', 10) || ', ' || pg_temp.listed('Y3b'),
+        '10.00 ok, REFUND_CUT: Goods worth Rs 50.00 came back, but only Rs 10.00 was left of the money paid on this bill. Rs 10.00 was booked. 10/10.00/50.00 PAID');
+      PERFORM pg_temp.eqt('16 part paid, paid less', pg_temp.till('Y4', 'U4', '[[1,2]]', 20) || ', ' || pg_temp.listed('Y4'),
+        '60.00 ok, REFUND_CUT: Goods worth Rs 100.00 came back, but only Rs 60.00 was left of the money paid on this bill. Rs 60.00 was booked. The till paid Rs 20.00. 20/60.00/100.00 PAID');
+      -- not fully paid, but what the bill has left is the smaller: the bill is the limit
+      PERFORM pg_temp.eqt('16 part paid web', split_part(pg_temp.ret('WU5', 'U5', '[[1,1,50,0]]'), '/', 1), '50.00');
+      PERFORM set_config('app.restoring', 'on', true);
+      UPDATE public.sales_returns SET total_amount = 95 WHERE id = current_setting('rr.k') || 'WU5';
+      PERFORM set_config('app.restoring', '', true);
+      PERFORM pg_temp.eqt('16 part paid, the bill is the limit', pg_temp.till('Y5', 'U5', '[[1,1]]', 50) || ', ' || pg_temp.listed('Y5'),
+        '5.00 ok, REFUND_CUT: Till paid Rs 45.00 more than the bill had left: enter it by hand. Rs 5.00 was booked. 50/5.00/50.00');
       -- 17. only the till's own return. All of this runs in one transaction, after the till's returns above
       PERFORM pg_temp.eqt('17 nothing stays behind', COALESCE(current_setting('app.till_return', true), ''), '');
       PERFORM pg_temp.over('N1', 17.51, 55.78, true);
@@ -249,6 +281,9 @@ BEGIN
       PERFORM set_config('app.till_return', current_setting('rr.k') || 'X2', true);
       PERFORM pg_temp.eqt('17 another id', pg_temp.ret('X3', 'N2', '[[3,1,20,0]]'), 'REFUND_ABOVE_BILL');
       PERFORM set_config('app.till_return', '', true);
+      -- a return without a real id is never the till's, whatever the setting holds: '' (as it reads after a till's return), a blank, none
+      PERFORM pg_temp.eqt('17 no id', pg_temp.bare('', 'N1') || ' ' || pg_temp.bare(' ', 'N1'), 'REFUND_ABOVE_BILL REFUND_ABOVE_BILL');
+      PERFORM pg_temp.eqt('17 null id', left(pg_temp.bare(NULL, 'N1'), 25), 'null value in column "id"');
       -- a till's return that fails inside takes the setting back with it
       CREATE FUNCTION pg_temp.fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'seen %', current_setting('app.till_return', true); END $f$;
       CREATE TRIGGER zz_rr_fail BEFORE INSERT ON public.sales_returns FOR EACH ROW WHEN (NEW.id LIKE 'RR%X4') EXECUTE FUNCTION pg_temp.fail();

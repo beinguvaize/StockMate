@@ -365,9 +365,14 @@ was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
 A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
 
 **More than the bill has left** (20270253). The till has paid before the server
-answers, so its return is never refused for the money: the server books its own value
-of the goods or what the bill has left to give back, whichever is smaller, and the
-goods come back into stock. This can be 0.00. `client_total` never sets the figure.
+answers, so a return is not refused because it comes to more than the bill has left:
+the server books its own value of the goods or what the bill has left to give back,
+whichever is smaller, and the goods come back into stock. For a walk-in bill not paid
+in full it is also no more than what is left of the money paid on it. This can be 0.00.
+`client_total` never sets the figure. One refusal for the money comes with 20270291
+(held): a named customer who is paid back in CASH, UPI or CARD but holds no credit,
+because the bill is still owed, is refused whole with `REFUND_OVER_CREDIT`: no goods
+back, nothing booked, and the return waits on the owner's list. Sent as CREDIT it is booked.
 
 - Cut by more than Rs 1: flagged, kind `TOTAL_DIFFERS`, code `REFUND_CUT`, also when
   the till paid exactly what is booked.
@@ -375,9 +380,11 @@ goods come back into stock. This can be 0.00. `client_total` never sets the figu
   `TOTAL_DIFFERS`.
 - `detail` has `client_total`, `server_total`, `refund_method` (as the till sent it; not
   sent: CASH for a walk-in, CREDIT for a customer) and, when anything was cut, `goods_value`.
+  `limited_by` is `PAID` when the money paid on a walk-in bill was the limit, not the bill.
 - The till paid more than is booked: the message is "Till paid Rs X more than the bill
   had left: enter it by hand" (for a customer credited instead of paid, "Till gave the
-  customer Rs X more credit than the bill had left"). The server books the X nowhere.
+  customer Rs X more credit than the bill had left"; with `limited_by`, "Till paid Rs X
+  more than was left of the money paid on this bill"). The server books the X nowhere.
 
 The answer is `ok: true` with the booked `total_amount`. The same return from the web or
 the phone is refused (`REFUND_ABOVE_BILL`): there no money has moved yet.
