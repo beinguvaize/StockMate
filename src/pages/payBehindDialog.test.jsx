@@ -54,7 +54,7 @@ const text = () => document.body.textContent;
 const go = async (to) => { await act(async () => S.go(to)); await wait(); };
 
 vi.mock('../components/suppliers/SupplierWorkspace', () => ({ default: (p) => { S.list = p; return null; } }));
-vi.mock('./purchases/components/BillRegister', () => ({ default: (p) => { S.register = p; return null; } }));
+vi.mock('./purchases/components/BillRegister', async (o) => { const { default: Real } = await o(); return { default: (p) => { S.register = p; return <Real {...p} />; } }; });
 vi.mock('./purchases/components/BillDetailPanel', () => ({ default: (p) => { S.panel = p; return null; } }));
 vi.mock('./purchases/components/BillEditForm', () => ({ default: () => { S.editing = true; return null; } }));
 vi.mock('../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => S.inward }));
@@ -125,6 +125,24 @@ describe('the Purchases list', () => {
     const due = props(box()).value; await type('200');
     await act(async () => { S.panel.onPay(two); S.panel.onEdit(two); S.panel.onReturn(two.lines[0]); S.panel.onDelete(two.lines[0]); });
     expect(due).toBe('500.00'); expect(props(box()).value).toBe('200'); expect(S.editing).toBe(false);
+  });
+});
+
+describe('the real Purchases list, a payment on its way', () => {
+  it.each(['e', 'r', 'Delete', 'p'])('%s on a bill\'s row behind the dialog: nothing opens over it, one payment', async (key) => {
+    await show('/purchases', () => import('./purchases/index.jsx'));
+    const list = find((p) => typeof p.onKeyDown === 'function' && p.role !== 'tablist').at(-1);
+    const row = { dataset: { id: S.register.bills[0].id }, closest: () => row };
+    const onRow = (k) => act(async () => props(list).onKeyDown({ target: row, key: k, preventDefault() {} }));
+    await onRow('p'); await type('200');
+    const answer = await slowPay(/^Record payment/);
+    await onRow(key); await wait();
+    expect(S.editing).toBe(false);
+    expect(find((p) => p.role === 'dialog')).toHaveLength(1);
+    expect(props(button(/^Recording/)).disabled).toBe(true);
+    await answer();
+    expect(S.sent.map((p) => p.p_amount)).toEqual([200]); expect(box()).toBeFalsy();
+    await onRow('e'); expect(S.editing).toBe(true);
   });
 });
 
