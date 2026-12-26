@@ -634,6 +634,100 @@ fn a_held_enter_pays_nothing_out() {
     }
 }
 
+/// Two presses of an impatient hand: the second one was meant for the page before the question.
+#[test]
+fn a_fast_second_enter_pays_nothing_out() {
+    use slint::platform::Key as SK;
+    let shop = Shop::new("fast");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    h.stop();
+    drop(t);
+    let d = window(&shop, None, false);
+    let enter = || {
+        d.ev(SK::Return.into(), true);
+        d.ev(SK::Return.into(), false);
+    };
+    let asks = || {
+        let t = d.h.till.borrow();
+        (t.dialog, t.last_return.is_none(), d.s().get_r_early())
+    };
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.text("1");
+    for apart in [0, 20, 50, 200] {
+        enter();
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, false), "{apart} ms");
+        std::thread::sleep(Duration::from_millis(apart));
+        enter();
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "{apart} ms: not taken, and it says so");
+        // a double click ends on the button of the question
+        d.s().invoke_press("Enter".into());
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "{apart} ms: the mouse");
+        // back at once, and the next question says nothing of it
+        d.key(SK::Escape);
+        assert_eq!(asks(), (Dialog::Return, true, false), "{apart} ms");
+    }
+    enter();
+    enter();
+    // not taken, and the time does not begin again with it
+    std::thread::sleep(READING);
+    enter();
+    assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(11_800)));
+}
+
+/// The amount changes while the question is open: the Enter that was on its way was meant for the old one.
+#[test]
+fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
+    use crate::returned::Returned;
+    use slint::platform::Key as SK;
+    let shop = Shop::new("amount");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    h.stop();
+    drop(t);
+    let d = window(&shop, None, true);
+    let enter = || {
+        d.ev(SK::Return.into(), true);
+        d.ev(SK::Return.into(), false);
+    };
+    let bill_id = d.h.till.borrow().store.recent_bills(1).remove(0).id;
+    let given = |given: i64| {
+        {
+            let mut t = d.h.till.borrow_mut();
+            t.ask_again();
+            let others = Some(Elsewhere { checked: true, given, ..Default::default() });
+            t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id: bill_id.clone(), others, ended: true }), ..Default::default() });
+        }
+        d.h.after();
+    };
+    let asks = || {
+        let t = d.h.till.borrow();
+        (t.dialog, t.r_total(), t.last_return.is_none(), t.r_was(), t.r_early)
+    };
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.h.till.borrow_mut().ask_again();
+    d.text("2");
+    enter();
+    std::thread::sleep(READING);
+    given(23_400);
+    assert_eq!(asks(), (Dialog::ReturnConfirm, 12_000, true, Some(23_600), false));
+    enter();
+    assert_eq!(asks(), (Dialog::ReturnConfirm, 12_000, true, Some(23_600), true));
+    // another one: it says the amount that was asked first
+    given(25_400);
+    assert_eq!(asks(), (Dialog::ReturnConfirm, 10_000, true, Some(23_600), false));
+    // the same answer again starts nothing anew
+    std::thread::sleep(READING);
+    given(25_400);
+    assert_eq!(asks(), (Dialog::ReturnConfirm, 10_000, true, Some(23_600), false));
+    enter();
+    assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(10_000)));
+}
+
 /// An answer that is none: a login that may not read the lines gets a list without any. And a network part that
 /// did not start says nothing of a shop, but the till's data does.
 #[test]
