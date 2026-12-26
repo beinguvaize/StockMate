@@ -10,7 +10,7 @@ const taken = { code: '23505', message: 'duplicate key value violates unique con
 const serverOf = () => {
   const s = { rows: new Map(), answer: null };
   s.client = { from: (table) => ({ select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => (s.unread ? { data: null, error: { message: 'no' } }
-    : { data: table === 'supplier_payments' && s.rows.has(id) ? { id, amount: s.rows.get(id)[1], deleted_at: s.deleted ? '2026-12-25' : null } : null, error: null }) }) }) }) };
+    : { data: table === 'supplier_payments' && s.rows.has(id) ? { id, amount: s.rows.get(id)[1], purchase_id: s.rows.get(id)[0], deleted_at: s.deleted ? '2026-12-25' : null } : null, error: null }) }) }) }) };
   s.pay = async ({ purchaseId, amount, attemptId }) => {
     if (s.answer === 'refused') return { error: { code: 'P0001', message: 'no' } };
     if (s.answer === 'twice' || s.answer === 'twice, all of it') {
@@ -90,6 +90,49 @@ describe('payRest', () => {
     await go(s, ids, [RICE]);
     s.answer = 'refused'; s.unread = true;
     expect(billPaymentFailure((await go(s, ids, [RICE])).error).maySaved).toBe(true);
+  });
+
+  it('arrived twice, "owes less" and the payment cannot be read: 70 of 120 is recorded, and the page does not say it is not', async () => {
+    const s = serverOf(); s.answer = 'twice, all of it'; s.unread = true;
+    const line = { ...RICE, total_amount: 120 };
+    const { paid, error } = await payRest([{ purchaseId: 'PUR-1', amount: 70 }], { payloads: [line], ids: new Map(), pay: s.pay, client: s.client });
+    expect([...s.rows.values()]).toEqual([['PUR-1', 70]]);
+    expect(paid).toEqual([]);
+    const f = billPaymentFailure(error, { amount: 70 });
+    expect(f.maySaved).toBe(true);
+    expect(f.text).toMatch(/could not be confirmed/);
+    expect(f.text).not.toMatch(/not recorded|refused/);
+  });
+
+  it('any other refusal, and the lookup gives no answer: also "could not be confirmed"; asked for again it keeps its id', async () => {
+    const s = serverOf(); const ids = new Map(); s.answer = 'refused'; s.unread = true;
+    const f = billPaymentFailure((await go(s, ids, [RICE])).error, { amount: 100 });
+    expect(f.maySaved).toBe(true);
+    expect(f.text).not.toMatch(/not recorded/);
+    expect(ids.size).toBe(1);
+  });
+
+  it('the id stands for a payment of another bill: it never counts as ours, and the next try has a new id', async () => {
+    for (const refusal of [taken, { code: 'P0001', message: 'That is more than this bill still owes' }]) {
+      const s = serverOf(); const ids = new Map();
+      const pay = async ({ attemptId }) => { s.rows.set(attemptId, ['PUR-9', 100]); return { error: refusal }; };
+      const { paid, error } = await payRest([{ purchaseId: 'PUR-1', amount: 100 }], { payloads: [RICE], ids, pay, client: s.client });
+      expect(paid).toEqual([]);
+      const f = billPaymentFailure(error, { amount: 100 });
+      expect(f.maySaved).toBe(false);
+      expect(f.text).not.toMatch(/deleted since|duplicate|pkey|constraint/);
+      expect(ids.size).toBe(0);
+    }
+  });
+
+  it('the id is taken and no payment is shown: not called deleted, and the next try has a new id', async () => {
+    const s = serverOf(); const ids = new Map();
+    const { paid, error } = await payRest([{ purchaseId: 'PUR-1', amount: 100 }], { payloads: [RICE], ids, pay: async () => ({ error: taken }), client: s.client });
+    expect(paid).toEqual([]);
+    const f = billPaymentFailure(error, { amount: 100 });
+    expect(f.text).toMatch(/another payment under the same number/);
+    expect(f.text).not.toMatch(/deleted since|duplicate|pkey|constraint/);
+    expect(ids.size).toBe(0);
   });
 
   it('the id is taken by a payment deleted since: said in words, and the next try has a new id', async () => {

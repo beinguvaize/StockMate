@@ -137,11 +137,15 @@ export async function payRest(slices, { payloads, ids, pay, client }) {
       let got = left;
       if (error) {
         if (!again && mayHaveCommitted(error)) return { paid, error };
+        const there = await paymentThere(client, attemptId, purchaseId);
+        // not read: a refusal proves nothing then, whatever its words are
+        if (there === null) return { paid, error: mayHaveCommitted(error) ? error : new Error(PAYMENT_NOT_READ) };
         const taken = isOwnKeyDuplicate(error, 'supplier_payments');
-        got = await paymentThere(client, attemptId);
-        if (got === null) return { paid, error: (again || taken) && !mayHaveCommitted(error) ? new Error(PAYMENT_NOT_READ) : error };
-        if (!got && taken) ids.delete(slot);   // that id is used up: the next try takes a new one
-        if (!got) return { paid, error: taken ? new Error(PAYMENT_ID_TAKEN) : error };
+        if (!there.amount) {
+          if (taken || there.used) ids.delete(slot);   // that id is used up: the next try takes a new one
+          return { paid, error: taken ? new Error(there.deleted ? PAYMENT_DELETED : PAYMENT_ID_TAKEN) : error };
+        }
+        got = there.amount;
       }
       paid.push({ purchaseId, amount: got });
       before = paise(before + got);
@@ -153,13 +157,22 @@ export async function payRest(slices, { payloads, ids, pay, client }) {
 
 // "timed out" makes it unconfirmed for the screen (serverReach): it may have been recorded.
 const PAYMENT_NOT_READ = 'looking the payment up timed out';
-const PAYMENT_ID_TAKEN = 'it was recorded once and has been deleted since. Open the bill and record it there.';
+const PAYMENT_DELETED = 'it was recorded once and has been deleted since. Open the bill and record it there.';
+const PAYMENT_ID_TAKEN = 'the server has another payment under the same number. Open the bill and record it there.';
 
-/** The money of this payment on the server: 0 when it is not there or was deleted, null when it could not be read. */
-async function paymentThere(client, id) {
+/**
+ * This payment on the server, looked up by its id. null: it could not be read.
+ *   amount   its money; 0 when it is not there, was deleted, or is a payment of another bill
+ *   deleted  it was on this bill and has been deleted since
+ *   used     the id stands for a payment that does not count here
+ */
+async function paymentThere(client, id, purchaseId) {
   try {
-    const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, amount, deleted_at').eq('id', id).maybeSingle());
-    return error ? null : (data && !data.deleted_at && Number(data.amount)) || 0;
+    const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());
+    if (error) return null;
+    const ours = !!data && data.purchase_id === purchaseId;
+    const amount = (ours && !data.deleted_at && Number(data.amount)) || 0;
+    return { amount, deleted: ours && !!data.deleted_at, used: !!data && !amount };
   } catch { return null; }
 }
 
