@@ -5,6 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
+import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -526,7 +527,11 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       }
     }
     const { error } = await restRpc('settle_purchase_payment', params);
-    if (error) return { error };
+    if (error) {
+      // A caller with its own id sends it again and looks it up itself (payRest).
+      const there = attemptId ? { error } : await lookUpFailedPayment(error, { client: supabase, id, purchaseId });
+      if (there.error) return { error: there.error };
+    }
     await fetchPurchases();
     return { success: true, id };
   };
