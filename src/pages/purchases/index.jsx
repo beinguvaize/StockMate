@@ -21,7 +21,7 @@ import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
-import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
+import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from './lib/usePayCheck';
 import { voucherHtml } from './lib/voucherHtml';
@@ -644,7 +644,6 @@ const PurchasesPage = () => {
         suppliers={suppliers}
         products={products}
         productNameById={productNameById}
-        payments={supplierPayments}
         purchases={purchases}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
@@ -764,7 +763,7 @@ const PurchasesPage = () => {
               stage = 'payment';
               // Against the SAVED lines (an added line has its id by now),
               // oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow);
+              const slices = billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr } = await payLine({
