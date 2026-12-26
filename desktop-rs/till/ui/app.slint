@@ -97,7 +97,8 @@ export component TillWindow inherits Window {
             // first start: a key held a moment too long must not go past the next page as well
             if (S.setup != 0 && e.repeat && e.text != Key.Backspace && e.text != Key.UpArrow && e.text != Key.DownArrow) { return accept; }
             // a key held a moment too long must not answer the page that its first press opened:
-            // Enter anywhere; Delete where "press Delete again" is asked (held bills, new GST, People);
+            // Enter anywhere (also a return, its question and the page that says what to give);
+            // Delete where "press Delete again" is asked (held bills, new GST, People);
             // Escape on the opening count, where it starts the shift without one
             if (e.repeat && (e.text == Key.Return || (e.text == Key.Delete && (S.dialog == 3 || S.dialog == 17 || S.screen == 7)) || (e.text == Key.Escape && S.screen == 1))) { return accept; }
             // paying: PgUp / PgDn scroll the locked bill (the view only)

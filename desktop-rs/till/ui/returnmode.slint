@@ -534,6 +534,13 @@ export component ReturnConfirmDialog inherits DialogShell {
     subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
     card-width: 540px;
     close => { S.press("Esc"); }
+    if S.r-not-checked: Does {
+        icon: Icons.alert;
+        tint: Tok.red-soft;
+        ink: Tok.red-text;
+        strong: @tr("Not checked with the server.");
+        rest: @tr("This bill may have been changed or cancelled, or its items may be back already.");
+    }
     Does {
         icon: Icons.box;
         tint: Tok.green-soft;
