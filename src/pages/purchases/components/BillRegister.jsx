@@ -266,8 +266,6 @@ export default function BillRegister({
     if (k === 'ArrowLeft') { e.preventDefault(); setOpen((s) => { const n = new Set(s); n.delete(b.id); return n; }); return; }
     if (k === '.') { e.preventDefault(); const btn = row.querySelector('.morebtn'); setMenu({ kind: 'row', anchor: btn, bill: b }); return; }
     const act = rowActions(b, handlers).find((a) => a.key && (a.key === k || a.key === k.toLowerCase() || (a.key === 'Delete' && k === 'Backspace')));
-    // The rows stay within reach of Tab behind an open pay dialog: P does nothing there.
-    if (act?.key === 'p' && paying) return;
     if (act) { e.preventDefault(); act.run(); }
   };
   useEffect(() => {
