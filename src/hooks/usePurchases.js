@@ -530,7 +530,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     if (error) {
       // A caller with its own id sends it again and looks it up itself (payRest).
       const there = attemptId ? { error } : await lookUpFailedPayment(error, { client: supabase, id, purchaseId });
-      if (there.error) return { error: there.error };
+      if (there.error) return { error: there.error, id };
       await fetchPurchases();
       return { success: true, id, found: true };   // not a plain yes: the Purchases page makes sure the list shows it
     }

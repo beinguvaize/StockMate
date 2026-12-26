@@ -1,0 +1,191 @@
+import 'fake-indexeddb/auto';
+import React, { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installMiniDom } from '../../test/miniDom';
+
+/**
+ * payAgain.test.jsx again, with the real usePurchases, the real offline cache and the
+ * real notices. In an ordinary web shop the list shows this device's copy first, and
+ * the server's rows come a moment later.
+ */
+globalThis.React = React;
+const S = vi.hoisted(() => ({}));
+const settle = (p) => {
+  const b = S.bills.find((x) => x.id === p.p_purchase_id);
+  if (S.pays.has(p.p_id)) return { code: '23505', status: 409, message: 'duplicate key value violates unique constraint "supplier_payments_pkey"' };
+  if (p.p_amount > b.total_amount - b.paid_amount + 0.005) return { code: 'P0001', status: 400, message: 'more than this bill still owes' };
+  S.pays.set(p.p_id, { id: p.p_id, tenant_id: 't1', amount: p.p_amount, purchase_id: b.id, supplier_id: 'sup', date: '2026-12-20', deleted_at: null });
+  b.paid_amount += p.p_amount;
+  return null;
+};
+vi.mock('../../lib/supabase', () => {
+  const from = (table) => {
+    const q = { ids: null, id: null, one: false };
+    const run = async () => {
+      const list = table === 'purchases' && !q.ids;
+      await new Promise((r) => { setTimeout(r, list ? S.listDelay : 1); });
+      if (list) return { data: S.bills.map((b) => ({ ...b })), error: null };
+      if (S.down && (q.ids || q.id)) return { data: null, error: { message: 'Failed to fetch' } };
+      if (table === 'purchases') return { data: S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: String(b.paid_amount) })), error: null };
+      if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }], error: null };
+      if (table === 'supplier_payments') return { data: q.one ? S.pays.get(q.id) || null : [...S.pays.values()], error: null };
+      return { data: q.one ? null : [], error: null };
+    };
+    const chain = new Proxy(() => chain, { get: (_t, k) => {
+      if (k === 'then') return (ok, no) => run().then(ok, no);
+      if (k === 'in') return (_c, ids) => { q.ids = ids; return chain; };
+      if (k === 'eq') return (c, v) => { if (c === 'id') q.id = v; return chain; };
+      if (k === 'maybeSingle') return () => { q.one = true; return chain; };
+      return () => chain;
+    } });
+    return chain;
+  };
+  const channel = () => { const c = { on: () => c, subscribe: () => c }; return c; };
+  return {
+    supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
+    restRpc: async (fn, p) => {
+      if (fn !== 'settle_purchase_payment') { S.other.push(fn); return { data: null, error: null }; }
+      S.sent.push(p);
+      const lost = { data: null, error: new TypeError('Failed to fetch') };
+      if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
+      const error = settle(p);
+      return S.fault === 'lost' ? lost : { data: null, error };
+    },
+  };
+});
+vi.mock('../../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local }));
+vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
+vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
+vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
+const INWARD = { data: null, loading: false, refetch() {} };
+vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
+const NONE = [];
+vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: NONE, inventoryLocations: NONE, loading: false }) }));
+vi.mock('../../lib/realtime', () => ({ realtimeEnabled: () => false }));
+vi.mock('../../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
+vi.mock('./components/BillRegister', () => ({ default: (p) => { S.register = p; return null; } }));
+vi.mock('./components/BillEditForm', () => ({ default: (p) => { S.edit = p; return null; } }));
+
+const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))] || {};
+const all = (el, test, out = []) => { for (const c of el.childNodes || []) { if (c.nodeType === 1) { if (test(props(c), c)) out.push(c); all(c, test, out); } } return out; };
+let dom; let root;
+const find = (test) => all(document.body, test);
+const button = (word) => find((p, el) => el.nodeName === 'BUTTON' && el.textContent.includes(word))[0];
+// Many short acts: React draws nothing until an act ends, a browser draws at once.
+const wait = async (ms = 60) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const bill = () => S.register.bills.find((b) => b.id === 'B1');
+const box = () => find((p) => p.id === 'pay-amount')[0];
+const held = () => find((p) => p['data-testid'] === 'pay-held')[0];
+const open = () => act(async () => S.register.onPay(bill()));
+const press = (word) => act(async () => { await props(button(word)).onClick(); });
+const pay = async (amount) => { await open(); await act(async () => props(box()).onChange({ target: { value: amount } })); await press('Record payment'); };
+const money = () => [...S.pays.values()].reduce((t, p) => t + p.amount, 0);
+const said = (re) => S.said.filter((n) => re.test(n.message));
+const onScreen = (re) => S.screen.filter((n) => re.test(n.message));
+const READ = /^Read again from the server/; const FAILED = /could not be read again/;
+
+beforeEach(async () => {
+  Object.assign(S, {
+    bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }],
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, down: false, arrive: null, register: null, edit: null,
+  });
+  dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
+  vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(async () => { await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const show = async () => {
+  const { putRecords } = await import('../../lib/offline/cache.js');
+  await putRecords('purchases', S.bills.map((b) => ({ ...b })));
+  const { createRoot } = await import('react-dom/client');
+  const { MemoryRouter } = await import('react-router-dom');
+  const { NotificationProvider, useNotifications } = await import('../../context/NotificationContext');
+  const { default: Page } = await import('./index.jsx');
+  const Notices = () => {
+    const { notifications } = useNotifications();
+    React.useEffect(() => { S.screen = notifications; for (const n of notifications) if (!S.said.some((x) => x.id === n.id)) S.said.push(n); }, [notifications]);
+    return null;
+  };
+  root = createRoot(dom.container);
+  await act(async () => { root.render(<MemoryRouter initialEntries={['/purchases']}><NotificationProvider><Notices /><Page /></NotificationProvider></MemoryRouter>); });
+  await wait(100);
+};
+
+describe.each([['the server first', false], ['an ordinary web shop: this device\'s copy first', true]])('%s', (_n, local) => {
+  beforeEach(async () => { S.local = local; await show(); });
+
+  it('the list comes later than the answer: read again is said once, with the bill, and never that it could not be read', async () => {
+    S.listDelay = 150; S.fault = 'lost';
+    await pay('200'); await open();
+    expect(held()).toBeTruthy();
+    await wait(400);
+    expect(bill().paid).toBe(200);
+    expect(props(box()).value).toBe('300.00');
+    expect(said(READ).map((n) => n.message)).toEqual([expect.stringMatching(/₹200\.00 is paid on bill N-7 of 20 Dec 2026 \(Supplier\), ₹300\.00 is still due\.$/)]);
+    expect(said(FAILED)).toEqual([]);
+  });
+
+  it('three failed reads leave one notice, and the good read takes its place', async () => {
+    S.fault = 'lost'; S.down = true;
+    await pay('200'); await wait(); await open();
+    await press('Reload and check'); await wait(); await press('Reload and check'); await wait();
+    expect(said(FAILED)).toHaveLength(3);
+    expect(onScreen(FAILED).map((n) => n.message)).toEqual([expect.stringContaining('Bill N-7 of 20 Dec 2026 (Supplier) could not be read again')]);
+    S.down = false;
+    await press('Reload and check'); await wait(150);
+    expect(onScreen(FAILED)).toEqual([]);
+    expect(onScreen(READ)).toHaveLength(1);
+  });
+
+  it('the payment arrives after the read: the next Pay finds it, sends nothing and offers the rest', async () => {
+    S.fault = 'late';
+    await pay('200'); await wait(100);
+    expect(onScreen(READ)[0].message).toMatch(/₹0\.00 is paid.*payment of ₹200\.00 that had no answer is not there now, but it may still arrive/);
+    S.fault = null; S.arrive();
+    await pay('200'); await wait(150);
+    expect(money()).toBe(200);
+    expect(S.sent).toHaveLength(1);
+    expect(props(box()).value).toBe('300.00');
+    expect(onScreen(READ).map((n) => n.message)).toEqual([expect.stringMatching(/₹200\.00 is paid.*still due\.$/)]);
+  });
+
+  it('the payment is still not there: asked first, "no" sends nothing and keeps what was typed, "yes" pays', async () => {
+    S.fault = 'late';
+    await pay('200'); await wait(100);
+    S.fault = null;
+    globalThis.confirm.mockImplementation((t) => !/may still arrive/.test(t));
+    await pay('150'); await wait(100);
+    expect(S.sent).toHaveLength(1);
+    expect(props(box()).value).toBe('150');
+    globalThis.confirm.mockImplementation(() => true);
+    await press('Record payment'); await wait(100);
+    expect(money()).toBe(150);
+    expect(globalThis.confirm.mock.calls.filter(([t]) => /earlier payment of ₹200\.00/.test(t))).toHaveLength(2);
+  });
+
+  it('the payment cannot be looked up: the next Pay sends nothing', async () => {
+    S.fault = 'late';
+    await pay('200'); await wait(100);
+    S.fault = null; S.down = true;
+    await pay('200'); await wait(100);
+    expect(S.sent).toHaveLength(1);
+    expect(held()).toBeTruthy();
+  });
+
+  it('a payment lost inside Edit bill: said that the bill is being read, and the next Save finds it', async () => {
+    const save = () => act(async () => { await S.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-20', paidNow: 200, lines: [{ id: 'B1', total_amount: 500 }] }); });
+    const edit = () => act(async () => S.register.onEdit(bill()));
+    S.fault = 'late';
+    await edit(); await save();
+    expect(said(/could not be confirmed/)[0].message).toMatch(/the bill is being read again now, wait for that/);
+    expect(said(/has been read again/)).toEqual([]);
+    await wait(100);
+    S.fault = null; S.arrive();
+    const edits = S.other.length;
+    await edit(); await save(); await wait(150);
+    expect(S.other).toHaveLength(edits);
+    expect(money()).toBe(200);
+    expect(said(/^Nothing was saved/)).toHaveLength(1);
+  });
+});

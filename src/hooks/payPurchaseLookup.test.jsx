@@ -64,7 +64,7 @@ describe('payPurchase: a refusal is looked up once', () => {
 
   it('nothing is there: the server\'s own words, as before', async () => {
     const res = await pay(OWES_LESS, nothing);
-    expect(res).toEqual({ error: OWES_LESS });
+    expect(res).toMatchObject({ error: OWES_LESS });
     expect(server.lookups).toHaveLength(1);
   });
 
@@ -97,14 +97,14 @@ describe('payPurchase: a refusal is looked up once', () => {
 
   it('no answer to the payment itself: not looked up, it may still be on its way', async () => {
     const silent = { message: 'upstream request timeout', status: 504 };
-    expect(await pay(silent, found())).toEqual({ error: silent });
+    expect(await pay(silent, found())).toMatchObject({ error: silent });
     expect(server.lookups).toEqual([]);
   });
 
   it('signed out, so nothing was sent: said as it is, not looked up', async () => {
     const words = /'(Your session has expired\.[^']*)'/.exec(readFileSync('src/lib/supabase.js', 'utf8'))[1];
     const error = new Error(words);
-    expect(await pay(error, unread)).toEqual({ error });
+    expect(await pay(error, unread)).toMatchObject({ error });
     expect(server.lookups).toEqual([]);
     expect(payOutcome(error, { line: true })).toMatchObject({ unconfirmed: false });
   });
@@ -115,7 +115,7 @@ describe('payPurchase: a refusal is looked up once', () => {
   });
 
   it('a caller with its own id looks it up itself: the server\'s answer goes through', async () => {
-    expect(await pay(TAKEN, found(), { attemptId: 'mine' })).toEqual({ error: TAKEN });
+    expect(await pay(TAKEN, found(), { attemptId: 'mine' })).toMatchObject({ error: TAKEN });
     expect(server.lookups).toEqual([]);
   });
 });

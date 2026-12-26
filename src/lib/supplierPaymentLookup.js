@@ -30,20 +30,29 @@ const notSent = (error) => error?.status == null && !error?.code && /^Your sessi
 
 export async function lookUpFailedPayment(error, { client, id, purchaseId, again = false }) {
   if (!again && (mayHaveCommitted(error) || notSent(error))) return { got: 0, error, used: false };
-  let row;
+  const there = await paymentThere(client, id, purchaseId);
+  // not read: a refusal proves nothing then, whatever its words are
+  if (!there) return { got: 0, error: mayHaveCommitted(error) ? error : new Error(PAYMENT_NOT_READ), used: false };
+  if (there.amount) return { got: there.amount, error: null, used: false };
+  const taken = isOwnKeyDuplicate(error, 'supplier_payments');
+  return { got: 0, error: taken ? new Error(there.deleted ? PAYMENT_DELETED : PAYMENT_ID_TAKEN) : error, used: taken || there.used };
+}
+
+/**
+ * This payment on the server, looked up by its id. null: it could not be read.
+ *   amount   its money; 0 when it is not there, was deleted, or is a payment of another bill
+ *   deleted  it was on this bill and has been deleted since
+ *   used     the id stands for a payment that does not count here
+ */
+export async function paymentThere(client, id, purchaseId) {
   try {
-    const res = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());
-    if (res.error) throw res.error;
-    row = res.data;
+    const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());
+    if (error) throw error;
+    const ours = !!data && data.purchase_id === purchaseId;
+    const amount = (ours && !data.deleted_at && Number(data.amount)) || 0;
+    return { amount, deleted: ours && !!data.deleted_at, used: !!data && !amount };
   } catch (readError) {
     console.error('[supplier payment] could not be looked up:', readError);
-    // not read: a refusal proves nothing then, whatever its words are
-    return { got: 0, error: mayHaveCommitted(error) ? error : new Error(PAYMENT_NOT_READ), used: false };
+    return null;
   }
-  const ours = !!row && row.purchase_id === purchaseId;
-  const got = (ours && !row.deleted_at && Number(row.amount)) || 0;
-  if (got) return { got, error: null, used: false };
-  const taken = isOwnKeyDuplicate(error, 'supplier_payments');
-  const words = ours && row.deleted_at ? PAYMENT_DELETED : PAYMENT_ID_TAKEN;
-  return { got: 0, error: taken ? new Error(words) : error, used: taken || !!row };
 }
