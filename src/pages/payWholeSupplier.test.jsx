@@ -199,6 +199,16 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(money()).toBe(200);
   });
 
+  it('"the same payment, not paid twice" holds after Cancel too: opened again, the same amount goes under the first id', async () => {
+    S.fault = 'late'; await pay('200');
+    expect(text()).toMatch(/try again: it is the same payment and will not be paid twice/);
+    await press(/^Cancel/); S.fault = null; await pay('200');
+    expect(asked(SAME)).toBe(1);
+    expect(S.sent.map((p) => p.p_id)).toEqual([S.sent[0].p_id, S.sent[0].p_id]);
+    S.arrive();
+    expect(money()).toBe(200);
+  });
+
   it('not landed, page left and opened again, the same amount: asked, sent under the first id, once', async () => {
     S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
     await show(where); await pay('200');
