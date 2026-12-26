@@ -534,20 +534,6 @@ export component ReturnConfirmDialog inherits DialogShell {
     subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
     card-width: 540px;
     close => { S.press("Esc"); }
-    if S.r-was != "": Does {
-        icon: Icons.alert;
-        tint: Tok.amber-soft;
-        ink: Tok.amber-deep;
-        strong: @tr("The amount has changed: it was {}, now it is {}.", S.r-was, S.r-total);
-        rest: "";
-    }
-    if S.r-early: Does {
-        icon: Icons.clock;
-        tint: Tok.amber-soft;
-        ink: Tok.amber-deep;
-        strong: @tr("Too fast: nothing is paid yet.");
-        rest: @tr("Read the question, then press Enter again.");
-    }
     if S.r-not-checked: Does {
         icon: Icons.alert;
         tint: Tok.red-soft;
@@ -590,6 +576,21 @@ export component ReturnConfirmDialog inherits DialogShell {
             width: (parent.width - 8px) / 2;
             clicked => { S.press("Enter"); }
         }
+    }
+    // under the buttons: a line that comes while the question is open does not move them away from the mouse
+    if S.r-was != "": Does {
+        icon: Icons.alert;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("The amount has changed: it was {}, now it is {}.", S.r-was, S.r-total);
+        rest: "";
+    }
+    if S.r-early: Does {
+        icon: Icons.clock;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("Too fast: nothing is paid yet.");
+        rest: @tr("Read the question, then press Enter again.");
     }
 }
 

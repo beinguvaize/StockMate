@@ -257,3 +257,51 @@ fn escape_that_closed_a_page_does_not_start_the_shift() {
     }
     assert_eq!(said, ["a", "s", "b"].map(|k| (k, (Screen::OpenShift, Dialog::None, false))));
 }
+
+/// Ctrl+P held for a second is one slip on every page that prints, and so is F5 on the printer page. Pressed again it
+/// prints again.
+#[test]
+fn a_held_print_key_prints_once() {
+    use crate::fakeprinter::{Behaviour, FakePrinter};
+    let printer = FakePrinter::start(Behaviour::Normal);
+    let d = billing();
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    let settings = PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port: printer.port() }, drawer_on_cash: false, ..PrintSettings::default() };
+    d.h.till.borrow_mut().store.save_print_settings(&settings).unwrap();
+    d.h.till.borrow().spool.set_settings(settings);
+    let jobs = std::cell::Cell::new(0);
+    let once = |what: &str, press: &dyn Fn()| {
+        for _ in 0..2 {
+            press();
+            assert!(d.h.till.borrow().spool.wait_idle(20_000), "{what}");
+            jobs.set(jobs.get() + 1);
+            assert_eq!(printer.wait_jobs(jobs.get()).len(), jobs.get(), "{what}");
+        }
+    };
+    let ctrl_p = || {
+        d.ev(SK::Control.into(), true);
+        d.ev("p".into(), true);
+        (0..30).for_each(|_| d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: "p".into() }));
+        d.ev("p".into(), false);
+        d.ev(SK::Control.into(), false);
+    };
+    once("the last bill", &ctrl_p);
+    d.key(SK::F9);
+    once("a bill of the list", &ctrl_p);
+    d.key(SK::Return);
+    d.ctrl("a");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnDone);
+    once("the return slip", &ctrl_p);
+    d.key(SK::Return);
+    d.key(SK::F12);
+    assert_eq!(d.h.till.borrow().screen, Screen::CloseShift);
+    once("the shift summary", &ctrl_p);
+    d.key(SK::Escape);
+    d.ctrl_shift("p");
+    assert_eq!(d.h.till.borrow().dialog, Dialog::Printer);
+    once("the test slip", &|| hold(&d, SK::F5));
+}

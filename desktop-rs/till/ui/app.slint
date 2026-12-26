@@ -120,6 +120,8 @@ export component TillWindow inherits Window {
             }
             // and where the same page asks for a second press, it must be let go first: Enter anywhere (a part
             // payment); Delete where "press Delete again" is asked (held bills, new GST, People)
+            // F5 and a letter with Ctrl act once for one press: they print
+            if (e.repeat && ((e.modifiers.control && !e.modifiers.alt && e.text != Key.Backspace && e.text != Key.Delete && e.text != Key.LeftArrow && e.text != Key.RightArrow) || e.text == Key.F5)) { return accept; }
             if (e.repeat && (e.text == Key.Return || (e.text == Key.Delete && (S.dialog == 3 || S.dialog == 17 || S.screen == 7)))) { return accept; }
             // paying: PgUp / PgDn scroll the locked bill (the view only)
             if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {

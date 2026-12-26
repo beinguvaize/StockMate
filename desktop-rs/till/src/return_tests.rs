@@ -728,6 +728,67 @@ fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
     assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(10_000)));
 }
 
+/// The lines "Too fast" and "The amount has changed" come under the buttons: a second click on the same place hits the
+/// pay-out button, in the smallest window too.
+#[test]
+fn a_line_that_comes_does_not_move_the_button() {
+    use crate::returned::Returned;
+    use slint::platform::{Key as SK, PointerEventButton, WindowEvent};
+    let shop = Shop::new("place");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    h.stop();
+    drop(t);
+    for (w, high) in [(1280, 720), (1366, 768)] {
+        let mut d = window(&shop, None, true);
+        d.size(w, high);
+        // the rows where the button's colour is drawn, left of its text
+        let button = |d: &crate::drive::Driver| {
+            let px = crate::fitcheck::pixels(d);
+            let amber = |y: &u32| {
+                let p = px[(y * d.w + d.w / 2 + 24) as usize];
+                i32::from(p.0) - i32::from(p.2) > 120
+            };
+            let rows: Vec<u32> = (150..d.h_px).filter(amber).collect();
+            (*rows.first().expect("the button"), *rows.last().unwrap())
+        };
+        let click = |d: &crate::drive::Driver, y: u32| {
+            let position = slint::LogicalPosition::new((d.w / 2 + 24) as f32, y as f32);
+            d.win.dispatch_event(WindowEvent::PointerMoved { position });
+            d.win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            d.win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        };
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.h.till.borrow_mut().ask_again();
+        d.text("1");
+        d.key(SK::Return);
+        let at = button(&d);
+        assert!((30..=44).contains(&(at.1 - at.0)), "{w}: only the button: {at:?}");
+        // the server says that a part was paid out already
+        {
+            let mut t = d.h.till.borrow_mut();
+            let bill_id = t.r_bill.as_ref().unwrap().id.clone();
+            let others = Some(Elsewhere { checked: true, given: 29_500, ..Default::default() });
+            t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+        }
+        d.h.after();
+        assert_eq!((d.h.till.borrow().r_was(), d.h.till.borrow().r_total()), (Some(11_800), 5_900), "{w}");
+        assert_eq!(button(&d), at, "{w}: the amount has changed");
+        click(&d, at.0 + 4);
+        assert!(d.s().get_r_early(), "{w}");
+        assert_eq!(button(&d), at, "{w}: too fast");
+        std::thread::sleep(READING);
+        if w == 1280 {
+            d.key(SK::Escape);
+            continue;
+        }
+        click(&d, at.0 + 4);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnDone, "{w}: the same place pays out");
+    }
+}
+
 /// An answer that is none: a login that may not read the lines gets a list without any. And a network part that
 /// did not start says nothing of a shop, but the till's data does.
 #[test]
