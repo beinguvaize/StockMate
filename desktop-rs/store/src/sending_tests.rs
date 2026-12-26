@@ -154,6 +154,8 @@ fn a_return_booked_with_less_stays_in_sight_until_the_shift_ends() {
     let next = midnight() + 86_400;
     assert_eq!(shown(&s, next, 100), first);
     assert_eq!(s.send_figures(next).unwrap().sent, 2);
+    // a shift that nobody closes: five days, then the page is read as fast as ever
+    assert_eq!((shown(&s, midnight() + 5 * 86_400, 100).len(), shown(&s, midnight() + 6 * 86_400, 100).len()), (2, 0));
     s.close_shift(s.expected_cash(), "", Stamp::from_unix(next + 60, 330)).unwrap();
     assert_eq!((shown(&s, next, 100), s.send_figures(next).unwrap().sent), (vec![], 0));
 }

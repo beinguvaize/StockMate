@@ -107,7 +107,8 @@ fn kind(s: &str) -> SendKind {
 /// have begun before midnight.
 fn since(c: &Connection, midnight: i64) -> rusqlite::Result<i64> {
     let opened: Option<i64> = c.query_row("SELECT MIN(opened_unix) FROM shifts WHERE closed_unix IS NULL", [], |r| r.get(0))?;
-    Ok(opened.map_or(midnight, |o| o.min(midnight)))
+    // no further back than five days: the page must not get slower with every bill of a shift that nobody closes
+    Ok(opened.map_or(midnight, |o| o.clamp(midnight - 5 * 86_400, midnight)))
 }
 
 /// `midnight`: when today began on the shop's clock.
