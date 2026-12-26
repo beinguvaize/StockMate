@@ -1,13 +1,14 @@
 /**
- * Payments on one supplier bill line that were sent and have no plain yes yet.
+ * Supplier payments that were sent and have no plain yes yet: on one bill line (hooks/usePayCheck),
+ * or to the whole supplier (hooks/useSupplierPayCheck).
  *
  * Kept on the device, one entry per shop and payment, and written BEFORE the
  * payment is sent: a reload, another tab, or the page opened again still knows of
- * it (hooks/usePayCheck). Holds the payment's id, the bill line's id, the amount, the time
- * and a state; no names. lib/unsurePayments does the same for client payments.
+ * it. Holds the payment's id, the bill line's id or, for a whole supplier, the supplier's id,
+ * the amount, the time and a state; no names. lib/unsurePayments does the same for client payments.
  *
  * Unlike those, these stay when someone signs out: a shop computer is shared, and the
- * next person at it must find the bill held too. Another shop never reads them, and
+ * next person at it must find the payment held too. Another shop never reads them, and
  * they age out by themselves.
  *
  *   sent      on its way, or the page went away before the answer
@@ -34,8 +35,8 @@ export const mayBeAnswered = (note) => note.state === 'sent' && ageOf(note) < AN
 
 export function keepNote(tenantId, note) {
   const key = keyOf(tenantId, note.id);
-  const { id, line, amount, at, state } = note;
-  const kept = { id, line, amount, at, state };
+  const { id, line, supplier, amount, at, state } = note;
+  const kept = line ? { id, line, amount, at, state } : { id, supplier, amount, at, state };
   try {
     window.localStorage.setItem(key, JSON.stringify(kept));
     unstored.delete(key);
@@ -66,7 +67,7 @@ export function notesOf(tenantId) {
       let note = null;
       try { note = JSON.parse(window.localStorage.getItem(key)); } catch { /* not ours to read: dropped below */ }
       // A payment that was looked for and not there does not arrive a day later.
-      if (!note?.id || !note.line || ageOf(note) > KEEP_MS || (note.state === 'missing' && isOldNote(note))) window.localStorage.removeItem(key);
+      if (!note?.id || !(note.line || note.supplier) || ageOf(note) > KEEP_MS || (note.state === 'missing' && isOldNote(note))) window.localStorage.removeItem(key);
       else if (!found.has(key)) found.set(key, note);
     }
   } catch (err) { console.error('[payments] could not read the bill payments without an answer:', err); }

@@ -6,6 +6,8 @@ import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import { usePayCheck } from '../hooks/usePayCheck';
+import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -16,7 +18,7 @@ import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
-import { payHold } from '../components/suppliers/payOutcome';
+import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { HoldConfirmDialog, DeleteSupplierWarning, UncheckedNote, rupees } from '../components/suppliers/parts';
 
 /**
@@ -30,7 +32,7 @@ export default function Suppliers() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
-  const { addNotification } = useNotifications();
+  const { addNotification, removeNotification } = useNotifications();
   const people = usePeople(currentTenantId);
   const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = people;
   const buys = usePurchases(currentTenantId);
@@ -66,6 +68,18 @@ export default function Suppliers() {
   const panelRow = rows.find((r) => r.id === panelId) || null;
   const deletingRow = deleting ? rows.find((r) => r.id === deleting.id) : null;
   const payingRow = paying ? rows.find((r) => r.id === paying.id) : null;
+
+  // An earlier payment without a plain yes, to the supplier or on one of their bills, is looked up first.
+  const { askLost } = usePayCheck({
+    tenantId: currentTenantId, purchases, bills: decorated, payPurchase: null, refetch, notify: addNotification, unnotify: removeNotification,
+    onRead: () => {}, payName: null,
+  });
+  const { pay, recheck } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification,
+    nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
+  });
+  const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
 
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
@@ -104,7 +118,7 @@ export default function Suppliers() {
       <PaySupplierDialog open={!!paying} onClose={() => setPaying(null)}
         supplierId={paying?.id} supplierName={paying?.name}
         owed={payingRow && answer === 'answered' ? { label: 'You owe', amount: payingRow._payable } : null}
-        cur={cur} paySupplier={paySupplier} onRecheck={refetch}
+        cur={cur} paySupplier={payThem} onRecheck={() => recheck(paying.id)}
         hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`

@@ -191,7 +191,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const ids = state === 'failed' ? behind : check.ids;
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
     if (state === 'failed') {
-      const words = `could not be read again after its last payment, so it cannot be paid yet. Open "${payName}" on it and press "Reload and check".`;
+      const words = `could not be read again after its last payment, so it cannot be paid yet. ${payName ? `Open "${payName}" on it and press "Reload and check".` : 'It is read again before the next payment.'}`;
       for (const b of mine) say(b.id, `Bill ${billName(b)} ${words}`, 'error');
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -25,8 +25,9 @@ import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
 import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
-import { payHold } from '../components/suppliers/payOutcome';
+import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
+import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
 import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
@@ -260,11 +261,17 @@ const SupplierLedger = () => {
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
-  const shown = useRef(id);   // the browser's Back can show another supplier while an earlier payment is looked up
-  useEffect(() => { shown.current = id; }, [id]);
+  const { pay, ask, recheck } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification,
+    nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
+  });
+  const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   const payOnLine = async (p) => {
-    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, still: () => shown.current === id, slices: [p] });
-    if (answer !== 'go') return { stopped: answer !== 'stop' ? 'Nothing was sent.' : 'Nothing was sent: an earlier payment on this bill had no clear answer, so the bill is read again first.' };
+    const theirs = await ask(p.supplierId, { amount: p.amount });
+    if (theirs.say !== 'go') return { stopped: theirs.words };
+    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, slices: [p] });
+    if (answer !== 'go') return { stopped: STOPPED[answer] };
     const res = await sendLinePayment(p);
     checkPaid();
     return res;
@@ -713,7 +720,7 @@ const SupplierLedger = () => {
         target={payLine || payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : refetch}
+        cur={cur} paySupplier={payThem} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : () => recheck(supplier.id)}
         hold={payLine && isHeld([payLine])
           ? { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
           : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
