@@ -289,9 +289,10 @@ pub struct Back {
     pub product: String,
     /// Thousandths.
     pub qty: i64,
-    /// The price (millionths) and the GST rate (basis points) that the server booked it at. None: it does not say.
-    pub rate: Option<i64>,
-    pub tax_bp: Option<i64>,
+    /// The price (millionths) and the GST rate (basis points) that the server booked it at; nothing there is 0,
+    /// as the server takes it.
+    pub rate: i64,
+    pub tax_bp: i64,
 }
 
 /// The server takes a returned price for the bill's when they are half a paisa apart or less (`sale_units_back`,
@@ -444,8 +445,8 @@ pub trait TillStore {
     /// Quantity already returned per line of a bill (thousandths, line order).
     fn returned_qty(&self, bill_id: &str) -> Vec<i64>;
     /// The same with what came back elsewhere, on the lines the server takes it from: those of the product at
-    /// that price and GST rate; what fits none of them, on the product's first line that still has some left.
-    /// Never more than was sold.
+    /// that price and GST rate. What fits none of them goes in the order of the bill, where lines of one price
+    /// and GST rate count as one, at the place of the first of them. Never more than was sold.
     fn returned_with(&self, bill_id: &str, others: &[Back]) -> Vec<i64>;
     /// The data file itself, for what is asked of it outside this trait. None: there is no file.
     fn file(&self) -> Option<&SqlStore> {
@@ -2006,18 +2007,25 @@ impl TillStore for SqlStore {
             rows.collect()
         };
         let Ok(lines) = read() else { return v };
-        // (how far apart the prices are, line, returned line): the nearest first, then the rest from the top
+        // the server's order (`sale_units_back`, `till_return_split`): it adds up the bill's lines of one price and
+        // GST rate, in the place of the first of them, and takes the returned ones by price and GST rate
+        let mut others: Vec<&Back> = others.iter().collect();
+        others.sort_by_key(|b| (b.rate, b.tax_bp));
+        // (0 = it fits, how far apart the prices are, first line of that price, line, returned line)
         let mut fits = Vec::new();
         for (i, (_, sid, _, rate, tax)) in lines.iter().enumerate() {
+            let first = lines.iter().position(|(_, s, _, r, t)| (s, r, t) == (sid, rate, tax)).unwrap_or(i);
             for (j, b) in others.iter().enumerate().filter(|(_, b)| sid.as_deref() == Some(b.product.as_str())) {
-                let off = b.rate.map(|r| (r - rate * 10_000).abs()).filter(|off| *off <= SAME_PRICE && b.tax_bp.is_none_or(|t| t == *tax));
-                fits.extend(off.map(|off| (0, off, i, j)));
-                fits.push((1, 0, i, j));
+                let off = (b.rate - rate * 10_000).abs();
+                if off <= SAME_PRICE && b.tax_bp == *tax {
+                    fits.push((0, off, first, i, j));
+                }
+                fits.push((1, 0, first, i, j));
             }
         }
         fits.sort_unstable();
         let mut rest: Vec<i64> = others.iter().map(|b| b.qty.max(0)).collect();
-        for (_, _, i, j) in fits {
+        for (_, _, _, i, j) in fits {
             if let Some(x) = v.get_mut(lines[i].0 as usize) {
                 let here = rest[j].min((lines[i].2 - *x).max(0));
                 *x += here;

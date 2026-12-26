@@ -420,10 +420,17 @@ Known, not decided or not cured yet:
 - One product on a bill at two prices or GST rates, and a return of it on the web:
   the till reads the price and GST rate of each returned line (`rate`, `tax_rate`)
   and takes it off the bill's line with that price (within half a paisa) and GST
-  rate, as `sale_units_back` of 20270253 does. What fits no such line is taken off
-  the product's lines from the top, as the server does too. A server without
-  20270253 books a till's return at the product's first line, and flags it when
-  the till paid another sum (`TOTAL_DIFFERS`).
+  rate, as `sale_units_back` of 20270253 does. What fits no such line (another price
+  or GST rate, or more units than were sold at it) is taken off in the order of
+  `till_return_split`: the product's lines of one price and GST rate count as one, at
+  the place of the first of them. So with one price on lines 1 and 3 and another on
+  line 2, both lines 1 and 3 go before line 2. A server without 20270253 books a
+  till's return at the product's first line, and flags it when the till paid another
+  sum (`TOTAL_DIFFERS`).
+- The till's OWN returns of such a product that were booked before 20270253: the
+  server has them at the first line's price, the till on the line that came back. So
+  a later return of the same bill can still differ after the step is live, by the
+  difference of the two prices. Flagged.
 - A till that is online reads `sales_returns` and `sales_return_items` of the
   bill before it pays (it waits 3 seconds at most). Without an answer, or when
   two tills pay at the same moment, cash can go out for goods that are back

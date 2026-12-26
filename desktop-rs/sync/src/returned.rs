@@ -107,7 +107,7 @@ async fn back(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &
     let lines = rows(answer(api.get(token, &q).await)?)?;
     let goods = lines.iter().filter_map(|l| {
         let n = |k: &str, places| crate::wire::scaled(&l[k], places);
-        Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6), tax_bp: n("tax_rate", 2) })
+        Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6).unwrap_or(0), tax_bp: n("tax_rate", 2).unwrap_or(0) })
     });
     so_far.borrow_mut().goods = goods.collect();
     Ok(())
