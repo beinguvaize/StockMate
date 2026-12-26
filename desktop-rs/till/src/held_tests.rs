@@ -126,6 +126,46 @@ fn a_page_that_opens_by_itself_takes_no_repeats() {
     assert_eq!(at(), (Dialog::None, Msg::None, 0));
 }
 
+/// Pressed in another window that closes: the till gets its place with the key still down, and sees repeats only.
+#[test]
+fn a_key_that_was_pressed_in_another_window_does_nothing() {
+    let repeats = |d: &Driver, k: SK| (0..5).for_each(|_| d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: k.into() }));
+    let away = |d: &Driver| {
+        for back in [false, true] {
+            d.win.dispatch_event(WindowEvent::WindowActiveChanged(back));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    // the count of the drawer: the last key there was another one
+    let d = signing_in();
+    d.key(SK::Return);
+    d.text("2");
+    away(&d);
+    repeats(&d, SK::Escape);
+    assert_eq!((d.h.till.borrow().screen, d.h.till.borrow().store.shift().is_some()), (Screen::OpenShift, false));
+    // the cart: another key, or Delete itself, let go there
+    let d = billing();
+    for what in ["sugar 1", "sunflower", "tea", "wheat"] {
+        d.add(what);
+    }
+    let lines = || d.h.till.borrow().bill.lines.len();
+    let had = lines();
+    assert!(had > 2);
+    repeats(&d, SK::Delete);
+    assert_eq!(lines(), had);
+    d.key(SK::Delete);
+    repeats(&d, SK::Delete);
+    assert_eq!(lines(), had - 1);
+    // Delete went down here and the till lost its place before it was let go
+    d.ev(SK::Delete.into(), true);
+    away(&d);
+    repeats(&d, SK::Delete);
+    assert_eq!(lines(), had - 2);
+    // pressed here, it counts
+    hold(&d, SK::Delete);
+    assert_eq!(lines(), 0);
+}
+
 /// As before: a held Delete empties the cart, a held Backspace what was typed.
 #[test]
 fn delete_in_the_cart_and_backspace_still_repeat() {
@@ -149,7 +189,7 @@ fn delete_in_the_cart_and_backspace_still_repeat() {
 #[test]
 fn delete_that_closed_its_page_leaves_the_open_bill_alone() {
     let mut said = Vec::new();
-    for on in ["held bills", "quantity page", "quantity box", "search text"] {
+    for on in ["held bills", "quantity page", "quantity box", "search text", "search text and a space"] {
         let d = billing();
         while let Some(h) = { let t = d.h.till.borrow(); t.store.held().first().map(|h| h.id) } {
             d.h.till.borrow_mut().store.delete_held(h).unwrap();
@@ -174,22 +214,23 @@ fn delete_that_closed_its_page_leaves_the_open_bill_alone() {
             "quantity page" => d.key(SK::F4),
             "quantity box" => d.key(SK::Tab),
             _ => {
-                d.typ("tea");
-                (0..3).for_each(|_| d.key(SK::LeftArrow));
+                let text = if on == "search text" { "tea" } else { "tea " };
+                d.typ(text);
+                (0..text.len()).for_each(|_| d.key(SK::LeftArrow));
                 gone = 0;
             }
         }
         hold(&d, SK::Delete);
         {
             let t = d.h.till.borrow();
-            assert_eq!((t.dialog, t.qty_edit.is_none(), t.search.as_str(), t.store.held().len()), (Dialog::None, true, "", 0), "{on}");
+            assert_eq!((t.dialog, t.qty_edit.is_none(), t.search.trim(), t.store.held().len()), (Dialog::None, true, "", 0), "{on}");
         }
         said.push((on, lines() + gone == had));
         // pressed anew, in the cart: it goes on through the lines
         hold(&d, SK::Delete);
         assert_eq!(lines(), 0, "{on}");
     }
-    assert_eq!(said, ["held bills", "quantity page", "quantity box", "search text"].map(|on| (on, true)));
+    assert_eq!(said, ["held bills", "quantity page", "quantity box", "search text", "search text and a space"].map(|on| (on, true)));
 }
 
 /// Escape there means "start without a count": a held one that closed a page over it does not.
