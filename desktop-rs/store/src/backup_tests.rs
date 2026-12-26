@@ -585,9 +585,12 @@ fn child_of_the_backup_tests() {
     if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("sell") {
         let mut s = open_till_store(&dir, &src, 0).unwrap();
         loop {
+            let long = |s: &SqlStore| s.conn().query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| r.get::<_, i64>(1)).unwrap_or(-1);
+            let (at, before) = (probe::now(), long(&s));
             let t = Instant::now();
             let n = sell(&mut s);
-            say(format!("\nBILL {n} {}\n", t.elapsed().as_millis()));
+            let ms = t.elapsed().as_millis();
+            say(format!("\nBILL {n} {ms} {at} {before} {}\n", long(&s)));
         }
     }
     let at = |step| {
@@ -678,10 +681,17 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     fatten(&p, 4);
     let mut child = start_child(&p, "sell");
     let out = BufReader::new(child.stdout.take().unwrap());
+    probe::start();
+    let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u128, String)>::new()));
+    let slow = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u128, u64, String, String)>::new()));
+    let slow_too = slow.clone();
     let (tx, rx) = std::sync::mpsc::channel::<(i64, u64)>();
     let reader = std::thread::spawn(move || {
         for l in out.lines().map_while(Result::ok).filter(|l| l.starts_with("BILL ")) {
             let f: Vec<&str> = l.split(' ').collect();
+            if f[2].parse::<u64>().unwrap() >= 200 {
+                slow_too.lock().unwrap().push((f[3].parse().unwrap(), f[2].parse().unwrap(), f[4].into(), f[5].into()));
+            }
             let _ = tx.send((number(f[1]), f[2].parse().unwrap()));
         }
     });
@@ -692,7 +702,8 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let mut later = 0;
     for i in 0..25 {
         // slowed down, so that many bills are saved during every copy
-        let (_, m, _) = made(p.with(&|_| std::thread::sleep(Duration::from_millis(15)), None));
+        let (_, m, _) = made(p.with(&|step| { steps.lock().unwrap().push((probe::now(), format!("{step:?}"))); std::thread::sleep(Duration::from_millis(15)) }, None));
+        steps.lock().unwrap().push((probe::now(), "Done".into()));
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills, "copy {i}");
         assert!(m.bills > before, "copy {i}");
@@ -706,6 +717,18 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     // not every single one: on a slow disk a bill can take as long as the end of a copy
     assert!(later > 12, "only during {later} of 25 copies was a later bill saved: they waited");
     let slowest = all.iter().map(|b| b.1).max().unwrap();
+    let mut sorted: Vec<u64> = all.iter().map(|b| b.1).collect();
+    sorted.sort_unstable();
+    probe::say(&format!("backup test: {} saves, median {} ms, 99 of 100 under {} ms, slowest {slowest} ms", sorted.len(), sorted[sorted.len() / 2], sorted[sorted.len() * 99 / 100]));
+    let steps = steps.lock().unwrap();
+    for (at, ms, before, after) in slow.lock().unwrap().iter() {
+        let end = at + u128::from(*ms);
+        // the step that was running when the save began, and those that came during it, with the time into the save
+        let mut during: Vec<String> = steps.iter().rev().find(|s| s.0 <= *at).map(|s| s.1.clone()).into_iter().collect();
+        during.extend(steps.iter().filter(|s| s.0 > *at && s.0 <= end).map(|s| format!("{} +{}", s.1, s.0 - at)));
+        let shown = if during.len() > 14 { format!("{} ... {}", during[..7].join(", "), during[during.len() - 7..].join(", ")) } else { during.join(", ") };
+        probe::say(&format!("backup test: a save began {at}, took {ms} ms, -wal {before} -> {after} pages, backup: {shown}"));
+    }
     println!("{} bills during 25 copies, a later one during {later}, slowest save {slowest} ms", all.len());
     assert!(slowest < 3_000, "a save waited {slowest} ms");
     for n in p.names() {
@@ -1385,5 +1408,52 @@ fn a_list_that_is_cut_off_while_it_is_made_short_forgets_no_copy() {
     for cut in 0..=short.len() {
         assert_eq!(says(&[long, b"\n", &short[..cut]].concat())[..4], before[..4], "added to {cut}");
         assert_eq!(says(&[&short[..cut], &long[cut..], b"\n", short].concat())[..4], before[..4], "written over to {cut}");
+    }
+}
+
+/// MEASURING ONLY (branch rust/measure-slow-tests, never merged). Two threads beside the tests: one flushes a
+/// small file to the disk again and again, one only sleeps. A pause of the disk or of the processor shows there.
+pub(crate) mod probe {
+    use std::io::Write;
+    use std::sync::Once;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    pub fn now() -> u128 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+    }
+    pub fn say(line: &str) {
+        let _ = std::io::stderr().write_all(format!("MEASURE {} {line}\n", now()).as_bytes());
+    }
+    pub fn start() {
+        static ONE: Once = Once::new();
+        ONE.call_once(|| {
+            std::thread::spawn(|| loop {
+                let t = Instant::now();
+                std::thread::sleep(Duration::from_millis(20));
+                let late = t.elapsed().as_millis() as u64 - 20;
+                if late > 150 {
+                    say(&format!("cpu: a sleep of 20 ms took {late} ms longer"));
+                }
+            });
+            std::thread::spawn(|| {
+                let file = std::env::temp_dir().join(format!("till-probe-{}", std::process::id()));
+                let mut f = std::fs::File::create(&file).unwrap();
+                let (mut n, mut most, mut sum, mut from) = (0u64, 0u64, 0u64, Instant::now());
+                loop {
+                    let t = Instant::now();
+                    f.write_all(&[7; 4096]).and_then(|()| f.sync_all()).unwrap();
+                    let ms = t.elapsed().as_millis() as u64;
+                    (n, most, sum) = (n + 1, most.max(ms), sum + ms);
+                    if ms > 150 {
+                        say(&format!("disk: a flush of 4 KB took {ms} ms"));
+                    }
+                    if from.elapsed() > Duration::from_secs(10) {
+                        say(&format!("disk: {n} flushes in 10 s, mean {} ms, longest {most} ms", sum / n));
+                        (n, most, sum, from) = (0, 0, 0, Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+        });
     }
 }

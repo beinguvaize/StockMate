@@ -1,0 +1,52 @@
+name: rust-measure
+
+# MEASURING ONLY, never merged: how long a save and the till's start take in the timing tests on Windows.
+on:
+  push:
+    branches: ['rust/measure-slow-tests']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ['backup alone', 'store as in CI', 'keycopy alone', 'keycopy one at a time', 'sync as in CI']
+        copy: [1, 2]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+          save-if: false
+
+      # A test that fails is a figure here, not a reason to stop.
+      - name: Measure
+        run: |
+          $c, $f, $n, $t = switch ('${{ matrix.what }}') {
+            'backup alone'          { 'bookledger-store', 'one_fixed_moment', 30, 4 }
+            'store as in CI'        { 'bookledger-store', '', 5, 4 }
+            'keycopy alone'         { 'bookledger-sync', 'keycopy::live', 60, 4 }
+            'keycopy one at a time' { 'bookledger-sync', 'keycopy::live', 20, 1 }
+            'sync as in CI'         { 'bookledger-sync', '', 4, 4 }
+          }
+          cargo test --release --locked -p $c --lib --no-run
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          for ($i = 1; $i -le $n; $i++) {
+            "ROUND $i"
+            cargo test --release --locked -p $c --lib $f -- --test-threads=$t 2>&1 | Select-String -Pattern 'MEASURE|FAILED|panicked|a save waited|test result' | ForEach-Object { "$_" }
+          }
+          exit 0

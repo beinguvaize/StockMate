@@ -216,6 +216,53 @@ mod live {
     use crate::synccheck::{everything_shown, fast_knobs, key_forms, key_source, owed, status_report, test_spec, wait};
     use std::time::Duration;
 
+    /// MEASURING ONLY (branch rust/measure-slow-tests, never merged). Two threads beside the tests: one flushes a
+    /// small file to the disk again and again, one only sleeps. A pause of the disk or of the processor shows there.
+    pub(crate) mod probe {
+        use std::io::Write;
+        use std::sync::Once;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        pub fn now() -> u128 {
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+        }
+        pub fn say(line: &str) {
+            let _ = std::io::stderr().write_all(format!("MEASURE {} {line}\n", now()).as_bytes());
+        }
+        pub fn start() {
+            static ONE: Once = Once::new();
+            ONE.call_once(|| {
+                std::thread::spawn(|| loop {
+                    let t = Instant::now();
+                    std::thread::sleep(Duration::from_millis(20));
+                    let late = t.elapsed().as_millis() as u64 - 20;
+                    if late > 150 {
+                        say(&format!("cpu: a sleep of 20 ms took {late} ms longer"));
+                    }
+                });
+                std::thread::spawn(|| {
+                    let file = std::env::temp_dir().join(format!("till-probe-{}", std::process::id()));
+                    let mut f = std::fs::File::create(&file).unwrap();
+                    let (mut n, mut most, mut sum, mut from) = (0u64, 0u64, 0u64, Instant::now());
+                    loop {
+                        let t = Instant::now();
+                        f.write_all(&[7; 4096]).and_then(|()| f.sync_all()).unwrap();
+                        let ms = t.elapsed().as_millis() as u64;
+                        (n, most, sum) = (n + 1, most.max(ms), sum + ms);
+                        if ms > 150 {
+                            say(&format!("disk: a flush of 4 KB took {ms} ms"));
+                        }
+                        if from.elapsed() > Duration::from_secs(10) {
+                            say(&format!("disk: {n} flushes in 10 s, mean {} ms, longest {most} ms", sum / n));
+                            (n, most, sum, from) = (0, 0, 0, Instant::now());
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                });
+            });
+        }
+    }
+
     struct T {
         dir: std::path::PathBuf,
         m: Mock,
@@ -237,7 +284,25 @@ mod live {
         if !t.dir.join("session.test").exists() {
             h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
         }
-        assert!(wait(&h, Duration::from_secs(10), |st| st.phase == Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+        // MEASURING ONLY: each change of the status, and what the server was asked last
+        probe::start();
+        let (from, mut seen, mut line) = (std::time::Instant::now(), None, Vec::new());
+        let ready = wait(&h, Duration::from_secs(60), |st| {
+            let (asked, last) = t.m.with(|x| (x.requests, x.reads.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")));
+            let now = (st.seq, st.pulls, st.people, asked);
+            if seen != Some(now) {
+                seen = Some(now);
+                line.push(format!("{} ms: {:?} seq {} pulls {} people {} problem {:?} asked {asked} ({last})", from.elapsed().as_millis(), st.phase, st.seq, st.pulls, st.people, st.people_problem));
+            }
+            st.phase == Phase::Linked && st.pulls >= 1
+        });
+        let ms = from.elapsed().as_millis();
+        let name = t.dir.file_name().unwrap().to_string_lossy().into_owned();
+        probe::say(&format!("keycopy {name}: ready {ready} after {ms} ms"));
+        if ms > 2_000 {
+            line.iter().for_each(|l| probe::say(&format!("keycopy {name}:   {l}")));
+        }
+        assert!(ready, "{:?}", h.status());
         h
     }
 
