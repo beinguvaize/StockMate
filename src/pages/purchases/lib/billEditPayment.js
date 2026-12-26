@@ -50,8 +50,8 @@ export const billEditPaymentSlices = (formLines, originalLines, addedIds, amount
 /**
  * The message when a slice fails. The bill itself is already saved, so it is
  * never "nothing was changed". A dropped connection may have recorded the
- * slice, so that case says it could not be confirmed and that the bill has
- * been read again from the server; a refusal gives the server's reason.
+ * slice, so that case says it could not be confirmed and that the bill is
+ * being read again (the page starts that right after); a refusal gives the server's reason.
  */
 export function billPaymentFailure(error, { done = 0, amount = 0 } = {}) {
   const f = classifyWrite(error, { noun: 'payment' });
@@ -59,7 +59,7 @@ export function billPaymentFailure(error, { done = 0, amount = 0 } = {}) {
   if (f.maySaved) {
     return {
       maySaved: true,
-      text: `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded; the rest ` : 'The payment '}could not be confirmed (${f.detail}). It may have been recorded: the bill has been read again, check it before paying again.`,
+      text: `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded; the rest ` : 'The payment '}could not be confirmed (${f.detail}). It may have been recorded: the bill is being read again now, wait for that before paying again.`,
     };
   }
   return { maySaved: false, text: `${head} The server refused it: ${f.detail}` };
