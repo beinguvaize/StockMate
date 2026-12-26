@@ -17,13 +17,17 @@ defs > "$RULES_DB_DIR/with"
 q -1 -f "$M" > "$out" 2>&1 && die "it ran twice"
 grep -q 'this migration has run' "$out" || die "$(cat "$out")"
 q -1 -f "$U"; defs > "$RULES_DB_DIR/without"
-[ "$(q -c "SELECT md5(prosrc) FROM pg_proc WHERE proname IN ('till_process_return', '_till_shift_expected') ORDER BY proname" | tr '\n' ' ')" = "f15e24e2574ad7070a41b5e5ad0f86a0 e0fe3d4e4e89b6171981b7536204f63d " ] || die "the undo does not give back the bodies of 20270184 and 20270185"
+case "$(q -c "SELECT md5(prosrc) FROM pg_proc WHERE proname IN ('till_process_return', '_till_shift_expected') ORDER BY proname" | tr '\n' ' ')" in
+  "f15e24e2574ad7070a41b5e5ad0f86a0 e0fe3d4e4e89b6171981b7536204f63d ") parts=10 ;;
+  "f15e24e2574ad7070a41b5e5ad0f86a0 f006a89656fb31a94fe749fc0d732f44 ") parts=11 ;;  # 20270253 is in the repo too
+  *) die "the undo does not give back the bodies of 20270184 and 20270185 (or 20270253)" ;;
+esac
 q -f "$T" > "$out" 2>&1 || true
 grep -q 'FAIL 2 accounts' "$out" || die "without the migration the test should fail in part 2: $(grep -m2 ERROR "$out")"
 echo "ok 1  without it: $(grep -m1 -o 'FAIL.*' "$out")"
 q -1 -f "$M"; defs | cmp -s - "$RULES_DB_DIR/with" || die "applied after the undo it is not the same"
 q -f "$T" > "$out" 2>&1 || true
-grep -q 'ALL OK 10 parts' "$out" || die "$(grep -m2 'ERROR' "$out")"
+grep -q "ALL OK $parts parts" "$out" || die "$(grep -m2 'ERROR' "$out")"
 echo "ok 2  $(grep -m1 -o 'ALL OK.*' "$out")"
 # the undo checks what it changes
 q -c "CREATE TABLE keep AS SELECT pg_get_functiondef('till_process_return(jsonb)'::regprocedure) AS d" -c "DO \$\$ BEGIN EXECUTE replace((SELECT d FROM keep), 'v_taken   boolean;', 'v_taken   boolean;  -- newer'); END \$\$"

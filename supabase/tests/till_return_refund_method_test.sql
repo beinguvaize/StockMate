@@ -162,5 +162,21 @@ BEGIN
   -- 10. more than is left (two tills at once: the runner)
   PERFORM pg_temp.eq('10 too many', pg_temp.back(k, 'RET-30', 'PLAIN', 9) ->> 'code', 'TILL_RETURN_TOO_MANY');
 
-  RAISE EXCEPTION 'ALL OK 10 parts';
+  -- 11. with 20270253: the bill has less left (5) than the goods are worth (10), and the till paid 10 in cash
+  IF to_regprocedure('public.sales_return_refund_capped(text,uuid,text,text,numeric)') IS NULL THEN RAISE EXCEPTION 'ALL OK 10 parts'; END IF;
+  r := public.till_process_sale(jsonb_build_object('sale_id', k || 'CUT', 'device_id', d, 'bill_no', 'C1/' || fy || '/6', 'billed_at', at, 'shift_id', sh2, 'customer_id', k || 'C',
+    'lines', jsonb_build_array(jsonb_build_object('product_id', k || 'P1', 'qty', 10, 'unit_price', 10)), 'payments', '[{"method": "CASH", "amount": 100}]'::jsonb));
+  PERFORM pg_temp.eq('11 bill ' || r::text, r ->> 'ok', 'true');
+  r := pg_temp.back(k, 'RET-40', 'CUT', 5);
+  PERFORM set_config('app.restoring', 'on', true);  -- as an older return would come back from a backup
+  UPDATE public.sales_returns SET total_amount = 95 WHERE id = k || 'RET-40';
+  PERFORM set_config('app.restoring', '', true);
+  r := pg_temp.back(k, 'RET-41', 'CUT', 1, jsonb_build_object('refund_method', 'CASH', 'shift_id', sh2, 'client_total', '10.00'));
+  PERFORM pg_temp.eq('11 booked ' || r::text, (r ->> 'ok') || ' ' || trim_scale((r ->> 'total_amount')::numeric), 'true 5');
+  PERFORM pg_temp.eq('11 paid back', (SELECT method || trim_scale(amount) || source FROM public.client_refunds WHERE return_id = k || 'RET-41'), 'CASH5RETURN');
+  PERFORM pg_temp.eq('11 shift', pg_temp.holds(t, sh2, 0), 'CASH 95');
+  PERFORM pg_temp.eq('11 list', (SELECT string_agg(code || ': ' || message, ', ') FROM public.till_bill_exceptions WHERE tenant_id = t AND ref_id = k || 'RET-41'),
+    'REFUND_CUT: Till paid Rs 5.00 more than the bill had left: enter it by hand. Rs 5.00 was booked.');
+
+  RAISE EXCEPTION 'ALL OK 11 parts';
 END $t$;

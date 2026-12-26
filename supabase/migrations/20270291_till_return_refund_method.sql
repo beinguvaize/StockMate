@@ -56,7 +56,7 @@ BEGIN
   IF to_regclass('public.till_returns') IS NOT NULL THEN
     RAISE EXCEPTION '20270291: till_returns already exists: this migration has run';
   END IF;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'dfd51c3113cccc3e3e058da373b9163e')  -- the second: after 20270253
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.till_process_return(jsonb)')) NOT IN ('e0fe3d4e4e89b6171981b7536204f63d', 'f006a89656fb31a94fe749fc0d732f44')  -- the second: after 20270253
      OR to_regprocedure('public.till_process_return(jsonb)') IS NULL
      OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public._till_shift_expected(uuid,uuid,numeric)')) IS DISTINCT FROM 'f15e24e2574ad7070a41b5e5ad0f86a0' THEN
     RAISE EXCEPTION '20270291: till_process_return or _till_shift_expected is not the body this was written against; nothing changed';
