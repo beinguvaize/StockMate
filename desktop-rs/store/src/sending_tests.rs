@@ -93,6 +93,86 @@ fn sent_today_begins_at_the_shops_midnight() {
     assert_eq!((f.sent, f.last_sent_unix), (2, Some(midnight() + 60)));
 }
 
+/// The server has the return and booked `total` of it, `done` is when it said so.
+fn answered(s: &SqlStore, id: &str, answer: &str, done: i64) {
+    let n = s.conn().execute("UPDATE outbox SET state = 'sent', result = ?2, done_unix = ?3 WHERE op_id = ?1", params![id, answer, done]).unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_return_booked_with_less_says_so_from_over_a_rupee() {
+    // 46.00 is given each time
+    for (answer, booked) in [
+        (r#"{"ok":true,"total_amount":46.00}"#, None),
+        (r#"{"ok":true,"total_amount":45.00}"#, None),
+        (r#"{"ok":true,"total_amount":44.99}"#, Some(4_499)),
+        (r#"{"ok":true,"total_amount":"16.05"}"#, Some(1_605)),
+        (r#"{"ok":true,"duplicate":true,"total_amount":0}"#, Some(0)),
+        (r#"{"ok":true,"total_amount":50}"#, None),
+        // nothing is known of the figure, so nothing is said
+        (r#"{"ok":true}"#, None),
+        (r#"{"ok":true,"total_amount":null}"#, None),
+        ("null", None),
+        ("", None),
+        ("cut off {", None),
+        // no number: not booked with 0.00
+        (r#"{"ok":true,"total_amount":-5}"#, None),
+        (r#"{"ok":true,"total_amount":-0.01}"#, None),
+        (r#"{"ok":true,"total_amount":"-5"}"#, None),
+        (r#"{"ok":true,"total_amount":""}"#, None),
+        (r#"{"ok":true,"total_amount":" "}"#, None),
+        (r#"{"ok":true,"total_amount":"none"}"#, None),
+        (r#"{"ok":true,"total_amount":"1.2.3"}"#, None),
+        (r#"{"ok":true,"total_amount":"16 or so"}"#, None),
+        (r#"{"ok":true,"total_amount":{}}"#, None),
+        (r#"{"ok":true,"total_amount":[]}"#, None),
+        (r#"{"ok":true,"total_amount":false}"#, None),
+        ("[]", None),
+    ] {
+        let mut s = shop();
+        let b = sell(&mut s, 10, None);
+        let r = s.save_return(at(11), &b.id, &[MILLI], Method::Cash).unwrap();
+        assert_eq!(r.amount, 4_600);
+        answered(&s, &r.id, answer, at(11).unix);
+        let rows = list(&s, SendTab::Sent);
+        assert_eq!((rows.len(), rows[0].booked, rows[0].credit, rows[0].amount), (1, booked, false, Some(4_600)), "{answer}");
+    }
+}
+
+#[test]
+fn a_return_booked_with_less_stays_in_sight_for_five_days() {
+    let mut s = shop();
+    let c = s.add_customer("Rahim Tea Shop", "9800000000", "", at(10)).unwrap();
+    let (a, b, d) = (sell(&mut s, 10, None), sell(&mut s, 10, Some(c.id)), sell(&mut s, 11, None));
+    let cash = s.save_return(at(11), &a.id, &[MILLI], Method::Cash).unwrap();
+    let credit = s.save_return(at(11), &b.id, &[MILLI], Method::Credit).unwrap();
+    let whole = s.save_return(at(11), &d.id, &[MILLI], Method::Cash).unwrap();
+    let less = r#"{"ok":true,"total_amount":16}"#;
+    answered(&s, &cash.id, less, at(11).unix);
+    answered(&s, &credit.id, less, at(12).unix);
+    answered(&s, &whole.id, r#"{"ok":true,"total_amount":46}"#, at(12).unix);
+    for (n, id) in [&a.id, &b.id, &d.id].into_iter().enumerate() {
+        state(&s, id, "sent", at(13).unix + n as i64);
+    }
+    let shown = |s: &SqlStore, midnight: i64, limit: usize| s.send_list(SendTab::Sent, midnight, 330, limit).unwrap().into_iter().map(|r| (r.number, r.booked, r.credit)).collect::<Vec<_>>();
+    let first = [(credit.number.clone(), Some(1_600), true), (cash.number.clone(), Some(1_600), false)];
+    // before all that went after them, also when the list is full
+    let all = shown(&s, midnight(), 100);
+    assert_eq!(all[..2], first);
+    assert_eq!(all[2..].iter().map(|r| (r.0.clone(), r.1)).collect::<Vec<_>>(), [(d.number.clone(), None), (b.number.clone(), None), (a.number.clone(), None), (whole.number.clone(), None)]);
+    assert_eq!(shown(&s, midnight(), 2), first);
+    assert_eq!(shown(&s, midnight(), 1), first[..1]);
+    assert_eq!(s.send_figures(midnight()).unwrap().sent, 6);
+    // the shift closes and the day ends: the rest of today leaves the list, these two stay five days
+    s.close_shift(s.expected_cash(), "", at(22)).unwrap();
+    for day in 1..5 {
+        let then = midnight() + day * 86_400;
+        assert_eq!((shown(&s, then, 100), s.send_figures(then).unwrap().sent), (first.to_vec(), 2), "{day}");
+    }
+    let after = midnight() + 5 * 86_400;
+    assert_eq!((shown(&s, after, 100), s.send_figures(after).unwrap().sent), (vec![], 0));
+}
+
 #[test]
 fn a_list_that_cannot_be_read_is_no_empty_list() {
     let s = shop();
