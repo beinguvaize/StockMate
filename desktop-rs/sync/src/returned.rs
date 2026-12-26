@@ -134,7 +134,7 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
     let lines = rows(answer(api.get(token, &q).await)?)?;
     let goods = lines.iter().filter_map(|l| {
         let n = |k: &str, places| crate::wire::scaled(&l[k], places);
-        Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6), tax_bp: n("tax_rate", 2) })
+        Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6).unwrap_or(0), tax_bp: n("tax_rate", 2).unwrap_or(0) })
     });
     let goods = goods.collect();
     Ok(Elsewhere { goods, given: given.iter().sum(), ..head })
