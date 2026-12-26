@@ -37,6 +37,9 @@ import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialo
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 
+// The bill panel's buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
+const NOT_WHILE_PAYING = Object.fromEntries(['onPay', 'onPayments', 'onEdit', 'onHistory', 'onDuplicate', 'onReturn', 'onDelete'].map((k) => [k, () => {}]));
+
 const PurchasesPage = () => {
   const { currentTenantId, businessProfile } = useTenant();
   // Kept for editPurchaseBill, which resolves the account for a part payment.
@@ -844,6 +847,7 @@ const PurchasesPage = () => {
           onNew={() => setShowAddModal(true)}
           onPay={(b) => openPay([b])}
           onBulkPay={(bs) => openPay(bs)}
+          paying={!!payTarget}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
           onEdit={(b) => setEditBillTarget(b)}
@@ -911,11 +915,10 @@ const PurchasesPage = () => {
         model={detailModel}
         paymentsCount={detailPayments}
         onClose={() => setDetailId(null)}
-        onPay={(b) => openPay([b])}
         onPrint={(b) => printVoucher(b)}
-        onPayments={(b) => setPaymentsTarget(b)}
-        onEdit={(b) => setEditBillTarget(b)}
-        {...lineHandlers}
+        {...(payTarget ? NOT_WHILE_PAYING : {
+          onPay: (b) => openPay([b]), onPayments: (b) => setPaymentsTarget(b), onEdit: (b) => setEditBillTarget(b), ...lineHandlers,
+        })}
       />
 
 

@@ -106,7 +106,7 @@ function rowActions(b, h) {
  */
 export default function BillRegister({
   bills, today, productById = {}, voucherNoOf = () => '', suppliers = [], month = null,
-  onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
+  onNew, onPay, onBulkPay, paying = false, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
   onNoGst = null,
 }) {
   const presets = useMemo(() => datePresets(today), [today]);
@@ -222,7 +222,8 @@ export default function BillRegister({
     const anchor = e.currentTarget;
     setMenu((m) => (m?.kind === kind && m.anchor === anchor ? null : { kind, anchor, ...extra }));
   };
-  const handlers = { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill };
+  // The rows and their buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
+  const handlers = paying ? {} : { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill };
 
   // ── export ───────────────────────────────────────────────────────────────
   const exportCsv = (list) => {
@@ -429,7 +430,7 @@ export default function BillRegister({
         selected={selected} handlers={handlers} productById={productById} voucherNoOf={voucherNoOf}
         menu={menu} setMenu={setMenu} bodyRef={bodyRef} onKeyDown={onRegisterKey}
         sortOn={sortOn} ariaSort={ariaSort} headSort={headSort} paged={paged}
-        onMore={() => setLimit((l) => l + PAGE)} onBulkPay={onBulkPay} onBulkExport={() => exportCsv(selected)}
+        onMore={() => setLimit((l) => l + PAGE)} onBulkPay={paying ? undefined : onBulkPay} onBulkExport={() => exportCsv(selected)}
         range={range} q={q} hasFilters={q || sups.length || terms.length}
         onClear={() => changeView(() => { setQ(''); setSups([]); setTerms([]); })}
         filteredDue={stats.due.due}

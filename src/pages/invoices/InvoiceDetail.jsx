@@ -155,7 +155,7 @@ const InvoiceDetail = () => {
   const quickAmount = quick === 'full' ? String(out) : other;
   const cardCheck = paymentCheck(inv, quickAmount);
   const submitCard = async () => {
-    if (!cardCheck.ok || cardBusy) return;
+    if (!cardCheck.ok || cardBusy || payOpen) return;
     setCardBusy(true); setCardErr(null);
     const res = await record(inv, cardCheck.amount);
     setCardBusy(false);
@@ -204,7 +204,7 @@ const InvoiceDetail = () => {
             </RowMenu>
           </div>}
           <Button variant="secondary" onClick={duplicate}><Copy /> Duplicate</Button>
-          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)}>Record payment</Button>}
+          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)} disabled={cardBusy}>Record payment</Button>}
         </div>
       </div>
 

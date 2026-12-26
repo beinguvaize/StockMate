@@ -86,6 +86,7 @@ const SupplierLedger = () => {
   const [payTarget, setPayTarget] = useState(null);
   const [payPrefill, setPayPrefill] = useState('');
   const openPay = (purchase = null, prefill = '') => {
+    if (payOpen) return;   // the buttons behind the dialog are within reach of Tab: one payment at a time
     setPayTarget(purchase);
     setPayPrefill(prefill);
     setPayOpen(true);
