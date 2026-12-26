@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useInsertionEffect, useRef } from 'react';
 
 /**
  * Standard dialog behaviour for hand-rolled overlays: Escape to close, body
@@ -19,6 +19,19 @@ import { useEffect, useRef } from 'react';
  */
 const stack = [];
 
+// What had the focus, and everything around it: when the button itself is gone by then (the
+// bill is paid, its Pay button with it), the nearest thing left that takes focus gets it.
+const pathOf = (el) => { const path = []; for (let x = el; x && x !== document.body; x = x.parentElement) path.push(x); return path; };
+const focusFirst = (path) => {
+  for (const el of path) {
+    if (el.isConnected === false || typeof el.focus !== 'function') continue;
+    try { el.focus({ preventScroll: true }); } catch { continue; }
+    if (document.activeElement === el) return;
+  }
+};
+// One dialog in the place of another in the same moment: the new one gives the focus back.
+let handed = null;
+
 export function useDialogClose(onClose, options = {}) {
   const { enabled = true, closeOnEscape = true, lockScroll = true } = options;
 
@@ -28,13 +41,18 @@ export function useDialogClose(onClose, options = {}) {
   const onCloseRef = useRef(onClose);
   useEffect(() => { onCloseRef.current = onClose; });
 
+  // Noted before the dialog's own field takes the focus (autoFocus comes later than this).
+  const opener = useRef([]);
+  useInsertionEffect(() => { if (enabled) opener.current = pathOf(document.activeElement); }, [enabled]);
+
   useEffect(() => {
     if (!enabled) return undefined;
+    const path = handed || opener.current;
+    handed = null;
 
     const token = {};
     stack.push(token);
 
-    const prevActive = document.activeElement;
     let prevOverflow;
     if (lockScroll && stack.length === 1) {
       prevOverflow = document.body.style.overflow;
@@ -57,9 +75,13 @@ export function useDialogClose(onClose, options = {}) {
         document.body.style.overflow = prevOverflow ?? '';
       }
       // Send focus back where it came from, so tabbing resumes in place.
-      if (prevActive instanceof HTMLElement) {
-        try { prevActive.focus({ preventScroll: true }); } catch { /* element gone */ }
+      const now = document.activeElement;
+      if (now?.closest?.('[role="dialog"]') && now.isConnected && !path.includes(now)) {
+        handed = path;
+        setTimeout(() => { handed = null; }, 0);
+        return;
       }
+      focusFirst(path);
     };
   }, [enabled, closeOnEscape, lockScroll]);
 }

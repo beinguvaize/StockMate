@@ -189,7 +189,7 @@ const Invoices = () => {
             ) : (
               <>
                 {unpaid && (
-                  <MenuItem primary icon={CheckCircle2} hint={`${formatCurrency(out)} due`} onClick={() => { close(); setPayInv(inv); }}>
+                  <MenuItem primary icon={CheckCircle2} hint={`${formatCurrency(out)} due`} onClick={() => { close(); setPayInv((now) => now || inv); }}>
                     Record payment
                   </MenuItem>
                 )}

@@ -6,7 +6,7 @@ import { installMiniDom } from '../../test/miniDom';
 globalThis.React = React;
 const S = vi.hoisted(() => ({}));
 vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({
-  select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => ({ data: S.rows.has(id) ? { id } : null, error: null }) }) }),
+  select: () => ({ in: async (_c, ids) => { if (S.down) throw new TypeError('Failed to fetch'); return { data: ids.filter((id) => S.rows.has(id)).map((id) => { const { paid_amount, payment_type } = S.rows.get(id); return { id, paid_amount, payment_type }; }), error: null }; }, eq: (_c, id) => ({ maybeSingle: async () => ({ data: S.rows.has(id) ? { id } : null, error: null }) }) }),
   update: (v) => ({ eq: (_c, id) => ({ eq: async () => {
     if (S.noJoin) return { error: { message: 'too busy' }, count: null };
     Object.assign(S.rows.get(id), v);
@@ -83,7 +83,7 @@ const payAll = async (due) => {
   expect(S.said.filter((t) => /^Only |refused|could not/i.test(t))).toEqual([]);
   expect([...S.rows.values()].every((r) => r.paid_amount === r.total_amount)).toBe(true);
 };
-beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false, list: NONE }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
+beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false, down: false, list: NONE }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.restoreAllMocks(); });
 
 describe('Edit bill: what is paid and what is due', () => {
@@ -147,6 +147,31 @@ describe('Edit bill: what is paid and what is due', () => {
     await act(async () => props(find((p) => p.id === 'be-paytype')[0]).onChange({ target: { value: 'CREDIT' } }));
     expect(figures()).toEqual(['₹0.00', '₹500.00']);
     await payAll('500.00');
+  });
+
+  it('a cash bill made Credit, a line added but not joined: the next Save still pays, and is not refused for what "was" paid', async () => {
+    await open([{ ...line('P1', 500, 500), payment_type: 'CASH' }]);
+    await act(async () => props(find((p) => p.id === 'be-paytype')[0]).onChange({ target: { value: 'CREDIT' } }));
+    await addOil('90');
+    await act(async () => props(payBox()).onChange({ target: { value: '590.00' } }));
+    S.noJoin = true; await save(); S.noJoin = false;
+    expect(S.sent).toEqual([]); expect(S.said.join()).not.toMatch(/is paid on this bill now/);
+    await payAll('590.00');
+  });
+
+  it('another device pays after the amount was typed: nothing is saved before the person was told, and then it is', async () => {
+    await open([line('P1', 500, 100)]);
+    await act(async () => props(payBox()).onChange({ target: { value: '30' } }));
+    S.rows.get('P1').paid_amount = 150;
+    await save();
+    expect(S.said).toEqual([expect.stringMatching(/^Nothing was saved: ₹150\.00 is paid on this bill now\. It was ₹100\.00/)]);
+    expect(S.sent).toEqual([]);
+    await save(); expect(S.sent).toEqual([30]);
+  });
+
+  it('the server cannot be asked first: Save goes on as before', async () => {
+    await open([line('P1', 500, 200)]); S.down = true;
+    await payAll('300.00');
   });
 
   it('another device pays while the form is open: once the list is read again, the form says so and pays the rest', async () => {

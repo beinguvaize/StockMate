@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLater } from '../../../hooks/useLater';
 import { mayHaveCommitted } from '../../../lib/serverReach';
 import { withTimeLimit } from '../../../lib/writeOutcome';
 import { paidOf } from '../../../lib/bills';
+import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../../../lib/paymentOnTheWay';
 import { formatCurrency } from '../../../lib/utils';
 import { paymentThere } from '../../../lib/supplierPaymentLookup';
 import { fmtDate } from './register';
@@ -21,12 +22,18 @@ export const LIST_WAIT_MS = 10000;
  * on the server, it is looked up again by its id before every further payment on
  * that bill (askLost).
  *
+ * And no payment starts while another one for the same bill is on its way, also one sent
+ * from a page that was left (lib/paymentOnTheWay): the bill is held from the moment a
+ * payment is sent, and read again when that one has ended.
+ *
+ *   hold(lines)      one flow takes the bill for all its payments: { by, letGo }, or null when
+ *                    a payment for it is on its way. `by` goes with every payLine.
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
  *   askLost(lines, { amount, still })   before a payment of amount: 'go', 'no' (the person said no),
  *                    'stop' (the caller says so) or 'gone': still() says that the person has left
  *                    this payment, or the page is left. Then nothing is asked, sent or said.
- *   isHeld(lines)    one of them waits to be read
+ *   isHeld(lines)    one of them waits to be read, or for a payment sent elsewhere (onTheWay)
  *   onRead(ids)      the held lines are read, and the list shows it
  */
 export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, unnotify, onRead }) {
@@ -46,7 +53,23 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     return now;
   };
 
+  const me = useRef({});               // this page, for the payments it has on the way
+  useSyncExternalStore(onPaymentOnTheWay, paymentsVersion, paymentsVersion);
+  const hold = async (lines, supplierId) => {
+    const by = {};
+    const letGo = await holdForPayment({ lines: lines.map((l) => l.id), suppliers: [...new Set([supplierId, ...lines.map((l) => l.supplier_id)].filter(Boolean))], by, page: me.current });
+    return letGo && { by, letGo };
+  };
+  // Sent from another page and not answered yet.
+  const onTheWay = (lines) => (lines || []).some((l) => paymentOnTheWay({ lines: [l.id], suppliers: [l.supplier_id], page: me.current }));
+
   const payLine = async (p) => {
+    if (p.by) return sendLine(p);
+    const own = await hold([{ id: p.purchaseId }], p.supplierId);
+    if (!own) return metOnTheWay();
+    try { return await sendLine({ ...p, by: own.by }); } finally { own.letGo(); }
+  };
+  const sendLine = async (p) => {
     let res;
     try { res = await payPurchase(p) || {}; } catch (error) { res = { error }; }
     const id = res.id || p.attemptId;
@@ -92,6 +115,19 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     (async () => refetch?.())().catch((err) => console.error('[purchases] the list could not be read again:', err));
     return same ? 'same' : 'changed';
   };
+
+  // A payment on one of the bills here, sent from a page that was left, has ended: the list may be older than it.
+  const ended = useRef(null);
+  useEffect(() => {
+    ended.current = ({ lines, page }) => {
+      if (page === me.current || !lines) return;   // a whole supplier: usePurchases reads the list again
+      const here = lines.filter((id) => (purchases || []).some((row) => row.id === id));
+      if (!here.length) return;
+      for (const id of here) wait.current.add(id);
+      checkPaid();
+    };
+  });
+  useEffect(() => onPaymentOnTheWay((h) => { if (h) ended.current(h); }), []);
 
   // The lines whose figures on the list are not yet the server's.
   const { behind, state } = useMemo(() => {
@@ -156,5 +192,5 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
   }, [state, check]);
 
-  return { payLine, checkPaid, askLost, isHeld: (lines) => (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
+  return { payLine, hold, onTheWay, checkPaid, askLost, isHeld: (lines) => onTheWay(lines) || (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
 }
