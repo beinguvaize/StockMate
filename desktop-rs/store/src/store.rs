@@ -282,11 +282,26 @@ pub fn left_to_return(sold: &[i64], before: &[i64]) -> Vec<i64> {
     sold.iter().enumerate().map(|(i, s)| (s - before.get(i).copied().unwrap_or(0)).max(0)).collect()
 }
 
+/// A line of a return on the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Back {
+    /// The server's product id.
+    pub product: String,
+    /// Thousandths.
+    pub qty: i64,
+    /// The price (millionths) and the GST rate (basis points) that the server booked it at. None: it does not say.
+    pub rate: Option<i64>,
+    pub tax_bp: Option<i64>,
+}
+
+/// The server takes a returned price for the bill's when they are half a paisa apart or less (`sale_units_back`,
+/// 20270253: 0.00501), in millionths.
+const SAME_PRICE: i64 = 5_010;
+
 /// What came back on a bill on other tills or on the web, as the server says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Elsewhere {
-    /// The server's product id and the quantity (thousandths).
-    pub goods: Vec<(String, i64)>,
+    pub goods: Vec<Back>,
     /// What the server booked for it, in paise.
     pub given: i64,
     /// The bill has other lines, another total or another discount on the server than on this PC: it was
@@ -425,9 +440,10 @@ pub trait TillStore {
     fn find_bills(&self, q: &str, limit: usize) -> Vec<SavedBill>;
     /// Quantity already returned per line of a bill (thousandths, line order).
     fn returned_qty(&self, bill_id: &str) -> Vec<i64>;
-    /// The same with what came back elsewhere (the server's product id, quantity): on the first line of
-    /// the product that still has some left. Never more than was sold.
-    fn returned_with(&self, bill_id: &str, others: &[(String, i64)]) -> Vec<i64>;
+    /// The same with what came back elsewhere, on the lines the server takes it from: those of the product at
+    /// that price and GST rate; what fits none of them, on the product's first line that still has some left.
+    /// Never more than was sold.
+    fn returned_with(&self, bill_id: &str, others: &[Back]) -> Vec<i64>;
     /// The data file itself, for what is asked of it outside this trait. None: there is no file.
     fn file(&self) -> Option<&SqlStore> {
         None
@@ -1978,18 +1994,31 @@ impl TillStore for SqlStore {
         }
         v
     }
-    fn returned_with(&self, bill_id: &str, others: &[(String, i64)]) -> Vec<i64> {
+    fn returned_with(&self, bill_id: &str, others: &[Back]) -> Vec<i64> {
         let mut v = self.returned_qty(bill_id);
-        let Ok(mut st) = self.conn.prepare_cached("SELECT line_no, qty_milli FROM bill_lines WHERE bill_id = ?1 AND product_sid = ?2 ORDER BY line_no") else { return v };
-        for (sid, q) in others {
-            let Ok(rows) = st.query_map([bill_id, sid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) else { continue };
-            let mut rest = (*q).max(0);
-            for (at, sold) in rows.flatten() {
-                if let Some(x) = v.get_mut(at as usize) {
-                    let here = rest.min((sold - *x).max(0));
-                    *x += here;
-                    rest -= here;
-                }
+        type Row = (i64, Option<String>, i64, i64, i64);
+        let read = || -> rusqlite::Result<Vec<Row>> {
+            let mut st = self.conn.prepare_cached("SELECT line_no, product_sid, qty_milli, rate, tax_bp FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no")?;
+            let rows = st.query_map([bill_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            rows.collect()
+        };
+        let Ok(lines) = read() else { return v };
+        // (how far apart the prices are, line, returned line): the nearest first, then the rest from the top
+        let mut fits = Vec::new();
+        for (i, (_, sid, _, rate, tax)) in lines.iter().enumerate() {
+            for (j, b) in others.iter().enumerate().filter(|(_, b)| sid.as_deref() == Some(b.product.as_str())) {
+                let off = b.rate.map(|r| (r - rate * 10_000).abs()).filter(|off| *off <= SAME_PRICE && b.tax_bp.is_none_or(|t| t == *tax));
+                fits.extend(off.map(|off| (0, off, i, j)));
+                fits.push((1, 0, i, j));
+            }
+        }
+        fits.sort_unstable();
+        let mut rest: Vec<i64> = others.iter().map(|b| b.qty.max(0)).collect();
+        for (_, _, i, j) in fits {
+            if let Some(x) = v.get_mut(lines[i].0 as usize) {
+                let here = rest[j].min((lines[i].2 - *x).max(0));
+                *x += here;
+                rest[j] -= here;
             }
         }
         v

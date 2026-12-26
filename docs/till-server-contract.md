@@ -411,6 +411,13 @@ Known, not decided or not cured yet:
   Edit), when the till has not heard of it (offline, or no answer in 3 seconds): the
   till pays cash and the server also credits the customer. No flag. A till that has
   heard of it pays nothing.
+- One product on a bill at two prices or GST rates, and a return of it on the web:
+  the till reads the price and GST rate of each returned line (`rate`, `tax_rate`)
+  and takes it off the bill's line with that price (within half a paisa) and GST
+  rate, as `sale_units_back` of 20270253 does. What fits no such line is taken off
+  the product's lines from the top, as the server does too. A server without
+  20270253 books a till's return at the product's first line, and flags it when
+  the till paid another sum (`TOTAL_DIFFERS`).
 - A till that is online reads `sales_returns` and `sales_return_items` of the
   bill before it pays (it waits 3 seconds at most). Without an answer, or when
   two tills pay at the same moment, cash can go out for goods that are back
