@@ -10,7 +10,7 @@
  *   'refused'  not saved
  */
 import { mayHaveCommitted, withStatus } from '../../../lib/serverReach';
-import { sameIdOutcome } from '../../../lib/sameIdResend';
+import { isOwnKeyDuplicate, sameIdOutcome } from '../../../lib/sameIdResend';
 import { withTimeLimit } from '../../../lib/writeOutcome';
 import { isCreditType, newSupplierPaymentId } from '../../../lib/bills';
 import { allocatePayment } from './register';
@@ -115,23 +115,65 @@ export function restOfPaidNow(payloads, header, { waited, desktop }) {
  * same money of the same line keeps its payment id, so sent again it is the same
  * payment to the server, not a second one. Stops at the first that fails.
  *
+ * A refusal is not taken on its word: our own payment may be what stands in the way,
+ * sent before without an answer, or by one request that reached the server twice (it
+ * then says that the id is taken, or that the bill owes less). The payment is looked
+ * up, and what counts as paid is the amount found there, not the one asked for; the
+ * rest goes as its own payment.
+ *
  * paid: what is recorded, { purchaseId, amount } each; the form keeps it (addPaid).
  */
 export async function payRest(slices, { payloads, ids, pay, client }) {
   const paid = [];
   for (const { purchaseId, amount } of slices) {
-    const slot = `${purchaseId}|${paidOn(payloads.find((p) => p.id === purchaseId) || {})}`;
-    const again = ids.has(slot);
-    if (!again) ids.set(slot, newSupplierPaymentId());
-    const attemptId = ids.get(slot);
-    const { error } = await pay({ purchaseId, amount, attemptId }).catch((err) => ({ error: err })) || {};
-    if (error) {
-      // Sent before without a clear answer: the first try may be what stands in the way.
-      if (!again || !await rowThere(client, attemptId, 'supplier_payments')) return { paid, error };
+    let before = paidOn(payloads.find((p) => p.id === purchaseId) || {});
+    let left = amount;
+    while (left > 0.005) {
+      const slot = `${purchaseId}|${before}`;
+      const again = ids.has(slot);
+      if (!again) ids.set(slot, newSupplierPaymentId());
+      const attemptId = ids.get(slot);
+      const { error } = await pay({ purchaseId, amount: left, attemptId }).catch((err) => ({ error: err })) || {};
+      let got = left;
+      if (error) {
+        if (!again && mayHaveCommitted(error)) return { paid, error };
+        const there = await paymentThere(client, attemptId, purchaseId);
+        // not read: a refusal proves nothing then, whatever its words are
+        if (there === null) return { paid, error: mayHaveCommitted(error) ? error : new Error(PAYMENT_NOT_READ) };
+        const taken = isOwnKeyDuplicate(error, 'supplier_payments');
+        if (!there.amount) {
+          if (taken || there.used) ids.delete(slot);   // that id is used up: the next try takes a new one
+          return { paid, error: taken ? new Error(there.deleted ? PAYMENT_DELETED : PAYMENT_ID_TAKEN) : error };
+        }
+        got = there.amount;
+      }
+      paid.push({ purchaseId, amount: got });
+      before = paise(before + got);
+      left = paise(left - got);
     }
-    paid.push({ purchaseId, amount });
   }
   return { paid, error: null };
+}
+
+// "timed out" makes it unconfirmed for the screen (serverReach): it may have been recorded.
+const PAYMENT_NOT_READ = 'looking the payment up timed out';
+const PAYMENT_DELETED = 'it was recorded once and has been deleted since. Open the bill and record it there.';
+const PAYMENT_ID_TAKEN = 'the server has another payment under the same number. Open the bill and record it there.';
+
+/**
+ * This payment on the server, looked up by its id. null: it could not be read.
+ *   amount   its money; 0 when it is not there, was deleted, or is a payment of another bill
+ *   deleted  it was on this bill and has been deleted since
+ *   used     the id stands for a payment that does not count here
+ */
+export async function paymentThere(client, id, purchaseId) {
+  try {
+    const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());
+    if (error) return null;
+    const ours = !!data && data.purchase_id === purchaseId;
+    const amount = (ours && !data.deleted_at && Number(data.amount)) || 0;
+    return { amount, deleted: ours && !!data.deleted_at, used: !!data && !amount };
+  } catch { return null; }
 }
 
 /** A saved line, with the payment recorded on it after it was saved. */
@@ -173,9 +215,9 @@ async function joinOne([first, ...mine], { client, tenantId }) {
 }
 
 /** Is the row there? null: could not be read. */
-async function rowThere(client, id, table = 'purchases') {
+async function rowThere(client, id) {
   try {
-    const { data, error } = await withTimeLimit(client.from(table).select('id').eq('id', id).maybeSingle());
+    const { data, error } = await withTimeLimit(client.from('purchases').select('id').eq('id', id).maybeSingle());
     return error ? null : !!data;
   } catch { return null; }
 }
