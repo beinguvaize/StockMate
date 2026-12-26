@@ -80,6 +80,22 @@ pub(crate) fn shop(refused: bool) -> SqlStore {
     s
 }
 
+/// The same morning with all of it sent. Of two returns, one kept as credit and one paid out, the server booked
+/// less than the till gave.
+fn shop_with_cuts() -> SqlStore {
+    let mut s = shop(false);
+    let at = |minute| Stamp::civil(2026, 12, 24, 10, minute, 330);
+    let bills = s.recent_bills(24);
+    for (n, named, method, booked) in [(2, false, Method::Cash, "0"), (1, true, Method::Credit, "38")] {
+        // three pieces and more on the bill
+        let b = bills.iter().filter(|b| b.bill.customer_id.is_some() == named && b.bill.lines[0].qty >= 4 * MILLI).nth(n).expect("bill");
+        let r = s.save_return(at(20 + n as u32), &b.id, &[3 * MILLI], method).expect("return");
+        s.conn().execute("UPDATE outbox SET result = ?2 WHERE op_id = ?1", [r.id, format!("{{\"ok\":true,\"total_amount\":{booked}}}")]).expect("answer");
+    }
+    s.conn().execute("UPDATE outbox SET state = 'sent', done_unix = ?1 + seq", [at(30).unix]).expect("sent");
+    s
+}
+
 pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     let clock = || Rc::new(FixedClock::at(Stamp::civil(2026, 12, 24, 10, 52, 330)));
     let mut cut: Vec<String> = Vec::new();
@@ -134,6 +150,13 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     look(&mut d, "07-nothing-refused");
     d.key(SK::F4);
     look(&mut d, "08-sent-today");
+    let mut d = begin(shop_with_cuts());
+    d.ctrl_shift("S");
+    d.key(SK::F4);
+    look(&mut d, "08b-sent-today-two-returns-booked-with-less");
+    let rows: Vec<_> = (0..3).map(|i| d.s().get_sy_rows().row_data(i).unwrap_or_default()).map(|r| (r.amount.to_string(), r.booked.to_string(), r.credit)).collect();
+    let is = |i: usize, amount: &str, booked: &str, credit: bool| rows[i] == (amount.to_string(), booked.to_string(), credit);
+    check("a return booked with less stands first and says so", is(0, "₹138.00", "₹38.00", true) && is(1, "₹138.00", "₹0.00", false) && rows[2].1.is_empty(), format!("{rows:?}"));
     let mut d = begin(shop(true));
     d.ctrl_shift("S");
     look(&mut d, "09-refused");
