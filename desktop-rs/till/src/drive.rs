@@ -1669,6 +1669,17 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
             d.ev(SK::Return.into(), false);
             d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
             assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
+        } else if net.online {
+            // the answer comes after all: nothing changed there
+            {
+                let mut t = d.h.till.borrow_mut();
+                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                t.ask_again();
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+            d.h.after();
+            assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_warned()), (12, false, true));
+            d.shot(dir, "19s-return-confirm-answer-came");
         }
         for _ in 0..3 {
             d.key(SK::Escape);

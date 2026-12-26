@@ -534,7 +534,9 @@ export component ReturnConfirmDialog inherits DialogShell {
     subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
     card-width: 540px;
     close => { S.press("Esc"); }
-    if S.r-not-checked: Does {
+    // the server's answer may come while the question is open: the line goes, its place stays, so the buttons do too
+    if S.r-warned: Does {
+        opacity: S.r-not-checked ? 1 : 0;
         icon: Icons.alert;
         tint: Tok.red-soft;
         ink: Tok.red-text;

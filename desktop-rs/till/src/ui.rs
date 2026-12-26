@@ -762,6 +762,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
             s.set_r_not_checked(t.r_not_checked());
+            s.set_r_warned(t.r_warned);
             s.set_r_was(t.r_was().map(&f).unwrap_or_default());
             s.set_r_early(t.r_early);
             // what comes back: lines, and units (a weighed line counts as 1)
