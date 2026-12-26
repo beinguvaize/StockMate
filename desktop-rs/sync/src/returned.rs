@@ -6,7 +6,7 @@
 
 use crate::api::Api;
 use crate::pull::{answer, enc, PullError};
-use crate::store::{Elsewhere, ServerLine, SqlStore, SERVER_CLOSES};
+use crate::store::{Back, Elsewhere, ServerLine, SqlStore, SERVER_CLOSES};
 use serde_json::Value;
 
 /// How long the till waits for it.
@@ -130,8 +130,12 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
         return Ok(head);
     }
     let (others, given): (Vec<&str>, Vec<i64>) = found.into_iter().unzip();
-    let q = format!("sales_return_items?select=product_id,quantity,deleted_at&tenant_id=eq.{}&return_id=in.{}&order=id.asc", enc(tenant), list(&others));
+    let q = format!("sales_return_items?select=product_id,quantity,rate,tax_rate,deleted_at&tenant_id=eq.{}&return_id=in.{}&order=id.asc", enc(tenant), list(&others));
     let lines = rows(answer(api.get(token, &q).await)?)?;
-    let goods = lines.iter().filter_map(|l| Some((l["product_id"].as_str()?.to_string(), crate::wire::scaled(&l["quantity"], 3)?))).collect();
+    let goods = lines.iter().filter_map(|l| {
+        let n = |k: &str, places| crate::wire::scaled(&l[k], places);
+        Some(Back { product: l["product_id"].as_str()?.to_string(), qty: n("quantity", 3)?, rate: n("rate", 6).unwrap_or(0), tax_bp: n("tax_rate", 2).unwrap_or(0) })
+    });
+    let goods = goods.collect();
     Ok(Elsewhere { goods, given: given.iter().sum(), ..head })
 }

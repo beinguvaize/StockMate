@@ -425,6 +425,142 @@ fn a_bill_that_is_not_read_is_returned_as_before() {
     h.stop();
 }
 
+/// Two bills from the runs against the server's real functions (seeds 9001 and 77003, with 20270253 and 20270295):
+/// one product at two prices, and a return on the web first. The figures are those the server booked. The third
+/// has one price on two lines with another between, and an old return at a price that is not on the bill: the
+/// server takes it off both lines of the first price before the one between.
+#[test]
+fn goods_that_came_back_on_the_web_are_taken_off_the_line_with_their_price() {
+    // (product, quantity, price, GST rate); (line, quantity, price, GST rate) on the web and what it gave;
+    // then what this till takes back (quantities as typed) and pays
+    type Lines = &'static [(usize, i64, i64, u32)];
+    type Parts = &'static [(&'static [&'static str], i64)];
+    let cases: [(&str, i64, i64, Lines, &'static [(usize, &str, &str, &str)], (&str, i64), &'static [i64], Parts, i64); 3] = [
+        (
+            "EXCLUSIVE",
+            89_152,
+            188_339,
+            &[(1, 3_000, 28_300, 25), (2, 2_000, 14_400, 0), (1, 2_981, 33_129, 500), (3, 5_000, 11_000, 1800)],
+            &[(1, "1.399", "283", "0.25"), (3, "4.812", "110", "18"), (1, "2.925", "331.29", "5"), (2, "1.401", "144", "0")],
+            ("1493.81", 149_381),
+            &[1_399, 1_401, 2_925, 4_812],
+            &[(&["1.601", "0.04", "0.056", ""], 31_964), (&["", "0.559", "", "0.188"], 6_994)],
+            188_339,
+        ),
+        (
+            "NONE",
+            9,
+            187,
+            &[(1, 1_487, 132, 1200), (1, 1_761, 0, 0)],
+            &[(1, "0.855", "1.32", "12"), (1, "1.495", "0", "0")],
+            ("1.08", 108),
+            &[855, 1_495],
+            &[(&["0.441", ""], 56), (&["0.191", "0.266"], 23)],
+            187,
+        ),
+        (
+            "INCLUSIVE",
+            0,
+            123_005,
+            &[(1, 1_970, 31_497, 500), (1, 2_664, 11_058, 500), (1, 1_000, 31_497, 500)],
+            &[(1, "4.963", "286.47", "5")],
+            ("1018.70", 101_870),
+            &[1_970, 1_993, 1_000],
+            &[(&["", "0.671", ""], 7_420)],
+            109_290,
+        ),
+    ];
+    for (way, discount, total, lines, web, (gave, given), before, parts, all) in cases {
+        let shop = Shop::with(&format!("two-prices-{way}"), |s| {
+            s.bill_gst_way = true;
+            s.tax_mode = way.into();
+            for i in 1..=3 {
+                s.add_product(&format!("w{i}"), &format!("Weighed {i}"), "10.00", "0", None, "kg", "100");
+            }
+        });
+        let h = shop.online_without_the_copy();
+        let mut t = shop.till();
+        let line = |t: &Till, (n, qty, rate, tax_bp): (usize, i64, i64, u32)| {
+            let p = t.store.search_products(&format!("Weighed {n}"), 1).0.remove(0);
+            crate::bill::Line { product_id: p.id, name: p.name, code: p.code, qty, loose: true, rate, tax_bp, cost: 0 }
+        };
+        let b = crate::bill::Bill { lines: lines.iter().map(|l| line(&t, *l)).collect(), discount, customer_id: None, mode: crate::bill::TaxMode::parse(way) };
+        assert_eq!(b.totals().total, total, "{way}");
+        let at = t.clock.now();
+        let bill = t.store.save_bill(at, b, vec![(Method::Cash, total)], 0).unwrap().id;
+        h.wake();
+        assert_eq!(shop.booked(), (1, 0), "{way}");
+        turn(&mut t, &h);
+        shop.m.with(|s| {
+            s.table_mut("sales_returns").push(json!({"id": "web-1", "tenant_id": crate::mock::TENANT, "sale_id": bill, "total_amount": gave, "deleted_at": null}));
+            for (i, (n, q, rate, tax)) in web.iter().enumerate() {
+                s.table_mut("sales_return_items").push(json!({"id": format!("web-1-{i}"), "tenant_id": crate::mock::TENANT, "return_id": "web-1", "product_id": format!("w{n}"), "quantity": q, "rate": rate, "tax_rate": tax, "deleted_at": null}));
+            }
+        });
+        let mut paid = given;
+        for (n, (typed, pays)) in parts.iter().enumerate() {
+            open(&mut t);
+            answered(&mut t, &h);
+            if n == 0 {
+                assert_eq!(t.r_before, before, "{way}");
+            }
+            t.r_qty = typed.iter().map(|q| q.to_string()).collect();
+            assert_eq!((t.r_over(), t.r_total()), (None, *pays), "{way} part {n}");
+            press(&mut t, Key::Enter);
+            press(&mut t, Key::Enter);
+            assert_eq!((t.dialog, t.last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(*pays)), "{way} part {n}");
+            press(&mut t, Key::Enter);
+            paid += pays;
+        }
+        assert_eq!(paid, all, "{way}: what the customer got back in all");
+        h.stop();
+    }
+}
+
+/// Where a returned line goes: price within half a paisa and the same GST rate, else from the top as before.
+#[test]
+fn a_returned_line_goes_to_its_price_or_from_the_top() {
+    let shop = Shop::with("which-line", |s| s.add_product("w1", "Weighed 1", "10.00", "0", None, "kg", "100"));
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    let p = t.store.search_products("Weighed 1", 1).0.remove(0);
+    let line = |rate, tax_bp| crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: 2 * MILLI, loose: true, rate, tax_bp, cost: 0 };
+    let mut before = |lines: Vec<crate::bill::Line>, back: &[(i64, i64, i64)]| {
+        let b = crate::bill::Bill { lines, discount: 0, customer_id: None, mode: crate::bill::TaxMode::Exclusive };
+        let (at, total) = (t.clock.now(), b.totals().total);
+        let bill = t.store.save_bill(at, b, vec![(Method::Cash, total)], 0).unwrap().id;
+        let back: Vec<_> = back.iter().map(|(q, rate, tax_bp)| crate::store::Back { product: "w1".into(), qty: q * MILLI, rate: *rate, tax_bp: *tax_bp }).collect();
+        t.store.returned_with(&bill, &back).iter().map(|q| q / MILLI).collect::<Vec<_>>()
+    };
+    let two = || vec![line(1_000, 500), line(1_200, 500)];
+    assert_eq!(before(two(), &[(1, 12_000_000, 500)]), [0, 1]);
+    assert_eq!(before(two(), &[(1, 12_005_000, 500)]), [0, 1], "half a paisa");
+    assert_eq!(before(two(), &[(1, 11_000_000, 500)]), [1, 0], "no such price");
+    assert_eq!(before(two(), &[(1, 12_000_000, 1800)]), [1, 0], "no such GST rate");
+    assert_eq!(before(two(), &[(1, 0, 0)]), [1, 0], "no price there");
+    assert_eq!(before(two(), &[(3, 12_000_000, 500)]), [1, 2], "more than that line had");
+    assert_eq!(before(two(), &[(1, 9_000_000, 500), (2, 10_000_000, 500)]), [2, 1], "a known price first");
+    assert_eq!(before(two(), &[(9, 12_000_000, 500)]), [2, 2], "never more than was sold");
+    assert_eq!(before(vec![line(1_000, 500), line(1_000, 1800)], &[(1, 10_000_000, 1800)]), [0, 1], "two GST rates");
+    // one price on two lines: from the top, as before
+    assert_eq!(before(vec![line(1_000, 500), line(1_000, 500)], &[(1, 10_000_000, 500)]), [1, 0]);
+    assert_eq!(before(vec![line(1_000, 500), line(1_000, 500)], &[(3, 10_000_000, 500)]), [2, 1]);
+    // one price on two lines with another between: the server counts those two as one, in the first one's place
+    let aba = || vec![line(1_000, 500), line(1_200, 500), line(1_000, 500)];
+    assert_eq!(before(aba(), &[(3, 9_000_000, 500)]), [2, 0, 1], "no such price");
+    assert_eq!(before(aba(), &[(5, 9_000_000, 500)]), [2, 1, 2]);
+    assert_eq!(before(aba(), &[(1, 12_000_000, 500), (4, 9_000_000, 500)]), [2, 1, 2], "a known price first");
+    assert_eq!(before(aba(), &[(5, 10_000_000, 500)]), [2, 1, 2], "more than was sold at that price");
+    assert_eq!(before(vec![line(1_000, 500), line(1_200, 500), line(1_000, 1800)], &[(3, 9_000_000, 500)]), [2, 1, 0], "another GST rate is not one with it");
+    // prices a paisa apart, returned half a paisa between them: both lines of the first price, then the next
+    let near = || vec![line(1_000, 500), line(1_001, 500), line(1_000, 500)];
+    assert_eq!(before(near(), &[(3, 10_005_000, 500)]), [2, 0, 1]);
+    // the lower price is placed first, whichever row comes first: only the higher one also fits 10.01
+    let four = vec![line(500, 500), line(1_000, 500), line(1_000, 500), line(1_001, 500)];
+    assert_eq!(before(four, &[(2, 10_005_000, 500), (4, 9_995_000, 500)]), [0, 2, 2, 2]);
+    h.stop();
+}
+
 /// 25.00 for three at a discount: 8.33 each time, and 0.01 is left over. A server that settles it with the
 /// last return (20270295) and one that does not: each books what the till paid, also when a piece came back elsewhere.
 #[test]

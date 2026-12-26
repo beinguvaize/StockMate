@@ -867,12 +867,15 @@ impl State {
             self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));
         }
         let s = self.sales.get_mut(&sid).expect("sale");
+        let body = s.body.clone();
         for (k, v) in add {
             *s.returned.entry(k).or_default() += v;
         }
         self.upsert("sales_returns", json!({"id": rid, "tenant_id": tenant, "sale_id": sid, "total_amount": crate::wire::money(refund), "date": "2026-12-12", "deleted_at": null}));
         for (i, l) in r["lines"].as_array().into_iter().flatten().enumerate() {
-            self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "deleted_at": null}));
+            // the price and GST rate of the product's first line, as before 20270253
+            let first = body["lines"].as_array().into_iter().flatten().find(|x| x["product_id"] == l["product_id"]).cloned().unwrap_or_default();
+            self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "rate": first["unit_price"], "tax_rate": first["gst_rate"], "deleted_at": null}));
         }
         self.returns.insert(rid.clone(), sid.clone());
         self.refunds.insert(rid.clone(), refund);
