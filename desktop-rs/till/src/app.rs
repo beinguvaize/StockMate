@@ -1149,6 +1149,11 @@ impl Till {
         self.toast = None;
     }
 
+    /// Something is typed in the search box: Delete, Esc and the arrows are its own, not the cart's.
+    pub fn searching(&self) -> bool {
+        !self.search.trim().is_empty()
+    }
+
     /// True when the search box should own keyboard focus (typing goes to it).
     pub fn search_focused(&self) -> bool {
         self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none()
@@ -1706,7 +1711,7 @@ impl Till {
             // Other Ctrl keys (copy/paste/select-all) go to the search box.
             return is_char(&k, "p") || is_char(&k, "d");
         }
-        let searching = !self.search.trim().is_empty();
+        let searching = self.searching();
         match k {
             Key::F(1) | Key::F(2) => {
                 self.clear_msg();

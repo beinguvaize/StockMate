@@ -90,11 +90,14 @@ export component TillWindow inherits Window {
         }
     }
 
-    // where the key that is held now was pressed; -1: not seen
-    property <int> down-screen: -1;
+    // the key that is held now and where it was pressed; "": none, or not in this window
+    property <string> down-key;
+    property <int> down-screen;
     property <int> down-dialog;
     property <bool> down-qty;
     property <bool> down-typed;
+    property <bool> focused: sink.has-focus || billing.search-focused;
+    changed focused => { if (!root.focused) { root.down-key = ""; } }
 
     keys := FocusScope {
         // Runs BEFORE the focused child (the search box). The till decides; a key it does
@@ -103,14 +106,16 @@ export component TillWindow inherits Window {
             // first start: a key held a moment too long must not go past the next page as well
             if (S.setup != 0 && e.repeat && e.text != Key.Backspace && e.text != Key.UpArrow && e.text != Key.DownArrow) { return accept; }
             // a held key counts only on the page (or in the box) where it was pressed: that page may have closed
-            // or another one opened since, by this key or by itself
+            // or another one opened since, by this key or by itself. And only if it was pressed in the till: held
+            // in another window until the till got its place, it comes here as repeats alone
             if (!e.repeat) {
+                root.down-key = e.text;
                 root.down-screen = S.screen;
                 root.down-dialog = S.dialog;
                 root.down-qty = S.qe-active;
-                root.down-typed = S.search-text != "";
-            } else if (S.screen != root.down-screen || S.dialog != root.down-dialog || S.qe-active != root.down-qty
-                || (e.text == Key.Delete && root.down-typed && S.search-text == "")) {
+                root.down-typed = S.searching;
+            } else if (e.text != root.down-key || S.screen != root.down-screen || S.dialog != root.down-dialog || S.qe-active != root.down-qty
+                || (e.text == Key.Delete && root.down-typed && !S.searching)) {
                 return accept;
             }
             // and where the same page asks for a second press, it must be let go first: Enter anywhere (a part
@@ -124,6 +129,10 @@ export component TillWindow inherits Window {
             if (S.key(e.text, e.modifiers.alt, e.modifiers.control, e.modifiers.shift)) {
                 return accept;
             }
+            return reject;
+        }
+        capture-key-released(e) => {
+            if (e.text == root.down-key) { root.down-key = ""; }
             return reject;
         }
 

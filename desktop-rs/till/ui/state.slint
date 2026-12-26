@@ -187,6 +187,7 @@ export global S {
 
     // ---- billing
     in-out property <string> search-text;
+    in property <bool> searching;          // something other than spaces is in it: the keys are the box's
     in property <string> bill-no;
     in property <[CartRow]> lines;
     in property <int> cart-cur;
