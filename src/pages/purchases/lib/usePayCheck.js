@@ -5,7 +5,7 @@ import { withTimeLimit } from '../../../lib/writeOutcome';
 import { paidOf } from '../../../lib/bills';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../../../lib/paymentOnTheWay';
 import { formatCurrency } from '../../../lib/utils';
-import { paymentThere } from './saveBill';
+import { paymentThere } from '../../../lib/supplierPaymentLookup';
 import { fmtDate } from './register';
 import { voucherNo } from './voucher';
 
@@ -75,9 +75,8 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     const id = res.id || p.attemptId;
     if (!res.error) {
       lost.current.delete(id);
-      return res;
-    }
-    if (id && mayHaveCommitted(res.error)) lost.current.set(id, { purchaseId: p.purchaseId, amount: p.amount });
+      if (!res.found) return res;   // found: refused, but looked up and there (payPurchase)
+    } else if (id && mayHaveCommitted(res.error)) lost.current.set(id, { purchaseId: p.purchaseId, amount: p.amount });
     wait.current.add(p.purchaseId);
     start();
     return res;
