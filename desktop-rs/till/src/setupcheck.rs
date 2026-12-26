@@ -472,7 +472,7 @@ fn looks(shots: Option<&Path>, check: Check) {
     // the shop has nothing to say about this bill: the pay-out key works
     d.h.till.borrow_mut().to_ask = None;
     let bill_id = d.h.till.borrow().store.recent_bills(1)[0].id.clone();
-    net(&d, NetView { returned: Some(crate::returned::Returned { bill_id, others: None }), ..linked.clone() });
+    net(&d, NetView { returned: Some(crate::returned::Returned { bill_id, others: None, ended: true }), ..linked.clone() });
     d.typ("1");
     d.key(SK::Return);
     out(&d, "1");

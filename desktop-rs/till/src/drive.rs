@@ -1636,7 +1636,7 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
             b.send = crate::store::SendState::Sent;
             let bill_id = b.id.clone();
             if checked {
-                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, ..Default::default() }) }), ..net.clone() });
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, ..Default::default() }), ended: true }), ..net.clone() });
             }
         }
         d.ctrl("a");

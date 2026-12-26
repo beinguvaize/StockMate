@@ -499,6 +499,180 @@ fn what_came_back_counts_when_the_bill_itself_is_not_read() {
     }
 }
 
+/// What the server said counts as soon as it said it, while the rest is still waited for.
+#[test]
+fn a_part_of_the_answer_is_there_before_the_end_of_it() {
+    for all_back in [false, true] {
+        let shop = Shop::new(&format!("part-{all_back}"));
+        let h = shop.online_without_the_copy();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        if all_back {
+            elsewhere(&shop, &bill, "other-till-1", "3");
+        }
+        shop.m.with(|s| {
+            if !all_back {
+                s.table_mut("sale_items").iter_mut().find(|l| l["sale_id"] == bill.as_str()).unwrap()["rate"] = json!("90");
+            }
+            s.late = Some(("sales", 60_000));
+        });
+        open(&mut t);
+        let why = if all_back { Msg::AllReturned } else { Msg::BillEdited };
+        while t.msg.0 != why {
+            assert!(t.r_ask.is_some_and(|until| Instant::now() < until), "all back {all_back}: not told before the end");
+            turn(&mut t, &h);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let drawer = t.expected_cash();
+        (0..5).for_each(|_| press(&mut t, Key::Enter));
+        assert_eq!((t.dialog, t.expected_cash()), (Dialog::Return, drawer), "all back {all_back}");
+        // the end brings no other word
+        answered(&mut t, &h);
+        (0..5).for_each(|_| press(&mut t, Key::Enter));
+        assert_eq!((t.dialog, t.expected_cash()), (Dialog::Return, drawer), "all back {all_back}");
+        h.stop();
+    }
+}
+
+/// The real window on the shop's file, at an empty bill.
+fn window(shop: &Shop, h: Option<SyncHandle>, online: bool) -> crate::drive::Driver {
+    let d = crate::drive::start_with(Box::new(shop.file()), crate::drive::sample_clock(), h, None);
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.screen = Screen::Billing;
+        t.set_net(NetView { phase: Phase::Linked, online, ready: true, linked: true, ..Default::default() });
+    }
+    d.h.after();
+    d
+}
+
+/// The answer comes while the question is open, and the window has not looked since: Enter pays nothing.
+#[test]
+fn enter_on_the_question_counts_only_after_the_news() {
+    use slint::platform::Key as SK;
+    for all_back in [false, true] {
+        let shop = Shop::new(&format!("news-{all_back}"));
+        let h = shop.online_without_the_copy();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        drop(t);
+        let bill = shop.file().recent_bills(1).remove(0).id;
+        if all_back {
+            elsewhere(&shop, &bill, "other-till-1", "3");
+        }
+        shop.m.with(|s| {
+            if !all_back {
+                s.table_mut("sale_items").iter_mut().find(|l| l["sale_id"] == bill.as_str()).unwrap()["rate"] = json!("90");
+            }
+            s.late = Some((if all_back { "sales_returns" } else { "sale_items" }, 1_500));
+        });
+        let d = window(&shop, Some(h), true);
+        let drawer = d.h.till.borrow().expected_cash();
+        let state = || {
+            let t = d.h.till.borrow();
+            (t.dialog, t.msg.0, t.expected_cash())
+        };
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.text("3");
+        // as if the wait were over
+        d.h.till.borrow_mut().r_ask = Some(Instant::now());
+        d.key(SK::Return);
+        assert_eq!(state(), (Dialog::ReturnConfirm, Msg::None, drawer), "all back {all_back}");
+        std::thread::sleep(Duration::from_millis(2_500));
+        d.key(SK::Return);
+        assert_eq!(state(), (Dialog::Return, if all_back { Msg::AllReturned } else { Msg::BillEdited }, drawer), "all back {all_back}");
+        (0..3).for_each(|_| d.key(SK::Return));
+        assert_eq!((state().0, state().2), (Dialog::Return, drawer), "all back {all_back}");
+        d.h.sync.as_ref().unwrap().shutdown(Duration::from_secs(10));
+    }
+}
+
+/// Enter held a moment too long: it neither opens the question, nor answers it, nor closes the page after it.
+#[test]
+fn a_held_enter_pays_nothing_out() {
+    use slint::platform::{Key as SK, WindowEvent};
+    for online in [false, true] {
+        let shop = Shop::new(&format!("held-{online}"));
+        let h = shop.online_without_the_copy();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        h.stop();
+        drop(t);
+        // online: the server never answers
+        let d = window(&shop, None, online);
+        let dialog = || d.h.till.borrow().dialog;
+        let hold = || {
+            let end = Instant::now() + crate::returned::WAIT + Duration::from_millis(500);
+            while Instant::now() < end {
+                d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: SK::Return.into() });
+                std::thread::sleep(Duration::from_millis(33));
+            }
+            d.ev(SK::Return.into(), false);
+        };
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.text("1");
+        // the wait begins with the page: held over its end
+        d.ev(SK::Return.into(), true);
+        let first = dialog();
+        assert_eq!(first, if online { Dialog::Return } else { Dialog::ReturnConfirm });
+        hold();
+        assert_eq!(dialog(), first, "online {online}");
+        if online {
+            d.ev(SK::Return.into(), true);
+            hold();
+        }
+        assert_eq!((dialog(), d.h.till.borrow().last_return.is_none()), (Dialog::ReturnConfirm, true), "online {online}");
+        // pressed anew: it is the answer, and the page with the amount to give stays
+        d.ev(SK::Return.into(), true);
+        hold();
+        assert_eq!(dialog(), Dialog::ReturnDone, "online {online}");
+        d.key(SK::Return);
+        assert_eq!(dialog(), Dialog::None, "online {online}");
+    }
+}
+
+/// An answer that is none: a login that may not read the lines gets a list without any. And a network part that
+/// did not start says nothing of a shop, but the till's data does.
+#[test]
+fn a_bill_that_is_not_known_is_not_called_checked() {
+    let shop = Shop::new("unknown");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    let bill = t.last_saved.clone().unwrap().id;
+    let says = |t: &mut Till| {
+        open(t);
+        answered(t, &h);
+        let says = t.r_not_checked();
+        press(t, Key::Esc);
+        press(t, Key::Esc);
+        says
+    };
+    assert!(!says(&mut t));
+    let hide = |table: Option<&str>| shop.m.with(|s| s.hidden = table.into_iter().map(String::from).collect());
+    for table in ["sales", "sale_items"] {
+        hide(Some(table));
+        assert!(says(&mut t), "{table}");
+    }
+    hide(None);
+    elsewhere(&shop, &bill, "other-till-1", "1");
+    assert!(!says(&mut t));
+    hide(Some("sales_return_items"));
+    assert!(says(&mut t), "money without goods");
+    hide(None);
+    // of two returns the goods of one are there
+    elsewhere(&shop, &bill, "other-till-2", "1");
+    shop.m.with(|s| s.table_mut("sales_return_items").retain(|l| l["return_id"] != "other-till-2"));
+    assert!(says(&mut t), "the goods of one of two");
+    h.stop();
+    t.set_net(NetView { phase: Phase::Failed, error: "x".into(), ..Default::default() });
+    open(&mut t);
+    assert!(t.r_not_checked(), "the network part did not start");
+}
+
 /// A server that does not give the bill itself, or does not have it yet: the rest of the answer counts.
 #[test]
 fn a_bill_that_is_not_read_is_returned_as_before() {
