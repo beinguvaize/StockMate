@@ -56,12 +56,12 @@ const Kpi = ({ label, value, sub, tone = 'text-ink', hi = false, children }) => 
   </div>
 );
 
-const InvoiceDetail = () => {
+const InvoiceDetail = ({ sales }) => {
   const { invoiceId } = useParams();
   const navigate = useNavigate();
-  const { currentTenantId, businessProfile, currentTenant } = useTenant();
+  const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = sales;
   const { clients = [], users: staff = [] } = usePeople(currentTenantId);
   const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
 
@@ -439,5 +439,9 @@ const StatusRow = ({ label, value, sub, action }) => (
 /** Another invoice in the address is another page: what was typed belongs to the invoice it was for. */
 export default function InvoiceDetailPage() {
   const { invoiceId } = useParams();
-  return <InvoiceDetail key={invoiceId} />;
+  const { currentTenantId, currentTenant } = useTenant();
+  // Above the key: it holds the ids of payments without an answer, which must outlive the change
+  // to another invoice, so that the same payment pressed again is booked once.
+  const sales = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  return <InvoiceDetail key={invoiceId} sales={sales} />;
 }
