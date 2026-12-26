@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
-import { LIST_WAIT_MS } from './lib/usePayCheck';
+import { LIST_WAIT_MS } from '../../hooks/usePayCheck';
 
 /**
  * One rule for every supplier payment sent from the Purchases page: when its answer

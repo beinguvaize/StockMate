@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { clearReadStore } from '../lib/readStore';
 import { clearAllPending } from '../lib/unsurePayments';
+import { clearAllNotes } from '../lib/billPaymentNotes';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { askLoginState, isOffRow, missingRowUser, signInErrorWords } from '../lib/loginState';
@@ -729,6 +730,7 @@ export const AuthProvider = ({ children }) => {
     // before the next person signs in on this device.
     try { await clearReadStore(); } catch (err) { console.error('[auth] clearing saved copies failed:', err); }
     clearAllPending();   // only here: a session that merely ended keeps them
+    clearAllNotes();
     dropShell();
     setCurrentUser(null);
     setProfileReadFailure(null);

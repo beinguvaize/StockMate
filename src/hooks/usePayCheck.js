@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLater } from '../../../hooks/useLater';
-import { mayHaveCommitted } from '../../../lib/serverReach';
-import { withTimeLimit } from '../../../lib/writeOutcome';
-import { paidOf } from '../../../lib/bills';
-import { formatCurrency } from '../../../lib/utils';
-import { paymentThere } from './saveBill';
-import { fmtDate } from './register';
-import { voucherNo } from './voucher';
+import { useLater } from './useLater';
+import { mayHaveCommitted } from '../lib/serverReach';
+import { withTimeLimit } from '../lib/writeOutcome';
+import { newSupplierPaymentId, paidOf } from '../lib/bills';
+import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, notesOf, onNote } from '../lib/billPaymentNotes';
+import { formatCurrency } from '../lib/utils';
+import { paymentThere } from '../pages/purchases/lib/saveBill';
+import { fmtDate } from '../pages/purchases/lib/register';
+import { voucherNo } from '../pages/purchases/lib/voucher';
 
 /** The list shows this device's copy first; the server's rows come a moment later. */
 export const LIST_WAIT_MS = 10000;
 
 /**
- * One rule for every supplier payment sent from the Purchases page: when the answer
+ * One rule for every payment on a supplier's bill line (Purchases, supplier ledger): when the answer
  * was not a plain yes (lost, refused, found by looking it up), its line is not paid
  * again before the server has said what is paid on it AND the list shows that. An
  * old list still shows the whole due, and a second payment gets a new id.
@@ -21,17 +22,22 @@ export const LIST_WAIT_MS = 10000;
  * on the server, it is looked up again by its id before every further payment on
  * that bill (askLost).
  *
+ * What is without a plain yes is noted on the device before it is sent
+ * (lib/billPaymentNotes), so the rule holds after a reload and in another tab. A
+ * note holds its bill until a good read, for a day at most; after that the person
+ * is asked instead.
+ *
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
  *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop'
  *   isHeld(lines)    one of them waits to be read
  *   onRead(ids)      the held lines are read, and the list shows it
  */
-export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, unnotify, onRead }) {
-  // { no, ids, reading, paid }   paid: line id -> money on the server, null when not read
+export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, notify, unnotify, onRead }) {
+  // { no, ids, reading, paid, notes }   paid: line id -> money on the server, null when not read
   const [check, setCheck] = useState(null);
   const wait = useRef(new Set());
-  const lost = useRef(new Map());      // payment id -> { purchaseId, amount }: no answer, not seen on the server
+  const sending = useRef(new Set());   // payment ids this page is waiting for right now
   const notices = useRef(new Map());   // bill id -> its notice on the screen
   const last = useRef(0);
   const [later] = useLater();
@@ -45,32 +51,49 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
 
   const payLine = async (p) => {
     let res;
-    try { res = await payPurchase(p) || {}; } catch (error) { res = { error }; }
-    const id = res.id || p.attemptId;
+    const id = p.attemptId || newSupplierPaymentId();
+    sending.current.add(id);
+    keepNote(tenantId, { id, line: p.purchaseId, amount: p.amount, at: Date.now(), state: 'sent' });
+    try { res = await payPurchase({ ...p, paymentId: id }) || {}; } catch (error) { res = { error }; }
+    sending.current.delete(id);
     if (!res.error) {
-      lost.current.delete(id);
+      dropNote(tenantId, id);
       return res;
     }
-    if (id && mayHaveCommitted(res.error)) lost.current.set(id, { purchaseId: p.purchaseId, amount: p.amount });
+    if (res.held) {   // stopped before it was sent
+      dropNote(tenantId, id);
+      return res;
+    }
+    markNote(tenantId, id, mayHaveCommitted(res.error) ? 'lost' : 'refused');
     wait.current.add(p.purchaseId);
     start();
     return res;
   };
 
+  // Not before the list shows the bill: opened again with an old list, the page must still know.
+  const settleNotes = (notes) => {
+    for (const [id, state] of notes) { if (state) markNote(tenantId, id, state); else dropNote(tenantId, id); }
+  };
+
   // Asked directly: the list's own re-read does not say when it failed.
   // before: what the person sees as paid. All of it still so: 'same', and nothing is said.
-  const checkPaid = async (before = null) => {
+  // orAsk: when it cannot be read nothing is held; the person is asked.
+  const checkPaid = async (before = null, orAsk = false) => {
     if (!wait.current.size) return 'same';
     const now = start();
     const { ids } = now;
     let paid = null;
     let seen = 0;
+    let notes = [];   // [id, what it becomes once the list shows the bill]
     try {
-      const { supabase } = await import('../../../lib/supabase');
-      for (const [id, { purchaseId }] of [...lost.current].filter(([, l]) => ids.includes(l.purchaseId))) {
-        const there = await paymentThere(supabase, id, purchaseId);
+      const { supabase } = await import('../lib/supabase');
+      const asked = notesOf(tenantId).filter((n) => ids.includes(n.line) && !sending.current.has(n.id));
+      for (const n of asked) {
+        const there = await paymentThere(supabase, n.id, n.line);
         if (!there) throw new Error('a payment could not be looked up');
-        if (there.amount || there.deleted || there.used) { lost.current.delete(id); seen += 1; }
+        const known = there.amount || there.deleted || there.used;
+        if (known) seen += 1;
+        notes = [...notes, [n.id, known || n.state === 'refused' ? null : 'missing']];
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
@@ -79,13 +102,17 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
       console.error('[purchases] the bills could not be read again after a payment without a plain yes:', err);
     }
     if (now.no !== last.current) return 'replaced';
-    if (!paid) { setCheck({ ...now, reading: false }); return 'failed'; }
+    if (!paid) {
+      if (orAsk) { wait.current = new Set(); setCheck(null); } else setCheck({ ...now, reading: false });
+      return 'failed';
+    }
     if (before && !seen && ids.every((id) => Math.abs((before.get(id) || 0) - (paid.get(id) || 0)) < 0.005)) {
+      settleNotes(notes);
       wait.current = new Set();
       setCheck(null);
       return 'same';
     }
-    setCheck({ ...now, paid });
+    setCheck({ ...now, paid, notes });
     later(() => setCheck((c) => (c?.no === now.no ? { ...c, reading: false } : c)), LIST_WAIT_MS);
     (async () => refetch?.())().catch((err) => console.error('[purchases] the list could not be read again:', err));
     return 'changed';
@@ -103,15 +130,21 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     return { behind: old, state: !reading && old.some((id) => listed.has(id)) ? 'failed' : '' };
   }, [check, purchases]);
 
-  const lostOn = (lines) => [...lost.current.values()].filter((l) => (lines || []).some((x) => x.id === l.purchaseId));
+  const lostOn = (lines) => notesOf(tenantId).filter((n) => !sending.current.has(n.id) && (lines || []).some((x) => x.id === n.line));
   const sumOf = (list) => formatCurrency(list.reduce((t, l) => t + l.amount, 0));
 
   const askLost = async (lines) => {
     const open = lostOn(lines);
     if (!open.length) return 'go';
-    for (const l of open) wait.current.add(l.purchaseId);
+    for (const n of open) wait.current.add(n.line);
     const before = new Map([...(purchases || []), ...lines].map((row) => [row.id, paidOf(row)]));
-    if (await checkPaid(before) !== 'same') return 'stop';
+    const orAsk = open.every(isOldNote);
+    const said = await checkPaid(before, orAsk);
+    if (said === 'failed' && orAsk) {
+      return window.confirm(`An earlier payment of ${sumOf(open)} here had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. Pay all the same?`) ? 'go' : 'no';
+    }
+    if (said !== 'same') return 'stop';
+    if (!lostOn(lines).length) return 'go';
     return window.confirm(`An earlier payment of ${sumOf(lostOn(lines))} here had no answer and is not on the server. It may still arrive, and then both are recorded. Pay again all the same?`) ? 'go' : 'no';
   };
 
@@ -131,6 +164,7 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;
     }
+    settleNotes(check.notes);
     wait.current = new Set();
     setCheck(null);
     onRead(ids);
@@ -141,6 +175,33 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
   }, [state, check]);
+
+  // Another shop: nothing of the last one stays.
+  useEffect(() => () => {
+    wait.current = new Set(); sending.current = new Set(); notices.current = new Map(); last.current += 1;
+    setCheck(null);
+  }, [tenantId]);
+
+  // Another tab settled a payment: the list here is older than the bill.
+  const [heard, setHeard] = useState(0);
+  const again = useRef(refetch);
+  useEffect(() => { again.current = refetch; });
+  useEffect(() => onNote(tenantId, (note) => { if (note) setHeard((n) => n + 1); else again.current?.(); }), [tenantId]);
+
+  // Notes from before a reload, or from another tab: their bills are held and read, as after a payment here.
+  useEffect(() => {
+    const listed = new Set((bills || []).flatMap((b) => b.lines.map((l) => l.id)));
+    const open = notesOf(tenantId).filter((n) => listed.has(n.line) && n.state !== 'missing' && !isOldNote(n) && !sending.current.has(n.id) && !wait.current.has(n.line));
+    const ready = open.filter((n) => !mayBeAnswered(n));
+    if (ready.length) {
+      for (const n of ready) wait.current.add(n.line);
+      checkPaid();
+    }
+    if (ready.length === open.length) return undefined;
+    const t = setTimeout(() => setHeard((n) => n + 1), ANSWER_MS);
+    return () => clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- checkPaid is new on every render
+  }, [tenantId, bills, heard]);
 
   return { payLine, checkPaid, askLost, isHeld: (lines) => (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
 }

@@ -502,14 +502,14 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   };
 
   // Pay a specific purchase (order). Links the payment + bumps paid_amount.
-  const payPurchase = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note, attemptId }) => {
+  const payPurchase = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note, attemptId, paymentId }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
     // Not SUPP-<time>-<n>: an id ending in -<digits> reads as a slice of
     // SUPP-<time>, and two bill payments in one millisecond (offline queue, a
     // multi-line pay loop) used to be deleted together.
-    const id = attemptId || newSupplierPaymentId();
+    const id = attemptId || paymentId || newSupplierPaymentId();   // paymentId: noted on the device before this call (usePayCheck)
     const params = {
       p_id: id, p_tenant_id: tenantId, p_supplier_id: supplierId, p_purchase_id: purchaseId,
       p_amount: Number(amount), p_method: method,
