@@ -97,6 +97,20 @@ export function unplacedPayment(payloads, header) {
 }
 
 /**
+ * What the last Save does with that money: the form says it before the press, and
+ * the page does it. In a browser it is not recorded when an item of the bill was
+ * waiting on this computer: the payment would reach the server before the item.
+ * The desktop app puts it in the queue behind the item, so there it is recorded.
+ *
+ * waited: an item was in this computer's queue, before this Save or by it.
+ */
+export function restOfPaidNow(payloads, header, { waited, desktop }) {
+  const slices = unplacedPayment(payloads, header);
+  const amount = paise(slices.reduce((t, x) => t + x.amount, 0));
+  return { slices, amount, recorded: desktop || !waited };
+}
+
+/**
  * The server puts a new row on a bill of the same supplier, date and payment
  * type only within ten minutes. A line sent later is put on the first one's, as
  * Edit bill does for an added line. Cash and credit lines are two bills, each

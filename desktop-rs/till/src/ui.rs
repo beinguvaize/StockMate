@@ -1211,13 +1211,15 @@ impl Ui {
         };
         // its times are beside today's, and the next try follows the PC's clock when that is set
         let later = self.centre_minute.replace(minute) != minute && minute != 0;
+        if self.take_news() || later {
+            self.after();
+        }
+    }
+
+    /// Copies the network part's state in. False: there is nothing new.
+    fn take_news(&self) -> bool {
         let news = self.sync.as_ref().map(|h| h.status()).filter(|st| st.seq != self.sync_seq.get());
-        let Some(st) = news else {
-            if later {
-                self.after();
-            }
-            return;
-        };
+        let Some(st) = news else { return false };
         self.sync_seq.set(st.seq);
         self.till.borrow_mut().set_net(NetView {
             phase: st.phase,
@@ -1239,7 +1241,18 @@ impl Ui {
             returned: st.returned,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
+        true
+    }
+
+    /// Before Enter counts on a return: what the server said since the screen was drawn. False: the question before
+    /// the pay-out is another one now, or gone. The cashier answered what stood there, so this Enter pays nothing.
+    fn still_asked(self: &Rc<Self>) -> bool {
+        let before = self.till.borrow().r_question();
+        if !self.take_news() {
+            return true;
+        }
         self.after();
+        before.is_none() || self.till.borrow().r_question() == before
     }
 
     pub fn poll_backup(self: &Rc<Self>) {
@@ -1262,6 +1275,9 @@ impl Ui {
     }
 
     pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        if k == Key::Enter && self.till.borrow().r_open() && !self.still_asked() {
+            return true;
+        }
         let echo = echo_id(&k, m);
         let used = self.till.borrow_mut().key(k, m);
         self.after_input(true);

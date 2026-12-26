@@ -3176,11 +3176,16 @@ impl Till {
         }
         let Some(a) = self.net.as_ref().and_then(|n| n.returned.clone()) else { return };
         let Some(b) = self.r_bill.clone().filter(|b| b.id == a.bill_id) else { return };
-        self.r_ask = None;
-        if self.msg.0 == Msg::AskingShop {
-            self.clear_msg();
+        let others = a.others.unwrap_or_default();
+        if a.ended {
+            self.r_ask = None;
+            if self.msg.0 == Msg::AskingShop {
+                self.clear_msg();
+            }
+        } else if others == self.r_others {
+            return;
         }
-        self.r_others = a.others.unwrap_or_default();
+        self.r_others = others;
         self.read_returned(&b);
         if let Some((i, _)) = self.r_over() {
             // asked for already, or typed: the red line says it, and nothing has been paid yet
@@ -3199,7 +3204,19 @@ impl Till {
     /// changed or cancelled there. A bill that the server does not have yet cannot be.
     pub fn r_not_checked(&self) -> bool {
         let there = self.r_bill.as_ref().is_some_and(|b| matches!(b.send, SendState::Sent | SendState::Unconfirmed));
-        there && !self.r_others.checked && self.net.as_ref().is_some_and(|n| n.linked)
+        // the network part may not run at all: the till's own data knows of the shop
+        let linked = self.net.as_ref().is_some_and(|n| n.linked) || self.store.has_shop();
+        there && !self.r_others.checked && linked
+    }
+
+    /// The till waits for Enter on the page of a return, or on the question before the pay-out.
+    pub fn r_open(&self) -> bool {
+        matches!(self.dialog, Dialog::Return | Dialog::ReturnConfirm)
+    }
+
+    /// What the question before the pay-out asks now. None: it is not there.
+    pub fn r_question(&self) -> Option<i64> {
+        (self.dialog == Dialog::ReturnConfirm).then(|| self.r_total())
     }
 
     /// What is back already: this PC's returns and those it was told of.
