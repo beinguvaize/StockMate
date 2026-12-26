@@ -116,6 +116,9 @@ fn a_return_booked_with_less_says_so_from_over_a_rupee() {
         ("", None),
         ("cut off {", None),
         // no number: not booked with 0.00
+        (r#"{"ok":true,"total_amount":-5}"#, None),
+        (r#"{"ok":true,"total_amount":-0.01}"#, None),
+        (r#"{"ok":true,"total_amount":"-5"}"#, None),
         (r#"{"ok":true,"total_amount":""}"#, None),
         (r#"{"ok":true,"total_amount":" "}"#, None),
         (r#"{"ok":true,"total_amount":"none"}"#, None),

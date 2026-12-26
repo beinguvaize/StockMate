@@ -18,9 +18,9 @@ pub const HELD: &str = "(
                                     WHERE r.id = o.op_id AND k.state = 'refused')))";
 
 /// What the server booked of a return that it has, in paise, as its answer said it. NULL: any other row, or an
-/// answer without the figure or with something that is no number there (SQLite would read a word as 0).
+/// answer without the figure or with something that is no amount there: below zero, or no number (SQLite reads a word as 0).
 const BOOKED: &str = "CASE WHEN o.kind = 'return' AND o.state = 'sent' AND json_valid(o.result) THEN
-  CASE WHEN json_type(o.result, '$.total_amount') IN ('integer','real')
+  CASE WHEN json_type(o.result, '$.total_amount') IN ('integer','real') AND json_extract(o.result, '$.total_amount') >= 0
          OR json_type(o.result, '$.total_amount') = 'text' AND json_extract(o.result, '$.total_amount') GLOB '[0-9]*'
             AND json_extract(o.result, '$.total_amount') NOT GLOB '*[^0-9.]*' AND json_extract(o.result, '$.total_amount') NOT GLOB '*.*.*'
        THEN CAST(ROUND(json_extract(o.result, '$.total_amount') * 100) AS INTEGER) END END";
