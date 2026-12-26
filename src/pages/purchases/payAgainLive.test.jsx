@@ -58,7 +58,7 @@ vi.mock('../../lib/supabase', () => {
   };
 });
 vi.mock('../../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local }));
-vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
+vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: S.shop, businessProfile: {} }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
@@ -95,7 +95,7 @@ const READ = /^Read again from the server/; const FAILED = /could not be read ag
 beforeEach(async () => {
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, down: false, arrive: null, oldList: null, copy: null, noted: null, dialog: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, down: false, arrive: null, shop: 't1', oldList: null, copy: null, noted: null, dialog: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -275,6 +275,20 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     await tell(null); await wait(200);
     expect(bill().paid).toBe(200);
     expect(S.said).toEqual([]);
+  });
+
+  it('the next person signs in: to this shop, the bill is still held; to another shop, nothing of it is seen', async () => {
+    S.fault = 'lost'; S.down = true;
+    await pay('200'); await wait(); await leave();
+    S.fault = null; S.said = []; S.screen = []; S.copy = unpaid(); S.oldList = unpaid; S.shop = 't2';
+    await show(); await open();
+    expect(held()).toBeFalsy();
+    expect(box()).toBeTruthy();
+    expect(S.said).toEqual([]);
+    await leave(); S.shop = 't1';
+    await show(); await open();
+    expect(held()).toBeTruthy();
+    expect(box()).toBeFalsy();
   });
 
   it('a note of another shop holds nothing and is not said', async () => {

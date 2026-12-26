@@ -6,6 +6,10 @@
  * it (hooks/usePayCheck). Holds the payment's id, the bill line's id, the amount, the time
  * and a state; no names. lib/unsurePayments does the same for client payments.
  *
+ * Unlike those, these stay when someone signs out: a shop computer is shared, and the
+ * next person at it must find the bill held too. Another shop never reads them, and
+ * they age out by themselves.
+ *
  *   sent      on its way, or the page went away before the answer
  *   lost      the answer was lost
  *   refused   the server said no; kept until the bill was read again
@@ -85,11 +89,4 @@ export function onNote(tenantId, tell) {
   };
   window.addEventListener?.('storage', heard);
   return () => window.removeEventListener?.('storage', heard);
-}
-
-/** Signing out: nothing of this login's payments stays on the device. */
-export function clearAllNotes() {
-  unstored.clear();
-  try { for (const key of keysOf(PREFIX)) window.localStorage.removeItem(key); }
-  catch (err) { console.error('[payments] could not clear the bill payments:', err); }
 }
