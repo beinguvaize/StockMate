@@ -361,6 +361,19 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(money()).toBe(200);
   });
 
+  it('Purchases is left while a payment is on its way, and opened again: the same bill is asked about, and "yes" sends the same id', async () => {
+    let answer; S.slow = new Promise((r) => { answer = r; });
+    await open(); await act(async () => props(box()).onChange({ target: { value: '200' } }));
+    act(() => { props(button('Record payment')).onClick(); }); await wait();
+    expect(S.sent).toHaveLength(1); S.slow = null;
+    await leave(); await show();
+    await pay('200'); await wait(150);
+    expect(globalThis.confirm.mock.calls.filter(([t]) => /still arrive/.test(t))).toHaveLength(1);
+    expect(S.sent).toHaveLength(2); expect(S.sent[1].p_id).toBe(S.sent[0].p_id);
+    answer(); await wait(100);
+    expect(money()).toBe(200);
+  });
+
   it('another tab has a payment without an answer: read here too', async () => {
     S.pays.set('SUPP-OTHER', { id: 'SUPP-OTHER', amount: 200, purchase_id: 'B1', deleted_at: null }); S.bills[0].paid_amount = 200;
     put('t1', lost()); await tell(JSON.stringify(lost())); await wait(200);
