@@ -35,6 +35,7 @@ import { Label, Msg, money, rupees } from './parts';
  *
  *   target   null = pay the supplier; a purchases row = pay that line
  *   bill     the bill the line belongs to (for its number and due date)
+ *   onLateFailure  { amount, text }: a payment already sent failed after the page was left
  *   owed     { label, amount } shown under the title (each screen's own figure)
  */
 const METHODS = [
@@ -47,7 +48,7 @@ const linePaid = (l) => Number(l?.paid_amount || 0);
 
 export default function PaySupplierDialog({
   open, onClose, supplierId, supplierName, target = null, bill = null, lineName, owed, prefill,
-  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, hold = null,
+  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null,
 }) {
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('CASH');
@@ -60,6 +61,8 @@ export default function PaySupplierDialog({
   // One id per payment attempt: made when the dialog opens, reused on every
   // retry, dropped when the dialog closes.
   const attemptId = useRef(null);
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +96,8 @@ export default function PaySupplierDialog({
     setBusy(false);
     if (res?.error) {
       console.error('[suppliers] payment failed:', res.error);
+      // The page was left meanwhile: no dialog is there to say it, nor to try again with this id.
+      if (!here.current) { onLateFailure?.({ amount: amt, text: payOutcome(res.error, { line: true }).text }); return; }
       // Transport failure: may have saved, never "Not saved". Rejection: the
       // server's own reason, and nothing was written for this id.
       const o = payOutcome(res.error, { line: !!target });
