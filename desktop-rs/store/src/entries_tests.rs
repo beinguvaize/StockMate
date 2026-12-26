@@ -222,6 +222,8 @@ fn reading_the_page_takes_no_more_steps_with_ten_times_the_entries() {
 /// Of one return in ten less was booked. The page looks five days back for those, and no further.
 #[test]
 fn the_answers_of_a_busy_shop_are_read_five_days_back_only() {
+    // it writes 50,000 bills: beside a test that goes by the time, a save there waits for the disk
+    let _alone = crate::backup::tests::alone();
     let took = [5_000, 50_000].map(|n| {
         let d = version_8(&format!("busy-{n}"), n);
         let s = open(&d.0);
