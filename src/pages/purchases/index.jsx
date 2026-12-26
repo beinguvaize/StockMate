@@ -316,6 +316,7 @@ const PurchasesPage = () => {
     }
     addNotification(`Payment of ${formatCurrency(amt)} recorded`, 'success');
     setPayTarget(null); setPayAmount('');
+    checkPaid();   // one of them may have been found by looking it up
   };
 
   // The WAC helper that used to live here is gone, and must not come back.
@@ -838,6 +839,7 @@ const PurchasesPage = () => {
 
             addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
             closeEdit();
+            checkPaid();
           } catch (e) {
             console.error('[purchases] bill edit failed at', e?.stage || stage, e);
             if (e?.stage) {
