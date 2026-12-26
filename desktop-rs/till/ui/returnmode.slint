@@ -541,6 +541,13 @@ export component ReturnConfirmDialog inherits DialogShell {
         strong: @tr("Not checked with the server.");
         rest: @tr("This bill may have been changed or cancelled, or its items may be back already.");
     }
+    if S.r-part-paid: Does {
+        icon: Icons.alert;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("Only {} was paid on this bill.", S.r-bill-total);
+        rest: @tr("No more than that is given back.");
+    }
     Does {
         icon: Icons.box;
         tint: Tok.green-soft;

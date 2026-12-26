@@ -722,7 +722,8 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_bill_day(b.at.day as i32);
             s.set_r_bill_mon(b.at.month as i32);
             s.set_r_bill_at(b.at.hhmm().into());
-            s.set_r_bill_total(f(b.totals.total));
+            s.set_r_bill_total(f(t.r_paid().unwrap_or(b.totals.total)));
+            s.set_r_part_paid(t.r_paid().is_some());
             s.set_r_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
             s.set_r_cust_initials(cust.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
             s.set_r_has_customer(cust.is_some());

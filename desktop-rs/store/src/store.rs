@@ -305,6 +305,9 @@ pub struct Elsewhere {
     pub goods: Vec<Back>,
     /// What the server booked for it, in paise.
     pub given: i64,
+    /// What of a bill without a customer was not received, in paise: the web can correct the money received.
+    /// No more than was paid goes back.
+    pub short: i64,
     /// The bill has other lines, another total or another discount on the server than on this PC: it was
     /// edited there.
     pub edited: bool,
@@ -2068,7 +2071,7 @@ impl TillStore for SqlStore {
         let before = self.returned_with(&bill.id, &elsewhere.goods);
         let all = bill.bill.lines.iter().enumerate().all(|(i, l)| before.get(i).copied().unwrap_or(0) + qty.get(i).copied().unwrap_or(0) >= l.qty);
         let closes = all && self.setting(SERVER_CLOSES).is_some_and(|v| v == "1");
-        bill.bill.refund(qty, self.returned_amount(&bill.id) + elsewhere.given, closes)
+        bill.bill.refund(qty, self.returned_amount(&bill.id) + elsewhere.given + elsewhere.short, closes)
     }
     fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError> {
         let shift_id = self.open_shift_id().ok_or(StoreError::NoShift)?;

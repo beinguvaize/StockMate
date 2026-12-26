@@ -72,15 +72,19 @@ fn customer(id: &str) -> bool {
 }
 
 /// The bill itself as the server has it: voided or deleted, another total or discount, a customer that it did
-/// not have. Only these three are filled in. None: no answer, or a list without the bill (not sent yet, or this
+/// not have, less money received. Only these four are filled in. None: no answer, or a list without the bill (not sent yet, or this
 /// login may not see it).
 async fn head(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str) -> Option<Elsewhere> {
-    let q = format!("sales?select=id,totalAmount,discount,voided_at,deleted_at,shopId&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
+    let q = format!("sales?select=id,totalAmount,discount,paidAmount,paymentStatus,voided_at,deleted_at,shopId&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
     let Ok(Value::Array(found)) = answer(api.get(token, &q).await) else { return None };
     let b = found.first()?;
     let there = |k: &str| b.get(k).is_some_and(|v| !v.is_null());
     let n = |k: &str| crate::wire::scaled(&b[k], 6);
+    // the server's rule (20270253): only a bill marked so counts as not paid in full, and only without a customer
+    let paise = |k: &str| crate::wire::scaled(&b[k], 2).unwrap_or(0);
+    let open = b["paymentStatus"].as_str().is_some_and(|s| ["UNPAID", "PARTIAL", "PENDING"].contains(&s.to_uppercase().as_str()));
     Some(Elsewhere {
+        short: if open && store.walk_in(bill_id) { (paise("totalAmount") - paise("paidAmount")).max(0) } else { 0 },
         voided: there("voided_at") || there("deleted_at"),
         edited: n("totalAmount").is_some_and(|t| store.other_money(bill_id, t, n("discount").unwrap_or(0))),
         named: b["shopId"].as_str().is_some_and(customer) && store.walk_in(bill_id),
@@ -153,7 +157,7 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
         let bill = async {
             if let Some(b) = head(api, token, store, tenant, bill_id).await {
                 so_far.add(|e| {
-                    (e.voided, e.named) = (b.voided, b.named);
+                    (e.voided, e.named, e.short) = (b.voided, b.named, b.short);
                     e.edited |= b.edited;
                 });
                 said();
