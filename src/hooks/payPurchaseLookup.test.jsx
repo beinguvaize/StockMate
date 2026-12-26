@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
@@ -98,6 +99,19 @@ describe('payPurchase: a refusal is looked up once', () => {
     const silent = { message: 'upstream request timeout', status: 504 };
     expect(await pay(silent, found())).toEqual({ error: silent });
     expect(server.lookups).toEqual([]);
+  });
+
+  it('signed out, so nothing was sent: said as it is, not looked up', async () => {
+    const words = /'(Your session has expired\.[^']*)'/.exec(readFileSync('src/lib/supabase.js', 'utf8'))[1];
+    const error = new Error(words);
+    expect(await pay(error, unread)).toEqual({ error });
+    expect(server.lookups).toEqual([]);
+    expect(payOutcome(error, { line: true })).toMatchObject({ unconfirmed: false });
+  });
+
+  it.each([['signed out, says the server', { code: 'PGRST303', status: 401, message: 'JWT expired' }], ['too busy', { code: 'PGRST003', status: 504, message: 'Timed out acquiring connection from connection pool.' }]])('%s: it may be the answer to a second arrival, so it is looked up', async (_n, error) => {
+    expect((await pay(error, found())).success).toBe(true);
+    expect(payOutcome((await pay(error, unread)).error, { line: true }).unconfirmed).toBe(true);
   });
 
   it('a caller with its own id looks it up itself: the server\'s answer goes through', async () => {

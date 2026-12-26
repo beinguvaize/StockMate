@@ -11,7 +11,8 @@
  *   used   the id stands for another payment, or for a deleted one: another try needs a new id
  *
  * again: this id was sent before. A first try without an answer is not looked up:
- * it may still be on its way, and stays "may have been recorded".
+ * it may still be on its way, and stays "may have been recorded". Nor is one that
+ * never left this computer (signed out): nothing was saved.
  */
 import { mayHaveCommitted } from './serverReach';
 import { isOwnKeyDuplicate } from './sameIdResend';
@@ -22,8 +23,13 @@ const PAYMENT_NOT_READ = 'looking the payment up timed out';
 const PAYMENT_DELETED = 'it was recorded once and has been deleted since. Open the bill and record it there.';
 const PAYMENT_ID_TAKEN = 'the server has another payment under the same number. Open the bill and record it there.';
 
+// lib/supabase stops a request without a sign-in before it leaves: no status, no code, these words.
+// A 401 or a "too busy" from the server is not this: it may answer the second arrival of a payment
+// whose first arrival was recorded, so it is looked up like any refusal.
+const notSent = (error) => error?.status == null && !error?.code && /^Your session has expired\b/.test(error?.message || '');
+
 export async function lookUpFailedPayment(error, { client, id, purchaseId, again = false }) {
-  if (!again && mayHaveCommitted(error)) return { got: 0, error, used: false };
+  if (!again && (mayHaveCommitted(error) || notSent(error))) return { got: 0, error, used: false };
   let row;
   try {
     const res = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());

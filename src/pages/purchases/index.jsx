@@ -12,7 +12,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
-import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
+import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType, paidOf } from '../../lib/bills';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
@@ -208,8 +208,53 @@ const PurchasesPage = () => {
     setPayDate(todayISOInAppTZ());
   };
 
+  // A payment without a clear answer may be recorded. Its lines are not paid
+  // again before the server has said what is paid on them AND the list shows it:
+  // an old list still shows the whole due, and a second payment gets a new id.
+  // Asked directly: the list's own re-read does not say when it failed.
+  //   { ids, reading, paid }   paid: line id -> money on the server, null when not read
+  const [payCheck, setPayCheck] = useState(null);
+  const payCheckNo = useRef(0);
+  const checkPaid = async (ids) => {
+    payCheckNo.current += 1;
+    const no = payCheckNo.current;
+    setPayCheck({ ids, reading: true, paid: null });
+    let paid = null;
+    try {
+      const { supabase } = await import('../../lib/supabase');
+      const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
+      if (error) throw error;
+      paid = new Map((data || []).map((row) => [row.id, paidOf(row)]));
+      await withTimeLimit(refetchPurchases?.());
+    } catch (err) {
+      console.error('[purchases] the bills could not be read again after a payment without an answer:', err);
+    }
+    if (no !== payCheckNo.current) return;
+    setPayCheck({ ids, reading: false, paid });
+    if (!paid) addNotification('The bill could not be read again, so it cannot be paid yet. Open "Record payment" on it and press "Reload and check".', 'error', 0);
+  };
+  const payChecked = useMemo(() => {
+    if (!payCheck?.paid) return false;
+    const listed = new Map((purchases || []).map((row) => [row.id, paidOf(row)]));
+    return payCheck.ids.every((id) => !listed.has(id) || listed.get(id) >= (payCheck.paid.get(id) || 0) - 0.005);
+  }, [payCheck, purchases]);
+  const payHeld = !!payTarget && !!payCheck && !payChecked && (payTarget.lines || []).some((l) => payCheck.ids.includes(l.id));
+  useEffect(() => {
+    if (!payChecked) return;
+    const bills = registerBills.filter((b) => b.lines.some((l) => payCheck.ids.includes(l.id)));
+    setPayCheck(null);
+    // A dialog opened meanwhile holds the figures from before: start it again.
+    if (payTarget) {
+      const now = registerBills.filter((b) => payTarget.bills.some((x) => x.id === b.id) && b.due > 0.005);
+      if (now.length) openPay(now); else setPayTarget(null);
+    }
+    const sum = (key) => formatCurrency(bills.reduce((t, b) => t + b[key], 0));
+    if (bills.length) addNotification(`Read again from the server: ${sum('paid')} is paid on ${bills.length === 1 ? 'this bill' : `these ${bills.length} bills`} of ${bills[0].supplier_name || 'the supplier'}, ${sum('due')} is still due.`, 'info', 0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the answer is in
+  }, [payChecked]);
+
   const submitPay = async () => {
-    if (!payTarget) return;
+    if (!payTarget || payHeld) return;
     const amt = Number(payAmount);
     if (!(amt > 0)) { addNotification('Enter a valid amount', 'error'); return; }
     const due = dueOf(payTarget);
@@ -227,7 +272,9 @@ const PurchasesPage = () => {
     }
     let done = 0;
     let failure = null;
+    const sent = [];
     for (const sl of slices) {
+      sent.push(sl.purchaseId);
       const { error } = await payPurchase({ supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
       if (error) { failure = error; break; }
       done += sl.amount;
@@ -252,6 +299,7 @@ const PurchasesPage = () => {
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
+      if (outcome.maySaved) checkPaid([...new Set([...(payCheck?.ids || []), ...sent])]);
       return;
     }
     addNotification(`Payment of ${formatCurrency(amt)} recorded`, 'success');
@@ -959,8 +1007,20 @@ const PurchasesPage = () => {
       </Dialog>
 
       {/* Pay one bill, or several of one supplier's bills. */}
+      <Dialog open={payHeld} onClose={() => setPayTarget(null)} title="Record payment" subtitle={payTarget?.supplier_name || ''} width={440}
+        footer={(
+          <>
+            <Button variant="secondary" className="!flex-none px-[18px]" onClick={() => setPayTarget(null)}>Cancel</Button>
+            <Button onClick={() => checkPaid(payCheck.ids)} disabled={!!payCheck?.reading}>{payCheck?.reading ? 'Checking…' : 'Reload and check'}</Button>
+          </>
+        )}>
+        <p data-testid="pay-held" className="text-[13px] text-body">
+          The last payment here had no clear answer and may have been recorded.{' '}
+          {payCheck?.reading ? 'Reading the bill again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
+        </p>
+      </Dialog>
       <PayBillsDialog
-        target={payTarget}
+        target={payHeld ? null : payTarget}
         due={payTarget ? dueOf(payTarget) : 0}
         overdue={(payTarget?.bills || []).reduce((s2, b) => s2 + (b.overdue || 0), 0)}
         voucherNoOf={voucherNo}
