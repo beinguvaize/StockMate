@@ -981,8 +981,8 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
 #[test]
 fn a_return_on_a_bill_with_less_money_received_gives_back_no_more_than_that() {
     // for each piece that comes back what the till pays, and what the server books when the till did not hear
-    let cases = [("150.00", "PARTIAL", [11_800, 3_200, 0], 11_800), ("60.00", "PARTIAL", [6_000, 0, 0], 6_000), ("0", "UNPAID", [0; 3], 0), ("354.00", "PAID", [11_800; 3], 11_800)];
-    for (paid, status, pays, booked) in cases {
+    let cases = [("150.00", 15_000, "PARTIAL", [11_800, 3_200, 0], 11_800), ("60.00", 6_000, "PARTIAL", [6_000, 0, 0], 6_000), ("0", 0, "UNPAID", [0; 3], 0), ("354.00", 35_400, "PAID", [11_800; 3], 11_800)];
+    for (paid, received, status, pays, booked) in cases {
         for hears in [true, false] {
             let shop = Shop::new(&format!("less-{paid}-{hears}"));
             let h = shop.online();
@@ -995,7 +995,8 @@ fn a_return_on_a_bill_with_less_money_received_gives_back_no_more_than_that() {
                 s.broken = (!hears).then_some("sales");
             });
             let name = format!("{paid} {status} {hears}");
-            let less = (hears && status != "PAID").then(|| crate::wire::scaled(&json!(paid), 2).unwrap());
+            let less = (hears && status != "PAID").then_some(received);
+            let mut cuts = 0;
             for n in 0..if hears { 3 } else { 1 } {
                 open(&mut t);
                 answered(&mut t, &h);
@@ -1009,9 +1010,11 @@ fn a_return_on_a_bill_with_less_money_received_gives_back_no_more_than_that() {
                 shop.m.with(|s| s.broken = None);
                 h.wake();
                 assert_eq!(shop.booked(), (1, 0), "{name}");
-                let cut = usize::from(!hears && status != "PAID");
+                let booked = if hears { pays[n] } else { booked };
+                // on the owner's list whenever the goods are worth more than was booked, also when the till paid the same
+                cuts += usize::from(11_800 - booked > 100);
                 shop.m.with(|s| {
-                    assert_eq!((s.refunds[&r.id], s.refund_cuts.len(), s.refusals.len()), (if hears { pays[n] } else { booked }, cut, 0), "{name} {n}: {:?}", s.refund_cuts);
+                    assert_eq!((s.refunds[&r.id], s.refund_cuts.len(), s.refusals.len()), (booked, cuts, 0), "{name} {n}: {:?}", s.refund_cuts);
                     assert!(!hears || s.refund_differs.is_empty(), "{name}: {:?}", s.refund_differs);
                 });
             }
