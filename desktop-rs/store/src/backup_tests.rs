@@ -684,6 +684,11 @@ const TOO_SLOW: Duration = Duration::from_millis(3_000);
 /// What a red run means, by its saves that took too long. The machine's disk is an excuse for a save only when the
 /// probe stood still for at least half of it and no copy was being forced to the disk: the copy's own forcing keeps
 /// the disk busy too, and then the probe is slow because of the till. One save without the excuse is enough.
+///
+/// It is a hint, not proof, either way. A stuck machine whose save touches a forced copy for 1 ms reads as the till's
+/// fault: that is the safe side. And "forced" is only the flush between Copied and Flushed: the backup also forces its
+/// list file and, on Mac and Linux, the folder; the system may write out a copy by itself while it is being made; and
+/// a save that itself forced far more than it should would hold up the probe too.
 fn meaning(saves: &[Took], forced: &[Took], disk: &[Took]) -> &'static str {
     let slow = || saves.iter().filter(|s| s.1 >= TOO_SLOW);
     if slow().any(|s| forced.iter().any(|f| !both(*s, *f).is_zero())) {
@@ -691,7 +696,7 @@ fn meaning(saves: &[Took], forced: &[Took], disk: &[Took]) -> &'static str {
     } else if slow().any(|s| disk.iter().all(|d| both(*s, *d) < s.1 / 2)) {
         "THE TILL'S FAULT: it waited while the disk was moving"
     } else {
-        "may be excused: the disk stood still for another file too, and no copy was being forced"
+        "may be excused: the disk stood still for another file too, and not during the recorded flush of a copy. Look at what ran beside it and at the save itself; do not just run it again"
     }
 }
 
