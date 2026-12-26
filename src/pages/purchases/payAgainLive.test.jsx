@@ -417,6 +417,20 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(S.sent).toHaveLength(1);
   });
 
+  it('older than a day, not to be asked about, and the same amount: the question says that it counts as that same payment', async () => {
+    const question = async (amount) => {
+      globalThis.confirm.mockClear(); globalThis.confirm.mockImplementation((t) => /^Pay /.test(t));
+      await pay(amount); await wait();
+      return globalThis.confirm.mock.calls.map(([t]) => t).join('|');
+    };
+    const note = lost({ at: Date.now() - DAY - 60_000 });
+    await leave(); put('t1', note); S.down = true; await show();
+    expect(await question(String(note.amount))).toMatch(/cannot be asked about it now.*counts as that same payment: if that one is recorded, this one is not recorded as well/);
+    await leave(); await show();
+    expect(await question(String(note.amount - 50))).toMatch(/cannot be asked about it now(?!.*same payment)/);
+    expect(S.sent).toHaveLength(0);
+  });
+
   it('the device refuses to store it: as without a note, and nothing false is said', async () => {
     vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('full'); });
     S.fault = 'late';

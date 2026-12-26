@@ -23,7 +23,8 @@ vi.mock('../lib/supabase', () => {
     if (!/settle_|refund_client|edit_client|delete_client|delete_sale|edit_supplier|delete_supplier|delete_purchase/.test(fn)) return { data: null, error: null };
     const { p_id, ...rest } = p; S.sent.push({ fn, ...rest }); S.ids.push(p_id);
     return S.answer ? S.answer() : { data: null, error: null }; };
-  return { supabase: { from: q, rpc: write, channel: () => { const c = { on: () => c, subscribe: () => c }; return c; }, removeChannel() {} }, restRpc: write, restInsert: vi.fn(), restUpdate: vi.fn() };
+  return { supabase: { from: q, rpc: write, channel: () => { const c = { on: () => c, subscribe: () => c }; return c; }, removeChannel() {} }, restRpc: write, restInsert: vi.fn(),
+    restUpdate: async (table, change, at) => { S.sent.push({ fn: `update ${table}`, ...at }); return S.answer ? S.answer() : { data: null, error: null }; } };
 });
 vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local, isElectron: () => S.desk }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: {} }) }));
@@ -65,7 +66,10 @@ const CHANGES = {
   'delete of a receipt': [CLIENT, async () => { await menu(/^Payment actions/, /Delete payment/); await click(btn(/^Delete payment/)); }, /^Delete the payment of ₹61\.00 from First Stores: /],
   'delete of a bill': [CLIENT, async () => { await menu(/^Bill actions/, /Delete/); await click(btn(/^Delete bill/)); }, /^Delete bill .+ of First Stores: /, () => { S.rows.invoices = []; }],   // a bill with an invoice cannot be deleted
   'delete of a refund': [CLIENT, async () => { await menu(/^Refund actions/, /Delete/); await click(btn(/^Delete/)); }, /^Delete the refund of ₹25\.00 to First Stores: /],
+  'delete of a client': [CLIENT, () => deleteClient(), /^Delete client First Stores: /, () => settled()],
 };
+const settled = () => { S.rows.clients[0].outstanding_balance = 0; };
+const deleteClient = async () => { await menu(/^More actions/, /^Delete client/); await hold(btn(/Hold to delete/)); };
 const pays = async () => { await set(byId('acct-amount'), '700'); await submitForm(); await click(btn(/^Confirm ₹/)); };
 const start = async ([one, two]) => {
   root = R.createRoot(dom.container); const Outside = () => { S.go = R.useNavigate(); S.path = R.useLocation().pathname; return null; };
@@ -122,6 +126,16 @@ describe('recorded after the page was left', () => {
     S.rows.clients[0].outstanding_balance = -900; await start(CLIENT);
     await late(async () => { await click(btn(/^\s*Pay back credit/)); await wait(40); await set(byId('payback-amount'), '700'); await click(btn(/^Pay back ₹700/)); }, { data: {}, error: null });
     expect(S.told).toEqual([{ t: 'Refund of ₹700.00 to First Stores recorded.', k: 'success', stays: false }]);
+  });
+  it('a deleted client is said by name, and the other page stays, with its dialog open', async () => {
+    settled(); await start(CLIENT);
+    await late(deleteClient, { data: null, error: null }, async () => { await go(-1); await menu(/^More actions/, /^Delete client/); });
+    expect(S.told).toEqual([{ t: 'First Stores was taken off the Clients list.', k: 'success', stays: false }]);
+    expect(S.path).toBe(CLIENT[1]); expect(text()).toMatch(/Second Stores cannot be deleted yet/);
+  });
+  it('a client deleted on the page itself: the Clients list opens', async () => {
+    settled(); await start(CLIENT); await deleteClient(); await wait(150);
+    expect(S.path).toBe('/clients');
   });
   it('on the page itself no notice is added', async () => {
     await start(CLIENT); await pays(); await wait(150);

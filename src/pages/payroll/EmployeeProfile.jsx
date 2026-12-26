@@ -88,7 +88,7 @@ function EmployeeProfile() {
     employees, payrollRecords, payrollPaymentMethods, loading, refetch, recordsError, recordsLoading,
     addEmployee, updateEmployee, deleteEmployee, processPayroll,
   } = usePayroll(currentTenantId);
-  const { said } = useLateFailure(addNotification);   // a refused pay, answered after the page was left
+  const { here, said } = useLateFailure(addNotification);   // an answer after the page was left
   const online = useOnline();
   // Saved pay runs: most recent pay, this year so far, payslips, statement.
   const records = readState({ error: recordsError, loading: recordsLoading, online });
@@ -350,8 +350,8 @@ function EmployeeProfile() {
           'Their attendance stays on the days already marked', 'The record is kept, marked deleted, so past pay runs still name them']}
         confirmLabel="Delete employee"
         onConfirm={async () => {
-          const res = await deleteEmployee(emp.id);
-          if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); navigate('/payroll'); return null; }
+          const res = await said(() => `Delete employee ${emp.name}`, deleteEmployee)(emp.id);
+          if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); if (here.current) navigate('/payroll'); return null; }
           const f = classifyWrite(res?.error, { noun: 'delete' });
           return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : `Not deleted: ${f.detail}`;
         }} />

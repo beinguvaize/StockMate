@@ -204,7 +204,8 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const said = await checkPaid(before, orAsk);
     if (visit.current !== here || !still()) return 'gone';
     if (said === 'failed' && orAsk) {
-      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
+      const again = slices.filter(unansweredTwin);   // these go under the earlier one's id (sendLine)
+      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. ${again.length ? `The payment of ${sumOf(again)} now counts as that same payment: if that one is recorded, this one is not recorded as well. ` : ''}Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
     }
     if (said !== 'same') return 'stop';
     const left = lostOn(lines);
