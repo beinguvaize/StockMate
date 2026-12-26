@@ -107,7 +107,10 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     await settle({ amount: 300, method: 'UPI' });
     expect(payments()[0][1]).toMatchObject({ p_id: 'p1', p_method: 'UPI' });
     expect(notes).toEqual([]);
-    expect(text()).toContain('had already been saved, so this one was not recorded');
+    expect(text()).toContain('had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
+    state.answer = (a) => ({ data: { allocated: a.p_amount, unallocated: 0, payment_row_amount: a.p_amount }, error: null });
+    await press(saveButton());
+    expect(payments()).toHaveLength(2); expect(payments()[1][1].p_id).not.toBe('p1');
   });
 
   it('a bill this device has not sent yet: nothing is sent, and it says so', async () => {

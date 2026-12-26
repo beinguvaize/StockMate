@@ -154,7 +154,7 @@ describe('a client\'s bill', () => {
   it('arrives after it was looked for: the next one records nothing more, and says so', async () => {
     await show('/invoices/INV-1'); S.fault = 'lost'; await pay(); S.fault = null; S.arrive(); await record();
     expect(booked()).toEqual([700]); expect(told(/recorded on INV-1$/)).toEqual([]);
-    expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-1\./)).toHaveLength(1);
+    expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-1\. If this was a second payment, record it again now\./)).toHaveLength(1);
     await pay(); expect(booked()).toEqual([700, 700]);
   });
   it('the look-up itself fails or never answers: the same way out', async () => {
@@ -197,6 +197,6 @@ it('a walk-in bill, saved with the answer lost: the same amount again records no
   await show('/invoices/INV-3'); S.fault = 'saved'; await pay(); S.fault = null;
   expect(text()).toMatch(/The server cannot say whether the payment of ₹700\.00 .*was saved/); expect(text()).toMatch(/Balance due₹2,300/);
   await record(); expect(booked()).toEqual([700]);
-  expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-3\./)).toHaveLength(1);
+  expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-3\. If this was a second payment, record it again now\./)).toHaveLength(1);
   await pay(); expect(booked()).toEqual([700, 700]);
 });

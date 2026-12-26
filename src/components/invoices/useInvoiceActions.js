@@ -4,6 +4,7 @@ import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { takeRepeat } from '../../lib/invoicePayment';
+import { RECORD_AGAIN } from '../../lib/clientPaymentCheck';
 
 /**
  * The Invoices page's own actions, shared by the list and the detail page so
@@ -25,7 +26,7 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
     const where = inv.invoice_number || 'the invoice';
     const before = takeRepeat(inv.id);
     if (before) {
-      say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. Look at what is due, then record this one if it is still needed.`, 'info', 0);
+      say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. ${before.deleted ? 'If it is still needed, record it again now.' : RECORD_AGAIN}`, 'info', 0);
       return { ok: true, repeat: true };
     }
     say(res?.queued

@@ -302,6 +302,7 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     await confirm();
     expect(server.payments).toEqual([['c1', 1000]]);
     expect(text()).toContain('already been saved by the earlier try');
+    expect(text()).toContain('If this was a second payment, record it again now.');
     expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
     expect(top()).toBe('₹2,860.50');
     await pay('c1', 'Kaveri Caterers', 1000);                 // a new payment is a new id
@@ -316,7 +317,9 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     await type('amount-c1', '700');
     await confirm();
     expect(server.payments).toEqual([['c1', 1000]]);
-    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded');
+    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
+    await confirm();
+    expect(server.payments).toEqual([['c1', 1000], ['c1', 700]]);
   });
 
   it('leaving the page does not forget it', async () => {
