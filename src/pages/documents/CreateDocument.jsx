@@ -215,6 +215,12 @@ const CreateDocument = () => {
     try { await saveDocument(); } finally { inFlight.current = false; }
   };
 
+  // The answer may come after the page was left: the person stays where they are, and is told whose document it was.
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const tell = (words) => addNotification(here.current ? words : `${party?.name || 'Walk-in'}: ${words}`, 'success');
+  const openList = (to) => { if (here.current) navigate(to); };
+
   const saveDocument = async () => {
     setFailure(null);
     setCheckNote('');
@@ -246,8 +252,8 @@ const CreateDocument = () => {
     const savedEarlier = () => {
       triedId.current = null;
       setSaving(false);
-      addNotification(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`, 'success');
-      return navigate(LIST_FOR_SAVE[cfg.save][0]);
+      tell(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`);
+      return openList(LIST_FOR_SAVE[cfg.save][0]);
     };
     try {
       let res;
@@ -284,11 +290,11 @@ const CreateDocument = () => {
             saleId: res.id, clientId: party.id, items: lineItems(),
             totalAmount: finalTotal, paidAmount: paidNow, date,
           });
-          addNotification('Sales invoice saved on this device. It gets its number when it syncs.', 'success');
-          return navigate('/invoices');
+          tell('Sales invoice saved on this device. It gets its number when it syncs.');
+          return openList('/invoices');
         }
-        addNotification('Sales invoice saved', 'success');
-        return navigate('/invoices');
+        tell('Sales invoice saved');
+        return openList('/invoices');
       }
 
       if (cfg.save === 'estimate' || cfg.save === 'manual') {
@@ -317,8 +323,8 @@ const CreateDocument = () => {
           if (again === 'saved') return savedEarlier();
           return fail(res.error, { maySaved: again === 'unknown' });
         }
-        addNotification(`${cfg.label} saved`, 'success');
-        return navigate('/estimates');
+        tell(`${cfg.label} saved`);
+        return openList('/estimates');
       }
 
       if (cfg.save === 'manual') {
@@ -337,11 +343,11 @@ const CreateDocument = () => {
         if (!res.created) {
           // A resend of an invoice that was already saved: show the list, where
           // the saved one is, not this screen's copy.
-          addNotification(`This invoice was already saved as ${num}.`, 'success');
+          tell(`This invoice was already saved as ${num}.`);
           setSaving(false);
-          return navigate('/invoices');
+          return openList('/invoices');
         }
-        addNotification(`Invoice ${num} created`, 'success');
+        tell(`Invoice ${num} created`);
         // Show the printable invoice (no navigation — keep it on screen).
         setPrintBill({
           invoice_number: num, invoice_date: date, client_name: party.name,
@@ -370,8 +376,8 @@ const CreateDocument = () => {
           if (again === 'saved') return savedEarlier();
           return fail(res.error, { maySaved: again === 'unknown' });
         }
-        addNotification(`${cfg.label} saved`, 'success');
-        return navigate('/sales');
+        tell(`${cfg.label} saved`);
+        return openList('/sales');
       }
 
       if (cfg.save === 'payment') {
@@ -392,11 +398,11 @@ const CreateDocument = () => {
         // The error itself, with its status: a bare 504 may have saved.
         if (r?.cause) return fail(r.cause);
         if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
-        if (r.repeatOf) { setSaving(false); setPayAmount(''); return setCheckNote(repeatText(r.repeatOf)); }
-        addNotification(r.queued
+        if (r.repeatOf) { setSaving(false); setPayAmount(''); if (!here.current) tell(repeatText(r.repeatOf)); return setCheckNote(repeatText(r.repeatOf)); }
+        tell(r.queued
           ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
-          : paymentInSavedText(payAmount, open[0].id, r.answer, inr), 'success');
-        return navigate('/clients');
+          : paymentInSavedText(payAmount, open[0].id, r.answer, inr));
+        return openList('/clients');
       }
     } catch (e) {
       return fail(e.message);
@@ -427,8 +433,8 @@ const CreateDocument = () => {
           return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
         }
         if (result.state !== 'missing') {
-          addNotification(checkedText(result), 'success');
-          return navigate('/clients');
+          tell(checkedText(result));
+          return openList('/clients');
         }
         setFailure(null);
         holdForPayment();   // checked now: Save comes back
@@ -439,8 +445,8 @@ const CreateDocument = () => {
       if (error) throw error;
       if (data) {
         triedId.current = null;
-        addNotification(`It was saved. ${cfg.label} is in the list.`, 'success');
-        return navigate(LIST_FOR_SAVE[cfg.save][0]);
+        tell(`It was saved. ${cfg.label} is in the list.`);
+        return openList(LIST_FOR_SAVE[cfg.save][0]);
       }
       setFailure(null);
       setUnsure(false);
