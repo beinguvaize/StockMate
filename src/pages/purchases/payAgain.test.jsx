@@ -49,6 +49,7 @@ vi.mock('../../hooks/usePurchases', async () => {
         server.paid[purchaseId] += amount;
         server.payments.set(id, { id, amount, purchase_id: purchaseId, deleted_at: null });
         if (server.twice) return { error: { code: 'P0001', message: 'more than this bill still owes' } };
+        if (server.found) return { success: true, found: true };   // looked up by the hook; its own re-read failed
         if (server.lost === purchaseId) return { id, error: { message: 'Failed to fetch' } };
         await refetch();
         return { success: true };
@@ -73,7 +74,7 @@ const due = (no) => bill(no).due;
 const READ = /Read again from the server/;
 
 beforeEach(async () => {
-  Object.assign(server, { paid: { L1: 0, L2: 0 }, payments: new Map(), pays: [], edits: 0, lost: 'L1', twice: false, down: false, stale: false, refused: false, told: [], register: null, entry: null, edit: null, wait: null });
+  Object.assign(server, { paid: { L1: 0, L2: 0 }, payments: new Map(), pays: [], edits: 0, lost: 'L1', twice: false, found: false, down: false, stale: false, refused: false, told: [], register: null, entry: null, edit: null, wait: null });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.stubGlobal('alert', vi.fn());
@@ -178,6 +179,21 @@ describe('"Record payment": the answer was not a plain yes', () => {
     expect(form().textContent).toContain('400.00');
   });
 
+  it('refused, but found by looking it up: recorded, and the list shows it', async () => {
+    server.found = true;
+    await pay100();
+    expect(server.told[0]).toMatch(/Payment of ₹100\.00 recorded/);
+    expect(due('B1')).toBe(400);
+  });
+
+  it('found, but the list cannot be read again: recorded, and the bill cannot be paid', async () => {
+    server.found = true; server.down = true;
+    await pay100();
+    expect(server.told).toEqual([expect.stringMatching(/recorded/), expect.stringMatching(/could not be read again/)]);
+    await open('B1');
+    expect(form()).toBeUndefined();
+  });
+
   it('a plain yes: nothing is held and nothing more is said', async () => {
     server.lost = null;
     await pay100();
@@ -236,6 +252,12 @@ describe('"Paid now" on Edit bill', () => {
   it('refused, because another device had paid: the list shows what is owed now', async () => {
     await edit(); server.paid.L1 = 480; await save();
     expect(due('B1')).toBe(20);
+  });
+
+  it('refused, but found by looking it up: the list shows it', async () => {
+    server.found = true;
+    await edit(); await save();
+    expect(due('B1')).toBe(450);
   });
 
   it('while the bill could not be read again it takes no payment, and saves nothing', async () => {
