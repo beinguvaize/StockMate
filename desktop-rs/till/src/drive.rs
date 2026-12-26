@@ -1513,6 +1513,29 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.key(SK::Return);
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
+    // the server has another customer on it: by name, nobody, and one whose name is not on this PC
+    use crate::{app::NetView, returned::Returned, store::Elsewhere};
+    for (name, holder) in [("19t-return-customer-changed", Some("Meena S.")), ("19u-return-customer-taken-off", None), ("19v-return-customer-changed-no-name", Some(""))] {
+        d.typ("1");
+        d.key(SK::Return);
+        let was = {
+            let mut t = d.h.till.borrow_mut();
+            let was = t.net.clone();
+            let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+            t.ask_again();
+            let others = Some(Elsewhere { other_customer: true, holder: holder.map(str::to_string), checked: true, ..Default::default() });
+            t.set_net(NetView { phase: crate::sync::Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+            was
+        };
+        d.h.after();
+        assert_eq!((d.s().get_dialog(), d.s().get_r_can_pay()), (9, false));
+        d.shot(dir, name);
+        d.h.till.borrow_mut().net = was;
+        d.key(SK::Escape);
+        // out of the list too: its search starts empty
+        d.key(SK::Escape);
+        d.key(SK::F9);
+    }
     d.key(SK::Escape);
 }
 
