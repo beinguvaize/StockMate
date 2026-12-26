@@ -24,6 +24,9 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from './lib/usePayCheck';
+import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
+import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
+import { dialogOpen } from '../../hooks/useCoversPage';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -223,7 +226,7 @@ const PurchasesPage = () => {
   const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
-  const { payLine, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+  const { payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
     purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
     // A dialog opened meanwhile holds the figures from before: start it again.
     onRead: (ids) => {
@@ -233,6 +236,7 @@ const PurchasesPage = () => {
     },
   });
   const payHeld = !!payTarget && isHeld(payTarget.lines);
+  const payWaits = !!payTarget && onTheWay(payTarget.lines);
 
   const submitPay = async () => {
     if (!payTarget || payHeld) return;
@@ -252,11 +256,29 @@ const PurchasesPage = () => {
       return;
     }
     const no = payNo.current;
+    const held = await holdBills(payTarget.lines, payTarget.supplier_id);
+    if (!held) {
+      setPaySubmitting(false);
+      addNotification(`Nothing was sent: ${ON_THE_WAY}.`, 'error');
+      return;
+    }
     const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no });
+    if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
     if (answer !== 'go') {
       setPaySubmitting(false);
       if (answer === 'stop') addNotification('Nothing was sent: an earlier payment here had no plain yes, and what is paid has changed or could not be read. Look at the bill again first.', 'error');
+      return;
+    }
+    // Changed since the dialog was opened (Edit bill, another tab, another device): its figures are old.
+    const paidThen = sumPaid(payTarget.lines);
+    const paidIs = await paidOnServer(payTarget.lines.map((l) => l.id));
+    if (payNo.current !== no) { held.letGo(); return; }
+    if (differs(paidIs, paidThen)) {
+      held.letGo();
+      cancelPay();
+      refetchPurchases?.();
+      addNotification(`Nothing was sent: ${formatCurrency(paidIs)} is paid here now. It was ${formatCurrency(paidThen)} when you opened this. Look at what is still due, then pay again.`, 'error', 0);
       return;
     }
     let done = 0;
@@ -264,11 +286,11 @@ const PurchasesPage = () => {
     paySent.current = true;
     try {
       for (const sl of slices) {
-        const { error } = await payLine({ supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        const { error } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
         if (error) { failure = error; break; }
         done += sl.amount;
       }
-    } finally { paySent.current = false; setPaySubmitting(false); }
+    } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
     // The Cash/Bank posting is NOT done here any more.
     // trg_supplier_payments_post_ledger writes it from the payment row itself,
     // which covers every path that records one -- this button, the supplier
@@ -550,6 +572,7 @@ const PurchasesPage = () => {
     const b = registerBills.find(x => x.id === pendingEditBill || x.lines.some(l => l.id === pendingEditBill));
     if (b) { setPendingEditBill(null); setEditBillTarget(b); }
   }, [pendingEditBill, registerBills]);
+  const editPaid = useRef(null);   // { bill, paid }: what the person was told is paid on the bill being edited
   const closeEdit = () => {
     setEditBillTarget(null);
     if (handBack) { const b = handBack; setHandBack(null); navigate(b.to); }
@@ -583,7 +606,7 @@ const PurchasesPage = () => {
     if (activeTab !== 'returns' || showAddModal) return undefined;
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (dialogOpen()) return;
       if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setShowAddModal(true); }
     };
     document.addEventListener('keydown', k);
@@ -660,13 +683,30 @@ const PurchasesPage = () => {
         onSave={async (payload) => {
           const linesNow = editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l);
           setBillSaving(true);
+          let paying = null;   // the bill, held for "Pay now" until this Save is done
           if (payload.paidNow > 0) {
+            // What the form was opened with, or what the person was last told.
+            const paidThen = editPaid.current?.bill === editBillTarget ? editPaid.current.paid : sumPaid(editBillTarget.lines);
+            const stop = (text) => { setBillSaving(false); addNotification(`Nothing was saved: ${text}`, 'error'); return { lines: [] }; };
+            paying = await holdBills(linesNow, payload.supplierId);
+            if (!paying) {
+              return stop(`${ON_THE_WAY} and press Save again.`);
+            }
+            const paidIs = (await paidOnServer(linesNow.map((l) => l.id))) ?? sumPaid(linesNow);
+            if (differs(paidIs, paidThen)) {
+              paying.letGo();
+              refetchPurchases?.();
+              editPaid.current = { bill: editBillTarget, paid: paidIs };
+              return stop(`${formatCurrency(paidIs)} is paid on this bill now. It was ${formatCurrency(paidThen)} when you opened it. Check "Pay now", then press Save again.`);
+            }
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
             const answer = held ? 'stop' : await askLost(linesNow, { amount: payload.paidNow });
+            if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };
             if (answer !== 'go') {
               setBillSaving(false);
+              editPaid.current = { bill: editBillTarget, paid: null };   // told to check what is paid
               addNotification(answer === 'no' ? 'Nothing was saved.'
                 : 'Nothing was saved: an earlier payment on this bill had no plain yes, so the bill is read again first. Check what is paid, then press Save again.', 'error');
               return { lines: [] };
@@ -771,7 +811,7 @@ const PurchasesPage = () => {
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr } = await payLine({
-                  supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
+                  by: paying.by, supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
                   method: 'CASH', date: payload.date,
                 });
                 if (payErr) {
@@ -817,7 +857,7 @@ const PurchasesPage = () => {
               refetchPurchases?.();
               addNotification('The bill saved, but an added line was not: ' + f.detail, 'error', 0);
             }
-          } finally { setBillSaving(false); }
+          } finally { paying?.letGo(); setBillSaving(false); }
           return { lines: learned };
         }}
       />
@@ -877,8 +917,8 @@ const PurchasesPage = () => {
           billKeys={reminder.billKeys}
           productById={productById}
           onClose={closeReminder}
-          onEdit={(b) => setEditBillTarget(b)}
-          onOpenBill={(b) => setDetailId(b.id)}
+          onEdit={(b) => { if (!payTarget) setEditBillTarget(b); }}
+          onOpenBill={(b) => { if (!payTarget) setDetailId(b.id); }}
         />
       )}
 
@@ -1012,12 +1052,12 @@ const PurchasesPage = () => {
         footer={(
           <>
             <Button variant="secondary" className="!flex-none px-[18px]" onClick={cancelPay}>Cancel</Button>
-            <Button onClick={() => checkPaid()} disabled={payReading}>{payReading ? 'Checking…' : 'Reload and check'}</Button>
+            <Button onClick={() => checkPaid()} disabled={payReading || payWaits}>{payReading || payWaits ? 'Checking…' : 'Reload and check'}</Button>
           </>
         )}>
         <p data-testid="pay-held" className="text-[13px] text-body">
-          The last payment here had no plain yes from the server.{' '}
-          {payReading ? 'The bill is being read again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
+          {payWaits ? 'Another payment here is still on its way. ' : 'The last payment here had no plain yes from the server. '}
+          {payWaits ? 'Paying waits for its answer.' : payReading ? 'The bill is being read again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
         </p>
       </Dialog>
       <PayBillsDialog
