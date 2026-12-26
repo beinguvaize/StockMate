@@ -1994,6 +1994,7 @@ mod tests {
     /// `TILL_KILLS=400` for a long run.
     #[test]
     fn a_till_db_left_by_an_earlier_kill_is_never_mixed_with_a_newer_wal() {
+        let _alone = crate::backup::tests::alone();
         const BLOB: &str = "CREATE TABLE fat (b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO fat SELECT randomblob(4000) FROM n;";
         let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(24usize);
         // as many of the earlier files, spread over all of them
@@ -2364,6 +2365,7 @@ mod tests {
     /// The sender thread writes at any time. Every new -wal still begins with the counter.
     #[test]
     fn a_new_wal_begins_with_the_counter_whoever_writes() {
+        let _alone = crate::backup::tests::alone();
         let (d, src) = folder("begins", "");
         let key = hex_key(&d);
         // also the first one after a clean close, before anything is folded in
