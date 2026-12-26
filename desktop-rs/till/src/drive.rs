@@ -61,7 +61,12 @@ impl Driver {
         let e = if down { WindowEvent::KeyPressed { text } } else { WindowEvent::KeyReleased { text } };
         self.win.dispatch_event(e);
     }
+    /// A key as a cashier presses it: Enter on the question before a pay-out only after reading it.
     pub fn key(&self, k: SK) {
+        if matches!(k, SK::Return) {
+            let wait = self.h.till.borrow().r_reading();
+            std::thread::sleep(wait);
+        }
         self.ev(k.into(), true);
         self.ev(k.into(), false);
     }
@@ -1618,6 +1623,60 @@ fn new_gst_shots(dir: &std::path::Path) {
     d.shot(dir, "20c-gst-prices-not-read");
 }
 
+/// The question before the pay-out of one bill that the server has: checked there, no internet, and no answer
+/// in time. Leaves the till as it was, without internet.
+fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
+    use crate::{app::NetView, returned::Returned, store::Elsewhere};
+    let off = NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() };
+    let on = NetView { online: true, ..off.clone() };
+    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
+        d.h.till.borrow_mut().set_net(net.clone());
+        d.key(SK::F9);
+        d.key(SK::Return);
+        {
+            let mut t = d.h.till.borrow_mut();
+            // no sender runs here: the bill is taken as sent, and the question as handed on
+            t.to_ask = None;
+            let b = t.r_bill.as_mut().expect("bill");
+            b.send = crate::store::SendState::Sent;
+            let bill_id = b.id.clone();
+            if checked {
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+        }
+        d.ctrl("a");
+        if net.online && !checked {
+            std::thread::sleep(crate::returned::WAIT);
+        }
+        d.key(SK::Return);
+        d.shot(dir, name);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, !checked), "{name}");
+        if checked {
+            // an Enter right after the first; then the server says what the web gave for a part of the goods
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+            d.shot(dir, "19p-return-confirm-enter-too-soon");
+            let given = d.h.till.borrow().r_total() / 2;
+            {
+                let mut t = d.h.till.borrow_mut();
+                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                t.ask_again();
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+            d.h.after();
+            d.shot(dir, "19q-return-confirm-amount-changed");
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+            d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
+            assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
+        }
+        for _ in 0..3 {
+            d.key(SK::Escape);
+        }
+    }
+    d.h.till.borrow_mut().set_net(off);
+}
+
 /// On a fresh till: a return with no internet (the done screen says so), then a fully
 /// returned bill and a voided one side by side in the list, the voided one refused.
 fn return_refused_shots(dir: &std::path::Path) {
@@ -1632,6 +1691,7 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.add("tea powder 250");
     d.key(SK::F10);
     d.key(SK::Return);
+    not_checked_shots(&d, dir);
     d.key(SK::F9);
     d.key(SK::Return);
     d.ctrl("a");
@@ -1697,6 +1757,12 @@ fn pay_shots(dir: &std::path::Path) {
     d.size(1280, 720);
     d.shot(dir, "32b-pay-split-1280x720");
     d.size(1366, 768);
+    d.key(SK::Escape);
+    // a part payment, right after its Enter
+    d.key(SK::F10);
+    d.typ("10");
+    d.key(SK::Return);
+    d.shot(dir, "32c-pay-part-kept");
     d.key(SK::Escape);
     d.shot(dir, "33-pay-esc-back-to-bill");
 
