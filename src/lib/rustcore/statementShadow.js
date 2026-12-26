@@ -157,8 +157,8 @@ function sameDays(web, rust) {
 function compare(fn, mapped, rows, win, explain) {
   if (mapped.skip) return { status: 'skipped', reason: mapped.skip };
   try {
-    // A bill paid whole by receipts can be left with a hair above 0 of its own,
-    // which the page then lists as a payment of 0.
+    // A bill paid whole by receipts can be left with a hair above 0 of its own. The
+    // page listed that as a payment of 0 once (clientStatement ownPaid): named if it comes back.
     const real = rows.filter((r) => !(r.credit && paise(r.credit) === 0));
     const web = shown(real, win);
     const rust = ask(fn, mapped.input);
