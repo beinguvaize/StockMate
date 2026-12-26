@@ -46,20 +46,34 @@ class ReturnRefund {
 
 /// Per product on the bill: GST rate (its first line's), units sold, and its
 /// part of the order discount.
-Map<String, ({double qty, double share, double taxRate})> billProductTerms(
-    List<dynamic> items, double discount) {
+typedef BillTerms = ({double qty, double share, double taxRate});
+
+Map<String, BillTerms> billProductTerms(List<dynamic> items, double discount) =>
+    _terms(items, discount, (pid, rate, price) => pid);
+
+/// The same for each GST rate and price a product was sold at, in bill order
+/// (one product can be on two lines).
+typedef _TermsKey = (String, double, double);
+
+Map<_TermsKey, BillTerms> _billRateTerms(List<dynamic> items, double discount) =>
+    _terms(items, discount, (pid, rate, price) => (pid, rate, price));
+
+Map<K, BillTerms> _terms<K>(
+    List<dynamic> items, double discount, K Function(String pid, double rate, double price) keyOf) {
   final maps = [for (final it in items) (it as Map).cast<String, dynamic>()];
   final values = [for (final m in maps) _num(m['quantity'] ?? m['qty']) * _rateOf(m)];
   final shares = orderDiscountShares(values, discount).shares;
-  final out = <String, ({double qty, double share, double taxRate})>{};
+  final out = <K, BillTerms>{};
   for (var i = 0; i < maps.length; i++) {
     final pid = _pidOf(maps[i]);
     if (pid == null) continue;
-    final cur = out[pid];
-    out[pid] = (
+    final rate = _num(maps[i]['taxRate'] ?? maps[i]['tax_rate']);
+    final key = keyOf(pid, rate, _rateOf(maps[i]));
+    final cur = out[key];
+    out[key] = (
       qty: (cur?.qty ?? 0) + _num(maps[i]['quantity'] ?? maps[i]['qty']),
       share: (cur?.share ?? 0) + shares[i],
-      taxRate: cur?.taxRate ?? _num(maps[i]['taxRate'] ?? maps[i]['tax_rate']),
+      taxRate: cur?.taxRate ?? rate,
     );
   }
   return out;
@@ -75,12 +89,38 @@ ReturnRefund returnRefund({
   String? taxMode,
 }) {
   final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
-  final terms = flagged ? billProductTerms(billItems, billDiscount) : const {};
+  final terms = flagged ? billProductTerms(billItems, billDiscount) : const <String, BillTerms>{};
+  final byRate = flagged ? _billRateTerms(billItems, billDiscount) : const <_TermsKey, BillTerms>{};
+  final used = <_TermsKey, double>{};
+  // The terms one line takes (sales_return_line_terms, 20270253): those of the
+  // price, then the GST rate it says while they have the units; else the first,
+  // in bill order, that have them; else the product's. Units returned earlier are the
+  // server's to count.
+  BillTerms? termsFor(({String id, double quantity, double rate, double taxRate}) l) {
+    final keys = [for (final k in byRate.keys) if (k.$1 == l.id) k];
+    if (keys.length < 2 || l.quantity <= 0) return terms[l.id];
+    final fits = [
+      for (final k in keys)
+        if (byRate[k]!.qty - (used[k] ?? 0) >= l.quantity - 0.0005) k
+    ];
+    if (fits.isEmpty) return terms[l.id];
+    // The server's limit is 0.00501 in exact decimals. Here 10.00501 - 10 comes out a
+    // hair above it, so the difference is rounded to a billionth of a rupee first.
+    bool near(_TermsKey k) => ((k.$3 - l.rate).abs() * 1e9).round() <= 5010000;
+    final own = [
+      ...fits.where((k) => near(k) && k.$2 == l.taxRate),
+      ...fits.where(near),
+      ...fits.where((k) => k.$2 == l.taxRate),
+      ...fits,
+    ].first;
+    used[own] = (used[own] ?? 0) + l.quantity;
+    return byRate[own];
+  }
   var net = 0.0, onTop = 0.0, inside = 0.0;
   final out = <ReturnLine>[];
   for (final l in lines) {
     final value = l.quantity * l.rate;
-    final t = terms[l.id];
+    final t = termsFor(l);
     final taxRate = t != null ? t.taxRate : l.taxRate;
     var share = 0.0;
     if (t != null && t.qty > 0 && t.share > 0) {

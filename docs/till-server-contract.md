@@ -303,13 +303,13 @@ bill first), plus anything `void_sale` raises.
 } }
 ```
 
-`line_no` (the bill's line, from 1 in the order the till sent them), `bill_no`,
-`refund_method` (CASH or CREDIT), `device_id` and `shift_id` (the till that pays
-and its shift) and `tax_mode` (the way the bill was sold in, not the shop's of
-today) are sent but NOT read by the server yet; a refused return is kept for the
-owner as sent, with them.
+`bill_no`, `refund_method` (CASH or CREDIT), `device_id` and `shift_id` (the till
+that pays and its shift) and `tax_mode` (the way the bill was sold in, not the
+shop's of today) are sent but NOT read by the server yet; a refused return is kept
+for the owner as sent, with them.
 
-Step 20270253 (held) reads `line_no`: the server takes the price, GST rate and
+`line_no` (the bill's line, from 1 in the order the till sent them) is read since
+20270253: the server takes the price, GST rate and
 discount share of that line when it is a line of the product and its price and
 rate have the units left, and otherwise the bill's lines in order. Its number is
 the line's place in the list the till sent, from 1, until the bill is edited on
@@ -363,6 +363,31 @@ Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
 `TILL_RETURN_NOT_ON_BILL`, `TILL_RETURN_TOO_MANY` (more than sold less what
 was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
 A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
+
+**More than the bill has left** (20270253). The till has paid before the server
+answers, so a return is not refused because it comes to more than the bill has left:
+the server books its own value of the goods or what the bill has left to give back,
+whichever is smaller, and the goods come back into stock. For a walk-in bill not paid
+in full it is also no more than what is left of the money paid on it. This can be 0.00.
+`client_total` never sets the figure. One refusal for the money comes with 20270291
+(held): a named customer who is paid back in CASH, UPI or CARD but holds no credit,
+because the bill is still owed, is refused whole with `REFUND_OVER_CREDIT`: no goods
+back, nothing booked, and the return waits on the owner's list. Sent as CREDIT it is booked.
+
+- Cut by more than Rs 1: flagged, kind `TOTAL_DIFFERS`, code `REFUND_CUT`, also when
+  the till paid exactly what is booked.
+- Cut by Rs 1 or less is a rounding: flagged only when `client_total` differs, code
+  `TOTAL_DIFFERS`.
+- `detail` has `client_total`, `server_total`, `refund_method` (as the till sent it; not
+  sent: CASH for a walk-in, CREDIT for a customer) and, when anything was cut, `goods_value`.
+  `limited_by` is `PAID` when the money paid on a walk-in bill was the limit, not the bill.
+- The till paid more than is booked: the message is "Till paid Rs X more than the bill
+  had left: enter it by hand" (for a customer credited instead of paid, "Till gave the
+  customer Rs X more credit than the bill had left"; with `limited_by`, "Till paid Rs X
+  more than was left of the money paid on this bill"). The server books the X nowhere.
+
+The answer is `ok: true` with the booked `total_amount`. The same return from the web or
+the phone is refused (`REFUND_ABOVE_BILL`): there no money has moved yet.
 
 The refund is rounded once per return: the lines' values less their shares are
 added up and rounded, and for an EXCLUSIVE bill their GST is added up and

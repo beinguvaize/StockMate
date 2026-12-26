@@ -113,6 +113,37 @@ describe('flagged returns', () => {
     expect([by('CASH'), by('CREDIT')]).toEqual(['Till paid back ₹6.00 more', 'Till gave ₹6.00 more credit']);
     expect(said(less)).toContain('the drawer holds ₹5.90 more than your books say');
   });
+  it('cut to what the bill had left: what the till paid above it is to be entered by hand', () => {
+    const cut = (client_total, refund_method, more = {}) => flag('RETURN', 'TOTAL_DIFFERS',
+      { client_total, server_total: 11.73, goods_value: 17.51, refund_method }, { code: 'REFUND_CUT', ...more });
+    expect(describeItem(cut(17.51, 'CASH'))).toEqual({ title: 'Till paid ₹5.78 more than the bill had left', sub: 'Enter it by hand; ₹11.73 was booked' });
+    expect(said(cut(17.51, 'CASH'))).toContain('Till paid ₹5.78 more than the bill had left: enter it by hand.');
+    expect(said(cut(17.51, 'CASH'))).toContain('The drawer holds ₹5.78 less than your books say.');
+    expect(said(cut(17.51, 'UPI'))).not.toContain('drawer');
+    expect(describeItem(cut(17.51, 'CREDIT'))).toEqual({ title: 'Till gave ₹5.78 more credit than the bill had left', sub: 'Tell the customer; ₹11.73 was booked' });
+    expect(said(cut(17.51, 'CREDIT'))).toContain('Tell the customer');
+    expect(said(cut(17.51, 'CREDIT'))).not.toMatch(/drawer|by hand/);
+    // the till paid what was booked, less, or did not say
+    for (const paid of [11.73, 5, null]) {
+      expect(describeItem(cut(paid, 'CASH'))).toEqual({ title: 'Return cut to what the bill had left', sub: 'Goods worth ₹17.51; ₹11.73 was booked' });
+      expect(said(cut(paid, 'CASH'))).not.toMatch(/by hand|Tell support/);
+    }
+    expect(said(cut(5, 'CASH'))).toContain('The drawer holds ₹6.73 more than your books say.');
+    expect(said(cut(11.73, 'CASH'))).toContain('Goods worth ₹17.51 came back, but the bill had only ₹11.73 left to give back.');
+    // a rupee or less was cut: on the list only because the till paid more
+    const small = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 17.51, server_total: 17.01, goods_value: 17.51, refund_method: 'CASH' });
+    expect(describeItem(small).title).toBe('Till paid ₹0.50 more than the bill had left');
+  });
+  it('cut to the money paid on a walk-in bill not paid in full: says that, not that the bill had no more', () => {
+    const cut = (client_total) => flag('RETURN', 'TOTAL_DIFFERS',
+      { client_total, server_total: 60, goods_value: 118, refund_method: 'CASH', limited_by: 'PAID' }, { code: 'REFUND_CUT' });
+    expect(describeItem(cut(118))).toEqual({ title: 'Till paid ₹58.00 more than was left of the money paid', sub: 'Enter it by hand; ₹60.00 was booked' });
+    expect(said(cut(118))).toContain('but only ₹60.00 was left of the money paid on this bill.');
+    expect(said(cut(118))).toContain('Till paid ₹58.00 more than was left of the money paid on this bill: enter it by hand.');
+    expect(said(cut(118))).toContain('Look at the payments and the earlier returns of this bill.');
+    expect(describeItem(cut(60))).toEqual({ title: 'Return cut to what was left of the money paid', sub: 'Goods worth ₹118.00; ₹60.00 was booked' });
+    for (const paid of [118, 60, 5]) expect(said(cut(paid))).not.toContain('the bill had');
+  });
   it('the time and the cashier are never its bill\'s', () => {
     const lk = { users: { u1: 'Cashier A', u7: 'Cashier B' }, tillSales: { s1: { cashier_id: 'u1', billed_at: '2026-12-01T05:00:00Z' } } };
     const f = flag('RETURN', 'TOTAL_DIFFERS', { client_total: 236, server_total: 230 });

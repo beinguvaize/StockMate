@@ -7,7 +7,7 @@ import { formatCurrency, formatShortDateTime, formatTime } from '../../../lib/ut
 import {
   isRefused, isShift, describeItem, refusalInfo, parseStockRefusal, tillOf, billLabel, cashierOf, whenOf,
   whenLabel, supportRef, shiftLines, methodWord, refusedProductId, dealtWithLabel, writeErrorText,
-  paidInFullOnTill, totalDifference, notCountedReason,
+  paidInFullOnTill, totalDifference, returnCut, notCountedReason,
 } from '../../../lib/tillBills';
 
 /**
@@ -182,6 +182,29 @@ function FlaggedBody({ item, lk, onOpenBill }) {
     case 'TOTAL_DIFFERS': {
       const by = totalDifference(d);
       const diff = Math.abs(by);
+      const cut = returnCut(item);
+      if (cut) {
+        const credit = cut.method === 'CREDIT';
+        const drawer = cut.method === 'CASH' && by !== 0 ? ` The drawer holds ${money(diff)} ${by > 0 ? 'less' : 'more'} than your books say.` : '';
+        body = (
+          <>
+            <Box tone={by > 0 ? 'warn' : 'good'}>{bookedLine}Goods worth {money(cut.goods)} came back, but {cut.unpaid ? `only ${money(cut.booked)} was left of the money paid on this bill` : `the bill had only ${money(cut.booked)} left to give back`}.</Box>
+            <Heading>The figures</Heading>
+            <Row label="Worth of the goods">{money(cut.goods)}</Row>
+            <Row label="Booked" strong>{money(cut.booked)}</Row>
+            {cut.paid !== null && <Row label={credit ? 'Credit the till gave' : 'Till paid'}>{money(cut.paid)}</Row>}
+            <Heading>What to do</Heading>
+            <Steps steps={[
+              by > 0 && (credit
+                ? `Tell the customer: the till gave ${money(diff)} more credit than the bill had left. It is not on their account.`
+                : `Till paid ${money(diff)} more than ${cut.unpaid ? 'was left of the money paid on this bill' : 'the bill had left'}: enter it by hand. It is not in your books.${drawer}`),
+              by < 0 && !credit && `The till paid ${money(diff)} less than was booked.${drawer}`,
+              cut.unpaid ? 'Look at the payments and the earlier returns of this bill.' : 'Look at the earlier returns of this bill.',
+            ].filter(Boolean)} />
+          </>
+        );
+        break;
+      }
       body = isReturn ? (
         <>
           <Box tone="good">{bookedLine}The server works out every refund itself from the bill. It came to {money(diff)} {by > 0 ? 'less' : 'more'} than the till's.</Box>
