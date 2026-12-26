@@ -882,7 +882,41 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
     }
 }
 
-/// The till has paid when the server answers, so its return is booked and never refused for the money: with
+/// Never refused for the money has one exception: the bill got a customer on the web who owes, the till did not hear
+/// of it and paid cash. With 20270291 that return is refused whole, and the drawer is short of it.
+#[test]
+fn cash_paid_to_a_customer_who_owes_is_refused_whole() {
+    for (owes, refused) in [(0, false), (35_400, true)] {
+        let shop = Shop::new(&format!("owes-{owes}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()["shopId"] = json!("client-1");
+            s.pays_back = Some([("client-1".to_string(), owes)].into());
+            s.broken = Some("sales");
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("3".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let paid = t.last_return.clone().expect("a return");
+        assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{owes}");
+        h.wake();
+        shop.booked();
+        shop.m.with(|s| {
+            let said: Vec<_> = s.refusals.iter().map(|r| (r.1.as_str(), r.2.as_str())).collect();
+            assert_eq!(said, if refused { vec![(paid.id.as_str(), "REFUND_OVER_CREDIT")] } else { vec![] }, "{owes}");
+            assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), if refused { 0 } else { 3 * MILLI }, "{owes}: the goods");
+            assert_eq!(s.refunds.get(&paid.id).copied(), (!refused).then_some(35_400), "{owes}");
+        });
+        h.stop();
+    }
+}
+
+/// The till has paid when the server answers, so its return is booked and not refused for the money: with
 /// what the bill has left when that is less, down to nothing. The goods are back either way.
 #[test]
 fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
