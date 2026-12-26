@@ -5,6 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
+import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -526,7 +527,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       }
     }
     const { error } = await restRpc('settle_purchase_payment', params);
-    if (error) return { error };
+    if (error) {
+      // A caller with its own id sends it again and looks it up itself (payRest).
+      const there = attemptId ? { error } : await lookUpFailedPayment(error, { client: supabase, id, purchaseId });
+      if (there.error) return { error: there.error, id };
+      await fetchPurchases();
+      return { success: true, id, found: true };   // not a plain yes: the Purchases page makes sure the list shows it
+    }
     await fetchPurchases();
     return { success: true, id };
   };
@@ -535,8 +542,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
    * Apply a purchase return against the supplier's open bills.
    *
    * Deliberately manual. A credit note is a claim on the supplier, not a
-   * reduction of a payable: MADEENA's Rs 2,100 note is against a cash bill they
-   * had already paid in full, so whether it offsets the next bill or comes back
+   * reduction of a payable: say a supplier gives a Rs 1,000 note against a cash
+   * bill already paid in full. Whether it offsets the next bill or comes back
    * as cash is a conversation with them. Nothing nets automatically.
    *
    * No money moves — the RPC books it as a CREDIT_NOTE payment row, which

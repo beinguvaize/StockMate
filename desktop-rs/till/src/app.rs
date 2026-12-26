@@ -677,6 +677,8 @@ pub struct Till {
     r_drawn: Option<(i64, i64, std::time::Instant)>,
     /// An Enter came before that and was not taken; the question says so.
     pub r_early: bool,
+    /// The open question said that the bill is not checked with the server.
+    pub r_warned: bool,
     ts: Option<crate::raster::Typesetter>,
 
     // device and connection demo states (F11 / Shift+F11, demo keys only)
@@ -870,6 +872,7 @@ impl Till {
             r_others: Elsewhere::default(),
             r_drawn: None,
             r_early: false,
+            r_warned: false,
             ts: None,
             demo_keys: cfg!(debug_assertions),
             sync_demo: SyncDemo::Synced,
@@ -3238,6 +3241,11 @@ impl Till {
         (self.r_others.short > 0).then_some(total - self.r_others.short)
     }
 
+    /// The open question said "not checked", and since then the server has said all it was asked.
+    pub fn r_checked(&self) -> bool {
+        self.r_warned && self.r_others.checked
+    }
+
     /// The till waits for Enter on the page of a return, or on the question before the pay-out.
     pub fn r_open(&self) -> bool {
         matches!(self.dialog, Dialog::Return | Dialog::ReturnConfirm)
@@ -3252,6 +3260,7 @@ impl Till {
     /// ([`READING`]), since the key was pressed for what stood there before.
     pub fn r_note_question(&mut self) {
         let now = self.r_question();
+        self.r_warned = now.is_some() && (self.r_warned || self.r_not_checked());
         if now == self.r_drawn.map(|(_, amount, _)| amount) {
             return;
         }

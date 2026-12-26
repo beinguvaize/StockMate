@@ -11,6 +11,7 @@
  */
 import { mayHaveCommitted, withStatus } from '../../../lib/serverReach';
 import { sameIdOutcome } from '../../../lib/sameIdResend';
+import { lookUpFailedPayment } from '../../../lib/supplierPaymentLookup';
 import { withTimeLimit } from '../../../lib/writeOutcome';
 import { isCreditType, newSupplierPaymentId } from '../../../lib/bills';
 import { allocatePayment } from './register';
@@ -115,21 +116,33 @@ export function restOfPaidNow(payloads, header, { waited, desktop }) {
  * same money of the same line keeps its payment id, so sent again it is the same
  * payment to the server, not a second one. Stops at the first that fails.
  *
+ * One that fails is looked up (lib/supplierPaymentLookup): what counts as paid is the
+ * amount found there, not the one asked for; the rest goes as its own payment.
+ *
  * paid: what is recorded, { purchaseId, amount } each; the form keeps it (addPaid).
  */
 export async function payRest(slices, { payloads, ids, pay, client }) {
   const paid = [];
   for (const { purchaseId, amount } of slices) {
-    const slot = `${purchaseId}|${paidOn(payloads.find((p) => p.id === purchaseId) || {})}`;
-    const again = ids.has(slot);
-    if (!again) ids.set(slot, newSupplierPaymentId());
-    const attemptId = ids.get(slot);
-    const { error } = await pay({ purchaseId, amount, attemptId }).catch((err) => ({ error: err })) || {};
-    if (error) {
-      // Sent before without a clear answer: the first try may be what stands in the way.
-      if (!again || !await rowThere(client, attemptId, 'supplier_payments')) return { paid, error };
+    let before = paidOn(payloads.find((p) => p.id === purchaseId) || {});
+    let left = amount;
+    while (left > 0.005) {
+      const slot = `${purchaseId}|${before}`;
+      const again = ids.has(slot);
+      if (!again) ids.set(slot, newSupplierPaymentId());
+      const attemptId = ids.get(slot);
+      const { error } = await pay({ purchaseId, amount: left, attemptId }).catch((err) => ({ error: err })) || {};
+      let got = left;
+      if (error) {
+        const there = await lookUpFailedPayment(error, { client, id: attemptId, purchaseId, again });
+        if (there.used) ids.delete(slot);   // that id is used up: the next try takes a new one
+        if (there.error) return { paid, error: there.error };
+        got = there.got;
+      }
+      paid.push({ purchaseId, amount: got });
+      before = paise(before + got);
+      left = paise(left - got);
     }
-    paid.push({ purchaseId, amount });
   }
   return { paid, error: null };
 }
@@ -173,9 +186,9 @@ async function joinOne([first, ...mine], { client, tenantId }) {
 }
 
 /** Is the row there? null: could not be read. */
-async function rowThere(client, id, table = 'purchases') {
+async function rowThere(client, id) {
   try {
-    const { data, error } = await withTimeLimit(client.from(table).select('id').eq('id', id).maybeSingle());
+    const { data, error } = await withTimeLimit(client.from('purchases').select('id').eq('id', id).maybeSingle());
     return error ? null : !!data;
   } catch { return null; }
 }

@@ -763,6 +763,8 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
             s.set_r_not_checked(t.r_not_checked());
+            s.set_r_warned(t.r_warned);
+            s.set_r_checked(t.r_checked());
             s.set_r_was(t.r_was().map(&f).unwrap_or_default());
             s.set_r_early(t.r_early);
             // what comes back: lines, and units (a weighed line counts as 1)
@@ -1012,6 +1014,8 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
             by: r.by.into(),
             made: MomentRow { when, day, mon, min },
             amount: r.amount.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            booked: r.booked.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            credit: r.credit,
             state: if r.held { 9 } else { send_code(r.state) },
             holds: r.holds as i32,
             why: refusal(&r.code),

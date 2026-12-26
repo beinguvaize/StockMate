@@ -728,6 +728,83 @@ fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
     assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(10_000)));
 }
 
+/// The lines "Too fast", "The amount has changed" and "Only so much was paid" come under the buttons, and "Checked with the server"
+/// takes the place of "Not checked with the server": a click on the same place hits the pay-out button, in the smallest window too.
+#[test]
+fn a_line_that_comes_does_not_move_the_button() {
+    use crate::returned::Returned;
+    use slint::platform::{Key as SK, PointerEventButton, WindowEvent};
+    let shop = Shop::new("place");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    h.stop();
+    drop(t);
+    for (w, high) in [(1280, 720), (1366, 768)] {
+        let mut d = window(&shop, None, true);
+        d.size(w, high);
+        // the rows where the button's colour is drawn, left of its text
+        let button = |d: &crate::drive::Driver| {
+            let px = crate::fitcheck::pixels(d);
+            let amber = |y: &u32| {
+                let p = px[(y * d.w + d.w / 2 + 24) as usize];
+                i32::from(p.0) - i32::from(p.2) > 120
+            };
+            let rows: Vec<u32> = (150..d.h_px).filter(amber).collect();
+            (*rows.first().expect("the button"), *rows.last().unwrap())
+        };
+        let click = |d: &crate::drive::Driver, y: u32| {
+            let position = slint::LogicalPosition::new((d.w / 2 + 24) as f32, y as f32);
+            d.win.dispatch_event(WindowEvent::PointerMoved { position });
+            d.win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            d.win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        };
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.h.till.borrow_mut().ask_again();
+        d.text("1");
+        d.key(SK::Return);
+        let at = button(&d);
+        assert!((30..=44).contains(&(at.1 - at.0)), "{w}: only the button: {at:?}");
+        let answer = |given: i64, short: i64| {
+            {
+                let mut t = d.h.till.borrow_mut();
+                t.ask_again();
+                let bill_id = t.r_bill.as_ref().unwrap().id.clone();
+                let others = Some(Elsewhere { checked: true, given, short, ..Default::default() });
+                t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+            }
+            d.h.after();
+            let t = d.h.till.borrow();
+            (t.r_not_checked(), t.r_total(), t.r_was())
+        };
+        // the red line was there; the server says that nothing changed: another line in the same place
+        let warned = crate::fitcheck::pixels(&d);
+        assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (true, false), "{w}");
+        assert_eq!(answer(0, 0), (false, 11_800, None), "{w}");
+        assert!(crate::fitcheck::pixels(&d) != warned, "{w}: the red line is gone");
+        assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (false, true), "{w}");
+        assert_eq!(button(&d), at, "{w}: checked");
+        // then, that a part was paid out already
+        assert_eq!(answer(29_500, 0), (false, 5_900, Some(11_800)), "{w}");
+        assert_eq!(button(&d), at, "{w}: the amount has changed");
+        // or that only a part of the bill was paid: one more line
+        assert_eq!(answer(0, 29_500), (false, 5_900, Some(11_800)), "{w}");
+        assert!(d.s().get_r_part_paid(), "{w}");
+        assert_eq!(button(&d), at, "{w}: a part was paid");
+        click(&d, at.0 + 4);
+        assert!(d.s().get_r_early(), "{w}");
+        assert_eq!(button(&d), at, "{w}: too fast");
+        std::thread::sleep(READING);
+        if w == 1280 {
+            d.key(SK::Escape);
+            continue;
+        }
+        click(&d, at.0 + 4);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnDone, "{w}: the same place pays out");
+    }
+}
+
 /// An answer that is none: a login that may not read the lines gets a list without any. And a network part that
 /// did not start says nothing of a shop, but the till's data does.
 #[test]
@@ -1080,6 +1157,7 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
         press(&mut t, Key::Enter);
         let paid = t.last_return.clone().expect("a return");
         assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{web}");
+        let drawer = t.expected_cash();
         h.wake();
         // `booked`: nothing waits and nothing was refused
         assert_eq!(shop.booked(), (1, 0), "{web}");
@@ -1088,6 +1166,14 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
             assert_eq!((s.refund_differs.len(), s.refund_cuts.len()), (1, cut as usize), "{web}: {:?} {:?}", s.refund_differs, s.refund_cuts);
             assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), 3 * MILLI, "{web}: the goods");
         });
+        // under "Sent today" the entry says so from over a rupee; the drawer stays without the cash that left it
+        press(&mut t, Key::Enter);
+        t.centre_tab(bookledger_store::sending::SendTab::Sent);
+        let rows = t.centre().unwrap_or_else(|e| panic!("{web}: {e:?}")).rows;
+        let row = rows.iter().find(|r| r.number == paid.number).expect("the return");
+        assert_eq!((row.booked, row.amount, row.credit), (cut.then_some(booked), Some(35_400), false), "{web}");
+        assert!(!cut || rows[0].seq == row.seq, "{web}: it stands first");
+        assert_eq!(t.expected_cash(), drawer, "{web}");
         h.stop();
     }
 }

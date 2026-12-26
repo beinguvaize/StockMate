@@ -1629,7 +1629,7 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
     use crate::{app::NetView, returned::Returned, store::Elsewhere};
     let off = NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() };
     let on = NetView { online: true, ..off.clone() };
-    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19t-return-confirm-part-paid", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
+    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19w-return-confirm-part-paid", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
         d.h.till.borrow_mut().set_net(net.clone());
         d.key(SK::F9);
         d.key(SK::Return);
@@ -1671,6 +1671,17 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
             d.ev(SK::Return.into(), false);
             d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
             assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
+        } else if net.online {
+            // the answer comes after all: nothing changed there
+            {
+                let mut t = d.h.till.borrow_mut();
+                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                t.ask_again();
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+            d.h.after();
+            assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_checked()), (12, false, true));
+            d.shot(dir, "19s-return-confirm-answer-came");
         }
         for _ in 0..3 {
             d.key(SK::Escape);
