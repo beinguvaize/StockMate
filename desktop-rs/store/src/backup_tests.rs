@@ -706,7 +706,8 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     // not every single one: on a slow disk a bill can take as long as the end of a copy
     assert!(later > 12, "only during {later} of 25 copies was a later bill saved: they waited");
     let slowest = all.iter().map(|b| b.1).max().unwrap();
-    println!("{} bills during 25 copies, a later one during {later}, slowest save {slowest} ms", all.len());
+    // written past the test's capture, so a run that passes shows how close it was
+    let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, slowest save {slowest} ms (limit 3000)", all.len());
     assert!(slowest < 3_000, "a save waited {slowest} ms");
     for n in p.names() {
         let m = check(&p.to.join(n), &p.key()).unwrap();
