@@ -341,6 +341,10 @@ export global S {
     in property <[int]> r-shut;            // for each method why it is off, 0 = it is not
     in property <string> r-total;
     in property <bool> r-can-pay;
+    in property <bool> r-stopped;          // another bill on the server: this page takes nothing, Esc leaves it
+    in property <bool> r-holder-other;     // the server has another customer on the bill, or none
+    in property <bool> r-holder-none;
+    in property <string> r-holder;         // their name; empty when it is not on this PC
     in property <bool> r-warned;           // the open question said "not checked" at some time: that line's place stays
     in property <bool> r-checked;          // and by now the server has said all of it
     in property <bool> r-not-checked;      // the server did not say how the bill is there now

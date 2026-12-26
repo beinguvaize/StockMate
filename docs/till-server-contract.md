@@ -335,6 +335,8 @@ A bill made here WITH a customer that has another one there, or none (`shopId` e
 WALKIN), is not returned here either: the credit would go to whom the server has. With
 its own customer again it is returned as before. (Only the customer on the bill counts: a
 customer deleted or renamed in the shop's list is not looked at.)
+For every one of these reasons the return page takes nothing more: only Esc acts, and what
+was typed is emptied. For the last two it names who the server has on the bill.
 Each answer counts as it comes (the bill, its lines, what came back), also when another
 one fails or is late. When one of them is missing, the question before the pay-out says
 "Not checked with the server"; the return can still be paid, as before. Missing is also a

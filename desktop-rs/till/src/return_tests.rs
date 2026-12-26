@@ -404,6 +404,9 @@ fn a_bill_whose_customer_was_changed_on_the_web_is_not_returned_here() {
         open(&mut t);
         answered(&mut t, &h);
         assert_eq!((t.msg.0, t.r_can_pay()), (Msg::CustomerChanged, false), "{other}");
+        // whose it is now, by name when this PC knows it
+        let whose = [("client-2", Some("Beena Stores")), ("unknown-here", Some(""))].into_iter().find(|(id, _)| other == id).and_then(|(_, n)| n);
+        assert_eq!(t.r_others.holder.as_deref(), whose, "{other}");
         pays_nothing(&mut t, &bill, Msg::CustomerChanged);
         // the question is on the screen already when the answer comes
         open(&mut t);
@@ -440,6 +443,42 @@ fn a_bill_whose_customer_was_changed_on_the_web_is_not_returned_here() {
     copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": "client-2"}));
     press(&mut t, Key::Enter);
     assert_eq!((t.dialog, t.msg.0, t.store.returned_qty(&bill)), (Dialog::Return, Msg::CustomerChanged, vec![0]));
+}
+
+/// Once the server has another bill, the page takes nothing: no key and no click fills a box or picks a way to pay,
+/// what was typed before is gone, and the red line stays until the page is left.
+#[test]
+fn a_stopped_return_takes_no_quantity() {
+    let (shop, h, mut t, bill) = sold_to_a_customer("webstopped");
+    let cases = [("shopId", json!("client-2"), Msg::CustomerChanged), ("totalAmount", json!("236.00"), Msg::BillEdited), ("voided_at", json!("2026-12-12T12:00:00+05:30"), Msg::VoidedElsewhere)];
+    for (field, v, why) in &cases {
+        let put = |v: Value| shop.m.with(|s| std::mem::replace(&mut s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()[*field], v));
+        let was = put(v.clone());
+        open(&mut t);
+        press(&mut t, Key::Char("2".into()));
+        answered(&mut t, &h);
+        let same = |t: &Till, after: &str| assert_eq!((t.dialog, t.msg.0, t.r_total(), t.r_values(), t.r_can_pay()), (Dialog::Return, *why, 0, vec![0], false), "{field} {after}");
+        same(&t, "the answer");
+        for k in [Key::Char("1".into()), Key::Char("+".into()), Key::Char("-".into()), Key::Backspace, Key::Up, Key::Down, Key::Tab, Key::Enter] {
+            press(&mut t, k.clone());
+            same(&t, &format!("{k:?}"));
+        }
+        t.key(Key::Char("a".into()), Mods { ctrl: true, ..Default::default() });
+        same(&t, "Ctrl A");
+        for d in 1..=4 {
+            t.key(Key::Char(d.to_string()), Mods { alt: true, ..Default::default() });
+            same(&t, "Alt");
+        }
+        for (what, i) in [("ret-line", 0), ("ret-method", 0), ("ret-method", 3)] {
+            t.pick(what, i);
+            same(&t, what);
+        }
+        press(&mut t, Key::Esc);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Bills, Msg::None), "{field}");
+        press(&mut t, Key::Esc);
+        put(was);
+    }
+    h.stop();
 }
 
 /// The same customer there, or no word of the bill: the return is kept as credit, as before.

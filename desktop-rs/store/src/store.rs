@@ -315,6 +315,9 @@ pub struct Elsewhere {
     pub named: bool,
     /// A bill of a customer here has another one there, or none: the server puts the refund on that account.
     pub other_customer: bool,
+    /// Who the bill belongs to there, when that is not as here: None = nobody, empty = a customer whose name is
+    /// not on this PC.
+    pub holder: Option<String>,
     /// The server said all of this: the bill itself, its lines and what came back. False: some of it is not
     /// known (no internet, no answer in time).
     pub checked: bool,
@@ -1259,6 +1262,11 @@ impl SqlStore {
     pub fn other_money(&self, bill_id: &str, total: i64, discount: i64) -> bool {
         let own = self.conn.query_row("SELECT total, discount FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)));
         own.is_ok_and(|(t, d)| (t * 10_000, d * 10_000) != (total, discount))
+    }
+
+    /// The name of a customer of this PC, by the id that the server knows them by.
+    pub fn name_of(&self, uid: &str) -> Option<String> {
+        self.conn.query_row("SELECT name FROM customers WHERE uid = ?1", [uid], |r| r.get(0)).ok()
     }
 
     /// The customer that the server has on this bill (None: nobody), against the one of this PC. The first is
