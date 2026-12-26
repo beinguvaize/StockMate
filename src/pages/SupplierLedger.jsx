@@ -486,8 +486,8 @@ const SupplierLedger = () => {
                               <RowMenu label={`Actions for bill ${billRef(b)}`} width={220}>
                                 {(close) => (
                                   <>
-                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
-                                    <MenuItem icon={Trash2} danger onClick={() => { close(); setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
+                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); if (payOpen) return; navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
+                                    <MenuItem icon={Trash2} danger onClick={() => { close(); if (!payOpen) setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
                                   </>
                                 )}
                               </RowMenu>
@@ -566,8 +566,8 @@ const SupplierLedger = () => {
                               are a saved copy. Purchases edit right only. */}
                           {r.pay?.id && canPay && (
                             <PaymentRowMenu target={{ id: r.pay.id, amount: r.credit, date: r.date }} cur={cur} hold={moneyHold}
-                              onEdit={() => setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
-                              onDelete={() => setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
+                              onEdit={() => !payOpen && setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
+                              onDelete={() => !payOpen && setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
                           )}
                         </td>
                       </tr>

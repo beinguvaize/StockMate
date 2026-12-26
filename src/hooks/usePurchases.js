@@ -5,6 +5,8 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
+import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
+import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -19,7 +21,7 @@ import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedL
 import { serverHasBillGst } from '../lib/purchaseGstBill';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
-import { todayISOInAppTZ } from '../lib/utils';
+import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -471,7 +473,25 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // `id` is the attempt id: the Pay dialog makes one when it opens and passes
   // the same one on every retry, and settle_supplier_payment pays once per id.
   // Callers that pass none get a fresh id, as before.
-  const paySupplier = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
+  // No payment starts while another one for the same bill is on its way, from whatever screen
+  // (lib/paymentOnTheWay). The bill is let go once the list is read again.
+  // `by`: the caller holds the bill itself, for all the payments of one press.
+  const mine = useRef(new Set());
+  const oneAtATime = async ({ by, ...want }, send) => {
+    if (by) { mine.current.add(by); return send(); }
+    const own = {};
+    const letGo = await holdForPayment({ ...want, by: own });
+    if (!letGo) return metOnTheWay();
+    mine.current.add(own);
+    try { return await send(); } finally { letGo(); }
+  };
+  // A payment sent from a page that was left has ended: this list may be older than it.
+  const readList = useRef(fetchPurchases);
+  useEffect(() => { readList.current = fetchPurchases; });
+  useEffect(() => onPaymentOnTheWay((ended) => { if (ended && !mine.current.has(ended.by)) readList.current(); }), []);
+
+  const paySupplier = async (p) => oneAtATime({ suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
+  const sendSupplierPayment = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
@@ -502,7 +522,17 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   };
 
   // Pay a specific purchase (order). Links the payment + bumps paid_amount.
-  const payPurchase = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note, attemptId }) => {
+  // `seenPaid`: what the person was shown as paid on the line. More is paid by now: nothing is sent.
+  const payPurchase = async ({ by, seenPaid = null, ...p }) => oneAtATime({ by, lines: [p.purchaseId], suppliers: [p.supplierId] }, async () => {
+    const now = seenPaid === null || moneyGate.held ? null : await paidOnServer([{ id: p.purchaseId }]);
+    const paid = now && sumPaid(now);
+    if (now && differs(paid, seenPaid)) {
+      await fetchPurchases();
+      return notSent(`${formatCurrency(paid)} is paid on it now. It was ${formatCurrency(seenPaid)} when you opened this. Look at what is still due first`, { paid });
+    }
+    return sendPurchasePayment(p);
+  });
+  const sendPurchasePayment = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note, attemptId }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
