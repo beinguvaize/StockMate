@@ -6,6 +6,7 @@ import { installMiniDom } from '../test/miniDom';
 globalThis.React = React;
 const server = vi.hoisted(() => ({ paid: { A: 100, B: 0 } }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({
+  eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
   in: async (_c, ids) => ({ data: ids.map((id) => ({ id, paid_amount: server.paid[id] })), error: null }),
 }) }) } }));
 const { usePayCheck } = await import('./usePayCheck');

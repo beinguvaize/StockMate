@@ -69,7 +69,7 @@ vi.mock('../../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
 vi.mock('./components/BillRegister', () => ({ default: (p) => { S.register = p; return null; } }));
 const SUPPLIERS = [{ id: 'sup', name: 'Supplier' }, { id: 'sup2', name: 'Other' }];
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ suppliers: SUPPLIERS, loading: false }) }));
-vi.mock('../../hooks/useSupplierBillsAnswer', () => ({ useSupplierBillsAnswer: () => 'answered' }));
+vi.mock('../../hooks/useSupplierBillsAnswer', () => ({ default: () => 'answered', useSupplierBillsAnswer: () => 'answered' }));
 vi.mock('../../components/suppliers/PaySupplierDialog', () => ({ default: (p) => { S.dialog = p; return null; } }));
 vi.mock('./components/BillEditForm', () => ({ default: (p) => { S.edit = p; return null; } }));
 
