@@ -61,6 +61,8 @@ export function RowMenu({ label, children, width = 236, trigger }) {
       {pos && createPortal(
         <div ref={menuRef} role="menu" aria-label={label} style={{ position: 'fixed', width, ...pos }}
           className="m-dialog z-[170] rounded-xl bg-surface p-1.5 text-left shadow-[0_0_0_1px_rgba(17,20,24,0.06),0_18px_40px_-14px_rgba(17,20,24,0.35)]">
+          {/* The ref is read on a click, not here. */}
+          {/* eslint-disable-next-line react-hooks/refs */}
           {children(choose)}
         </div>,
         document.body,
