@@ -719,7 +719,8 @@ const SupplierLedger = () => {
           : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
-          : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')} />
+          : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')}
+        onLateFailure={({ amount, text }) => addNotification(`Payment of ${rupees(amount, cur)} to ${supplier.name}: ${text}`, 'error', 0)} />
 
       <EditPaymentDialog open={!!editTarget} target={editTarget} onClose={() => setEditTarget(null)} cur={cur}
         editSupplierPayment={editSupplierPayment} hold={moneyHold}
@@ -745,4 +746,12 @@ const SupplierLedger = () => {
   );
 };
 
-export default SupplierLedger;
+/**
+ * Another supplier in the address (the header search, the browser's Back) is another page:
+ * an open pay, edit or delete dialog and what was typed in it stay with the supplier they
+ * were opened for, and are never sent for the one shown now.
+ */
+export default function SupplierLedgerPage() {
+  const { id } = useParams();
+  return <SupplierLedger key={id} />;
+}
