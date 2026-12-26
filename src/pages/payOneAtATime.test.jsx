@@ -240,17 +240,16 @@ describe.each([['the server first', false], ['this device\'s copy first', true]]
   });
 });
 
-it('the ledger, a line paid and the answer lost: Cancel, then Pay again on the old due sends nothing', async () => {
+it('the ledger, a line paid and the answer lost: Cancel, then Pay again shows what is paid by now', async () => {
   S.local = false; await start(LEDGER);
   S.lost = true;
   await click(payButton()); await type('20'); await click(button(/^Pay ₹20/)); await wait();
   expect(text()).toMatch(/Couldn't confirm/); expect([S.sent, books()]).toEqual([[20], 20]);
   await click(button(/^(Cancel|Close)/)); S.lost = false;
-  await click(payButton()); expect(text()).toMatch(/due 500/);   // the list was not read again: the old figure
-  await type('20'); await click(button(/^Pay ₹20/)); await wait();
-  expect(text()).toMatch(/₹20\.00 is paid on it now\. It was ₹0\.00/);
+  await wait(150);
+  await click(payButton());
+  expect(text()).toMatch(/due 480/);   // the bill was read again (hooks/usePayCheck)
   expect([S.sent, books()]).toEqual([[20], 20]);
-  expect(text()).toMatch(/due 480/);
 });
 
 describe('an open dialog: nothing behind it is in reach, and all of it again when it is closed', () => {
