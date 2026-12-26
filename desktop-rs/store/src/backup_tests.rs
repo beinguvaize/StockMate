@@ -670,19 +670,118 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
     assert!(p.names().len() == 3 && p.names().iter().all(|n| n.ends_with(".db")), "{:?}", p.names());
 }
 
+/// Something on the disk: when it began and how long it took.
+type Took = (Instant, Duration);
+
+/// How long both went on at the same time.
+fn both(a: Took, b: Took) -> Duration {
+    (a.0 + a.1).min(b.0 + b.1).saturating_duration_since(a.0.max(b.0))
+}
+
+/// A save that takes this long is a fault.
+const TOO_SLOW: Duration = Duration::from_millis(3_000);
+
+/// What a red run means, by its saves that took too long. The machine's disk is an excuse for a save only when the
+/// probe stood still for at least half of it and no copy was being forced to the disk: the copy's own forcing keeps
+/// the disk busy too, and then the probe is slow because of the till. One save without the excuse is enough.
+///
+/// It is a hint, not proof, either way. A stuck machine whose save touches a forced copy for 1 ms reads as the till's
+/// fault: that is the safe side. And "forced" is only the flush between Copied and Flushed: the backup also forces its
+/// list file and, on Mac and Linux, the folder; the system may write out a copy by itself while it is being made; and
+/// a save that itself forced far more than it should would hold up the probe too.
+fn meaning(saves: &[Took], forced: &[Took], disk: &[Took]) -> &'static str {
+    let slow = || saves.iter().filter(|s| s.1 >= TOO_SLOW);
+    if slow().any(|s| forced.iter().any(|f| !both(*s, *f).is_zero())) {
+        "THE TILL'S FAULT: it waited while a copy was forced to the disk (the probe is no excuse then)"
+    } else if slow().any(|s| disk.iter().all(|d| both(*s, *d) < s.1 / 2)) {
+        "THE TILL'S FAULT: it waited while the disk was moving"
+    } else {
+        "may be excused: the disk stood still for another file too, and not during the recorded flush of a copy. Look at what ran beside it and at the save itself; do not just run it again"
+    }
+}
+
+#[test]
+fn a_slow_save_is_excused_only_by_a_disk_that_the_copy_did_not_keep_busy() {
+    let t = Instant::now();
+    let took = |from: u64, ms: u64| (t + Duration::from_millis(from), Duration::from_millis(ms));
+    let save = [took(0, 5), took(1_000, 4_000)];
+    let stuck = [took(990, 5), took(1_100, 3_800)];
+    assert!(meaning(&save, &[], &stuck).starts_with("may be excused"));
+    // the copy was forced at some time in it: also when the probe was as slow
+    assert!(meaning(&save, &[took(4_900, 200)], &stuck).contains("forced to the disk"));
+    // forced at another time
+    assert!(meaning(&save, &[took(5_100, 900)], &stuck).starts_with("may be excused"));
+    // a long write of the probe that only touches the save, and many short ones
+    assert!(meaning(&save, &[], &[took(4_999, 9_000)]).contains("the disk was moving"));
+    assert!(meaning(&save, &[], &[1_000, 2_000, 3_000, 4_000].map(|n| took(n, 900))).contains("the disk was moving"));
+    // two slow ones, an excuse for one of them only
+    assert!(meaning(&[save[1], took(20_000, 3_000)], &[], &stuck).contains("the disk was moving"));
+}
+
+/// The process that sells, ended also when an assertion fails: it would go on selling beside the tests after it.
+struct Seller(std::process::Child);
+
+impl Drop for Seller {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Writes 4 KB to a small file of its own beside the till's and forces it to the disk, again and again until it
+/// is stopped. A disk that is stuck shows here too, so a slow save can be told from a till that waits for itself.
+struct DiskProbe {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: Option<std::thread::JoinHandle<Vec<Took>>>,
+}
+
+impl DiskProbe {
+    fn start(file: PathBuf) -> DiskProbe {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = stop.clone();
+        let seen = std::thread::spawn(move || {
+            let mut f = File::create(file).unwrap();
+            let mut seen = Vec::new();
+            while !asked.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = Instant::now();
+                f.write_all(&[7; 4096]).and_then(|()| f.sync_all()).unwrap();
+                seen.push((t, t.elapsed()));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            seen
+        });
+        DiskProbe { stop, seen: Some(seen) }
+    }
+    fn stop(mut self) -> Vec<Took> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.seen.take().unwrap().join().unwrap()
+    }
+}
+
+/// Also when an assertion fails before `stop`: it would go on writing beside the tests after it.
+impl Drop for DiskProbe {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(seen) = self.seen.take() {
+            let _ = seen.join();
+        }
+    }
+}
+
 #[test]
 fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let _alone = alone();
     let (p, s) = place("writer");
     drop(s);
     fatten(&p, 4);
-    let mut child = start_child(&p, "sell");
-    let out = BufReader::new(child.stdout.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64)>();
+    let mut child = Seller(start_child(&p, "sell"));
+    let out = BufReader::new(child.0.stdout.take().unwrap());
+    let disk = DiskProbe::start(p.root.join("probe"));
+    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64, Instant)>();
     let reader = std::thread::spawn(move || {
         for l in out.lines().map_while(Result::ok).filter(|l| l.starts_with("BILL ")) {
             let f: Vec<&str> = l.split(' ').collect();
-            let _ = tx.send((number(f[1]), f[2].parse().unwrap()));
+            let _ = tx.send((number(f[1]), f[2].parse().unwrap(), Instant::now()));
         }
     });
     let first = rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -690,9 +789,21 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let mut before = 0;
     // copies during which the till went on to a later bill
     let mut later = 0;
+    // from the moment a copy is written until all of it is on the disk
+    let forced = std::cell::RefCell::new(Vec::<Took>::new());
     for i in 0..25 {
+        let written = Cell::new(None);
+        let at = |step| {
+            if let (Step::Flushed, Some(t)) = (step, written.take()) {
+                forced.borrow_mut().push((t, t.elapsed()));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            if step == Step::Copied {
+                written.set(Some(Instant::now()));
+            }
+        };
         // slowed down, so that many bills are saved during every copy
-        let (_, m, _) = made(p.with(&|_| std::thread::sleep(Duration::from_millis(15)), None));
+        let (_, m, _) = made(p.with(&at, None));
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills, "copy {i}");
         assert!(m.bills > before, "copy {i}");
@@ -700,15 +811,27 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
         before = m.bills;
         all.extend(got);
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(child);
     reader.join().unwrap();
     // not every single one: on a slow disk a bill can take as long as the end of a copy
     assert!(later > 12, "only during {later} of 25 copies was a later bill saved: they waited");
-    let slowest = all.iter().map(|b| b.1).max().unwrap();
+    let (disk, forced) = (disk.stop(), forced.into_inner());
+    // a bill is heard of when its save is over
+    let saves: Vec<Took> = all.iter().map(|b| (Duration::from_millis(b.1), b.2)).map(|(took, end)| (end - took, took)).collect();
+    let ms = |t: Option<Duration>| t.unwrap_or_default().as_millis();
+    let longest = saves.iter().copied().max_by_key(|s| s.1).unwrap();
+    let slowest = ms(Some(longest.1));
+    let of = |during: bool| ms(saves.iter().filter(|s| forced.iter().any(|f| !both(**s, *f).is_zero()) == during).map(|s| s.1).max());
+    let said = format!(
+        "slowest save {slowest} ms (limit 3000); 4 KB of another file waited for the disk up to {} ms of it and {} ms at any time; slowest save while a copy was forced to the disk {} ms, else {} ms",
+        ms(disk.iter().map(|d| both(*d, longest)).max()),
+        ms(disk.iter().map(|d| d.1).max()),
+        of(true),
+        of(false),
+    );
     // written past the test's capture, so a run that passes shows how close it was
-    let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, slowest save {slowest} ms (limit 3000)", all.len());
-    assert!(slowest < 3_000, "a save waited {slowest} ms");
+    let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, {said}", all.len());
+    assert!(longest.1 < TOO_SLOW, "a save waited. {}. {said}", meaning(&saves, &forced, &disk));
     for n in p.names() {
         let m = check(&p.to.join(n), &p.key()).unwrap();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills);
