@@ -550,6 +550,11 @@ pub enum SyncDemo {
     NeedsOwner = 4,
 }
 
+/// How long a question before a pay-out takes no Enter after it opened or changed its amount: longer than
+/// two presses of an impatient hand or a bouncing key, shorter than reading an amount takes. An estimate, not
+/// measured in a shop.
+pub const READING: std::time::Duration = std::time::Duration::from_millis(600);
+
 pub struct Till {
     pub store: Box<dyn TillStore>,
     pub clock: Rc<dyn Clock>,
@@ -667,6 +672,11 @@ pub struct Till {
     r_ask: Option<std::time::Instant>,
     /// What came back on this bill elsewhere, by the server's product id.
     r_others: Elsewhere,
+    /// The question before the pay-out as it was last drawn: its first amount, the amount now, and from when
+    /// Enter counts.
+    r_drawn: Option<(i64, i64, std::time::Instant)>,
+    /// An Enter came before that and was not taken; the question says so.
+    pub r_early: bool,
     ts: Option<crate::raster::Typesetter>,
 
     // device and connection demo states (F11 / Shift+F11, demo keys only)
@@ -858,6 +868,8 @@ impl Till {
             to_ask: None,
             r_ask: None,
             r_others: Elsewhere::default(),
+            r_drawn: None,
+            r_early: false,
             ts: None,
             demo_keys: cfg!(debug_assertions),
             sync_demo: SyncDemo::Synced,
@@ -1147,6 +1159,11 @@ impl Till {
     }
     pub fn hide_toast(&mut self) {
         self.toast = None;
+    }
+
+    /// Something is typed in the search box: Delete, Esc and the arrows are its own, not the cart's.
+    pub fn searching(&self) -> bool {
+        !self.search.trim().is_empty()
     }
 
     /// True when the search box should own keyboard focus (typing goes to it).
@@ -1706,7 +1723,7 @@ impl Till {
             // Other Ctrl keys (copy/paste/select-all) go to the search box.
             return is_char(&k, "p") || is_char(&k, "d");
         }
-        let searching = !self.search.trim().is_empty();
+        let searching = self.searching();
         match k {
             Key::F(1) | Key::F(2) => {
                 self.clear_msg();
@@ -3200,6 +3217,12 @@ impl Till {
         }
     }
 
+    /// As if the server had not answered to the end yet (pictures and tests).
+    pub(crate) fn ask_again(&mut self) {
+        self.r_ask = Some(std::time::Instant::now());
+        self.to_ask = None;
+    }
+
     /// The server was not heard, or not to the end, about the bill that is being returned: it may have been
     /// changed or cancelled there. A bill that the server does not have yet cannot be.
     pub fn r_not_checked(&self) -> bool {
@@ -3217,6 +3240,28 @@ impl Till {
     /// What the question before the pay-out asks now. None: it is not there.
     pub fn r_question(&self) -> Option<i64> {
         (self.dialog == Dialog::ReturnConfirm).then(|| self.r_total())
+    }
+
+    /// Before each drawing: a question that opens or asks for another amount takes no Enter for a moment
+    /// ([`READING`]), since the key was pressed for what stood there before.
+    pub fn r_note_question(&mut self) {
+        let now = self.r_question();
+        if now == self.r_drawn.map(|(_, amount, _)| amount) {
+            return;
+        }
+        self.r_early = false;
+        let first = self.r_drawn.map(|(first, _, _)| first);
+        self.r_drawn = now.map(|amount| (first.unwrap_or(amount), amount, std::time::Instant::now() + READING));
+    }
+
+    /// How long the question still takes no Enter.
+    pub fn r_reading(&self) -> std::time::Duration {
+        self.r_drawn.map_or(std::time::Duration::ZERO, |(_, _, from)| from.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    /// The amount that the open question asked first, when it asks for another one now.
+    pub fn r_was(&self) -> Option<i64> {
+        self.r_drawn.and_then(|(first, now, _)| (first != now).then_some(first))
     }
 
     /// What is back already: this PC's returns and those it was told of.
@@ -3874,6 +3919,9 @@ fn next_picture() -> u64 {
 #[cfg(test)]
 #[path = "gst_tests.rs"]
 mod gst_tests;
+#[cfg(test)]
+#[path = "held_tests.rs"]
+mod held_tests;
 #[cfg(test)]
 #[path = "return_tests.rs"]
 mod return_tests;

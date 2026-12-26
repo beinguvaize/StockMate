@@ -218,6 +218,36 @@ fn reading_the_page_takes_no_more_steps_with_ten_times_the_entries() {
     }
 }
 
+/// As a busy shop has it: 830 entries a day, each with the server's answer, and a shift that is never closed.
+/// Of one return in ten less was booked. The page looks five days back for those, and no further.
+#[test]
+fn the_answers_of_a_busy_shop_are_read_five_days_back_only() {
+    let took = [5_000, 50_000].map(|n| {
+        let d = version_8(&format!("busy-{n}"), n);
+        let s = open(&d.0);
+        let c = s.conn();
+        let last: i64 = c.query_row("SELECT MAX(seq) FROM outbox", [], |r| r.get(0)).unwrap();
+        c.execute(
+            "UPDATE outbox SET done_unix = ?1 + 299 - (?2 - seq) * 104,
+                    result = json_object('ok', json('true'), 'duplicate', json('false'), 'return_id', op_id, 'sale_id', ref_id, 'total_amount', CASE WHEN seq % 10 = 0 THEN 16.5 ELSE 46.0 END,
+                                         'server_time', '2026-12-26T10:00:00.000000+00:00', 'flags', json_array())
+              WHERE state = 'sent'",
+            [MIDNIGHT, last],
+        )
+        .unwrap();
+        let cut = s.send_list(SendTab::Sent, MIDNIGHT, 330, 200).unwrap().iter().filter(|r| r.booked == Some(1_650)).count();
+        assert!((5..200).contains(&cut), "{cut}");
+        let t = Instant::now();
+        let page = [("figures", steps(c, || assert!(s.send_figures(MIDNIGHT).is_ok()))), ("sent", steps(c, || drop(s.send_list(SendTab::Sent, MIDNIGHT, 330, 200).unwrap())))];
+        println!("{n} bills: {page:?} hundred steps, {:.1} ms, {cut} cut", t.elapsed().as_secs_f64() * 1e3);
+        page
+    });
+    for ((what, few), (_, many)) in took[0].into_iter().zip(took[1]) {
+        assert!(many <= few + few / 10 + 2, "{what}: {few} hundred steps, then {many}");
+        assert!(many < 500, "{what}: {many} hundred steps");
+    }
+}
+
 // ---- cut off while the file is brought up ----
 
 /// Every point of the bring-up's writes: they all go to the -wal, page by page, and a kill or a

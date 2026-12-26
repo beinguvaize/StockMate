@@ -61,7 +61,12 @@ impl Driver {
         let e = if down { WindowEvent::KeyPressed { text } } else { WindowEvent::KeyReleased { text } };
         self.win.dispatch_event(e);
     }
+    /// A key as a cashier presses it: Enter on the question before a pay-out only after reading it.
     pub fn key(&self, k: SK) {
+        if matches!(k, SK::Return) {
+            let wait = self.h.till.borrow().r_reading();
+            std::thread::sleep(wait);
+        }
         self.ev(k.into(), true);
         self.ev(k.into(), false);
     }
@@ -1646,6 +1651,25 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         d.key(SK::Return);
         d.shot(dir, name);
         assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, !checked), "{name}");
+        if checked {
+            // an Enter right after the first; then the server says what the web gave for a part of the goods
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+            d.shot(dir, "19p-return-confirm-enter-too-soon");
+            let given = d.h.till.borrow().r_total() / 2;
+            {
+                let mut t = d.h.till.borrow_mut();
+                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                t.ask_again();
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+            d.h.after();
+            d.shot(dir, "19q-return-confirm-amount-changed");
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+            d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
+            assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
+        }
         for _ in 0..3 {
             d.key(SK::Escape);
         }
@@ -1733,6 +1757,12 @@ fn pay_shots(dir: &std::path::Path) {
     d.size(1280, 720);
     d.shot(dir, "32b-pay-split-1280x720");
     d.size(1366, 768);
+    d.key(SK::Escape);
+    // a part payment, right after its Enter
+    d.key(SK::F10);
+    d.typ("10");
+    d.key(SK::Return);
+    d.shot(dir, "32c-pay-part-kept");
     d.key(SK::Escape);
     d.shot(dir, "33-pay-esc-back-to-bill");
 

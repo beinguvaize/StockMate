@@ -395,6 +395,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // billing
+    s.set_searching(t.searching());
     if t.search_dirty {
         s.set_search_text(t.search.clone().into());
         t.search_dirty = false;
@@ -761,6 +762,8 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
             s.set_r_not_checked(t.r_not_checked());
+            s.set_r_was(t.r_was().map(&f).unwrap_or_default());
+            s.set_r_early(t.r_early);
             // what comes back: lines, and units (a weighed line counts as 1)
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);
@@ -1245,14 +1248,25 @@ impl Ui {
     }
 
     /// Before Enter counts on a return: what the server said since the screen was drawn. False: the question before
-    /// the pay-out is another one now, or gone. The cashier answered what stood there, so this Enter pays nothing.
+    /// the pay-out is another one now, or gone, or it was drawn a moment ago. The cashier answered what stood
+    /// there before, so this Enter pays nothing, and the question says that it did not count.
     fn still_asked(self: &Rc<Self>) -> bool {
         let before = self.till.borrow().r_question();
-        if !self.take_news() {
+        if self.take_news() {
+            self.after();
+        }
+        let (now, reading) = {
+            let t = self.till.borrow();
+            (t.r_question(), !t.r_reading().is_zero())
+        };
+        if before.is_none() || (now == before && !reading) {
             return true;
         }
-        self.after();
-        before.is_none() || self.till.borrow().r_question() == before
+        if now.is_some() {
+            self.till.borrow_mut().r_early = true;
+            self.after();
+        }
+        false
     }
 
     pub fn poll_backup(self: &Rc<Self>) {
@@ -1359,6 +1373,7 @@ impl Ui {
                 // there is no loop in the self-test
                 let _ = slint::quit_event_loop();
             }
+            t.r_note_question();
             render(&mut t, &win);
             let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
             let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };

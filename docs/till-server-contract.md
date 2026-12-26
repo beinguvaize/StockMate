@@ -370,7 +370,7 @@ lines' value less their share of the bill discount). Wraps
 Repeat → `duplicate: true` (with `reversed` if the owner reversed it).
 The till keeps the answer with the sent entry. When it gave over Rs 1 more than
 `total_amount`, that entry says so in the sync centre under "Sent today", first in
-the list, until the day and the open shift are over (five days at most). The till's own drawer and shift
+the list, for five days. The till's own drawer and shift
 figures stay what was given. The owner's list is the record, not this line.
 Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
 `TILL_RETURN_NOT_ON_BILL`, `TILL_RETURN_TOO_MANY` (more than sold less what
