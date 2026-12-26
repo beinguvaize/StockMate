@@ -578,8 +578,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
    * Apply a purchase return against the supplier's open bills.
    *
    * Deliberately manual. A credit note is a claim on the supplier, not a
-   * reduction of a payable: MADEENA's Rs 2,100 note is against a cash bill they
-   * had already paid in full, so whether it offsets the next bill or comes back
+   * reduction of a payable: say a supplier gives a Rs 1,000 note against a cash
+   * bill already paid in full. Whether it offsets the next bill or comes back
    * as cash is a conversation with them. Nothing nets automatically.
    *
    * No money moves — the RPC books it as a CREDIT_NOTE payment row, which

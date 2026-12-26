@@ -50,6 +50,7 @@ import {
 } from '../lib/clientRefundApi';
 import { refundToastText } from '../lib/clientRefund';
 import useOnline from '../hooks/useOnline';
+import { useLateFailure } from '../hooks/useLateFailure';
 
 /**
  * Client Account (web redesign, approved mockups clients-10, 11, 12, 18):
@@ -103,8 +104,7 @@ const ClientSettlement = () => {
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const inFlight = useRef(false);
-  const here = useRef(true);                         // false once this client's page is left
-  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const { here, said } = useLateFailure(addNotification);   // here: false once this client's page is left
   // The answer came after the page was left: said as a notice, with the client's name.
   const lateFailure = (cause, amount, { what = 'Payment', way = 'from', noun = 'payment', first = 'open their account and press "Check again" before recording it again' } = {}) => {
     if (here.current) return;
@@ -112,6 +112,8 @@ const ClientSettlement = () => {
     addNotification(`${what} of ${money(amount, cur, { paise: 'always' })} ${way} ${client.name}: ${f.title}. ${f.maySaved
       ? `It may have been saved: ${first}. (${f.detail})` : f.detail}`, 'error', 0);
   };
+  // The page would have shown it; after leaving, a notice does.
+  const lateDone = (words) => { if (!here.current) addNotification(words, 'success'); };
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
   // Receipts read state: until they land (or when they cannot be read) the
@@ -369,6 +371,7 @@ const ClientSettlement = () => {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
         setSuccess(true);
+        lateDone(`Payment of ${money(amt, cur, { paise: 'always' })} from ${client.name} ${res?.queued ? 'saved on this computer; it will sync when you are online.' : 'recorded.'}`);
         setTimeout(() => { if (here.current) navigate(-1); }, 1200);
       }
     } catch (err) {
@@ -805,18 +808,18 @@ const ClientSettlement = () => {
           disappearing from the statement. Its Delete opens the same Delete
           this payment? dialog as the row menu: one delete path. */}
       <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur} balance={balance}
-        editClientPayment={editClientPayment}
+        editClientPayment={said((_id, { amount }) => `Change of a payment from ${client.name}, now ${money(amount, cur, { paise: 'always' })}`, editClientPayment)}
         onAskDelete={(t) => { setEditTarget(null); setDeleteTarget(t); }}
         onClose={() => setEditTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeletePaymentDialog target={deleteTarget} clientName={client.name} cur={cur} balance={balance}
-        deleteClientPayment={deleteClientPayment}
+        deleteClientPayment={said(() => `Delete the payment of ${money(deleteTarget?.amount, cur, { paise: 'always' })} from ${client.name}`, deleteClientPayment)}
         onClose={() => setDeleteTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeleteBillDialog sale={deleteBill} clientName={client.name} cur={cur} balance={balance}
-        deleteSale={deleteSale}
+        deleteSale={said(() => `Delete bill ${billRef(deleteBill?.id)} of ${client.name}`, deleteSale)}
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
         onDone={billDeleted} />
@@ -826,6 +829,7 @@ const ClientSettlement = () => {
         payBack={async (f) => {
           const res = await refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id });
           if (res?.error) lateFailure(res.error, f.amount, { what: 'Refund', way: 'to', noun: 'refund', first: 'look at their account before paying it back again' });
+          else lateDone(`Refund of ${money(f.amount, cur, { paise: 'always' })} to ${client.name} recorded.`);
           return res;
         }}
         findRefund={async (rid) => { const rows = await loadRefunds(); return (rows || []).find((x) => x.id === rid) || null; }}
@@ -837,7 +841,7 @@ const ClientSettlement = () => {
           setRefundToast({ title: 'Refund paid.', text: refundToastText({ amount: r.amount, method: r.method, name: client.name }, cur), refund: r });
         }} />
       <DeleteRefundDialog refund={deletingRefund} clientName={client.name} cur={cur}
-        deleteRefund={(rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid })}
+        deleteRefund={said(() => `Delete the refund of ${money(deletingRefund?.amount, cur, { paise: 'always' })} to ${client.name}`, (rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid }))}
         onClose={() => setDeletingRefund(null)}
         onReread={async () => { await Promise.all([refetch(), loadRefunds()]); }}
         onDone={() => {

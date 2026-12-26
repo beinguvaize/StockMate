@@ -263,6 +263,17 @@ describe('"Paid now" on Edit bill', () => {
     expect(due('B1')).toBe(450);
   });
 
+  it('what is paid cannot be asked first, and the server then refuses: its words are said, and the bill waits until it is read', async () => {
+    await edit(); server.paid.L1 = 480; server.down = true; await save();
+    expect([server.pays, server.edits]).toEqual([[['L1', 50]], 1]);
+    expect(server.paid.L1).toBe(480);
+    expect(server.told.join(' ')).toContain('more than this bill still owes');
+    server.down = false;
+    await save();   // still held: this press only reads it again
+    expect(server.pays).toHaveLength(1);
+    expect(due('B1')).toBe(20);
+  });
+
   it('while the bill could not be read again it takes no payment, and saves nothing', async () => {
     server.down = true;
     await pay100(); await edit(); await save();
