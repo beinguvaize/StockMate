@@ -134,8 +134,8 @@ export async function payRest(slices, { payloads, ids, pay, client }) {
       const { error } = await pay({ purchaseId, amount: left, attemptId }).catch((err) => ({ error: err })) || {};
       let got = left;
       if (error) {
-        const there = await lookUpFailedPayment(error, { client, id: attemptId, again });
-        if (there.taken) ids.delete(slot);   // that id is used up: the next try takes a new one
+        const there = await lookUpFailedPayment(error, { client, id: attemptId, purchaseId, again });
+        if (there.used) ids.delete(slot);   // that id is used up: the next try takes a new one
         if (there.error) return { paid, error: there.error };
         got = there.got;
       }

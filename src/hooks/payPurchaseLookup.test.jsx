@@ -28,7 +28,7 @@ vi.mock('../lib/moneyGate', async (orig) => ({ ...(await orig()), holdGate: () =
 
 const TAKEN = { code: '23505', message: 'duplicate key value violates unique constraint "supplier_payments_pkey"' };
 const OWES_LESS = { code: 'P0001', message: 'That is more than this bill still owes: 0.00 due, 100.00 offered. Record the extra as an on-account payment instead.' };
-const found = (more) => (id) => ({ data: { id, amount: '100.00', deleted_at: null, ...more }, error: null });
+const found = (more) => (id) => ({ data: { id, amount: '100.00', purchase_id: 'P1', deleted_at: null, ...more }, error: null });
 const nothing = () => ({ data: null, error: null });
 const unread = () => ({ data: null, error: { message: 'upstream request timeout' } });
 
@@ -73,8 +73,18 @@ describe('payPurchase: a refusal is looked up once', () => {
     expect(billPaymentFailure(error, { amount: 100 }).maySaved).toBe(true);
   });
 
-  it('a plain refusal and the lookup gives no answer: the server\'s own words', async () => {
-    expect(await pay(OWES_LESS, unread)).toEqual({ error: OWES_LESS });
+  it('"owes less" and the lookup gives no answer: never "not saved", it may have been recorded', async () => {
+    const { error } = await pay(OWES_LESS, unread);
+    expect(payOutcome(error, { line: true })).toMatchObject({ unconfirmed: true, canRetry: false });
+    expect(billPaymentFailure(error, { amount: 100 }).text).not.toMatch(/not recorded/);
+  });
+
+  it.each([['of another bill', found({ purchase_id: 'P9' })], ['that is not shown', nothing]])('the id is taken by a payment %s: not ours, and not called deleted', async (_n, row) => {
+    const { error } = await pay(TAKEN, row);
+    const { unconfirmed, text } = payOutcome(error, { line: true });
+    expect(unconfirmed).toBe(false);
+    expect(text).toContain('another payment under the same number');
+    expect(text).not.toMatch(/deleted since|duplicate key|pkey/);
   });
 
   it('recorded and deleted since: said so, without the name of a database rule', async () => {
