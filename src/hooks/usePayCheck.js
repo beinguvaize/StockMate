@@ -29,11 +29,11 @@ export const LIST_WAIT_MS = 10000;
  *
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
- *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop'
+ *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop' (the caller says so)
  *   isHeld(lines)    one of them waits to be read
  *   onRead(ids)      the held lines are read, and the list shows it
  */
-export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, notify, unnotify, onRead }) {
+export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, notify, unnotify, onRead, payName = 'Record payment' }) {
   // { no, ids, reading, paid, notes }   paid: line id -> money on the server, null when not read
   const [check, setCheck] = useState(null);
   const wait = useRef(new Set());
@@ -72,19 +72,20 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
 
   // Not before the list shows the bill: opened again with an old list, the page must still know.
   const settleNotes = (notes) => {
-    for (const [id, state] of notes) { if (state) markNote(tenantId, id, state); else dropNote(tenantId, id); }
+    for (const { id, becomes } of notes) { if (becomes) markNote(tenantId, id, becomes); else dropNote(tenantId, id); }
   };
 
   // Asked directly: the list's own re-read does not say when it failed.
-  // before: what the person sees as paid. All of it still so: 'same', and nothing is said.
-  // orAsk: when it cannot be read nothing is held; the person is asked.
+  // before: the lines about to be paid, with what the person sees as paid. All of it still
+  // so: 'same', and they are let go. Any other line that waits goes on waiting.
+  // orAsk: when it cannot be read they are not held; the person is asked.
   const checkPaid = async (before = null, orAsk = false) => {
     if (!wait.current.size) return 'same';
     const now = start();
     const { ids } = now;
     let paid = null;
     let seen = 0;
-    let notes = [];   // [id, what it becomes once the list shows the bill]
+    const notes = [];   // what each one becomes once the list shows its bill; null: gone
     try {
       const { supabase } = await import('../lib/supabase');
       const asked = notesOf(tenantId).filter((n) => ids.includes(n.line) && !sending.current.has(n.id));
@@ -92,8 +93,8 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
         const there = await paymentThere(supabase, n.id, n.line);
         if (!there) throw new Error('a payment could not be looked up');
         const known = there.amount || there.deleted || there.used;
-        if (known) seen += 1;
-        notes = [...notes, [n.id, known || n.state === 'refused' ? null : 'missing']];
+        if (known && before?.has(n.line)) seen += 1;
+        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' ? null : 'missing' });
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
@@ -102,20 +103,23 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       console.error('[purchases] the bills could not be read again after a payment without a plain yes:', err);
     }
     if (now.no !== last.current) return 'replaced';
+    const letGo = () => {
+      for (const id of before.keys()) wait.current.delete(id);
+      return ids.filter((id) => wait.current.has(id));
+    };
     if (!paid) {
-      if (orAsk) { wait.current = new Set(); setCheck(null); } else setCheck({ ...now, reading: false });
+      const left = orAsk ? letGo() : ids;
+      setCheck(left.length ? { ...now, ids: left, reading: false } : null);
       return 'failed';
     }
-    if (before && !seen && ids.every((id) => Math.abs((before.get(id) || 0) - (paid.get(id) || 0)) < 0.005)) {
-      settleNotes(notes);
-      wait.current = new Set();
-      setCheck(null);
-      return 'same';
-    }
-    setCheck({ ...now, paid, notes });
+    const same = !!before && !seen && ids.every((id) => !before.has(id) || Math.abs(before.get(id) - (paid.get(id) || 0)) < 0.005);
+    if (same) settleNotes(notes.filter((n) => before.has(n.line)));
+    const left = same ? letGo() : ids;
+    if (!left.length) { setCheck(null); return 'same'; }
+    setCheck({ ...now, ids: left, paid, notes: notes.filter((n) => left.includes(n.line)) });
     later(() => setCheck((c) => (c?.no === now.no ? { ...c, reading: false } : c)), LIST_WAIT_MS);
     (async () => refetch?.())().catch((err) => console.error('[purchases] the list could not be read again:', err));
-    return 'changed';
+    return same ? 'same' : 'changed';
   };
 
   // The lines whose figures on the list are not yet the server's.
@@ -137,7 +141,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const open = lostOn(lines);
     if (!open.length) return 'go';
     for (const n of open) wait.current.add(n.line);
-    const before = new Map([...(purchases || []), ...lines].map((row) => [row.id, paidOf(row)]));
+    const before = new Map(lines.map((row) => [row.id, paidOf(row)]));
     const orAsk = open.every(isOldNote);
     const said = await checkPaid(before, orAsk);
     if (said === 'failed' && orAsk) {
@@ -149,7 +153,8 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   };
 
   useEffect(() => {
-    if (!state) return;
+    // A payment that failed since this was drawn has started a newer check, with these lines in it.
+    if (!state || check.no !== last.current) return;
     // One notice for each bill: a new one takes the place of the one before.
     const say = (key, text, type) => {
       if (notices.current.has(key)) unnotify?.(notices.current.get(key));
@@ -159,13 +164,13 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
     const name = (b) => `ill ${b.bill_no || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
     if (state === 'failed') {
-      const words = 'could not be read again after its last payment, so it cannot be paid yet. Open "Record payment" on it and press "Reload and check".';
+      const words = `could not be read again after its last payment, so it cannot be paid yet. Open "${payName}" on it and press "Reload and check".`;
       for (const b of mine) say(b.id, `B${name(b)} ${words}`, 'error');
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;
     }
     settleNotes(check.notes);
-    wait.current = new Set();
+    for (const id of ids) wait.current.delete(id);
     setCheck(null);
     onRead(ids);
     for (const b of mine) {

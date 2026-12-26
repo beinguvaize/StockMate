@@ -258,7 +258,7 @@ const SupplierLedger = () => {
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
   const { payLine: sendLinePayment, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
-    onRead: () => {},
+    onRead: () => {}, payName: 'Pay',
   });
   const payOnLine = async (p) => {
     const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId));
