@@ -526,7 +526,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       }
     }
     const { error } = await restRpc('settle_purchase_payment', params);
-    if (error) return { error };
+    if (error) return { error, id };
     await fetchPurchases();
     return { success: true, id };
   };
