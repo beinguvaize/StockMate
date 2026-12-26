@@ -1011,6 +1011,8 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
             by: r.by.into(),
             made: MomentRow { when, day, mon, min },
             amount: r.amount.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            booked: r.booked.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            credit: r.credit,
             state: if r.held { 9 } else { send_code(r.state) },
             holds: r.holds as i32,
             why: refusal(&r.code),
