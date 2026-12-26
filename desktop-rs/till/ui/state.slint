@@ -33,7 +33,7 @@ export struct MomentRow { when: int, day: int, mon: int, min: int }
 // one entry of the waiting list. kind: 0 bill, 1 void, 2 return, 3 shift opened, 4 shift closed,
 // 5 customer; state as in BillRow, 9 held back by a refused one; holds: how many a refused one
 // holds back; why: ui.rs refusal
-export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, state: int, holds: int, why: int, detail: string }
+export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, booked: string, credit: bool, state: int, holds: int, why: int, detail: string }
 
 export global S {
     // ---- shell
@@ -187,6 +187,7 @@ export global S {
 
     // ---- billing
     in-out property <string> search-text;
+    in property <bool> searching;          // something other than spaces is in it: the keys are the box's
     in property <string> bill-no;
     in property <[CartRow]> lines;
     in property <int> cart-cur;
@@ -340,6 +341,9 @@ export global S {
     in property <[int]> r-shut;            // for each method why it is off, 0 = it is not
     in property <string> r-total;
     in property <bool> r-can-pay;
+    in property <bool> r-not-checked;      // the server did not say how the bill is there now
+    in property <string> r-was;            // the amount the open question asked first, "" = the same
+    in property <bool> r-early;            // an Enter came too soon and was not taken
     in property <int> r-items;             // lines coming back
     in property <int> r-units;
     in property <string> r-back-list;      // "Sugar 1 kg × 1, ..."
