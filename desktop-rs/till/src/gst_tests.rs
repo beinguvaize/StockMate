@@ -50,6 +50,10 @@ impl Shop {
     pub(super) fn online(&self) -> SyncHandle {
         crate::sync::start(test_spec(&self.dir, &self.m.url, fast_knobs()).unwrap()).unwrap()
     }
+    /// The same without the copy of the shop's bills: what is changed there is seen in the server's answer only.
+    pub(super) fn online_without_the_copy(&self) -> SyncHandle {
+        crate::sync::start(test_spec(&self.dir, &self.m.url, crate::sync::Knobs { shop_copy: false, timeout: Duration::from_secs(10), ..fast_knobs() }).unwrap()).unwrap()
+    }
     /// The file as data version 9 left it: no GST way on a held bill, no price as the shop typed it.
     fn as_version_9(&self) {
         self.file()
