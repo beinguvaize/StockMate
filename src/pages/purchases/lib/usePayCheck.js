@@ -23,7 +23,7 @@ export const LIST_WAIT_MS = 10000;
  *
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
- *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop'
+ *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop' (the caller says so)
  *   isHeld(lines)    one of them waits to be read
  *   onRead(ids)      the held lines are read, and the list shows it
  */
@@ -58,7 +58,8 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
   };
 
   // Asked directly: the list's own re-read does not say when it failed.
-  // before: what the person sees as paid. All of it still so: 'same', and nothing is said.
+  // before: the lines about to be paid, with what the person sees as paid. All of it still
+  // so: 'same', and they are let go. Any other line that waits goes on waiting.
   const checkPaid = async (before = null) => {
     if (!wait.current.size) return 'same';
     const now = start();
@@ -70,7 +71,7 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
       for (const [id, { purchaseId }] of [...lost.current].filter(([, l]) => ids.includes(l.purchaseId))) {
         const there = await paymentThere(supabase, id, purchaseId);
         if (!there) throw new Error('a payment could not be looked up');
-        if (there.amount || there.deleted || there.used) { lost.current.delete(id); seen += 1; }
+        if (there.amount || there.deleted || there.used) { lost.current.delete(id); if (before?.has(purchaseId)) seen += 1; }
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
@@ -80,15 +81,14 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     }
     if (now.no !== last.current) return 'replaced';
     if (!paid) { setCheck({ ...now, reading: false }); return 'failed'; }
-    if (before && !seen && ids.every((id) => Math.abs((before.get(id) || 0) - (paid.get(id) || 0)) < 0.005)) {
-      wait.current = new Set();
-      setCheck(null);
-      return 'same';
-    }
-    setCheck({ ...now, paid });
+    const same = !!before && !seen && ids.every((id) => !before.has(id) || Math.abs(before.get(id) - (paid.get(id) || 0)) < 0.005);
+    if (same) for (const id of before.keys()) wait.current.delete(id);
+    const left = ids.filter((id) => wait.current.has(id));
+    if (!left.length) { setCheck(null); return 'same'; }
+    setCheck({ ...now, ids: left, paid });
     later(() => setCheck((c) => (c?.no === now.no ? { ...c, reading: false } : c)), LIST_WAIT_MS);
     (async () => refetch?.())().catch((err) => console.error('[purchases] the list could not be read again:', err));
-    return 'changed';
+    return same ? 'same' : 'changed';
   };
 
   // The lines whose figures on the list are not yet the server's.
@@ -110,13 +110,14 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     const open = lostOn(lines);
     if (!open.length) return 'go';
     for (const l of open) wait.current.add(l.purchaseId);
-    const before = new Map([...(purchases || []), ...lines].map((row) => [row.id, paidOf(row)]));
+    const before = new Map(lines.map((row) => [row.id, paidOf(row)]));
     if (await checkPaid(before) !== 'same') return 'stop';
     return window.confirm(`An earlier payment of ${sumOf(lostOn(lines))} here had no answer and is not on the server. It may still arrive, and then both are recorded. Pay again all the same?`) ? 'go' : 'no';
   };
 
   useEffect(() => {
-    if (!state) return;
+    // A payment that failed since this was drawn has started a newer check, with these lines in it.
+    if (!state || check.no !== last.current) return;
     // One notice for each bill: a new one takes the place of the one before.
     const say = (key, text, type) => {
       if (notices.current.has(key)) unnotify?.(notices.current.get(key));
@@ -131,7 +132,7 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;
     }
-    wait.current = new Set();
+    for (const id of ids) wait.current.delete(id);
     setCheck(null);
     onRead(ids);
     for (const b of mine) {

@@ -238,7 +238,12 @@ const PurchasesPage = () => {
       addNotification(`Only ${formatCurrency(planned)} of ${formatCurrency(amt)} can be placed against these bills. Nothing was recorded.`, 'error');
       return;
     }
-    if (await askLost(payTarget.lines) !== 'go') { setPaySubmitting(false); return; }
+    const answer = await askLost(payTarget.lines);
+    if (answer !== 'go') {
+      setPaySubmitting(false);
+      if (answer === 'stop') addNotification('Nothing was sent: an earlier payment here had no plain yes, and what is paid has changed or could not be read. Look at the bill again first.', 'error');
+      return;
+    }
     let done = 0;
     let failure = null;
     for (const sl of slices) {
