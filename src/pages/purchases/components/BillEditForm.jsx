@@ -79,6 +79,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   // Money handed over now, recorded as a real payment rather than written onto
   // paid_amount (the payment row is the other half of that pair).
   const [paidNow, setPaidNow]   = useState('');
+  const paidSeen = useRef(null);   // "Already paid" as it stood when the amount was typed
   const [lines, setLines]       = useState(() => (bill.lines || []).map(l => ({
     id: l.id,
     linked_product_id: l.linked_product_id,
@@ -194,6 +195,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
       billId: bill.bill_id || bill.id,
       supplierId, paymentType: payType, date, billNo,
       paidNow: isCredit && payNum > 0 ? payNum : 0,
+      paidSeen: paidSeen.current,
       lines: lines.map((l, i) => {
         const x = b.lines[i];
         const qty = parseFloat(l.quantity) || 0;
@@ -440,7 +442,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
               <label className="mt-2 block">
                 <span className={lbl}>Pay now, optional</span>
                 <input type="number" step="0.01" min="0" value={paidNow}
-                  onChange={e => setPaidNow(e.target.value)}
+                  onChange={e => { paidSeen.current = alreadyPaid; setPaidNow(e.target.value); }}
                   placeholder={stillDue > 0.005 ? `Up to ${formatCurrency(stillDue)}` : 'Nothing left to pay'}
                   disabled={stillDue <= 0.005}
                   className={`${field} text-right`} />

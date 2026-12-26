@@ -272,7 +272,8 @@ const PurchasesPage = () => {
     }
     // Changed since the dialog was opened (Edit bill, another tab, another device): its figures are old.
     const paidThen = sumPaid(payTarget.lines);
-    const paidIs = await paidOnServer(payTarget.lines.map((l) => l.id));
+    const now = await paidOnServer(payTarget.lines);
+    const paidIs = now ? sumPaid(now) : paidThen;
     if (payNo.current !== no) { held.letGo(); return; }
     if (differs(paidIs, paidThen)) {
       held.letGo();
@@ -572,7 +573,7 @@ const PurchasesPage = () => {
     const b = registerBills.find(x => x.id === pendingEditBill || x.lines.some(l => l.id === pendingEditBill));
     if (b) { setPendingEditBill(null); setEditBillTarget(b); }
   }, [pendingEditBill, registerBills]);
-  const editPaid = useRef(null);   // { bill, paid }: what the person was told is paid on the bill being edited
+  const editPaid = useRef(null);   // { bill, paid } or { bill, look }: what the person was told about what is paid on it
   const closeEdit = () => {
     setEditBillTarget(null);
     if (handBack) { const b = handBack; setHandBack(null); navigate(b.to); }
@@ -684,19 +685,23 @@ const PurchasesPage = () => {
           setBillSaving(true);
           let paying = null;   // the bill, held for "Pay now" until this Save is done
           if (payload.paidNow > 0) {
-            // What the form was opened with, or what the person was last told.
-            const paidThen = editPaid.current?.bill === editBillTarget ? editPaid.current.paid : sumPaid(editBillTarget.lines);
+            // "Already paid" when the amount was typed, by the form's own rule: a cash bill
+            // made Credit starts unpaid. Or what the person was told here since.
+            const paidBy = (lines) => sumPaid(linesBeforePay(lines, [], payload.paymentType));
+            const paidThen = payload.paidSeen ?? paidBy(editBillTarget.lines);
+            const told = editPaid.current?.bill === editBillTarget ? editPaid.current : null;
             const stop = (text) => { setBillSaving(false); addNotification(`Nothing was saved: ${text}`, 'error'); return { lines: [] }; };
             paying = await holdBills(linesNow, payload.supplierId);
             if (!paying) {
               return stop(`${ON_THE_WAY} and press Save again.`);
             }
-            const paidIs = (await paidOnServer(linesNow.map((l) => l.id))) ?? sumPaid(linesNow);
-            if (differs(paidIs, paidThen)) {
+            const kept = payload.lines.filter((l) => l.id).map((l) => linesNow.find((x) => x.id === l.id) || { id: l.id });
+            const paidIs = paidBy((await paidOnServer(kept)) || kept);
+            if (differs(paidIs, paidThen) && !told?.look && (!told || differs(paidIs, told.paid))) {
               paying.letGo();
               refetchPurchases?.();
               editPaid.current = { bill: editBillTarget, paid: paidIs };
-              return stop(`${formatCurrency(paidIs)} is paid on this bill now. It was ${formatCurrency(paidThen)} when you opened it. Check "Pay now", then press Save again.`);
+              return stop(`${formatCurrency(paidIs)} is paid on this bill now. It was ${formatCurrency(paidThen)} when you entered the amount. Check "Pay now", then press Save again.`);
             }
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
@@ -705,7 +710,7 @@ const PurchasesPage = () => {
             if (answer === 'gone') return { lines: [] };
             if (answer !== 'go') {
               setBillSaving(false);
-              editPaid.current = { bill: editBillTarget, paid: null };   // told to check what is paid
+              editPaid.current = { bill: editBillTarget, look: true };   // told to check what is paid
               addNotification(answer === 'no' ? 'Nothing was saved.'
                 : 'Nothing was saved: an earlier payment on this bill had no plain yes, so the bill is read again first. Check what is paid, then press Save again.', 'error');
               return { lines: [] };

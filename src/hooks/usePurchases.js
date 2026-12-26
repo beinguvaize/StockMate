@@ -6,7 +6,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
-import { differs, paidOnServer } from '../lib/paidOnServer';
+import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -524,8 +524,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // Pay a specific purchase (order). Links the payment + bumps paid_amount.
   // `seenPaid`: what the person was shown as paid on the line. More is paid by now: nothing is sent.
   const payPurchase = async ({ by, seenPaid = null, ...p }) => oneAtATime({ by, lines: [p.purchaseId], suppliers: [p.supplierId] }, async () => {
-    const paid = seenPaid === null || moneyGate.held ? null : await paidOnServer([p.purchaseId]);
-    if (differs(paid, seenPaid)) {
+    const now = seenPaid === null || moneyGate.held ? null : await paidOnServer([{ id: p.purchaseId }]);
+    const paid = now && sumPaid(now);
+    if (now && differs(paid, seenPaid)) {
       await fetchPurchases();
       return notSent(`${formatCurrency(paid)} is paid on it now. It was ${formatCurrency(seenPaid)} when you opened this. Look at what is still due first`, { paid });
     }
