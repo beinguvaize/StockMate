@@ -744,3 +744,54 @@ describe('an item that only reached this computer is not called saved', () => {
     });
   });
 });
+
+describe('the rest of "Paid now" is paid once, also when "New selling prices" is clicked twice', () => {
+  beforeEach(() => { Object.assign(PRODUCTS[1], { costPrice: 45, sellingPrice: 80 }); });
+  afterEach(() => { vi.useRealTimers(); delete PRODUCTS[1].costPrice; delete PRODUCTS[1].sellingPrice; });
+  const confirm = () => all(document.body, (p) => p['data-testid'] === 'price-change-confirm')[0];
+  const pass = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  /** 100 is typed for Oil and Rice. Oil is refused, then made smaller: 40 of the 100 is left for Rice. */
+  const lastItem = async () => {
+    server.refuse = noOil;
+    await fill([['oil', 200], ['rice', 100]]); await set('pf-paidnow', '100');
+    await save(); await act(async () => props(confirm()).onClick()); await wait();
+    expect(booked()).toEqual(['rice 100']);
+    await set('Line total', '60', 0);
+    await act(async () => { await new Promise((r) => { setTimeout(r, 1550); }); });
+    await save();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  };
+  const once = () => {
+    expect(server.pays).toEqual([['rice', 40]]);
+    expect(books()).toEqual({ paid: 100, owed: 60 });
+    expect(booked()).toEqual(['oil 60', 'rice 100']);
+  };
+
+  describe.each([['an instant server', 0], ['a slow server', 400]])('%s', (_n, slow) => {
+    const press = async () => {
+      if (slow) server.hold = new Promise((r) => { setTimeout(r, slow); });
+      await act(async () => props(confirm()).onClick());
+      await pass(slow);
+    };
+    it('a second click before the screen has changed', async () => {
+      await lastItem();
+      if (slow) server.hold = new Promise((r) => { setTimeout(r, slow); });
+      const { onClick } = props(confirm());
+      await act(async () => { onClick(); onClick(); });
+      await pass(slow); await pass(slow);
+      vi.useRealTimers(); for (let i = 0; i < 10; i += 1) await wait();   // a second save would come a moment later
+      once();
+    });
+    it.each([[0], [300], [699]])('a click %s ms after it was saved: the button says "Saved" and takes none', async (ms) => {
+      await lastItem(); await press();
+      once();
+      expect(shown('in-books')).toContain('Owed to supplier₹60.00');   // the form counts the payment as the bill's
+      await pass(ms);
+      const again = confirm();
+      expect(again.textContent).toBe('Saved');
+      expect(props(again).disabled).toBe(true);
+      await act(async () => props(again).onClick()); await pass(slow);
+      once();
+    });
+  });
+});
