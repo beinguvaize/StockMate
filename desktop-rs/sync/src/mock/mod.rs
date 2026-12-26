@@ -170,6 +170,8 @@ pub struct Sale {
     pub flags: Vec<String>,
     tenant: String,
     total: i64,
+    /// The shop's GST way when the bill came: a server with 20270295 keeps it with the bill.
+    way: String,
     voided_at: String,
 }
 
@@ -209,6 +211,17 @@ pub struct State {
     pub hidden: HashSet<String>,
     /// Every read of this table fails.
     pub broken: Option<&'static str>,
+    /// Every read of this table is answered so many milliseconds late.
+    pub late: Option<(&'static str, u64)>,
+    /// The server has 20270295: `sales.gst_mode` is there, a return goes by the GST way of its bill, and
+    /// the last one settles the roundings.
+    pub bill_gst_way: bool,
+    /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
+    /// connection ends; 1: none, and it stays open.
+    pub way_answer: Option<(u16, String)>,
+    /// How often that was read.
+    pub way_asked: u64,
+    /// The server has 20270295: the last return of a bill settles the roundings, and `sales` has `gst_mode`.
     /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
     pub row_limit: usize,
     /// Rows the last read would have given without its limit.
@@ -283,6 +296,8 @@ pub struct State {
     pub unregister_script: std::collections::VecDeque<(u16, Value)>,
     /// The next answers of `till_unregister` get lost after it was done.
     pub lose_unregister: u32,
+    /// The next answers of `till_process_sale` get lost after it was done.
+    pub lose_sales: u32,
     /// (access token, scope) of every sign-out.
     pub sign_outs: Vec<(String, String)>,
     /// Seconds added to the real clock for `server_time` / `now`.
@@ -755,8 +770,14 @@ impl State {
             return Err(("SERVER_REFUSED", "the total of the bill is below zero".into()));
         }
         self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
-        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, voided_at: String::new() };
+        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
         self.sales.insert(sid.to_string(), sale);
+        // the shop's own tables, as the web app and the copy read them
+        for (i, l) in b["lines"].as_array().into_iter().flatten().enumerate() {
+            self.upsert("sale_items", json!({"id": format!("{sid}-{i}"), "tenant_id": tenant, "sale_id": sid, "line_no": i + 1, "product_id": l["product_id"], "quantity": l["qty"], "rate": l["unit_price"], "deleted_at": null}));
+        }
+        let cut = disc.as_ref().and_then(|d| reference::paise(&reference::round(d, 2))).unwrap_or(0);
+        self.upsert("sales", json!({"id": sid, "tenant_id": tenant, "date": b["billed_at"].as_str().unwrap_or("").get(..10), "bill_no": no, "totalAmount": crate::wire::money(total), "discount": crate::wire::money(cut), "shopId": cust, "voided_at": null, "deleted_at": null}));
         self.applied("sale", sid);
         Ok(json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
     }
@@ -785,6 +806,9 @@ impl State {
                 s.voided_at = now.clone();
                 let no = s.bill_no.clone();
                 self.applied("void", &sid);
+                if let Some(r) = self.table_mut("sales").iter_mut().find(|r| r["id"] == sid.as_str()) {
+                    r["voided_at"] = json!(now);
+                }
                 (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "voided_at": now, "server_time": now}))
             }
         }
@@ -831,13 +855,24 @@ impl State {
             }
             *add.entry(pid).or_default() += q;
         }
-        let refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), &self.tax_mode);
+        let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), if self.bill_gst_way { &s.way } else { &self.tax_mode });
+        if self.bill_gst_way && s.sold.iter().all(|(p, sold)| s.returned.get(p).copied().unwrap_or(0) + add.get(p).copied().unwrap_or(0) >= *sold) {
+            let earlier: i64 = self.returns.iter().filter(|(_, bill)| **bill == sid).map(|(id, _)| self.refunds[id]).sum();
+            let rest = (s.total - earlier).max(0);
+            if (refund - rest).abs() <= 100 {
+                refund = rest;
+            }
+        }
         if crate::wire::scaled(&r["client_total"], 2).is_some_and(|t| t != refund) {
             self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));
         }
         let s = self.sales.get_mut(&sid).expect("sale");
         for (k, v) in add {
             *s.returned.entry(k).or_default() += v;
+        }
+        self.upsert("sales_returns", json!({"id": rid, "tenant_id": tenant, "sale_id": sid, "total_amount": crate::wire::money(refund), "date": "2026-12-12", "deleted_at": null}));
+        for (i, l) in r["lines"].as_array().into_iter().flatten().enumerate() {
+            self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "deleted_at": null}));
         }
         self.returns.insert(rid.clone(), sid.clone());
         self.refunds.insert(rid.clone(), refund);
@@ -1044,6 +1079,9 @@ impl State {
         let tenant = self.tenant_of(user);
         if q.get("tenant_id").map(String::as_str) != Some(&format!("eq.{tenant}")) {
             return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
+        }
+        if table == "sales" && !self.bill_gst_way && q.get("select").is_some_and(|s| s.split(',').any(|c| c == "gst_mode")) {
+            return (400, json!({"code": "42703", "message": "column sales.gst_mode does not exist"}));
         }
         *self.reads.entry(table.to_string()).or_default() += 1;
         if self.broken == Some(table) {
@@ -1435,6 +1473,9 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
     } else if write_fn == Some("till_unregister") && st.lose_unregister > 0 {
         st.lose_unregister -= 1;
         Fault::DropAfter
+    } else if write_fn == Some("till_process_sale") && st.lose_sales > 0 {
+        st.lose_sales -= 1;
+        Fault::DropAfter
     } else if is_write {
         st.writes += 1;
         st.pick_fault()
@@ -1483,6 +1524,21 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             (404, json!({"message": "not found"}))
         }
     };
+    if req.method == "GET" && req.path == "/rest/v1/sales" && req.query.get("select").is_some_and(|s| s == "gst_mode") {
+        st.way_asked += 1;
+        if let Some((code, text)) = st.way_answer.clone() {
+            drop(st);
+            match code {
+                0 => {}
+                1 => std::thread::sleep(Duration::from_secs(20)),
+                _ => {
+                    let _ = s.write_all(format!("HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).as_bytes());
+                    let _ = s.flush();
+                }
+            }
+            return;
+        }
+    }
     if let Some(mut f) = st.before.take() {
         f(&mut st, &req.path);
         st.before = Some(f);
@@ -1514,11 +1570,15 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     }
     let slow = st.faults.slow_ms;
+    let late = st.late.filter(|(t, _)| req.method == "GET" && req.path.trim_start_matches("/rest/v1/") == *t);
     let total = req.headers.get("prefer").filter(|p| p.contains("count=exact") && code == 200).map(|_| st.last_total);
     if total.is_some_and(|t| t > out.as_array().map_or(0, Vec::len)) {
         code = 206; // as PostgREST: this is a part of it
     }
     drop(st);
+    if let Some((_, ms)) = late {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     match fault {
         Fault::DropAfter => {}
         Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),

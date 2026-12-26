@@ -12,7 +12,9 @@ const ROWS = {
 vi.mock('./useReportData', () => ({ default: ({ table }) => ({ data: ROWS[table] || NONE, loading: false, error: null, refetch: () => {} }) }));
 vi.mock('../../lib/supabase', () => ({ supabase: {} }));
 vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async () => [] }));
-vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1' }) }));
+vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1', businessProfile: { businessName: 'Example Traders', gst_no: '29ABCDE1234F1Z5' } }) }));
+const sheet = vi.hoisted(() => ({ props: null }));
+vi.mock('../clients/StatementViewer', () => ({ default: (p) => { sheet.props = p; return null; } }));
 vi.mock('../../lib/rustcore/statementShadow', () => ({ shadowCustomerStatement: () => {} }));
 
 const cls = (n) => String(n.getAttribute?.('class') || n.className || '');
@@ -59,5 +61,36 @@ describe('Client Statement columns', () => {
     const last = cls(nodes.filter(isRow).at(-1));
     expect(last).toContain('border-b');
     expect(last).not.toContain('last:border-0');
+  });
+
+  it('on paper: the shop on top, the headings on every page, the closing balance never alone', async () => {
+    const nodes = await open();
+    const head = nodes.find((n) => cls(n).includes('hidden print:block'));
+    expect(head.textContent).toBe('Example TradersGSTIN 29ABCDE1234F1Z5 · Statement of account');
+    // Chrome repeats a heading group only when it may not break inside.
+    const group = nodes.find((n) => cls(n).includes('print:table-header-group'));
+    expect(cls(group)).toContain('print:break-inside-avoid');
+    expect(cls(group.parentNode)).toContain('print:table ');
+    expect(group.textContent).toBe('DateTypeReferenceDebitCreditBalance');
+    // On paper it hangs on the last row, in one block that may not break; on the screen it stays below the table.
+    const closing = nodes.find((n) => n.textContent.startsWith('Closing Balance') && n.childNodes.length === 2);
+    expect(cls(closing)).toContain('print:hidden');
+    const paper = nodes.find((n) => cls(n).includes('hidden print:flex'));
+    expect(paper.childNodes.map((n) => n.getAttribute('data-t'))).toEqual(closing.childNodes.map((n) => n.textContent));
+    expect(cls(paper.parentNode)).toContain('print:break-inside-avoid');
+    expect(paper.parentNode.childNodes.length).toBe(2);
+  });
+
+  it('"Print statement" stands before the export and opens the sheet with the report\'s own days and rows', async () => {
+    const nodes = await open();
+    const words = nodes.filter((n) => n.nodeName.toLowerCase() === 'button').map((n) => n.textContent);
+    expect(words.indexOf('Export CSV') - words.indexOf('Print statement')).toBe(1);
+    expect(sheet.props.open).toBe(false);
+    await act(async () => props(nodes.find((n) => n.nodeName.toLowerCase() === 'button' && n.textContent === 'Print statement')).onClick());
+    const today = sheet.props.today;
+    expect(sheet.props).toMatchObject({ open: true, client: { id: 'C1' }, period: { start: today, end: today } });
+    expect(sheet.props.rows.length).toBeGreaterThan(0);
+    await act(async () => sheet.props.onClose());
+    expect(sheet.props.open).toBe(false);
   });
 });

@@ -16,6 +16,7 @@
 //! | shift_close       | rpc till_shift_close (s8)                |
 
 use crate::bill::format_qty;
+use crate::outbox::OutRow;
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// The request for one waiting-list row.
@@ -24,6 +25,14 @@ pub enum Call {
     Rpc { func: &'static str, body: String },
     /// PostgREST insert that ignores a row whose id is already there (idempotent).
     Insert { table: &'static str, body: String },
+}
+
+impl Call {
+    pub fn body(&self) -> &str {
+        match self {
+            Call::Rpc { body, .. } | Call::Insert { body, .. } => body,
+        }
+    }
 }
 
 /// What this till is on the server.
@@ -170,14 +179,20 @@ fn e(e: rusqlite::Error) -> String {
 
 /// The request for a waiting-list row. Err = this PC cannot build it (a local fault,
 /// shown as it is; the row stays on the list).
-pub fn call_for(conn: &Connection, link: &Link, kind: &str, op_id: &str, ref_id: &str, payload: &str) -> Result<Call, String> {
-    match kind {
-        "sale" => sale(conn, link, op_id),
+pub fn call_for(conn: &Connection, link: &Link, row: &OutRow) -> Result<Call, String> {
+    let OutRow { op_id, ref_id, payload, .. } = row;
+    // a repeat (outbox.rs): the same text again. A till that did not keep it wrote it without the later keys
+    let again = row.state == "unconfirmed";
+    if let (true, "sale" | "return", Some(body)) = (again, row.kind.as_str(), &row.result) {
+        return Ok(Call::Rpc { func: if row.kind == "sale" { "till_process_sale" } else { "till_process_return" }, body: body.clone() });
+    }
+    match row.kind.as_str() {
+        "sale" => sale(conn, link, op_id, !again),
         "void" => {
             let reason: Option<String> = conn.query_row("SELECT void_reason FROM bills WHERE id = ?1", [ref_id], |r| r.get(0)).optional().map_err(e)?.flatten();
             Ok(Call::Rpc { func: "till_void_sale", body: format!("{{\"p_sale_id\":{},\"p_reason\":{}}}", js(ref_id), reason.as_deref().map(js).unwrap_or_else(|| "null".into())) })
         }
-        "return" => ret(conn, op_id),
+        "return" => ret(conn, link, op_id, !again),
         "shift_open" => shift_open(conn, link, ref_id),
         "shift_close" => shift_close(conn, ref_id),
         "customer" => customer(link, payload),
@@ -185,10 +200,11 @@ pub fn call_for(conn: &Connection, link: &Link, kind: &str, op_id: &str, ref_id:
     }
 }
 
-fn sale(conn: &Connection, link: &Link, id: &str) -> Result<Call, String> {
-    let (number, at, off, cust, shift, discount, total, change): (String, i64, i64, Option<i64>, String, i64, i64, i64) = conn
-        .query_row("SELECT number, at_unix, offset_min, customer_id, shift_id, discount, total, change_given FROM bills WHERE id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+/// `all`: with the keys that came later (`tax_mode`).
+fn sale(conn: &Connection, link: &Link, id: &str, all: bool) -> Result<Call, String> {
+    let (number, at, off, cust, shift, discount, total, change, way): (String, i64, i64, Option<i64>, String, i64, i64, i64, String) = conn
+        .query_row("SELECT number, at_unix, offset_min, customer_id, shift_id, discount, total, change_given, tax_mode FROM bills WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
         })
         .map_err(e)?;
     let cust_uid: Option<String> = match cust {
@@ -234,7 +250,7 @@ fn sale(conn: &Connection, link: &Link, id: &str) -> Result<Call, String> {
     // `offline: true` always: the till saves every bill before any server answer (design
     // decision 4), so every bill is "made with no server answer" (contract s6).
     let body = format!(
-        "{{\"p_bill\":{{\"sale_id\":{},\"device_id\":{},\"bill_no\":{},\"billed_at\":{},\"offline\":true,\"customer_id\":{},\"shift_id\":{},\"lines\":[{}],\"bill_discount\":{},\"payments\":[{}]{tendered},\"client_total\":{}}}}}",
+        "{{\"p_bill\":{{\"sale_id\":{},\"device_id\":{},\"bill_no\":{},\"billed_at\":{},\"offline\":true,\"customer_id\":{},\"shift_id\":{},\"lines\":[{}],\"bill_discount\":{},\"payments\":[{}]{tendered},\"client_total\":{}{}}}}}",
         js(id),
         js(&link.device_id),
         js(&number),
@@ -245,13 +261,20 @@ fn sale(conn: &Connection, link: &Link, id: &str) -> Result<Call, String> {
         js(&money(discount)),
         pays.join(","),
         js(&money(total)),
+        if all { format!(",\"tax_mode\":{}", js(&way)) } else { String::new() }
     );
     Ok(Call::Rpc { func: "till_process_sale", body })
 }
 
-fn ret(conn: &Connection, id: &str) -> Result<Call, String> {
-    let (bill_id, at, off, amount): (String, i64, i64, i64) =
-        conn.query_row("SELECT bill_id, at_unix, offset_min, amount FROM returns WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?;
+/// `all`: with the keys that came later (`line_no`, `bill_no`, `refund_method`, `device_id`, `shift_id`, `tax_mode`).
+fn ret(conn: &Connection, link: &Link, id: &str, all: bool) -> Result<Call, String> {
+    let (bill_id, at, off, amount, method, bill_no, shift, way): (String, i64, i64, i64, String, String, String, String) = conn
+        .query_row(
+            "SELECT r.bill_id, r.at_unix, r.offset_min, r.amount, r.method, b.number, r.shift_id, b.tax_mode FROM returns r JOIN bills b ON b.id = r.bill_id WHERE r.id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+        )
+        .map_err(e)?;
     let mut lines = Vec::new();
     let mut st = conn
         .prepare_cached(
@@ -267,10 +290,15 @@ fn ret(conn: &Connection, id: &str) -> Result<Call, String> {
     for row in rows {
         let (sid, q, n) = row.map_err(e)?;
         let sid = sid.ok_or_else(|| format!("return line {} has no server product id", n + 1))?;
-        lines.push(format!("{{\"product_id\":{},\"qty\":{}}}", js(&sid), js(&qty(q))));
+        // line_no: the bill's line, from 1 in the order they were sent. With bill_no, refund_method,
+        // device_id, shift_id and tax_mode it is not read by the server yet (contract, section 7); a refused return is kept for the owner as sent.
+        let line_no = if all { format!(",\"line_no\":{}", n + 1) } else { String::new() };
+        lines.push(format!("{{\"product_id\":{},\"qty\":{}{line_no}}}", js(&sid), js(&qty(q))));
     }
+    // tax_mode: the bill's, not the shop's of today
+    let more = if all { format!(",\"bill_no\":{},\"refund_method\":\"{}\",\"device_id\":{},\"shift_id\":{},\"tax_mode\":{}", js(&bill_no), method_code(&method), js(&link.device_id), js(&shift), js(&way)) } else { String::new() };
     let body = format!(
-        "{{\"p_return\":{{\"return_id\":{},\"sale_id\":{},\"returned_at\":{},\"reason\":null,\"lines\":[{}],\"client_total\":{}}}}}",
+        "{{\"p_return\":{{\"return_id\":{},\"sale_id\":{},\"returned_at\":{},\"reason\":null,\"lines\":[{}],\"client_total\":{}{more}}}}}",
         js(id),
         js(&bill_id),
         js(&iso(at, off)),

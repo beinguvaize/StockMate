@@ -19,6 +19,7 @@
       "covers": [
         "20270102_return_credit_in_client_balance.sql",
         "20270132_collections_are_receipts.sql",
+        "20270135_client_delete_needs_settled_account.sql",
         "20270140_close_access_holes_2_grants.sql",
         "20270187_client_refund_postings.sql"
       ]
@@ -26,12 +27,12 @@
     {
       "name": "_fifo_replay_client_payments",
       "args": "p_tenant_id uuid, p_client_id text",
-      "md5": "7bab42033efc95f52485fc9e2a8316ca",
+      "md5": "5635c47cb36f5df4e29f5459d388b403",
       "file": "prod-functions/_fifo_replay_client_payments.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "5e51015a29b6bb9bdd5fc9aba0e3deee",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
+      "previous_md5": "7bab42033efc95f52485fc9e2a8316ca",
       "prosrc_md5": "e5691161f3280abd21b93e717da95030",
       "prosrc_checked": true,
       "requested": false,
@@ -40,42 +41,48 @@
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
-        "20270140_close_access_holes_2_grants.sql"
+        "20270140_close_access_holes_2_grants.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
       "name": "_recalc_outstanding_for_client",
       "args": "p_tenant_id uuid, p_client_id text",
-      "md5": "1040a93db0f8bc0667f0bf6dc78ab3ff",
+      "md5": "cd0e7dc6fe75fe9e0d5c26a939e5c321",
       "file": "prod-functions/_recalc_outstanding_for_client.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
       "requested": false,
       "added_because": "writes clients.outstanding_balance from _client_balance",
       "prosrc_md5": "1bc22ac417ff0bdff6192051dc442c14",
       "prosrc_checked": true,
       "covers": [
         "20261128_a_record_client_payment_settlement_functions.sql",
-        "20270102_return_credit_in_client_balance.sql"
-      ]
+        "20270102_return_credit_in_client_balance.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
+      ],
+      "previous_md5": "1040a93db0f8bc0667f0bf6dc78ab3ff"
     },
     {
       "name": "_trg_payments_recalc_outstanding",
       "args": "",
-      "md5": "38619002aceb8d5b7e13cb3b1ca680c8",
+      "md5": "1f2a9d30894385ed6caed9026ba5850a",
       "file": "prod-functions/_trg_payments_recalc_outstanding.sql",
       "captured_at": "2026-12-05",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "8e36a5c5626985b83d9d8f5fc65d13df",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
+      "previous_md5": "38619002aceb8d5b7e13cb3b1ca680c8",
       "prosrc_md5": "3985fab518841e824fcf2df00b56d4d2",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "trigger on client_payments; runs the credit replay",
       "covers": [
+        "20261022_restore_a_shop_exactly.sql",
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20270132_collections_are_receipts.sql",
-        "20270140_close_access_holes_2_grants.sql"
+        "20270140_close_access_holes_2_grants.sql",
+        "20270148_close_three_trigger_functions_to_public.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -92,6 +99,7 @@
       "requested": false,
       "added_because": "trigger on sales; decides when the credit replay or balance recompute runs",
       "covers": [
+        "20261022_restore_a_shop_exactly.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
         "20270140_close_access_holes_2_grants.sql"
@@ -103,9 +111,14 @@
       "md5": "3407c18f83f7758f50d17eed5949b8c1",
       "file": "prod-functions/_trg_sales_returns_recalc_outstanding.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "trigger on sales_returns; recomputes the client balance"
+      "added_because": "trigger on sales_returns; recomputes the client balance",
+      "prosrc_md5": "4ff608d98fc98b9211cf87f7b0e259f3",
+      "prosrc_checked": true,
+      "covers": [
+        "20270102_return_credit_in_client_balance.sql"
+      ]
     },
     {
       "name": "adjust_inventory_atomic",
@@ -124,6 +137,8 @@
         "20260416_stock01_single_source.sql",
         "20260418_flow_02_helper_functions.sql",
         "20260521_vehicle_inventory_management.sql",
+        "20260522_drop_duplicate_adjust_inventory_atomic.sql",
+        "20260601_defuse_duplicate_overloads.sql",
         "20260722_adjust_inventory_atomic_batch_cost.sql",
         "20260730_adjustment_auto_costs_from_last_purchase.sql",
         "20261005_the_remaining_tenant_guards.sql",
@@ -131,7 +146,9 @@
         "20270105_adjust_inventory_resend_guard.sql",
         "20270136_delete_purchase.sql",
         "20270140_close_access_holes_2_grants.sql",
-        "20270141_close_access_holes_2_shop_check.sql"
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270260_set_inventory_count.sql"
       ]
     },
     {
@@ -141,9 +158,15 @@
       "md5": "56de89017774649d94b0c7cbcb59bb08",
       "file": "prod-functions/apply_supplier_advances.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "prosrc_md5": "c04bc460186e7ebf4f3b0fba68ee89d1",
+      "prosrc_checked": true,
+      "covers": [
+        "20260802_apply_supplier_advances.sql",
+        "20261130_record_supplier_payment_functions.sql"
+      ]
     },
     {
       "name": "consume_fifo",
@@ -151,9 +174,15 @@
       "md5": "c1970b647a6b8eb9d9a0c89745e2f05c",
       "file": "prod-functions/consume_fifo.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "md5_confirmed_by_director": true
+      "md5_confirmed_by_director": true,
+      "prosrc_md5": "c0f0a21f825767ac4a6539c55bb8a9c7",
+      "prosrc_checked": true,
+      "covers": [
+        "20260420_product_batches_fifo.sql",
+        "20261019_cost_price_tracks_the_stock_on_hand.sql"
+      ]
     },
     {
       "name": "current_indian_fy",
@@ -162,9 +191,15 @@
       "md5": "f412ca0f554329b9fff86e1cd6a1146f",
       "file": "prod-functions/current_indian_fy.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "c52c5c94047b5cfe5b1b8f6283fe7a12",
+      "prosrc_checked": true,
+      "covers": [
+        "20270202_record_numbering_and_row_trigger_functions.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "current_tenant_id",
@@ -173,13 +208,23 @@
       "md5": "922365d8aec57552dc2fa6f8d43749b2",
       "file": "prod-functions/current_tenant_id.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270212). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270212). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "f06293805e697dfe41652f980047b313",
       "derived_at": "2026-12-25",
       "prosrc_md5": "58c6fd113dff309c0474204d42971446",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261006_the_functions_authorisation_is_built_on.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270147_gstr3b_outward_from_bills.sql",
+        "20270149_gst_inward_and_gstr1_from_bills.sql",
+        "20270151_owner_only_deletes.sql",
+        "20270212_off_logins_lose_access.sql",
+        "20270247_off_login_own_row.sql",
+        "20270248_off_login_gaps.sql"
+      ]
     },
     {
       "name": "delete_supplier_payment",
@@ -187,12 +232,19 @@
       "md5": "0abe3b061bad0a2670691fcfafb5a804",
       "file": "prod-functions/delete_supplier_payment.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "03a1e8fdb2ebed9f98f2cd685b8e22b4",
       "derived_at": "2026-12-25",
       "prosrc_md5": "1119e655bd5a3ce8d04edca3dad0d17d",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260807_delete_payment_rpcs.sql",
+        "20261002_a_tenant_id_argument_is_not_a_permission.sql",
+        "20261130_record_supplier_payment_functions.sql",
+        "20261130_supplier_payment_delete_exact_family.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "edit_purchase",
@@ -259,6 +311,7 @@
         "20270176_invoice_for_paid_named_bills.sql",
         "20270179_unvoid_restores_invoice_status_edit_sale_discount.sql",
         "20270192_dispatch_costs_the_bill.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270209_tighten_caller_check_on_sale_functions.sql",
         "20270236_credit_bill_paid_is_replay_owned.sql"
       ]
@@ -269,12 +322,17 @@
       "md5": "e1c1dc6f49e2385122b472678f73d065",
       "file": "prod-functions/edit_supplier_payment.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "674535a5bc4e24594c24e34d7cad7e02",
       "derived_at": "2026-12-25",
       "prosrc_md5": "0f2a13c371930da7c530d179ac44da7c",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261002_a_tenant_id_argument_is_not_a_permission.sql",
+        "20261130_record_supplier_payment_functions.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "get_account_balances",
@@ -282,12 +340,16 @@
       "md5": "b6d7f8e40f9800c65457423e38906df9",
       "file": "prod-functions/get_account_balances.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "0a7fe9ebdf6217b1ffb7b7d5a5206cd2",
       "derived_at": "2026-12-25",
       "prosrc_md5": "f601e51cb19927fcc03ad6bee7fef2c3",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20270103_dashboard_balance_reads.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "get_pl_ranged",
@@ -295,13 +357,24 @@
       "md5": "334204055352d8f4f9bf6f34e2638eb8",
       "file": "prod-functions/get_pl_ranged.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141, 20270167, 20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141, 20270167, 20270205). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "the P&L's COGS reads sales.totalCogs and sales_return_items.cost_price (fault 5 analysis)",
       "previous_md5": "fdf1eb73dbbf2592f0f55717a2329afe",
       "derived_at": "2026-12-25",
       "prosrc_md5": "26524b8fd84f2de501e2a0e2f6dbfb28",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260719_void_sales_excluded_from_pl.sql",
+        "20260919_get_pl_ranged_reads_line_tables.sql",
+        "20260921_gl_and_pl_read_stored_return_cost.sql",
+        "20260923_pl_posts_cogs_in_full.sql",
+        "20260930_one_definition_of_gst.sql",
+        "20261001_a_return_reverses_the_gst_that_was_billed.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270167_void_bill_drops_its_returns.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
+      ]
     },
     {
       "name": "get_supplier_owed",
@@ -327,9 +400,15 @@
       "md5": "ecc11dc4c28da0f97287e8435986835b",
       "file": "prod-functions/gl_account_id.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "22dcdb1f61dd011f60fe677714e8a856",
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "gl_assert_journal_balanced",
@@ -338,9 +417,15 @@
       "md5": "a3f38655bdd9203267702efa3634fc72",
       "file": "prod-functions/gl_assert_journal_balanced.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "c2e9fa791e0300aecaac9c73b90a92d6",
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20261022_restore_a_shop_exactly.sql"
+      ]
     },
     {
       "name": "gl_drop_source_journal",
@@ -349,9 +434,15 @@
       "md5": "babc418d823c477200bd092e58504fd9",
       "file": "prod-functions/gl_drop_source_journal.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "68260ac4be69a5ca227097051975d7a5",
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "gl_is_credit_purchase",
@@ -360,9 +451,15 @@
       "md5": "2cb42ada6e7f7d112b40dc1c12bffa48",
       "file": "prod-functions/gl_is_credit_purchase.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "prosrc_md5": "e93dcc8fb672dd273b46e516871a5b7b",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "gl_post_client_payment_row",
@@ -371,9 +468,15 @@
       "md5": "320be101efb8809b2216a5feb2c71d8c",
       "file": "prod-functions/gl_post_client_payment_row.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "60778e092a8ca3644e46e5a5bb443ab0",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "gl_post_client_payments",
@@ -382,13 +485,21 @@
       "md5": "2772dd79bc406e34ba191787a1b62e40",
       "file": "prod-functions/gl_post_client_payments.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270132). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270132). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "ef5fabbc990c04d75e1fd1583e7326d9",
       "derived_at": "2026-12-25",
       "prosrc_md5": "42c8062cc11058fa22f1fc5c9b341738",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20261023_gl_posts_each_event_once.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270148_close_three_trigger_functions_to_public.sql"
+      ]
     },
     {
       "name": "gl_post_purchase_row",
@@ -418,13 +529,21 @@
       "md5": "4a7bafed36d0b9a4db9c8c2275284f1d",
       "file": "prod-functions/gl_post_purchases.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270165). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270108, 20270165). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "6c57ea120871375d6a41db73c38690ad",
       "derived_at": "2026-12-25",
       "prosrc_md5": "a922d652196b827404ce3c87003bef2f",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20261023_gl_posts_each_event_once.sql",
+        "20270108_purchase_posts_what_was_paid.sql",
+        "20270136_delete_purchase.sql",
+        "20270165_input_gst_receivable_account.sql"
+      ]
     },
     {
       "name": "gl_post_sale_receipt_row",
@@ -433,9 +552,15 @@
       "md5": "8af538df5fb701c4ffe188e2fd797045",
       "file": "prod-functions/gl_post_sale_receipt_row.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "c8d0da1d233c5c6a148bb733ccce6d15",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "gl_post_sale_receipts",
@@ -444,9 +569,14 @@
       "md5": "67c70bcc843f9eef7a8c9a7f96cfe40e",
       "file": "prod-functions/gl_post_sale_receipts.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "de7a86b608a9bea0f63ca8b7b4b7b8e2",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql"
+      ]
     },
     {
       "name": "gl_post_sale_row",
@@ -455,9 +585,15 @@
       "md5": "3b7543d541ad2f29e47ae1b11fc04beb",
       "file": "prod-functions/gl_post_sale_row.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "7a1e50f5fc6cde392c45486bbdbf9238",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "gl_post_sales",
@@ -466,13 +602,23 @@
       "md5": "2f859f18113f39b809f8605aab94102a",
       "file": "prod-functions/gl_post_sales.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270167). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270167). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "e0a17b3a1c331149bbda5edc6d024d96",
       "derived_at": "2026-12-25",
       "prosrc_md5": "203769a99199b4b609e041e1d9417270",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20260918_gl_post_sales_reads_sale_items.sql",
+        "20260920_gl_honours_tax_mode_none_and_voids.sql",
+        "20260922_gl_post_sales_and_returns_carry_the_date.sql",
+        "20260930_one_definition_of_gst.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20261023_gl_posts_each_event_once.sql",
+        "20270167_void_bill_drops_its_returns.sql"
+      ]
     },
     {
       "name": "gl_post_sales_returns",
@@ -481,13 +627,22 @@
       "md5": "ac0bcbfde0d207767fba557edc4721c0",
       "file": "prod-functions/gl_post_sales_returns.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270167). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270167). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "3b25842677d9be483fb4e5b8c9fe9fa9",
       "derived_at": "2026-12-25",
       "prosrc_md5": "3c3cc4f940aa5a8d60c571128fdcc893",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260918_gl_post_sales_returns_reads_table.sql",
+        "20260920_gl_honours_tax_mode_none_and_voids.sql",
+        "20260921_gl_and_pl_read_stored_return_cost.sql",
+        "20260922_gl_post_sales_and_returns_carry_the_date.sql",
+        "20260930_one_definition_of_gst.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270167_void_bill_drops_its_returns.sql"
+      ]
     },
     {
       "name": "gl_post_supplier_payment_row",
@@ -496,13 +651,18 @@
       "md5": "60632d5b020350da1d63061e5a88ae8b",
       "file": "prod-functions/gl_post_supplier_payment_row.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270111). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270111). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "69e4b015216f86553172c73d0dd7b583",
       "derived_at": "2026-12-25",
       "prosrc_md5": "d338b76f65394fcfbca191ea052dcf88",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270111_credit_note_offset_moves_no_cash.sql",
+        "20270140_close_access_holes_2_grants.sql"
+      ]
     },
     {
       "name": "gl_post_supplier_payments",
@@ -511,9 +671,14 @@
       "md5": "361e3aec778f2265b46363139e8fb571",
       "file": "prod-functions/gl_post_supplier_payments.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "prosrc_md5": "3b2b77c9b26813d33a8a77b27fb5a42a",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql"
+      ]
     },
     {
       "name": "gl_txn_date",
@@ -522,9 +687,15 @@
       "md5": "87b2c426040dd974f0583d522ef870da",
       "file": "prod-functions/gl_txn_date.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "23970dd194757f3f563c228ed773b2a8",
+      "prosrc_checked": true,
+      "covers": [
+        "20261023_gl_posts_each_event_once.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "is_global_admin",
@@ -533,13 +704,22 @@
       "md5": "a505a9d7f198a1fb77daadeb1cc52727",
       "file": "prod-functions/is_global_admin.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270212). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270212). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "3acbb6646628ad8e7aca71123f756615",
       "derived_at": "2026-12-25",
       "prosrc_md5": "7632c607931ce51b6bdbe61a33e34db5",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261006_the_functions_authorisation_is_built_on.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270147_gstr3b_outward_from_bills.sql",
+        "20270149_gst_inward_and_gstr1_from_bills.sql",
+        "20270151_owner_only_deletes.sql",
+        "20270212_off_logins_lose_access.sql",
+        "20270248_off_login_gaps.sql"
+      ]
     },
     {
       "name": "is_restoring",
@@ -548,9 +728,20 @@
       "md5": "3f9de2eeb72c30a9cd1e013c65703ad8",
       "file": "prod-functions/is_restoring.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "a02730b1a44b09cab524e4f5ccc32742",
+      "prosrc_checked": true,
+      "covers": [
+        "20261022_restore_a_shop_exactly.sql",
+        "20270151_owner_only_deletes.sql",
+        "20270152_purchase_delete_only_through_delete_purchase.sql",
+        "20270156_purchase_cancel_is_a_delete.sql",
+        "20270163_purchase_bill_total_with_gst.sql",
+        "20270165_input_gst_receivable_account.sql",
+        "20270190_sales_refund_guard.sql"
+      ]
     },
     {
       "name": "next_invoice_number",
@@ -558,8 +749,13 @@
       "md5": "3633a0b434920eeb7c6f6d4adf5b42fd",
       "file": "prod-functions/next_invoice_number.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
-      "requested": true
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
+      "requested": true,
+      "prosrc_md5": "8709bdc293ccb37123a8ddd3c3bf1955",
+      "prosrc_checked": true,
+      "covers": [
+        "20270202_record_numbering_and_row_trigger_functions.sql"
+      ]
     },
     {
       "name": "offset_supplier_credit_note",
@@ -567,12 +763,17 @@
       "md5": "d09d5cf8c3ef492e5f61b7a3e8ce6150",
       "file": "prod-functions/offset_supplier_credit_note.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "82ce669b2dd033ebba5776bc453f6d6b",
       "derived_at": "2026-12-25",
       "prosrc_md5": "06c85b20e64bac6180762c2a5b824346",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260802_offset_supplier_credit_note.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270141_close_access_holes_2_shop_check.sql"
+      ]
     },
     {
       "name": "post_client_payment_to_ledger",
@@ -580,13 +781,18 @@
       "md5": "ee0caecffff8b51e44339f20624dce58",
       "file": "prod-functions/post_client_payment_to_ledger.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270109). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270109). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "trigger on client_payments; posts the cash/bank entry for payments process_sale writes on credit bills",
       "previous_md5": "8faa15b7aa2ba6b377baeca3c2921e2e",
       "derived_at": "2026-12-25",
       "prosrc_md5": "d72bcb39b45b21ebac141231eb20c568",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270109_ledger_accounts_provisioned_once.sql"
+      ]
     },
     {
       "name": "post_purchase_to_ledger",
@@ -605,6 +811,7 @@
       "covers": [
         "20260817_post_purchase_to_ledger.sql",
         "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
         "20270108_purchase_posts_what_was_paid.sql",
         "20270110_purchase_ledger_provisions_account.sql",
         "20270136_delete_purchase.sql"
@@ -616,12 +823,20 @@
       "md5": "511594f4924e1366dbd995eef2b67d1d",
       "file": "prod-functions/post_sale_to_ledger.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270109, 20270132). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270109, 20270132). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "ac0680581abb8c946171ea48e5daff62",
       "derived_at": "2026-12-25",
       "prosrc_md5": "2acd0a87be6f2736d30238f4ff0708ca",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270109_ledger_accounts_provisioned_once.sql",
+        "20270132_collections_are_receipts.sql",
+        "20270140_close_access_holes_2_grants.sql",
+        "20270148_close_three_trigger_functions_to_public.sql"
+      ]
     },
     {
       "name": "post_supplier_payment_to_ledger",
@@ -638,6 +853,7 @@
       "prosrc_checked": true,
       "covers": [
         "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
         "20270109_ledger_accounts_provisioned_once.sql",
         "20270111_credit_note_offset_moves_no_cash.sql"
       ]
@@ -707,6 +923,7 @@
       "covers": [
         "20260418_flow_atomic_rpcs.sql",
         "20260418_process_sale_credit_case.sql",
+        "20260419_drop_process_sale_old_overload.sql",
         "20260419_process_sale_tenant_override.sql",
         "20260420_product_batches_fifo.sql",
         "20260425_sale_type_route.sql",
@@ -714,6 +931,7 @@
         "20260926_credit_limit_is_enforced.sql",
         "20260927_writers_own_the_sale_lines.sql",
         "20261005_the_remaining_tenant_guards.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20261013_stop_sale_on_negative_stock.sql",
         "20261126_sales_sold_at.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
@@ -747,6 +965,7 @@
         "20260730_sales_return_reverses_original_cost.sql",
         "20260928_writers_own_the_return_lines.sql",
         "20261005_the_remaining_tenant_guards.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20270102_return_credit_in_client_balance.sql",
         "20270117_return_cost_taken_off_once.sql",
         "20270141_close_access_holes_2_shop_check.sql",
@@ -757,7 +976,8 @@
         "20270193_return_before_dispatch.sql",
         "20270194_return_restocks_bill_location.sql",
         "20270196_return_undo_retires_batch.sql",
-        "20270198_return_goes_back_on_the_van.sql"
+        "20270198_return_goes_back_on_the_van.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -767,9 +987,15 @@
       "md5": "9700bf64626aeb0cbb9b476dbc0cdeb3",
       "file": "prod-functions/purchases_assign_bill_id.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "prosrc_md5": "6010e3939d567e2959c1b59d456f10c4",
+      "prosrc_checked": true,
+      "covers": [
+        "20261022_restore_a_shop_exactly.sql",
+        "20270202_record_numbering_and_row_trigger_functions.sql"
+      ]
     },
     {
       "name": "recompute_product_cost",
@@ -777,9 +1003,17 @@
       "md5": "53abaabb5019d66ba24ef528b704c147",
       "file": "prod-functions/recompute_product_cost.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
-      "md5_confirmed_by_director": true
+      "md5_confirmed_by_director": true,
+      "prosrc_md5": "a821ae3c18ac21848e09122a31e2deac",
+      "prosrc_checked": true,
+      "covers": [
+        "20260420_product_batches_fifo.sql",
+        "20261019_cost_price_tracks_the_stock_on_hand.sql",
+        "20270136_delete_purchase.sql",
+        "20270163_purchase_bill_total_with_gst.sql"
+      ]
     },
     {
       "name": "reconcile_purchase_money",
@@ -823,8 +1057,13 @@
       "md5": "0de68f93ea2a9d91f60c26d32c09c32c",
       "file": "prod-functions/restore_fifo.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
-      "requested": true
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
+      "requested": true,
+      "prosrc_md5": "fe22753d46710c15fadeaeaaf7f487a3",
+      "prosrc_checked": true,
+      "covers": [
+        "20260420_product_batches_fifo.sql"
+      ]
     },
     {
       "name": "reverse_sales_return",
@@ -851,7 +1090,8 @@
         "20270161_void_restores_only_unreturned.sql",
         "20270189_return_with_refund.sql",
         "20270194_return_restocks_bill_location.sql",
-        "20270196_return_undo_retires_batch.sql"
+        "20270196_return_undo_retires_batch.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -861,13 +1101,21 @@
       "md5": "d496c3cc42c39686d08263f74cb52952",
       "file": "prod-functions/sale_gst_amount.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270170, 20270171). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270170, 20270171). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "4c8dd294691f43de04ceab459c09e036",
       "derived_at": "2026-12-25",
       "prosrc_md5": "35cd3349ac3f608abdb2400120211f82",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260930_one_definition_of_gst.sql",
+        "20270147_gstr3b_outward_from_bills.sql",
+        "20270149_gst_inward_and_gstr1_from_bills.sql",
+        "20270170_gst_after_order_discount.sql",
+        "20270171_gst_discount_followups.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
     },
     {
       "name": "sales_return_gst_amount",
@@ -876,13 +1124,38 @@
       "md5": "4f74e3d358a990b6ef3de5f2fe0b6157",
       "file": "prod-functions/sales_return_gst_amount.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270171). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270171). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "previous_md5": "32016cffb7d297e949f10d3b30c6bf28",
       "derived_at": "2026-12-25",
       "prosrc_md5": "524430bfa7240f22b4d47e750ab23cf7",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260930_one_definition_of_gst.sql",
+        "20261001_a_return_reverses_the_gst_that_was_billed.sql",
+        "20270147_gstr3b_outward_from_bills.sql",
+        "20270149_gst_inward_and_gstr1_from_bills.sql",
+        "20270171_gst_discount_followups.sql",
+        "20270204_helpers_need_sign_in.sql"
+      ]
+    },
+    {
+      "name": "sales_return_refund_total",
+      "args": "p_return_id text, p_tenant_id uuid, p_sale_id text, p_client_total numeric",
+      "md5": "aca729da0c6b8967534aa4e191497ccb",
+      "file": "prod-functions/sales_return_refund_total.sql",
+      "captured_at": "2026-12-25",
+      "derived_at": "2026-12-25",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270171, 20270294). Body compared with production: read on production by the Director, 25 Dec 2026, after 20270294 (md5 of the body).",
+      "requested": false,
+      "added_because": "process_sales_return calls it to work out what a return gives back",
+      "prosrc_md5": "5ac5a7ff71c1c0bc08745cdc5f1d6132",
+      "prosrc_checked": true,
+      "covers": [
+        "20270171_gst_discount_followups.sql",
+        "20270294_no_gst_return_discount.sql"
+      ]
     },
     {
       "name": "set_updated_at",
@@ -891,9 +1164,16 @@
       "md5": "1bf17ec634322caf57a53f691695eab6",
       "file": "prod-functions/set_updated_at.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "301a884953d37769916294bb60562e05",
+      "prosrc_checked": true,
+      "covers": [
+        "20260521_phase0_sync_readiness.sql",
+        "20260908_appointments_updated_at_and_status_check.sql",
+        "20270122_cash_book_follows.sql"
+      ]
     },
     {
       "name": "settle_client_payment",
@@ -909,6 +1189,7 @@
       "requested": true,
       "covers": [
         "20260722_guard_client_facing_definer_rpcs.sql",
+        "20261012_a_replayed_sale_is_not_a_second_sale.sql",
         "20261116_settle_client_payment_refuses_credit_method.sql",
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20261128_b_settle_client_payment_matches_shop_id.sql",
@@ -923,12 +1204,18 @@
       "md5": "84526fe484e9c6a6c7cf2a8fae3c4ff0",
       "file": "prod-functions/settle_purchase_payment.sql",
       "captured_at": "2026-12-06",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": true,
       "previous_md5": "22a96c9ffb8d9697f6ed7f8feefd0e42",
       "derived_at": "2026-12-25",
       "prosrc_md5": "bc054ec9f6a3f0c75a033aab2bf3e4f5",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260605_purchase_payment_allocation.sql",
+        "20261005_the_remaining_tenant_guards.sql",
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270209_tighten_caller_check_on_sale_functions.sql"
+      ]
     },
     {
       "name": "settle_sale_payment",
@@ -959,7 +1246,7 @@
       "md5": "6291d6fdfc05467db77382e8571cbf10",
       "file": "prod-functions/settle_supplier_payment.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270141). Body compared with production through 'prosrc_md5_unredacted'; the whole differs because of the redaction, so prosrc_checked stays false.",
       "requested": true,
       "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
       "redacted": "Two comments in production name a supplier and an amount; they are replaced in this copy by '[... redacted in this copy]', so 'md5' and 'prosrc_md5' are this file's and not production's. 'prosrc_md5_unredacted' is what 20270141 checked its result against. Production has that md5 (read on production by the Director, 25 Dec 2026 (md5 of the body)).",
@@ -976,9 +1263,14 @@
       "md5": "e6dbb9d6ac912337a7cbf8e16cd108af",
       "file": "prod-functions/shop_address_tidy.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "d412495884b4833c5d347dedc0a2cb10",
+      "prosrc_checked": true,
+      "covers": [
+        "20261206_shop_address_parts.sql"
+      ]
     },
     {
       "name": "skip_stock_rows_for_services",
@@ -986,9 +1278,15 @@
       "md5": "02d404fff36f68299de9aa845eda61bd",
       "file": "prod-functions/skip_stock_rows_for_services.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "trigger on inventory_balances and movement_log; drops stock rows for SERVICE products"
+      "added_because": "trigger on inventory_balances and movement_log; drops stock rows for SERVICE products",
+      "prosrc_md5": "cfc2cfcae240e2498aa666562620c8f2",
+      "prosrc_checked": true,
+      "covers": [
+        "20260909_services_leave_no_stock_trace.sql",
+        "20261022_restore_a_shop_exactly.sql"
+      ]
     },
     {
       "name": "soft_delete_row",
@@ -997,27 +1295,37 @@
       "md5": "911869cb9ff8ca4a238ff009322d2b9a",
       "file": "prod-functions/soft_delete_row.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270205). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270205). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
       "previous_md5": "181233cab42306902b351b682a288c9e",
       "derived_at": "2026-12-25",
       "prosrc_md5": "7c79b90833e84ad81ee87a88ebdc184e",
-      "prosrc_checked": false
+      "prosrc_checked": true,
+      "covers": [
+        "20260610_enforce_soft_delete.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270151_owner_only_deletes.sql",
+        "20270152_purchase_delete_only_through_delete_purchase.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
+      ]
     },
     {
       "name": "sync_product_stock_sum",
       "args": "",
-      "md5": "479767eb4fb0b5e53f8be410a049f072",
+      "md5": "7e7cd735d2ff1c2beb0fa180510b459e",
       "file": "prod-functions/sync_product_stock_sum.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
       "requested": true,
       "prosrc_md5": "1a73bf03177fb50a1bce4f0ba2320716",
       "prosrc_checked": true,
       "covers": [
-        "20260416_stock01_single_source.sql"
-      ]
+        "20260416_stock01_single_source.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
+      ],
+      "previous_md5": "479767eb4fb0b5e53f8be410a049f072"
     },
     {
       "name": "sync_record_delete",
@@ -1026,9 +1334,15 @@
       "md5": "7fceca6b461e8234e7d913de594b8b1d",
       "file": "prod-functions/sync_record_delete.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "c731f89704d8b1431f36008f7fed55c1",
+      "prosrc_checked": true,
+      "covers": [
+        "20261202_phone_resume_sync.sql",
+        "20270122_cash_book_follows.sql"
+      ]
     },
     {
       "name": "tg_auto_enqueue_irn",
@@ -1037,9 +1351,15 @@
       "md5": "9f7a1977f81693a6a8a391bc1b00995d",
       "file": "prod-functions/tg_auto_enqueue_irn.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "2a5a21bffa09be0c043f426e14846121",
+      "prosrc_checked": true,
+      "covers": [
+        "20261022_restore_a_shop_exactly.sql",
+        "20270200_record_e_invoice_irn_functions.sql"
+      ]
     },
     {
       "name": "tg_product_batches_classify",
@@ -1053,7 +1373,8 @@
       "prosrc_md5": "74c35436ad603391405f7508fda78d3a",
       "prosrc_checked": true,
       "covers": [
-        "20260727_batch_origin_and_cost_basis.sql"
+        "20260727_batch_origin_and_cost_basis.sql",
+        "20261022_restore_a_shop_exactly.sql"
       ]
     },
     {
@@ -1069,7 +1390,8 @@
       "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
       "prosrc_checked": true,
       "covers": [
-        "20260728_batch_insert_logs_movement.sql"
+        "20260728_batch_insert_logs_movement.sql",
+        "20261022_restore_a_shop_exactly.sql"
       ]
     },
     {
@@ -1079,9 +1401,15 @@
       "md5": "e1673dce7ac998d81624569a676d1fd9",
       "file": "prod-functions/tg_sales_snapshot_customer_info.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only",
+      "source": "pg_get_functiondef on production, read-only. Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "requested": false,
-      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
+      "prosrc_md5": "fb339d749771b31103d664d2f02b9f22",
+      "prosrc_checked": true,
+      "covers": [
+        "20261022_restore_a_shop_exactly.sql",
+        "20270202_record_numbering_and_row_trigger_functions.sql"
+      ]
     },
     {
       "name": "unvoid_sale",
@@ -1105,7 +1433,8 @@
         "20270141_close_access_holes_2_shop_check.sql",
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270161_void_restores_only_unreturned.sql",
-        "20270192_dispatch_costs_the_bill.sql"
+        "20270192_dispatch_costs_the_bill.sql",
+        "20270205_definer_functions_fixed_search_path.sql"
       ]
     },
     {
@@ -1194,11 +1523,15 @@
       "file": "prod-functions/purchase_paid_at_counter.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "prosrc_md5": "499dceb3410fc03a48456b727d23e348",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by post_purchase_to_ledger, gl_post_purchase_row and gl_post_purchases"
+      "added_because": "called by post_purchase_to_ledger, gl_post_purchase_row and gl_post_purchases",
+      "covers": [
+        "20270108_purchase_posts_what_was_paid.sql",
+        "20270136_delete_purchase.sql"
+      ]
     },
     {
       "name": "ledger_account_provision",
@@ -1224,11 +1557,14 @@
       "file": "prod-functions/purchase_line_input_gst.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270163). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270163). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "prosrc_md5": "64797cef7c24bb44e34d2dfe18bd1cbf",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by gl_post_purchase_row"
+      "added_because": "called by gl_post_purchase_row",
+      "covers": [
+        "20270163_purchase_bill_total_with_gst.sql"
+      ]
     },
     {
       "name": "gl_input_gst_account",
@@ -1237,11 +1573,14 @@
       "file": "prod-functions/gl_input_gst_account.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270165). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270165). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "prosrc_md5": "834b4f7113a3627e03018176143e62e4",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by gl_post_purchase_row"
+      "added_because": "called by gl_post_purchase_row",
+      "covers": [
+        "20270165_input_gst_receivable_account.sql"
+      ]
     },
     {
       "name": "gl_post_sales_return_row",
@@ -1250,11 +1589,14 @@
       "file": "prod-functions/gl_post_sales_return_row.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270167). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270167). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "prosrc_md5": "5b2c26ccc7b522bf19261c77636f2009",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by gl_post_sales and gl_post_sales_returns"
+      "added_because": "called by gl_post_sales and gl_post_sales_returns",
+      "covers": [
+        "20270167_void_bill_drops_its_returns.sql"
+      ]
     },
     {
       "name": "sale_void_for_books",
@@ -1263,11 +1605,14 @@
       "file": "prod-functions/sale_void_for_books.sql",
       "captured_at": "2026-12-25",
       "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270167). NOT YET COMPARED WITH PRODUCTION.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270167). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
       "prosrc_md5": "05fedddb9de0cbb7877fb39f9dacd215",
-      "prosrc_checked": false,
+      "prosrc_checked": true,
       "requested": false,
-      "added_because": "called by get_pl_ranged and gl_post_sales_return_row"
+      "added_because": "called by get_pl_ranged and gl_post_sales_return_row",
+      "covers": [
+        "20270167_void_bill_drops_its_returns.sql"
+      ]
     },
     {
       "name": "reconcile_vehicle_route",
@@ -1285,6 +1630,7 @@
         "20260426_dispatch_reconcile_rpcs.sql",
         "20261005_the_remaining_tenant_guards.sql",
         "20270141_close_access_holes_2_shop_check.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270218_route_reconcile_once.sql",
         "20270221_route_reconcile_cancelled_and_item.sql"
       ]
@@ -1308,6 +1654,7 @@
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270192_dispatch_costs_the_bill.sql",
         "20270195_dispatch_blocks_negative_stock.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
         "20270261_first_sales_at_once.sql"
       ]
     },

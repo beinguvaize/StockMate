@@ -5,14 +5,17 @@ use crate::clock::Stamp;
 use crate::store::{SendState, SqlStore};
 use rusqlite::{params, Connection};
 
-/// Rows that wait with a refused one and are not sent: a void or a return of a refused bill, and
-/// whatever stands on a bill whose customer was refused (`o` is the outbox row).
+/// Rows that wait with a refused one and are not sent: a void or a return of a refused bill, whatever
+/// stands on a bill whose customer was refused, and a return in a shift whose opening was refused: it
+/// names the shift, and the server may look for it (`o` is the outbox row).
 pub const HELD: &str = "(
     (o.kind IN ('void','return') AND EXISTS (SELECT 1 FROM outbox s WHERE s.op_id = o.ref_id AND s.kind = 'sale' AND s.state = 'refused'))
  OR (o.kind IN ('sale','void','return') AND EXISTS (SELECT 1 FROM bills b JOIN customers c ON c.id = b.customer_id
                                   JOIN outbox k ON k.op_id = c.uid AND k.kind = 'customer'
                                   JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale'
-                                 WHERE b.id = o.ref_id AND k.state = 'refused' AND s.state <> 'sent')))";
+                                 WHERE b.id = o.ref_id AND k.state = 'refused' AND s.state <> 'sent'))
+ OR (o.kind = 'return' AND EXISTS (SELECT 1 FROM returns r JOIN outbox k ON k.ref_id = r.shift_id AND k.kind = 'shift_open'
+                                    WHERE r.id = o.op_id AND k.state = 'refused')))";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SendTab {
@@ -116,6 +119,8 @@ pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, l
                      WHEN o.kind = 'sale' THEN (SELECT COUNT(*) FROM outbox w WHERE w.ref_id = o.op_id AND w.kind IN ('void','return') AND w.state IN ('waiting','unconfirmed'))
                      WHEN o.kind = 'customer' THEN (SELECT COUNT(*) FROM outbox w JOIN bills wb ON wb.id = w.ref_id
                                                      WHERE wb.customer_id = nc.id AND w.kind IN ('sale','void','return') AND w.state IN ('waiting','unconfirmed'))
+                     WHEN o.kind = 'shift_open' THEN (SELECT COUNT(*) FROM outbox w JOIN returns wr ON wr.id = w.op_id
+                                                       WHERE wr.shift_id = o.ref_id AND w.kind = 'return' AND w.state IN ('waiting','unconfirmed'))
                      ELSE 0 END,
                 o.code, o.last_error
            FROM outbox o

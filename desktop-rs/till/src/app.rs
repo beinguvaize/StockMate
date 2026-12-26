@@ -8,14 +8,14 @@
 use crate::autobackup::Plan;
 use crate::backup::BackupFail;
 use crate::backups::BackupView;
-use crate::bill::{accepts_qty_typing, format_qty, parse_qty, refund_share, Bill, Line, MILLI, TaxMode};
+use crate::bill::{accepts_qty_typing, format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
 use crate::secure::OpenFail;
 use crate::printer::{Mode, Pin, Settings as PrintSettings, Target};
 use crate::receipt::Paper;
 use crate::spool::{Spool, Status as PrintStatus};
-use crate::store::{first_refund, left_to_return, over_limit, refund_shut, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, Shut, StoreError, TillStore};
+use crate::store::{first_refund, left_to_return, over_limit, refund_shut, Cashier, Elsewhere, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, Shut, StoreError, TillStore};
 use std::rc::Rc;
 
 #[path = "people.rs"]
@@ -108,6 +108,8 @@ pub enum PayResult {
     Change { change: i64, gave: i64 },
     /// Less than what is left: Enter keeps `take` as a split, `after` is still to take.
     Part { take: i64, after: i64 },
+    /// The discount is the whole bill: Enter saves it with no payment.
+    Nothing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,8 @@ pub enum Dialog {
     ChangePin = 16,
     /// The bill on screen is priced in another GST way than the shop's: see `look_at_gst`.
     NewGst = 17,
+    /// A saved bill's receipt on the screen (Space in F9). Only to look at.
+    Receipt = 18,
 }
 
 /// Message codes. The .slint side owns the (translated) wording.
@@ -261,11 +265,21 @@ pub enum Msg {
     OwnersDrive = 92,
     RefundFromTheWebApp = 97,
     RefundNotYet = 98,
-    /// The discount takes the whole bill, or by half a paisa more: see `open_pay`.
-    NothingToPay = 99,
+    /// The discount is half a paisa more than the goods: see `open_pay`.
+    BelowZero = 99,
     /// The shop's GST way has changed, and no bill is open.
     GstChanged = 100,
     CancelAgain = 101,
+    /// The server has not said yet what came back elsewhere.
+    AskingShop = 102,
+    /// The bill was edited on the web: it is not the one of this PC there.
+    BillEdited = 103,
+    /// The bill was voided on the web or on another till.
+    VoidedElsewhere = 104,
+    /// A bill without a customer was given one on the web: cash here would be a second refund.
+    NamedElsewhere = 105,
+    /// A bill is on this PC without its lines. arg = its number.
+    ItemsUnreadable = 106,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -521,6 +535,7 @@ pub struct NetView {
     pub stopped: String,
     /// When it tries again by itself. None: nothing failed.
     pub next_try: Option<std::time::Instant>,
+    pub returned: Option<crate::returned::Returned>,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -635,8 +650,23 @@ pub struct Till {
     /// that changes with it.
     pub r_slip: Option<crate::raster::Bitmap>,
     pub r_slip_seq: u64,
+    /// The receipt of the bill looked at from F9 (its picture shares the counter above),
+    /// and how far Up and Down have moved it.
+    pub b_slip: Option<crate::raster::Bitmap>,
+    pub b_slip_step: i32,
+    /// When the last key came at the list of bills or at a receipt (`key_time`).
+    b_key: Option<std::time::Duration>,
+    /// A space closed the receipt: what follows it at a scanner's speed is the rest of a code.
+    b_rest: bool,
     /// The drawer was told to open when the return was saved.
     pub r_kicked: bool,
+    /// What the bill's customer owed when the return was started (the server's last word on it).
+    pub r_owed: i64,
+    /// The bill to ask the server about, for the UI to hand on, and until when an answer is waited for.
+    pub to_ask: Option<String>,
+    r_ask: Option<std::time::Instant>,
+    /// What came back on this bill elsewhere, by the server's product id.
+    r_others: Elsewhere,
     ts: Option<crate::raster::Typesetter>,
 
     // device and connection demo states (F11 / Shift+F11, demo keys only)
@@ -819,7 +849,15 @@ impl Till {
             r_method: Method::Cash,
             r_slip: None,
             r_slip_seq: 0,
+            b_slip: None,
+            b_slip_step: 0,
+            b_key: None,
+            b_rest: false,
             r_kicked: false,
+            r_owed: 0,
+            to_ask: None,
+            r_ask: None,
+            r_others: Elsewhere::default(),
             ts: None,
             demo_keys: cfg!(debug_assertions),
             sync_demo: SyncDemo::Synced,
@@ -1206,6 +1244,7 @@ impl Till {
         self.follow_sign_in(seen);
         self.follow_setup();
         self.look_at_gst();
+        self.look_at_returned();
     }
 
     /// The setup asks for a password that nobody can check: the network thread did not start.
@@ -1293,6 +1332,18 @@ impl Till {
         // A toast goes away on the next key (it also times out after 4 s).
         let had_toast = self.toast.is_some();
         self.hide_toast();
+        // only to look at: before every other key, so that none prints, saves or sends
+        if matches!(self.dialog, Dialog::Bills | Dialog::Receipt) && self.screen == Screen::Billing {
+            let burst = self.same_burst();
+            if self.dialog == Dialog::Receipt {
+                self.key_receipt(k, burst);
+                return true;
+            }
+            self.b_rest &= burst;
+            if self.b_rest {
+                return true;
+            }
+        }
         // Demo keys (debug builds, --demo-keys, --shots only), anywhere.
         if k == Key::F(11) && self.demo_keys {
             if m.shift {
@@ -1435,6 +1486,7 @@ impl Till {
                     true
                 }
                 Dialog::About => true, // has had its keys above
+                Dialog::Receipt => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true
@@ -2209,10 +2261,9 @@ impl Till {
             self.show_toast(Toast::Msg(m, a));
             return;
         }
-        // Said here: the payment panel has nothing to take, and Enter in it would do nothing. A total below
-        // zero (0.3 x 10.05 with 3.02 off) is refused by the server, with the goods gone.
-        if self.bill.totals().total <= 0 {
-            self.show_toast(Toast::Msg(Msg::NothingToPay, String::new()));
+        // A total below zero (0.3 x 10.05 with 3.02 off) is refused by the server, with the goods gone.
+        if self.bill.totals().total < 0 {
+            self.show_toast(Toast::Msg(Msg::BelowZero, String::new()));
             return;
         }
         self.p_method = Method::Cash;
@@ -2221,6 +2272,11 @@ impl Till {
         self.p_splits.clear();
         self.dialog = Dialog::Pay;
         self.clear_msg();
+    }
+
+    /// A free bill: the goods go, no money comes. The panel only asks for Enter.
+    pub fn p_nothing(&self) -> bool {
+        self.bill.totals().total == 0
     }
 
     /// Amount still owed before the row being typed.
@@ -2247,7 +2303,9 @@ impl Till {
     /// payment (Enter keeps it as a split and asks for the rest), or nothing due.
     pub fn p_result(&self) -> PayResult {
         let (take, change, after) = self.p_current();
-        if self.p_method == Method::Cash && change > 0 {
+        if self.p_nothing() {
+            PayResult::Nothing
+        } else if self.p_method == Method::Cash && change > 0 {
             PayResult::Change { change, gave: take + change }
         } else if take > 0 && after > 0 {
             PayResult::Part { take, after }
@@ -2273,6 +2331,9 @@ impl Till {
     }
 
     fn select_method(&mut self, m: Method) {
+        if self.p_nothing() {
+            return;
+        }
         if m == Method::Credit && self.bill.customer_id.is_none() {
             self.set_msg(Msg::CreditNeedsCustomer, "");
             return;
@@ -2297,6 +2358,9 @@ impl Till {
     }
 
     fn key_pay(&mut self, k: Key, m: Mods) {
+        if self.p_nothing() && !matches!(k, Key::Esc | Key::Enter) {
+            return;
+        }
         if m.alt {
             if let Key::Char(ref c) = k {
                 if let Some(d @ 1..=4) = digit(c) {
@@ -2332,6 +2396,9 @@ impl Till {
     }
 
     pub fn pay_chip(&mut self, amount: i64) {
+        if self.p_nothing() {
+            return;
+        }
         self.p_input = self.cur.plain(amount);
         self.p_fresh = true;
         self.clear_msg();
@@ -2347,7 +2414,8 @@ impl Till {
             self.set_msg(Msg::MoreThanLeft, self.cur.format(self.p_left_before()));
             return;
         }
-        if take <= 0 {
+        let nothing = self.p_nothing();
+        if take <= 0 && !nothing {
             return;
         }
         if after > 0 {
@@ -2360,7 +2428,9 @@ impl Till {
             return;
         }
         let mut payments = self.p_splits.clone();
-        payments.push((self.p_method, take));
+        if !nothing {
+            payments.push((self.p_method, take));
+        }
         let at = self.clock.now();
         // Save first: nothing is shown as saved (and nothing will print) until the bill,
         // its number and its waiting-list row are on this PC's disk.
@@ -2693,6 +2763,10 @@ impl Till {
 
     /// Mouse clicks on things that are not keys (rows, chips, tiles).
     pub fn pick(&mut self, what: &str, i: usize) {
+        // a receipt is only looked at: nothing under it is picked
+        if self.dialog == Dialog::Receipt {
+            return;
+        }
         if self.screen == Screen::Blocked {
             return;
         }
@@ -2874,6 +2948,7 @@ impl Till {
             Key::Down if self.b_cur + 1 < n => self.b_cur += 1,
             Key::Enter => self.open_return(),
             Key::Delete => self.open_void(),
+            Key::Char(ref c) if c == " " && !m.ctrl && !m.alt => self.open_receipt(),
             Key::Backspace => {
                 if self.b_query.pop().is_some() {
                     self.b_cur = 0;
@@ -2898,6 +2973,52 @@ impl Till {
         if self.dialog == Dialog::Bills {
             self.note_bill_cur();
         }
+    }
+
+    /// Space: the bill's receipt as a picture, from what this PC saved. Nothing is printed.
+    fn open_receipt(&mut self) {
+        let Some((id, number)) = self.b_rows.get(self.b_cur).map(|b| (b.id.clone(), b.number.clone())) else { return };
+        let Some(r) = self.store.bill_receipt(&id) else {
+            self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number));
+            return;
+        };
+        if items_missing(&r) {
+            self.show_toast(Toast::Msg(Msg::ItemsUnreadable, number));
+            return;
+        }
+        self.b_slip = Some(self.picture(&r));
+        self.r_slip_seq = next_picture();
+        self.b_slip_step = 0;
+        self.dialog = Dialog::Receipt;
+        self.clear_msg();
+    }
+
+    /// Did this key follow the one before it as fast as a scanner sends them? Only the real till knows.
+    fn same_burst(&mut self) -> bool {
+        let now = self.key_time.as_ref().map(|t| t());
+        let before = std::mem::replace(&mut self.b_key, now);
+        now.zip(before).is_some_and(|(n, b)| n.saturating_sub(b) < people::RUN)
+    }
+
+    /// `burst`: the key is part of a scanned code, and a space in it closes nothing.
+    fn key_receipt(&mut self, k: Key, burst: bool) {
+        match k {
+            Key::Up => self.b_slip_step -= 1,
+            Key::Down => self.b_slip_step += 1,
+            Key::Esc => self.close_receipt(),
+            Key::Char(ref c) if c == " " && !burst => {
+                self.close_receipt();
+                self.b_rest = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn close_receipt(&mut self) {
+        self.b_slip = None;
+        self.back_to_bills();
+        self.clear_msg();
+        self.note_bill_cur();
     }
 
     fn open_void(&mut self) {
@@ -3001,6 +3122,11 @@ impl Till {
 
     // ------------------------------------------------------------------ return mode
 
+    /// Why nothing is paid for this bill, as far as this PC's copy of the shop's bills knows.
+    fn changed_in_copy(&self, bill_id: &str) -> Option<Msg> {
+        changed(&crate::returned::in_copy(self.store.file()?, bill_id))
+    }
+
     /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
     fn open_return(&mut self) {
         let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
@@ -3009,6 +3135,10 @@ impl Till {
         }
         if b.voided {
             self.set_msg(Msg::BillIsVoid, "");
+            return;
+        }
+        if let Some(why) = self.changed_in_copy(&b.id) {
+            self.set_msg(why, "");
             return;
         }
         let n = b.bill.lines.len();
@@ -3025,9 +3155,50 @@ impl Till {
         self.r_cur = left.iter().position(|l| *l > 0).unwrap_or(0);
         self.r_fresh = true;
         self.r_method = first_refund(b.bill.customer_id.is_some());
+        self.r_owed = b.bill.customer_id.and_then(|id| self.store.customer(id)).map_or(0, |c| c.owes.max(0));
+        self.r_others = Elsewhere::default();
+        self.r_ask = None;
+        if self.net.as_ref().is_some_and(|n| n.online && n.linked && n.phase == crate::sync::Phase::Linked) {
+            self.to_ask = Some(b.id.clone());
+            self.r_ask = Some(std::time::Instant::now() + crate::returned::WAIT);
+            self.net.iter_mut().for_each(|n| n.returned = None);
+        }
         self.r_bill = Some(b);
         self.dialog = Dialog::Return;
         self.clear_msg();
+    }
+
+    /// The server has said what came back elsewhere on the bill that is being returned.
+    fn look_at_returned(&mut self) {
+        // not handed on yet: what is there answers an earlier question
+        if self.r_ask.is_none() || self.to_ask.is_some() || !matches!(self.dialog, Dialog::Return | Dialog::ReturnConfirm) {
+            return;
+        }
+        let Some(a) = self.net.as_ref().and_then(|n| n.returned.clone()) else { return };
+        let Some(b) = self.r_bill.clone().filter(|b| b.id == a.bill_id) else { return };
+        self.r_ask = None;
+        if self.msg.0 == Msg::AskingShop {
+            self.clear_msg();
+        }
+        self.r_others = a.others.unwrap_or_default();
+        self.read_returned(&b);
+        if let Some((i, _)) = self.r_over() {
+            // asked for already, or typed: the red line says it, and nothing has been paid yet
+            (self.r_cur, self.r_fresh) = (i, true);
+            self.dialog = Dialog::Return;
+        }
+        if let Some(why) = changed(&self.r_others) {
+            self.dialog = Dialog::Return;
+            self.set_msg(why, "");
+        } else if self.r_left().iter().all(|l| *l == 0) {
+            self.set_msg(Msg::AllReturned, "");
+        }
+    }
+
+    /// What is back already: this PC's returns and those it was told of.
+    fn read_returned(&mut self, b: &SavedBill) {
+        self.r_before = self.store.returned_with(&b.id, &self.r_others.goods);
+        self.r_before.resize(b.bill.lines.len(), 0);
     }
 
     /// Typed return quantity per line (thousandths; 0 where blank or not valid).
@@ -3055,24 +3226,27 @@ impl Till {
     /// asking for more than is left: nothing is paid for it).
     pub fn r_refunds(&self) -> Vec<i64> {
         let Some(b) = &self.r_bill else { return vec![] };
-        let nets = b.bill.line_nets();
-        let want = self.r_values();
-        let left = self.r_left();
-        b.bill
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, l)| if want[i] > left[i] { 0 } else { refund_share(nets[i], l.qty, self.r_before[i], want[i]) })
-            .collect()
+        let want: Vec<i64> = self.r_values().iter().zip(self.r_left()).map(|(want, left)| if *want > left { 0 } else { *want }).collect();
+        self.store.refund_of(b, &want, &self.r_others)
     }
 
     pub fn r_total(&self) -> i64 {
         self.r_refunds().iter().sum()
     }
 
+    /// The refund on the customer's account: (off what they owe, kept as credit).
+    pub fn r_account(&self) -> (i64, i64) {
+        let given = match (&self.dialog, &self.last_return) {
+            (Dialog::ReturnDone, Some(r)) => r.amount,
+            _ => self.r_total(),
+        };
+        let off = given.min(self.r_owed);
+        (off, given - off)
+    }
+
     /// Pay out is allowed: something typed, every line within what is left.
     pub fn r_can_pay(&self) -> bool {
-        self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
+        changed(&self.r_others).is_none() && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
     }
 
     /// The drawer opens when this return is saved (cash out, a printer with the drawer).
@@ -3189,6 +3363,10 @@ impl Till {
     /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
     fn ask_pay_out(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
+        if let Some(why) = changed(&self.r_others) {
+            self.set_msg(why, "");
+            return;
+        }
         for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
             if !s.is_empty() && parse_qty(s, l.loose).is_none() {
                 self.r_cur = i;
@@ -3204,6 +3382,10 @@ impl Till {
         }
         if !self.r_can_pay() {
             self.set_msg(Msg::NothingToReturn, "");
+            return;
+        }
+        if self.r_ask.is_some_and(|until| std::time::Instant::now() < until) {
+            self.set_msg(Msg::AskingShop, "");
             return;
         }
         self.clear_msg();
@@ -3228,9 +3410,15 @@ impl Till {
         if self.stopped_taken_out() {
             return;
         }
+        // the copy may have heard of it since the page was opened
+        if let Some(why) = changed(&self.r_others).or_else(|| self.changed_in_copy(&b.id)) {
+            self.dialog = Dialog::Return;
+            self.set_msg(why, "");
+            return;
+        }
         let now = self.clock.now();
         let qty = self.r_values();
-        match self.store.save_return(now, &b.id, &qty, self.r_method) {
+        match self.store.save_return_with(now, &b.id, &qty, self.r_method, &self.r_others) {
             Ok(r) => {
                 // the drawer opens on the pay-out key, like a cash sale; the slip prints
                 // only when asked (Ctrl P)
@@ -3239,15 +3427,14 @@ impl Till {
                     self.spool.kick();
                 }
                 self.r_slip = self.slip_picture(&r.id);
-                self.r_slip_seq += 1;
+                self.r_slip_seq = next_picture();
                 self.last_return = Some(r);
                 self.dialog = Dialog::ReturnDone;
                 self.clear_msg();
             }
             Err(StoreError::TooMuch(i, _)) => {
                 // this PC's records moved under the screen: read them again, show the red line
-                self.r_before = self.store.returned_qty(&b.id);
-                self.r_before.resize(b.bill.lines.len(), 0);
+                self.read_returned(&b);
                 self.r_cur = i;
                 self.r_fresh = true;
                 self.dialog = Dialog::Return;
@@ -3265,11 +3452,16 @@ impl Till {
     /// The saved return's slip, drawn as the printer gets it (the done screen's preview).
     fn slip_picture(&mut self, return_id: &str) -> Option<crate::raster::Bitmap> {
         let r = self.store.return_receipt(return_id)?;
+        Some(self.picture(&r))
+    }
+
+    /// A receipt drawn with the printer's paper and words. Goes nowhere but the screen.
+    fn picture(&mut self, r: &crate::receipt::Receipt) -> crate::raster::Bitmap {
         let words = self.spool.words();
         let paper = self.spool.settings().paper;
         let look = crate::printer::Look { words: &words, currency: &self.cur, tax_label: self.tax.label };
         let ts = self.ts.get_or_insert_with(crate::raster::Typesetter::new);
-        Some(crate::printer::receipt_picture(&r, &look, paper, ts))
+        crate::printer::receipt_picture(r, &look, paper, ts)
     }
 
     fn key_return_done(&mut self, k: Key, m: Mods) {
@@ -3383,6 +3575,7 @@ impl Till {
             return;
         }
         match self.store.bill_receipt(bill_id) {
+            Some(r) if items_missing(&r) => self.show_toast(Toast::Msg(Msg::ItemsUnreadable, r.number)),
             Some(r) => {
                 let n = r.number.clone();
                 self.spool.print(r);
@@ -3629,9 +3822,41 @@ pub fn split_qty_prefix(s: &str) -> (i64, &str) {
     (MILLI, s)
 }
 
+/// Why nothing is paid for a bill that is not the same on the server any more. Void comes first: such a
+/// bill takes no return on the web either.
+fn changed(there: &Elsewhere) -> Option<Msg> {
+    match there {
+        Elsewhere { voided: true, .. } => Some(Msg::VoidedElsewhere),
+        Elsewhere { edited: true, .. } => Some(Msg::BillEdited),
+        Elsewhere { named: true, .. } => Some(Msg::NamedElsewhere),
+        _ => None,
+    }
+}
+
+/// The bill is there and its lines, or some of them, are not: a paper with the total and without the items would
+/// look like the bill. (Each line's amount is rounded, their sum once more.)
+fn items_missing(r: &crate::receipt::Receipt) -> bool {
+    let sum: i64 = r.lines.iter().map(|l| l.amount).sum();
+    r.lines.is_empty() || (sum - r.gross).abs() > r.lines.len() as i64
+}
+
+/// One number for each picture in the whole program: the screen keeps the last picture by it,
+/// and a second till in the same program must not get the first one's.
+fn next_picture() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 #[path = "gst_tests.rs"]
 mod gst_tests;
+#[cfg(test)]
+#[path = "return_tests.rs"]
+mod return_tests;
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4155,26 +4380,64 @@ mod tests {
         t.key(ch(c), Mods { alt: true, ..Default::default() });
     }
 
-    /// Goods that end in half a paisa and a discount of the whole: a paisa below zero, which the server
-    /// refuses. It is not saved, and the cashier is told why; so is a bill of exactly zero.
+    /// A discount of the whole bill: Enter saves it with no payment. Nothing else in the panel counts.
     #[test]
-    fn a_bill_that_comes_to_nothing_is_not_saved_and_says_why() {
+    fn a_free_bill_moves_the_goods_and_no_money() {
+        let mut t = signed_in();
+        typ(&mut t, "2*sugar 1");
+        press(&mut t, Key::Enter);
+        t.bill.discount = t.bill.totals().gross;
+        assert_eq!(t.bill.totals().total, 0);
+        let (pid, name) = (t.bill.lines[0].product_id, t.bill.lines[0].name.clone());
+        let stock = |t: &Till| t.store.product(pid).unwrap().stock;
+        let (had, cash, bills, waiting) = (stock(&t), t.expected_cash(), t.shift_figures(), t.store.waiting().bills);
+        press(&mut t, Key::F(10));
+        assert_eq!((&t.dialog, t.p_result()), (&Dialog::Pay, PayResult::Nothing));
+        // cash typed or another way of paying would be money for nothing
+        typ(&mut t, "500");
+        alt(&mut t, "2");
+        t.pay_chip(50_000);
+        t.pay_method_click(3);
+        press(&mut t, ch("+"));
+        assert_eq!((t.p_result(), t.p_method, t.p_input.as_str(), t.p_splits.len(), t.msg.0), (PayResult::Nothing, Method::Cash, "", 0, Msg::None));
+        // Esc: back to the bill, nothing saved
+        press(&mut t, Key::Esc);
+        assert_eq!((&t.dialog, t.bill.lines.len(), t.store.waiting().bills), (&Dialog::None, 1, waiting));
+        press(&mut t, Key::F(10));
+        press(&mut t, Key::Enter);
+        let saved = t.last_saved.clone().expect("saved");
+        assert_eq!((saved.totals.total, saved.payments.len(), saved.change), (0, 0, 0));
+        assert_eq!((stock(&t), t.store.waiting().bills), (had - 2 * MILLI, waiting + 1));
+        assert_eq!((t.expected_cash(), t.shift_figures()), (cash, (bills.0, bills.1 + 1)), "one more bill, no cash");
+        let r = t.store.bill_receipt(&saved.id).unwrap();
+        assert!(!r.took_cash() && r.fully_paid(), "the drawer stays shut");
+        assert_eq!((r.total, r.lines[0].name.as_str()), (0, name.as_str()));
+        // the goods come back: no money either
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        press(&mut t, ch("1"));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.last_return.as_ref().map(|r| r.amount), Some(0));
+        assert_eq!((stock(&t), t.expected_cash()), (had - MILLI, cash));
+    }
+
+    /// Goods that end in half a paisa and a discount of the whole: a paisa below zero, which the server
+    /// refuses. It is not saved, and the cashier is told why.
+    #[test]
+    fn a_bill_below_zero_is_not_saved_and_says_why() {
         let mut t = signed_in();
         typ(&mut t, "sugar 1");
         press(&mut t, Key::Enter);
-        for (qty, rate, discount, total) in [(300, 1_005, 302, -1), (MILLI, 1_000, 1_000, 0)] {
-            let line = &mut t.bill.lines[0];
-            (line.qty, line.rate, line.loose, line.tax_bp) = (qty, rate, true, 0);
-            t.bill.discount = discount;
-            assert_eq!(t.bill.totals().total, total);
-            let waiting = t.store.outbox_mark();
-            press(&mut t, Key::F(10));
-            assert_eq!(t.toast, Some(Toast::Msg(Msg::NothingToPay, String::new())), "{total}");
-            assert_eq!((&t.dialog, t.bill.lines.len(), t.store.outbox_mark()), (&Dialog::None, 1, waiting), "the bill stays, nothing is saved");
-        }
-        // the store says no to the one below zero whatever the screen did
-        t.bill.lines[0].qty = 300;
-        (t.bill.lines[0].rate, t.bill.discount) = (1_005, 302);
+        let line = &mut t.bill.lines[0];
+        (line.qty, line.rate, line.loose, line.tax_bp) = (300, 1_005, true, 0);
+        t.bill.discount = 302;
+        assert_eq!(t.bill.totals().total, -1);
+        let waiting = t.store.outbox_mark();
+        press(&mut t, Key::F(10));
+        assert_eq!(t.toast, Some(Toast::Msg(Msg::BelowZero, String::new())));
+        assert_eq!((&t.dialog, t.bill.lines.len(), t.store.outbox_mark()), (&Dialog::None, 1, waiting), "the bill stays, nothing is saved");
+        // the store says no whatever the screen did
         let (now, bill) = (t.clock.now(), t.bill.clone());
         for pays in [vec![], vec![(Method::Cash, 0)], vec![(Method::Cash, -1)]] {
             assert_eq!(t.store.save_bill(now, bill.clone(), pays, 0), Err(StoreError::Payments));
@@ -4234,6 +4497,11 @@ mod tests {
         assert_eq!(t.last_return.as_ref().map(|r| r.method), Some(Method::Credit));
         assert!(!t.r_kicked);
         assert_eq!(t.expected_cash(), before, "no cash left the drawer");
+        // in words: off what they owe first (4,600 came back), and still so on the page after
+        for (owed, said) in [(0, (0, 4_600)), (4_600, (4_600, 0)), (100_000, (4_600, 0)), (1_000, (1_000, 3_600))] {
+            t.r_owed = owed;
+            assert_eq!(t.r_account(), said, "{owed}");
+        }
     }
 
     #[test]
