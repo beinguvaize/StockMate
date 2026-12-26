@@ -23,7 +23,9 @@ export const LIST_WAIT_MS = 10000;
  *
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
- *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop' (the caller says so)
+ *   askLost(lines, { amount, still })   before a payment of amount: 'go', 'no' (the person said no),
+ *                    'stop' (the caller says so) or 'gone': still() says that the person has left
+ *                    this payment, or the page is left. Then nothing is asked, sent or said.
  *   isHeld(lines)    one of them waits to be read
  *   onRead(ids)      the held lines are read, and the list shows it
  */
@@ -34,6 +36,7 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
   const lost = useRef(new Map());      // payment id -> { purchaseId, amount }: no answer, not seen on the server
   const notices = useRef(new Map());   // bill id -> its notice on the screen
   const last = useRef(0);
+  const visit = useRef(0);             // another one once the page is left
   const [later] = useLater();
 
   const start = () => {
@@ -105,14 +108,26 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
   const lostOn = (lines) => [...lost.current.values()].filter((l) => (lines || []).some((x) => x.id === l.purchaseId));
   const sumOf = (list) => formatCurrency(list.reduce((t, l) => t + l.amount, 0));
 
-  const askLost = async (lines) => {
+  const billName = (b) => `${b.bill_no || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
+  const onBills = (list) => {
+    const names = (bills || []).filter((b) => b.lines.some((l) => list.some((x) => x.purchaseId === l.id))).map(billName);
+    return names.length ? `on bill ${names.join(' and bill ')}` : 'here';
+  };
+
+  const askLost = async (lines, { amount, still = () => true }) => {
     const open = lostOn(lines);
     if (!open.length) return 'go';
+    const here = visit.current;
     for (const l of open) wait.current.add(l.purchaseId);
     const before = new Map(lines.map((row) => [row.id, paidOf(row)]));
-    if (await checkPaid(before) !== 'same') return 'stop';
-    return window.confirm(`An earlier payment of ${sumOf(lostOn(lines))} here had no answer and is not on the server. It may still arrive, and then both are recorded. Pay again all the same?`) ? 'go' : 'no';
+    const said = await checkPaid(before);
+    if (visit.current !== here || !still()) return 'gone';
+    if (said !== 'same') return 'stop';
+    return window.confirm(`An earlier payment of ${sumOf(lostOn(lines))} ${onBills(open)} had no answer and is not on the server. It may still arrive, and then both are recorded. Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
   };
+
+  // The page is left: an answer that comes later is nobody's.
+  useEffect(() => () => { visit.current += 1; last.current += 1; }, []);
 
   useEffect(() => {
     // A payment that failed since this was drawn has started a newer check, with these lines in it.
@@ -124,10 +139,9 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     };
     const ids = state === 'failed' ? behind : check.ids;
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
-    const name = (b) => `ill ${b.bill_no || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
     if (state === 'failed') {
       const words = 'could not be read again after its last payment, so it cannot be paid yet. Open "Record payment" on it and press "Reload and check".';
-      for (const b of mine) say(b.id, `B${name(b)} ${words}`, 'error');
+      for (const b of mine) say(b.id, `Bill ${billName(b)} ${words}`, 'error');
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;
     }
@@ -136,7 +150,7 @@ export function usePayCheck({ purchases, bills, payPurchase, refetch, notify, un
     onRead(ids);
     for (const b of mine) {
       const open = lostOn(b.lines);
-      say(b.id, `Read again from the server: ${formatCurrency(b.paid)} is paid on b${name(b)}, ${formatCurrency(b.due)} is still due.`
+      say(b.id, `Read again from the server: ${formatCurrency(b.paid)} is paid on bill ${billName(b)}, ${formatCurrency(b.due)} is still due.`
         + (open.length ? ` The payment of ${sumOf(open)} that had no answer is not there now, but it may still arrive: check this bill again before you pay.` : ''), 'info');
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
