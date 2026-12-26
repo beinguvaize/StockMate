@@ -18,8 +18,12 @@ pub const HELD: &str = "(
                                     WHERE r.id = o.op_id AND k.state = 'refused')))";
 
 /// What the server booked of a return that it has, in paise, as its answer said it. NULL: any other row, or an
-/// answer without the figure.
-const BOOKED: &str = "CASE WHEN o.kind = 'return' AND o.state = 'sent' AND json_valid(o.result) THEN CAST(ROUND(json_extract(o.result, '$.total_amount') * 100) AS INTEGER) END";
+/// answer without the figure or with something that is no number there (SQLite would read a word as 0).
+const BOOKED: &str = "CASE WHEN o.kind = 'return' AND o.state = 'sent' AND json_valid(o.result) THEN
+  CASE WHEN json_type(o.result, '$.total_amount') IN ('integer','real')
+         OR json_type(o.result, '$.total_amount') = 'text' AND json_extract(o.result, '$.total_amount') GLOB '[0-9]*'
+            AND json_extract(o.result, '$.total_amount') NOT GLOB '*[^0-9.]*' AND json_extract(o.result, '$.total_amount') NOT GLOB '*.*.*'
+       THEN CAST(ROUND(json_extract(o.result, '$.total_amount') * 100) AS INTEGER) END END";
 
 /// A return for which this till gave over Rs 1 more than the server booked: the bill had less left (contract
 /// s7). Less than that is a rounding.
@@ -33,8 +37,8 @@ pub enum SendTab {
     #[default]
     Waiting = 0,
     Refused = 1,
-    /// Sent since midnight, newest first. Before them the returns of which less was booked than was given: those
-    /// since the shift was opened too, when that was before midnight.
+    /// Sent since midnight, newest first. Before them the returns of the last five days of which less was booked
+    /// than was given.
     Sent = 2,
 }
 
@@ -103,27 +107,24 @@ fn kind(s: &str) -> SendKind {
     }
 }
 
-/// From when on a return of which less was booked stays on the list of today: the shift that is open now may
-/// have begun before midnight.
-fn since(c: &Connection, midnight: i64) -> rusqlite::Result<i64> {
-    let opened: Option<i64> = c.query_row("SELECT MIN(opened_unix) FROM shifts WHERE closed_unix IS NULL", [], |r| r.get(0))?;
-    // no further back than five days: the page must not get slower with every bill of a shift that nobody closes
-    Ok(opened.map_or(midnight, |o| o.clamp(midnight - 5 * 86_400, midnight)))
-}
+/// A return of which less was booked stays on the list of today for five days, today is one of them: the shift
+/// may close right after the answer, and nobody has looked. Not longer: the page must not get slower with
+/// every bill.
+const STAYS: i64 = 4 * 86_400;
 
 /// `midnight`: when today began on the shop's clock.
 pub(crate) fn figures(c: &Connection, midnight: i64) -> rusqlite::Result<SendFigures> {
-    let since = since(c, midnight)?;
     let cut = cut();
     c.query_row(
         // each by itself, so that each goes through an index (version 9)
         &format!("SELECT (SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')), (SELECT COUNT(*) FROM outbox WHERE state = 'refused'),
                 (SELECT COUNT(*) FROM outbox WHERE state = 'sent' AND done_unix >= ?1)
-                  + (SELECT COUNT(*) FROM outbox o JOIN returns r ON r.id = o.op_id WHERE o.state = 'sent' AND o.done_unix >= ?3 AND o.done_unix < ?1 AND {cut}),
+                  + (SELECT COUNT(*) FROM outbox o CROSS JOIN returns r ON r.id = o.op_id
+                      WHERE o.state = 'sent' AND o.done_unix >= ?3 AND o.done_unix < ?1 AND o.kind = 'return' AND {cut}),
                 (SELECT MAX(done_unix) FROM outbox WHERE state = 'sent'),
                 (SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?2),
                 (SELECT COUNT(*) FROM products WHERE deleted = 0), (SELECT COUNT(*) FROM customers WHERE deleted = 0)"),
-        params![midnight, LAST_READ, since],
+        params![midnight, LAST_READ, midnight - STAYS],
         |r| {
             Ok(SendFigures { waiting: r.get(0)?, refused: r.get(1)?, sent: r.get(2)?, last_sent_unix: r.get(3)?, last_read_unix: r.get(4)?, products: r.get(5)?, customers: r.get(6)? })
         },
@@ -138,7 +139,7 @@ pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, l
         SendTab::Sent => {
             let (cut, newest) = (cut(), "o.done_unix DESC, o.seq DESC");
             // first, so that a long day does not push them off the list
-            let mut all = read(&format!("o.state = 'sent' AND o.done_unix >= ?1 AND {cut}"), newest, since(s.conn(), midnight)?, limit)?;
+            let mut all = read(&format!("o.state = 'sent' AND o.done_unix >= ?1 AND o.kind = 'return' AND {cut}"), newest, midnight - STAYS, limit)?;
             all.extend(read(&format!("o.state = 'sent' AND o.done_unix >= ?1 AND NOT {cut}"), newest, midnight, limit - all.len())?);
             Ok(all)
         }

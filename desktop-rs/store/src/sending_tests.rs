@@ -115,6 +115,16 @@ fn a_return_booked_with_less_says_so_from_over_a_rupee() {
         ("null", None),
         ("", None),
         ("cut off {", None),
+        // no number: not booked with 0.00
+        (r#"{"ok":true,"total_amount":""}"#, None),
+        (r#"{"ok":true,"total_amount":" "}"#, None),
+        (r#"{"ok":true,"total_amount":"none"}"#, None),
+        (r#"{"ok":true,"total_amount":"1.2.3"}"#, None),
+        (r#"{"ok":true,"total_amount":"16 or so"}"#, None),
+        (r#"{"ok":true,"total_amount":{}}"#, None),
+        (r#"{"ok":true,"total_amount":[]}"#, None),
+        (r#"{"ok":true,"total_amount":false}"#, None),
+        ("[]", None),
     ] {
         let mut s = shop();
         let b = sell(&mut s, 10, None);
@@ -127,7 +137,7 @@ fn a_return_booked_with_less_says_so_from_over_a_rupee() {
 }
 
 #[test]
-fn a_return_booked_with_less_stays_in_sight_until_the_shift_ends() {
+fn a_return_booked_with_less_stays_in_sight_for_five_days() {
     let mut s = shop();
     let c = s.add_customer("Rahim Tea Shop", "9800000000", "", at(10)).unwrap();
     let (a, b, d) = (sell(&mut s, 10, None), sell(&mut s, 10, Some(c.id)), sell(&mut s, 11, None));
@@ -150,14 +160,14 @@ fn a_return_booked_with_less_stays_in_sight_until_the_shift_ends() {
     assert_eq!(shown(&s, midnight(), 2), first);
     assert_eq!(shown(&s, midnight(), 1), first[..1]);
     assert_eq!(s.send_figures(midnight()).unwrap().sent, 6);
-    // the shift goes on after midnight: the rest of yesterday leaves the list, these two do not
-    let next = midnight() + 86_400;
-    assert_eq!(shown(&s, next, 100), first);
-    assert_eq!(s.send_figures(next).unwrap().sent, 2);
-    // a shift that nobody closes: five days, then the page is read as fast as ever
-    assert_eq!((shown(&s, midnight() + 5 * 86_400, 100).len(), shown(&s, midnight() + 6 * 86_400, 100).len()), (2, 0));
-    s.close_shift(s.expected_cash(), "", Stamp::from_unix(next + 60, 330)).unwrap();
-    assert_eq!((shown(&s, next, 100), s.send_figures(next).unwrap().sent), (vec![], 0));
+    // the shift closes and the day ends: the rest of today leaves the list, these two stay five days
+    s.close_shift(s.expected_cash(), "", at(22)).unwrap();
+    for day in 1..5 {
+        let then = midnight() + day * 86_400;
+        assert_eq!((shown(&s, then, 100), s.send_figures(then).unwrap().sent), (first.to_vec(), 2), "{day}");
+    }
+    let after = midnight() + 5 * 86_400;
+    assert_eq!((shown(&s, after, 100), s.send_figures(after).unwrap().sent), (vec![], 0));
 }
 
 #[test]

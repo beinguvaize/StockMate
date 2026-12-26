@@ -183,7 +183,7 @@ component SendList inherits Box {
                 font-size: 13px;
                 vertical-alignment: center;
                 // the returns to tell the owner of stand first, whatever their time
-                text: S.sy-tab == 2 && S.sy-rows.length > 0 && S.sy-rows[0].booked != "" ? @tr("{0} of {1} shown. A return booked with less stays here for five days at most. Older ones: ask the owner.", S.sy-rows.length, S.sy-sent)
+                text: S.sy-tab == 2 && S.sy-rows.length > 0 && S.sy-rows[0].booked != "" ? @tr("{0} of {1} shown. A return booked with less stays here for five days. Older ones: ask the owner.", S.sy-rows.length, S.sy-sent)
                     : S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
                     : @tr("{0} of {1} shown, oldest first. They are sent in this order.", S.sy-rows.length, S.sy-waiting);
             }
