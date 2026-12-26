@@ -368,6 +368,99 @@ fn a_walk_in_bill_that_was_given_a_customer_on_the_web_is_not_paid_in_cash() {
     assert_eq!((t.dialog, t.last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(11_800)));
 }
 
+/// A shop with two customers, and a bill of the first one that the server has.
+fn sold_to_a_customer(tag: &str) -> (Shop, SyncHandle, Till, String) {
+    let shop = Shop::with(tag, |s| {
+        for (id, name) in [("client-1", "Anil Stores"), ("client-2", "Beena Stores")] {
+            s.clients.insert(id.into(), json!({"id": id}));
+            s.table_mut("clients").push(json!({"id": id, "tenant_id": crate::mock::TENANT, "name": name, "contact": "900000000", "outstanding_balance": "0", "deleted_at": null, "updated_at": "2026-12-12T00:00:00+05:30"}));
+        }
+    });
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    (0..3).for_each(|_| scan(&mut t));
+    press(&mut t, Key::F(3));
+    "Anil".chars().for_each(|c| press(&mut t, Key::Char(c.to_string())));
+    press(&mut t, Key::Enter);
+    assert!(t.bill.customer_id.is_some());
+    pay(&mut t);
+    h.wake();
+    assert_eq!(shop.booked(), (1, 0));
+    turn(&mut t, &h);
+    let bill = t.last_saved.clone().unwrap().id;
+    shop.m.with(|s| assert_eq!(s.table_mut("sales").iter().find(|r| r["id"] == bill.as_str()).unwrap()["shopId"], "client-1"));
+    (shop, h, t, bill)
+}
+
+/// A bill of a customer is given to another one in the web app, or to nobody: the server would put the refund on
+/// that account, so nothing is returned here. With its own customer again it is returned as before.
+#[test]
+fn a_bill_whose_customer_was_changed_on_the_web_is_not_returned_here() {
+    let (shop, h, mut t, bill) = sold_to_a_customer("webother");
+    let put = |c: &Value| shop.m.with(|s| s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()["shopId"] = c.clone());
+    let others = [json!("client-2"), json!("unknown-here"), Value::Null, json!(""), json!("WALKIN")];
+    for other in &others {
+        put(other);
+        open(&mut t);
+        answered(&mut t, &h);
+        assert_eq!((t.msg.0, t.r_can_pay()), (Msg::CustomerChanged, false), "{other}");
+        pays_nothing(&mut t, &bill, Msg::CustomerChanged);
+        // the question is on the screen already when the answer comes
+        open(&mut t);
+        press(&mut t, Key::Char("1".into()));
+        t.r_ask = Some(Instant::now());
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm, "{other}");
+        answered(&mut t, &h);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::CustomerChanged), "{other}");
+        pays_nothing(&mut t, &bill, Msg::CustomerChanged);
+        // said at once, also when what came back cannot be read
+        shop.m.with(|s| s.broken = Some("sales_returns"));
+        open(&mut t);
+        answered(&mut t, &h);
+        pays_nothing(&mut t, &bill, Msg::CustomerChanged);
+        shop.m.with(|s| s.broken = None);
+    }
+    h.stop();
+    // without internet: as far as this PC's copy knows
+    offline(&mut t);
+    for other in &others {
+        copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": other}));
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Bills, Msg::CustomerChanged), "{other}");
+        press(&mut t, Key::Esc);
+    }
+    // the copy hears of it while the question is on the screen
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": "client-1"}));
+    open(&mut t);
+    press(&mut t, Key::Char("1".into()));
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": "client-2"}));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0, t.store.returned_qty(&bill)), (Dialog::Return, Msg::CustomerChanged, vec![0]));
+}
+
+/// The same customer there, or no word of the bill: the return is kept as credit, as before.
+#[test]
+fn a_bill_with_its_own_customer_is_returned_as_credit() {
+    for silent in [false, true] {
+        let (shop, h, mut t, bill) = sold_to_a_customer(if silent { "ownsilent" } else { "own" });
+        shop.m.with(|s| s.broken = silent.then_some("sales"));
+        open(&mut t);
+        answered(&mut t, &h);
+        assert_eq!(t.msg.0, Msg::None, "{silent}");
+        press(&mut t, Key::Char("1".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let r = t.last_return.clone().expect("a return");
+        assert_eq!((t.dialog, r.amount, r.method), (Dialog::ReturnDone, 11_800, Method::Credit), "{silent}");
+        assert_eq!(t.store.returned_qty(&bill), vec![MILLI], "{silent}");
+        h.stop();
+    }
+}
+
 /// The server says "voided", "another amount" or "a customer", and what came back before it cannot say, or only
 /// after the till has stopped waiting: what it said of the bill stands, and nothing is paid.
 #[test]

@@ -331,6 +331,10 @@ It also pays nothing when a bill made here without a customer has one there: the
 server puts the refund on that customer's account, so cash from the drawer would be
 the same money twice. The cashier takes that return in the web app. When the customer
 is taken off the bill again, the till pays as before.
+A bill made here WITH a customer that has another one there, or none (`shopId` empty or
+WALKIN), is not returned here either: the credit would go to whom the server has. With
+its own customer again it is returned as before. (Only the customer on the bill counts: a
+customer deleted or renamed in the shop's list is not looked at.)
 Each answer counts as it comes (the bill, its lines, what came back), also when another
 one fails or is late. When one of them is missing, the question before the pay-out says
 "Not checked with the server"; the return can still be paid, as before. Missing is also a
@@ -348,8 +352,9 @@ What the till still cannot see:
   server then refuses the return (`TILL_RETURN_ON_VOID`) or books its own figure and
   flags it. The same when the server does not answer within 3 seconds, and when the
   bill is voided between the answer and the pay-out.
-- A bill made here WITH a customer that was given another one, or none, on the web:
-  no cash goes out here, but the credit goes to whom the server has on the bill.
+- A bill made here WITH a customer that was given another one, or none, on the web, when
+  the till has not heard of it (offline, or no answer in 3 seconds): the credit goes to
+  whom the server has on the bill.
 - An edit of only the GST rate on a bill with the GST in its prices, or with none:
   total and refund stay the same, only the GST in them is another.
 - A bill that is not voided any more, was changed back, or whose customer was taken off

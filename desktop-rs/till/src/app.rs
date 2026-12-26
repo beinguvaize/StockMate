@@ -280,6 +280,8 @@ pub enum Msg {
     NamedElsewhere = 105,
     /// A bill is on this PC without its lines. arg = its number.
     ItemsUnreadable = 106,
+    /// The customer of a bill was changed or taken off on the web: the credit would go to another account.
+    CustomerChanged = 107,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -3907,6 +3909,7 @@ fn changed(there: &Elsewhere) -> Option<Msg> {
         Elsewhere { voided: true, .. } => Some(Msg::VoidedElsewhere),
         Elsewhere { edited: true, .. } => Some(Msg::BillEdited),
         Elsewhere { named: true, .. } => Some(Msg::NamedElsewhere),
+        Elsewhere { other_customer: true, .. } => Some(Msg::CustomerChanged),
         _ => None,
     }
 }

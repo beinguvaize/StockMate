@@ -1513,6 +1513,24 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.key(SK::Return);
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
+    // the server has another customer on it
+    d.typ("1");
+    d.key(SK::Return);
+    let was = {
+        use crate::{app::NetView, returned::Returned, store::Elsewhere};
+        let mut t = d.h.till.borrow_mut();
+        let was = t.net.clone();
+        let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+        t.ask_again();
+        let others = Some(Elsewhere { other_customer: true, checked: true, ..Default::default() });
+        t.set_net(NetView { phase: crate::sync::Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+        was
+    };
+    d.h.after();
+    assert_eq!((d.s().get_dialog(), d.s().get_r_can_pay()), (9, false));
+    d.shot(dir, "19t-return-customer-changed");
+    d.h.till.borrow_mut().net = was;
+    d.key(SK::Escape);
     d.key(SK::Escape);
 }
 
