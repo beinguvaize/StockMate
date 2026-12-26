@@ -29,6 +29,9 @@ grep -q 'ALL OK purchase_payment_resend' "$out" || die "$(grep -m1 ERROR "$out")
 SHOP=00000000-0000-0000-0000-0000000000aa
 q <<SQL
 INSERT INTO public.tenants (id, name, plan, status) VALUES ('$SHOP', 'at once', 'PRO', 'ACTIVE');
+INSERT INTO public.gl_accounts (tenant_id, code, name, type, category, normal_balance)
+SELECT '$SHOP', v.c, v.c, v.y, v.y, v.n FROM (VALUES ('1000', 'ASSET', 'DEBIT'), ('1200', 'ASSET', 'DEBIT'), ('1250', 'ASSET', 'DEBIT'), ('2000', 'LIABILITY', 'CREDIT')) v(c, y, n)
+ WHERE NOT EXISTS (SELECT 1 FROM public.gl_accounts WHERE tenant_id = '$SHOP' AND code = v.c);
 INSERT INTO public.users (id, name, tenant_id, roles) VALUES ('$SHOP', 'owner', '$SHOP', ARRAY['OWNER']);
 INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default) VALUES ('PPA-CASH', '$SHOP', 'Cash', 'CASH', 0, true);
 INSERT INTO public.suppliers (id, tenant_id, name, balance) VALUES ('PPA-S', '$SHOP', 'One', 500);
