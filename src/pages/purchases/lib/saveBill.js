@@ -137,6 +137,18 @@ async function rowThere(client, id) {
 }
 
 /**
+ * Which of these lines, left waiting on this computer, the server has by now: their
+ * ids. Asked for a few seconds at most; not read: none, and they count as waiting.
+ */
+export async function arrivedLines(client, payloads) {
+  if (!payloads.length) return [];
+  try {
+    const { data, error } = await withTimeLimit(client.from('purchases').select('id, bill_id').in('id', payloads.map((p) => p.id)), 4000);
+    return error ? [] : (data || []).map((r) => r.id);
+  } catch { return []; }
+}
+
+/**
  * A refusal is never taken on its word: an earlier try of this payload may have
  * been saved without its answer arriving, so the row itself is looked up. If it
  * cannot be read, the line stays unconfirmed and goes out again as it is.
