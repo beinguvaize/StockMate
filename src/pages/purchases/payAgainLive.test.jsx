@@ -25,6 +25,7 @@ vi.mock('../../lib/supabase', () => {
       const list = table === 'purchases' && !q.ids;
       await new Promise((r) => { setTimeout(r, list ? S.listDelay : 1); });
       if (list) return { data: (S.oldList ? S.oldList() : S.bills).map((b) => ({ ...b })), error: null };
+      if (S.lookDelay && q.id) await new Promise((r) => { setTimeout(r, S.lookDelay); });
       if (S.down && (q.ids || q.id)) return { data: null, error: { message: 'Failed to fetch' } };
       if (table === 'purchases') return { data: S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: String(b.paid_amount) })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }], error: null };
@@ -87,7 +88,7 @@ const READ = /^Read again from the server/; const FAILED = /could not be read ag
 beforeEach(async () => {
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, down: false, arrive: null, oldList: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, oldList: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -163,6 +164,67 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     await press('Record payment'); await wait(100);
     expect(money()).toBe(150);
     expect(globalThis.confirm.mock.calls.filter(([t]) => /earlier payment of ₹200\.00/.test(t))).toHaveLength(2);
+    expect(globalThis.confirm.mock.calls.at(-1)[0]).toMatch(/^An earlier payment of ₹200\.00 on bill N-7 of 20 Dec 2026 \(Supplier\) .*Pay ₹150\.00 now all the same\?$/);
+  });
+
+  describe('left while the earlier payment is looked up', () => {
+    const asked = () => globalThis.confirm.mock.calls.filter(([t]) => /may still arrive/.test(t)).length;
+    beforeEach(async () => {
+      S.fault = 'late';
+      await pay('200'); await wait(100);
+      S.fault = null; S.lookDelay = 200;
+      await open(); await act(async () => props(box()).onChange({ target: { value: '150' } }));
+      act(() => { props(button('Record payment')).onClick(); }); await wait(50);
+      expect(held()).toBeTruthy();
+      S.said = []; S.screen = [];
+    });
+
+    it('Cancel: nothing is asked, sent or said', async () => {
+      await press('Cancel'); await wait(400);
+      expect([asked(), S.sent.length, S.said]).toEqual([0, 1, []]);
+      expect(held() || box()).toBeFalsy();
+    });
+
+    it('Cancel, and it cannot be looked up: nothing is sent, and no word of the cancelled one', async () => {
+      S.down = true;
+      await press('Cancel'); await wait(400);
+      expect([asked(), S.sent.length, said(/^Nothing was sent/)]).toEqual([0, 1, []]);
+    });
+
+    it('Cancel, then another bill: its dialog stays as typed and pays its own', async () => {
+      await press('Cancel'); await open('B2');
+      await act(async () => props(box()).onChange({ target: { value: '70' } })); await wait(400);
+      expect(props(box()).value).toBe('70');
+      await press('Record payment'); await wait();
+      expect(asked()).toBe(0);
+      expect(S.sent.slice(1).map((p) => [p.p_purchase_id, p.p_amount])).toEqual([['B2', 70]]);
+    });
+
+    it('Cancel, then the same bill again: only what is pressed now is paid', async () => {
+      await press('Cancel'); await open(); await wait(400);
+      expect([asked(), S.sent.length]).toEqual([0, 1]);
+      await act(async () => props(box()).onChange({ target: { value: '60' } }));
+      await press('Record payment'); await wait(400);
+      expect(asked()).toBe(1);
+      expect(S.sent.slice(1).map((p) => [p.p_purchase_id, p.p_amount])).toEqual([['B1', 60]]);
+    });
+
+    it('the page is left: nothing is asked, sent or said', async () => {
+      await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 500); });
+      expect([asked(), S.sent.length, S.said]).toEqual([0, 1, []]);
+    });
+  });
+
+  it('the page is left while Edit bill looks up an earlier payment: nothing is asked or saved', async () => {
+    S.fault = 'late';
+    await pay('200'); await wait(100);
+    S.fault = null; S.lookDelay = 200;
+    await act(async () => S.register.onEdit(bill()));
+    act(() => { S.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-20', paidNow: 150, lines: [{ id: 'B1', total_amount: 500 }] }); });
+    await wait(50); const edits = S.other.length;
+    await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 500); });
+    expect(globalThis.confirm.mock.calls.filter(([t]) => /may still arrive/.test(t))).toHaveLength(0);
+    expect([S.sent.length, S.other.length]).toEqual([1, edits]);
   });
 
   it('another bill still waits for the list: this one is asked about and paid, the other stays held', async () => {
