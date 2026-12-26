@@ -43,6 +43,11 @@ global SyncWords {
         if (r.state == 1) { return @tr("Checking"); }
         return @tr("Waiting");
     }
+    // a return of which the server booked less than was given; "" = nothing to say
+    public pure function short(r: SendRow) -> string {
+        if (r.booked == "") { return ""; }
+        return r.credit ? @tr("Credit given {0}, booked {1}. Tell the owner.", r.amount, r.booked) : @tr("Paid {0}, booked {1}. Tell the owner.", r.amount, r.booked);
+    }
     public pure function why(r: SendRow) -> string {
         if (r.why == 1) { return @tr("This bill number is already used."); }
         if (r.why == 2) { return @tr("The server does not know this PC."); }
@@ -137,8 +142,20 @@ component SendList inherits Box {
             VerticalLayout {
             alignment: start;
             for r[i] in S.sy-rows: Rectangle {
-                height: 38px;
+                height: r.booked == "" ? 38px : 66px;
+                background: r.booked == "" ? transparent : Tok.amber-soft;
+                if r.booked != "": HorizontalLayout {
+                    y: 34px;
+                    height: 24px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.alert; size: 16px; stroke: Tok.amber-deep; } }
+                    NumText { horizontal-stretch: 1; min-width: 0; preferred-width: 0; text: SyncWords.short(r); font-weight: 600; color: Tok.amber-deep; overflow: elide; vertical-alignment: center; }
+                }
                 HorizontalLayout {
+                    y: 0px;
+                    height: 38px;
                     padding-left: 16px;
                     padding-right: 16px;
                     spacing: 10px;
@@ -150,7 +167,7 @@ component SendList inherits Box {
                     HorizontalLayout {
                         width: SendCol.state;
                         alignment: end;
-                        VerticalLayout { alignment: center; Pill { kind: r.state == 2 ? 0 : r.state == 1 ? 3 : r.state == 9 ? 2 : 1; text: SyncWords.state(r, i == 0); } }
+                        if r.booked == "": VerticalLayout { alignment: center; Pill { kind: r.state == 2 ? 0 : r.state == 1 ? 3 : r.state == 9 ? 2 : 1; text: SyncWords.state(r, i == 0); } }
                     }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Tok.sep; }
@@ -165,7 +182,9 @@ component SendList inherits Box {
                 color: Tok.body;
                 font-size: 13px;
                 vertical-alignment: center;
-                text: S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
+                // the returns to tell the owner of stand first, whatever their time
+                text: S.sy-tab == 2 && S.sy-rows.length > 0 && S.sy-rows[0].booked != "" ? @tr("{0} of {1} shown.", S.sy-rows.length, S.sy-sent)
+                    : S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
                     : @tr("{0} of {1} shown, oldest first. They are sent in this order.", S.sy-rows.length, S.sy-waiting);
             }
         }

@@ -17,13 +17,24 @@ pub const HELD: &str = "(
  OR (o.kind = 'return' AND EXISTS (SELECT 1 FROM returns r JOIN outbox k ON k.ref_id = r.shift_id AND k.kind = 'shift_open'
                                     WHERE r.id = o.op_id AND k.state = 'refused')))";
 
+/// What the server booked of a return that it has, in paise, as its answer said it. NULL: any other row, or an
+/// answer without the figure.
+const BOOKED: &str = "CASE WHEN o.kind = 'return' AND o.state = 'sent' AND json_valid(o.result) THEN CAST(ROUND(json_extract(o.result, '$.total_amount') * 100) AS INTEGER) END";
+
+/// A return for which this till gave over Rs 1 more than the server booked: the bill had less left (contract
+/// s7). Less than that is a rounding.
+fn cut() -> String {
+    format!("COALESCE(r.amount - ({BOOKED}) > 100, 0)")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SendTab {
     /// Not confirmed by the server yet, in the order it is sent.
     #[default]
     Waiting = 0,
     Refused = 1,
-    /// Sent since midnight, newest first.
+    /// Sent since midnight, newest first. Before them the returns of which less was booked than was given: those
+    /// since the shift was opened too, when that was before midnight.
     Sent = 2,
 }
 
@@ -53,6 +64,10 @@ pub struct SendRow {
     pub made: Stamp,
     /// Bills, voids and returns.
     pub amount: Option<i64>,
+    /// Of a return: what the server booked, when `amount` is over Rs 1 more.
+    pub booked: Option<i64>,
+    /// A return that was kept as credit, not paid out.
+    pub credit: bool,
     pub state: SendState,
     /// Waits for a refused one, or how many wait for this refused one.
     pub held: bool,
@@ -88,15 +103,26 @@ fn kind(s: &str) -> SendKind {
     }
 }
 
+/// From when on a return of which less was booked stays on the list of today: the shift that is open now may
+/// have begun before midnight.
+fn since(c: &Connection, midnight: i64) -> rusqlite::Result<i64> {
+    let opened: Option<i64> = c.query_row("SELECT MIN(opened_unix) FROM shifts WHERE closed_unix IS NULL", [], |r| r.get(0))?;
+    Ok(opened.map_or(midnight, |o| o.min(midnight)))
+}
+
 /// `midnight`: when today began on the shop's clock.
 pub(crate) fn figures(c: &Connection, midnight: i64) -> rusqlite::Result<SendFigures> {
+    let since = since(c, midnight)?;
+    let cut = cut();
     c.query_row(
         // each by itself, so that each goes through an index (version 9)
-        "SELECT (SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')), (SELECT COUNT(*) FROM outbox WHERE state = 'refused'),
-                (SELECT COUNT(*) FROM outbox WHERE state = 'sent' AND done_unix >= ?1), (SELECT MAX(done_unix) FROM outbox WHERE state = 'sent'),
+        &format!("SELECT (SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')), (SELECT COUNT(*) FROM outbox WHERE state = 'refused'),
+                (SELECT COUNT(*) FROM outbox WHERE state = 'sent' AND done_unix >= ?1)
+                  + (SELECT COUNT(*) FROM outbox o JOIN returns r ON r.id = o.op_id WHERE o.state = 'sent' AND o.done_unix >= ?3 AND o.done_unix < ?1 AND {cut}),
+                (SELECT MAX(done_unix) FROM outbox WHERE state = 'sent'),
                 (SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?2),
-                (SELECT COUNT(*) FROM products WHERE deleted = 0), (SELECT COUNT(*) FROM customers WHERE deleted = 0)",
-        params![midnight, LAST_READ],
+                (SELECT COUNT(*) FROM products WHERE deleted = 0), (SELECT COUNT(*) FROM customers WHERE deleted = 0)"),
+        params![midnight, LAST_READ, since],
         |r| {
             Ok(SendFigures { waiting: r.get(0)?, refused: r.get(1)?, sent: r.get(2)?, last_sent_unix: r.get(3)?, last_read_unix: r.get(4)?, products: r.get(5)?, customers: r.get(6)? })
         },
@@ -104,11 +130,22 @@ pub(crate) fn figures(c: &Connection, midnight: i64) -> rusqlite::Result<SendFig
 }
 
 pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, limit: usize) -> rusqlite::Result<Vec<SendRow>> {
-    let (which, order) = match tab {
-        SendTab::Waiting => ("o.state IN ('waiting','unconfirmed')", "o.seq"),
-        SendTab::Refused => ("o.state = 'refused'", "o.seq"),
-        SendTab::Sent => ("o.state = 'sent' AND o.done_unix >= ?1", "o.done_unix DESC, o.seq DESC"),
-    };
+    let read = |which: &str, order: &str, from: i64, limit: usize| rows(s, which, order, from, offset_min, limit);
+    match tab {
+        SendTab::Waiting => read("o.state IN ('waiting','unconfirmed')", "o.seq", midnight, limit),
+        SendTab::Refused => read("o.state = 'refused'", "o.seq", midnight, limit),
+        SendTab::Sent => {
+            let (cut, newest) = (cut(), "o.done_unix DESC, o.seq DESC");
+            // first, so that a long day does not push them off the list
+            let mut all = read(&format!("o.state = 'sent' AND o.done_unix >= ?1 AND {cut}"), newest, since(s.conn(), midnight)?, limit)?;
+            all.extend(read(&format!("o.state = 'sent' AND o.done_unix >= ?1 AND NOT {cut}"), newest, midnight, limit - all.len())?);
+            Ok(all)
+        }
+    }
+}
+
+fn rows(s: &SqlStore, which: &str, order: &str, from: i64, offset_min: i64, limit: usize) -> rusqlite::Result<Vec<SendRow>> {
+    let cut = cut();
     let mut st = s.conn().prepare_cached(&format!(
         "SELECT o.seq, o.kind, CASE o.kind WHEN 'return' THEN r.number ELSE b.number END, CASE o.kind WHEN 'return' THEN b.number END,
                 COALESCE(bc.name, nc.name),
@@ -122,7 +159,7 @@ pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, l
                      WHEN o.kind = 'shift_open' THEN (SELECT COUNT(*) FROM outbox w JOIN returns wr ON wr.id = w.op_id
                                                        WHERE wr.shift_id = o.ref_id AND w.kind = 'return' AND w.state IN ('waiting','unconfirmed'))
                      ELSE 0 END,
-                o.code, o.last_error
+                o.code, o.last_error, CASE WHEN {cut} THEN {BOOKED} END, COALESCE(r.method = 'credit', 0)
            FROM outbox o
            LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void','return')
            LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
@@ -133,7 +170,7 @@ pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, l
           WHERE {which} AND ?1 = ?1 ORDER BY {order} LIMIT ?2"
     ))?;
     let text = |r: &rusqlite::Row, i: usize| Ok::<String, rusqlite::Error>(r.get::<_, Option<String>>(i)?.unwrap_or_default());
-    let rows = st.query_map(params![midnight, limit as i64], |r| {
+    let rows = st.query_map(params![from, limit as i64], |r| {
         Ok(SendRow {
             seq: r.get(0)?,
             kind: kind(&r.get::<_, String>(1)?),
@@ -143,6 +180,8 @@ pub(crate) fn list(s: &SqlStore, tab: SendTab, midnight: i64, offset_min: i64, l
             by: r.get::<_, Option<i64>>(5)?.map(|id| s.cashier_name(id)).unwrap_or_default(),
             made: Stamp::from_unix(r.get(6)?, offset_min),
             amount: r.get(7)?,
+            booked: r.get(13)?,
+            credit: r.get(14)?,
             state: SendState::parse(&r.get::<_, String>(8)?),
             held: r.get(9)?,
             holds: r.get(10)?,
