@@ -48,6 +48,21 @@ export const billEditPaymentSlices = (formLines, originalLines, addedIds, amount
   allocatePayment(savedBillLines(formLines, originalLines, addedIds), amount);
 
 /**
+ * What the form shows as paid and still due. Paid is the lines' own paid_amount,
+ * which holds the money given at entry too: the payment rows alone do not. Due is
+ * what the slices above could place, so the form never offers more than they take.
+ * A line added now has no id yet; it counts as unpaid.
+ */
+export function billEditFigures(formLines = [], originalLines = []) {
+  const lines = formLines.map((l, i) => ({ ...l, id: l.id || `added-${i}` }));
+  const sum = (list, key) => Math.round(list.reduce((t, x) => t + x[key], 0) * 100) / 100;
+  return {
+    paid: sum(savedBillLines(lines, originalLines), 'paid_amount'),
+    due: sum(billEditPaymentSlices(lines, originalLines, [], Infinity), 'amount'),
+  };
+}
+
+/**
  * The message when a slice fails. The bill itself is already saved, so it is
  * never "nothing was changed". A dropped connection may have recorded the
  * slice, so that case says it could not be confirmed and that the bill has

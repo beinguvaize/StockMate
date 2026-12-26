@@ -610,7 +610,6 @@ const PurchasesPage = () => {
         suppliers={suppliers}
         products={products}
         productNameById={productNameById}
-        payments={supplierPayments}
         purchases={purchases}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
