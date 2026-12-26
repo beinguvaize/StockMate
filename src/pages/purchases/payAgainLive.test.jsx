@@ -47,6 +47,7 @@ vi.mock('../../lib/supabase', () => {
     restRpc: async (fn, p) => {
       if (fn !== 'settle_purchase_payment') { S.other.push(fn); return { data: null, error: null }; }
       S.sent.push(p);
+      if (S.slow) await S.slow;
       const lost = { data: null, error: new TypeError('Failed to fetch') };
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
       const error = settle(p);
@@ -88,7 +89,7 @@ const READ = /^Read again from the server/; const FAILED = /could not be read ag
 beforeEach(async () => {
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, oldList: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, oldList: null, slow: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -225,6 +226,28 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 500); });
     expect(globalThis.confirm.mock.calls.filter(([t]) => /may still arrive/.test(t))).toHaveLength(0);
     expect([S.sent.length, S.other.length]).toEqual([1, edits]);
+  });
+
+  it('a payment is on its way: no bill can be opened over it, and a second press sends nothing', async () => {
+    let answer; S.slow = new Promise((r) => { answer = r; });
+    await open(); await act(async () => props(box()).onChange({ target: { value: '150' } }));
+    await act(async () => { props(button('Record payment')).onClick(); }); await wait();
+    for (const id of ['B1', 'B2']) {
+      await open(id);
+      expect(props(box()).value).toBe('150');
+      expect(props(button('Recording')).disabled).toBe(true);
+    }
+    S.slow = null; answer(); await wait(150);
+    expect(S.sent.map((p) => [p.p_purchase_id, p.p_amount])).toEqual([['B1', 150]]);
+    expect(box()).toBeFalsy();
+    await open(); expect(props(box()).value).toBe('350.00');
+    expect(props(button('Record payment')).disabled).toBeFalsy();
+  });
+
+  it('the list is told while a pay dialog is open, so its P key does nothing then', async () => {
+    expect(S.register.paying).toBe(false);
+    await open(); expect(S.register.paying).toBe(true);
+    await press('Cancel'); expect(S.register.paying).toBe(false);
   });
 
   it('another bill still waits for the list: this one is asked about and paid, the other stays held', async () => {
