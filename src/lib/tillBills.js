@@ -261,6 +261,19 @@ export function totalDifference(detail) {
   return c === null || s === null ? 0 : Math.round((c - s) * 100) / 100;
 }
 
+/**
+ * A till's return above what its bill had left to give back (20270253): the
+ * server books what was left. `over` is what the till gave above that; the
+ * server books it nowhere. null = not such a return.
+ */
+export function returnCut(item) {
+  const d = item?.detail || {};
+  if (item?.op !== 'RETURN' || item.kind !== 'TOTAL_DIFFERS' || num(d.goods_value) === null) return null;
+  const over = totalDifference(d);
+  if (item.code !== 'REFUND_CUT' && over <= 0) return null;
+  return { goods: num(d.goods_value), booked: num(d.server_total), paid: num(d.client_total), over, method: refundMethod(item) };
+}
+
 const GST_WAY = { EXCLUSIVE: 'GST added on top', INCLUSIVE: 'GST inside the price', NONE: 'no GST' };
 export const gstWayWord = (m) => GST_WAY[m] || 'another GST setting';
 
@@ -318,6 +331,13 @@ export function describeItem(item, lk = {}) {
     case 'TOTAL_DIFFERS': {
       const by = totalDifference(d);
       const diff = Math.abs(by);
+      const cut = returnCut(item);
+      if (cut) {
+        if (cut.over <= 0) return { title: 'Return cut to what the bill had left', sub: `Goods worth ${money(cut.goods)}; ${money(cut.booked)} was booked` };
+        return cut.method === 'CREDIT'
+          ? { title: `Till gave ${money(diff)} more credit than the bill had left`, sub: `Tell the customer; ${money(cut.booked)} was booked` }
+          : { title: `Till paid ${money(diff)} more than the bill had left`, sub: `Enter it by hand; ${money(cut.booked)} was booked` };
+      }
       if (item.op === 'RETURN') {
         const more = by >= 0 ? 'more' : 'less';
         if (!refundMethod(item)) {   // cash, UPI or credit: the server does not say

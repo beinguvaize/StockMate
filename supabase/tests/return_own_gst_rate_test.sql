@@ -235,6 +235,7 @@ BEGIN
       PERFORM pg_temp.stands('WO10', 'O10', 55.78, 'C1');
       PERFORM pg_temp.eqt('16 a customer', pg_temp.till('V10', 'O10', '[[1,1]]', 17.51) || ', ' || pg_temp.listed('V10'),
         '11.73 ok, REFUND_CUT: Till gave the customer Rs 5.78 more credit than the bill had left. Rs 11.73 was booked on the account; tell the customer. 17.51/11.73/17.51');
+      PERFORM pg_temp.eqt('16 how the till gave it', (SELECT string_agg(x.detail->>'refund_method', ' ' ORDER BY x.ref_id) FROM public.till_bill_exceptions x WHERE x.code = 'REFUND_CUT' AND x.ref_id ~ ('^' || current_setting('rr.k') || 'V(1|10)$')), 'CASH CREDIT');
       -- 17. only the till's own return. All of this runs in one transaction, after the till's returns above
       PERFORM pg_temp.eqt('17 nothing stays behind', COALESCE(current_setting('app.till_return', true), ''), '');
       PERFORM pg_temp.over('N1', 17.51, 55.78, true);

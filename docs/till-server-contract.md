@@ -373,7 +373,8 @@ goods come back into stock. This can be 0.00. `client_total` never sets the figu
   the till paid exactly what is booked.
 - Cut by Rs 1 or less is a rounding: flagged only when `client_total` differs, code
   `TOTAL_DIFFERS`.
-- `detail` has `client_total`, `server_total` and, when anything was cut, `goods_value`.
+- `detail` has `client_total`, `server_total`, `refund_method` (as the till sent it; not
+  sent: CASH for a walk-in, CREDIT for a customer) and, when anything was cut, `goods_value`.
 - The till paid more than is booked: the message is "Till paid Rs X more than the bill
   had left: enter it by hand" (for a customer credited instead of paid, "Till gave the
   customer Rs X more credit than the bill had left"). The server books the X nowhere.

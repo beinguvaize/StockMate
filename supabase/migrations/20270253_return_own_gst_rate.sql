@@ -384,6 +384,7 @@ $b$;
 $a$, $b$  v_value   numeric := 0;
   v_goods   numeric;  -- 20270253: what the goods are worth, before the bill's limit
   v_over    numeric;  -- 20270253: what the till paid above what was booked
+  v_how     text;     -- 20270253: how the till gave it: CASH, UPI, CARD or CREDIT
 $b$],
     [$a$    PERFORM public.process_sales_return(
 $a$, $b$    v_goods := v_total;
@@ -399,20 +400,21 @@ $b$],
 $a$, $b$    PERFORM set_config('app.till_return', '', true);
     v_goods := public.sales_return_refund_total(v_id, v_tenant, v_sale_id, v_goods);
     v_over := ROUND(v_client_total, 2) - v_total;
+    v_how := COALESCE(NULLIF(upper(btrim(left(p_return ->> 'refund_method', 20))), ''),
+                      CASE WHEN NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NULL THEN 'CASH' ELSE 'CREDIT' END);
     IF v_over <> 0 OR v_goods - v_total > 1 THEN
       PERFORM public._till_flag(v_tenant, 'RETURN', v_id, v_sale_id, NULL, v_sale.bill_no, 'TOTAL_DIFFERS',
         CASE WHEN v_goods - v_total > 1 THEN 'REFUND_CUT' ELSE 'TOTAL_DIFFERS' END,
         CASE WHEN v_goods <= v_total AND NOT (v_over > 0 AND (SELECT sum(r.total_amount) FROM public.sales_returns r  -- all of the bill is back
                     WHERE r.sale_id = v_sale_id AND r.tenant_id = v_tenant AND r.deleted_at IS NULL)
                  >= (SELECT ROUND(s."totalAmount", 2) FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = v_tenant)) THEN 'The till''s refund is not the server''s; the server''s refund was booked'
-             WHEN v_over > 0 AND NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NOT NULL
-                  AND upper(btrim(COALESCE(p_return ->> 'refund_method', 'CREDIT'))) IN ('', 'CREDIT')
+             WHEN v_over > 0 AND v_how = 'CREDIT' AND NULLIF(btrim(COALESCE(v_sale.client_id, '')), '') IS NOT NULL
                THEN format('Till gave the customer Rs %s more credit than the bill had left. Rs %s was booked on the account; tell the customer.', v_over, v_total)
              WHEN v_over > 0
                THEN format('Till paid Rs %s more than the bill had left: enter it by hand. Rs %s was booked.', v_over, v_total)
              ELSE format('Goods worth Rs %s came back, but the bill had only Rs %s left to give back. Rs %s was booked.', v_goods, v_total, v_total)
                || CASE WHEN v_over < 0 THEN format(' The till paid Rs %s.', ROUND(v_client_total, 2)) ELSE '' END END,
-        jsonb_build_object('client_total', v_client_total, 'server_total', v_total)
+        jsonb_build_object('client_total', v_client_total, 'server_total', v_total, 'refund_method', v_how)
           || CASE WHEN v_goods > v_total THEN jsonb_build_object('goods_value', v_goods) ELSE '{}' END, NULL);
     END IF;
 $b$]] LOOP
