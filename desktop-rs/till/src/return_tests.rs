@@ -728,8 +728,8 @@ fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
     assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(10_000)));
 }
 
-/// The lines "Too fast" and "The amount has changed" come under the buttons, and "Not checked with the server" leaves
-/// its place empty when it goes: a click on the same place hits the pay-out button, in the smallest window too.
+/// The lines "Too fast" and "The amount has changed" come under the buttons, and "Checked with the server"
+/// takes the place of "Not checked with the server": a click on the same place hits the pay-out button, in the smallest window too.
 #[test]
 fn a_line_that_comes_does_not_move_the_button() {
     use crate::returned::Returned;
@@ -778,11 +778,12 @@ fn a_line_that_comes_does_not_move_the_button() {
             let t = d.h.till.borrow();
             (t.r_not_checked(), t.r_total(), t.r_was())
         };
-        // the red line was there; the server says that nothing changed: the line goes, its place does not
+        // the red line was there; the server says that nothing changed: another line in the same place
         let warned = crate::fitcheck::pixels(&d);
-        assert!(d.h.till.borrow().r_not_checked(), "{w}");
+        assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (true, false), "{w}");
         assert_eq!(answer(0), (false, 11_800, None), "{w}");
         assert!(crate::fitcheck::pixels(&d) != warned, "{w}: the red line is gone");
+        assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (false, true), "{w}");
         assert_eq!(button(&d), at, "{w}: checked");
         // then, that a part was paid out already
         assert_eq!(answer(29_500), (false, 5_900, Some(11_800)), "{w}");

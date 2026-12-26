@@ -3235,6 +3235,11 @@ impl Till {
         there && !self.r_others.checked && linked
     }
 
+    /// The open question said "not checked", and since then the server has said all it was asked.
+    pub fn r_checked(&self) -> bool {
+        self.r_warned && self.r_others.checked
+    }
+
     /// The till waits for Enter on the page of a return, or on the question before the pay-out.
     pub fn r_open(&self) -> bool {
         matches!(self.dialog, Dialog::Return | Dialog::ReturnConfirm)

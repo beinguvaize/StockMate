@@ -1678,7 +1678,7 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
                 t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..net.clone() });
             }
             d.h.after();
-            assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_warned()), (12, false, true));
+            assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_checked()), (12, false, true));
             d.shot(dir, "19s-return-confirm-answer-came");
         }
         for _ in 0..3 {
