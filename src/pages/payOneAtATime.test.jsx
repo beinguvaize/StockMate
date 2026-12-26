@@ -31,7 +31,7 @@ vi.mock('../lib/supabase', () => {
     const b = S.rows.purchases.find((x) => (p.p_purchase_id ? x.id === p.p_purchase_id : x.supplier_id === p.p_supplier_id));
     b.paid_amount += p.p_amount;
     S.rows.supplier_payments.push({ id: p.p_id, tenant_id: 't1', supplier_id: p.p_supplier_id, purchase_id: b.id, amount: p.p_amount, date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', payment_method: 'CASH' });
-    return { data: null, error: null };
+    return { data: null, error: S.lost ? new TypeError('Failed to fetch') : null };
   };
   return { supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(), restRpc: call };
 });
@@ -94,7 +94,7 @@ const start = async (...pages) => {
 
 beforeEach(async () => {
   const row = { tenant_id: 't1', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z' };
-  Object.assign(S, { sent: [], other: [], slow: null, notices: [], register: null, panel: null, edit: null, local: false, inward: { data: null, loading: false, refetch() {} }, stock: { products: [], inventoryLocations: [], loading: false },
+  Object.assign(S, { sent: [], other: [], slow: null, lost: false, notices: [], register: null, panel: null, edit: null, local: false, inward: { data: null, loading: false, refetch() {} }, stock: { products: [], inventoryLocations: [], loading: false },
     rows: {
       suppliers: [{ ...row, id: 'sup', name: 'First Traders', balance: 0 }],
       purchases: ['B1', 'B2'].map((id) => ({ ...row, id, bill_id: id, bill_no: `N-${id}`, supplier_id: 'sup', supplier_name: 'First Traders', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 })),
@@ -238,6 +238,18 @@ describe.each([['the server first', false], ['this device\'s copy first', true]]
     await click(button(/^Pay ₹30/)); await wait();
     expect(S.sent).toEqual([50, 30]);
   });
+});
+
+it('the ledger, a line paid and the answer lost: Cancel, then Pay again shows what is paid by now', async () => {
+  S.local = false; await start(LEDGER);
+  S.lost = true;
+  await click(payButton()); await type('20'); await click(button(/^Pay ₹20/)); await wait();
+  expect(text()).toMatch(/Couldn't confirm/); expect([S.sent, books()]).toEqual([[20], 20]);
+  await click(button(/^(Cancel|Close)/)); S.lost = false;
+  await wait(150);
+  await click(payButton());
+  expect(text()).toMatch(/due 480/);   // the bill was read again (hooks/usePayCheck)
+  expect([S.sent, books()]).toEqual([[20], 20]);
 });
 
 describe('an open dialog: nothing behind it is in reach, and all of it again when it is closed', () => {
