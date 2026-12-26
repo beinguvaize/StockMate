@@ -431,6 +431,46 @@ Known, not decided or not cured yet:
   already: the return is refused later (`TILL_RETURN_TOO_MANY`) and is on the
   owner's list with the bill, the till's refund and how it was paid.
 
+**Held change (20270291, not applied).** Three optional fields:
+
+- `refund_method`: `CASH`, `UPI`, `CARD` or `CREDIT`. A walk-in is paid back
+  from that account (`CARD` from the bank account; `CREDIT` is refused). A named
+  customer with CASH, UPI or CARD is credited and paid back at once, at most the
+  credit held then: more is refused with `REFUND_OVER_CREDIT`, and the return
+  with it. With `CREDIT` no money moves.
+- `shift_id`: the open shift. What was paid back comes off what the shift should
+  hold, by method.
+- `device_id`: the till. Send it with every `shift_id`. The return counts in the
+  shift only when the shift is of this shop and of this till. If not, the return is
+  booked all the same, counts in no shift and is flagged `SHIFT_NOT_COUNTED`
+  (`detail.reason`: `OTHER_TILL`, `UNKNOWN`, or `NO_DEVICE` when `device_id` is
+  missing). So the shift's open must have been accepted before its first return.
+
+None sent: as today. A login that may not pay money back is refused for a
+named customer (`REFUND_NOT_ALLOWED`), as on the web. The server can be switched
+to accept and flag it instead (`_till_refund_without_right`).
+
+A repeat is compared with the first copy, as for bills: `payload_differs: true` and
+the flag `DUPLICATE_DIFFERS` when they are not the same (send the very same body
+again). Nothing is booked twice, and the second copy changes nothing. When two tills
+return the same goods at once, the second gets `TILL_RETURN_TOO_MANY`.
+
+With 20270253 a return above what the bill has left is cut. A named customer sent with
+CASH, UPI or CARD is then paid back in the books what was booked, and the shift gives
+that much; what the till paid above it is on the owner's list only.
+The one refusal for the money left is the one above: a named customer who holds no credit,
+because the bill is still owed, sent with CASH, UPI or CARD. `REFUND_OVER_CREDIT` refuses
+the return whole: no goods back, nothing booked, and it waits on the owner's list, although
+the till has paid. Sent with CREDIT it is booked.
+
+Known, not changed by it:
+
+- A return booked after its shift was closed is not in the stored close until the
+  close is sent again.
+- UPI or card paid back above what the shift took by that method makes the server
+  expect a figure below 0. A close cannot send one (`counted` and `expected` are 0 or
+  more), so the difference is flagged `SHIFT_DIFFERENCE`.
+
 ---
 
 ## 8. Shifts
@@ -474,7 +514,7 @@ matches). Drawer counts write no money anywhere. Refused:
 `TILL_SHIFT_UNKNOWN` (send the open first), `TILL_BILL_INVALID`.
 
 Cash refunds from returns are not yet tied to a shift (returns carry no
-`shift_id`); the till shows them in its own close.
+`shift_id`); the till shows them in its own close. 20270291 (held) changes this.
 
 ---
 
@@ -628,6 +668,6 @@ deleted (`deleted_at`) and still sell.
   method, flagged; the split is kept on `till_sales.payments`).
 - Cess on till lines (the web does not add cess to the total either).
 - Supervisor PIN verifiers, drawer no-sale opens, and a printed shift report.
-- Cash refunds from returns tied to a shift.
+- Cash refunds from returns tied to a shift (20270291, held).
 - A list of missing bill numbers per till (the server keeps the highest
   number per series; a gap list is a small follow-up on `till_sales`).
