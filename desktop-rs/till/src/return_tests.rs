@@ -1060,6 +1060,7 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
         press(&mut t, Key::Enter);
         let paid = t.last_return.clone().expect("a return");
         assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{web}");
+        let drawer = t.expected_cash();
         h.wake();
         // `booked`: nothing waits and nothing was refused
         assert_eq!(shop.booked(), (1, 0), "{web}");
@@ -1068,6 +1069,14 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
             assert_eq!((s.refund_differs.len(), s.refund_cuts.len()), (1, cut as usize), "{web}: {:?} {:?}", s.refund_differs, s.refund_cuts);
             assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), 3 * MILLI, "{web}: the goods");
         });
+        // under "Sent today" the entry says so from over a rupee; the drawer stays without the cash that left it
+        press(&mut t, Key::Enter);
+        t.centre_tab(bookledger_store::sending::SendTab::Sent);
+        let rows = t.centre().unwrap_or_else(|e| panic!("{web}: {e:?}")).rows;
+        let row = rows.iter().find(|r| r.number == paid.number).expect("the return");
+        assert_eq!((row.booked, row.amount, row.credit), (cut.then_some(booked), Some(35_400), false), "{web}");
+        assert!(!cut || rows[0].seq == row.seq, "{web}: it stands first");
+        assert_eq!(t.expected_cash(), drawer, "{web}");
         h.stop();
     }
 }
