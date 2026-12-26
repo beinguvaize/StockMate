@@ -513,7 +513,8 @@ fn the_mock_answers_as_the_server_does() {
     h.stop();
     let heard = m.with(|s| s.heard.take()).unwrap();
     let closes = std::env::var("TILL_CLOSING").is_ok_and(|f| !f.is_empty());
-    m.with(|s| s.bill_gst_way = closes);
+    let limit = pg.run("SELECT count(*) FROM pg_proc WHERE proname = 'sales_return_refund_capped'").unwrap().trim() != "0";
+    m.with(|s| (s.bill_gst_way, s.no_limit_on_returns) = (closes, !limit));
     let mut b = Both { m, closes, pg, asked: 0, differ: Vec::new() };
     let kinds: std::collections::BTreeMap<&str, usize> = heard.iter().fold(Default::default(), |mut k, x| {
         *k.entry(x.1.as_str()).or_default() += 1;

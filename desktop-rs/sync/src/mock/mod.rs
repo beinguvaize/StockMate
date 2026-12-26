@@ -216,6 +216,9 @@ pub struct State {
     /// The server has 20270295: `sales.gst_mode` is there, a return goes by the GST way of its bill, and
     /// the last one settles the roundings.
     pub bill_gst_way: bool,
+    /// The server does not have 20270253 yet: a return is booked at its own figure, also when the bill has less
+    /// left. With the step it is held to what is left, and never refused for it.
+    pub no_limit_on_returns: bool,
     /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
     /// connection ends; 1: none, and it stays open.
     pub way_answer: Option<(u16, String)>,
@@ -252,6 +255,8 @@ pub struct State {
     pub total_differs_seen: Vec<String>,
     /// "bill: till X server Y" for each refund that is another one on the server.
     pub refund_differs: Vec<String>,
+    /// "bill: goods X booked Y" for each REFUND_CUT: more than Rs 1 above what the bill had left.
+    pub refund_cuts: Vec<String>,
     pub refuse_products: HashSet<String>,
     /// Key versions stored by the till-key function (all tills).
     pub key_deposits: u64,
@@ -278,7 +283,7 @@ pub struct State {
     /// An answer of the function contained the key (must stay 0).
     pub key_echoed: u64,
     /// What a return gave back, in paise.
-    refunds: HashMap<String, i64>,
+    pub refunds: HashMap<String, i64>,
     /// shift -> its shop
     shift_shop: HashMap<String, String>,
     /// (PC, bill) of refusals that stand.
@@ -855,13 +860,21 @@ impl State {
             }
             *add.entry(pid).or_default() += q;
         }
+        // what the bill has left to give back, after every return that stands: also those of the web
+        let earlier: i64 = self.tables.get("sales_returns").into_iter().flatten().filter(|x| x["sale_id"] == sid.as_str() && x["deleted_at"].is_null()).filter_map(|x| crate::wire::scaled(&x["total_amount"], 2)).sum();
+        let rest = (s.total - earlier).max(0);
         let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(lines), if self.bill_gst_way { &s.way } else { &self.tax_mode });
         if self.bill_gst_way && s.sold.iter().all(|(p, sold)| s.returned.get(p).copied().unwrap_or(0) + add.get(p).copied().unwrap_or(0) >= *sold) {
-            let earlier: i64 = self.returns.iter().filter(|(_, bill)| **bill == sid).map(|(id, _)| self.refunds[id]).sum();
-            let rest = (s.total - earlier).max(0);
             if (refund - rest).abs() <= 100 {
                 refund = rest;
             }
+        }
+        let goods = refund;
+        if !self.no_limit_on_returns {
+            refund = refund.min(rest);
+        }
+        if goods - refund > 100 {
+            self.refund_cuts.push(format!("{}: goods {} booked {}", s.bill_no, crate::wire::money(goods), crate::wire::money(refund)));
         }
         if crate::wire::scaled(&r["client_total"], 2).is_some_and(|t| t != refund) {
             self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));

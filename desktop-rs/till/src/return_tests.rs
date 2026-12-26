@@ -707,3 +707,38 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
         h.stop();
     }
 }
+
+/// The till has paid when the server answers, so its return is booked and never refused for the money: with
+/// what the bill has left when that is less, down to nothing. The goods are back either way.
+#[test]
+fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
+    // given back on the web before, what the server books of the 354.00, and whether the owner is told of a cut
+    for (web, booked, cut) in [("0.60", 35_340, false), ("1.00", 35_300, false), ("1.01", 35_299, true), ("300.00", 5_400, true), ("354.00", 0, true)] {
+        let shop = Shop::new(&format!("cut-{web}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            s.table_mut("sales_returns").push(json!({"id": "web-1", "tenant_id": crate::mock::TENANT, "sale_id": bill, "total_amount": web, "deleted_at": null}));
+            // the till does not hear of it
+            s.broken = Some("sales_returns");
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("3".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let paid = t.last_return.clone().expect("a return");
+        assert_eq!((t.dialog, paid.amount), (Dialog::ReturnDone, 35_400), "{web}");
+        h.wake();
+        // `booked`: nothing waits and nothing was refused
+        assert_eq!(shop.booked(), (1, 0), "{web}");
+        shop.m.with(|s| {
+            assert_eq!((s.refunds[&paid.id], s.refunds.len(), s.refusals.len()), (booked, 1, 0), "{web}");
+            assert_eq!((s.refund_differs.len(), s.refund_cuts.len()), (1, cut as usize), "{web}: {:?} {:?}", s.refund_differs, s.refund_cuts);
+            assert_eq!(s.sales[&bill].returned.values().sum::<i64>(), 3 * MILLI, "{web}: the goods");
+        });
+        h.stop();
+    }
+}
