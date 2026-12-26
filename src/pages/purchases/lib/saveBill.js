@@ -166,7 +166,7 @@ const PAYMENT_ID_TAKEN = 'the server has another payment under the same number. 
  *   deleted  it was on this bill and has been deleted since
  *   used     the id stands for a payment that does not count here
  */
-async function paymentThere(client, id, purchaseId) {
+export async function paymentThere(client, id, purchaseId) {
   try {
     const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, amount, purchase_id, deleted_at').eq('id', id).maybeSingle());
     if (error) return null;

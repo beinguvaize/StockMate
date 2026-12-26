@@ -12,7 +12,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
-import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType, paidOf } from '../../lib/bills';
+import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
@@ -23,6 +23,7 @@ import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
+import { usePayCheck } from './lib/usePayCheck';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -44,7 +45,7 @@ const PurchasesPage = () => {
   const { currentUser, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const { addNotification } = useNotifications();
+  const { addNotification, removeNotification } = useNotifications();
   const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
@@ -208,79 +209,17 @@ const PurchasesPage = () => {
     setPayDate(todayISOInAppTZ());
   };
 
-  // One rule for every supplier payment sent from this page: when the answer was
-  // not a plain yes (lost, refused, found by looking it up), its line is not paid
-  // again before the server has said what is paid on it AND the list shows that.
-  // An old list still shows the whole due, and a second payment gets a new id.
-  //   { ids, reading, paid }   paid: line id -> money on the server, null when not read
-  const [payCheck, setPayCheck] = useState(null);
-  const payWait = useRef(new Set());
-  const payCheckNo = useRef(0);
-  const payLine = async (p) => {
-    let res;
-    try { res = await payPurchase(p) || {}; } catch (error) { res = { error }; }
-    if (res.error) {
-      payWait.current.add(p.purchaseId);
-      payCheckNo.current += 1;
-      setPayCheck({ ids: [...payWait.current], reading: true, paid: null });
-    }
-    return res;
-  };
-  // Called when the flow has sent its last payment. Asked directly: the list's
-  // own re-read does not say when it failed.
-  const checkPaid = async () => {
-    const ids = [...payWait.current];
-    if (!ids.length) return;
-    payCheckNo.current += 1;
-    const no = payCheckNo.current;
-    setPayCheck({ ids, reading: true, paid: null });
-    let paid = null;
-    try {
-      const { supabase } = await import('../../lib/supabase');
-      const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
-      if (error) throw error;
-      paid = new Map((data || []).map((row) => [row.id, paidOf(row)]));
-      await withTimeLimit(refetchPurchases?.());
-    } catch (err) {
-      console.error('[purchases] the bills could not be read again after a payment without a plain yes:', err);
-    }
-    if (no === payCheckNo.current) setPayCheck({ ids, reading: false, paid });
-  };
-  // The lines whose figures on the list are not yet the server's.
-  const { payBehind, payState } = useMemo(() => {
-    if (!payCheck) return { payBehind: [], payState: '' };
-    const listed = new Map((purchases || []).map((row) => [row.id, paidOf(row)]));
-    const { ids, reading, paid } = payCheck;
-    const behind = ids.filter((id) => {
-      if (!paid) return true;
-      if (!paid.has(id)) return listed.has(id);
-      return !(listed.get(id) >= paid.get(id) - 0.005);
-    });
-    if (reading) return { payBehind: behind, payState: '' };
-    if (!behind.length) return { payBehind: behind, payState: 'read' };
-    // A line that is not on the list yet has no Pay button either.
-    return { payBehind: behind, payState: !paid || behind.some((id) => listed.has(id)) ? 'failed' : '' };
-  }, [payCheck, purchases]);
-  const isHeld = (lines) => (lines || []).some((l) => payBehind.includes(l.id));
-  const payHeld = !!payTarget && isHeld(payTarget.lines);
-  useEffect(() => {
-    if (payState === 'failed') {
-      addNotification('The bill could not be read again after its last payment, so it cannot be paid yet. Open "Record payment" on it and press "Reload and check".', 'error', 0);
-    }
-    if (payState !== 'read') return;
-    const mine = (b) => b.lines.some((l) => payCheck.ids.includes(l.id));
-    payWait.current = new Set();
-    setPayCheck(null);
+  // After a payment without a plain yes its bill is read again before it is paid again.
+  const { payLine, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+    purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
     // A dialog opened meanwhile holds the figures from before: start it again.
-    if (payTarget?.bills.some(mine)) {
+    onRead: (ids) => {
+      if (!payTarget?.bills.some((b) => b.lines.some((l) => ids.includes(l.id)))) return;
       const now = registerBills.filter((b) => payTarget.bills.some((x) => x.id === b.id) && b.due > 0.005);
       if (now.length) openPay(now); else setPayTarget(null);
-    }
-    const bills = registerBills.filter(mine);
-    const sum = (key) => formatCurrency(bills.reduce((t, b) => t + b[key], 0));
-    if (bills.length) addNotification(`Read again from the server: ${sum('paid')} is paid on ${bills.length === 1 ? 'this bill' : `these ${bills.length} bills`} of ${bills[0].supplier_name || 'the supplier'}, ${sum('due')} is still due.`, 'info', 0);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
-  }, [payState, payCheck]);
+    },
+  });
+  const payHeld = !!payTarget && isHeld(payTarget.lines);
 
   const submitPay = async () => {
     if (!payTarget || payHeld) return;
@@ -299,6 +238,7 @@ const PurchasesPage = () => {
       addNotification(`Only ${formatCurrency(planned)} of ${formatCurrency(amt)} can be placed against these bills. Nothing was recorded.`, 'error');
       return;
     }
+    if (await askLost(payTarget.lines) !== 'go') { setPaySubmitting(false); return; }
     let done = 0;
     let failure = null;
     for (const sl of slices) {
@@ -696,12 +636,19 @@ const PurchasesPage = () => {
         title="Edit bill"
         subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
         onSave={async (payload) => {
-          if (payload.paidNow > 0 && isHeld(editBillTarget.lines)) {
-            addNotification('Nothing was saved: the last payment on this bill had no plain yes, and the bill is being read again. Press Save again when it has been read.', 'error', 0);
-            if (!payCheck.reading) checkPaid();
-            return { lines: [] };
-          }
+          const linesNow = editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l);
           setBillSaving(true);
+          if (payload.paidNow > 0) {
+            const held = isHeld(linesNow);
+            if (held && !payReading) checkPaid();
+            const answer = held ? 'stop' : await askLost(linesNow);
+            if (answer !== 'go') {
+              setBillSaving(false);
+              addNotification(answer === 'no' ? 'Nothing was saved.'
+                : 'Nothing was saved: an earlier payment on this bill had no plain yes, so the bill is read again first. Check what is paid, then press Save again.', 'error');
+              return { lines: [] };
+            }
+          }
           // How far the save got, so a failure says what is already in
           // the books instead of claiming nothing changed.
           let stage = 'bill';
@@ -797,7 +744,7 @@ const PurchasesPage = () => {
               stage = 'payment';
               // Against the SAVED lines (an added line has its id by now),
               // oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l), [], payload.paidNow);
+              const slices = billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr } = await payLine({
@@ -806,7 +753,7 @@ const PurchasesPage = () => {
                 });
                 if (payErr) {
                   // Never swallowed, never "nothing was changed": the bill
-                  // is saved, and read again from the server.
+                  // is saved, and checkPaid reads it again.
                   console.error('[purchases] bill edit payment failed after', done, payErr);
                   const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
                   addNotification(f.text, 'error', 0);
@@ -838,7 +785,7 @@ const PurchasesPage = () => {
               // A dropped connection may have saved: never "nothing was
               // changed". Read the bill again and say so.
               refetchPurchases?.();
-              addNotification(`${f.title}: ${f.detail}. It may have been saved; the bill has been read again, check it before saving again.`, 'error', 0);
+              addNotification(`${f.title}: ${f.detail}. It may have been saved; the list is being read again, check the bill before saving again.`, 'error', 0);
             } else if (stage === 'bill') {
               // The RPC is one transaction, so a refusal moved nothing.
               addNotification('Could not save the bill: ' + f.detail + ' — nothing was changed.', 'error');
@@ -1042,12 +989,12 @@ const PurchasesPage = () => {
         footer={(
           <>
             <Button variant="secondary" className="!flex-none px-[18px]" onClick={() => setPayTarget(null)}>Cancel</Button>
-            <Button onClick={checkPaid} disabled={!!payCheck?.reading}>{payCheck?.reading ? 'Checking…' : 'Reload and check'}</Button>
+            <Button onClick={() => checkPaid()} disabled={payReading}>{payReading ? 'Checking…' : 'Reload and check'}</Button>
           </>
         )}>
         <p data-testid="pay-held" className="text-[13px] text-body">
           The last payment here had no plain yes from the server.{' '}
-          {payCheck?.reading ? 'The bill is being read again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
+          {payReading ? 'The bill is being read again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
         </p>
       </Dialog>
       <PayBillsDialog

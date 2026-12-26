@@ -17,6 +17,7 @@ export const NotificationProvider = ({ children }) => {
         setNotifications(prev => prev.filter(n => n.id !== id));
       }, duration);
     }
+    return id;   // for removeNotification
   }, []);
 
   const removeNotification = useCallback((id) => {

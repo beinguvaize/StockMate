@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
+import { LIST_WAIT_MS } from './lib/usePayCheck';
 
 /**
  * One rule for every supplier payment sent from the Purchases page: when its answer
@@ -42,13 +43,13 @@ vi.mock('../../hooks/usePurchases', async () => {
       payPurchase: async ({ purchaseId, amount, attemptId }) => {
         server.pays.push([purchaseId, amount]);
         const id = attemptId || `made-${server.pays.length}`;
-        if (server.refused) return { error: { code: 'P0001', message: 'no' } };
+        if (server.refused) return { id, error: { code: 'P0001', message: 'no' } };
         if (server.payments.has(id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "supplier_payments_pkey"' } };
         if (amount > 500 - server.paid[purchaseId] + 0.005) return { error: { code: 'P0001', message: 'more than this bill still owes' } };
         server.paid[purchaseId] += amount;
         server.payments.set(id, { id, amount, purchase_id: purchaseId, deleted_at: null });
         if (server.twice) return { error: { code: 'P0001', message: 'more than this bill still owes' } };
-        if (server.lost === purchaseId) return { error: { message: 'Failed to fetch' } };
+        if (server.lost === purchaseId) return { id, error: { message: 'Failed to fetch' } };
         await refetch();
         return { success: true };
       },
@@ -92,7 +93,7 @@ describe('"Record payment": the answer was not a plain yes', () => {
     await pay100();
     expect(server.pays).toEqual([['L1', 100]]);
     expect(due('B1')).toBe(400);
-    expect(server.told.at(-1)).toMatch(/100\.00 is paid on this bill of Supplier, ₹400\.00 is still due/);
+    expect(server.told.at(-1)).toMatch(/100\.00 is paid on bill B1 of .* \(Supplier\), ₹400\.00 is still due/);
     await open('B1');
     expect(form().textContent).toContain('400.00');
   });
@@ -142,7 +143,9 @@ describe('"Record payment": the answer was not a plain yes', () => {
     expect(form().textContent).toContain('400.00');
   });
 
-  it('the server answers but the list stays old: still held, and said', async () => {
+  it('the server answers but the list stays old: still held, and said after a while', async () => {
+    const real = globalThis.setTimeout;
+    vi.stubGlobal('setTimeout', (fn, ms, ...a) => real(fn, ms === LIST_WAIT_MS ? 5 : ms, ...a));
     server.stale = true;
     await pay100();
     expect(server.told.at(-1)).toMatch(/could not be read again/);
@@ -208,7 +211,7 @@ describe('"Paid now" of a bill saved in parts', () => {
     expect(server.paid.L1).toBe(150);
     await leave();
     expect(due('B1')).toBe(350);
-    expect(server.told.at(-1)).toMatch(/150\.00 is paid on this bill/);
+    expect(server.told.at(-1)).toMatch(/150\.00 is paid on bill B1/);
   });
 
   it('found, but the list cannot be read again: the bill cannot be paid', async () => {
