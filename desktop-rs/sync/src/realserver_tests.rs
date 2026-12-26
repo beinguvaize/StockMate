@@ -135,6 +135,8 @@ fn meaning(func: &str, (status, body): &(u16, Value)) -> Value {
 
 struct Both {
     m: Mock,
+    /// Is a return held to what the bill has left, and does it go by the bill's lines (20270253)?
+    limit: bool,
     /// Does the server settle the roundings with a bill's last return (20270295)?
     closes: bool,
     pg: Postgres,
@@ -366,8 +368,8 @@ fn by_chance(b: &mut Both, seed: u64, who: &Value, now: i64, new: &mut dyn FnMut
 
 /// 450 bills as the till writes them (each product once, prices in whole paise, no line discount), taken
 /// back in up to three parts, with the refund the till works out: the server has to book the same, to the
-/// paisa, and flag none. Except where the till stops at what was paid for the bill: the server books its
-/// own figure, a paisa or a few more, and flags it. Those are counted.
+/// paisa, and flag none. Except where the till stops at what was paid for the bill: before 20270253 the server
+/// books its own figure, a paisa or a few more, and flags it. With it the server stops there too. Those are counted.
 fn refunds_by_chance(b: &mut Both, seed: u64, now: i64, new: &mut dyn FnMut(&[(&str, Value)]) -> Value) {
     use crate::bill::{Bill, Line};
     let mut x = seed;
@@ -424,7 +426,9 @@ fn refunds_by_chance(b: &mut Both, seed: u64, now: i64, new: &mut dyn FnMut(&[(&
             left.iter_mut().zip(&back).for_each(|(l, q)| *l -= q);
             let last = b.closes && left.iter().all(|l| *l == 0);
             let gives: i64 = bill.refund(&back, given, last).iter().sum();
-            let books = if last { gives } else { bill.refund_rule(&back).iter().sum() };
+            let own = if last { gives } else { bill.refund_rule(&back).iter().sum() };
+            // the server has the same limit since 20270253
+            let books = if b.limit { gives } else { own };
             given += gives;
             let lines: Vec<Value> = bill.lines.iter().zip(&back).enumerate().filter(|x| *x.1 .1 > 0).map(|(at, (l, q))| json!({"product_id": sid(l), "qty": milli(*q), "line_no": at + 1})).collect();
             // as `wire` writes it, with the keys the server does not read yet
@@ -432,12 +436,12 @@ fn refunds_by_chance(b: &mut Both, seed: u64, now: i64, new: &mut dyn FnMut(&[(&
             assert!(said["ok"] == true, "{what}, part {n}: {said}");
             assert_eq!(crate::wire::scaled(&said["total_amount"], 2), Some(books), "{what}, part {n}: {bill:?} {back:?}");
             asked += 1;
-            stopped += i64::from(gives < books);
-            most = most.max(books - gives);
+            stopped += i64::from(gives < own);
+            most = most.max(own - gives);
         }
     }
-    assert_eq!(flags(b).trim().parse::<i64>().unwrap(), before + stopped, "flagged: only where the till stops at what was paid");
-    println!("seed {seed}: {asked} refunds, the same to the paisa in the till and on the server; {stopped} of them would be more than was paid (by {most} paise at most): there the till gives less and the server flags it");
+    assert_eq!(flags(b).trim().parse::<i64>().unwrap(), before + if b.limit { 0 } else { stopped }, "flagged: only where the till stops at what was paid and the server does not");
+    println!("seed {seed}: {asked} refunds, the same to the paisa in the till and on the server; {stopped} of them would be more than was paid (by {most} paise at most): there the till gives less, and the server {}", if b.limit { "stops there too" } else { "flags it" });
 }
 
 #[test]
@@ -515,7 +519,7 @@ fn the_mock_answers_as_the_server_does() {
     let closes = std::env::var("TILL_CLOSING").is_ok_and(|f| !f.is_empty());
     let limit = pg.run("SELECT count(*) FROM pg_proc WHERE proname = 'sales_return_refund_capped'").unwrap().trim() != "0";
     m.with(|s| (s.bill_gst_way, s.no_limit_on_returns) = (closes, !limit));
-    let mut b = Both { m, closes, pg, asked: 0, differ: Vec::new() };
+    let mut b = Both { m, limit, closes, pg, asked: 0, differ: Vec::new() };
     let kinds: std::collections::BTreeMap<&str, usize> = heard.iter().fold(Default::default(), |mut k, x| {
         *k.entry(x.1.as_str()).or_default() += 1;
         k
@@ -725,13 +729,31 @@ fn the_mock_answers_as_the_server_does() {
         assert!(said["duplicate"] == true && said["payload_differs"] == differs, "{said}");
         assert_eq!(rows(&b).contains("DUPLICATE_DIFFERS"), differs);
     }
-    // KNOWN: one product on two lines at two prices. The till gives back the line's own price; the server
-    // takes the first line's, and says so to the owner.
+    // One product on two lines at two prices. The till gives back the line's own price; the server takes the
+    // first line's and says so to the owner, until 20270253: then it books the line that the till names.
     b.set_mode("NONE");
     b.ask("a product at 10 and at 8", "till_process_sale", new(&[("/p_bill/sale_id", json!("test-two-prices")), ("/p_bill/lines", json!([of("PRD-00001", "1", "10", "0", 0), of("PRD-00001", "1", "8", "0", 0)])), ("/p_bill/client_total", json!("18")), ("/p_bill/payments", pay("CASH", "18"))]));
     let two = b.ask("the one at 8 back", "till_process_return", json!({"p_return": {"return_id": "test-two-prices-back", "sale_id": "test-two-prices", "returned_at": crate::wire::iso(now.unix, 330), "reason": null, "lines": [{"product_id": "PRD-00001", "qty": "1", "line_no": 2}], "client_total": "8.00"}}));
-    let flag = b.pg.run("SELECT kind || ' ' || (detail ->> 'client_total')::numeric(9,2) || ' ' || (detail ->> 'server_total')::numeric(9,2) FROM till_bill_exceptions WHERE ref_id = 'test-two-prices-back'").unwrap();
-    assert_eq!((crate::wire::scaled(&two["total_amount"], 2), flag.as_str()), (Some(1_000), "TOTAL_DIFFERS 8.00 10.00"), "the refund of one line of two prices is another now");
+    let flag = |b: &Both, id: &str| b.pg.run(&format!("SELECT code || ' ' || (detail ->> 'client_total')::numeric(9,2) || ' ' || (detail ->> 'server_total')::numeric(9,2) || COALESCE(' ' || (detail ->> 'limited_by'), '') FROM till_bill_exceptions WHERE ref_id = '{id}'")).unwrap();
+    let known = if b.limit { (Some(800), "") } else { (Some(1_000), "TOTAL_DIFFERS 8.00 10.00") };
+    assert_eq!((crate::wire::scaled(&two["total_amount"], 2), flag(&b, "test-two-prices-back").as_str()), known, "the refund of one line of two prices is another now");
+    // A walk-in bill of 168.00 that the web edited to less money: with 20270253 no more goes back than was paid.
+    // Then the goods of a bill that has less left than they are worth.
+    for (n, (paid, status, booked)) in [("60", "PARTIAL", 6_000), ("0", "UNPAID", 0), ("168", "PAID", 11_800)].into_iter().enumerate() {
+        let (id, back) = (format!("test-paid-{n}"), format!("test-paid-{n}-back"));
+        b.ask("a walk-in bill", "till_process_sale", new(&[("/p_bill/sale_id", json!(id)), ("/p_bill/lines", json!([of("PRD-00001", "1", "118", "0", 0), of("PRD-00002", "1", "50", "0", 0)])), ("/p_bill/client_total", json!("168")), ("/p_bill/payments", pay("CASH", "168"))]));
+        b.pg.run(&format!("UPDATE sales SET \"paidAmount\" = {paid}, \"paymentStatus\" = '{status}' WHERE id = '{id}'")).unwrap();
+        b.m.with(|s| {
+            let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == id.as_str()).unwrap();
+            (row["paidAmount"], row["paymentStatus"]) = (json!(paid), json!(status));
+        });
+        let said = b.ask(&format!("one of two back, {paid} paid"), "till_process_return", json!({"p_return": {"return_id": back, "sale_id": id, "returned_at": crate::wire::iso(now.unix, 330), "reason": null, "lines": [{"product_id": "PRD-00001", "qty": "1", "line_no": 1}], "client_total": "118.00"}}));
+        let cut = b.limit && booked < 11_800;
+        let expect = if cut { (Some(booked), format!("REFUND_CUT 118.00 {} PAID", crate::wire::money(booked))) } else { (Some(11_800), String::new()) };
+        assert_eq!((crate::wire::scaled(&said["total_amount"], 2), flag(&b, &back)), expect, "{paid} paid");
+        let cuts = b.m.with(|s| s.refund_cuts.iter().filter(|c| c.ends_with(", PAID")).count());
+        assert_eq!(cuts, if b.limit { (n + 1).min(2) } else { 0 }, "{paid} paid");
+    }
     // the shop changes its GST way between the bill and the return
     for (n, (from, to)) in [("EXCLUSIVE", "INCLUSIVE"), ("INCLUSIVE", "EXCLUSIVE"), ("EXCLUSIVE", "NONE")].into_iter().enumerate() {
         b.set_mode(from);

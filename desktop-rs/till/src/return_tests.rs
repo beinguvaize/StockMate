@@ -882,6 +882,33 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
     }
 }
 
+/// The web edited the walk-in bill to less money received. The till does not hear of that yet and pays 118.00; the
+/// server books no more than was paid.
+#[test]
+fn a_return_on_a_bill_with_less_money_received_is_booked_with_that() {
+    for (paid, status, booked, cut) in [("60.00", "PARTIAL", 6_000, 1), ("0", "UNPAID", 0, 1), ("354.00", "PAID", 11_800, 0)] {
+        let shop = Shop::new(&format!("less-{status}"));
+        let h = shop.online();
+        let mut t = shop.till();
+        sold(&shop, &mut t, &h, 1);
+        let bill = t.last_saved.clone().unwrap().id;
+        shop.m.with(|s| {
+            let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap();
+            (row["paidAmount"], row["paymentStatus"]) = (json!(paid), json!(status));
+        });
+        open(&mut t);
+        answered(&mut t, &h);
+        press(&mut t, Key::Char("1".into()));
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Enter);
+        let id = t.last_return.clone().expect("a return").id;
+        h.wake();
+        assert_eq!(shop.booked(), (1, 0), "{status}");
+        shop.m.with(|s| assert_eq!((s.refunds[&id], s.refund_cuts.len(), s.refusals.len()), (booked, cut, 0), "{status}: {:?}", s.refund_cuts));
+        h.stop();
+    }
+}
+
 /// Never refused for the money has one exception: the bill got a customer on the web who owes, the till did not hear
 /// of it and paid cash. With 20270291 that return is refused whole, and the drawer is short of it.
 #[test]
