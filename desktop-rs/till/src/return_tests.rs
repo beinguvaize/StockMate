@@ -977,8 +977,7 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
         });
         // under "Sent today" the entry says so from over a rupee; the drawer stays without the cash that left it
         press(&mut t, Key::Enter);
-        t.open_centre();
-        press(&mut t, Key::F(4));
+        t.centre_tab(bookledger_store::sending::SendTab::Sent);
         let rows = t.centre().unwrap_or_else(|e| panic!("{web}: {e:?}")).rows;
         let row = rows.iter().find(|r| r.number == paid.number).expect("the return");
         assert_eq!((row.booked, row.amount, row.credit), (cut.then_some(booked), Some(35_400), false), "{web}");
