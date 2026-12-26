@@ -3235,6 +3235,12 @@ impl Till {
         there && !self.r_others.checked && linked
     }
 
+    /// What was paid on the bill, when the server says that it was not all of it.
+    pub fn r_paid(&self) -> Option<i64> {
+        let total = self.r_bill.as_ref()?.totals.total;
+        (self.r_others.short > 0).then_some(total - self.r_others.short)
+    }
+
     /// The open question said "not checked", and since then the server has said all it was asked.
     pub fn r_checked(&self) -> bool {
         self.r_warned && self.r_others.checked

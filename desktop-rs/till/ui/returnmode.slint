@@ -594,6 +594,13 @@ export component ReturnConfirmDialog inherits DialogShell {
         }
     }
     // under the buttons: a line that comes while the question is open does not move them away from the mouse
+    if S.r-part-paid: Does {
+        icon: Icons.alert;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("Only {} was paid on this bill.", S.r-bill-total);
+        rest: @tr("No more than that is given back.");
+    }
     if S.r-was != "": Does {
         icon: Icons.alert;
         tint: Tok.amber-soft;

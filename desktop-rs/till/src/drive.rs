@@ -1629,7 +1629,7 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
     use crate::{app::NetView, returned::Returned, store::Elsewhere};
     let off = NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() };
     let on = NetView { online: true, ..off.clone() };
-    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
+    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19w-return-confirm-part-paid", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
         d.h.till.borrow_mut().set_net(net.clone());
         d.key(SK::F9);
         d.key(SK::Return);
@@ -1641,7 +1641,9 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
             b.send = crate::store::SendState::Sent;
             let bill_id = b.id.clone();
             if checked {
-                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, ..Default::default() }), ended: true }), ..net.clone() });
+                // on one of them the web says that only 60.00 was received
+                let short = if name.ends_with("part-paid") { t.r_bill.as_ref().map_or(0, |b| b.totals.total - 6_000) } else { 0 };
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, short, ..Default::default() }), ended: true }), ..net.clone() });
             }
         }
         d.ctrl("a");

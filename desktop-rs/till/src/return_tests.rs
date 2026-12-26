@@ -728,7 +728,7 @@ fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
     assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(10_000)));
 }
 
-/// The lines "Too fast" and "The amount has changed" come under the buttons, and "Checked with the server"
+/// The lines "Too fast", "The amount has changed" and "Only so much was paid" come under the buttons, and "Checked with the server"
 /// takes the place of "Not checked with the server": a click on the same place hits the pay-out button, in the smallest window too.
 #[test]
 fn a_line_that_comes_does_not_move_the_button() {
@@ -766,12 +766,12 @@ fn a_line_that_comes_does_not_move_the_button() {
         d.key(SK::Return);
         let at = button(&d);
         assert!((30..=44).contains(&(at.1 - at.0)), "{w}: only the button: {at:?}");
-        let answer = |given: i64| {
+        let answer = |given: i64, short: i64| {
             {
                 let mut t = d.h.till.borrow_mut();
                 t.ask_again();
                 let bill_id = t.r_bill.as_ref().unwrap().id.clone();
-                let others = Some(Elsewhere { checked: true, given, ..Default::default() });
+                let others = Some(Elsewhere { checked: true, given, short, ..Default::default() });
                 t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
             }
             d.h.after();
@@ -781,13 +781,17 @@ fn a_line_that_comes_does_not_move_the_button() {
         // the red line was there; the server says that nothing changed: another line in the same place
         let warned = crate::fitcheck::pixels(&d);
         assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (true, false), "{w}");
-        assert_eq!(answer(0), (false, 11_800, None), "{w}");
+        assert_eq!(answer(0, 0), (false, 11_800, None), "{w}");
         assert!(crate::fitcheck::pixels(&d) != warned, "{w}: the red line is gone");
         assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (false, true), "{w}");
         assert_eq!(button(&d), at, "{w}: checked");
         // then, that a part was paid out already
-        assert_eq!(answer(29_500), (false, 5_900, Some(11_800)), "{w}");
+        assert_eq!(answer(29_500, 0), (false, 5_900, Some(11_800)), "{w}");
         assert_eq!(button(&d), at, "{w}: the amount has changed");
+        // or that only a part of the bill was paid: one more line
+        assert_eq!(answer(0, 29_500), (false, 5_900, Some(11_800)), "{w}");
+        assert!(d.s().get_r_part_paid(), "{w}");
+        assert_eq!(button(&d), at, "{w}: a part was paid");
         click(&d, at.0 + 4);
         assert!(d.s().get_r_early(), "{w}");
         assert_eq!(button(&d), at, "{w}: too fast");
@@ -1049,30 +1053,50 @@ fn the_last_return_of_a_bill_is_paid_as_the_server_books_it() {
     }
 }
 
-/// The web edited the walk-in bill to less money received. The till does not hear of that yet and pays 118.00; the
-/// server books no more than was paid.
+/// The web edited the walk-in bill to less money received. The till that hears of it gives back no more than was
+/// paid, over all returns; the one that does not pays 118.00, and the server books what was paid.
 #[test]
-fn a_return_on_a_bill_with_less_money_received_is_booked_with_that() {
-    for (paid, status, booked, cut) in [("60.00", "PARTIAL", 6_000, 1), ("0", "UNPAID", 0, 1), ("354.00", "PAID", 11_800, 0)] {
-        let shop = Shop::new(&format!("less-{status}"));
-        let h = shop.online();
-        let mut t = shop.till();
-        sold(&shop, &mut t, &h, 1);
-        let bill = t.last_saved.clone().unwrap().id;
-        shop.m.with(|s| {
-            let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap();
-            (row["paidAmount"], row["paymentStatus"]) = (json!(paid), json!(status));
-        });
-        open(&mut t);
-        answered(&mut t, &h);
-        press(&mut t, Key::Char("1".into()));
-        press(&mut t, Key::Enter);
-        press(&mut t, Key::Enter);
-        let id = t.last_return.clone().expect("a return").id;
-        h.wake();
-        assert_eq!(shop.booked(), (1, 0), "{status}");
-        shop.m.with(|s| assert_eq!((s.refunds[&id], s.refund_cuts.len(), s.refusals.len()), (booked, cut, 0), "{status}: {:?}", s.refund_cuts));
-        h.stop();
+fn a_return_on_a_bill_with_less_money_received_gives_back_no_more_than_that() {
+    // for each piece that comes back what the till pays, and what the server books when the till did not hear
+    let cases = [("150.00", 15_000, "PARTIAL", [11_800, 3_200, 0], 11_800), ("60.00", 6_000, "PARTIAL", [6_000, 0, 0], 6_000), ("0", 0, "UNPAID", [0; 3], 0), ("354.00", 35_400, "PAID", [11_800; 3], 11_800)];
+    for (paid, received, status, pays, booked) in cases {
+        for hears in [true, false] {
+            let shop = Shop::new(&format!("less-{paid}-{hears}"));
+            let h = shop.online();
+            let mut t = shop.till();
+            sold(&shop, &mut t, &h, 1);
+            let bill = t.last_saved.clone().unwrap().id;
+            shop.m.with(|s| {
+                let row = s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap();
+                (row["paidAmount"], row["paymentStatus"]) = (json!(paid), json!(status));
+                s.broken = (!hears).then_some("sales");
+            });
+            let name = format!("{paid} {status} {hears}");
+            let less = (hears && status != "PAID").then_some(received);
+            let mut cuts = 0;
+            for n in 0..if hears { 3 } else { 1 } {
+                open(&mut t);
+                answered(&mut t, &h);
+                assert_eq!((t.r_paid(), t.r_not_checked()), (less, !hears), "{name}");
+                press(&mut t, Key::Char("1".into()));
+                press(&mut t, Key::Enter);
+                press(&mut t, Key::Enter);
+                let r = t.last_return.clone().expect("a return");
+                assert_eq!((t.dialog, r.amount), (Dialog::ReturnDone, if hears { pays[n] } else { 11_800 }), "{name} {n}");
+                press(&mut t, Key::Enter);
+                shop.m.with(|s| s.broken = None);
+                h.wake();
+                assert_eq!(shop.booked(), (1, 0), "{name}");
+                let booked = if hears { pays[n] } else { booked };
+                // on the owner's list whenever the goods are worth more than was booked, also when the till paid the same
+                cuts += usize::from(11_800 - booked > 100);
+                shop.m.with(|s| {
+                    assert_eq!((s.refunds[&r.id], s.refund_cuts.len(), s.refusals.len()), (booked, cuts, 0), "{name} {n}: {:?}", s.refund_cuts);
+                    assert!(!hears || s.refund_differs.is_empty(), "{name}: {:?}", s.refund_differs);
+                });
+            }
+            h.stop();
+        }
     }
 }
 

@@ -326,7 +326,8 @@ export global S {
     in property <int> r-bill-day;
     in property <int> r-bill-mon;
     in property <string> r-bill-at;
-    in property <string> r-bill-total;
+    in property <string> r-bill-total;     // what was paid on it
+    in property <bool> r-part-paid;        // that is less than the bill
     in property <string> r-cust;           // "" walk-in
     in property <string> r-cust-initials;
     in property <bool> r-has-customer;
