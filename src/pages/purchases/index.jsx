@@ -21,7 +21,7 @@ import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
-import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
+import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from './lib/usePayCheck';
 import { voucherHtml } from './lib/voucherHtml';
@@ -290,6 +290,7 @@ const PurchasesPage = () => {
     }
     addNotification(`Payment of ${formatCurrency(amt)} recorded`, 'success');
     setPayTarget(null); setPayAmount('');
+    checkPaid();   // one of them may have been found by looking it up
   };
 
   // The WAC helper that used to live here is gone, and must not come back.
@@ -644,7 +645,6 @@ const PurchasesPage = () => {
         suppliers={suppliers}
         products={products}
         productNameById={productNameById}
-        payments={supplierPayments}
         purchases={purchases}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
@@ -764,7 +764,7 @@ const PurchasesPage = () => {
               stage = 'payment';
               // Against the SAVED lines (an added line has its id by now),
               // oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow);
+              const slices = billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr } = await payLine({
@@ -791,6 +791,7 @@ const PurchasesPage = () => {
 
             addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
             closeEdit();
+            checkPaid();
           } catch (e) {
             console.error('[purchases] bill edit failed at', e?.stage || stage, e);
             if (e?.stage) {

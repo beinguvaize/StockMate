@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { formatCurrency } from '../../../lib/utils';
 import { priceCheck } from '../lib/priceCheck';
+import { billEditFigures, linesBeforePay } from '../lib/billEditPayment';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { AlertTriangle, ArrowLeft, Plus, X, Wand2 } from 'lucide-react';
@@ -60,7 +61,7 @@ export function editStartState(billLines = [], business = {}, serverReady = true
   return { basis, roundOff: roundOff ? String(roundOff) : '', shown, savedNoGst: !anyGst };
 }
 
-const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {}, payments = [],
+const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
                        business = null, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
   const gstOn = taxEnabled && gstFieldsShown(business);
@@ -148,11 +149,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const originalTotal = (bill.lines || []).reduce((s, l) => s + (Number(l.total_amount) || 0), 0);
   const delta = total - originalTotal;
 
-  const lineIds = new Set((bill.lines || []).map(l => l.id));
-  const alreadyPaid = (payments || [])
-    .filter(p => !p.deleted_at && p.purchase_id && lineIds.has(p.purchase_id))
-    .reduce((s2, p) => s2 + (Number(p.amount) || 0), 0);
-  const stillDue = Math.max(0, total - alreadyPaid);
+  // The same lines and the same rule the page pays by.
+  const { paid: alreadyPaid, due: stillDue } = billEditFigures(
+    lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount })),
+    linesBeforePay(bill.lines, purchases, payType));
   const payNum = parseFloat(paidNow) || 0;
   const isCredit = ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(payType);
   const payTooMuch = payNum > stillDue + 0.005;
