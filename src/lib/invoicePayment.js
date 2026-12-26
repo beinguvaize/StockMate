@@ -26,6 +26,14 @@
  * once even if the first try had landed. A queued payment keeps its id in the
  * outbox, so a replay is also recorded once.
  *
+ * WHEN THE ANSWER IS LOST
+ *   A payment sent straight to the server is noted on the device first, with the
+ *   client payments (lib/unsurePayments), so a reload, another page and the
+ *   client's own account know of it. While that note stands the next payment goes
+ *   under its id: the server takes an id once, so only one of the two is ever
+ *   recorded, and when it was the earlier one takeRepeat says so.
+ *   hooks/useInvoicePay looks the payment up and reads the invoice again.
+ *
  * WHERE IT GOES (desktop, and a web shop that bills from the device)
  *   The payment is put in the outbox first, the figures on screen and on the
  *   device move at once, and the sync engine sends it. The outbox is FIFO, so
@@ -38,6 +46,8 @@
  *   syncs, and a refusal then shows in Sync Diagnostics.
  */
 import { invoiceOutstanding } from './invoiceList';
+import { mayHaveCommitted } from './serverReach';
+import { clearPending, keepPending, keepSending, pendingPayment, walkInParty } from './unsurePayments';
 
 /** The resend key: the same invoice and amount is the same payment until confirmed. */
 export const invoicePaymentKey = (invoiceId, amount) => `INVPAY|${invoiceId}|${Number(amount)}`;
@@ -45,6 +55,24 @@ export const invoicePaymentKey = (invoiceId, amount) => `INVPAY|${invoiceId}|${N
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isWalkIn = (id) => !id || id === 'WALKIN';
 const refusal = (message, code) => Object.assign(new Error(message), { code, local: true });
+
+/** The client a payment on this invoice is filed under; null for a walk-in bill. */
+export const payingClient = (invoice, sale = null) => {
+  const id = sale && Object.prototype.hasOwnProperty.call(sale, 'shopId') ? sale.shopId : invoice?.client_id;
+  return isWalkIn(id) ? null : id;
+};
+/** Whose note (lib/unsurePayments) a payment on this invoice is; null when it cannot be paid here. */
+export const paymentParty = (invoice, sale = null) => (invoice?.sale_id
+  ? payingClient(invoice, sale) || walkInParty(invoice.sale_id) : null);
+
+// Invoice id -> the earlier payment the server already had, when the last one sent was only a repeat of it.
+const repeats = new Map();
+/** { amount, deleted } once, when the last payment on this invoice recorded nothing new; else null. */
+export function takeRepeat(invoiceId) {
+  const found = repeats.get(invoiceId) || null;
+  repeats.delete(invoiceId);
+  return found;
+}
 
 /**
  * Which server function, with which arguments. Pure: no network, no state.
@@ -83,9 +111,7 @@ export function planInvoicePayment({ invoice, sale = null, amount, tenantId, use
     return { error: refusal('This bill was voided or deleted, so a payment cannot be recorded on it.', 'BILL_NOT_LIVE') };
   }
 
-  const clientId = sale && Object.prototype.hasOwnProperty.call(sale, 'shopId')
-    ? (isWalkIn(sale.shopId) ? null : sale.shopId)
-    : (isWalkIn(invoice.client_id) ? null : invoice.client_id);
+  const clientId = payingClient(invoice, sale);
 
   if (clientId) {
     return {
@@ -147,6 +173,9 @@ export function optimisticAfterPayment({ invoice, sale = null, client = null, am
   return rows;
 }
 
+/** Is this what the noted payment was: the same bill, the same amount? */
+export const isSamePayment = (prior, { invoice, amount }) => String(prior.bill) === String(invoice?.sale_id) && round2(prior.amount) === round2(amount);
+
 /**
  * Send (or queue) one invoice payment. Every outcome is named; none is
  * guessed:
@@ -174,10 +203,17 @@ export async function sendInvoicePayment(deps, args) {
     return { kind: 'held', error: gate.error || Object.assign(new Error(gate.reason || 'Waits for the latest figures.'), { held: true }) };
   }
 
-  const key = invoicePaymentKey(args.invoice?.id, args.amount);
-  const opId = keys.take(key);
+  const { tenantId, invoice, sale } = args;
+  const party = paymentParty(invoice, sale);
+  // An earlier payment without an answer: its note holds the id from here on, not the keys.
+  const prior = party ? pendingPayment(tenantId, party) : null;
+  // Nobody reads the answer to a queued payment, so there only the same payment goes under the old id.
+  const again = prior && (!localCopy || isSamePayment(prior, { invoice, amount: args.amount }));
+  const key = invoicePaymentKey(invoice?.id, args.amount);
+  const opId = again ? prior.id : keys.take(key);
   const plan = planInvoicePayment({ ...args, opId });
   if (plan.error) { keys.done(key); return { kind: 'refused', error: plan.error }; }
+  repeats.delete(invoice.id);
 
   const op = { table: plan.fn, type: 'rpc', payload: plan.payload };
 
@@ -186,11 +222,14 @@ export async function sendInvoicePayment(deps, args) {
     if (q.stop) return { kind: 'notSaved', stop: q.stop, error: q.stop.error, plan };
     if (q.queued) {
       keys.done(key);
+      if (prior) clearPending(tenantId, party, prior.id);
       return { kind: 'queued', plan, opIds: q.opIds || [] };
     }
     // Could not keep it on the device, but online: send it now.
   }
 
+  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, bill: plan.saleId };
+  const notSaved = keepSending(tenantId, party, note);
   let res;
   try {
     res = await restRpc(plan.fn, plan.payload);
@@ -200,11 +239,20 @@ export async function sendInvoicePayment(deps, args) {
   const error = res?.error || null;
   if (!error) {
     keys.done(key);
+    clearPending(tenantId, party, opId);
+    if (again && res?.data?.duplicate) {
+      const had = res.data.payment_row_amount;   // a client's payment; 0 when it was deleted since
+      repeats.set(invoice.id, { amount: Number(had) || prior.amount, deleted: had != null && !Number(had) });
+    }
     return { kind: 'sent', plan, data: res?.data ?? null };
   }
+  if (isOfflineError(error) || mayHaveCommitted(error)) {
+    keepPending(tenantId, party, { ...note, error });
+    keys.done(key);
+  } else notSaved();
   if (isOfflineError(error)) {
     if (localCopy && await queueAfterTransportFailure(op, `invoicePayment ${args.invoice.id}`)) {
-      keys.done(key);
+      clearPending(tenantId, party, opId);
       return { kind: 'queuedAfterDrop', plan };
     }
     console.error('[invoicePayment] server unreachable and not queued:', error);

@@ -7,6 +7,9 @@
  * server's answer, or signing out, ends it. Every look reads the stored entry
  * again, because another tab may have added or settled it. Holds ids, the
  * amount and the error's words; no names.
+ *
+ * A payment on an invoice (lib/invoicePayment) is kept here too, under its client. A
+ * walk-in bill has no client: it is kept under the bill (walkInParty).
  */
 import { messageOf } from './serverReach';
 
@@ -15,6 +18,21 @@ const keyOf = (tenantId, clientId) => `${PREFIX}${tenantId}:${clientId}`;
 // Only for what the device refused to store (storage blocked or full): this
 // tab still knows it, and signing out still clears it.
 const unstored = new Map();
+/** What stands in for the client on a walk-in bill's payment. */
+export const walkInParty = (saleId) => `bill:${saleId}`;
+
+const listeners = new Set();
+const changed = (key) => { for (const tell of [...listeners]) tell(key); };
+/** Tells when this party's entry is written or settled, by this tab or another. Returns the way to stop. */
+export function onPending(tenantId, party, tell) {
+  const key = keyOf(tenantId, party);
+  const here = (k) => { if (k === key) tell(); };
+  const there = (e) => here(e.key);
+  listeners.add(here);
+  window.addEventListener?.('storage', there);
+  return () => { listeners.delete(here); window.removeEventListener?.('storage', there); };
+}
+
 // The payment a form on this tab was last told about. Its answer can come, and
 // clear the entry, while that form still shows the hold (sent from another tab,
 // or from the page this one left and came back to): "Check again" must then
@@ -54,6 +72,7 @@ export function keepPending(tenantId, clientId, payment) {
     console.error('[payments] a payment in doubt is remembered by this tab only:', err);
     unstored.set(key, kept);
   }
+  changed(key);
 }
 
 /**
@@ -76,7 +95,7 @@ export function keepSending(tenantId, clientId, payment) {
 }
 
 /** Sent so short a time ago that "not there" may only mean "not there yet". */
-const ARRIVING_MS = 30_000;
+export const ARRIVING_MS = 30_000;
 export function mayStillArrive(payment) {
   const age = Date.now() - payment?.at;
   return !!payment?.sending && age >= 0 && age < ARRIVING_MS;
@@ -89,6 +108,7 @@ export function clearPending(tenantId, clientId, paymentId) {
   unstored.delete(key);
   try { window.localStorage.removeItem(key); }
   catch (err) { console.error('[payments] could not clear a payment in doubt:', err); }
+  changed(key);
 }
 
 /** Signing out: nothing of this login's payments stays on the device. */
