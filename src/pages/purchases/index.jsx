@@ -22,7 +22,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
-import { arrivedLines, billPayloads, joinBill, joinFirstBill, restOfPaidNow, saveLine } from './lib/saveBill';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
@@ -57,6 +57,7 @@ const PurchasesPage = () => {
   // Which opening of the form this is. A slow answer belongs to the one it was
   // sent from: it never closes the next, where someone is typing.
   const formNo = useRef(0);
+  const restPayIds = useRef(new Map());   // see payRest
   useEffect(() => {
     if (!showAddModal) return undefined;
     return () => { formNo.current += 1; cancelLater(); };
@@ -285,7 +286,8 @@ const PurchasesPage = () => {
   // clear answer; it goes out as it was. kept: what this bill's earlier Save
   // left saved or unanswered; waiting: those of them that went into this computer's
   // queue. The result says it line by line, by item.key; arrived: the ids of
-  // `waiting` that the server has by now.
+  // `waiting` that the server has by now; paid: what was recorded of "Paid now"
+  // on lines already saved.
   const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = [], priceUpdates = [] }) => {
     setAddLoading(true);
     const mine = formNo.current;
@@ -351,25 +353,25 @@ const PurchasesPage = () => {
     }
     // A bill saved in parts: "Paid now" is settled once, against what was
     // really booked, when every line is in. On the server, as Edit bill does it.
-    const { slices, amount, recorded } = restOfPaidNow([...savedBefore, ...results.map((r) => r.payload)], header,
+    const wholeBill = [...savedBefore, ...results.map((r) => r.payload)];
+    let paid = [];
+    const { slices, amount, recorded } = restOfPaidNow(wholeBill, header,
       { waited: waiting.length > 0 || results.some((r) => r.queued), desktop: isElectron() });
     if (failed === 0 && kept.length && slices.length) {
       if (!recorded) {
         addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
       } else {
-        let done = 0;
-        for (const sl of slices) {
-          // No answer is not a no: never sent a second time from here.
-          const { error } = await payPurchase({ supplierId: header.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: 'CASH', date: header.date })
-            .catch((err) => ({ error: err }));
-          if (error) {
-            console.error('[purchase] the rest of "Paid now" failed after', done, error);
-            const f = billPaymentFailure(error, { done, amount });
-            if (f.maySaved) refetchPurchases?.();
-            addNotification(f.text, 'error', 0);
-            break;
-          }
-          done = Math.round((done + sl.amount) * 100) / 100;
+        const rest = await payRest(slices, {
+          payloads: wholeBill, ids: restPayIds.current, client: supabase,
+          pay: (p) => payPurchase({ supplierId: header.supplier_id, method: 'CASH', date: header.date, ...p }),
+        });
+        paid = rest.paid;
+        if (rest.error) {
+          const done = Math.round(paid.reduce((t, x) => t + x.amount, 0) * 100) / 100;
+          console.error('[purchase] the rest of "Paid now" failed after', done, rest.error);
+          const f = billPaymentFailure(rest.error, { done, amount });
+          if (f.maySaved) refetchPurchases?.();
+          addNotification(f.text, 'error', 0);
         }
       }
     }
@@ -438,7 +440,7 @@ const PurchasesPage = () => {
         later(() => setShowAddModal(false), 700);
       }
     }
-    return { ok: failed === 0, lines: results, arrived };
+    return { ok: failed === 0, lines: results, arrived, paid };
   };
 
   const closeDuplicate = () => { setDupTarget(null); setDupSent(null); };
