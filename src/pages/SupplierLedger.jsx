@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -260,9 +260,11 @@ const SupplierLedger = () => {
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
+  const shown = useRef(id);   // the browser's Back can show another supplier while an earlier payment is looked up
+  useEffect(() => { shown.current = id; }, [id]);
   const payOnLine = async (p) => {
-    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId));
-    if (answer !== 'go') return { stopped: answer === 'no' ? 'Nothing was sent.' : 'Nothing was sent: an earlier payment on this bill had no clear answer, so the bill is read again first.' };
+    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, still: () => shown.current === id });
+    if (answer !== 'go') return { stopped: answer !== 'stop' ? 'Nothing was sent.' : 'Nothing was sent: an earlier payment on this bill had no clear answer, so the bill is read again first.' };
     const res = await sendLinePayment(p);
     checkPaid();
     return res;
