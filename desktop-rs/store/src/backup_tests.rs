@@ -670,6 +670,43 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
     assert!(p.names().len() == 3 && p.names().iter().all(|n| n.ends_with(".db")), "{:?}", p.names());
 }
 
+/// Something on the disk: when it began and how long it took.
+type Took = (Instant, Duration);
+
+fn overlap(a: Took, b: Took) -> bool {
+    a.0 < b.0 + b.1 && b.0 < a.0 + a.1
+}
+
+/// Writes 4 KB to a small file of its own beside the till's and forces it to the disk, again and again until it
+/// is stopped. A disk that is stuck shows here too, so a slow save can be told from a till that waits for itself.
+struct DiskProbe {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: std::thread::JoinHandle<Vec<Took>>,
+}
+
+impl DiskProbe {
+    fn start(file: PathBuf) -> DiskProbe {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = stop.clone();
+        let seen = std::thread::spawn(move || {
+            let mut f = File::create(file).unwrap();
+            let mut seen = Vec::new();
+            while !asked.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = Instant::now();
+                f.write_all(&[7; 4096]).and_then(|()| f.sync_all()).unwrap();
+                seen.push((t, t.elapsed()));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            seen
+        });
+        DiskProbe { stop, seen }
+    }
+    fn stop(self) -> Vec<Took> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.seen.join().unwrap()
+    }
+}
+
 #[test]
 fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let _alone = alone();
@@ -678,11 +715,12 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     fatten(&p, 4);
     let mut child = start_child(&p, "sell");
     let out = BufReader::new(child.stdout.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64)>();
+    let disk = DiskProbe::start(p.root.join("probe"));
+    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64, Instant)>();
     let reader = std::thread::spawn(move || {
         for l in out.lines().map_while(Result::ok).filter(|l| l.starts_with("BILL ")) {
             let f: Vec<&str> = l.split(' ').collect();
-            let _ = tx.send((number(f[1]), f[2].parse().unwrap()));
+            let _ = tx.send((number(f[1]), f[2].parse().unwrap(), Instant::now()));
         }
     });
     let first = rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -690,9 +728,21 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let mut before = 0;
     // copies during which the till went on to a later bill
     let mut later = 0;
+    // from the moment a copy is written until all of it is on the disk
+    let forced = std::cell::RefCell::new(Vec::<Took>::new());
     for i in 0..25 {
+        let written = Cell::new(None);
+        let at = |step| {
+            if let (Step::Flushed, Some(t)) = (step, written.take()) {
+                forced.borrow_mut().push((t, t.elapsed()));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            if step == Step::Copied {
+                written.set(Some(Instant::now()));
+            }
+        };
         // slowed down, so that many bills are saved during every copy
-        let (_, m, _) = made(p.with(&|_| std::thread::sleep(Duration::from_millis(15)), None));
+        let (_, m, _) = made(p.with(&at, None));
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills, "copy {i}");
         assert!(m.bills > before, "copy {i}");
@@ -705,10 +755,23 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     reader.join().unwrap();
     // not every single one: on a slow disk a bill can take as long as the end of a copy
     assert!(later > 12, "only during {later} of 25 copies was a later bill saved: they waited");
-    let slowest = all.iter().map(|b| b.1).max().unwrap();
+    let (disk, forced) = (disk.stop(), forced.into_inner());
+    // a bill is heard of when its save is over
+    let saves: Vec<Took> = all.iter().map(|b| (Duration::from_millis(b.1), b.2)).map(|(took, end)| (end - took, took)).collect();
+    let ms = |t: Option<Duration>| t.unwrap_or_default().as_millis();
+    let longest = saves.iter().copied().max_by_key(|s| s.1).unwrap();
+    let slowest = ms(Some(longest.1));
+    let of = |during: bool| ms(saves.iter().filter(|s| forced.iter().any(|f| overlap(**s, *f)) == during).map(|s| s.1).max());
+    let said = format!(
+        "slowest save {slowest} ms (limit 3000); 4 KB of another file took the disk up to {} ms during it and {} ms at any time; slowest save while a copy was forced to the disk {} ms, else {} ms",
+        ms(disk.iter().filter(|d| overlap(**d, longest)).map(|d| d.1).max()),
+        ms(disk.iter().map(|d| d.1).max()),
+        of(true),
+        of(false),
+    );
     // written past the test's capture, so a run that passes shows how close it was
-    let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, slowest save {slowest} ms (limit 3000)", all.len());
-    assert!(slowest < 3_000, "a save waited {slowest} ms");
+    let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, {said}", all.len());
+    assert!(slowest < 3_000, "a save waited: {said}");
     for n in p.names() {
         let m = check(&p.to.join(n), &p.key()).unwrap();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills);
