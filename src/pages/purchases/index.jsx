@@ -102,6 +102,8 @@ const PurchasesPage = () => {
   const [payMethod, setPayMethod] = useState('CASH');
   const [payDate, setPayDate]     = useState(() => todayISOInAppTZ());
   const [paySubmitting, setPaySubmitting] = useState(false);
+  // Which opening of the pay dialog this is: a payment still being checked belongs to its own.
+  const payNo = useRef(0);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
   const [dupSent, setDupSent]       = useState(null); // its payload, while the server has not answered clearly
   const [detailId, setDetailId] = useState(null); // bill open in the side panel
@@ -195,6 +197,8 @@ const PurchasesPage = () => {
     if (!list.length) return;
     const total = list.reduce((s2, b) => s2 + b.total, 0);
     const paid = list.reduce((s2, b) => s2 + b.paid, 0);
+    payNo.current += 1;
+    setPaySubmitting(false);
     setPayTarget({
       id: list[0].id,
       bills: list,
@@ -208,6 +212,9 @@ const PurchasesPage = () => {
     setPayMethod('CASH');
     setPayDate(todayISOInAppTZ());
   };
+
+  // Cancelled, also while an earlier payment is being looked up: this one is not sent any more.
+  const cancelPay = () => { payNo.current += 1; setPaySubmitting(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
   const { payLine, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
@@ -238,7 +245,9 @@ const PurchasesPage = () => {
       addNotification(`Only ${formatCurrency(planned)} of ${formatCurrency(amt)} can be placed against these bills. Nothing was recorded.`, 'error');
       return;
     }
-    const answer = await askLost(payTarget.lines, slices);
+    const no = payNo.current;
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
+    if (answer === 'gone') return;
     if (answer !== 'go') {
       setPaySubmitting(false);
       if (answer === 'stop') addNotification('Nothing was sent: an earlier payment here had no plain yes, and what is paid has changed or could not be read. Look at the bill again first.', 'error');
@@ -647,9 +656,12 @@ const PurchasesPage = () => {
           if (payload.paidNow > 0) {
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
-            const answer = held ? 'stop' : await askLost(linesNow,
+            const answer = held ? 'stop' : await askLost(linesNow, {
+              amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
-              payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow) : []);
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow) : [],
+            });
+            if (answer === 'gone') return { lines: [] };
             if (answer !== 'go') {
               setBillSaving(false);
               addNotification(answer === 'no' ? 'Nothing was saved.'
@@ -994,10 +1006,10 @@ const PurchasesPage = () => {
       </Dialog>
 
       {/* Pay one bill, or several of one supplier's bills. */}
-      <Dialog open={payHeld} onClose={() => setPayTarget(null)} title="Record payment" subtitle={payTarget?.supplier_name || ''} width={440}
+      <Dialog open={payHeld} onClose={cancelPay} title="Record payment" subtitle={payTarget?.supplier_name || ''} width={440}
         footer={(
           <>
-            <Button variant="secondary" className="!flex-none px-[18px]" onClick={() => setPayTarget(null)}>Cancel</Button>
+            <Button variant="secondary" className="!flex-none px-[18px]" onClick={cancelPay}>Cancel</Button>
             <Button onClick={() => checkPaid()} disabled={payReading}>{payReading ? 'Checking…' : 'Reload and check'}</Button>
           </>
         )}>
@@ -1016,7 +1028,7 @@ const PurchasesPage = () => {
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}
         onSubmit={submitPay}
-        onClose={() => { if (!paySubmitting) setPayTarget(null); }}
+        onClose={() => { if (!paySubmitting) cancelPay(); }}
       />
 
       <DeletePurchaseDialog target={deletePurchaseTarget} cur={businessProfile?.currencySymbol || '₹'}
