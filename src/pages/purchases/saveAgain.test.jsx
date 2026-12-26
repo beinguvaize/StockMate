@@ -495,6 +495,41 @@ describe('the form closes a moment after "Saved"', () => {
     expect(server.told).toContain('The purchase you left is saved, except Salt: kept on this computer and will be sent.');
   });
 
+  /** Rice went into this computer's queue at the first Save, Oil was refused; then Oil goes out again and the form is left. */
+  const leaveTheSecondSave = async () => {
+    let answer;
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['rice', 50], ['oil', 200]]); await save();
+    expect(states()).toEqual(['Kept on this computer']);
+    server.hold = new Promise((r) => { answer = r; });
+    await set('Line total', '90', 1); await save();
+    await act(async () => props(button('Bills')).onClick());
+    return async () => { await act(async () => answer()); await wait(); await pause(750); };
+  };
+
+  it('left, and an item of the Save before still waits here: it is named', async () => {
+    const answer = await leaveTheSecondSave(); await answer();
+    expect(server.told).toContain('The purchase you left is saved, except Rice: kept on this computer and will be sent.');
+    expect(server.told).not.toContain('The purchase you left is saved.');
+  });
+
+  it('left, and the item of the Save before has reached the server: "saved" as ever', async () => {
+    const answer = await leaveTheSecondSave();
+    const rice = server.calls[0]; server.rows.set(rice.id, { ...rice, bill_id: rice.id });
+    await answer();
+    expect(server.told).toContain('The purchase you left is saved.');
+  });
+
+  it('left, and now every item waits here: kept, all of it', async () => {
+    const answer = await leaveTheSecondSave(); server.queue = () => true; await answer();
+    expect(server.told).toContain('The purchase you left is kept on this computer and will be sent.');
+  });
+
+  it('left, and refused again: the item that waits here is not counted as only saved', async () => {
+    const answer = await leaveTheSecondSave(); server.refuse = (p) => (p.linked_product_id === 'oil' ? 'too much' : null); await answer();
+    expect(globalThis.alert.mock.calls.at(-1)[0]).toContain('1 item(s) of it are saved, 1 of them only on this computer until sent.');
+  });
+
   it('the next form says why Save waits, and only while it does', async () => {
     const answer = await leaveWhileSaving();
     expect(text()).toContain('The purchase you left is still being saved.');
@@ -547,6 +582,12 @@ describe('an item that only reached this computer is not called saved', () => {
     expect([press(), green()]).toEqual(['Saved', true]);
     expect(server.told.filter((t) => KEPT.test(t))).toEqual([]);
   });
+  it('refused a second time: the item kept at the first Save is still told', async () => {
+    server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+    await fill([['rice', 50], ['oil', 200]]); await save(); await save();
+    expect(alert.mock.calls).toHaveLength(2);
+    for (const [words] of alert.mock.calls) expect(words).toContain('1 item(s) of this bill are saved and marked "Saved" or "Kept on this computer"');
+  });
   it('beside its line, when another item was refused', async () => {
     server.queue = (p) => p.linked_product_id === 'salt'; server.refuse = noOil;
     await fill(THREE); await save();
@@ -597,6 +638,86 @@ describe('an item that only reached this computer is not called saved', () => {
     await set('Line total', '60', 0); await save();
     expect(server.pays).toEqual([]);
     expect(server.told.filter((t) => words.test(t))).toHaveLength(1);
+  });
+
+  describe('the button and the box say before the press what the page does with the rest of "Paid now"', () => {
+    const CLOSE = 'Close. ₹50.00 paid not recorded';
+    const NOTE = '₹50.00 of "Paid now" will not be recorded: an item of this bill was kept on this computer. When the bill is on the server, open it and record the payment there.';
+    const idle = () => act(async () => { await new Promise((r) => { setTimeout(r, 1550); }); });
+    const unrecorded = () => server.told.filter((t) => /not recorded yet/.test(t));
+    const lands = (id) => { const p = server.calls.find((c) => c.linked_product_id === id); server.rows.set(p.id, { ...p, bill_id: p.id }); };
+    /** 100 is typed. Oil takes it and is refused; Rice goes through, or waits here. */
+    const oilRefused = async ({ waits = true } = {}) => {
+      if (waits) server.queue = (p) => p.linked_product_id === 'rice';
+      server.refuse = (p) => (p.linked_product_id === 'oil' && p.total_amount > 100 ? 'too much' : null);
+      await fill([['oil', 200], ['rice', 50]]); await set('pf-paidnow', '100'); await save();
+    };
+
+    it.each([[false], [true]])('browser, the refused item taken off, the other waits here (on the server by now: %s): not recorded, said on both', async (arrives) => {
+      await oilRefused(); if (arrives) lands('rice');
+      await removeLine(0); await idle();
+      expect(press()).toBe(CLOSE);
+      expect(shown('not-recorded')).toBe(NOTE);
+      expect(shown('after-save')).toBeUndefined();
+      expect(shown('in-books')).toContain('Owed to supplier₹50.00');
+      expect(text()).not.toContain('all that is recorded as paid');
+      await save();
+      expect(server.pays).toEqual([]);
+      expect(unrecorded()).toHaveLength(1);
+    });
+
+    it('browser, the refused item made smaller: the figures after the press leave it out', async () => {
+      await oilRefused();
+      await set('Line total', '60', 0); await idle();
+      expect(press()).toBe('Save again · 1 item left');
+      expect(shown('after-save')).toContain('Paid₹60.00');
+      expect(shown('after-save')).toContain('Owed to supplier₹50.00');
+      expect(shown('not-recorded')).toBe(NOTE.replace('50.00', '40.00'));
+      await save();
+      expect(server.pays).toEqual([]);
+      expect(unrecorded()).toEqual([expect.stringContaining('40')]);
+    });
+
+    it('browser, the waiting item was seen on the server at an earlier press: recorded', async () => {
+      await oilRefused(); lands('rice'); await save();   // Oil refused again
+      await removeLine(0); await idle();
+      expect(press()).toBe('Record ₹50.00 paid and close');
+      expect(shown('after-save')).toContain('Owed to supplier₹0.00');
+      expect(shown('not-recorded')).toBeUndefined();
+      await save();
+      expect(server.pays).toEqual([['rice', 50]]);
+      expect(unrecorded()).toEqual([]);
+    });
+
+    it('browser, nothing waits: recorded', async () => {
+      await oilRefused({ waits: false });
+      await removeLine(0); await idle();
+      expect(press()).toBe('Record ₹50.00 paid and close');
+      expect(shown('not-recorded')).toBeUndefined();
+      await save();
+      expect(server.pays).toEqual([['rice', 50]]);
+    });
+
+    it('browser, the item waits here and all of "Paid now" went with it: nothing to say', async () => {
+      server.queue = (p) => p.linked_product_id === 'rice'; server.refuse = noOil;
+      await fill([['rice', 50], ['oil', 200]]); await set('pf-paidnow', '40'); await save();
+      await removeLine(1); await idle();
+      expect(press()).toBe('Close. Every item is saved');
+      expect(shown('not-recorded')).toBeUndefined();
+      await save();
+      expect(unrecorded()).toEqual([]);
+    });
+
+    it('desktop app, the item waits here: the payment goes into the queue behind it', async () => {
+      server.desktop = true; await oilRefused();
+      await removeLine(0); await idle();
+      expect(press()).toBe('Record ₹50.00 paid and close');
+      expect(shown('after-save')).toContain('Owed to supplier₹0.00');
+      expect(shown('not-recorded')).toBeUndefined();
+      await save();
+      expect(server.pays.map(([, amount]) => amount)).toEqual([50]);
+      expect(unrecorded()).toEqual([]);
+    });
   });
 
   describe('and its new selling price is refused', () => {
