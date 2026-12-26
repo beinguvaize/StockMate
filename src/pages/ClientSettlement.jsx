@@ -103,6 +103,15 @@ const ClientSettlement = () => {
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const inFlight = useRef(false);
+  const here = useRef(true);                         // false once this client's page is left
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  // The answer came after the page was left: said as a notice, with the client's name.
+  const lateFailure = (cause, amount, { what = 'Payment', way = 'from', noun = 'payment', first = 'open their account and press "Check again" before recording it again' } = {}) => {
+    if (here.current) return;
+    const f = classifyWrite(cause, { noun });
+    addNotification(`${what} of ${money(amount, cur, { paise: 'always' })} ${way} ${client.name}: ${f.title}. ${f.maySaved
+      ? `It may have been saved: ${first}. (${f.detail})` : f.detail}`, 'error', 0);
+  };
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
   // Receipts read state: until they land (or when they cannot be read) the
@@ -354,16 +363,17 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.cause || res.error || 'The server gave no reason.');
+        const cause = res.cause || res.error || 'The server gave no reason.';
+        setPaymentFailure(cause); lateFailure(cause, amt);
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
         setSuccess(true);
-        setTimeout(() => navigate(-1), 1200);
+        setTimeout(() => { if (here.current) navigate(-1); }, 1200);
       }
     } catch (err) {
       console.error('[clients] record payment failed:', err);
-      setPaymentFailure(err);
+      setPaymentFailure(err); lateFailure(err, amt);
     } finally {
       inFlight.current = false;
       setIsSubmitting(false);
@@ -813,7 +823,11 @@ const ClientSettlement = () => {
       {/* Cash return and refund (Web 2, Web 4, slip, toast). */}
       <PayBackCreditDialog open={payingBack} client={client} cur={cur}
         readLimit={() => readRefundLimit({ tenantId: currentTenantId, clientId: client.id })}
-        payBack={(f) => refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id })}
+        payBack={async (f) => {
+          const res = await refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id });
+          if (res?.error) lateFailure(res.error, f.amount, { what: 'Refund', way: 'to', noun: 'refund', first: 'look at their account before paying it back again' });
+          return res;
+        }}
         findRefund={async (rid) => { const rows = await loadRefunds(); return (rows || []).find((x) => x.id === rid) || null; }}
         onClose={() => setPayingBack(false)}
         onDone={(r) => {
@@ -856,4 +870,11 @@ const BroughtForward = ({ date, hidden, amount, cur, td }) => (
   </tr>
 );
 
-export default ClientSettlement;
+/**
+ * Another client in the address is another page: what was typed and any open dialog
+ * belong to the client they were for.
+ */
+export default function ClientSettlementPage() {
+  const { id } = useParams();
+  return <ClientSettlement key={id} />;
+}

@@ -395,6 +395,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // billing
+    s.set_searching(t.searching());
     if t.search_dirty {
         s.set_search_text(t.search.clone().into());
         t.search_dirty = false;
@@ -760,6 +761,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_off(f(off));
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
+            s.set_r_not_checked(t.r_not_checked());
+            s.set_r_was(t.r_was().map(&f).unwrap_or_default());
+            s.set_r_early(t.r_early);
             // what comes back: lines, and units (a weighed line counts as 1)
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);
@@ -1007,6 +1011,8 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
             by: r.by.into(),
             made: MomentRow { when, day, mon, min },
             amount: r.amount.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            booked: r.booked.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            credit: r.credit,
             state: if r.held { 9 } else { send_code(r.state) },
             holds: r.holds as i32,
             why: refusal(&r.code),
@@ -1208,13 +1214,15 @@ impl Ui {
         };
         // its times are beside today's, and the next try follows the PC's clock when that is set
         let later = self.centre_minute.replace(minute) != minute && minute != 0;
+        if self.take_news() || later {
+            self.after();
+        }
+    }
+
+    /// Copies the network part's state in. False: there is nothing new.
+    fn take_news(&self) -> bool {
         let news = self.sync.as_ref().map(|h| h.status()).filter(|st| st.seq != self.sync_seq.get());
-        let Some(st) = news else {
-            if later {
-                self.after();
-            }
-            return;
-        };
+        let Some(st) = news else { return false };
         self.sync_seq.set(st.seq);
         self.till.borrow_mut().set_net(NetView {
             phase: st.phase,
@@ -1236,7 +1244,29 @@ impl Ui {
             returned: st.returned,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
-        self.after();
+        true
+    }
+
+    /// Before Enter counts on a return: what the server said since the screen was drawn. False: the question before
+    /// the pay-out is another one now, or gone, or it was drawn a moment ago. The cashier answered what stood
+    /// there before, so this Enter pays nothing, and the question says that it did not count.
+    fn still_asked(self: &Rc<Self>) -> bool {
+        let before = self.till.borrow().r_question();
+        if self.take_news() {
+            self.after();
+        }
+        let (now, reading) = {
+            let t = self.till.borrow();
+            (t.r_question(), !t.r_reading().is_zero())
+        };
+        if before.is_none() || (now == before && !reading) {
+            return true;
+        }
+        if now.is_some() {
+            self.till.borrow_mut().r_early = true;
+            self.after();
+        }
+        false
     }
 
     pub fn poll_backup(self: &Rc<Self>) {
@@ -1259,6 +1289,9 @@ impl Ui {
     }
 
     pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        if k == Key::Enter && self.till.borrow().r_open() && !self.still_asked() {
+            return true;
+        }
         let echo = echo_id(&k, m);
         let used = self.till.borrow_mut().key(k, m);
         self.after_input(true);
@@ -1340,6 +1373,7 @@ impl Ui {
                 // there is no loop in the self-test
                 let _ = slint::quit_event_loop();
             }
+            t.r_note_question();
             render(&mut t, &win);
             let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
             let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };
