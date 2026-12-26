@@ -66,13 +66,24 @@ async fn edited(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id:
     lines.map_or(Some(true), |l| store.other_lines(bill_id, &l))
 }
 
-/// Is this value of a bill's `shopId` a customer? Blank and WALKIN are none, as in the web app (dayBookView.js).
-fn customer(id: &str) -> bool {
-    !id.is_empty() && !id.eq_ignore_ascii_case("WALKIN")
+/// The customer in a bill's `shopId`. Blank and WALKIN are none, as in the web app (dayBookView.js).
+fn customer(id: Option<&str>) -> Option<&str> {
+    id.filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("WALKIN"))
+}
+
+/// Whose bill it is there, against here: `named`, `other_customer` and `holder`.
+fn whose(store: &SqlStore, bill_id: &str, id: Option<&str>) -> Elsewhere {
+    let there = customer(id);
+    let (named, other_customer) = store.customer_there(bill_id, there);
+    let holder = there.filter(|_| named || other_customer).map(|id| {
+        let copied = || crate::shop::look(store, |c| c.rows("SELECT name FROM shop_clients WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))).ok()?.with_states().1.pop()?;
+        store.name_of(id).or_else(copied).unwrap_or_default()
+    });
+    Elsewhere { named, other_customer, holder, ..Default::default() }
 }
 
 /// The bill itself as the server has it: voided or deleted, another total or discount, a customer that it did
-/// not have. Only these three are filled in. None: no answer, or a list without the bill (not sent yet, or this
+/// not have, or not the one it had. Nothing else is filled in. None: no answer, or a list without the bill (not sent yet, or this
 /// login may not see it).
 async fn head(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &str) -> Option<Elsewhere> {
     let q = format!("sales?select=id,totalAmount,discount,voided_at,deleted_at,shopId&tenant_id=eq.{}&id=in.{}&limit=1", enc(tenant), list(&[bill_id]));
@@ -83,13 +94,12 @@ async fn head(api: &Api, token: &str, store: &SqlStore, tenant: &str, bill_id: &
     Some(Elsewhere {
         voided: there("voided_at") || there("deleted_at"),
         edited: n("totalAmount").is_some_and(|t| store.other_money(bill_id, t, n("discount").unwrap_or(0))),
-        named: b["shopId"].as_str().is_some_and(customer) && store.walk_in(bill_id),
-        ..Default::default()
+        ..whose(store, bill_id, b["shopId"].as_str())
     })
 }
 
 /// What is known of the bill without the server: as far as this PC's copy of the shop's bills knows. Only
-/// `voided`, `edited` and `named` are filled in.
+/// `voided`, `edited` and whose bill it is are filled in.
 pub fn in_copy(store: &SqlStore, bill_id: &str) -> Elsewhere {
     let read = crate::shop::look(store, |c| {
         c.rows("SELECT voided_at IS NOT NULL OR deleted_at IS NOT NULL, totalAmount, discount, shopId FROM shop_sales WHERE id = ?1", [bill_id], |r| {
@@ -101,7 +111,7 @@ pub fn in_copy(store: &SqlStore, bill_id: &str) -> Elsewhere {
         return Elsewhere { edited: lines, ..Default::default() };
     };
     let money = total.is_some_and(|t| store.other_money(bill_id, t, cut));
-    Elsewhere { voided, edited: lines || money, named: who.as_deref().is_some_and(customer) && store.walk_in(bill_id), ..Default::default() }
+    Elsewhere { voided, edited: lines || money, ..whose(store, bill_id, who.as_deref()) }
 }
 
 /// A bill comes into the copy with all its lines or not at all, so how far the copy has come does not
@@ -153,7 +163,7 @@ pub(crate) async fn ask(api: &Api, token: &str, store: &mut SqlStore, tenant: &s
         let bill = async {
             if let Some(b) = head(api, token, store, tenant, bill_id).await {
                 so_far.add(|e| {
-                    (e.voided, e.named) = (b.voided, b.named);
+                    (e.voided, e.named, e.other_customer, e.holder) = (b.voided, b.named, b.other_customer, b.holder.clone());
                     e.edited |= b.edited;
                 });
                 said();

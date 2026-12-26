@@ -341,6 +341,10 @@ export global S {
     in property <[int]> r-shut;            // for each method why it is off, 0 = it is not
     in property <string> r-total;
     in property <bool> r-can-pay;
+    in property <bool> r-stopped;          // another bill on the server: this page takes nothing, Esc leaves it
+    in property <bool> r-holder-other;     // the server has another customer on the bill, or none
+    in property <bool> r-holder-none;
+    in property <string> r-holder;         // their name; empty when it is not on this PC
     in property <bool> r-warned;           // the open question said "not checked" at some time: that line's place stays
     in property <bool> r-checked;          // and by now the server has said all of it
     in property <bool> r-not-checked;      // the server did not say how the bill is there now
@@ -603,6 +607,7 @@ export global Words {
         if (code == 103) { return @tr("The shop has this bill with other items or another amount than this PC. Nothing is paid here. Take the return in the web app."); }
         if (code == 104) { return @tr("This bill was voided in the web app or on another till, so nothing is paid back for it. If the customer did not get the money, ask the owner."); }
         if (code == 105) { return @tr("This bill was given a customer in the web app. Do not pay cash here: take the return in the web app, where the money goes to that customer's account."); }
+        if (code == 107) { return @tr("The customer on this bill was changed or taken off in the web app. Nothing is returned here: take the return in the web app, so that the money goes to the right account."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
