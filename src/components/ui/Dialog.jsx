@@ -1,12 +1,14 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useDialogClose } from '../../hooks/useDialogClose';
+import { useCoversPage } from '../../hooks/useCoversPage';
 import { CloseButton } from './SidePanel';
 import { cn } from '../../lib/utils';
 
 /**
  * Centred dialog (web redesign): scales in from 96% and fades (220ms) over
- * a soft scrim. Escape / scrim / close button close it.
+ * a soft scrim. Escape / scrim / close button close it. While it is open nothing
+ * behind it can be reached (useCoversPage).
  *
  *   <Dialog open={open} onClose={close} title="Take a payment" subtitle="Anand Stores owes ₹12,400"
  *           footer={<><Button variant="secondary" onClick={close}>Cancel</Button><Button>Save</Button></>}>…</Dialog>
@@ -15,10 +17,12 @@ import { cn } from '../../lib/utils';
  * replaces the title block (a search field beside the close button).
  */
 export default function Dialog({ open, onClose, title, subtitle, header, footer, children, width = 500, className, label }) {
+  const ref = useRef(null);
   useDialogClose(onClose, { enabled: !!open });
+  useCoversPage(ref, !!open);
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-[160] flex items-start justify-center overflow-y-auto px-4 pt-[12vh] pb-8">
+    <div ref={ref} className="fixed inset-0 z-[160] flex items-start justify-center overflow-y-auto px-4 pt-[12vh] pb-8">
       <div className="m-scrim fixed inset-0 bg-[rgba(17,20,24,0.28)]" onClick={onClose} aria-hidden="true" />
       <div role="dialog" aria-modal="true" aria-label={label || (typeof title === 'string' ? title : 'Dialog')}
         style={{ width: `min(${width}px, 100%)` }}

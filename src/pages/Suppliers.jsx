@@ -67,6 +67,9 @@ export default function Suppliers() {
   const deletingRow = deleting ? rows.find((r) => r.id === deleting.id) : null;
   const payingRow = paying ? rows.find((r) => r.id === paying.id) : null;
 
+  // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
+  const pay = (r) => setPaying((now) => now || r);
+
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
   const newBill = () => navigate('/purchases');
@@ -79,7 +82,7 @@ export default function Suppliers() {
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
-        onPay={(r) => setPaying(r)}
+        onPay={pay}
         onLedger={ledger}
         onNewBill={newBill}
         onEdit={(r) => setForm({ supplier: r })}
@@ -89,7 +92,7 @@ export default function Suppliers() {
 
       <SupplierPanel row={panelRow} cur={cur} onClose={() => setPanelId(null)}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
-        onPay={() => setPaying(panelRow)}
+        onPay={() => pay(panelRow)}
         onLedger={() => ledger(panelRow)}
         onNewBill={newBill}
         onEdit={() => { setPanelId(null); setForm({ supplier: panelRow }); }}

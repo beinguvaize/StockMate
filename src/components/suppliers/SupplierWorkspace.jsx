@@ -6,6 +6,7 @@ import { FilterPills } from '../ui/Tabs';
 import { FigureStrip, Figure } from '../ui/FigureStrip';
 import { RowMenu, MenuItem, MenuRule } from '../ui/RowMenu';
 import { cn } from '../../lib/utils';
+import { dialogOpen } from '../../hooks/useCoversPage';
 import { FILTERS, filterCounts, visibleRows, dueBands, shortDay, billPill } from '../../lib/supplierView';
 import { Avatar, BillPill, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from './parts';
 import './suppliers.css';
@@ -23,7 +24,7 @@ import './suppliers.css';
  * L ledger · N add supplier.
  */
 const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
-const anyDialogOpen = () => !!document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]');
+const anyDialogOpen = () => dialogOpen() || !!document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]');
 const avatarTone = (r) => (r._due?.overdue ? 'bad' : r._due?.pill?.tone === 'warn' ? 'warn' : 'neutral');
 
 function DueBar({ bands, owedTotal, cur }) {

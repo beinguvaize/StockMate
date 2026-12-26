@@ -14,7 +14,7 @@ const rows = () => LINES.map(([id, bill]) => ({ id, bill_id: bill, bill_no: bill
 
 vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({
   in: async (_c, ids) => {
-    if (server.wait) await server.wait;
+    if (server.wait && server.pays.length) await server.wait;   // the read after a payment, not the one before it
     return server.down ? { data: null, error: { message: 'down' } } : { data: rows().filter((r) => ids.includes(r.id)), error: null };
   },
   eq: (_c, id) => ({ maybeSingle: async () => ({ data: server.payments.get(id) || null, error: null }) }),
@@ -249,8 +249,11 @@ describe('"Paid now" on Edit bill', () => {
   const edit = () => settle(() => server.register.onEdit(bill('B1')));
   const save = () => settle(() => server.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-01', paidNow: 50, lines: [{ id: 'L1', total_amount: 500 }] }));
 
-  it('refused, because another device had paid: the list shows what is owed now', async () => {
+  it('another device had paid: nothing is saved, and the list shows what is owed now', async () => {
     await edit(); server.paid.L1 = 480; await save();
+    expect([server.pays, server.edits]).toEqual([[], 0]);   // seen before anything is sent
+    expect(server.told.join(' ')).toContain('₹480.00 is paid on this bill now');
+    await settle(() => server.edit.onCancel());
     expect(due('B1')).toBe(20);
   });
 
