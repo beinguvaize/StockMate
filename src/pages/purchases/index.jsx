@@ -238,7 +238,7 @@ const PurchasesPage = () => {
       addNotification(`Only ${formatCurrency(planned)} of ${formatCurrency(amt)} can be placed against these bills. Nothing was recorded.`, 'error');
       return;
     }
-    const answer = await askLost(payTarget.lines);
+    const answer = await askLost(payTarget.lines, slices);
     if (answer !== 'go') {
       setPaySubmitting(false);
       if (answer === 'stop') addNotification('Nothing was sent: an earlier payment here had no plain yes, and what is paid has changed or could not be read. Look at the bill again first.', 'error');
@@ -647,7 +647,9 @@ const PurchasesPage = () => {
           if (payload.paidNow > 0) {
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
-            const answer = held ? 'stop' : await askLost(linesNow);
+            const answer = held ? 'stop' : await askLost(linesNow,
+              // a line added now may take a share of the money: which line gets what is not known yet
+              payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesNow, [], payload.paidNow) : []);
             if (answer !== 'go') {
               setBillSaving(false);
               addNotification(answer === 'no' ? 'Nothing was saved.'

@@ -261,7 +261,7 @@ const SupplierLedger = () => {
     onRead: () => {}, payName: 'Pay',
   });
   const payOnLine = async (p) => {
-    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId));
+    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), [p]);
     if (answer !== 'go') return { stopped: answer === 'no' ? 'Nothing was sent.' : 'Nothing was sent: an earlier payment on this bill had no clear answer, so the bill is read again first.' };
     const res = await sendLinePayment(p);
     checkPaid();

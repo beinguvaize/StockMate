@@ -27,6 +27,10 @@ export const LIST_WAIT_MS = 10000;
  * note holds its bill until a good read, for a day at most; after that the person
  * is asked instead.
  *
+ * The same amount on the same line again is sent under the lost payment's id: the server
+ * takes an id once, so one of the two is recorded and never both. What arrives first
+ * decides method and date.
+ *
  *   payLine(p)       payPurchase, with the rule: holds the line at once
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
  *   askLost(lines)   before a payment: 'go', 'no' (the person said no) or 'stop' (the caller says so)
@@ -49,9 +53,13 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     return now;
   };
 
+  // The payment without an answer that p is a second try of: same line, same amount.
+  const unansweredTwin = (p) => notesOf(tenantId).find((n) => n.state !== 'refused' && !sending.current.has(n.id) && n.line === p.purchaseId && Math.abs(n.amount - p.amount) < 0.005);
+
   const payLine = async (p) => {
     let res;
-    const id = p.attemptId || newSupplierPaymentId();
+    const before = p.attemptId ? null : unansweredTwin(p);
+    const id = p.attemptId || before?.id || newSupplierPaymentId();
     sending.current.add(id);
     keepNote(tenantId, { id, line: p.purchaseId, amount: p.amount, at: Date.now(), state: 'sent' });
     try { res = await payPurchase({ ...p, paymentId: id }) || {}; } catch (error) { res = { error }; }
@@ -63,9 +71,9 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       }
       markNote(tenantId, id, 'lost');   // refused, but looked up and there (payPurchase): gone once the list shows it
     } else if (res.held) {   // stopped before it was sent
-      dropNote(tenantId, id);
+      if (before) keepNote(tenantId, before); else dropNote(tenantId, id);
       return res;
-    } else markNote(tenantId, id, mayHaveCommitted(res.error) ? 'lost' : 'refused');
+    } else markNote(tenantId, id, before || mayHaveCommitted(res.error) ? 'lost' : 'refused');   // before: that one may still arrive
     wait.current.add(p.purchaseId);
     start();
     return res;
@@ -138,7 +146,11 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   const lostOn = (lines) => notesOf(tenantId).filter((n) => !sending.current.has(n.id) && (lines || []).some((x) => x.id === n.line));
   const sumOf = (list) => formatCurrency(list.reduce((t, l) => t + l.amount, 0));
 
-  const askLost = async (lines) => {
+  // slices: what is about to be sent, when that is known. Each lost payment has its second try among them.
+  const allTwins = (open, slices) => new Set(open.map((n) => n.line)).size === open.length
+    && open.every((n) => slices.some((x) => x.purchaseId === n.line && unansweredTwin(x)?.id === n.id));
+
+  const askLost = async (lines, slices = []) => {
     const open = lostOn(lines);
     if (!open.length) return 'go';
     for (const n of open) wait.current.add(n.line);
@@ -149,8 +161,12 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       return window.confirm(`An earlier payment of ${sumOf(open)} here had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. Pay all the same?`) ? 'go' : 'no';
     }
     if (said !== 'same') return 'stop';
-    if (!lostOn(lines).length) return 'go';
-    return window.confirm(`An earlier payment of ${sumOf(lostOn(lines))} here had no answer and is not on the server. It may still arrive, and then both are recorded. Pay again all the same?`) ? 'go' : 'no';
+    const still = lostOn(lines);
+    if (!still.length) return 'go';
+    if (allTwins(still, slices)) {
+      return window.confirm(`An earlier payment of ${sumOf(still)} here had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf(still)} twice, record the second one after this. Go on?`) ? 'go' : 'no';
+    }
+    return window.confirm(`An earlier payment of ${sumOf(still)} here had no answer and is not on the server. It may still arrive, and then both are recorded. Pay again all the same?`) ? 'go' : 'no';
   };
 
   useEffect(() => {
