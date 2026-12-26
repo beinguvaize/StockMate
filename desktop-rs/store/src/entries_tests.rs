@@ -201,6 +201,7 @@ fn steps(c: &Connection, f: impl FnOnce()) -> i64 {
 
 #[test]
 fn reading_the_page_takes_no_more_steps_with_ten_times_the_entries() {
+    let _alone = crate::backup::tests::alone();
     let took = [2_000, 20_000].map(|n| {
         let d = version_8(&format!("steps-{n}"), n);
         let s = open(&d.0);
@@ -301,6 +302,7 @@ fn child_that_brings_a_file_up() {
 /// The same with a real process, also while the -wal is folded into the file at the end.
 #[test]
 fn killed_while_it_brings_the_file_up_it_is_the_old_one_or_the_new_one() {
+    let _alone = crate::backup::tests::alone();
     let d = version_8("kill", 20_000);
     let old = std::fs::read(d.0.join(DB_FILE)).unwrap();
     let all = entries(&raw(&d.0));

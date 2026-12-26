@@ -328,7 +328,7 @@ mod live {
         let h = sync::start(test_spec(&t.dir, &t.m.url, fast_knobs()).unwrap()).unwrap();
         h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
         let why = linked(&t, &h).unwrap_err();
-        assert!(why.contains("read products"), "{why}");
+        assert!(why.contains("nothing new happened") && why.contains("read products"), "{why}");
         done(t, h);
     }
 
