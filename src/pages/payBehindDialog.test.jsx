@@ -140,6 +140,7 @@ describe('the real Purchases list, a payment on its way', () => {
     expect(S.editing).toBe(false);
     expect(find((p) => p.role === 'dialog')).toHaveLength(1);
     expect(props(button(/^Recording/)).disabled).toBe(true);
+    expect(props(button(/^Cancel/)).disabled).toBe(true);
     await answer();
     expect(S.sent.map((p) => p.p_amount)).toEqual([200]); expect(box()).toBeFalsy();
     await onRow('e'); expect(S.editing).toBe(true);
