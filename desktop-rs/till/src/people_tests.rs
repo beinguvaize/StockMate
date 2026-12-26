@@ -775,3 +775,35 @@ fn a_held_delete_takes_no_pin_away() {
     d.key(SK::Delete);
     assert_eq!(names(&d.h.till.borrow()), ["Meera"]);
 }
+
+/// The list was open too long: Delete there only closes it, and its repeats do not empty the bill behind it.
+#[test]
+fn a_held_delete_on_a_list_that_closes_leaves_the_bill_alone() {
+    use slint::platform::Key as SK;
+    let d = crate::drive::start(Box::new(store(true)), clock());
+    {
+        let mut t = d.h.till.borrow_mut();
+        typ(&mut t, "2");
+        typ(&mut t, MEERA);
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::Esc);
+    }
+    d.h.after();
+    d.add("sugar 1");
+    d.add("tea");
+    let had = d.h.till.borrow().bill.lines.len();
+    assert!(had > 1);
+    {
+        let mut t = d.h.till.borrow_mut();
+        ctrl(&mut t, "u");
+        t.pick("menu", 3);
+        typ(&mut t, MEERA);
+        press(&mut t, Key::Enter);
+        assert!(t.screen == Screen::People && t.staff.ask.is_none(), "{:?}", t.msg);
+        t.staff.opened = None;
+    }
+    d.h.after();
+    super::super::held_tests::hold(&d, SK::Delete);
+    let t = d.h.till.borrow();
+    assert_eq!((t.screen, t.msg.0, t.bill.lines.len(), names(&t).len()), (Screen::Billing, Msg::None, had, 2));
+}

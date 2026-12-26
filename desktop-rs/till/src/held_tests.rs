@@ -7,7 +7,7 @@ use slint::platform::{Key as SK, WindowEvent};
 use std::time::{Duration, Instant};
 
 /// Pressed, and held for a second as Windows repeats it. Let go at the end.
-fn hold(d: &Driver, k: SK) {
+pub(super) fn hold(d: &Driver, k: SK) {
     d.ev(k.into(), true);
     for _ in 0..30 {
         d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: k.into() });
@@ -99,6 +99,33 @@ fn delete_on_the_new_gst_question_asks_and_waits() {
     d.h.sync.as_ref().unwrap().shutdown(Duration::from_secs(10));
 }
 
+/// The question comes by itself while Delete is held in the cart: the repeats do not answer it.
+#[test]
+fn a_page_that_opens_by_itself_takes_no_repeats() {
+    let d = billing();
+    for what in ["sugar 1", "sunflower", "tea"] {
+        d.add(what);
+    }
+    let had = d.h.till.borrow().bill.lines.len();
+    let repeats = || (0..5).for_each(|_| d.win.dispatch_event(WindowEvent::KeyPressRepeated { text: SK::Delete.into() }));
+    d.ev(SK::Delete.into(), true);
+    let at = || (d.h.till.borrow().dialog, d.h.till.borrow().msg.0, d.h.till.borrow().bill.lines.len());
+    d.h.till.borrow_mut().dialog = Dialog::NewGst;
+    d.h.after();
+    repeats();
+    assert_eq!(at(), (Dialog::NewGst, Msg::None, had - 1));
+    // any other page as well: here it would delete the line and close
+    d.h.till.borrow_mut().dialog = Dialog::Qty;
+    d.h.after();
+    repeats();
+    assert_eq!(at(), (Dialog::Qty, Msg::None, had - 1));
+    // back in the cart, where it was pressed: it counts again
+    d.h.till.borrow_mut().dialog = Dialog::None;
+    d.h.after();
+    repeats();
+    assert_eq!(at(), (Dialog::None, Msg::None, 0));
+}
+
 /// As before: a held Delete empties the cart, a held Backspace what was typed.
 #[test]
 fn delete_in_the_cart_and_backspace_still_repeat() {
@@ -115,6 +142,54 @@ fn delete_in_the_cart_and_backspace_still_repeat() {
     hold(&d, SK::Backspace);
     let t = d.h.till.borrow();
     assert_eq!((t.dialog, t.p_input.as_str()), (Dialog::Pay, ""));
+}
+
+/// The first press deletes the last held bill or the line, and what it was pressed on closes: the open bill under
+/// it keeps its lines.
+#[test]
+fn delete_that_closed_its_page_leaves_the_open_bill_alone() {
+    let mut said = Vec::new();
+    for on in ["held bills", "quantity page", "quantity box", "search text"] {
+        let d = billing();
+        while let Some(h) = { let t = d.h.till.borrow(); t.store.held().first().map(|h| h.id) } {
+            d.h.till.borrow_mut().store.delete_held(h).unwrap();
+        }
+        if on == "held bills" {
+            d.add("sugar 1");
+            d.key(SK::F8);
+        }
+        for what in ["sugar 1", "sunflower", "tea"] {
+            d.add(what);
+        }
+        let lines = || d.h.till.borrow().bill.lines.len();
+        let had = lines();
+        assert!(had > 1);
+        let mut gone = 1;
+        match on {
+            "held bills" => {
+                d.key(SK::F7);
+                d.key(SK::Delete);
+                gone = 0;
+            }
+            "quantity page" => d.key(SK::F4),
+            "quantity box" => d.key(SK::Tab),
+            _ => {
+                d.typ("tea");
+                (0..3).for_each(|_| d.key(SK::LeftArrow));
+                gone = 0;
+            }
+        }
+        hold(&d, SK::Delete);
+        {
+            let t = d.h.till.borrow();
+            assert_eq!((t.dialog, t.qty_edit.is_none(), t.search.as_str(), t.store.held().len()), (Dialog::None, true, "", 0), "{on}");
+        }
+        said.push((on, lines() + gone == had));
+        // pressed anew, in the cart: it goes on through the lines
+        hold(&d, SK::Delete);
+        assert_eq!(lines(), 0, "{on}");
+    }
+    assert_eq!(said, ["held bills", "quantity page", "quantity box", "search text"].map(|on| (on, true)));
 }
 
 /// Escape there means "start without a count": a held one that closed a page over it does not.
