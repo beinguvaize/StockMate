@@ -12,7 +12,7 @@ const DATA = { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }
 vi.mock('../../lib/supabase', () => { const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => Promise.resolve({ data: [], error: null }).then(ok, no) : () => px) }); return { supabase: { from: () => px, auth: { getSession: async () => ({ data: {} }) } } }; });
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => S.told.push(t) }) }));
-vi.mock('../../hooks/usePayroll', () => { const p = { payrollRecords: [], payrollPaymentMethods: {}, loading: false, refetch() {}, addEmployee() {}, deletePayrollRecord() {}, updateEmployee: async (e) => { S.edits.push([e.id, e.name]); return { success: true }; }, deleteEmployee: async (id) => { S.dels.push(id); return S.del ? S.del() : { success: true }; }, processPayroll: async (r) => { S.saves.push(r.items.map((i) => [i.employeeId, i.netPay])); return S.save ? S.save() : { success: true }; } }; return { usePayroll: () => ({ ...p, employees: S.staff }) }; });
+vi.mock('../../hooks/usePayroll', () => { const p = { payrollRecords: [], payrollPaymentMethods: {}, loading: false, refetch() { S.read += 1; }, addEmployee() {}, deletePayrollRecord() {}, updateEmployee: async (e) => { S.edits.push([e.id, e.name]); return { success: true }; }, deleteEmployee: async (id) => { S.dels.push(id); return S.del ? S.del() : { success: true }; }, processPayroll: async (r) => { S.saves.push(r.items.map((i) => [i.employeeId, i.netPay])); return S.save ? S.save() : { success: true }; } }; return { usePayroll: () => ({ ...p, employees: S.staff }) }; });
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ users: [] }) }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => '' }));
 vi.mock('../../hooks/usePayRunPreview', () => ({ usePayRunPreview: () => S.preview }));
@@ -26,7 +26,7 @@ const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => 
 const click = async (el) => { expect(el).toBeTruthy(); await act(async () => { props(el).onClick({ stopPropagation() {}, preventDefault() {} }); }); await wait(20); };
 let dom; let root;
 beforeEach(async () => {
-  Object.assign(S, { saves: [], told: [], edits: [], dels: [], save: null, del: null, staff, preview: { data: DATA, loading: false, error: null, reload() {} } });
+  Object.assign(S, { saves: [], told: [], edits: [], dels: [], read: 0, save: null, del: null, staff, preview: { data: DATA, loading: false, error: null, reload() {} } });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true; vi.spyOn(console, 'error').mockImplementation(() => {});
   const R = await import('react-router-dom'); const { createRoot } = await import('react-dom/client'); const { default: Page } = await import('./EmployeeProfile.jsx');
   const Out = () => { S.go = R.useNavigate(); S.path = R.useLocation().pathname; return null; }; root = createRoot(dom.container);
@@ -64,6 +64,11 @@ const lateDelete = async (answer) => {
 };
 it('deleted after the page was left: said by name, and the other page stays with its open dialog', async () => {
   await lateDelete(OK); expect(S.told).toEqual(['Staff B was removed from the staff list.']);
+});
+it('deleted, and the same one opened again before the answer: the page is read again', async () => {
+  let come; S.del = () => new Promise((r) => { come = () => r(OK); });
+  await askDelete(); await jump(); await act(async () => S.go('/payroll/employee/b?month=2026-11')); await wait();
+  expect(S.read).toBe(0); await act(async () => come()); await wait(); expect(S.read).toBe(1);
 });
 it('a delete refused after the page was left is said by name', async () => {
   await lateDelete(NO); expect(S.told).toEqual([expect.stringMatching(/^Delete employee Staff B: not done\. the day is closed/)]);

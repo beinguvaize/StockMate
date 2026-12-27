@@ -89,7 +89,7 @@ const SupplierLedger = () => {
   const [payOpen, setPayOpen] = useState(false);
   const [payTarget, setPayTarget] = useState(null);
   const [payPrefill, setPayPrefill] = useState('');
-  const { said } = useLateFailure(addNotification);   // an answer after the page was left
+  const { said } = useLateFailure(addNotification, () => refetch?.());   // an answer after the page was left
   const openPay = (purchase = null, prefill = '') => {
     if (payOpen) return;   // the buttons behind the dialog are within reach of Tab: one payment at a time
     setPayTarget(purchase);

@@ -104,7 +104,7 @@ const ClientSettlement = () => {
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const inFlight = useRef(false);
-  const { here, said } = useLateFailure(addNotification);   // here: false once this client's page is left
+  const { here, said } = useLateFailure(addNotification, () => refetch?.());   // here: false once this client's page is left
   // The answer came after the page was left: said as a notice, with the client's name.
   const lateFailure = (cause, amount, { what = 'Payment', way = 'from', noun = 'payment', first = 'open their account and press "Check again" before recording it again' } = {}) => {
     if (here.current) return;

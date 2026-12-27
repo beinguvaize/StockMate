@@ -135,6 +135,11 @@ describe('recorded after the page was left', () => {
     expect(S.told).toEqual([{ t: 'First Stores was taken off the Clients list.', k: 'success', stays: false }]);
     expect(S.path).toBe(CLIENT[1]); expect(text()).toMatch(/Second Stores cannot be deleted yet/);
   });
+  it('deleted, and the same client opened again before the answer: the page is read again and shows them no more', async () => {
+    settled(); await start(CLIENT);
+    await late(deleteClient, { data: null, error: null }, async () => { await go(-1); await go(CLIENT[0]); expect(text()).toMatch(/First Stores/); S.rows.clients = S.rows.clients.slice(1); });
+    expect(S.path).toBe(CLIENT[0]); expect(text()).toMatch(/Client not found/); expect(btn(/^Confirm ₹|^Record/)).toBeFalsy();
+  });
   it('a client deleted on the page itself: the Clients list opens', async () => {
     settled(); await start(CLIENT); await deleteClient(); await wait(150);
     expect(S.path).toBe('/clients');

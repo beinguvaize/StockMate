@@ -88,7 +88,7 @@ function EmployeeProfile() {
     employees, payrollRecords, payrollPaymentMethods, loading, refetch, recordsError, recordsLoading,
     addEmployee, updateEmployee, deleteEmployee, processPayroll,
   } = usePayroll(currentTenantId);
-  const { here, said } = useLateFailure(addNotification);   // an answer after the page was left
+  const { here, said } = useLateFailure(addNotification, () => refetch?.());   // an answer after the page was left
   const online = useOnline();
   // Saved pay runs: most recent pay, this year so far, payslips, statement.
   const records = readState({ error: recordsError, loading: recordsLoading, online });
