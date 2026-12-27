@@ -265,11 +265,13 @@ const SupplierLedger = () => {
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
-  const { pay, ask, recheck } = useSupplierPayCheck({
+  const { pay, ask, recheck, seen: seenSupplier } = useSupplierPayCheck({
     tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });
+  const onPage = supplier?.id;
+  useEffect(() => { if (onPage) seenSupplier(onPage); }, [onPage]);   // eslint-disable-line react-hooks/exhaustive-deps -- once for each supplier opened
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // The line is held before anything is asked: no question about a payment still on its way.
   const payOnLine = async (p) => {

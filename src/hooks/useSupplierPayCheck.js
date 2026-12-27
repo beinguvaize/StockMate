@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
-import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote } from '../lib/billPaymentNotes';
+import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote, wasSeen } from '../lib/billPaymentNotes';
 import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
 import { ON_THE_WAY, holdForPayment } from '../lib/paymentOnTheWay';
 import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
@@ -29,6 +29,7 @@ import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
  *                                  askFirst: what else must say 'go' (a bill of theirs that waits)
  *   ask(supplierId, { amount, still })   for a payment on their bills: { say: 'go' | 'no' | 'stop' | 'gone', words }
  *   recheck(supplierId)            looks their open payments up and says what it found
+ *   seen(supplierId)               the person opened that supplier: what only told of an answer goes
  *   onShown(supplierIds)           the list now shows a payment that was open: old figures go
  */
 export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, refetch, notify, unnotify, nameOf, onShown }) {
@@ -123,6 +124,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       else if (!there) res = { error: notLookedUp(why) };
     }
     sending.current.delete(id);
+    if (!res.held) seen(p.supplierId);
     sentAs.current.delete(p.id);
     if (!res.error) {
       dropNote(tenantId, id);
@@ -142,6 +144,24 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     return res;
   };
 
+  // A notice about an open payment, until it is settled. Settled by another tab, which says it there only: a plain
+  // line takes its place, until the supplier is paid or opened. What is paid in all is not known then, nor asked for.
+  const about = (supplierId) => `supplier:${supplierId}`;
+  const seen = (supplierId) => wasSeen(tenantId, [about(supplierId)]);
+  const sayUntilSettled = (supplierId, list, words, type) => {
+    const name = latest.current.nameOf(supplierId);
+    const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${name} ${words}`, type, 0);
+    noticeOf(tenantId, {
+      about: `${about(supplierId)}:${type}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown),
+      again: (left) => sayUntilSettled(supplierId, left, words, type),
+      bill: about(supplierId),
+      instead: (note) => {
+        const line = latest.current.notify(`The earlier payment ${note?.amount ? `of ${formatCurrency(note.amount)} ` : ''}to ${name} has its answer now. Look at what is paid before you pay again.`, 'info', 0);
+        noticeOf(tenantId, { about: `after:${about(supplierId)}`, seen: [about(supplierId)], takeAway: () => unnotify?.(line) });
+      },
+    });
+  };
+
   const recheck = async (supplierId) => {
     const open = openOn(supplierId);
     if (!open.length) { await refetch?.(); return; }
@@ -151,13 +171,9 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     const say = (list, words, type) => { if (list.length) notify(`The payment of ${sumOf(list)} to ${nameOf(supplierId)} ${words}`, type, 0); };
     say(found.there, 'is recorded. What is owed is being read again.', 'info');
     say(found.deleted, 'was recorded, and has been changed or deleted since.', 'info');
-    const sayOpen = (list) => {   // until they are settled
-      const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${latest.current.nameOf(supplierId)} is not on the server now. It may still arrive: it is looked up again before the next payment.`, 'info', 0);
-      noticeOf(tenantId, { about: `supplier:${supplierId}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown), again: sayOpen });
-    };
-    if (found.missing.length) sayOpen(found.missing);
+    if (found.missing.length) sayUntilSettled(supplierId, found.missing, 'is not on the server now. It may still arrive: it is looked up again before the next payment.', 'info');
     say(found.gone, 'is not on the server, more than a day after it was sent: it was not recorded.', 'info');
-    say(found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
+    if (found.unread.length) sayUntilSettled(supplierId, found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
     for (const n of found.there) markNote(tenantId, n.id, 'told');
     if (!found.there.length && !found.deleted.length) reread();
   };
@@ -184,5 +200,5 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
   // Another shop, or the page is left: a late answer is nobody's.
   useEffect(() => () => { visit.current += 1; sending.current = new Set(); sentAs.current = new Map(); }, [tenantId]);
 
-  return { pay, ask, recheck };
+  return { pay, ask, recheck, seen };
 }

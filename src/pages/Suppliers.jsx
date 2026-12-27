@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -74,11 +74,12 @@ export default function Suppliers() {
     tenantId: currentTenantId, purchases, bills: decorated, payPurchase: null, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: null,
   });
-  const { pay, recheck } = useSupplierPayCheck({
+  const { pay, recheck, seen } = useSupplierPayCheck({
     tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
   });
+  useEffect(() => { if (panelId) seen(panelId); }, [panelId]);   // eslint-disable-line react-hooks/exhaustive-deps -- once for each supplier opened
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
   const openPay = (r) => setPaying((now) => now || r);
