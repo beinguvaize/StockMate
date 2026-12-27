@@ -8,7 +8,7 @@ import {
 import {
   TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, STATE_LABEL,
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
-  MARKABLE_STATUSES, NOT_SENT, canBePaid,
+  MARKABLE_STATUSES, NOT_SENT, billNumbers, canBePaid,
 } from '../lib/register';
 import { Figure } from '../../../components/ui/FigureStrip';
 import { dialogOpen, pageCovered } from '../../../hooks/useCoversPage';
@@ -628,7 +628,9 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
   const first = b.lines[0];
   const more = b.lines.length - 1;
   const pv = voucherNoOf(b);
-  const ref = b.bill_no || pv;
+  const nos = billNumbers(b);
+  const no = b.bill_no || nos[0];
+  const ref = no || pv;
   const sup = b.supplier || {};
   const unit = productById[first?.linked_product_id]?.unit || '';
   const creep = b.dearer
@@ -652,9 +654,9 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
         </div>
         <div className="c-bill" role="cell">
           <div className="two">
-            {b.bill_no ? <span className="t billno">{b.bill_no}</span> : <span className="t billno pv">{pv}</span>}
+            {no ? <span className="t billno" title={nos.length > 1 ? `Bill numbers: ${nos.join(', ')}` : undefined}>{no}{nos.length > 1 && <span className="more"> +{nos.length - 1} more</span>}</span> : <span className="t billno pv">{pv}</span>}
             <span className="m">
-              {!b.bill_no ? <span title="No supplier bill number recorded">{group !== 'day' && <>{fmtDate(b.date, { year: false })} · </>}no bill no.</span>
+              {!no ? <span title="No supplier bill number recorded">{group !== 'day' && <>{fmtDate(b.date, { year: false })} · </>}no bill no.</span>
                 : group === 'day' ? pv
                   : <><span className="dl">{fmtDate(b.date, { year: yearInDate })}</span><span className="ds">{fmtDate(b.date, { year: false })}</span><span className="pvs"> · {pv}</span></>}
             </span>
@@ -699,6 +701,7 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
                 <div className="cb" /><div className="rail" />
                 <div className="nm" role="cell">
                   <span className="t">{name(l)}</span>
+                  {nos.length > 1 && <span className="h bno">{l.bill_no ? `Bill no. ${l.bill_no}` : 'No bill no.'}</span>}
                   {(p.hsn_code || p.taxRate) && <span className="h">{p.hsn_code ? `HSN ${p.hsn_code}` : ''}{p.hsn_code && p.taxRate ? ' · ' : ''}{p.taxRate ? `${p.taxRate}%` : ''}</span>}
                 </div>
                 <div className="qty" role="cell">{qty.toLocaleString('en-IN')} {p.unit || ''} <u>×</u> {money(rate)}</div>

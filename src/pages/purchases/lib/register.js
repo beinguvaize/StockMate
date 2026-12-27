@@ -307,6 +307,8 @@ export function bandRegister(bills, { group, sort, today }) {
 /** A bill of which a line is still only in this computer's queue (usePurchases `unsent`): the server cannot take a payment for it. */
 export const NOT_SENT = 'Not sent yet: it can be paid or edited once it is on the server.';
 export const markUnsent = (bills, unsent) => (unsent?.size ? bills.map((b) => (b.lines.some((l) => unsent.has(l.id)) ? { ...b, notSent: true } : b)) : bills);
+/** The different bill numbers on a bill's lines: more than one when purchases with their own numbers were joined. */
+export const billNumbers = (b) => [...new Set(b.lines.map((l) => String(l.bill_no || '').trim()).filter(Boolean))];
 export const canBePaid = (b) => b.due >= 0.5 && b.state !== 'cancelled' && !b.notSent;
 
 /**
