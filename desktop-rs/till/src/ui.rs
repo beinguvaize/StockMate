@@ -771,10 +771,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_checked(t.r_checked());
             s.set_r_was(t.r_was().map(&f).unwrap_or_default());
             s.set_r_early(t.r_early);
-            // what comes back: lines, and units (a weighed line counts as 1)
+            // what comes back: lines, and their quantities added up, as "Items / Qty" on the slip
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);
-            s.set_r_units(back.iter().map(|(l, q)| if l.loose { 1 } else { q / MILLI }).sum::<i64>() as i32);
+            s.set_r_units(format_qty(back.iter().map(|(_, q)| q).sum()).into());
             s.set_r_back_list(back.iter().map(|(l, q)| format!("{} × {}", l.name, format_qty(*q))).collect::<Vec<_>>().join(", ").into());
             // the drawer: expected now, and after a cash pay-out (the shift's own rule:
             // cash refunds come out of the expected cash)
