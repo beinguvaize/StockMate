@@ -25,7 +25,7 @@ vi.mock('../lib/supabase', () => {
   const rpc = async (fn, p) => (/^settle_/.test(fn) ? S.settle(fn, p) : { data: null, error: null });
   return { supabase: { from: q, rpc, channel: () => { const c = { on: () => c, subscribe: () => c }; return c; }, removeChannel() {} }, restRpc: rpc, restInsert: vi.fn(), restUpdate: vi.fn() };
 });
-vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => false, outboxEnabled: () => false, isElectron: () => false }));
+vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => !!S.local, outboxEnabled: () => !!S.local, isElectron: () => false }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: {} }) }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, isOwner: true, hasPermission: () => true }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => S.told.push(t) }) }));
@@ -49,7 +49,7 @@ const inv = (n, c) => ({ id: `INV-${n}`, tenant_id: 't1', invoice_number: `INV-$
 /** The server: an id is taken once. */
 const book = (fn, p) => {
   const id = p.p_id || p.p_op_id; const bill = p.p_sale_id || p.p_bills?.[0];
-  if (S.taken.has(id)) return fn === 'settle_client_payment' ? { duplicate: true, payment_row_amount: S.taken.get(id) } : { duplicate: true };
+  if (S.taken.has(id)) return fn === 'settle_client_payment' ? { duplicate: true, payment_row_amount: S.taken.get(id) } : { duplicate: true, paid_amount: S.rows.sales.find((x) => x.id === bill).paidAmount };
   S.taken.set(id, p.p_amount);
   if (p.p_client_id) { S.rows.client_payments.push({ id, tenant_id: 't1', client_id: p.p_client_id, amount: p.p_amount, date: '2026-12-26', created_at: '2026-12-26T10:00:00Z', payment_method: 'CASH', notes: null, deleted_at: null }); S.rows.clients.find((c) => c.id === p.p_client_id).outstanding_balance -= p.p_amount; }
   if (bill) { S.rows.sales.find((s) => s.id === bill).paidAmount += p.p_amount; const i = S.rows.invoices.find((x) => x.sale_id === bill); i.paid_amount += p.p_amount; i.payment_status = i.paid_amount >= i.grand_total ? 'PAID' : 'PARTIAL'; }
@@ -74,10 +74,11 @@ const ids = () => S.sent.map((p) => p.p_id || p.p_op_id);
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { sent: [], told: [], taken: new Map(), hang: new Set(), down: new Set(), limit: 0, fault: null, held: null,
+  Object.assign(S, { sent: [], told: [], taken: new Map(), hang: new Set(), down: new Set(), limit: 0, fault: null, held: null, local: false,
     settle: async (fn, p) => { S.sent.push(p);
       if (S.fault === 'lost') { S.arrive = () => book(fn, p); return LOST(); }
       if (S.fault === 'saved') { book(fn, p); return LOST(); }
+      if (S.fault === 'resent') { book(fn, p); return { data: book(fn, p), error: null }; }   // saved, the connection cut, sent again by the browser
       if (S.fault) return { data: null, error: { code: 'P0001', status: 400, message: S.fault } };
       return { data: book(fn, p), error: null }; },
     rows: { clients: ['c1', 'c2'].map((id, i) => ({ id, tenant_id: 't1', name: ['First Stores', 'Second Stores'][i], outstanding_balance: 3000, created_at: '2026-12-01T10:00:00Z' })),
@@ -201,4 +202,77 @@ it('a walk-in bill, saved with the answer lost: the same amount again records no
   await record(); expect(booked()).toEqual([700]);
   expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-3\. If this was a second payment, record it again now\./)).toHaveLength(1);
   await pay(); expect(booked()).toEqual([700, 700]);
+});
+
+describe.each([['a client\'s bill', '/invoices/INV-1', 'INV-1'], ['a walk-in bill', '/invoices/INV-3', 'INV-3']])('%s: the server says it has this id already', (_n, page, name) => {
+  it('because the browser sent the same payment twice: it is recorded, not "the earlier one"', async () => {
+    await show(page); S.fault = 'lost'; await pay('300'); S.fault = 'resent'; await record('200'); S.fault = null;
+    expect(booked()).toEqual([200]);
+    expect(told(/earlier payment/)).toEqual([]); expect(told(/record it again/)).toEqual([]);
+    expect(told(new RegExp(`^Payment of ₹200\\.00 recorded on ${name}$`))).toHaveLength(1);
+  });
+  it('because the earlier one arrived after it was looked for: that one is named', async () => {
+    await show(page); S.fault = 'lost'; await pay('300'); S.fault = null; S.arrive(); await record('200');
+    expect(booked()).toEqual([300]); expect(told(/^Payment of ₹200/)).toEqual([]);
+    expect(told(/^The earlier payment of ₹300\.00 had already been saved, nothing more was recorded/)).toHaveLength(1);
+  });
+});
+
+describe('a walk-in bill: which of the tries was saved', () => {
+  it('two lost in a row, the first was saved: the first is named', async () => {
+    await show('/invoices/INV-3'); S.fault = 'saved'; await pay('100'); await record('200'); S.fault = null;
+    expect(text()).toMatch(/payment of ₹200\.00 or ₹100\.00 .*was saved/);
+    await record('50');
+    expect(booked()).toEqual([100]); expect(told(/^The earlier payment of ₹100\.00 had already been saved, nothing more/)).toHaveLength(1);
+  });
+  it('another till took money as well: no amount is made up, and it is not called recorded', async () => {
+    await show('/invoices/INV-3'); S.fault = 'lost'; await pay('300'); S.fault = null; S.arrive();
+    S.rows.sales.find((s) => s.id === 'S3').paidAmount += 40; S.rows.invoices.find((i) => i.id === 'INV-3').paid_amount += 40;
+    await record('200');
+    expect(booked()).toEqual([300]); expect(told(/recorded on INV-3$/)).toEqual([]);
+    expect(told(/^One of the payments .*₹200\.00 or ₹300\.00.* is on INV-3, and the server cannot say which\. Look at what is paid before recording again\./)).toHaveLength(1);
+  });
+  it('another till took money before this one, which the browser sent twice: never told to record it again', async () => {
+    await show('/invoices/INV-3'); S.fault = 'lost'; S.down.add('invoices'); await pay('300');
+    S.rows.sales.find((s) => s.id === 'S3').paidAmount = 100; S.rows.invoices.find((i) => i.id === 'INV-3').paid_amount = 100; S.down.clear();
+    await click(btns(/^Try again$/)[0]); await wait(); S.fault = 'resent'; await record('200');
+    expect(booked()).toEqual([200]); expect(told(/record it again now|had already been saved/)).toEqual([]);
+    expect(told(/Look at what is paid before recording again\./)).toHaveLength(1);
+  });
+});
+
+describe('a shop that keeps its bills on the device', () => {
+  const client = (more) => window.localStorage.setItem('sm:unsure-payment:t1:c1', JSON.stringify({ id: 'P-OLD', amount: 300, method: 'CASH', date: '2026-12-26', error: { message: 'Failed to fetch', name: 'TypeError' }, ...more }));
+  const queued = async () => (await (await import('../lib/offline/outbox.js')).allOps()).map((o) => [o.payload.p_id === 'P-OLD', o.payload.p_amount]);
+  beforeEach(async () => { S.local = true; await (await import('../lib/offline/outbox.js')).clearOps(); });
+  it('a payment lost on the client\'s screens: the same amount keeps the id, and the page says what will happen', async () => {
+    client(); await show('/invoices/INV-1');
+    expect(text()).toMatch(/₹300\.00 from First Stores is not on the server/);
+    expect(text()).not.toMatch(/only one of the two is ever recorded/);
+    expect(text()).toMatch(/The same amount again takes its place, and only one of the two is recorded; any other amount is recorded as well\./);
+    await pay('300');
+    expect(window.confirm.mock.calls[0][0]).toMatch(/This one takes its place: if the earlier one is saved, this one is not recorded as well\./);
+    expect(await queued()).toEqual([[true, 300]]);
+  });
+  it('another amount: said to be recorded as well, and it is', async () => {
+    client(); await show('/invoices/INV-1'); await pay('200');
+    expect(window.confirm.mock.calls[0][0]).toMatch(/If it is saved after all, both are recorded\./);
+    expect(await queued()).toEqual([[false, 200]]);
+  });
+  it.each([['of another bill', { bill: 'S9' }], ['tried with two amounts', { tried: [500] }]])('a note %s: nothing is promised, and the id is not used', async (_n, more) => {
+    client(more); await show('/invoices/INV-1');
+    expect(text()).toMatch(/If the earlier one is saved after all, both are recorded\./); expect(text()).not.toMatch(/only one of the two/);
+    await pay('300'); expect(await queued()).toEqual([[false, 300]]);
+  });
+});
+
+it('the page is loaded again while a payment is on its way: it is waited for, not judged', async () => {
+  let fail; const settle = S.settle;
+  await show('/invoices/INV-1');
+  S.settle = (fn, p) => { S.sent.push(p); return new Promise((r) => { fail = () => r(LOST()); }); };
+  await open(); await act(async () => props(byId('rp-amount')).onChange({ target: { value: '700' } })); await click(btns(/^Record ₹/)[0]); await wait(20);
+  window.dispatchEvent({ type: 'pagehide' }); await act(async () => { fail(); }); await wait(20);   // the browser gives up what the old page had asked
+  window.dispatchEvent({ type: 'pageshow' }); S.settle = settle;
+  await reload('/invoices/INV-1');
+  expect(text()).not.toMatch(/not on the server/); expect(props(btns(/^Record payment$/).at(-1)).disabled).toBe(true);
 });

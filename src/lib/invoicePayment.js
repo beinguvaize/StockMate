@@ -47,7 +47,7 @@
  */
 import { invoiceOutstanding } from './invoiceList';
 import { mayHaveCommitted } from './serverReach';
-import { clearPending, keepPending, keepSending, pendingPayment, walkInParty } from './unsurePayments';
+import { amountsTried, clearPending, keepPending, keepSending, pendingPayment, walkInParty } from './unsurePayments';
 
 /** The resend key: the same invoice and amount is the same payment until confirmed. */
 export const invoicePaymentKey = (invoiceId, amount) => `INVPAY|${invoiceId}|${Number(amount)}`;
@@ -67,7 +67,7 @@ export const paymentParty = (invoice, sale = null) => (invoice?.sale_id
 
 // Invoice id -> the earlier payment the server already had, when the last one sent was only a repeat of it.
 const repeats = new Map();
-/** { amount, deleted } once, when the last payment on this invoice recorded nothing new; else null. */
+/** { amount, deleted }, or { oneOf: amounts } when the server cannot say which, once, when the last payment on this invoice recorded nothing new; else null. */
 export function takeRepeat(invoiceId) {
   const found = repeats.get(invoiceId) || null;
   repeats.delete(invoiceId);
@@ -173,8 +173,38 @@ export function optimisticAfterPayment({ invoice, sale = null, client = null, am
   return rows;
 }
 
-/** Is this what the noted payment was: the same bill, the same amount? */
-export const isSamePayment = (prior, { invoice, amount }) => String(prior.bill) === String(invoice?.sale_id) && round2(prior.amount) === round2(amount);
+/**
+ * Can a queued payment on this invoice go under the noted payment's id? Not when the note names
+ * another bill, or when more than one amount went out under the id: the server may have taken the
+ * other one, and nobody reads the answer to a queued payment. A note from the client's screens names no bill.
+ */
+export const canTakePlace = (prior, invoice) => (prior.bill == null || String(prior.bill) === String(invoice?.sale_id)) && amountsTried(prior).length === 1;
+/** Is this what the noted payment was: one that can take its place, of the same amount? */
+export const isSamePayment = (prior, { invoice, amount }) => canTakePlace(prior, invoice) && round2(prior.amount) === round2(amount);
+
+/**
+ * The server took this id before. Which payment was that? null: this one (the browser itself may
+ * send a call twice when the connection is cut). Else the earlier one, for takeRepeat.
+ *
+ * A client's payment: the server says its amount, 0 when it was deleted since. A walk-in's: only
+ * what is paid on the bill now, so it is held against what was paid before the first try
+ * (`before`) and at this one (`now`). The two do not fit one amount, as when another till took money: { oneOf }, all that were tried.
+ */
+function repeatOf(answer, amount, earlier, { before, now }) {
+  const had = answer.payment_row_amount;
+  if (had != null) {
+    if (round2(had) === amount && !earlier.includes(amount)) return null;
+    return { amount: Number(had) || earlier[0], deleted: !Number(had) };
+  }
+  if (answer.paid_amount == null) return { amount: earlier[0], deleted: false };
+  const since = round2(answer.paid_amount - before);
+  const justNow = round2(answer.paid_amount - now);
+  if (earlier.every((a) => a === amount)) return { amount, deleted: false };
+  if (earlier.includes(since) && (justNow === 0 || justNow === since)) return { amount: since, deleted: false };
+  if (since === amount && justNow === amount) return null;
+  if (justNow === 0 && earlier.length === 1) return { amount: earlier[0], deleted: false };
+  return { oneOf: [amount, ...earlier.filter((a) => a !== amount)] };
+}
 
 /**
  * Send (or queue) one invoice payment. Every outcome is named; none is
@@ -228,7 +258,10 @@ export async function sendInvoicePayment(deps, args) {
     // Could not keep it on the device, but online: send it now.
   }
 
-  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, bill: plan.saleId };
+  const earlier = again ? amountsTried(prior) : [];
+  const paidNow = round2(invoice.paid_amount);
+  const paidBefore = again && prior.paidBefore != null ? prior.paidBefore : paidNow;
+  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, bill: plan.saleId, tried: earlier, paidBefore };
   const notSaved = keepSending(tenantId, party, note);
   let res;
   try {
@@ -241,8 +274,8 @@ export async function sendInvoicePayment(deps, args) {
     keys.done(key);
     clearPending(tenantId, party, opId);
     if (again && res?.data?.duplicate) {
-      const had = res.data.payment_row_amount;   // a client's payment; 0 when it was deleted since
-      repeats.set(invoice.id, { amount: Number(had) || prior.amount, deleted: had != null && !Number(had) });
+      const repeat = repeatOf(res.data, plan.amount, earlier, { before: paidBefore, now: paidNow });
+      if (repeat) repeats.set(invoice.id, repeat);
     }
     return { kind: 'sent', plan, data: res?.data ?? null };
   }

@@ -25,6 +25,10 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
     if (res?.error) return { error: res.error };
     const where = inv.invoice_number || 'the invoice';
     const before = takeRepeat(inv.id);
+    if (before?.oneOf) {
+      say(`One of the payments sent (${before.oneOf.map((a) => formatCurrency(a)).join(' or ')}) is on ${where}, and the server cannot say which. Look at what is paid before recording again.`, 'info', 0);
+      return { ok: true, repeat: true };
+    }
     if (before) {
       say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. ${before.deleted ? 'If it is still needed, record it again now.' : RECORD_AGAIN}`, 'info', 0);
       return { ok: true, repeat: true };
