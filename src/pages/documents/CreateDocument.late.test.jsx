@@ -131,3 +131,22 @@ it('"Check if it saved" that fails after the page was left: still not known is s
   await press(button('Check if it saved')); await act(async () => S.go('/inventory')); await act(async () => land()); await wait();
   expect(S.told).toEqual([expect.stringMatching(/^Kaveri Caterers, quotation: It is still not known whether it saved/)]);
 });
+
+/** The till's own sentences speak of its screen and its Complete button: true there, not in a notice on another page. */
+describe('a sales invoice whose connection was lost after the page was left', () => {
+  const late = async (res) => { const k = [...KINDS['a sales invoice']]; k[3] = () => res; await send(k); await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait(); expect(S.told).toHaveLength(1); return S.told[0]; };
+  it('no answer: the notice ends with what is true there', async () => {
+    expect(await late({ error: new TypeError('Failed to fetch'), unconfirmed: true }))
+      .toBe("Kaveri Caterers, sales invoice: Couldn't confirm this sales invoice. It may have been saved: check the list before saving it again. The connection dropped before the server answered.");
+  });
+  it('kept nowhere: not saved, and to be entered again', async () => {
+    expect(await late({ error: Object.assign(new Error('disk'), { code: 'LOCAL_WRITE_FAILED' }), notSaved: true }))
+      .toBe('Kaveri Caterers, sales invoice: Not saved. This computer could not store it and there is no internet connection. Enter it again when you are connected.');
+  });
+  it('with the page open the words are as before', async () => {
+    const k = [...KINDS['a sales invoice']]; k[3] = () => ({ error: new TypeError('Failed to fetch'), unconfirmed: true });
+    await send(k); await act(async () => S.answer()); await wait();
+    expect(S.told).toEqual([]);
+    expect(dom.document.body.textContent).toContain('The bill is still on screen');
+  });
+});
