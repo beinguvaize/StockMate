@@ -34,7 +34,7 @@ import { serverWroteInvoice } from '../../lib/serverInvoice';
 import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
-import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
+import { saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
@@ -49,6 +49,7 @@ import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
 import { convertWithCustomer } from './lib/convertCustomer';
 import { useHandedClient } from './lib/useHandedClient';
+import { useHandoff, useHandoffDone } from './lib/useHandoff';
 import HandedClientWait from './components/HandedClientWait';
 
 const SalesPage = () => {
@@ -76,17 +77,11 @@ const SalesPage = () => {
   const tablesApi = useTables(currentTenantId, isResto);
 
   // Estimate / order → POS handoff: read items stashed by the Estimates or
-  // Orders page, map them to InvoiceBuilder cart lines, consume the stash
-  // once (lib/convertHandoff). The estimate is marked Billed, or the order
-  // moved to Invoiced, only after the sale is saved (convertAddSale below).
-  const [handoff] = useState(() => {
-    try {
-      const raw = sessionStorage.getItem('estimate_cart');
-      if (!raw) return null;
-      sessionStorage.removeItem('estimate_cart');
-      return readHandoff(raw);
-    } catch { return null; }
-  });
+  // Orders page, map them to InvoiceBuilder cart lines (lib/convertHandoff),
+  // and use the stash up once the bill is open (lib/useHandoff). The estimate
+  // is marked Billed, or the order moved to Invoiced, only after the sale is
+  // saved (convertAddSale below).
+  const { handoff, raw: handoffRaw } = useHandoff();
   const estimateCart = handoff?.cart || null;
   const [convertSource, setConvertSource] = useState(() => handoff?.source || null);
   // Only load estimates / orders when there is one to mark.
@@ -442,6 +437,7 @@ const SalesPage = () => {
   const handed = useHandedClient(handoff?.clientId || null, {
     clients, tenantId: currentTenantId, opening: !isLoading || loadTimeout,
   });
+  useHandoffDone(handoffRaw, !isLoading || loadTimeout);
 
   if (isLoading && !loadTimeout) return <PageSkeleton cards={3} rows={8} />;
 
