@@ -63,6 +63,9 @@ export function noticeOf(tenantId, { ids, takeAway, about = null, again = null }
   if (about) outOfDate(notices.filter((n) => n.tenantId === tenantId && n.about === about));
   notices = [...notices, { tenantId, about, ids, takeAway, again }];
 }
+/** The notice that says that this bill line is being read again. It goes once the line was read (or its payment settled). */
+export const beingRead = (line) => `read:${line}`;
+export const wasRead = (tenantId, line) => outOfDate(notices.filter((n) => n.tenantId === tenantId && n.about === beingRead(line)));
 const settled = (tenantId, id) => {
   const old = notices.filter((n) => n.tenantId === tenantId && n.ids.includes(id));
   if (!old.length) return;
