@@ -27,6 +27,13 @@ export function payOutcome(error, { line = false } = {}) {
   return { unconfirmed: false, tone: 'bad', canRetry: true, text: `${f.title}: ${f.detail}` };
 }
 
+/** What the dialog says for an answer of usePayCheck's askLost; nothing for 'go'. */
+export const STOPPED = {
+  no: 'Nothing was sent.',
+  gone: 'Nothing was sent.',
+  stop: 'Nothing was sent: an earlier payment on a bill here had no clear answer, so the bill is read again first.',
+};
+
 /**
  * Why Pay waits, in the shape HeldButton takes: the figures are a saved copy
  * (lib/moneyGate), what is paid is off the list, or the bills are not read yet.

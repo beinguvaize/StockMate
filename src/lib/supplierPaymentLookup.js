@@ -17,6 +17,7 @@
 import { isServerUnreachable, mayHaveCommitted, messageOf } from './serverReach';
 import { isOwnKeyDuplicate } from './sameIdResend';
 import { withTimeLimit } from './writeOutcome';
+import { paymentRoot } from './bills';
 
 /** The look-up failed, and in what way. The status makes it unconfirmed for the screen (serverReach): the payment may be recorded. */
 export const notLookedUp = (why) => {
@@ -32,7 +33,7 @@ const PAYMENT_ID_TAKEN = 'the server has another payment under the same number. 
 // lib/supabase stops a request without a sign-in before it leaves: no status, no code, these words.
 // A 401 or a "too busy" from the server is not this: it may answer the second arrival of a payment
 // whose first arrival was recorded, so it is looked up like any refusal.
-const notSent = (error) => error?.status == null && !error?.code && /^Your session has expired\b/.test(error?.message || '');
+export const notSent = (error) => error?.status == null && !error?.code && /^Your session has expired\b/.test(error?.message || '');
 
 export async function lookUpFailedPayment(error, { client, id, purchaseId, again = false }) {
   if (!again && (mayHaveCommitted(error) || notSent(error))) return { got: 0, error, used: false };
@@ -58,6 +59,25 @@ export async function paymentThere(client, id, purchaseId, onFail) {
     const ours = !!data && data.purchase_id === purchaseId;
     const amount = (ours && !data.deleted_at && Number(data.amount)) || 0;
     return { amount, deleted: ours && !!data.deleted_at, used: !!data && !amount };
+  } catch (readError) {
+    console.error('[supplier payment] could not be looked up:', readError);
+    onFail?.(readError);
+    return null;
+  }
+}
+
+/**
+ * A payment to the whole supplier, looked up by its id. The server spreads it over the bills
+ * as <id>, <id>-1, ..., and a used advance lives on as <id>-APP1. null: it could not be read.
+ * Else 'there', 'deleted' (all of it, or changed since: an edit books it under a new id) or 'missing'.
+ */
+export async function wholePaymentThere(client, id, onFail) {
+  try {
+    const { data, error } = await withTimeLimit(client.from('supplier_payments').select('id, deleted_at').like('id', `${id}%`));
+    if (error) throw error;
+    const rows = (data || []).filter((r) => paymentRoot(r.id) === id);
+    if (!rows.length) return 'missing';
+    return rows.some((r) => !r.deleted_at) ? 'there' : 'deleted';
   } catch (readError) {
     console.error('[supplier payment] could not be looked up:', readError);
     onFail?.(readError);
