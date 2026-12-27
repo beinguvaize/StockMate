@@ -737,6 +737,51 @@ fn window(shop: &Shop, h: Option<SyncHandle>, online: bool) -> crate::drive::Dri
     d
 }
 
+/// Without an answer nobody knows whether the bill is still this customer's, and the question says so by name. With
+/// one it says that the customer was looked at too. A walk-in bill has no customer to speak of.
+#[test]
+fn the_question_says_when_the_customer_was_not_checked() {
+    use crate::returned::Returned;
+    use slint::{platform::Key as SK, ComponentHandle};
+    let (shop, h, t, bill_id) = sold_to_a_customer("askwhose");
+    h.stop();
+    drop(t);
+    let d = window(&shop, None, false);
+    let ask = |d: &crate::drive::Driver| {
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.text("1");
+        d.key(SK::Return);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnConfirm);
+        assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (true, false));
+        d.ui.global::<crate::Words>().invoke_r_unchecked_words()
+    };
+    let says = ask(&d);
+    assert!(says.contains("Anil Stores may not be the customer on this bill any more"), "{says}");
+    assert!(says.contains("changed or cancelled") && says.contains("back already"), "{says}");
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.ask_again();
+        let others = Some(Elsewhere { checked: true, ..Default::default() });
+        t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+    }
+    d.h.after();
+    assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (false, true));
+    let says = d.ui.global::<crate::Words>().invoke_r_checked_words();
+    assert!(says.contains("customer, items and total"), "{says}");
+
+    let shop = Shop::new("askwalkin");
+    let h = shop.online_without_the_copy();
+    let mut t = shop.till();
+    sold(&shop, &mut t, &h, 1);
+    h.stop();
+    drop(t);
+    let d = window(&shop, None, false);
+    let says = ask(&d);
+    assert!(says.contains("changed or cancelled") && !says.contains("customer"), "{says}");
+    assert!(!d.ui.global::<crate::Words>().invoke_r_checked_words().contains("customer"));
+}
+
 /// The answer comes while the question is open, and the window has not looked since: Enter pays nothing.
 #[test]
 fn enter_on_the_question_counts_only_after_the_news() {

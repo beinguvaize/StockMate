@@ -485,6 +485,15 @@ export global S {
 }
 
 export global Words {
+    // the question before the pay-out: what is not known of the bill, and what is
+    public pure function r-unchecked-words() -> string {
+        return S.r-cust == "" ? @tr("This bill may have been changed or cancelled, or its items may be back already.")
+            : @tr("{} may not be the customer on this bill any more. The bill may also have been changed or cancelled, or its items may be back already.", S.r-cust);
+    }
+    public pure function r-checked-words() -> string {
+        return S.r-cust == "" ? @tr("Its items and total there are as sold here. What came back elsewhere is already counted.")
+            : @tr("Its customer, items and total there are as sold here. What came back elsewhere is already counted.");
+    }
     // A key as its cap shows it: Rust names keys ("Enter", "Ctrl+P"), caps are
     // translated. F-keys are not translated.
     public pure function cap(id: string) -> string {
