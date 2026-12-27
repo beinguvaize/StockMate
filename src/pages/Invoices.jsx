@@ -190,7 +190,7 @@ const Invoices = () => {
           <span className="mt-1 block empty:hidden"><RefusedPaymentBadge payments={refused.get(String(inv.sale_id))} /></span>
         </TableCell>
         <TableCell numeric className="w-12" onClick={e => e.stopPropagation()}>
-          <RowMenu label={`Invoice ${inv.invoice_number || ''}`}>
+          <RowMenu label={`Invoice ${inv.invoice_number || ''}`} width={280}>
             {(close) => (waiting ? (
               <>
                 <p className="max-w-[260px] px-3 py-2 text-[12px] leading-snug text-mute">{WAITING_REASON}</p>
