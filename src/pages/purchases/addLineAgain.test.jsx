@@ -9,8 +9,9 @@ const server = vi.hoisted(() => ({}));
 vi.mock('../../lib/supabase', () => ({
   supabase: {
     from: () => ({
-      select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => ({ data: server.rows.has(id) ? { id } : null, error: null }) }) }),
+      select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => (server.noRead ? { data: null, error: { message: 'no answer' } } : { data: server.rows.has(id) ? { id, bill_id: server.rows.get(id).bill_id } : null, error: null }) }) }),
       update: (v) => ({ eq: (_c, id) => ({ eq: async () => {
+        server.updates.push([id, v]);
         if (server.noJoin) return { error: { message: 'too busy' }, count: null };
         const row = server.rows.get(id);
         if (row) Object.assign(row, v);
@@ -37,7 +38,8 @@ vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
     if (server.refuse?.(p)) return { error: { code: 'P0001', message: 'too much' } };
     if (server.rows.has(p.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "purchases_pkey"' } };
     const lost = server.lose.shift();
-    if (lost !== 'before') server.rows.set(p.id, { ...p });
+    if (lost !== 'before') server.rows.set(p.id, server.onBill ? { ...p, bill_id: server.onBill(p) } : { ...p });
+    if (server.queue) { server.rows.delete(p.id); return { success: true, queued: true }; }
     return lost ? { error: { message: 'Failed to fetch' } } : { success: true };
   },
   // edit_purchase_bill: every line of the bill, and no other.
@@ -70,7 +72,7 @@ const add = async (id, total) => {
 };
 
 beforeEach(async () => {
-  Object.assign(server, { rows: new Map([['P1', { ...LINE }]]), calls: [], said: [], paid: [], lose: [], refuse: null, noJoin: false, noEdit: false });
+  Object.assign(server, { rows: new Map([['P1', { ...LINE }]]), calls: [], said: [], paid: [], lose: [], refuse: null, noJoin: false, noEdit: false, noRead: false, onBill: null, queue: false, updates: [] });
   dom = installMiniDom();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const { createRoot } = await import('react-dom/client');
@@ -187,5 +189,40 @@ describe('Duplicate as a new purchase', () => {
     await save();
     await act(async () => server.register.onDuplicate(LINE)); await wait(); await save();
     expect(total()).toBe(2);
+  });
+
+  // The server puts a line without a bill number on a bill without one of the last ten minutes.
+  const copy = () => [...server.rows.values()].find((r) => r.id !== 'P1');
+  it('the server put it on another bill: it gets a bill of its own', async () => {
+    server.onBill = () => 'B1'; await save();
+    expect(copy().bill_id).toBe(copy().id);
+    expect(server.rows.get('P1').bill_id).toBe('B1');
+    expect(server.said).toEqual(['Purchase duplicated']);
+  });
+
+  it('it has a bill of its own already: nothing more is written', async () => {
+    server.onBill = (p) => p.id; await save();
+    expect(server.updates).toEqual([]);
+    expect(server.said).toEqual(['Purchase duplicated']);
+  });
+
+  it('saved the first time without an answer: Save again gives it its own bill too', async () => {
+    server.onBill = () => 'B1'; server.lose = ['after']; await save(); await save();
+    expect(total()).toBe(1);
+    expect(copy().bill_id).toBe(copy().id);
+  });
+
+  it.each([['could not be read', 'noRead'], ['could not be moved', 'noJoin']])('its bill %s: said as it is, saved and not booked again', async (_n, fault) => {
+    server.onBill = () => 'B1'; server[fault] = true; await save();
+    expect(total()).toBe(1);
+    expect(server.said).toHaveLength(1);
+    expect(server.said[0]).toMatch(/^Purchase duplicated, but it may stand on the list as part of another bill of this supplier/);
+    expect(editing()).toBe(false);
+  });
+
+  it('waiting on this computer: the server is not asked', async () => {
+    server.queue = true; server.noRead = true; await save();
+    expect(server.updates).toEqual([]);
+    expect(server.said).toEqual(['Purchase duplicated']);
   });
 });
