@@ -1405,7 +1405,12 @@ impl Till {
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "a") {
-            self.dialog = if self.dialog == Dialog::About { Dialog::None } else { Dialog::About };
+            // only when nothing else is open: it would take that away
+            self.dialog = match self.dialog {
+                Dialog::About => Dialog::None,
+                Dialog::None => Dialog::About,
+                open => open,
+            };
             return true;
         }
         let _ = had_toast;
@@ -3511,7 +3516,9 @@ impl Till {
         // the copy may have heard of it since the page was opened
         if self.r_stopped().is_none() {
             if let Some(copy) = self.store.file().map(|s| crate::returned::in_copy(s, &b.id)).filter(Elsewhere::other_bill) {
-                self.r_others = copy;
+                // what the server said came back elsewhere stays
+                let Elsewhere { goods, given, checked, .. } = std::mem::take(&mut self.r_others);
+                self.r_others = Elsewhere { goods, given, checked, ..copy };
             }
         }
         if let Some(why) = self.r_stopped() {
