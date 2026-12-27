@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, BellRing, Share2, Printer, ChevronDown, CheckCircle2, ReceiptText, FileText, Wallet, Copy,
@@ -8,7 +8,6 @@ import { useNotifications } from '../../context/NotificationContext';
 import { useSales } from '../../hooks/useSales';
 import { usePeople } from '../../hooks/usePeople';
 import { supabase } from '../../lib/supabase';
-import { classifyWrite } from '../../lib/serverReach';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { formatCurrency, formatDate, todayISOInAppTZ } from '../../lib/utils';
 import { documentRules } from '../../lib/gstDocument';
@@ -24,6 +23,8 @@ import { Seg, Switch } from '../../components/documents/DocParts';
 import InvoiceStatusPills from '../../components/invoices/InvoiceStatusPills';
 import RecordPaymentDialog from '../../components/invoices/RecordPaymentDialog';
 import WriteFailure from '../../components/invoices/WriteFailure';
+import PayHold from '../../components/invoices/PayHold';
+import { useInvoicePay } from '../../hooks/useInvoicePay';
 import ScaledSheet from '../../components/invoices/ScaledSheet';
 import { RefusedPaymentBand } from '../../components/invoices/RefusedPayment';
 import { useRefusedPayments } from '../../hooks/useRefusedPayments';
@@ -61,22 +62,9 @@ const InvoiceDetail = ({ sales }) => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = sales;
+  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch, refreshRecords, sales: bills } = sales;
   const { clients = [], users: staff = [] } = usePeople(currentTenantId);
   const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
-
-  const here = useRef(true);                         // false once this invoice's page is left
-  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
-  // An answer that comes after the page was left is said as a notice, with the client and the number.
-  const record = async (of, amt) => {
-    const res = await actions.recordPayment(of, amt);
-    if (res?.error && !here.current) {
-      const f = classifyWrite(res.error, { noun: 'payment' });
-      addNotification(`Payment of ${formatCurrency(amt)} from ${client?.name || 'the client'} on ${of.invoice_number || 'an invoice'}: ${f.title}. ${f.maySaved
-        ? `It may have been saved: check the invoice before recording it again. (${f.detail})` : f.detail}`, 'error', 0);
-    }
-    return res;
-  };
 
   const refused = useRefusedPayments(currentTenantId);
 
@@ -106,6 +94,11 @@ const InvoiceDetail = ({ sales }) => {
   const [other, setOther] = useState('');
   const [cardBusy, setCardBusy] = useState(false);
   const [cardErr, setCardErr] = useState(null);
+  const { hold, pay, check } = useInvoicePay({
+    tenantId: currentTenantId, invoice: inv && !isWaitingInvoice(inv) ? inv : null, bills, clientName: client?.name,
+    refreshRecords, refetch, recordPayment: actions.recordPayment, notify: addNotification,
+    onFound: () => { setPayOpen(false); setCardErr(null); setOther(''); setQuick('full'); },
+  });
 
   if (!inv) {
     return (
@@ -157,9 +150,10 @@ const InvoiceDetail = ({ sales }) => {
   const submitCard = async () => {
     if (!cardCheck.ok || cardBusy || payOpen) return;
     setCardBusy(true); setCardErr(null);
-    const res = await record(inv, cardCheck.amount);
+    const res = await pay(cardCheck.amount);
     setCardBusy(false);
     if (res?.error) { setCardErr(res.error); return; }
+    if (res?.checking || res?.stopped) return;   // `hold` says it, or the person said no
     setOther(''); setQuick('full');
   };
 
@@ -276,10 +270,11 @@ const InvoiceDetail = ({ sales }) => {
                     onFocus={() => { if (quick === 'full') { setQuick('other'); setOther(String(out)); } }}
                     className="w-full bg-transparent font-tight text-[13.5px] font-semibold tabular-nums text-ink outline-none" />
                 </label>
-                <Button onClick={submitCard} disabled={!cardCheck.ok || cardBusy}>{cardBusy ? 'Saving…' : 'Record payment'}</Button>
+                <Button onClick={submitCard} disabled={!cardCheck.ok || cardBusy || hold?.state === 'reading'}>{cardBusy ? 'Saving…' : 'Record payment'}</Button>
               </div>
               {!cardCheck.ok && quickAmount !== '' && <p className="mt-2 text-[12.5px] text-bad-text">{cardCheck.error}</p>}
               <WriteFailure error={cardErr} noun="payment" onReread={() => { setCardErr(null); refetch?.(); }} className="mt-2.5" />
+              {!payOpen && <PayHold hold={hold} onCheck={check} className="mt-2.5" />}
               {showAccount && (
                 <div className="mt-3 flex justify-between gap-2 border-t border-sep pt-2.5 text-[12px] text-mute">
                   <span>{client?.name}, total outstanding</span>
@@ -389,7 +384,7 @@ const InvoiceDetail = ({ sales }) => {
 
       {payOpen && (
         <RecordPaymentDialog invoice={inv} clientName={client?.name} onClose={() => setPayOpen(false)}
-          onRecord={(amt) => record(inv, amt)}
+          onRecord={pay} hold={hold} onCheck={check}
           onReread={() => { refetch?.(); setPayOpen(false); }} />
       )}
       {ewayOpen && (

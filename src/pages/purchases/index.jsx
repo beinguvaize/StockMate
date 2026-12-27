@@ -22,7 +22,7 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
-import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
@@ -541,7 +541,8 @@ const PurchasesPage = () => {
       locationId:        data.location_id || null,
     };
     const { supabase } = await import('../../lib/supabase');
-    const { state, error } = await saveLine(payload, { add: addPurchase, client: supabase });
+    const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
+    const apart = state === 'saved' && !queued ? await ownBill(supabase, { id: payload.id, tenantId: currentTenantId }) : null;
     setAddLoading(false);
     setDupSent(state === 'unsure' ? payload : null);
     if (state !== 'saved') console.error('[purchase] duplicate not saved:', state, error);
@@ -551,7 +552,11 @@ const PurchasesPage = () => {
       return;
     }
     if (state === 'refused') { addNotification('Duplicate failed: ' + (error?.message || error), 'error'); return; }
-    addNotification('Purchase duplicated', 'success');
+    if (!queued) refetchPurchases?.();
+    if (apart) {
+      console.error('[purchase] duplicate not given a bill of its own:', apart);
+      addNotification(`Purchase duplicated, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
+    } else addNotification('Purchase duplicated', 'success');
     closeDuplicate();
   };
 

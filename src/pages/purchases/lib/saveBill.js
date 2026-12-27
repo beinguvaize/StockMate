@@ -237,3 +237,17 @@ export async function joinBill(client, { id, billId, tenantId }) {
     return count === 0 ? new Error('the line was not found on the server') : null;
   } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
 }
+
+/**
+ * A duplicate is always a bill of its own. It carries no bill number (that belongs to the
+ * supplier's one paper bill), so the server may have put it on another bill without one of
+ * the last ten minutes. null, or why it could not be made sure of.
+ */
+export async function ownBill(client, { id, tenantId }) {
+  try {
+    const { data, error } = await withTimeLimit(client.from('purchases').select('id, bill_id').eq('id', id).maybeSingle());
+    if (error) return new Error(error.message || String(error));
+    if (data?.bill_id === id) return null;
+    return await joinBill(client, { id, billId: id, tenantId });
+  } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
+}
