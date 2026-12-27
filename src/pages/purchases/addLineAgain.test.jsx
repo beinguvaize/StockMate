@@ -22,7 +22,7 @@ vi.mock('../../lib/supabase', () => ({
 }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
-vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.said.push(t) }) }));
+vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.said.push(t), removeNotification: (n) => server.gone.push(server.said[n - 1]) }) }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
 vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
@@ -32,9 +32,10 @@ const PRODUCTS = [{ id: 'rice', name: 'Rice', unit: 'KG', stock: 1 }, { id: 'oil
 vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PRODUCTS, inventoryLocations: [], loading: false, setSellingPrice: async () => ({}) }) }));
 const LISTS = { purchases: [], purchaseReturns: [], supplierPayments: [], suppliers: [{ id: 'sup', name: 'Supplier' }] };
 vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => ({
-  ...LISTS, loading: false, taxColumns: false, billGst: false, refetch() {}, setSupplierGstin: async () => ({}),
+  ...LISTS, loading: false, taxColumns: false, billGst: false, refetch() { server.reads += 1; }, setSupplierGstin: async () => ({}),
   add: async (p) => {
     server.calls.push(p);
+    await server.hold;
     if (server.refuse?.(p)) return { error: { code: 'P0001', message: 'too much' } };
     if (server.rows.has(p.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "purchases_pkey"' } };
     const lost = server.lose.shift();
@@ -72,7 +73,7 @@ const add = async (id, total) => {
 };
 
 beforeEach(async () => {
-  Object.assign(server, { rows: new Map([['P1', { ...LINE }]]), calls: [], said: [], paid: [], lose: [], refuse: null, noJoin: false, noEdit: false, noRead: false, onBill: null, queue: false, updates: [] });
+  Object.assign(server, { rows: new Map([['P1', { ...LINE }]]), calls: [], said: [], paid: [], lose: [], refuse: null, noJoin: false, noEdit: false, noRead: false, onBill: null, queue: false, updates: [], gone: [], reads: 0, hold: null });
   dom = installMiniDom();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const { createRoot } = await import('react-dom/client');
@@ -229,5 +230,71 @@ describe('Duplicate as a new purchase', () => {
   it('it asks for a bill of its own, for when it has to wait on this computer', async () => {
     server.queue = true; await save();
     expect(server.calls.map((c) => c.ownBill)).toEqual([true]);
+  });
+
+  describe('closed after "could not be confirmed"', () => {
+    const close = async () => { await act(async () => props(button('Cancel')).onClick()); await wait(); };
+    // Save pressed, the answer still to come.
+    const start = async () => { await act(async () => { props(find((p) => p.onSubmit)[0]).onSubmit({ preventDefault() {} }); }); await wait(); };
+    const open = async (line = LINE) => { await act(async () => server.register.onDuplicate(line)); await wait(); };
+
+    it('it was saved: a bill of its own, the list read again, and that is said', async () => {
+      server.onBill = () => 'B1'; server.lose = ['after']; await save();
+      const reads = server.reads; await close();
+      expect(copy().bill_id).toBe(copy().id);
+      expect(server.reads).toBeGreaterThan(reads);
+      expect(server.said.at(-1)).toBe('The duplicate you closed was saved. It is on the Purchases list.');
+      expect(total()).toBe(1);
+    });
+
+    it('it is not on the server: that is said, and nothing is written', async () => {
+      server.lose = ['before']; await save(); await close();
+      expect(server.said.at(-1)).toMatch(/^The duplicate you closed was not found on the server/);
+      expect(server.updates).toEqual([]);
+      expect(server.calls).toHaveLength(1);
+    });
+
+    it('it could not be looked up: that is said, not "not found"', async () => {
+      server.lose = ['after']; server.noRead = true; await save(); await close();
+      expect(server.said.at(-1)).toMatch(/^The duplicate you closed could not be looked up/);
+    });
+
+    it('saved, but its bill could not be changed: said as it is', async () => {
+      server.onBill = () => 'B1'; server.lose = ['after']; server.noJoin = true; await save(); await close();
+      expect(server.said.at(-1)).toMatch(/^The duplicate you closed was saved, but it may stand on the list as part of another bill/);
+    });
+
+    it('the notice that asks for Save again goes away with the dialog', async () => {
+      server.lose = ['after']; await save(); await close();
+      expect(server.gone).toHaveLength(1);
+      expect(server.gone[0]).toContain('Press Save again');
+    });
+
+    it('closed without a Save, or after a refused one: nothing is looked up or said', async () => {
+      await close(); expect(server.said).toEqual([]);
+      server.refuse = () => true; await open(); await save(); const said = server.said.length; await close();
+      expect(server.said).toHaveLength(said);
+    });
+
+    it('closed while it is still being saved: looked up when the answer is lost, and the next duplicate is its own', async () => {
+      let answer; server.hold = new Promise((ok) => { answer = ok; });
+      server.lose = ['after'];
+      await start(); await close();
+      await act(async () => answer()); await wait();
+      expect(server.said.at(-1)).toBe('The duplicate you closed was saved. It is on the Purchases list.');
+      await open({ ...LINE, id: 'P9', total_amount: 70 });
+      expect(button('Save again')).toBeFalsy();
+      await save();
+      expect(total()).toBe(2);
+      expect(new Set(server.calls.map((c) => c.id)).size).toBe(2);
+    });
+
+    it('an answer that comes after the next Duplicate was opened leaves that one open', async () => {
+      let answer; server.hold = new Promise((ok) => { answer = ok; });
+      await start(); await close(); await open({ ...LINE, id: 'P9', total_amount: 70 });
+      await act(async () => answer()); await wait();
+      expect(server.said).toEqual(['Purchase duplicated']);
+      expect(editing()).toBe(true);
+    });
   });
 });
