@@ -43,14 +43,17 @@ BEGIN
   PERFORM pg_temp.buy('PBN-3-a', 'B77', 'PBN-S3', '5 min'), pg_temp.buy('PBN-3-b', 'B88', 'PBN-S3', '4 min'), pg_temp.buy('PBN-3-c', 'B77', 'PBN-S3', '3 min'), pg_temp.buy('PBN-3-d', 'B88', 'PBN-S3', '2 min');
   PERFORM pg_temp.eq('two devices, lines in turn: each line finds its own bill', pg_temp.bills('PBN-S3'), 'a+c b+d');
   PERFORM pg_temp.buy('PBN-4-a', 'B77', 'PBN-S4', '3 min', 'CREDIT', '2026-12-20', 0.60);
-  BEGIN PERFORM pg_temp.buy('PBN-4-b', 'B88', 'PBN-S4', '2 min', 'CREDIT', '2026-12-20', 0.60); m := 'saved'; EXCEPTION WHEN OTHERS THEN m := split_part(SQLERRM, ':', 1); END;
-  PERFORM pg_temp.eq('a round-off of 0.60 on each: the second is saved', m, 'saved');
+  BEGIN PERFORM pg_temp.buy('PBN-4-b', 'B88', 'PBN-S4', '2 min', 'CREDIT', '2026-12-20', 0.60); m := 'saved'; EXCEPTION WHEN OTHERS THEN m := SQLERRM; END;
+  PERFORM pg_temp.eq('a round-off of 0.60 on each: the second bill is saved', m, 'saved');
+  PERFORM pg_temp.buy('PBN-16-a', 'B77', 'PBN-S21', '3 min', 'CREDIT', '2026-12-20', 0.60);
+  BEGIN PERFORM pg_temp.buy('PBN-16-b', 'B77', 'PBN-S21', '2 min', 'CREDIT', '2026-12-20', 0.60); m := 'saved'; EXCEPTION WHEN OTHERS THEN m := SQLERRM; END;
+  PERFORM pg_temp.eq('the same on two lines of one bill: still refused', m, 'PURCHASE_ROUND_OFF_TOO_BIG: this bill''s round-off would be 1.20 (at most 1.00 either way)');
 
   -- a bill of several lines is never split
   PERFORM pg_temp.buy('PBN-5-a', 'B77', 'PBN-S5', '4 min'), pg_temp.buy('PBN-5-b', 'B77', 'PBN-S5', '3 min'), pg_temp.buy('PBN-5-c', 'B77', 'PBN-S5', '2 min');
   PERFORM pg_temp.eq('three lines, one number: one bill', pg_temp.bills('PBN-S5'), 'a+b+c');
   PERFORM pg_temp.buy('PBN-6-a', NULL, 'PBN-S6', '4 min'), pg_temp.buy('PBN-6-b', NULL, 'PBN-S6', '3 min'), pg_temp.buy('PBN-6-c', NULL, 'PBN-S6', '2 min');
-  PERFORM pg_temp.eq('three lines, no number: one bill', pg_temp.bills('PBN-S6'), 'a+b+c');
+  PERFORM pg_temp.eq('three lines, no number (so also a duplicate of such a bill): one bill', pg_temp.bills('PBN-S6'), 'a+b+c');
   PERFORM pg_temp.buy('PBN-7-a', NULL, 'PBN-S7', '4 min'), pg_temp.buy('PBN-7-b', '', 'PBN-S7', '3 min'), pg_temp.buy('PBN-7-c', '  ', 'PBN-S7', '2 min');
   PERFORM pg_temp.eq('empty or spaces is no number', pg_temp.bills('PBN-S7'), 'a+b+c');
   PERFORM pg_temp.buy('PBN-8-a', 'b77', 'PBN-S8', '4 min'), pg_temp.buy('PBN-8-b', ' B77 ', 'PBN-S8', '3 min');
@@ -58,7 +61,7 @@ BEGIN
 
   -- a number on one side only
   PERFORM pg_temp.buy('PBN-9-a', 'B77', 'PBN-S9', '3 min'), pg_temp.buy('PBN-9-b', NULL, 'PBN-S9', '2 min');
-  PERFORM pg_temp.eq('B77, then none: two bills', pg_temp.bills('PBN-S9'), 'a b');
+  PERFORM pg_temp.eq('B77, then none (Duplicate purchase of it): two bills', pg_temp.bills('PBN-S9'), 'a b');
   PERFORM pg_temp.buy('PBN-10-a', NULL, 'PBN-S10', '3 min'), pg_temp.buy('PBN-10-b', 'B77', 'PBN-S10', '2 min');
   PERFORM pg_temp.eq('none, then B77: two bills', pg_temp.bills('PBN-S10'), 'a b');
   PERFORM pg_temp.buy('PBN-11-a', NULL, 'PBN-S11', '4 min'), pg_temp.buy('PBN-11-b', 'B77', 'PBN-S11', '3 min'), pg_temp.buy('PBN-11-c', NULL, 'PBN-S11', '2 min');
