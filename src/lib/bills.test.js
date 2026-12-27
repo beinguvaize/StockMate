@@ -19,6 +19,7 @@ const row = (o) => ({
   total_amount: o.total ?? 0,
   paid_amount: o.paid,
   linked_product_id: o.prod,
+  ...(o.no !== undefined ? { bill_no: o.no } : {}),
 });
 
 describe('grouping purchase rows into bills', () => {
@@ -80,6 +81,51 @@ describe('grouping purchase rows into bills', () => {
     ]);
     expect(bills).toHaveLength(1);
     expect(bills[0].id).toBe('EARLIER');
+  });
+
+  describe('the bill number, while the rows wait on this device (the rule the server groups by)', () => {
+    const two = (a, b) => groupPurchasesIntoBills([
+      row({ id: 'A', no: a, at: '2026-07-17T10:00:00Z', total: 100 }),
+      row({ id: 'B', no: b, at: '2026-07-17T10:02:00Z', total: 200 }),
+    ]);
+
+    it('two numbers are two bills, each with its own number and total', () => {
+      const bills = two('INV-1', 'INV-2');
+      expect(bills.map((b) => [b.bill_no, b.total]).sort()).toEqual([['INV-1', 100], ['INV-2', 200]]);
+    });
+
+    it('a number on one side only is two bills', () => {
+      expect(two('INV-1', null)).toHaveLength(2);
+      expect(two(undefined, 'INV-1')).toHaveLength(2);
+    });
+
+    it.each([['INV-1', 'INV-1'], ['inv-1', 'INV-1'], [' INV-1 ', 'INV-1']])('"%s" and "%s" are one bill', (a, b) => {
+      expect(two(a, b)).toHaveLength(1);
+    });
+
+    it.each([[null, null], [null, undefined], ['', null], ['  ', '']])('no number on both sides (%j, %j) is one bill', (a, b) => {
+      expect(two(a, b)).toHaveLength(1);
+    });
+
+    it('a space inside the number still counts', () => {
+      expect(two('INV 1', 'INV1')).toHaveLength(2);
+    });
+
+    it('the lines of two bills entered in turn go to their own bill', () => {
+      const bills = groupPurchasesIntoBills([
+        row({ id: 'A1', no: '1', at: '2026-07-17T10:00:00Z', total: 1 }),
+        row({ id: 'B1', no: '2', at: '2026-07-17T10:00:01Z', total: 10 }),
+        row({ id: 'A2', no: '1', at: '2026-07-17T10:00:02Z', total: 2 }),
+      ]);
+      expect(bills.map((b) => b.total).sort((x, y) => x - y)).toEqual([3, 10]);
+    });
+
+    it('a bill the server has grouped stays as the server grouped it', () => {
+      expect(groupPurchasesIntoBills([
+        { ...row({ id: 'A', no: '1', at: '2026-07-17T10:00:00Z' }), bill_id: 'A' },
+        { ...row({ id: 'B', no: '2', at: '2026-07-17T10:00:01Z' }), bill_id: 'A' },
+      ])).toHaveLength(1);
+    });
   });
 
   it('handles an empty list', () => {

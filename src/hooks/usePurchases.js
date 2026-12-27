@@ -265,6 +265,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         payment_type: purchase.payment_type,
         paid_amount: purchase.paid_amount ?? null,
         date: purchase.date,
+        bill_no: purchase.bill_no || null,
         notes: purchase.notes || null,
         ...purchaseTaxColumns(taxParams),
         ...(billParams.p_prices_include_gst !== undefined ? { prices_include_gst: billParams.p_prices_include_gst } : {}),
