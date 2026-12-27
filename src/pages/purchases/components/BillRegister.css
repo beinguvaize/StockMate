@@ -175,6 +175,7 @@
 .breg .st.part .pill { background: var(--b-accent-soft); color: var(--b-accent-text); }
 .breg .st.paid .pill { background: var(--color-good-soft); color: var(--b-pos); }
 .breg .st.today .pill { background: var(--b-accent-soft); color: var(--b-accent-text); }
+.breg .st .pill.unsent { background: var(--b-well); color: var(--b-body); }   /* the plain pill, whatever the bill's state */
 .breg .st .left { font: 600 11px var(--b-fig); color: var(--b-accent-text); font-variant-numeric: tabular-nums; }
 .breg .st .t .dueamt { display: none; font: 600 11.5px var(--b-fig); color: var(--b-accent-text); }
 

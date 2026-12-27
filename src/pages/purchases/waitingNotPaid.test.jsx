@@ -15,7 +15,7 @@ vi.mock('../../lib/supabase', () => {
   const from = (table) => {
     const q = { ids: null, id: null, one: false };
     const run = async () => {
-      if (table === 'purchases' && !q.ids && !q.one) { S.reads += 1; const rows = [...S.bills.values()].map((b) => ({ ...b })); await S.slow; return { data: rows, error: null }; }
+      if (table === 'purchases' && !q.ids && !q.one) { S.reads += 1; if (S.down) return { data: null, error: { message: 'Failed to fetch' } }; return { data: [...S.bills.values()].map((b) => ({ ...b })), error: null }; }
       if (table === 'purchases') return { data: q.ids ? [...S.bills.values()].filter((b) => q.ids.includes(b.id)) : S.bills.get(q.id) || null, error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }], error: null };
       return { data: q.one ? null : [], error: null };
@@ -33,6 +33,7 @@ vi.mock('../../lib/supabase', () => {
   return {
     supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
     restRpc: async (fn, p) => {
+      if (S.refuses) return { data: null, error: { code: '23503', status: 409, message: 'violates foreign key constraint' } };
       S.sent.push([fn, p.p_purchase_id || p.p_id, p.p_amount]);
       if (fn === 'process_purchase') { S.bills.set(p.p_id, bill(p.p_id, p.p_total_amount)); return { data: null, error: null }; }
       const b = S.bills.get(p.p_purchase_id);
@@ -45,7 +46,7 @@ vi.mock('../../lib/supabase', () => {
 vi.mock('../../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => true, outboxEnabled: () => true, isElectron: () => S.desktop }));
 vi.mock('../../context/OfflineContext', async () => {
   const { useSyncExternalStore } = await import('react');
-  return { useOffline: () => ({ pendingCount: useSyncExternalStore((f) => { S.tell.add(f); return () => S.tell.delete(f); }, () => S.waiting), failedCount: 0 }) };
+  return { useOffline: () => { const [pendingCount, failedCount] = useSyncExternalStore((f) => { S.tell.add(f); return () => S.tell.delete(f); }, () => `${S.waiting}|${S.failed || 0}`).split('|').map(Number); return { pendingCount, failedCount }; } };
 });
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
@@ -82,10 +83,15 @@ const menu = async (id) => { await click(find((p) => p['aria-label']?.startsWith
 const payments = () => S.sent.filter(([fn]) => fn === 'settle_purchase_payment').map(([, id, sum]) => [id, sum]);
 const failed = () => S.said.filter((t) => /could not be read|not found|Not saved/.test(t));
 const REASON = /Not sent yet/;
-const send = async () => {
+const QUIET = 1500;   // hooks/useLeftQueue: one read once the queue is quiet
+/** The queue is sent, and the header's count follows it. */
+const push = async (count = 0) => {
   await act(async () => (await import('../../lib/offline/syncEngine')).pushOutbox());
-  S.waiting = 0; await act(async () => S.tell.forEach((f) => f())); await wait(150);
+  S.waiting = count; S.failed = (await outbox.allOps()).filter((o) => o.status === 'FAILED').length;
+  await act(async () => S.tell.forEach((f) => f())); await wait(20);
 };
+const send = async () => { await push(); await wait(QUIET + 150); };
+const queue = (id, sum = 140) => outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: sum, p_payment_type: 'CREDIT', p_date: '2026-12-20', p_notes: null, p_bill_no: `N-${id}`, p_paid_amount: null } });
 
 const show = async () => {
   const { createRoot } = await import('react-dom/client');
@@ -100,12 +106,12 @@ const show = async () => {
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { bills: new Map([['B1', bill('B1', 130)]]), sent: [], said: [], reads: 0, slow: null, desktop: false, waiting: 1 });
+  Object.assign(S, { bills: new Map([['B1', bill('B1', 130)]]), sent: [], said: [], reads: 0, failed: 0, down: false, refuses: false, desktop: false, waiting: 1 });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
   outbox = await import('../../lib/offline/outbox'); outbox.setActiveOwner('t1'); await outbox.clearOps();
-  await outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: 'W1', p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: 140, p_payment_type: 'CREDIT', p_date: '2026-12-20', p_notes: null, p_paid_amount: null } });
+  await queue('W1');
 });
 afterEach(async () => {
   const { wasSeen } = await import('../../lib/billPaymentNotes'); await act(async () => wasSeen('t1', ['B1', 'W1']));
@@ -122,6 +128,11 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
     expect(amount()).toBe('130.00');
     await pay();
     expect(payments()).toEqual([['B1', 130]]); expect(failed()).toEqual([]); expect(amount()).toBeUndefined();
+  });
+
+  it('the closed row says "Not sent yet", the server\'s bill does not', async () => {
+    await show(); expect(row('W1').textContent).toMatch(/Not sent yet/); expect(row('B1').textContent).not.toMatch(/Not sent yet/);
+    await send(); expect(row('W1').textContent).not.toMatch(/Not sent yet/);
   });
 
   it('its box cannot be ticked and says why', async () => {
@@ -156,7 +167,7 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
 
   it('just entered, before any reload: the same', async () => {
     await outbox.clearOps(); await show(); expect(row('W1')).toBeFalsy();
-    await outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: 'W2', p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: 140, p_payment_type: 'CREDIT', p_date: '2026-12-20', p_notes: null, p_paid_amount: null } });
+    await queue('W2');
     S.waiting = 2; await act(async () => S.tell.forEach((f) => f())); await wait();
     expect(props(box('W2')).disabled).toBe(true);
   });
@@ -169,6 +180,41 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
     await key('W1', 'p'); expect(amount()).toBe('140.00'); expect(find((p) => p['data-testid'] === 'pay-held')).toEqual([]);
     await pay(); expect(payments()).toEqual([['W1', 140]]); expect(failed()).toEqual([]);
   });
+
+  it('five sent one after the other: one read, once the queue is quiet, and all can be paid', async () => {
+    const ids = ['W1', 'W2', 'W3', 'W4', 'W5']; for (const id of ids.slice(1)) await queue(id);
+    S.waiting = 5; await show(); const before = S.reads;
+    for (const [n, op] of (await outbox.allOps()).entries()) {   // as the queue goes: the header's count after each
+      S.bills.set(op.payload.p_id, bill(op.payload.p_id, 140)); await outbox.removeOp(op.opId);
+      S.waiting = 4 - n; await act(async () => S.tell.forEach((f) => f())); await wait(120);
+    }
+    expect(S.reads).toBe(before);
+    await wait(QUIET + 150); expect(S.reads).toBe(before + 1);
+    for (const id of ids) expect(props(box(id)).disabled).toBeFalsy();
+  });
+
+  it('nothing leaves the queue: nothing is read, also when something is added to it', async () => {
+    await show(); const before = S.reads;
+    await queue('W2'); S.waiting = 2; await act(async () => S.tell.forEach((f) => f())); await wait(QUIET + 300);
+    expect(S.reads).toBe(before); expect(row('W2')).toBeTruthy();
+  });
+
+  it('refused for good, then taken by the queue\'s own next try with the page open: the row and the totals are there', async () => {
+    vi.stubGlobal('navigator', { onLine: true });   // offline, no refusal counts as one
+    await show(); S.refuses = true; for (let i = 0; i < 12; i += 1) await push(1);
+    expect((await outbox.allOps()).map((o) => o.status)).toEqual(['FAILED']);
+    await wait(QUIET + 300); expect(row('W1')).toBeFalsy();
+    const still = S.reads; await push(1); await push(1); await wait(QUIET + 300); expect(S.reads).toBe(still);   // refused again: no read
+    S.refuses = false; await send();
+    expect(S.reads).toBe(still + 1); expect(row('W1')).toBeTruthy(); expect(props(box('W1')).disabled).toBeFalsy();
+    await tickAll(); expect(bulk().textContent).toMatch(/270\.00/);
+  }, 20000);
+
+  it('that read fails: it is tried again, and then the bill can be paid', async () => {
+    await show(); const before = S.reads; S.down = true; await send();
+    expect(S.reads).toBe(before + 1); expect(row('W1')).toBeTruthy(); expect(props(box('W1')).disabled).toBe(true);
+    S.down = false; await wait(2300); expect(S.reads).toBe(before + 2); expect(props(box('W1')).disabled).toBeFalsy();
+  }, 20000);
 
   it('the server has it although it still waits here (its answer was lost): it can be paid', async () => {
     S.bills.set('W1', bill('W1', 140)); await show();
