@@ -576,7 +576,7 @@ export component ReturnConfirmDialog inherits DialogShell {
         tint: Tok.green-soft;
         ink: Tok.green-text;
         strong: S.r-items == 1 ? @tr("{} goes back into stock.", RetWords.stock()) : @tr("{} go back into stock.", RetWords.stock());
-        rest: S.r-back-list;
+        rest: S.r-back-more == 0 ? S.r-back-list : @tr("{} and {} more.", S.r-back-list, S.r-back-more);
     }
     Does {
         icon: S.r-method == 0 ? Icons.cash : S.r-method == 3 ? Icons.user : Icons.check;
