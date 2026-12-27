@@ -491,7 +491,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   useEffect(() => { readList.current = fetchPurchases; });
   useEffect(() => onPaymentOnTheWay((ended) => { if (ended && !mine.current.has(ended.by)) readList.current(); }), []);
 
-  const paySupplier = async (p) => oneAtATime({ suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
+  // Refused, or no answer: another device may have changed what is owed, so the list is read again.
+  const failed = (res) => {
+    fetchPurchases().catch((err) => console.error('[purchases] the list could not be read again:', err));
+    return res;
+  };
+
+  const paySupplier = async ({ by, ...p }) => oneAtATime({ by, suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
   const sendSupplierPayment = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };
@@ -517,7 +523,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       }
     }
     const { error } = await restRpc('settle_supplier_payment', params);
-    if (error) return { error };
+    if (error) return failed({ error });
     await fetchPurchases();
     return { success: true, id };
   };
@@ -595,7 +601,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     }));
     if (error) {
       console.error('deleteSupplierPayment error:', error);
-      return { success: false, error };
+      return failed({ success: false, error });
     }
     await fetchPurchases();
     return { success: true, reversed: Number(data) || 0 };
@@ -608,7 +614,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const editSupplierPayment = async (paymentId, opts = {}) => {
     if (moneyGate.held) return heldResult(moneyGate);
     const res = await editSupplierPaymentKeepingDetails(supabase, tenantId, paymentId, opts);
-    if (!res.success) return res;
+    if (!res.success) return failed(res);
     await fetchPurchases();
     return res;
   };
@@ -619,7 +625,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const { data: applied, error } = await restRpc('offset_supplier_credit_note', {
       p_tenant_id: tenantId, p_return_id: returnId,
     });
-    if (error) return { error };
+    if (error) return failed({ error });
     await fetchPurchases();
     return { success: true, applied: Number(applied) || 0 };
   };
