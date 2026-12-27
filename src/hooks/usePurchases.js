@@ -5,6 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
+import { billMoney } from '../pages/purchases/lib/saveBill';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
@@ -263,7 +264,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         supplier_id: purchase.supplier_id || null,
         supplier_name: purchase.supplier_name || null,
         payment_type: purchase.payment_type,
-        paid_amount: purchase.paid_amount ?? null,
+        paid_amount: billMoney([purchase]).paid,   // by process_purchase's own rule: a cash purchase is not due
         date: purchase.date,
         notes: purchase.notes || null,
         ...purchaseTaxColumns(taxParams),
