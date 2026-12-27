@@ -1127,12 +1127,15 @@ impl Till {
             Banner::HardStop
         } else if behind > CLOCK_WARN_SECS {
             Banner::ClockWarn
-        } else if ahead.abs() > CLOCK_WRONG_SECS {
-            Banner::ClockWrong // before the refusals too: a bill of the wrong year is refused
         } else if signed_out {
             Banner::SignedOut
         } else if self.store.gst_waits() {
             Banner::GstWaits // before the refusals: it is why there may be some
+        } else if ahead.abs() > CLOCK_WRONG_SECS && secs < BANNER_AFTER_SECS {
+            // Below what is told nowhere else and stays without a contact (signed out, a day without one: the days
+            // run to a stop). Above the refusals, which it may be the reason of, and a missing backup: the top bar
+            // shows both in red all the time, but not the clock.
+            Banner::ClockWrong
         } else if w.refused > 0 {
             Banner::Refused
         } else if sending && w.bills > 0 {
@@ -5054,6 +5057,80 @@ mod tests {
         }
         drop((t, link));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only one line shows. The clock's stands below what it would hide for good (nothing else tells the cashier of
+    /// it, and without a contact it does not go), and above what the top bar shows anyway or passes by itself.
+    #[test]
+    fn a_wrong_clock_hides_no_line_that_is_told_nowhere_else() {
+        const MIN: i64 = 60;
+        const HOUR: i64 = 3_600;
+        let dir = std::env::temp_dir().join(format!("till-clock-order-{}", std::process::id()));
+        let src = crate::synccheck::key_source(&dir);
+        let real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        let net = |online, phase| NetView { online, ready: true, linked: true, phase, ..Default::default() };
+        use crate::sync::Phase::{Linked, SignedOut};
+        // what is on besides the clock, and the line that shows then
+        let pairs = [
+            ("nothing", Banner::None, Banner::ClockWrong),
+            ("signed out", Banner::SignedOut, Banner::SignedOut),
+            ("gst waits", Banner::GstWaits, Banner::GstWaits),
+            ("no contact for a day", Banner::Offline24, Banner::Offline24),
+            ("no contact for 29 days", Banner::Offline24, Banner::Offline24),
+            ("refused", Banner::Refused, Banner::ClockWrong),
+            ("sending", Banner::Sending, Banner::ClockWrong),
+            ("checking", Banner::Checking, Banner::ClockWrong),
+            ("offline", Banner::Offline, Banner::ClockWrong),
+            ("no backup", Banner::Backup, Banner::ClockWrong),
+        ];
+        for (what, alone, both) in pairs {
+            for off in [0, 11 * MIN, -11 * MIN, 3 * HOUR, -3 * HOUR] {
+                let _ = std::fs::remove_dir_all(&dir);
+                let clock = Rc::new(FixedClock::at(Stamp::from_unix(real + off, 330)));
+                let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real + off).unwrap()), clock.clone(), INR, GST);
+                let mut link = crate::secure::open_till_store(&dir, &src, real + off).unwrap();
+                link.server_time_is(real, real + off).unwrap();
+                t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+                // a bill after the contact: from here on the clock counts as wrong until the next one
+                clock.set(Stamp::from_unix(real + off + MIN, 330));
+                let p = t.store.search_products("sugar", 1).0.remove(0);
+                let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+                let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+                let total = bill.totals().total;
+                t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
+                t.set_net(net(true, Linked));
+                let state = |s: &str| link.conn().execute("UPDATE outbox SET state = ?1, code = 'X' WHERE kind = 'sale'", [s]).unwrap();
+                match what {
+                    "signed out" => t.set_net(net(false, SignedOut)),
+                    "gst waits" => link.set_setting(crate::store::GST_WAITS, "1").unwrap(),
+                    "no contact for a day" => clock.set(Stamp::from_unix(real + off + 24 * HOUR, 330)),
+                    "no contact for 29 days" => clock.set(Stamp::from_unix(real + off + 29 * 24 * HOUR, 330)),
+                    "refused" => assert_eq!(state("refused"), 1),
+                    "checking" => assert_eq!(state("unconfirmed"), 1),
+                    "sending" => t.set_net(NetView { sending: Some((0, 1)), ..net(true, Linked) }),
+                    "offline" => t.set_net(net(false, Linked)),
+                    "no backup" => t.set_backup(crate::backups::BackupView { alarm: true, ..Default::default() }),
+                    _ => {}
+                }
+                let v = t.offline_view();
+                assert_eq!((v.banner, t.bill_stop()), (if off == 0 { alone } else { both }, None), "{what}, {off} s ahead");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 70 years are more seconds than the window's number holds: ahead stays ahead.
+    #[test]
+    fn a_clock_off_by_a_lifetime_is_said_the_right_way_round() {
+        let now = crate::drive::sample_clock().now().unix;
+        for ahead in [70 * 365 * 86_400, -70 * 365 * 86_400] {
+            let mut s = MemoryStore::sample();
+            for (k, v) in [("last_sync_unix", now - ahead), ("server_offset_secs", -ahead), ("clock_high_water_unix", now)] {
+                s.set_setting(k, &v.to_string()).unwrap();
+            }
+            let d = crate::drive::start(Box::new(s), crate::drive::sample_clock());
+            assert_eq!((d.s().get_banner(), i64::from(d.s().get_banner_ahead()).signum()), (13, ahead.signum()), "{ahead}");
+        }
     }
 
     #[test]
