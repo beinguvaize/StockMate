@@ -1,0 +1,491 @@
+import 'fake-indexeddb/auto';
+import React, { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installMiniDom } from '../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../test/calm';
+
+/**
+ * "Pay" for a whole supplier, on the supplier ledger, the Suppliers list and Purchases:
+ * the real pages and dialog, usePurchases, usePeople, offline cache and notices.
+ * The server is a stand-in for settle_supplier_payment: it takes an id once, answers a
+ * second arrival like the first, pays the oldest bills first and keeps the rest as an advance.
+ */
+globalThis.React = React;
+const S = vi.hoisted(() => ({}));
+const row = (id, p, amount, bill) => S.pays.set(id, { id, tenant_id: 't1', amount, purchase_id: bill, supplier_id: p.p_supplier_id, supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T12:00:00Z', payment_method: 'CASH', deleted_at: null });
+const settleWhole = (p) => {
+  if (S.pays.has(p.p_id)) return null;
+  let left = p.p_amount; let n = 0;
+  for (const b of S.bills.filter((x) => x.supplier_id === p.p_supplier_id)) {
+    const take = Math.min(left, b.total_amount - b.paid_amount);
+    if (take <= 0) continue;
+    b.paid_amount += take; left -= take;
+    row(n ? `${p.p_id}-${n}` : p.p_id, p, take, b.id); n += 1;
+  }
+  if (left > 0) row(n ? `${p.p_id}-${n}` : p.p_id, p, left, null);
+  return null;
+};
+const settleLine = (p) => {
+  const b = S.bills.find((x) => x.id === p.p_purchase_id);
+  if (S.pays.has(p.p_id)) return { code: '23505', status: 409, message: 'duplicate key value violates unique constraint "supplier_payments_pkey"' };
+  if (p.p_amount > b.total_amount - b.paid_amount + 0.005) return { code: 'P0001', status: 400, message: 'more than this bill still owes' };
+  b.paid_amount += p.p_amount; row(p.p_id, p, p.p_amount, b.id);
+  return null;
+};
+vi.mock('../lib/supabase', () => {
+  const from = (table) => {
+    const q = { ids: null, id: null, like: null, one: false };
+    const run = async () => {
+      const list = !q.ids && !q.id && !q.like;
+      await new Promise((r) => { setTimeout(r, list ? S.listDelay : S.lookDelay); });
+      if (list ? S.listDown : S.down) return { data: null, error: { message: 'Failed to fetch' } };
+      const old = list && S.old ? S.old : S;
+      if (table === 'purchases') return { data: q.ids ? S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: b.paid_amount })) : old.bills.map((b) => ({ ...b })), error: null };
+      if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }, { id: 'sup2', tenant_id: 't1', name: 'Other', balance: 0 }], error: null };
+      if (table === 'supplier_payments') {
+        if (q.one) return { data: S.pays.get(q.id) || null, error: null };
+        if (q.like) return { data: [...S.pays.values()].filter((p) => p.id.startsWith(q.like.replace(/%$/, ''))), error: null };
+        return { data: [...old.pays.values()].filter((p) => !p.deleted_at), error: null };
+      }
+      return { data: q.one ? null : [], error: null };
+    };
+    const chain = new Proxy(() => chain, { get: (_t, k) => {
+      if (k === 'url') return new URL(`https://x.test/rest/v1/${table}?${q.ids || q.id || q.like ? 'id=x&' : ''}tenant_id=eq.t1`);   // lib/listAnswers reads it
+      if (k === 'then') return (ok, no) => (!q.ids && !q.id && !q.like ? tracked(run) : run()).then(ok, no);
+      if (k === 'in') return (_c, ids) => { q.ids = ids; return chain; };
+      if (k === 'eq') return (c, v) => { if (c === 'id') q.id = v; return chain; };
+      if (k === 'like') return (_c, v) => { q.like = v; return chain; };
+      if (k === 'maybeSingle') return () => { q.one = true; return chain; };
+      return () => chain;
+    } });
+    return chain;
+  };
+  const channel = () => { const c = { on: () => c, subscribe: () => c }; return c; };
+  return {
+    supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: S.refuse }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
+    restRpc: async (fn, p) => {
+      const settle = fn === 'settle_supplier_payment' ? settleWhole : fn === 'settle_purchase_payment' ? settleLine : null;
+      if (!settle) return { data: null, error: null };
+      S.sent.push(p);
+      const lost = { data: null, error: new TypeError('Failed to fetch') };
+      if (S.fault === 'never') { S.arrive = () => settle(p); return new Promise((ok) => { S.end = () => ok(lost); }); }
+      if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
+      if (S.fault === 'busy') return { data: null, error: { code: '57014', status: 500, message: 'canceling statement due to statement timeout' } };
+      const error = settle(p);
+      if (S.fault === 'refused') return { data: null, error: { code: '42501', status: 401, message: 'JWT expired' } };
+      return S.fault === 'lost' ? lost : { data: null, error };
+    },
+  };
+});
+vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local }));
+vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
+vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
+const INWARD = { data: null, loading: false, refetch() {} };
+vi.mock('../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
+const NONE = [];
+vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ products: NONE, inventoryLocations: NONE, loading: false }) }));
+vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
+vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
+vi.mock('./purchases/components/BillRegister', () => ({ default: (p) => { S.register = p; return null; } }));
+vi.mock('./purchases/components/BillEditForm', () => ({ default: (p) => { S.edit = p; return null; } }));
+vi.mock('../components/suppliers/SupplierWorkspace', () => ({ default: (p) => { S.list = p; return null; } }));
+
+const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))] || {};
+const all = (el, test, out = []) => { for (const c of el.childNodes || []) { if (c.nodeType === 1) { if (test(props(c), c)) out.push(c); all(c, test, out); } } return out; };
+let dom; let root;
+const find = (test) => all(document.body, test);
+const button = (re) => find((p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent)).at(-1);
+const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
+const quiet = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const box = () => find((p) => p.id === 'pay-amount')[0];
+const press = (re) => act(async () => { await props(button(re)).onClick({ stopPropagation() {}, preventDefault() {} }); });
+const text = () => document.body.textContent;
+const money = () => [...S.pays.values()].filter((p) => !p.deleted_at).reduce((t, p) => t + p.amount, 0);
+const said = (re) => S.said.filter((n) => re.test(n.message));
+const asked = (re) => globalThis.confirm.mock.calls.filter(([t]) => re.test(t)).length;
+const SAME = /counts as that same payment/; const BOTH = /then both are recorded/;
+const PAY = /^Pay ₹/;
+const owed = (r = 'sup') => S.list.rows.find((x) => x.id === r)._payable;
+const purchasesDue = () => S.register.bills.filter((b) => b.supplier_id === 'sup').reduce((t, b) => t + b.due, 0);
+
+const show = async (where) => {
+  S.where = where;
+  const { createRoot } = await import('react-dom/client');
+  const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom');
+  const { NotificationProvider, useNotifications } = await import('../context/NotificationContext');
+  const { default: Ledger } = await import('./SupplierLedger.jsx');
+  const { default: Suppliers } = await import('./Suppliers.jsx');
+  const { default: Purchases } = await import('./purchases/index.jsx');
+  const Notices = () => {
+    const { notifications } = useNotifications(); S.go = useNavigate();
+    React.useEffect(() => { for (const n of notifications) if (!S.said.some((x) => x.id === n.id)) S.said.push(n); }, [notifications]);
+    return null;
+  };
+  root = createRoot(dom.container);
+  const at = { ledger: ['/suppliers/ledger/sup2', '/suppliers/ledger/sup'], list: ['/suppliers'], purchases: ['/purchases'] }[where];
+  await act(async () => { root.render(<MemoryRouter initialEntries={at}><NotificationProvider><Notices /><Routes>
+    <Route path="/suppliers/ledger/:id" element={<Ledger />} /><Route path="/suppliers" element={<Suppliers />} /><Route path="*" element={<Purchases />} />
+  </Routes></NotificationProvider></MemoryRouter>); });
+  await wait(120);
+};
+const leave = () => act(async () => root.unmount());
+const open = () => (S.where === 'ledger' ? press(/^Record payment/) : act(async () => S.list.onPay(S.list.rows.find((r) => r.id === 'sup'))));
+const type = (v) => act(async () => props(box()).onChange({ target: { value: v } }));
+const pay = async (v) => { await open(); await type(v); await press(PAY); await wait(120); };
+/** From here on the list shows what it showed now, until S.old is taken away. */
+const freeze = () => { S.old = { bills: S.bills.map((b) => ({ ...b })), pays: new Map(S.pays) }; };
+
+beforeEach(async () => {
+  await emptyDevice();
+  const b = { bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 };
+  Object.assign(S, {
+    bills: [{ ...b, id: 'B1' }, { ...b, id: 'B3', bill_id: 'B3', bill_no: 'N-9', date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', total_amount: 300 }, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }],
+    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, end: null, refuse: null, register: null, list: null, edit: null,
+  });
+  dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
+  vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(async () => { S.end?.(); await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const MODES = [['the server first', false], ['an ordinary web shop: this device\'s copy first', true]];
+const cases = MODES.flatMap(([m, local]) => [['ledger', m, local], ['list', m, local]]);
+describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) => {
+  beforeEach(async () => { S.local = local; await show(where); });
+
+  it('a plain yes: recorded once, and what is owed goes down', async () => {
+    await pay('600');
+    expect(money()).toBe(600);
+    if (where === 'list') expect(owed()).toBe(200); else { await open(); expect(text()).toMatch(/Amount due ₹200/); }
+    expect(said(/^Paid ₹600/)).toHaveLength(1);
+  });
+
+  it('answer lost, landed: the list is read again, shows it, and the dialog closes and says so', async () => {
+    S.fault = 'lost'; await pay('200');
+    expect(money()).toBe(200);
+    expect(box()).toBeFalsy();
+    expect(said(/^The earlier payment of ₹200.00 to Supplier is recorded/)).toHaveLength(1);
+    if (where === 'list') expect(owed()).toBe(600); else { await open(); expect(text()).toMatch(/Amount due ₹600/); }
+  });
+
+  it('answer lost, landed, the list still old: "Try again" is the same payment', async () => {
+    freeze(); S.fault = 'lost'; await pay('200');
+    expect(text()).toMatch(/may have been saved/);
+    S.fault = null; await press(/^Try again/); await wait(120);
+    expect(money()).toBe(200);
+    expect(S.sent).toHaveLength(2);
+    expect(new Set(S.sent.map((p) => p.p_id)).size).toBe(1);
+  });
+
+  it('answer lost, not landed: "Try again" pays it, and the first arriving late changes nothing', async () => {
+    S.fault = 'late'; await pay('200');
+    S.fault = null; await press(/^Try again/); await wait(120); S.arrive();
+    expect(money()).toBe(200);
+    expect(said(/^Paid ₹200/)).toHaveLength(1);
+  });
+
+  it('landed, "Reload and check" while the list stays old, then Pay again: not sent, and said why', async () => {
+    freeze(); S.fault = 'lost'; await pay('200'); S.fault = null;
+    if (button(/^Reload and check/)) await press(/^Reload and check/);
+    await wait(120);
+    await pay('200');
+    expect(money()).toBe(200);
+    expect(S.sent).toHaveLength(1);
+    expect(text()).toMatch(/Nothing was sent.*₹200/);
+  });
+
+  it('landed, cancelled, opened again with the same amount: not sent twice', async () => {
+    freeze(); S.fault = 'lost'; await pay('200'); S.fault = null;
+    await press(/^Cancel/); await pay('200');
+    expect(money()).toBe(200);
+  });
+
+  it('"the same payment, not paid twice" holds after Cancel too: opened again, the same amount goes under the first id', async () => {
+    S.fault = 'late'; await pay('200');
+    expect(text()).toMatch(/try again: it is the same payment and will not be paid twice/);
+    await press(/^Cancel/); S.fault = null; await pay('200');
+    expect(asked(SAME)).toBe(1);
+    expect(S.sent.map((p) => p.p_id)).toEqual([S.sent[0].p_id, S.sent[0].p_id]);
+    S.arrive();
+    expect(money()).toBe(200);
+  });
+
+  it('not landed, page left and opened again, the same amount: asked, sent under the first id, once', async () => {
+    S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
+    await show(where); await pay('200');
+    expect([asked(SAME), asked(BOTH)]).toEqual([1, 0]);
+    S.arrive();
+    expect(money()).toBe(200);
+  });
+
+  it('not landed, page left and opened again, another amount: asked first; "no" sends nothing', async () => {
+    S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
+    globalThis.confirm.mockImplementation(() => false);
+    await show(where); await pay('150');
+    expect([asked(SAME), asked(BOTH)]).toEqual([0, 1]);
+    expect(S.sent).toHaveLength(1);
+    globalThis.confirm.mockImplementation(() => true);
+    await press(PAY); await wait(120);
+    expect(money()).toBe(150);
+  });
+
+  it('landed after the page was opened again: the next Pay finds it, sends nothing, and shows the rest', async () => {
+    S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
+    await show(where); S.arrive();
+    await pay('200');
+    expect(money()).toBe(200);
+    expect(S.sent).toHaveLength(1);
+    await wait(100);
+    if (where === 'list') expect(owed()).toBe(600);
+    if (!box()) await open();
+    expect(text()).toMatch(/(Amount due|You owe) ₹600/);
+    await type('100'); await press(PAY); await wait(120);
+    expect(money()).toBe(300);
+  });
+
+  it('the page is left before the answer: the next one looks for it', async () => {
+    S.fault = 'never'; await open(); await type('200');
+    act(() => { props(button(PAY)).onClick(); }); await wait(30); await leave();
+    S.fault = null; await show(where); S.arrive(); await pay('200');
+    expect(money()).toBe(200);
+  });
+
+  it('it cannot be looked up: nothing is sent, and said why; after a day the person decides', async () => {
+    S.fault = 'late'; await pay('200'); await press(/^Cancel/);
+    S.fault = null; S.down = true; await pay('200');
+    expect(S.sent).toHaveLength(1);
+    expect(text()).toMatch(/Nothing was sent/);
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 25 * 3600e3);
+    await press(PAY); await wait(120);
+    expect(asked(/cannot be asked about it now/)).toBe(1);
+    expect(money()).toBe(200);
+  });
+
+  it('refused at its second arrival, though the first was recorded: never "not saved"', async () => {
+    S.fault = 'refused'; await pay('200');
+    expect(money()).toBe(200);
+    expect(text()).not.toMatch(/not saved/i);
+    expect(said(/^Paid ₹200/)).toHaveLength(1);
+  });
+
+  it('refused and not there: the server\'s words, and Pay again is not questioned', async () => {
+    S.fault = 'busy'; await pay('200');
+    S.fault = null;
+    if (!button(PAY)) await press(/^Try again/); else await press(PAY);
+    await wait(120);
+    expect(money()).toBe(200);
+    expect(globalThis.confirm).not.toHaveBeenCalled();
+  });
+
+  it('refused, and another device had paid: the list is read again, without a reload', async () => {
+    S.bills[0].paid_amount = 200;
+    S.fault = 'busy'; await pay('100');
+    expect(money()).toBe(0);
+    if (where === 'list') expect(owed()).toBe(600); else expect(text()).toMatch(/Amount due ₹600/);
+  });
+
+  it('the answer lost, Cancel, then Pay again with the old due still shown: not sent twice', async () => {
+    freeze(); S.fault = 'lost'; await pay('20'); await press(/^Cancel/);
+    S.fault = null; await open(); await type('20'); await press(PAY); await wait(120);
+    expect([S.sent.length, money()]).toEqual([1, 20]);
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹20\.00 to Supplier is recorded/);
+  });
+
+  it('two lost, of different amounts: the first amount again goes under its own first id, and the question says what the other may do', async () => {
+    S.fault = 'late'; await pay('20'); const first = S.arrive; await press(/^Cancel/); await pay('30'); const second = S.arrive; await press(/^Cancel/);
+    S.fault = null; globalThis.confirm.mockClear(); await pay('20');
+    expect(asked(SAME)).toBe(1); expect(asked(BOTH)).toBe(0);
+    expect(globalThis.confirm.mock.calls[0][0]).toMatch(/earlier payment of ₹20\.00 .*Another one, of ₹30\.00, had no answer either: it may still arrive, and is then recorded as well\./);
+    expect(S.sent.map((p) => p.p_amount)).toEqual([20, 30, 20]); expect(S.sent[2].p_id).toBe(S.sent[0].p_id); expect(S.sent[1].p_id).not.toBe(S.sent[0].p_id);
+    first(); expect(money()).toBe(20);
+    await pay('20');                                         // a real second one of 20 is booked as its own
+    expect(asked(SAME)).toBe(1); expect(asked(BOTH)).toBe(1); expect(money()).toBe(40);
+    second(); expect(money()).toBe(70);
+  });
+
+  it('looked up and not there: asked about for a day from when it was sent, then never again, and the next one has its own id', async () => {
+    S.fault = 'late'; await pay('200'); await press(/^Cancel/); S.fault = null;
+    const real = Date.now; const at = (hours) => vi.spyOn(Date, 'now').mockImplementation(() => real() + hours * 3600e3);
+    at(23); await pay('150'); expect(asked(BOTH)).toBe(1); expect(money()).toBe(150);
+    at(25); globalThis.confirm.mockClear(); await pay('200');
+    expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(money()).toBe(350); expect(S.sent[2].p_id).not.toBe(S.sent[0].p_id);
+  });
+
+  it('looked up and not there, answered No, then it arrives: a day later nothing is sent, on a page left open with the old due', async () => {
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null;
+    globalThis.confirm.mockImplementation(() => false); await pay('20'); await press(/^Cancel/);
+    globalThis.confirm.mockImplementation(() => true); globalThis.confirm.mockClear();
+    freeze(); S.arrive();
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    await pay('20');
+    expect([S.sent.length, money()]).toEqual([1, 20]); expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹20\.00 to Supplier is recorded/);
+  });
+
+  it('the same, and the server cannot be asked a day later: the person decides', async () => {
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null;
+    globalThis.confirm.mockImplementation(() => false); await pay('20');
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    S.down = true; globalThis.confirm.mockClear(); await press(PAY); await wait(120);
+    expect(asked(/the server cannot be asked about it now/)).toBe(1); expect(S.sent).toHaveLength(1);
+  });
+
+  it('looked for the first time after more than a day: there is found, not there asks nothing', async () => {
+    S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 25 * 3600e3);
+    await show(where); await pay('150');
+    expect(globalThis.confirm).not.toHaveBeenCalled(); expect(money()).toBe(150);
+    freeze(); S.fault = 'lost'; await pay('40'); await leave(); S.fault = null;
+    Date.now.mockImplementation(() => real() + 60 * 3600e3);
+    await show(where); await pay('40');
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹40\.00/); expect(money()).toBe(190);
+  });
+
+  it('another device paid it all meanwhile: taken as an advance, once, and the list says so', async () => {
+    S.bills.filter((b) => b.supplier_id === 'sup').forEach((b, i) => { b.paid_amount = b.total_amount; row(`SUPP-X${i}Z`, { p_supplier_id: 'sup' }, b.total_amount, b.id); });
+    await pay('200');
+    expect(money()).toBe(1000);
+    expect(S.pays.get(S.sent[0].p_id)).toMatchObject({ amount: 200, purchase_id: null });
+    if (where === 'list') expect(owed()).toBe(0);
+  });
+});
+
+it.each(MODES)('the ledger, "Delete payment" refused: the list is read again, %s', async (_m, local) => {
+  S.local = local; row('SUPP-1A', { p_supplier_id: 'sup' }, 100, 'B1'); S.bills[0].paid_amount = 100;
+  await show('ledger');
+  S.bills[0].paid_amount = 300; S.refuse = { code: '42501', status: 403, message: 'not allowed' };
+  await act(async () => props(find((p) => /^Payment actions/.test(p['aria-label'] || ''))[0]).onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) } }));
+  await act(async () => props(find((p, el) => p.role === 'menuitem' && /^Delete payment/.test(el.textContent))[0]).onClick({ stopPropagation() {}, preventDefault() {} }));
+  await act(async () => props(button(/^Hold to delete/)).onPointerDown({})); await wait(1700);
+  expect(text()).toMatch(/not allowed/);
+  await press(/^(Cancel|Keep)/); await open();
+  expect(text()).toMatch(/Amount due ₹500/);
+});
+
+describe.each(MODES)('a lost payment of one kind, then a payment of the other, %s', (_m, local) => {
+  beforeEach(() => { S.local = local; });
+
+  it('whole supplier landed, then a bill on Purchases with an old list: not sent', async () => {
+    await show('ledger'); freeze(); S.fault = 'lost'; await pay('200'); await leave(); S.fault = null;
+    await show('purchases');
+    await act(async () => S.register.onPay(S.register.bills.find((b) => b.id === 'B1')));
+    await type('200'); await press(/^Record payment/); await wait(120);
+    expect(money()).toBe(200);
+    expect(said(/^Nothing was sent/)).toHaveLength(1);
+    S.old = null; await leave(); await show('purchases');
+    expect(purchasesDue()).toBe(600);
+  });
+
+  it('whole supplier landed, then "Paid now" on Edit bill with an old list: nothing is saved', async () => {
+    await show('ledger'); freeze(); S.fault = 'lost'; await pay('200'); await leave(); S.fault = null;
+    await show('purchases');
+    await act(async () => S.register.onEdit(S.register.bills.find((b) => b.id === 'B1')));
+    await act(async () => { await S.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-20', paidNow: 200, lines: [{ id: 'B1', total_amount: 500 }] }); });
+    await wait(120);
+    expect(money()).toBe(200);
+    expect(said(/^Nothing was saved/)).toHaveLength(1);
+  });
+
+  it.each(['ledger', 'list'])('a bill on Purchases landed, then the whole supplier from the %s with an old list: not sent', async (where) => {
+    await show('purchases'); freeze(); S.fault = 'lost';
+    await act(async () => S.register.onPay(S.register.bills.find((b) => b.id === 'B1')));
+    await type('200'); await press(/^Record payment/); await wait(120); await leave(); S.fault = null;
+    await show(where); await pay('200');
+    expect(money()).toBe(200);
+    expect(text()).toMatch(/Nothing was sent/);
+  });
+});
+
+describe.each(MODES)('the page shows another supplier while an earlier payment is looked up, %s', (_m, local) => {
+  const back = async () => { await act(async () => S.go(-1)); };
+  beforeEach(async () => {
+    S.local = local; await show('ledger');
+    await act(async () => S.go('/suppliers/ledger/sup2')); await act(async () => S.go('/suppliers/ledger/sup')); await wait();
+  });
+
+  it('a whole supplier: nothing is asked or sent, and the other supplier\'s page has no open payment', async () => {
+    S.fault = 'late'; await pay('200'); await press(/^Cancel/); S.fault = null; S.lookDelay = 200;
+    await open(); await type('150'); act(() => { props(button(PAY)).onClick(); }); await wait(50);
+    await back(); await wait(400);
+    expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(S.sent).toHaveLength(1);
+    expect(box()).toBeFalsy();
+  });
+
+  it('one bill line: nothing is asked or sent, and the other supplier\'s page has no open payment', async () => {
+    const line = async (v) => { await press(/^Pay$/); await type(v); };
+    S.fault = 'late'; await line('200'); await press(PAY); await wait(120);
+    if (button(/^Cancel/)) await press(/^Cancel/);
+    S.fault = null; S.lookDelay = 200;
+    await line('150'); act(() => { props(button(PAY)).onClick(); }); await wait(50);
+    await back(); await wait(400);
+    expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(S.sent).toHaveLength(1);
+    expect(box()).toBeFalsy();
+  });
+});
+
+describe.each(MODES)('a bill line and another supplier with the very same id, %s', (_m, local) => {
+  // N-9 is a bill of "Supplier"; its line's id is the id of the supplier "Other".
+  beforeEach(() => { S.local = local; Object.assign(S.bills[1], { id: 'sup2', bill_id: 'sup2' }); });
+  const notes = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k) => k.startsWith('sm:bill-payment:')).map((k) => JSON.parse(localStorage.getItem(k)));
+  const payLine = async (v) => { await act(async () => S.register.onPay(S.register.bills.find((b) => b.bill_no === 'N-9'))); await type(v); await press(/^Record/); await wait(120); };
+  const payOther = async (v) => { await act(async () => S.list.onPay(S.list.rows.find((r) => r.id === 'sup2'))); await type(v); await press(PAY); await wait(120); };
+
+  it('a lost payment on the line says nothing about the supplier, whose payment goes at once', async () => {
+    await show('purchases'); S.fault = 'late'; await payLine('200'); await leave(); S.fault = null;
+    expect(notes()).toEqual([expect.objectContaining({ line: 'sup2', amount: 200 })]); expect(notes()[0]).not.toHaveProperty('supplier');
+    await show('list'); const before = globalThis.confirm.mock.calls.length; await payOther('200');
+    expect(globalThis.confirm.mock.calls).toHaveLength(before);
+    expect(S.sent.map((p) => [p.p_supplier_id, p.p_purchase_id])).toEqual([['sup', 'sup2'], ['sup2', undefined]]);
+    expect(notes()).toEqual([expect.objectContaining({ line: 'sup2' })]);
+  });
+
+  it('a lost payment to the supplier says nothing about the line, which can be paid', async () => {
+    await show('list'); S.fault = 'late'; await payOther('200'); await leave(); S.fault = null;
+    expect(notes()).toEqual([expect.objectContaining({ supplier: 'sup2', amount: 200 })]); expect(notes()[0]).not.toHaveProperty('line');
+    await show('purchases'); await payLine('200');
+    expect([asked(SAME), asked(BOTH)]).toEqual([0, 0]);
+    expect(S.sent.map((p) => [p.p_supplier_id, p.p_purchase_id])).toEqual([['sup2', undefined], ['sup', 'sup2']]);
+    expect(notes()).toEqual([expect.objectContaining({ supplier: 'sup2' })]);
+  });
+});
+
+describe.each(MODES)('another tab has a payment to this supplier on its way, %s', (_m, local) => {
+  // The other tab holds the browser's lock and has written its note; it has no answer yet.
+  const other = (lock, note) => {
+    const taken = { ...lock };
+    vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'Chrome', onLine: true, locks: { request: async (name, { mode }, fn) => {
+      const what = name.replace('bookledger:pay:', '');
+      const theirs = taken[what] || taken[what.replace(/:.*/, ':any')];
+      return fn(theirs && (theirs === 'exclusive' || mode === 'exclusive') ? null : { name });
+    } } });
+    localStorage.setItem(`sm:bill-payment:t1:${note.id}`, JSON.stringify({ amount: 200, at: Date.now(), state: 'sent', ...note }));
+  };
+  const whole = () => other({ 'supplier:sup': 'exclusive' }, { id: 'SUPP-OTHERTAB', supplier: 'sup' });
+  const line = () => other({ 'supplier:sup': 'shared', 'line:any': 'exclusive' }, { id: 'SUPP-OTHERLINE', line: 'B3' });   // whichever bill is first on the ledger
+  const quietly = () => { expect(globalThis.confirm).not.toHaveBeenCalled(); expect(S.sent).toEqual([]); expect(text()).toMatch(/another payment here is still on its way/); };
+  beforeEach(() => { S.local = local; });
+
+  it.each(['ledger', 'list'])('to the whole supplier; the whole supplier here, from the %s: no question, nothing sent', async (where) => {
+    await show(where); whole(); await pay('200'); quietly();
+  });
+  it.each(['ledger', 'list'])('on a bill line; the whole supplier here, from the %s: no question, nothing sent', async (where) => {
+    await show(where); line(); await pay('200'); quietly();
+  });
+  it('to the whole supplier; one bill line here, on the ledger: no question, nothing sent', async () => {
+    await show('ledger'); whole(); await press(/^Pay$/); await type('200'); await press(PAY); await wait(120); quietly();
+  });
+  it('on the same bill line, on the ledger: no question, nothing sent', async () => {
+    await show('ledger'); line(); await press(/^Pay$/); await type('200'); await press(PAY); await wait(120); quietly();
+  });
+  it('its answer came: the same payment here is asked about as before, and "no" lets the supplier go again', async () => {
+    await show('list'); other({}, { id: 'SUPP-OTHERTAB', supplier: 'sup' });
+    globalThis.confirm.mockImplementation(() => false); await pay('200');
+    expect(asked(SAME)).toBe(1); expect(S.sent).toEqual([]);
+    globalThis.confirm.mockImplementation(() => true); await press(PAY); await wait(120);
+    expect(S.sent.map((p) => p.p_id)).toEqual(['SUPP-OTHERTAB']); expect(money()).toBe(200);
+  });
+});
