@@ -220,6 +220,8 @@ const CreateDocument = () => {
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const tell = (words) => addNotification(here.current ? words : `${party?.name || 'Walk-in'}: ${words}`, 'success');
   const openList = (to) => { if (here.current) navigate(to); };
+  // What went wrong is written on this page. Left meanwhile: it is said by name and kind, until it is closed.
+  const tellFailed = (words) => { if (!here.current) addNotification(`${party?.name || 'Walk-in'}, ${cfg.label.toLowerCase()}: ${words}`, 'error', 0); };
 
   const saveDocument = async () => {
     setFailure(null);
@@ -236,14 +238,12 @@ const CreateDocument = () => {
       const f = maySaved && !read.maySaved
         ? { ...read, kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${cfg.label.toLowerCase()}` }
         : read;
-      setFailure({
-        title: f.title,
-        detail: !f.maySaved ? f.detail
-          : sameId ? `It may have been saved. Saving again is safe: the same invoice is sent, never a second one. ${f.detail}`
-          : `It may have been saved: check the list before saving again. ${f.detail}`,
-        maySaved: f.maySaved,
-        list: LIST_FOR_SAVE[cfg.save],
-      });
+      const detail = !f.maySaved ? f.detail
+        : sameId ? `It may have been saved. Saving again is safe: the same invoice is sent, never a second one. ${f.detail}`
+          : `It may have been saved: check the list before saving again. ${f.detail}`;
+      setFailure({ title: f.title, detail, maySaved: f.maySaved, list: LIST_FOR_SAVE[cfg.save] });
+      // The page is gone, and with it the id that made sending again safe.
+      tellFailed(`${f.title}. ${f.maySaved ? `It may have been saved: check the list before saving it again. ${f.detail}` : f.detail}`);
       if (f.maySaved && !sameId) setUnsure(true);
       setSaving(false);
     };
@@ -430,12 +430,14 @@ const CreateDocument = () => {
         const result = await checkPayment(supabase, currentTenantId, party.id);
         if (result.state === 'failed') {
           setGoOn(() => result.goOn);
+          tellFailed('It is still not known whether it saved. Look at the list before saving it again.');
           return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
         }
         if (result.state !== 'missing') {
           tell(checkedText(result));
           return openList('/clients');
         }
+        tellFailed(checkedText(result));
         setFailure(null);
         holdForPayment();   // checked now: Save comes back
         return setCheckNote(checkedText(result));
@@ -451,8 +453,10 @@ const CreateDocument = () => {
       setFailure(null);
       setUnsure(false);
       setCheckNote('It did not save. Your document is still here: press Save.');
+      tellFailed('It did not save.');
     } catch (err) {
       console.error('[documents] check after an unclear save failed', err);
+      tellFailed('It is still not known whether it saved. Look at the list before saving it again.');
       setCheckNote('');
       setFailure((f) => f || { title: "Couldn't check yet", detail: 'Your document is still here. Try Check if it saved in a moment.', maySaved: true });
     } finally {

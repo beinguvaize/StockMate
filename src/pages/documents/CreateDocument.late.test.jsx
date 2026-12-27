@@ -9,9 +9,9 @@ import { installMiniDom } from '../../test/miniDom.js';
  */
 const S = {};
 const answer = (name) => (...sent) => { S.sent.push([name, ...sent]); return S.come[name] ? new Promise((r) => { S.answer = () => r(S.come[name](...sent)); }) : Promise.resolve({ error: null }); };
-vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: S.there, error: null }) }) }) }), rpc: async () => ({}) } }));
+vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => { if (S.gate) await S.gate; return { data: S.there, error: S.readError || null }; } }) }) }), rpc: async () => ({}) } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: { state: 'Kerala', tax_mode: 'EXCLUSIVE', name: 'Test Shop' } }) }));
-vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => S.told.push(t) }) }));
+vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t, kind, ms) => { S.told.push(t); S.how.push([kind, ms]); } }) }));
 vi.mock('../../hooks/useSales', () => ({ useSales: () => ({
   clients: [{ id: 'c1', name: 'Kaveri Caterers', state: 'Kerala' }],
   sales: [{ id: 'S1', shopId: 'c1', date: '2026-12-01', totalAmount: 500, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'PENDING' }],
@@ -40,7 +40,7 @@ const Outside = () => { S.go = useNavigate(); S.at = useLocation().pathname; ret
 const wait = () => act(async () => { await new Promise((r) => { setTimeout(r, 20); }); });
 
 beforeEach(async () => {
-  Object.assign(S, { sent: [], told: [], come: {}, there: null });
+  Object.assign(S, { sent: [], told: [], how: [], come: {}, there: null, gate: null, readError: null });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -92,4 +92,41 @@ it('an Invoice only bill created after the page was left: told by name, nothing 
   await send([party, null, 'only', () => ({ error: null, number: 'MB-0042', created: true })]);
   await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait();
   expect(S.at).toBe('/inventory'); expect(S.told).toEqual(['Kaveri Caterers: Invoice MB-0042 created']);
+});
+
+/** What was refused or lost after the page was left is said by name and kind, and stays until it is closed. */
+const REFUSED = Object.assign(new Error('Credit limit is reached'), { status: 400, code: 'P0001' });
+const LOST = Object.assign(new Error('upstream request timeout'), { status: 504 });
+const KIND_WORD = { 'a sales invoice': 'sales invoice', 'a quotation': 'quotation', 'a credit note': 'credit note', 'a payment in': 'payment in' };
+describe.each(Object.entries(KIND_WORD))('%s that did not save, or gave no answer, after the page was left', (name, word) => {
+  const fails = (error) => { const k = [...KINDS[name]]; k[3] = () => (word === 'payment in' ? { success: false, error: error.message, cause: error } : { error }); return k; };
+  const late = async (error) => { await send(fails(error)); await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait(); expect(S.at).toBe('/inventory'); expect(S.sent).toHaveLength(1); };
+  it('refused: not saved, with the reason', async () => {
+    await late(REFUSED);
+    expect(S.told).toEqual([expect.stringMatching(new RegExp(`^Kaveri Caterers, ${word}: Not saved\\. .*Credit limit is reached`, 'i'))]);
+    expect(S.how).toEqual([['error', 0]]);
+  });
+  it('no answer: it may have been saved', async () => {
+    await late(LOST);
+    expect(S.told).toEqual([expect.stringMatching(new RegExp(`^Kaveri Caterers, ${word}: Couldn't confirm this .*may have been saved`, 'i'))]);
+    expect(S.told[0]).not.toMatch(/not saved/i); expect(S.how).toEqual([['error', 0]]);
+  });
+  it('with the page open it is said on the page only, as before', async () => {
+    await send(fails(REFUSED)); await act(async () => S.answer()); await wait();
+    expect(S.told).toEqual([]); expect(dom.document.body.textContent).toContain('Credit limit is reached');
+  });
+});
+it('"Check if it saved" answered after the page was left: not there is said', async () => {
+  const k = [...KINDS['a quotation']]; k[3] = () => ({ error: LOST });
+  await send(k); await act(async () => S.answer()); await wait();
+  let land; S.gate = new Promise((r) => { land = r; });
+  await press(button('Check if it saved')); await act(async () => S.go('/inventory')); await act(async () => land()); await wait();
+  expect(S.told).toEqual([expect.stringMatching(/^Kaveri Caterers, quotation: It did not save/)]);
+});
+it('"Check if it saved" that fails after the page was left: still not known is said', async () => {
+  const k = [...KINDS['a quotation']]; k[3] = () => ({ error: LOST });
+  await send(k); await act(async () => S.answer()); await wait();
+  let land; S.gate = new Promise((r) => { land = r; }); S.readError = LOST;
+  await press(button('Check if it saved')); await act(async () => S.go('/inventory')); await act(async () => land()); await wait();
+  expect(S.told).toEqual([expect.stringMatching(/^Kaveri Caterers, quotation: It is still not known whether it saved/)]);
 });
