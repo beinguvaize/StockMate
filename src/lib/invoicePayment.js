@@ -67,7 +67,7 @@ export const paymentParty = (invoice, sale = null) => (invoice?.sale_id
 
 // Invoice id -> the earlier payment the server already had, when the last one sent was only a repeat of it.
 const repeats = new Map();
-/** { amount, deleted }, or { oneOf: amounts } when the server cannot say which, once, when the last payment on this invoice recorded nothing new; else null. */
+/** { amount, deleted, id } once (a walk-in bill's: walkIn, way; { oneOf: amounts } when the server cannot say which), when the last payment on this invoice recorded nothing new; else null. */
 export function takeRepeat(invoiceId) {
   const found = repeats.get(invoiceId) || null;
   repeats.delete(invoiceId);
@@ -258,10 +258,12 @@ export async function sendInvoicePayment(deps, args) {
     // Could not keep it on the device, but online: send it now.
   }
 
+  // days: when it was tried. A walk-in bill's payment cannot be read by its id, so its day is told only when there was one.
+  const days = [...new Set([...(again ? prior.days || [prior.date] : []), args.today].filter(Boolean))];
   const earlier = again ? amountsTried(prior) : [];
   const paidNow = round2(invoice.paid_amount);
   const paidBefore = again && prior.paidBefore != null ? prior.paidBefore : paidNow;
-  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, bill: plan.saleId, tried: earlier, paidBefore };
+  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, days, bill: plan.saleId, tried: earlier, paidBefore };
   const notSaved = keepSending(tenantId, party, note);
   let res;
   try {
@@ -275,7 +277,9 @@ export async function sendInvoicePayment(deps, args) {
     clearPending(tenantId, party, opId);
     if (again && res?.data?.duplicate) {
       const repeat = repeatOf(res.data, plan.amount, earlier, { before: paidBefore, now: paidNow });
-      if (repeat) repeats.set(invoice.id, repeat);
+      const was = prior.days || [prior.date];
+      if (repeat) repeats.set(invoice.id, { ...repeat,
+        ...(repeat.deleted || repeat.oneOf ? {} : plan.clientId ? { id: opId } : { walkIn: true, way: { method: 'CASH', date: was.length === 1 ? was[0] : '' } }) });
     }
     return { kind: 'sent', plan, data: res?.data ?? null };
   }

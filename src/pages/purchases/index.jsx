@@ -24,6 +24,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
+import { noticeOf } from '../../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
@@ -275,7 +276,7 @@ const PurchasesPage = () => {
     if (theirs.say === 'gone') { held.letGo(); return; }
     setPayLooking(false);
     if (theirs.say !== 'go') { held.letGo(); setPaySubmitting(false); addNotification(theirs.words, 'error'); return; }
-    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices: slices.map((x) => ({ ...x, method: payMethod, date: payDate })) });
     if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
     if (answer !== 'go') {
@@ -297,11 +298,12 @@ const PurchasesPage = () => {
     }
     let done = 0;
     let failure = null;
+    let failedAs = null;
     paySent.current = true;
     try {
       for (const sl of slices) {
-        const { error } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
-        if (error) { failure = error; break; }
+        const { error, sentAs } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        if (error) { failure = error; failedAs = sentAs; break; }
         done += sl.amount;
       }
     } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
@@ -318,9 +320,10 @@ const PurchasesPage = () => {
       console.error('[purchases] payment failed after', done, failure);
       const outcome = classifyWrite(failure, { noun: 'payment' });
       const head = done > 0 ? `${formatCurrency(done)} of ${formatCurrency(amt)} was recorded. ` : '';
-      addNotification(outcome.maySaved
+      const shown = addNotification(outcome.maySaved
         ? `${head}${outcome.title}. It may have been recorded: check the bill's payments before paying again. (${outcome.detail})`
         : `${head}${outcome.title}: ${outcome.detail}`, 'error', outcome.maySaved ? 0 : undefined);
+      if (outcome.maySaved && failedAs) noticeOf(currentTenantId, { ids: [failedAs], takeAway: () => removeNotification(shown) });   // until that payment is settled
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
@@ -734,7 +737,7 @@ const PurchasesPage = () => {
             const answer = held ? 'stop' : await askLost(linesNow, {
               amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
-              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow) : [],
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
             });
             if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };

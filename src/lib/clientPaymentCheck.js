@@ -18,13 +18,17 @@
 import { withTimeLimit } from './writeOutcome';
 import { money } from './clientView';
 import { isElectron } from './offline/mode';
+import { wayText } from './paidWay';
 import { pendingPayment, lastSeenPayment, keepPending, clearPending, mayStillArrive, unsurePayment, amountsTried } from './unsurePayments';
 
 export { pendingPayment, keepPending, clearPending, unsurePayment, amountsTried };
 
 /** After the server only repeated an earlier payment: what to do when this was another one. */
 export const RECORD_AGAIN = 'If this was a second payment, record it again now.';
-export const repeatText = (amount, cur = '₹') => `The earlier payment of ${money(amount, cur)} had already been saved, so nothing more was recorded. ${RECORD_AGAIN}`;
+/** What the server has of that earlier payment (lib/paidWay), said last; '' when it is not known. */
+export const bookedText = (way) => (way?.method ? ` The earlier one was booked by ${wayText(way)}.` : '');
+/** was: its amount, or { amount, method, date }. */
+export const repeatText = (was, cur = '₹') => `The earlier payment of ${money(was?.amount ?? was, cur)} had already been saved, so nothing more was recorded. ${RECORD_AGAIN}${bookedText(was)}`;
 
 /**
  * Ask the server, and wait for its answer: the payment by its id, then the
