@@ -8,8 +8,8 @@
 --                 stands aside for a restore, or is deliberately kept. Both
 --                 spellings count: is_restoring(), and reading the setting
 --                 app.restoring itself, which is all is_restoring() does. In
---                 the code, not in a comment. A trigger added later without
---                 a guard fails here.
+--                 the code, not in a comment, and not the wrong way round. A
+--                 trigger added later without a guard fails here.
 --   2. ROUND TRIP back up the shop, change it, restore: every shop table must
 --                 be byte-identical to before the change.
 --   3. UNDO       undo the restore: every table must be byte-identical to the
@@ -73,11 +73,15 @@ BEGIN
     FROM pg_trigger t
     JOIN pg_class cl ON cl.oid = t.tgrelid
     JOIN pg_proc p ON p.oid = t.tgfoid
+    -- its code, without the comments
+    CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(p.prosrc, '/\*.*?\*/', ' ', 'g'), '--[^\n]*', '', 'g') AS code) c
    WHERE cl.relname IN (SELECT table_name FROM public.shop_backup_tables())
      AND NOT t.tgisinternal
      AND (t.tgtype & 4 = 4 OR t.tgtype & 8 = 8)
-     AND regexp_replace(p.prosrc, '--[^\n]*', '', 'g')
-         !~ 'is_restoring\(\)|current_setting\(''app\.restoring'''
+     AND (c.code !~* 'is_restoring\(\)|current_setting\(''app\.restoring'''
+       -- the wrong way round: it stands aside when nothing is being restored
+       OR c.code ~* 'if\s+not\s+(public\.)?is_restoring\(\)\s+then\s+return'
+       OR c.code ~* 'if\s+(coalesce\s*\(\s*)?current_setting\(''app\.restoring''[^;]*(<>|!=|distinct\s+from)\s*''on''\s+then\s+return')
      -- deliberately kept: the GL balance check (deferred to commit, re-verifies
      -- every restored journal) and the cash book's updated_at filler
      -- (20270122: an older backup has no updated_at; it only fills a NULL)
