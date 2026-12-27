@@ -185,7 +185,7 @@ describe('the judge', () => {
     const off = [];
     let held = 0;
     serverReturns().forEach((c, i) => {
-      if (!c.sale.gst_after_discount) return;
+      if (!c.sale.gst_after_discount || c.before) return; // the judge knows no closing
       held += 1;
       const { total, gst } = refundOf(judgeReturn(c), c.taxMode);
       if (total !== want[i][0] || gst !== want[i][1]) off.push({ i, c, total, gst, want: want[i] });
