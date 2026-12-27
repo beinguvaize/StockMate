@@ -52,6 +52,7 @@ vi.mock('../../lib/supabase', () => {
       const lost = { data: null, error: new TypeError('Failed to fetch') };
       S.noted = notes();
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
+      if (S.fault === 'busy') return { data: null, error: { code: '57014', status: 500, message: 'canceling statement due to statement timeout' } };
       const error = settle(p);
       return S.fault === 'lost' ? lost : { data: null, error };
     },
@@ -357,6 +358,15 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect([S.sent.length, money(), notes()]).toEqual([1, 200, []]);
   });
 
+  it('reloaded before the answer, and the payment is not there yet: asked about, and "yes" sends the same id', async () => {
+    await leave(); put('t1', lost({ at: Date.now(), state: 'sent' })); await show();
+    await pay('200'); await wait(150);
+    expect(globalThis.confirm.mock.calls.filter(([t]) => /still arrive/.test(t))).toHaveLength(1);
+    expect(S.sent.map((p) => p.p_id)).toEqual(['SUPP-OTHER']);
+    expect(settle(S.sent[0])?.code).toBe('23505');   // the one from before the reload arrives after all
+    expect(money()).toBe(200);
+  });
+
   it('another tab has a payment without an answer: read here too', async () => {
     S.pays.set('SUPP-OTHER', { id: 'SUPP-OTHER', amount: 200, purchase_id: 'B1', deleted_at: null }); S.bills[0].paid_amount = 200;
     put('t1', lost()); await tell(JSON.stringify(lost())); await wait(200);
@@ -449,5 +459,70 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     S.fault = null; S.copy = unpaid(); S.oldList = unpaid;
     await show(); await open();
     expect(held()).toBeTruthy();
+  });
+});
+
+describe.each([['the server first', false], ['an ordinary web shop: this device\'s copy first', true]])('the same amount again after a lost payment, %s', (_n, local) => {
+  const ids = () => S.sent.map((p) => p.p_id);
+  const asked = (re) => globalThis.confirm.mock.calls.filter(([t]) => re.test(t));
+  const SAME = /counts as that same payment/; const BOTH = /then both are recorded/;
+  beforeEach(async () => { S.local = local; await show(); S.fault = 'late'; await pay('200'); await wait(100); S.fault = null; });
+
+  it('goes under the lost one\'s id, and says so first: the earlier one arriving after it changes nothing', async () => {
+    await pay('200'); await wait(100);
+    expect(asked(SAME)).toHaveLength(1);
+    expect(asked(BOTH)).toHaveLength(0);
+    expect(ids()[1]).toBe(ids()[0]);
+    expect(S.arrive()?.code).toBe('23505');
+    expect(money()).toBe(200);
+    expect(notes()).toEqual([]);
+  });
+
+  it('the earlier one arrives while the question is open: seen before anything is sent, and said', async () => {
+    globalThis.confirm.mockImplementation((t) => { if (SAME.test(t)) S.arrive(); return true; });
+    await pay('200'); await wait(200);
+    expect(ids()).toHaveLength(1);
+    expect(money()).toBe(200);
+    expect(said(/^Nothing was sent: ₹200\.00 is paid here now/)).toHaveLength(1);
+    expect(said(/not saved|not recorded|duplicate key/i)).toEqual([]);
+    expect(bill().paid).toBe(200);
+  });
+
+  it('"no" sends nothing', async () => {
+    globalThis.confirm.mockImplementation((t) => !SAME.test(t));
+    await pay('200'); await wait(100);
+    expect(S.sent).toHaveLength(1);
+  });
+
+  it('another amount is another payment: a new id, and the question says that both may be recorded', async () => {
+    await pay('150'); await wait(100);
+    expect(asked(BOTH)).toHaveLength(1);
+    expect(asked(SAME)).toHaveLength(0);
+    expect(ids()[1]).not.toBe(ids()[0]);
+  });
+
+  it('refused the second time: the first may still arrive, and is still looked for', async () => {
+    S.fault = 'busy';
+    await pay('200'); await wait(150);
+    S.fault = null; S.arrive();
+    await pay('200'); await wait(150);
+    expect(S.sent).toHaveLength(2);
+    expect(money()).toBe(200);
+    expect(said(/^Nothing was sent/)).toHaveLength(1);
+  });
+
+  it('a second payment of the same amount after it is a payment of its own', async () => {
+    await pay('200'); await wait(100); await pay('200'); await wait(100);
+    expect(money()).toBe(400);
+    expect(new Set(ids()).size).toBe(2);
+    expect(asked(SAME)).toHaveLength(1);
+  });
+
+  it('on the supplier ledger too', async () => {
+    await act(async () => root.unmount()); await show(true);
+    await act(async () => { await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: 200, method: 'CASH' }); });
+    expect(asked(SAME)).toHaveLength(1);
+    expect(ids()[1]).toBe(ids()[0]);
+    expect(money()).toBe(200);
   });
 });

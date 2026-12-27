@@ -80,6 +80,17 @@ describe('payPurchase: a refusal is looked up once', () => {
     expect(billPaymentFailure(error, { amount: 100 }).text).not.toMatch(/not recorded/);
   });
 
+  it.each([
+    ['no answer in time', () => new Promise((_r, no) => { no(new Error('Request timed out. Check your connection.')); }), /looking the payment up took too long/],
+    ['dropped at once', () => { throw new TypeError('Failed to fetch'); }, /could not be reached to look the payment up/],
+    ['refused', () => ({ data: null, error: { code: '42501', message: 'permission denied for table supplier_payments' } }), /the payment could not be looked up: permission denied/],
+  ])('the lookup itself failed, %s: that is what is said, and the payment stays "may have been saved"', async (_n, row, words) => {
+    const { error } = await pay(OWES_LESS, row);
+    const { unconfirmed, text } = payOutcome(error, { line: true });
+    expect(unconfirmed).toBe(true); expect(text).toMatch(words);
+    expect(billPaymentFailure(error, { amount: 100 }).maySaved).toBe(true);
+  });
+
   it.each([['of another bill', found({ purchase_id: 'P9' })], ['that is not shown', nothing]])('the id is taken by a payment %s: not ours, and not called deleted', async (_n, row) => {
     const { error } = await pay(TAKEN, row);
     const { unconfirmed, text } = payOutcome(error, { line: true });

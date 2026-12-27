@@ -262,7 +262,7 @@ const PurchasesPage = () => {
       addNotification(`Nothing was sent: ${ON_THE_WAY}.`, 'error');
       return;
     }
-    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no });
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
     if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
     if (answer !== 'go') {
@@ -706,7 +706,11 @@ const PurchasesPage = () => {
             }
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
-            const answer = held ? 'stop' : await askLost(linesNow, { amount: payload.paidNow });
+            const answer = held ? 'stop' : await askLost(linesNow, {
+              amount: payload.paidNow,
+              // a line added now may take a share of the money: which line gets what is not known yet
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow) : [],
+            });
             if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };
             if (answer !== 'go') {
