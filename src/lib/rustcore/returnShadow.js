@@ -5,7 +5,7 @@
  * switch as shadow.js: the demo shop and the browser flag only, fire and
  * forget, never throws, shows nothing, changes nothing, calls no server.
  */
-import { returnRefund, billIsFlagged } from '../returnRefund';
+import { returnRefund, billIsFlagged, closesBill } from '../returnRefund';
 import {
   shadowEnabled, corePrice, exactScaled, discountPaise, runShadow, coreUsable,
 } from './shadow';
@@ -52,14 +52,31 @@ export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE') {
   return { ret: { tax_mode: mode, after_discount: flagged, bill_discount_paise: d, bill: bill.out, back: back.out } };
 }
 
-/** One return through the core, compared with the web's own refund. */
-export function compareReturn(core, sale, lines, taxMode) {
-  const mapped = toCoreReturn(sale, lines, taxMode);
+/** The way the form works in: the bill's own when the server told it, else the shop's. */
+const wayOf = (taxMode, known) => known?.way || taxMode;
+
+/**
+ * What goes to the core for the figure the form showed, or { skip: reason }.
+ * A return that brings back the last of the bill closes on what was paid for it
+ * (20270295). The core has no such rule yet: it is not compared, under its own name.
+ */
+function mapReturn(sale, lines, taxMode, known) {
+  if (closesBill(sale, Array.isArray(lines) ? lines : [], known)) return { skip: 'closes-the-bill' };
+  return toCoreReturn(sale, lines, wayOf(taxMode, known));
+}
+
+/**
+ * One return through the core, compared with the web's own refund.
+ * @param known  what the form knew of the bill (readReturnBill), or null
+ * @param shown  the refund on the form, in rupees; not given: worked out here
+ */
+export function compareReturn(core, sale, lines, taxMode, { known = null, shown = null } = {}) {
+  const mapped = mapReturn(sale, lines, taxMode, known);
   if (mapped.skip) return { status: 'skipped', reason: mapped.skip };
   const reply = JSON.parse(core.return_totals(JSON.stringify(mapped.ret)));
   if (reply?.ok !== true) return { status: 'core-error', error: reply?.error || null };
-  const w = returnRefund(sale, lines, taxMode);
-  const web = { total: paise(w.total) };
+  const w = returnRefund(sale, lines, taxMode, known);
+  const web = { total: paise(shown ?? w.total) };
   const rust = { total: Number(reply.refund.total) };
   // The web names no GST on a bill made before the GST-after-discount rule.
   if (w.flagged) { web.gst = paise(w.gst); rust.gst = Number(reply.refund.gst); }
@@ -69,7 +86,7 @@ export function compareReturn(core, sale, lines, taxMode) {
   return { status: 'different', fields, web, core: rust, cls: small ? 'float-half-paisa' : 'unexplained' };
 }
 
-/** Fire and forget, when a return is saved (useReturnRefunds). */
+/** Fire and forget, when a return is saved (useReturnRefunds). `deps` also holds `known` and `shown` (compareReturn). */
 export function shadowReturn(tenantId, sale, lines, taxMode, deps = {}) {
   try {
     const storage = 'storage' in deps ? deps.storage : browserStorage();
@@ -82,8 +99,9 @@ export function shadowReturn(tenantId, sale, lines, taxMode, deps = {}) {
     };
     const back = (Array.isArray(lines) ? lines : []).map(nums);
     // What the record keeps: the core's own input, numbers only, no product ids.
-    const input = toCoreReturn(bill, back, taxMode);
-    return runShadow('return', storage, deps, input.ret || input, (core) => compareReturn(core, bill, back, taxMode));
+    const { known = null, shown = null } = deps;
+    const input = mapReturn(bill, back, taxMode, known);
+    return runShadow('return', storage, deps, input.ret || input, (core) => compareReturn(core, bill, back, taxMode, { known, shown }));
   } catch {
     return Promise.resolve({ status: 'failed' });
   }
