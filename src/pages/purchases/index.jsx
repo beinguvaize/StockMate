@@ -275,7 +275,7 @@ const PurchasesPage = () => {
     if (theirs.say === 'gone') { held.letGo(); return; }
     setPayLooking(false);
     if (theirs.say !== 'go') { held.letGo(); setPaySubmitting(false); addNotification(theirs.words, 'error'); return; }
-    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices: slices.map((x) => ({ ...x, method: payMethod, date: payDate })) });
     if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
     if (answer !== 'go') {
@@ -729,7 +729,7 @@ const PurchasesPage = () => {
             const answer = held ? 'stop' : await askLost(linesNow, {
               amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
-              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow) : [],
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
             });
             if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };

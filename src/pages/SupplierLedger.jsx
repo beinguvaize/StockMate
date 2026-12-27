@@ -266,7 +266,7 @@ const SupplierLedger = () => {
     onRead: () => {}, payName: 'Pay',
   });
   const { pay, ask, recheck } = useSupplierPayCheck({
-    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification,
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });

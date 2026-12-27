@@ -67,7 +67,7 @@ export const paymentParty = (invoice, sale = null) => (invoice?.sale_id
 
 // Invoice id -> the earlier payment the server already had, when the last one sent was only a repeat of it.
 const repeats = new Map();
-/** { amount, deleted } once, when the last payment on this invoice recorded nothing new; else null. */
+/** { amount, deleted, id } once (a walk-in bill's: walkIn, way), when the last payment on this invoice recorded nothing new; else null. */
 export function takeRepeat(invoiceId) {
   const found = repeats.get(invoiceId) || null;
   repeats.delete(invoiceId);
@@ -228,7 +228,9 @@ export async function sendInvoicePayment(deps, args) {
     // Could not keep it on the device, but online: send it now.
   }
 
-  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, bill: plan.saleId };
+  // days: when it was tried. A walk-in bill's payment cannot be read by its id, so its day is told only when there was one.
+  const days = [...new Set([...(again ? prior.days || [prior.date] : []), args.today].filter(Boolean))];
+  const note = { id: opId, amount: plan.amount, method: 'CASH', date: args.today, days, bill: plan.saleId };
   const notSaved = keepSending(tenantId, party, note);
   let res;
   try {
@@ -242,7 +244,10 @@ export async function sendInvoicePayment(deps, args) {
     clearPending(tenantId, party, opId);
     if (again && res?.data?.duplicate) {
       const had = res.data.payment_row_amount;   // a client's payment; 0 when it was deleted since
-      repeats.set(invoice.id, { amount: Number(had) || prior.amount, deleted: had != null && !Number(had) });
+      const deleted = had != null && !Number(had);
+      const was = prior.days || [prior.date];
+      repeats.set(invoice.id, { amount: Number(had) || prior.amount, deleted,
+        ...(deleted ? {} : plan.clientId ? { id: opId } : { walkIn: true, way: { method: 'CASH', date: was.length === 1 ? was[0] : '' } }) });
     }
     return { kind: 'sent', plan, data: res?.data ?? null };
   }

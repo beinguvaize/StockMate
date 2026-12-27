@@ -11,7 +11,7 @@ import { installMiniDom } from '../test/miniDom';
  */
 globalThis.React = React;
 const S = vi.hoisted(() => ({}));
-const row = (id, p, amount, bill) => S.pays.set(id, { id, tenant_id: 't1', amount, purchase_id: bill, supplier_id: p.p_supplier_id, supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T12:00:00Z', payment_method: 'CASH', deleted_at: null });
+const row = (id, p, amount, bill) => S.pays.set(id, { id, tenant_id: 't1', amount, purchase_id: bill, supplier_id: p.p_supplier_id, supplier_name: 'Supplier', date: p.p_date, created_at: '2026-12-20T12:00:00Z', payment_method: p.p_method, deleted_at: null });
 const settleWhole = (p) => {
   if (S.pays.has(p.p_id)) return null;
   let left = p.p_amount; let n = 0;
@@ -65,7 +65,7 @@ vi.mock('../lib/supabase', () => {
     restRpc: async (fn, p) => {
       const settle = fn === 'settle_supplier_payment' ? settleWhole : fn === 'settle_purchase_payment' ? settleLine : null;
       if (!settle) return { data: null, error: null };
-      S.sent.push(p);
+      S.sent.push(p); S.first?.();
       const lost = { data: null, error: new TypeError('Failed to fetch') };
       if (S.fault === 'never') { S.arrive = () => settle(p); return new Promise((ok) => { S.end = () => ok(lost); }); }
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
@@ -139,7 +139,7 @@ beforeEach(() => {
   const b = { bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 };
   Object.assign(S, {
     bills: [{ ...b, id: 'B1' }, { ...b, id: 'B3', bill_id: 'B3', bill_no: 'N-9', date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', total_amount: 300 }, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }],
-    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, end: null, refuse: null, register: null, list: null, edit: null,
+    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, first: null, end: null, refuse: null, register: null, list: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -300,6 +300,24 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     await pay('20');                                         // a real second one of 20 is booked as its own
     expect(asked(SAME)).toBe(1); expect(asked(BOTH)).toBe(1); expect(money()).toBe(40);
     second(); expect(money()).toBe(70);
+  });
+
+  it('the second try is by another method: the question says that the first to arrive counts, and the page which it was', async () => {
+    const byBank = () => act(async () => props(button(/^Bank$/)).onClick({ preventDefault() {} }));
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null; S.first = S.arrive;
+    globalThis.confirm.mockClear(); await open(); await type('20'); await byBank(); await press(PAY); await wait(120);
+    expect(globalThis.confirm.mock.calls.map(([t]) => t)).toEqual([expect.stringMatching(/The earlier one was Cash on .*, this one is Bank on .*: the one that reaches the server first counts/)]);
+    expect([S.sent.at(-1).p_method, money()]).toEqual(['BANK', 20]);
+    expect(said(/^The payment of ₹20\.00 to Supplier is recorded as Cash on .*: the earlier one was there first, and Bank on .* was not recorded as well/)).toHaveLength(1);
+  });
+
+  it('the second try, by another method, arrives first: the page says so; the same method says nothing', async () => {
+    const byBank = () => act(async () => props(button(/^Bank$/)).onClick({ preventDefault() {} }));
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null;
+    await open(); await type('20'); await byBank(); await press(PAY); await wait(120);
+    expect(said(/^The payment of ₹20\.00 to Supplier is recorded as Bank on .*, not as Cash on /)).toHaveLength(1);
+    S.fault = 'late'; await pay('30'); await press(/^Cancel/); S.fault = null; await pay('30');
+    expect(said(/^The payment of ₹30\.00 to Supplier is recorded/)).toEqual([]);
   });
 
   it('looked up and not there: asked about for a day from when it was sent, then never again, and the next one has its own id', async () => {

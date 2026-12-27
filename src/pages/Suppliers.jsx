@@ -75,7 +75,7 @@ export default function Suppliers() {
     onRead: () => {}, payName: null,
   });
   const { pay, recheck } = useSupplierPayCheck({
-    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification,
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
   });
