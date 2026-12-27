@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom.js';
+import { calm } from '../../test/calm';
 
 /**
  * A document was sent, the page left, and only then it was saved: the person stays
@@ -37,7 +38,7 @@ const press = (el) => act(async () => { props(el).onClick({ preventDefault() {},
 const button = (words) => find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === words);
 const saveButton = () => find((n) => n.nodeName === 'BUTTON' && n.getAttribute('aria-disabled') != null);
 const Outside = () => { S.go = useNavigate(); S.at = useLocation().pathname; return null; };
-const wait = () => act(async () => { await new Promise((r) => { setTimeout(r, 20); }); });
+const wait = () => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), 20);
 
 beforeEach(async () => {
   Object.assign(S, { sent: [], told: [], how: [], come: {}, there: null, gate: null, readError: null });

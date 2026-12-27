@@ -15,7 +15,8 @@
  *   sent      on its way, or the page went away before the answer
  *   lost      the answer was lost
  *   refused   the server said no; kept until the bill was read again
- *   missing   lost, and looked up since: not there. It may still arrive, for a day.
+ *   missing   lost, and looked up since: not there. It may still arrive. Looked up again before the next
+ *             payment; not there more than a day after it was sent: it does not arrive any more, and is forgotten.
  */
 const PREFIX = 'sm:bill-payment:';
 const MINUTE = 60_000;
@@ -83,8 +84,7 @@ export function notesOf(tenantId) {
     for (const key of keysOf(prefix)) {
       let note = null;
       try { note = JSON.parse(window.localStorage.getItem(key)); } catch { /* not ours to read: dropped below */ }
-      // A payment that was looked for and not there does not arrive a day later.
-      if (!note?.id || !note.line === !note.supplier || ageOf(note) > KEEP_MS || (note.state === 'missing' && isOldNote(note))) window.localStorage.removeItem(key);
+      if (!note?.id || !note.line === !note.supplier || ageOf(note) > KEEP_MS) window.localStorage.removeItem(key);
       else if (!found.has(key)) found.set(key, note);
     }
   } catch (err) { console.error('[payments] could not read the bill payments without an answer:', err); }

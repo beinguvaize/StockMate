@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../test/calm';
 
 /**
  * Two layers against a second payment on the figures from before the first:
@@ -16,7 +17,7 @@ vi.mock('../lib/supabase', () => {
   const from = (table) => {
     let one = false; let ids = null;
     const chain = new Proxy(() => chain, { get: (_t, k) => {
-      if (k === 'then') return (ok, no) => new Promise((r) => { setTimeout(r, 1); }).then(() => ({ data: one ? null : (S.rows[table] || []).filter((r) => !ids || ids.includes(r.id)).map((r) => ({ ...r })), error: null })).then(ok, no);
+      if (k === 'then') return (ok, no) => tracked(() => new Promise((r) => { setTimeout(r, 1); })).then(() => ({ data: one ? null : (S.rows[table] || []).filter((r) => !ids || ids.includes(r.id)).map((r) => ({ ...r })), error: null })).then(ok, no);
       if (k === 'maybeSingle' || k === 'single') return () => { one = true; return chain; };
       if (k === 'in') return (_c, list) => { ids = list; return chain; };
       return () => chain;
@@ -54,7 +55,7 @@ let dom; let root;
 const reach = (el) => { for (let x = el; x?.getAttribute; x = x.parentNode) if (x.getAttribute('inert') !== null) return false; return !!el; };
 const button = (re) => find((_p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent)).at(-1);
 const labelled = (re) => find((p) => re.test(p['aria-label'] || ''))[0];
-const wait = async (ms = 60) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const EVENT = { stopPropagation() {}, preventDefault() {}, currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), contains: () => false } };
 const click = async (el) => { expect(el).toBeTruthy(); await act(async () => { props(el).onClick(EVENT); }); };
 const box = () => find((p) => p.id === 'pay-amount')[0];
@@ -93,6 +94,7 @@ const start = async (...pages) => {
 };
 
 beforeEach(async () => {
+  await emptyDevice();
   const row = { tenant_id: 't1', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z' };
   Object.assign(S, { sent: [], other: [], slow: null, lost: false, notices: [], register: null, panel: null, edit: null, local: false, inward: { data: null, loading: false, refetch() {} }, stock: { products: [], inventoryLocations: [], loading: false },
     rows: {
@@ -108,7 +110,7 @@ beforeEach(async () => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { await S.end?.(); await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); window.localStorage.clear(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { await S.end?.(); await act(async () => root.unmount()); await rest(); window.localStorage.clear(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const LEDGER = '/suppliers/ledger/sup';
 

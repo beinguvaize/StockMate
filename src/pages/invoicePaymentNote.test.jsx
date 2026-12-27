@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../test/calm';
 /**
  * A payment on an invoice whose answer was lost: after a reload, from the list, from the
  * client's account. Real pages, hooks and dialogs; the server is a stand-in that takes a
@@ -17,7 +18,7 @@ vi.mock('../lib/supabase', () => {
       if (S.down.has(t)) return { data: null, error: { message: 'Failed to fetch' } };
       const rows = (S.rows[t] || []).filter((r) => only.every(([c, ids]) => ids.includes(r[c]))).map((r) => ({ ...r }));
       return { data: one ? rows[0] || null : rows, error: null }; };
-    const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => run().then(ok, no)
+    const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => (S.hang.has(t) ? run() : tracked(run)).then(ok, no)
       : k === 'in' ? (c, ids) => { only.push([c, ids]); return px; } : k === 'eq' ? (c, v) => { if (c === 'id') only.push([c, [v]]); return px; }
         : k === 'url' ? (only.length || one ? undefined : new URL(`http://stand-in/${t}?tenant_id=eq.t1`)) : k === 'maybeSingle' ? () => { one = true; return px; } : () => px) });
     return px; };
@@ -37,7 +38,7 @@ const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'
 const find = (t, el = document.body, out = []) => { for (const c of el.childNodes || []) if (c.nodeType === 1) { if (t(props(c), c)) out.push(c); find(t, c, out); } return out; };
 const btns = (re) => find((_p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent));
 const byId = (id) => find((p) => p.id === id)[0];
-const wait = async (ms = 100) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 100) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const click = async (el) => { expect(el).toBeTruthy(); expect(props(el).disabled).toBeFalsy(); await act(async () => { props(el).onClick({ stopPropagation() {}, preventDefault() {} }); }); };
 const text = () => document.body.textContent;
 const told = (re) => S.told.filter((t) => re.test(t));
@@ -72,6 +73,7 @@ const openInList = async () => { await click(find((p, el) => el.nodeName === 'BU
 const ids = () => S.sent.map((p) => p.p_id || p.p_op_id);
 
 beforeEach(async () => {
+  await emptyDevice();
   Object.assign(S, { sent: [], told: [], taken: new Map(), hang: new Set(), down: new Set(), limit: 0, fault: null, held: null,
     settle: async (fn, p) => { S.sent.push(p);
       if (S.fault === 'lost') { S.arrive = () => book(fn, p); return LOST(); }
@@ -87,7 +89,7 @@ beforeEach(async () => {
   (await import('../lib/unsurePayments')).clearAllPending();
   Pages = { List: (await import('./Invoices.jsx')).default, One: (await import('./invoices/InvoiceDetail.jsx')).default, Client: (await import('./ClientSettlement.jsx')).default };
 });
-afterEach(async () => { await leave(); await new Promise((r) => { setTimeout(r, 60); }); dom.cleanup(); vi.restoreAllMocks(); });
+afterEach(async () => { await leave(); await rest(); dom.cleanup(); vi.restoreAllMocks(); });
 
 describe.each([['a client\'s bill', '/invoices/INV-1'], ['a walk-in bill', '/invoices/INV-3']])('%s: the answer is lost', (_n, page) => {
   it('and the page is loaded again: the same payment goes under the same id, booked once', async () => {

@@ -140,7 +140,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
         if (!there) throw new Error('a payment could not be looked up');
         const known = there.amount || there.deleted || there.used;
         if (known && before?.has(n.line)) seen += 1;
-        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' ? null : 'missing' });
+        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' || isOldNote(n) ? null : 'missing' });   // old: it does not arrive any more
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
