@@ -86,6 +86,15 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
     expect(S.sent).toEqual([]);
   });
 
+  it('told apart from the bills of the server until the server has it, on the web only: just added, after a reload, sent', async () => {
+    const web = (...list) => (desktop ? [] : list);
+    await load(); expect([...hook.unsent]).toEqual([]);
+    await settle(() => hook.add(line('W1'))); expect([...hook.unsent]).toEqual(web('W1'));
+    await reload(); expect([...hook.unsent]).toEqual(web('W1'));
+    S.sends = true; await settle(async () => (await import('../lib/offline/syncEngine')).pushOutbox());
+    await settle(() => hook.refetch()); expect([...hook.unsent]).toEqual([]);
+  });
+
   it('stays when the list is read again on the open page', async () => {
     await load(); await settle(() => hook.add(line('W1')));
     await settle(() => hook.refetch());
