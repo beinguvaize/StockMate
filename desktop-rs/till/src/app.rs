@@ -475,6 +475,8 @@ pub enum Banner {
     TakenOut = 11,
     /// The shop's GST way has changed and the prices for it are not read yet: billing goes on in the old one
     GstWaits = 12,
+    /// This PC's clock was wrong at the last contact with the server ([`CLOCK_WRONG_SECS`]): warning
+    ClockWrong = 13,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -486,12 +488,17 @@ pub struct OfflineView {
     pub plan_days: i64,
     /// When the till last reached the server (or was installed).
     pub since: Stamp,
+    /// How far this PC's clock was ahead of the server's then (below zero: behind).
+    pub ahead: i64,
 }
 
 /// A clock more than this far behind the latest bill time stops new bills.
 pub const CLOCK_STOP_SECS: i64 = 6 * 3600;
 /// Behind by more than this (but under 6 h): a warning only.
 pub const CLOCK_WARN_SECS: i64 = 5 * 60;
+/// Off by more than this from the server's time, ahead or behind: a warning only. A bill's date and time come from
+/// this clock, and the server keeps no time that is further ahead (`SALE_TIME_NOT_KEPT`).
+pub const CLOCK_WRONG_SECS: i64 = 10 * 60;
 pub const BANNER_AFTER_SECS: i64 = 24 * 3600;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1106,6 +1113,7 @@ impl Till {
         let since_unix = oc.last_sync_unix.unwrap_or(oc.install_unix);
         let secs = oc.secs_without_contact(now);
         let days = secs / 86_400;
+        let ahead = oc.secs_ahead(now);
         let w = self.store.waiting();
         let net = self.net.as_ref();
         let signed_out = net.is_some_and(|n| n.linked && n.phase.needs_sign_in());
@@ -1123,6 +1131,11 @@ impl Till {
             Banner::SignedOut
         } else if self.store.gst_waits() {
             Banner::GstWaits // before the refusals: it is why there may be some
+        } else if ahead.abs() > CLOCK_WRONG_SECS && secs < BANNER_AFTER_SECS {
+            // Below what is told nowhere else and stays without a contact (signed out, a day without one: the days
+            // run to a stop). Above the refusals, which it may be the reason of, and a missing backup: the top bar
+            // shows both in red all the time, but not the clock.
+            Banner::ClockWrong
         } else if w.refused > 0 {
             Banner::Refused
         } else if sending && w.bills > 0 {
@@ -1138,7 +1151,7 @@ impl Till {
         } else {
             Banner::None
         };
-        OfflineView { banner, days, plan_days: oc.plan_days, since: Stamp::from_unix(since_unix, self.clock.offset_minutes()) }
+        OfflineView { banner, days, plan_days: oc.plan_days, since: Stamp::from_unix(since_unix, self.clock.offset_minutes()), ahead }
     }
 
     /// Why a new bill cannot be saved right now, if it cannot (offline too long, clock).
@@ -4973,6 +4986,137 @@ mod tests {
         assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
         drop((t, link));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server's time at the last contact says how wrong this PC's clock is, ahead too: a bill made then has the
+    /// wrong date, and the server books it so. The strip says it. Nothing is stopped.
+    #[test]
+    fn a_clock_that_is_wrong_is_said_ahead_or_behind() {
+        const MIN: i64 = 60;
+        const HOUR: i64 = 3_600;
+        const DAY: i64 = 86_400;
+        const SAID: i32 = 13;
+        let dir = std::env::temp_dir().join(format!("till-clock-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        let src = crate::synccheck::key_source(&dir);
+        let clock = Rc::new(FixedClock::at(Stamp::from_unix(real, 330)));
+        let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real).unwrap()), clock.clone(), INR, GST);
+        let mut link = crate::secure::open_till_store(&dir, &src, real).unwrap();
+        t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+        let p = t.store.search_products("sugar", 1).0.remove(0);
+        let sell = |t: &mut Till| {
+            let line = Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+            let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+            let total = bill.totals().total;
+            t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
+        };
+        let banner = |t: &Till| t.offline_view().banner as i32;
+        clock.set(Stamp::from_unix(real + 3 * DAY, 330));
+        assert_eq!(banner(&t), Banner::Offline24 as i32, "no contact yet: nobody knows");
+        // `off`: how far this PC is ahead of the server
+        for off in [0, 9 * MIN, -9 * MIN, 11 * MIN, -11 * MIN, 3 * HOUR, -3 * HOUR, 20 * DAY, -20 * DAY, 400 * DAY] {
+            let says = if off.abs() > 10 * MIN { SAID } else { 0 };
+            real += 900 * DAY;
+            // sold before the contact: a clock that ran ahead then leaves nothing behind
+            clock.set(Stamp::from_unix(real + off, 330));
+            sell(&mut t);
+            link.server_time_is(real, real + off).unwrap();
+            assert_eq!((banner(&t), t.bill_stop()), (says, None), "{off} s ahead");
+            clock.set(Stamp::from_unix(real + off + 5 * MIN, 330));
+            sell(&mut t);
+            assert_eq!((banner(&t), t.bill_stop()), (says, None), "{off} s ahead, a bill later");
+            // put right, and the server is heard: gone at once
+            clock.set(Stamp::from_unix(real + 10 * MIN, 330));
+            link.server_time_is(real + 10 * MIN, real + 10 * MIN).unwrap();
+            assert_eq!(banner(&t), 0, "{off} s ahead, put right");
+        }
+        // put right without the internet, before a bill was made
+        for off in [3 * HOUR, -3 * HOUR, 20 * DAY] {
+            real += 900 * DAY;
+            clock.set(Stamp::from_unix(real + off, 330));
+            link.server_time_is(real, real + off).unwrap();
+            assert_eq!(banner(&t), SAID, "{off} s ahead");
+            link.clock_says(real + MIN).unwrap();
+            clock.set(Stamp::from_unix(real + MIN, 330));
+            assert_eq!(banner(&t), 0, "{off} s ahead, put right offline");
+        }
+        drop((t, link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only one line shows. The clock's stands below what it would hide for good (nothing else tells the cashier of
+    /// it, and without a contact it does not go), and above what the top bar shows anyway or passes by itself.
+    #[test]
+    fn a_wrong_clock_hides_no_line_that_is_told_nowhere_else() {
+        const MIN: i64 = 60;
+        const HOUR: i64 = 3_600;
+        let dir = std::env::temp_dir().join(format!("till-clock-order-{}", std::process::id()));
+        let src = crate::synccheck::key_source(&dir);
+        let real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        let net = |online, phase| NetView { online, ready: true, linked: true, phase, ..Default::default() };
+        use crate::sync::Phase::{Linked, SignedOut};
+        // what is on besides the clock, and the line that shows then
+        let pairs = [
+            ("nothing", Banner::None, Banner::ClockWrong),
+            ("signed out", Banner::SignedOut, Banner::SignedOut),
+            ("gst waits", Banner::GstWaits, Banner::GstWaits),
+            ("no contact for a day", Banner::Offline24, Banner::Offline24),
+            ("no contact for 29 days", Banner::Offline24, Banner::Offline24),
+            ("refused", Banner::Refused, Banner::ClockWrong),
+            ("sending", Banner::Sending, Banner::ClockWrong),
+            ("checking", Banner::Checking, Banner::ClockWrong),
+            ("offline", Banner::Offline, Banner::ClockWrong),
+            ("no backup", Banner::Backup, Banner::ClockWrong),
+        ];
+        for (what, alone, both) in pairs {
+            for off in [0, 11 * MIN, -11 * MIN, 3 * HOUR, -3 * HOUR] {
+                let _ = std::fs::remove_dir_all(&dir);
+                let clock = Rc::new(FixedClock::at(Stamp::from_unix(real + off, 330)));
+                let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real + off).unwrap()), clock.clone(), INR, GST);
+                let mut link = crate::secure::open_till_store(&dir, &src, real + off).unwrap();
+                link.server_time_is(real, real + off).unwrap();
+                t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+                // a bill after the contact: from here on the clock counts as wrong until the next one
+                clock.set(Stamp::from_unix(real + off + MIN, 330));
+                let p = t.store.search_products("sugar", 1).0.remove(0);
+                let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+                let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+                let total = bill.totals().total;
+                t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
+                t.set_net(net(true, Linked));
+                let state = |s: &str| link.conn().execute("UPDATE outbox SET state = ?1, code = 'X' WHERE kind = 'sale'", [s]).unwrap();
+                match what {
+                    "signed out" => t.set_net(net(false, SignedOut)),
+                    "gst waits" => link.set_setting(crate::store::GST_WAITS, "1").unwrap(),
+                    "no contact for a day" => clock.set(Stamp::from_unix(real + off + 24 * HOUR, 330)),
+                    "no contact for 29 days" => clock.set(Stamp::from_unix(real + off + 29 * 24 * HOUR, 330)),
+                    "refused" => assert_eq!(state("refused"), 1),
+                    "checking" => assert_eq!(state("unconfirmed"), 1),
+                    "sending" => t.set_net(NetView { sending: Some((0, 1)), ..net(true, Linked) }),
+                    "offline" => t.set_net(net(false, Linked)),
+                    "no backup" => t.set_backup(crate::backups::BackupView { alarm: true, ..Default::default() }),
+                    _ => {}
+                }
+                let v = t.offline_view();
+                assert_eq!((v.banner, t.bill_stop()), (if off == 0 { alone } else { both }, None), "{what}, {off} s ahead");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 70 years are more seconds than the window's number holds: ahead stays ahead.
+    #[test]
+    fn a_clock_off_by_a_lifetime_is_said_the_right_way_round() {
+        let now = crate::drive::sample_clock().now().unix;
+        for ahead in [70 * 365 * 86_400, -70 * 365 * 86_400] {
+            let mut s = MemoryStore::sample();
+            for (k, v) in [("last_sync_unix", now - ahead), ("server_offset_secs", -ahead), ("clock_high_water_unix", now)] {
+                s.set_setting(k, &v.to_string()).unwrap();
+            }
+            let d = crate::drive::start(Box::new(s), crate::drive::sample_clock());
+            assert_eq!((d.s().get_banner(), i64::from(d.s().get_banner_ahead()).signum()), (13, ahead.signum()), "{ahead}");
+        }
     }
 
     #[test]

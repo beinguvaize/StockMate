@@ -58,6 +58,51 @@ describe('the check on a saved return', () => {
     expect(await shadowReturn(DEMO_TENANT_ID, SALE, BACK, 'EXCLUSIVE', { ...deps(), loadCore: () => Promise.reject(new Error('no wasm')) })).toEqual({ status: 'failed' });
   });
 
+  describe('the figure the form showed', () => {
+    const run = async (sale, back, taxMode, told) => {
+      __resetShadowForTests();
+      const storage = memoryStorage({ [FLAG_KEY]: '1' });
+      const r = await shadowReturn(DEMO_TENANT_ID, sale, back, taxMode, { storage, loadCore, ...told });
+      return { r, counted: shadowStats(storage).where.return };
+    };
+    // 0.125 kg at 45.50 with 5% on top: 5.69 + 0.28 a time, and 11.94 was paid for both.
+    const TWICE = { gst_after_discount: true, discount: 0, items: [{ productId: 'prod-a', quantity: 0.25, rate: 45.5, taxRate: 5 }] };
+    const ONE = [{ id: 'prod-a', quantity: 0.125, rate: 45.5, taxRate: 5 }];
+    const before = (back, returned) => ({ way: 'EXCLUSIVE', paid: 11.94, back: new Map(back), returned });
+
+    it('the last return of a bill closes on what was paid: not compared, and counted under its own name', async () => {
+      const { r, counted } = await run(TWICE, ONE, 'EXCLUSIVE', { known: before([['prod-a', 0.125]], 5.97) });
+      expect(r).toEqual({ status: 'skipped', reason: 'closes-the-bill' });
+      expect(counted).toMatchObject({ compared: 0, same: 0, skipped: { 'closes-the-bill': 1 } });
+      // The whole bill in one go closes it too.
+      expect((await run(SALE, SALE.items.map((i) => ({ ...i, id: i.productId })), 'EXCLUSIVE', { known: { way: 'EXCLUSIVE', paid: 1, back: new Map(), returned: 0 } })).r.reason).toBe('closes-the-bill');
+    });
+
+    it('a part of it, or a bill whose payment is not known, is compared', async () => {
+      expect((await run(TWICE, ONE, 'EXCLUSIVE', { known: before([], 0), shown: 5.97 })).r).toMatchObject({ status: 'same', core: { total: 597, gst: 28 } });
+      const unread = { way: null, paid: null, unsure: 'failed', back: new Map([['prod-a', 0.125]]), returned: 0 };
+      expect((await run(TWICE, ONE, 'EXCLUSIVE', { known: unread, shown: 5.97 })).r.status).toBe('same');
+      expect((await run(TWICE, ONE, 'EXCLUSIVE', { known: null, shown: 5.97 })).r.status).toBe('same');
+    });
+
+    it('goes by the way the bill was made in, not the shop\'s setting today', async () => {
+      const known = { way: 'INCLUSIVE', paid: 900, back: new Map(), returned: 0 };
+      expect((await run(SALE, BACK, 'EXCLUSIVE', { known, shown: 225 })).r).toMatchObject({ status: 'same', core: { total: 22500, gst: 3432 } });
+    });
+
+    it('a discounted bill without GST keeps its own name, also when the shop charges GST today', async () => {
+      const old = { ...SALE, gst_after_discount: false };
+      const { r, counted } = await run(old, BACK, 'EXCLUSIVE', { known: { way: 'NONE', paid: 900, back: new Map(), returned: 0 } });
+      expect(r).toEqual({ status: 'skipped', reason: 'no-gst-discount' });
+      expect(counted.skipped).toEqual({ 'no-gst-discount': 1 });
+    });
+
+    it('the form showed something else than the rule gives: a difference, never "same"', async () => {
+      expect((await run(SALE, BACK, 'EXCLUSIVE', { shown: 265.5 })).r.status).toBe('same');
+      expect((await run(SALE, BACK, 'EXCLUSIVE', { shown: 270 })).r).toMatchObject({ status: 'different', cls: 'unexplained', web: { total: 27000 }, core: { total: 26550 } });
+    });
+  });
+
   it('skips only what the core cannot take exactly', () => {
     expect(toCoreReturn(SALE, [], 'EXCLUSIVE')).toEqual({ skip: 'empty' });
     expect(toCoreReturn(SALE, [{ ...BACK[0], quantity: 0.0000005 }], 'EXCLUSIVE')).toEqual({ skip: 'quantity' });
