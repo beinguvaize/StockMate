@@ -13,7 +13,7 @@ import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
-import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment } from '../lib/clientPaymentCheck';
+import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment, amountsTried, RECORD_AGAIN } from '../lib/clientPaymentCheck';
 import { keepSending } from '../lib/unsurePayments';
 
 const EMPTY = Object.freeze([]);
@@ -536,7 +536,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         return { success: true, queued: true };
       }
       const payId = prior?.id || newId;
-      const sent = { id: payId, amount: Number(amount), method: paymentMethod, date };
+      const earlier = amountsTried(prior);
+      const sent = { id: payId, amount: Number(amount), method: paymentMethod, date, tried: earlier };
       // Known to every tab from before it leaves until the server has answered.
       const refused = keepSending(tenantId, clientId, sent);
       try {
@@ -566,15 +567,18 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         // Then everyone else's, not waited for: another device may have taken
         // money from another client since this list was read.
         fetchPeopleData();
-        if (answer?.duplicate) {
+        const saved = answer?.duplicate ? Number(answer.payment_row_amount) || 0 : null;
+        // The browser itself may send a call twice when the connection is cut. The amount on
+        // the server is this one and no earlier try had it: it is this payment, recorded.
+        const thisOne = saved === Number(amount) && !earlier.includes(saved);
+        if (answer?.duplicate && !thisOne) {
           // The earlier try had saved after all; this one wrote nothing.
-          const saved = Number(answer.payment_row_amount) || 0;
-          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true };
+          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true, repeatOf: prior ? saved : null };
           return {
             success: false, duplicate: true,
             error: saved
-              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. Look at the balance, then record it if it is still needed.`
-              : 'The earlier payment was saved and has been deleted since, so this one was not recorded. Look at the balance, then record it if it is still needed.',
+              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. ${RECORD_AGAIN}`
+              : 'The earlier payment was saved and has been deleted since, so this one was not recorded. If it is still needed, record it again now.',
           };
         }
         // clients.outstanding_balance is recomputed by DB triggers, never here.

@@ -14,7 +14,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { sameIdOutcome } from '../../lib/sameIdResend';
-import { checkPayment, checkedText, unsurePayment } from '../../lib/clientPaymentCheck';
+import { checkPayment, checkedText, repeatText, unsurePayment } from '../../lib/clientPaymentCheck';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
@@ -130,6 +130,7 @@ const CreateDocument = () => {
   // A save that may have gone through: Save stays held for this form even
   // after the toast is closed (a second press could make a second document).
   const [unsure, setUnsure] = useState(false);
+  const [goOn, setGoOn] = useState(null);   // the check failed: save all the same, after a question
   // The id the last save tried, kept until it is known to be saved, so a
   // second press sends the SAME id and "Check if it saved" can look for it.
   const triedId = useRef(null);
@@ -138,6 +139,7 @@ const CreateDocument = () => {
   const forgetTry = () => {
     triedId.current = null;
     setUnsure(false);
+    setGoOn(null);
     setFailure(null);
     setCheckNote('');
   };
@@ -390,6 +392,7 @@ const CreateDocument = () => {
         // The error itself, with its status: a bare 504 may have saved.
         if (r?.cause) return fail(r.cause);
         if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
+        if (r.repeatOf) { setSaving(false); setPayAmount(''); return setCheckNote(repeatText(r.repeatOf)); }
         addNotification(r.queued
           ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
           : paymentInSavedText(payAmount, open[0].id, r.answer, inr), 'success');
@@ -409,16 +412,18 @@ const CreateDocument = () => {
   // The hold is about one client's payment: another party is not held by it,
   // and one left in doubt on any screen is held here from the start.
   const holdForPayment = useCallback(
-    () => setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)), [party, currentTenantId]);
+    () => { setGoOn(null); setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)); }, [party, currentTenantId]);
   useEffect(() => { if (cfg.save === 'payment') holdForPayment(); }, [cfg.save, holdForPayment]);
 
   const checkSaved = async () => {
     if (!canCheck || checking) return;
     setChecking(true);
+    setGoOn(null);
     try {
       if (checksPayment) {
         const result = await checkPayment(supabase, currentTenantId, party.id);
         if (result.state === 'failed') {
+          setGoOn(() => result.goOn);
           return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
         }
         if (result.state !== 'missing') {
@@ -447,6 +452,13 @@ const CreateDocument = () => {
     } finally {
       setChecking(false);
     }
+  };
+
+  const goOnUnchecked = () => {
+    const result = goOn((words) => window.confirm(words));
+    if (!result) return;
+    setGoOn(null); setFailure(null); setCheckNote(checkedText(result));
+    holdForPayment();
   };
 
   // ?client=<id>: the party filled in, when the page was opened for one client
@@ -513,6 +525,9 @@ const CreateDocument = () => {
               <button type="button" disabled={checking} onClick={checkSaved} className="font-semibold underline underline-offset-2">
                 {checking ? 'Checking…' : 'Check if it saved'}
               </button>
+            )}
+            {checksPayment && goOn && !checking && (
+              <button type="button" onClick={goOnUnchecked} className="font-semibold underline underline-offset-2">Go on without the check</button>
             )}
             {LIST_FOR_SAVE[cfg.save] ? (
               <button type="button" onClick={() => navigate(LIST_FOR_SAVE[cfg.save][0])} className="font-semibold underline underline-offset-2">Open {LIST_FOR_SAVE[cfg.save][1]}</button>
