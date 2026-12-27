@@ -24,7 +24,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
-import { noticeOf } from '../../lib/billPaymentNotes';
+import { beingRead, noticeOf } from '../../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
@@ -240,6 +240,12 @@ const PurchasesPage = () => {
       if (now.length) openPay(now); else setPayTarget(null);
     },
   });
+  // A payment of Edit bill or "Paid now" failed on this line. Without an answer the words say that the bill is
+  // being read again: they go once it is read, or that payment is settled.
+  const sayPayFailed = (f, line, sentAs) => {
+    const shown = addNotification(f.text, 'error', 0);
+    if (f.maySaved && sentAs) noticeOf(currentTenantId, { about: beingRead(line), ids: [sentAs], takeAway: () => removeNotification(shown) });
+  };
   const payHeld = !!payTarget && isHeld(payTarget.lines);
   // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.
   const { ask: askWhole } = useSupplierPayCheck({
@@ -440,16 +446,21 @@ const PurchasesPage = () => {
       if (!recorded) {
         addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
       } else {
+        let last = null;   // the payment sent last: the one that failed, if one did
         const rest = await payRest(slices, {
           payloads: wholeBill, ids: restPayIds.current, client: supabase,
-          pay: (p) => payLine({ supplierId: header.supplier_id, method: 'CASH', date: header.date, ...p }),
+          pay: async (p) => {
+            const res = await payLine({ supplierId: header.supplier_id, method: 'CASH', date: header.date, ...p });
+            last = { line: p.purchaseId, sentAs: res.sentAs };
+            return res;
+          },
         });
         paid = rest.paid;
         if (rest.error) {
           const done = Math.round(paid.reduce((t, x) => t + x.amount, 0) * 100) / 100;
           console.error('[purchase] the rest of "Paid now" failed after', done, rest.error);
           const f = billPaymentFailure(rest.error, { done, amount });
-          addNotification(f.text, 'error', 0);
+          sayPayFailed(f, last?.line, last?.sentAs);
         }
         checkPaid();   // also when it ended well: a payment found by looking it up is not on the list
       }
@@ -873,7 +884,7 @@ const PurchasesPage = () => {
               const slices = billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
-                const { error: payErr } = await payLine({
+                const { error: payErr, sentAs } = await payLine({
                   by: paying.by, supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
                   method: 'CASH', date: payload.date,
                 });
@@ -882,7 +893,7 @@ const PurchasesPage = () => {
                   // is saved, and checkPaid reads it again.
                   console.error('[purchases] bill edit payment failed after', done, payErr);
                   const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
-                  addNotification(f.text, 'error', 0);
+                  sayPayFailed(f, sl.purchaseId, sentAs);
                   closeEdit();
                   checkPaid();
                   return;
