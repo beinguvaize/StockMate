@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { getRecords } from '../../../lib/offline/cache';
 import { normalizeNumericRow } from '../../../lib/numeric';
@@ -34,9 +34,12 @@ export async function findHandedClient(id, tenantId) {
     console.warn('[sales] the device copy of the clients could not be read:', err?.message || err);
   }
   if (!online()) return { why: 'offline' };
+  // Given up on, the read is ended too: one left running without an answer would be
+  // joined by every later try for the same client (lib/requestShare).
+  const read = new AbortController();
   try {
     const { data, error } = withStatus(await withTimeLimit(
-      supabase.from('clients').select('*').eq('tenant_id', tenantId).eq('id', id).is('deleted_at', null).maybeSingle(),
+      supabase.from('clients').select('*').eq('tenant_id', tenantId).eq('id', id).is('deleted_at', null).abortSignal(read.signal).maybeSingle(),
       READ_LIMIT_MS,
     ));
     if (error) throw error;
@@ -44,6 +47,8 @@ export async function findHandedClient(id, tenantId) {
   } catch (err) {
     console.error('[sales] the client of the estimate or order could not be read:', err);
     return { why: 'unread' };
+  } finally {
+    read.abort();
   }
 }
 
@@ -80,11 +85,15 @@ export function useHandedClient(clientId, { clients, tenantId, opening }) {
   useEffect(() => { markUnsaved('pos-handed-client', waiting); }, [waiting]);
   useEffect(() => () => markUnsaved('pos-handed-client', false), []);
 
+  // The same array until one of them changes: the bill fills in the delivery address
+  // again whenever its clients change, also one the cashier has cleared.
+  const all = useMemo(() => (own && !listed ? [...(clients || []), own] : clients), [clients, own, listed]);
+
   return {
     waiting,
     why,
     clientId: client && !walkIn ? clientId : null,
-    clients: own && !listed ? [...(clients || []), own] : clients,
+    clients: all,
     retry: () => { setWhy(null); setTurn((n) => n + 1); },
     openWalkIn: () => setWalkIn(true),
   };

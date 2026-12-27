@@ -16,7 +16,7 @@ const from = vi.hoisted(() => (table) => {
     shop.reads.push(q.where);
     return shop.server();
   };
-  for (const m of ['select', 'order', 'limit', 'range', 'in', 'or', 'gt', 'gte', 'lt', 'lte', 'neq', 'not']) q[m] = () => q;
+  for (const m of ['select', 'order', 'limit', 'range', 'in', 'or', 'gt', 'gte', 'lt', 'lte', 'neq', 'not', 'abortSignal']) q[m] = () => q;
   for (const m of ['eq', 'is']) q[m] = (k, v) => { q.where[k] = v; return q; };
   q.maybeSingle = answer; q.then = (ok, no) => answer().then(ok, no);
   return q;
@@ -196,5 +196,15 @@ describe('the client is not on the list when the bill would open', () => {
     expect(register()).toBe(true);
     expect((await sell()).clientId).toBe('C1');
     expect(shop.reads).toEqual([]);
+  });
+  it('a delivery address the cashier cleared stays cleared when the page is drawn again', async () => {
+    shop.server = async () => ({ data: { ...LIST[0], address: '12 Beach Road' }, error: null });
+    await open(EST); await wait();
+    await key('F10'); await wait(); await press('Delivery');
+    const address = () => walk(dom.container, (n) => props(n)?.value !== undefined && /address/i.test(`${props(n).placeholder} ${props(n)['aria-label']} ${props(n).id}`))[0];
+    expect(props(address()).value).toBe('12 Beach Road');
+    await act(async () => { props(address()).onChange({ target: { value: '' } }); }); await wait();
+    await draw(); await wait();
+    expect(props(address()).value).toBe('');
   });
 });
