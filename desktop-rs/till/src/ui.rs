@@ -761,6 +761,11 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_off(f(off));
             s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
+            s.set_r_stopped(t.r_stopped().is_some());
+            let holder = t.r_holder();
+            s.set_r_holder_other(holder.is_some());
+            s.set_r_holder_none(holder == Some(None));
+            s.set_r_holder(holder.flatten().unwrap_or_default().into());
             s.set_r_not_checked(t.r_not_checked());
             s.set_r_warned(t.r_warned);
             s.set_r_checked(t.r_checked());
