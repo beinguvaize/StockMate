@@ -71,6 +71,8 @@ const LIST_FOR_SAVE = {
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
 };
 
+const SALE_NOT_READ_BACK = 'This computer may have stored it, but could not read it back, and there is no internet connection.';
+
 // A sale that failed after the page was left. The till's own words (saleFailureMessage) speak of
 // the bill on its screen and its Complete button, and neither is there any more.
 const saleLeftWords = (plain) => (!plain ? undefined
@@ -285,8 +287,14 @@ const CreateDocument = () => {
         if (res?.error) {
           const plain = saleFailureMessage(res);
           const left = saleLeftWords(plain);
-          if (res.unconfirmed) return fail(plain || res.error, { maySaved: true, left });
-          return fail(plain || res.error, { left });
+          // Written to this computer's queue, and only the check of it failed: it may be sent later.
+          if (res.error?.reason === 'not-read-back') return fail(SALE_NOT_READ_BACK, { maySaved: true });
+          // The till's words, with this page's own button.
+          const said = plain?.replace(/(press|pressing) Complete again/, `$1 "Save ${cfg.label.toLowerCase()}" again`);
+          // Stored nowhere: certain. With its code, or the words alone read as "may have saved" while offline.
+          if (plain === SALE_NOT_SAVED_OFFLINE) return fail(Object.assign(new Error(said), { code: 'LOCAL_WRITE_FAILED' }), { left });
+          if (res.unconfirmed) return fail(said || res.error, { maySaved: true, left });
+          return fail(said || res.error, { left });
         }
         shadowDoc('sales-invoice');
         // No ledger write here: post_sale_to_ledger posted the paid amount

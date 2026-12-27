@@ -249,7 +249,7 @@ describe('Duplicate as a new purchase', () => {
 
     it('it is not on the server: that is said, and nothing is written', async () => {
       server.lose = ['before']; await save(); await close();
-      expect(server.said.at(-1)).toMatch(/^The duplicate you closed was not found on the server/);
+      expect(server.said.at(-1)).toBe('The duplicate you closed is not on the server yet. It may still arrive: look at the Purchases list again in a minute before you enter it again.');
       expect(server.updates).toEqual([]);
       expect(server.calls).toHaveLength(1);
     });
