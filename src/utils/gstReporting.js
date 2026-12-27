@@ -679,10 +679,24 @@ const normInv = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').replace
 // A books invoice marked `notRecorded` (no tax saved on the bill) cannot be
 // compared: it gets its own status and is kept out of the ITC-at-risk figure.
 export const reconcile2BInvoices = (books = [], twoB = []) => {
-  const key = (g, i) => `${String(g).toUpperCase()}|${normInv(i)}`;
-  const bMap = {}, tMap = {};
-  books.forEach((b) => { bMap[key(b.gstin, b.inum)] = b; });
-  twoB.forEach((t) => { tMap[key(t.gstin, t.inum)] = t; });
+  // Two entries under one key are one invoice, written in two ways ("inv 7", "INV 7"):
+  // added up, never one in place of the other. Without a number: a row of its own.
+  const collect = (list, side) => {
+    const map = {};
+    list.forEach((x, n) => {
+      const no = normInv(x.inum);
+      const key = `${String(x.gstin).toUpperCase()}|${no || `__NO_NUMBER_${side}_${n}`}`;
+      const had = map[key];
+      map[key] = had ? {
+        ...had,
+        taxable: (had.taxable || 0) + (x.taxable || 0),
+        itc: (had.itc || 0) + (x.itc || 0),
+        notRecorded: had.notRecorded || x.notRecorded,
+      } : x;
+    });
+    return map;
+  };
+  const bMap = collect(books, 'BOOKS'), tMap = collect(twoB, '2B');
 
   const keys = new Set([...Object.keys(bMap), ...Object.keys(tMap)]);
   const rows = [];
