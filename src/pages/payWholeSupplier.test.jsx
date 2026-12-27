@@ -830,9 +830,13 @@ describe.each(['ledger', 'list'])('unpaid bills that wait in the queue, on the %
       expect(due()).toBe(before + 40); expect(note()).not.toMatch(/unpaid bill of/);
     });
   });
-  it('two waiting bills with their own numbers: two, not one', async () => {
+  it('two entered together, each with its number: one bill here as on the Purchases list, since the server makes one of them; on another day it is a second one', async () => {
+    const { groupPurchasesIntoBills } = await import('../lib/bills'); const { waitingPurchases } = await import('../lib/waitingPurchases');
+    const onList = async () => groupPurchasesIntoBills(await waitingPurchases('t1')).length;
     await op('W1', { p_bill_no: 'INV 1' }); await op('W2', { p_bill_no: 'INV 2', p_total_amount: 60.5 }); await show(where);
-    expect(note()).toContain('2 unpaid bills of Supplier (₹100.50) are still waiting');
+    expect(note()).toContain('1 unpaid bill of Supplier (₹100.50) is still waiting'); expect(await onList()).toBe(1); await leave();
+    await op('W4', { p_bill_no: 'INV 3', p_date: '2026-12-23' }); await show(where);
+    expect(note()).toContain('2 unpaid bills of Supplier (₹140.50) are still waiting'); expect(await onList()).toBe(2);
   });
   it('only a cash purchase waits: nothing is said', async () => {
     await op('W3', { p_payment_type: 'CASH' }); await show(where); expect(note()).not.toMatch(WAITS);
