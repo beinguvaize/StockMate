@@ -1536,7 +1536,34 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
         d.key(SK::Escape);
         d.key(SK::F9);
     }
-    d.key(SK::Escape);
+    // no internet: nobody can say whether it is still this customer's bill; then the answer comes
+    d.typ("1");
+    d.key(SK::Return);
+    let was = {
+        let mut t = d.h.till.borrow_mut();
+        let was = t.net.clone();
+        t.set_net(NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+        // no sender runs here: the bill is taken as sent
+        t.r_bill.as_mut().expect("bill").send = crate::store::SendState::Sent;
+        was
+    };
+    d.ctrl("a");
+    d.key(SK::Return);
+    assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, true));
+    d.shot(dir, "19z-return-confirm-customer-not-checked");
+    {
+        let mut t = d.h.till.borrow_mut();
+        let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+        t.ask_again();
+        t.set_net(NetView { phase: crate::sync::Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..Default::default() });
+    }
+    d.h.after();
+    assert_eq!((d.s().get_dialog(), d.s().get_r_checked()), (12, true));
+    d.shot(dir, "19z2-return-confirm-customer-checked");
+    d.h.till.borrow_mut().net = was;
+    for _ in 0..3 {
+        d.key(SK::Escape);
+    }
 }
 
 /// The receipt of a saved bill, looked at from the list (F9, Space): paid in cash, GST on top
