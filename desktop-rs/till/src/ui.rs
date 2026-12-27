@@ -98,7 +98,8 @@ const NAME_CHARS: usize = 80;
 fn short_list(back: &[(&str, i64)]) -> (String, usize) {
     let mut said = String::new();
     for (i, (name, qty)) in back.iter().enumerate() {
-        let short = if name.chars().count() > NAME_CHARS { name.chars().take(NAME_CHARS - 1).chain(['…']).collect() } else { name.to_string() };
+        let name = one_line(name);
+        let short = if name.chars().count() > NAME_CHARS { name.chars().take(NAME_CHARS - 1).chain(['…']).collect() } else { name };
         let one = format!("{} × {}", breakable(&short), format_qty(*qty));
         if i > 0 && said.chars().count() + one.chars().count() > LIST_CHARS {
             return (said, back.len() - i);
@@ -111,10 +112,20 @@ fn short_list(back: &[(&str, i64)]) -> (String, usize) {
     (said, 0)
 }
 
+/// A name typed or copied with line breaks in it, in one line.
+fn one_line(name: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !name.contains(breaks) {
+        return name.to_string();
+    }
+    name.split(breaks).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// A line breaks between words only: a longer word than this gets places to break that are not seen (U+200B).
 const WORD_CHARS: usize = 24;
 
 fn breakable(name: &str) -> String {
+    let name = one_line(name);
     // the Indian scripts lie in blocks of 128 with their letters in the same places: a sign stays with its letter,
     // and a letter that is joined to the one before it stays there
     let indian = |c: char| (0x0900..0x0d80).contains(&(c as u32)).then_some(c as u32 & 0x7f);
@@ -1558,6 +1569,13 @@ mod tests {
                 assert!(said.matches(" × 1").count() > 0 && said.chars().count() <= LIST_CHARS + 2, "{name} {n}: {said}");
             }
         }
+    }
+
+    #[test]
+    fn a_name_with_line_breaks_stays_in_its_line() {
+        assert_eq!(short_list(&[("Tea\n250 g", 1_000), ("Oil\r\n\n1 l\n", 2_000)]), ("Tea 250 g × 1, Oil 1 l × 2".into(), 0));
+        assert_eq!(breakable("Anil\nStores\u{2028}Chalai\u{85}Bazaar\tEast\u{b}Fort"), "Anil Stores Chalai Bazaar East Fort");
+        assert_eq!(breakable("Two  spaces "), "Two  spaces ", "what is no line break stays");
     }
 
     #[test]
