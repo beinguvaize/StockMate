@@ -85,6 +85,7 @@ export default function useReturnRefunds({
     readReturnBill({ tenantId, saleId }).then((bill) => { if (alive) setKnown({ saleId, bill }); });
     return () => { alive = false; setKnown(null); };
   }, [tenantId, saleId]);
+  const knownBill = !saleId ? null : known?.saleId === saleId ? known.bill : ASKING;
   const retKey = (salesReturns || []).map((r) => r.id).join(',');
   useEffect(() => { loadRefunds(); }, [loadRefunds, retKey]);
 
@@ -136,7 +137,7 @@ export default function useReturnRefunds({
     setLoading(true); setFailure(null);
     // Rust core second opinion on the refund (lib/rustcore/returnShadow): the demo
     // shop with its browser switch only; not waited for, changes and shows nothing.
-    runReturnCheck(tenantId, returnSale, payload.items, business?.tax_mode);
+    runReturnCheck(tenantId, returnSale, payload.items, business?.tax_mode, { known: knownBill, shown: payload.total_amount });
     const out = await session.submit((id) => processSalesReturn({ ...payload, id }), refundFailure);
     setLoading(false);
     if (out.kind === 'done') { await finished(payload, out.id); return; }
@@ -144,7 +145,7 @@ export default function useReturnRefunds({
       console.error('[returns] process return failed:', out.error);
       setFailure(out.error); // the form stays open with the same id
     }
-  }, [session, processSalesReturn, finished, tenantId, returnSale, business]);
+  }, [session, processSalesReturn, finished, tenantId, returnSale, business, knownBill]);
 
   // After an unconfirmed save: is the return there?
   const reread = useCallback(async () => {
@@ -212,7 +213,7 @@ export default function useReturnRefunds({
 
   const formProps = {
     readLimit, canRefund, online, owingOn, clientBalance: knownBalance(client), failure,
-    onReread: reread, cur, known: !saleId ? null : known?.saleId === saleId ? known.bill : ASKING,
+    onReread: reread, cur, known: knownBill,
   };
 
   const overlays = (
