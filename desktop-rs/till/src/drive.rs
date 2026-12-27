@@ -1780,6 +1780,24 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.key(SK::Return);
     d.shot(dir, "19j-fully-returned-refused");
     d.key(SK::Escape);
+    // weighed goods: the count of units is that of the slip
+    d.add("0.5*onion loose");
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    // the list keeps its place: up to the newest
+    d.key(SK::UpArrow);
+    d.key(SK::UpArrow);
+    d.key(SK::Return);
+    d.ctrl("a");
+    assert_eq!((d.s().get_r_items(), d.s().get_r_units().as_str()), (2, "2.5"));
+    d.shot(dir, "19x-return-weighed");
+    d.key(SK::Return);
+    assert_eq!(d.s().get_dialog(), 12);
+    d.shot(dir, "19y-return-weighed-confirm");
+    d.key(SK::Escape);
+    d.key(SK::Escape);
 }
 
 /// The payment panel (F10) in the approved mockup's states (payment-rework option E):

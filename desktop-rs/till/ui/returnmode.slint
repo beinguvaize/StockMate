@@ -33,12 +33,12 @@ global RetWords {
     public pure function holder() -> string {
         return S.r-holder-none ? @tr("No customer") : S.r-holder == "" ? @tr("Another customer") : S.r-holder;
     }
-    public pure function units(n: int) -> string {
-        return n == 1 ? @tr("1 unit") : @tr("{} units", n);
+    public pure function units(n: string) -> string {
+        return n == "1" ? @tr("1 unit") : @tr("{} units", n);
     }
     // "2 items (4 units)", the units only when they are not as many
     public pure function stock() -> string {
-        return S.r-items == S.r-units ? items(S.r-items) : items(S.r-items) + " (" + units(S.r-units) + ")";
+        return "\{S.r-items}" == S.r-units ? items(S.r-items) : items(S.r-items) + " (" + units(S.r-units) + ")";
     }
     public pure function items(n: int) -> string {
         return n == 1 ? @tr("1 item") : @tr("{} items", n);
