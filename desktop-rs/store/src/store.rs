@@ -313,6 +313,11 @@ pub struct Elsewhere {
     /// A bill without a customer here has one there: the server puts the refund on that account, so cash
     /// from the drawer would be the same money a second time.
     pub named: bool,
+    /// A bill of a customer here has another one there, or none: the server puts the refund on that account.
+    pub other_customer: bool,
+    /// Who the bill belongs to there, when that is not as here: None = nobody, empty = a customer whose name is
+    /// not on this PC.
+    pub holder: Option<String>,
     /// The server said all of this: the bill itself, its lines and what came back. False: some of it is not
     /// known (no internet, no answer in time).
     pub checked: bool,
@@ -321,7 +326,7 @@ pub struct Elsewhere {
 impl Elsewhere {
     /// The server has another bill than this PC: nothing is paid for it here, whatever else is known.
     pub fn other_bill(&self) -> bool {
-        self.voided || self.edited || self.named
+        self.voided || self.edited || self.named || self.other_customer
     }
 }
 
@@ -1259,9 +1264,22 @@ impl SqlStore {
         own.is_ok_and(|(t, d)| (t * 10_000, d * 10_000) != (total, discount))
     }
 
-    /// Was this bill made here without a customer? A bill that this PC does not have: no.
-    pub fn walk_in(&self, bill_id: &str) -> bool {
-        self.conn.query_row("SELECT customer_id IS NULL FROM bills WHERE id = ?1", [bill_id], |r| r.get(0)).unwrap_or(false)
+    /// The name of a customer of this PC, by the id that the server knows them by.
+    pub fn name_of(&self, uid: &str) -> Option<String> {
+        self.conn.query_row("SELECT name FROM customers WHERE uid = ?1", [uid], |r| r.get(0)).ok()
+    }
+
+    /// The customer that the server has on this bill (None: nobody), against the one of this PC. The first is
+    /// `Elsewhere::named`, the second `Elsewhere::other_customer`. A bill that this PC does not have: neither.
+    pub fn customer_there(&self, bill_id: &str, there: Option<&str>) -> (bool, bool) {
+        let own = self.conn.query_row("SELECT b.customer_id IS NULL, c.uid FROM bills b LEFT JOIN customers c ON c.id = b.customer_id WHERE b.id = ?1", [bill_id], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
+        });
+        match own {
+            Ok((true, _)) => (there.is_some(), false),
+            Ok((false, Some(uid))) => (false, !there.is_some_and(|t| t.eq_ignore_ascii_case(&uid))),
+            _ => (false, false),
+        }
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
