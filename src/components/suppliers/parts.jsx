@@ -86,6 +86,14 @@ export const GoneNote = ({ gone, cur }) => gone.map((g) => (
   </span>
 ));
 
+/** Unpaid bills still in this computer's queue (hooks/useWaitingPurchases). `figure`: what they are not in yet. */
+export const WaitingNote = ({ waiting, figure, cur }) => waiting.map((w) => (
+  <span key={w.key || w.name} className="block">
+    {w.count} unpaid {w.count === 1 ? 'bill' : 'bills'} of {w.name} ({money(w.due, cur)}) {w.count === 1 ? 'is' : 'are'} still waiting to be sent,
+    so {w.count === 1 ? 'it is' : 'they are'} not in {figure} yet. See {w.count === 1 ? 'it' : 'them'} in Purchases.
+  </span>
+));
+
 /** The supplier list or the bills could not be read, so nothing is claimed about them. */
 export const UncheckedNote = ({ what, onReadAgain }) => (
   <WarnBox>

@@ -646,3 +646,48 @@ it('a credit purchase that waits in the queue: on the Purchases list, and not in
     await leave(); await show('list'); expect(owed()).toBe(800);
   } finally { await outbox.clearOps(); outbox.setActiveOwner(null); }
 });
+
+describe.each(['ledger', 'list'])('unpaid bills that wait in the queue, on the %s', (where) => {
+  let outbox;
+  const op = (id, more) => outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: 40, p_payment_type: 'CREDIT', p_date: '2026-12-22', p_notes: null, p_paid_amount: null, ...more } });
+  const figure = where === 'ledger' ? 'Amount due' : 'You owe';
+  const note = () => (where === 'ledger' ? text() : renderToStaticMarkup(<Workspace {...S.list} />).replace(/<!-- -->|<[^>]*>/g, ''));
+  const WAITS = /still waiting to be sent/;
+  const due = () => (where === 'ledger' ? Number(/Amount due₹([\d,]+\.\d\d)/.exec(text())[1].replace(/,/g, '')) : owed());
+  let Workspace; let renderToStaticMarkup;
+  beforeEach(async () => {
+    S.local = true;
+    outbox = await import('../lib/offline/outbox'); outbox.setActiveOwner('t1');
+    ({ default: Workspace } = await vi.importActual('../components/suppliers/SupplierWorkspace')); ({ renderToStaticMarkup } = await import('react-dom/server'));
+  });
+  afterEach(async () => { await outbox.clearOps(); outbox.setActiveOwner(null); });
+
+  it('said in words, with what is due on them; the figure and what Pay offers stay the server\'s', async () => {
+    await show(where); const before = due(); expect(note()).not.toMatch(WAITS); await leave();
+    await op('W1'); await op('W2', { p_paid_amount: 15, p_date: '2026-12-23' }); await op('W3', { p_payment_type: 'CASH' }); await op('W4', { p_tenant_id: 't2' });
+    const waiting = JSON.stringify(await outbox.allOps());
+    await show(where);
+    expect(note()).toContain(`2 unpaid bills of Supplier (₹65.00) are still waiting to be sent, so they are not in ${figure} yet. See them in Purchases.`);
+    expect(due()).toBe(before);
+    await open(); expect(text()).toContain(`₹${before}`); await press(/^Cancel/);
+    expect(S.sent).toEqual([]); expect(JSON.stringify(await outbox.allOps())).toBe(waiting);
+  });
+  it('a bill line of it is nowhere to be paid', async () => {
+    await op('W1'); await show(where);
+    if (where === 'ledger') expect(find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))).toHaveLength(2);
+    else expect(S.list.decorated.map((b) => b.id)).not.toContain('W1');
+  });
+  it('sent meanwhile: the words go and the figure has it', async () => {
+    await op('W1'); await show(where); const before = due(); expect(note()).toMatch(WAITS);
+    S.bills.push({ ...S.bills[0], id: 'W1', bill_id: 'W1', bill_no: null, total_amount: 40, paid_amount: 0, date: '2026-12-22' });
+    await outbox.clearOps(); await readAgain();
+    expect(note()).not.toMatch(WAITS); expect(due()).toBe(before + 40);
+  });
+  it('only a cash purchase waits: nothing is said', async () => {
+    await op('W3', { p_payment_type: 'CASH' }); await show(where); expect(note()).not.toMatch(WAITS);
+  });
+  it('of another supplier: said on the list with that name, not on this ledger', async () => {
+    await op('W1', { p_supplier_id: 'sup2' }); await show(where);
+    if (where === 'ledger') expect(note()).not.toMatch(WAITS); else expect(note()).toContain('1 unpaid bill of Other (₹40.00) is still waiting');
+  });
+});
