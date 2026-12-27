@@ -311,6 +311,52 @@ describe('2B books from tax saved on the line (20261201)', () => {
   });
 });
 
+describe('GSTR-2B match: no bill is lost on the way', () => {
+  const G = '32AAAAA0000A1Z5';
+  const sup = [{ id: 'sK', name: 'Kerala supplier', gstin: G }];
+  const line = (id, bill_no, more) => ({
+    id, supplier_id: 'sK', bill_no, total_amount: 1180, taxable_amount: 1000, tax_rate: 18,
+    cgst_amount: 90, sgst_amount: 90, igst_amount: 0, itc_eligible: true, ...more,
+  });
+  const match = (lines, twoB = []) => reconcile2BInvoices(buildBooksInvoices(lines, sup, '32').arr, twoB);
+
+  it('one bill typed as "inv 7" and "INV 7": both lines count, and it matches', () => {
+    const { rows, summary } = match([line('A', 'inv 7'), line('B', 'INV 7')], [{ gstin: G, inum: 'INV7', taxable: 2000, itc: 360 }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ booksTaxable: 2000, booksItc: 360, diff: 0, status: 'MATCHED' });
+    expect(summary).toMatchObject({ booksItc: 360, atRiskItc: 0 });
+  });
+
+  it('two bills without a number of one supplier: two rows, each with its credit', () => {
+    const { rows, summary } = match([line('A', ''), line('B', null)]);
+    expect(rows.map((r) => [r.inum, r.booksItc, r.status])).toEqual([['—', 180, 'MISSING IN 2B'], ['—', 180, 'MISSING IN 2B']]);
+    expect(summary).toMatchObject({ booksItc: 360, missingIn2B: 2, atRiskItc: 360 });
+  });
+
+  it('a bill without a number is never matched with a 2B invoice that has none', () => {
+    const { rows } = match([line('A', '')], [{ gstin: G, inum: '', taxable: 1000, itc: 180 }]);
+    expect(rows.map((r) => r.status).sort()).toEqual(['MISSING IN 2B', 'MISSING IN BOOKS']);
+  });
+
+  it('two 2B invoices that differ only in leading zeros: neither credit is lost', () => {
+    const { summary } = match([], [{ gstin: G, inum: '007', taxable: 1000, itc: 180 }, { gstin: G, inum: '7', taxable: 500, itc: 90 }]);
+    expect(summary.b2bItc).toBe(270);
+  });
+
+  it('one of its lines has no tax saved: the bill is marked, as it is with one spelling', () => {
+    const none = { taxable_amount: null, tax_rate: null, cgst_amount: null, sgst_amount: null, igst_amount: null };
+    for (const lines of [[line('A', 'inv 7', none), line('B', 'INV 7')], [line('A', 'inv 7'), line('B', 'INV 7', none)], [line('A', 'INV 7'), line('B', 'INV 7', none)]]) {
+      expect(match(lines).rows.map((r) => [r.status, r.booksItc])).toEqual([['RATE NOT RECORDED', 180]]);
+    }
+  });
+
+  it('the bills handed in are left as they are', () => {
+    const books = buildBooksInvoices([line('A', 'inv 7'), line('B', 'INV 7')], sup, '32').arr;
+    const before = structuredClone(books); reconcile2BInvoices(books, []);
+    expect(books).toEqual(before);
+  });
+});
+
 // The server's get_gstr3b_setoff answer for the fixture above (Sec 49 / Rule 88A):
 // CGST credit 90 pays CGST 47.26, the spare 42.74 goes to IGST; SGST credit 90
 // pays SGST 47.25, the spare 42.75 goes to IGST. IGST cash 420 - 85.49 = 334.51.

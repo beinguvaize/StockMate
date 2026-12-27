@@ -13,7 +13,8 @@ import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
-import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment, amountsTried, RECORD_AGAIN } from '../lib/clientPaymentCheck';
+import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment, amountsTried, RECORD_AGAIN, bookedText } from '../lib/clientPaymentCheck';
+import { clientPaymentWay } from '../lib/paidWay';
 import { keepSending } from '../lib/unsurePayments';
 
 const EMPTY = Object.freeze([]);
@@ -573,11 +574,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         const thisOne = saved === Number(amount) && !earlier.includes(saved);
         if (answer?.duplicate && !thisOne) {
           // The earlier try had saved after all; this one wrote nothing.
-          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true, repeatOf: prior ? saved : null };
+          const way = prior && saved ? await clientPaymentWay(payId) : null;   // the first to arrive decided it
+          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true, repeatOf: prior ? (way ? { amount: saved, ...way } : saved) : null };
           return {
             success: false, duplicate: true,
             error: saved
-              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. ${RECORD_AGAIN}`
+              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. ${RECORD_AGAIN}${bookedText(way)}`
               : 'The earlier payment was saved and has been deleted since, so this one was not recorded. If it is still needed, record it again now.',
           };
         }
