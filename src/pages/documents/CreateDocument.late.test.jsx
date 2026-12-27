@@ -148,6 +148,7 @@ describe('a sales invoice whose connection was lost after the page was left', ()
     await send(k); await act(async () => S.answer()); await wait();
     expect(S.told).toEqual([]);
     expect(dom.document.body.textContent).toContain('The bill is still on screen');
+    expect(dom.document.body.textContent).toContain('check Sales history before pressing "Save sales invoice" again');
   });
 });
 
@@ -164,6 +165,24 @@ describe('a sales invoice kept nowhere, with no connection', () => {
     await send(nowhere()); await act(async () => S.answer()); await wait();
     const text = dom.document.body.textContent;
     expect(text).toContain('This computer could not store it'); expect(text).not.toMatch(/may have been saved|Couldn't confirm/);
+    expect(text).toContain('press "Save sales invoice" again'); expect(text).not.toMatch(/Complete/);
     expect(button('Check if it saved')).toBeFalsy(); expect(saveButton().getAttribute('aria-disabled')).toBe('false');
+  });
+  // Written to this computer's queue, and only the check of it failed: it may be sent later.
+  const unchecked = () => { const k = nowhere(); k[3] = () => ({ error: Object.assign(new Error('disk'), { code: 'LOCAL_WRITE_FAILED', reason: 'not-read-back' }), notSaved: true }); return k; };
+  it('stored but not read back, after the page was left: it may have been saved, and nobody is told to enter it again', async () => {
+    await send(unchecked()); await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait();
+    expect(S.told).toEqual(["Kaveri Caterers, sales invoice: Couldn't confirm this sales invoice. It may have been saved: check the list before saving it again. This computer may have stored it, but could not read it back, and there is no internet connection."]);
+  });
+  it('stored but not read back, with the page open: the same, and Save waits for the check', async () => {
+    await send(unchecked()); await act(async () => S.answer()); await wait();
+    const text = dom.document.body.textContent;
+    expect(text).toContain("Couldn't confirm this sales invoice"); expect(text).toContain('It may have been saved: check the list before saving again. This computer may have stored it');
+    expect(text).not.toMatch(/not saved|enter it again|Complete/i);
+    expect(button('Check if it saved')).toBeTruthy();
+  });
+  it('the same while the browser believes it is connected', async () => {
+    offline(false); await send(unchecked()); await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait();
+    expect(S.told[0]).toMatch(/It may have been saved/); expect(S.told[0]).not.toMatch(/not saved|enter it again/i);
   });
 });
