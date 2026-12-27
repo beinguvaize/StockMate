@@ -224,7 +224,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       const what = note?.amount ? `The ${open ? '' : 'earlier '}payment of ${formatCurrency(note.amount)} on bill ${billName(b)}` : '';
       const id = notify(open && what ? `${what} ${STILL_OPEN}`
         : `${what ? `${what} has its answer now` : `A payment on bill ${billName(b)} had no plain yes`}. Look at what is paid on the bill before you pay it again.`, 'info', 0);
-      noticeOf(tenantId, { ...lineAfter(b), about: `after:${b.id}`, seen: b.lines.map((l) => l.id), ids: open ? [note.id] : [], onList: showsIt(b, note), takeAway: () => unnotify?.(id) });
+      noticeOf(tenantId, { ...lineAfter(b), about: `after:${b.id}`, seen: b.lines.map((l) => l.id), ids: open ? [note.id] : [], onList: showsIt(b, note), supplier: b.supplier_id, takeAway: () => unnotify?.(id) });
     },
   });
 

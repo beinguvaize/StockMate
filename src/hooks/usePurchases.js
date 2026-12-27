@@ -54,6 +54,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
   const freshness = useFreshness(tenantId, purchaseKeys);
 
+  // onRead: called when the server's purchases of this read are shown, or the read has failed.
   const fetchPurchases = useCallback(async (opts) => {
     if (!tenantId) {
       setLoading(false);
@@ -69,6 +70,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       if (!reuse) turns.current.shown[list] = no;   // reuse may be the shared copy, not an answer
       show(rows);
     };
+    const read = () => opts?.onRead?.();
     const begun = lateCopy.begin();
     const load = {
       server: (list, show) => begun.server(list, inTurn(list, show)),
@@ -83,8 +85,14 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // Was .limit(200) against 277 rows on the largest tenant, so the
           // Purchases list could not show every bill it had and the page's own
           // totals covered the newest 200.
-          () => fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' }),
-          mine(load.server('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))),
+          async () => {
+            let res;
+            try {
+              res = await fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' });
+              return res;
+            } finally { if (!res || res.error) read(); }
+          },
+          mine((rows) => { load.server('purchases', (r) => setData(normalizeNumericRows(r, PURCHASE_NUMERIC)))(rows); read(); }),
           shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
@@ -109,6 +117,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
       load.copy('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
+      // Device first: that was this device's copy, and the server is asked only when there is a connection.
+      if (!localFirstEnabled() || navigator.onLine === false) read();
       load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
       if (withReturns) load.copy('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))(retCached);
 

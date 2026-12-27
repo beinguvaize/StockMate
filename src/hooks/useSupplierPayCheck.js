@@ -155,7 +155,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       instead: (note) => {
         const line = latest.current.notify(`The earlier payment ${note?.amount ? `of ${formatCurrency(note.amount)} ` : ''}to ${name} has its answer now. Look at what is paid before you pay again.`, 'info', 0);
         noticeOf(tenantId, {
-          about: `after:${supplierKey(supplierId)}`, seen: [supplierKey(supplierId)], takeAway: () => unnotify?.(line),
+          about: `after:${supplierKey(supplierId)}`, seen: [supplierKey(supplierId)], supplier: supplierId, takeAway: () => unnotify?.(line),
           onList: ({ payments }) => !!note && payments.some((p) => paymentRoot(p.id) === note.id),
         });
       },
