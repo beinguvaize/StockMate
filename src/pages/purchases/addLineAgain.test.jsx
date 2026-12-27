@@ -225,4 +225,9 @@ describe('Duplicate as a new purchase', () => {
     expect(server.updates).toEqual([]);
     expect(server.said).toEqual(['Purchase duplicated']);
   });
+
+  it('it asks for a bill of its own, for when it has to wait on this computer', async () => {
+    server.queue = true; await save();
+    expect(server.calls.map((c) => c.ownBill)).toEqual([true]);
+  });
 });

@@ -16,7 +16,7 @@ const settle = (p) => {
   const b = S.bills.find((x) => x.id === p.p_purchase_id);
   if (S.pays.has(p.p_id)) return { code: '23505', status: 409, message: 'duplicate key value violates unique constraint "supplier_payments_pkey"' };
   if (p.p_amount > b.total_amount - b.paid_amount + 0.005) return { code: 'P0001', status: 400, message: 'more than this bill still owes' };
-  S.pays.set(p.p_id, { id: p.p_id, tenant_id: 't1', amount: p.p_amount, purchase_id: b.id, supplier_id: 'sup', date: '2026-12-20', deleted_at: null });
+  S.pays.set(p.p_id, { id: p.p_id, tenant_id: 't1', amount: p.p_amount, purchase_id: b.id, supplier_id: 'sup', payment_method: p.p_method, date: p.p_date, deleted_at: null });
   b.paid_amount += p.p_amount;
   return null;
 };
@@ -49,11 +49,13 @@ vi.mock('../../lib/supabase', () => {
     restRpc: async (fn, p) => {
       if (fn !== 'settle_purchase_payment') { S.other.push(fn); return { data: null, error: null }; }
       S.sent.push(p);
+      S.first?.();
       if (S.slow) await S.slow;
       const lost = { data: null, error: new TypeError('Failed to fetch') };
       S.noted = notes();
       if (S.fault === 'late') { S.arrive = () => settle(p); return lost; }
       if (S.fault === 'busy') return { data: null, error: { code: '57014', status: 500, message: 'canceling statement due to statement timeout' } };
+      if (S.fault === 'no') return { data: null, error: { code: 'P0001', status: 400, message: 'the day is closed' } };
       const error = settle(p);
       return S.fault === 'lost' ? lost : { data: null, error };
     },
@@ -98,7 +100,7 @@ beforeEach(async () => {
   await emptyDevice();
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, slow: null, copy: null, noted: null, dialog: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -308,9 +310,9 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
   const tell = (newValue) => act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:SUPP-OTHER', newValue }); });
   beforeEach(async () => { S.local = local; await show(); });
 
-  it('written before the payment is sent, with nothing but ids, amount, time and state; a plain yes removes it', async () => {
+  it('written before the payment is sent, with nothing but ids, amount, time, state, method and date; a plain yes removes it', async () => {
     await pay('200'); await wait(100);
-    expect(S.noted).toEqual([[`sm:bill-payment:t1:${S.sent[0].p_id}`, { id: S.sent[0].p_id, line: 'B1', amount: 200, at: expect.any(Number), state: 'sent' }]]);
+    expect(S.noted).toEqual([[`sm:bill-payment:t1:${S.sent[0].p_id}`, { id: S.sent[0].p_id, line: 'B1', amount: 200, at: expect.any(Number), state: 'sent', ways: [{ method: 'CASH', date: S.sent[0].p_date }] }]]);
     expect(notes()).toEqual([]);
   });
 
@@ -563,5 +565,123 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(asked(SAME)).toHaveLength(1);
     expect(ids()[1]).toBe(ids()[0]);
     expect(money()).toBe(200);
+  });
+});
+
+describe.each([['the server first', false], ['an ordinary web shop: this device\'s copy first', true]])('a second try by another method or date, %s', (_n, local) => {
+  const leave = () => act(async () => root.unmount());
+  const line = (more) => act(async () => { S.res = await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: 200, method: 'CASH', date: '2026-12-20', ...more }); });
+  const question = () => globalThis.confirm.mock.calls.map(([t]) => t).filter((t) => /counts as that same payment/.test(t));
+  const which = /^The payment of ₹200\.00 on bill N-7 of 20 Dec 2026 \(Supplier\) is recorded/;
+  const lost = async (more) => { S.fault = 'late'; await line(more); await wait(100); S.fault = null; };
+  beforeEach(async () => { S.local = local; await show(true); });
+
+  it('the question says that the first to arrive counts; the earlier one arrives first: said, with what was not recorded', async () => {
+    await lost(); S.first = S.arrive;
+    await line({ method: 'BANK', date: '2026-12-21' }); await wait(100);
+    expect(question()).toEqual([expect.stringMatching(/The earlier one was Cash on 20 Dec 2026, this one is Bank on 21 Dec 2026: the one that reaches the server first counts, and you are told which it was\./)]);
+    expect(S.res.error).toBeFalsy(); expect(money()).toBe(200);
+    expect(onScreen(which).map((n) => n.message)).toEqual([expect.stringMatching(/is recorded as Cash on 20 Dec 2026: the earlier one was there first, and Bank on 21 Dec 2026 was not recorded as well\. If the money went that way, change the payment on the supplier's ledger\.$/)]);
+  });
+
+  it('the second one arrives first: said, by which method it is recorded', async () => {
+    await lost(); await line({ method: 'BANK' }); await wait(100);
+    expect(onScreen(which).map((n) => n.message)).toEqual([expect.stringMatching(/is recorded as Bank on 20 Dec 2026, not as Cash on 20 Dec 2026\.$/)]);
+  });
+
+  it('only the date differs: said too', async () => {
+    await lost(); S.first = () => { S.first = null; S.arrive(); };
+    await line({ date: '2026-12-22' }); await wait(100);
+    expect(onScreen(which)[0].message).toMatch(/recorded as Cash on 20 Dec 2026: .*Cash on 22 Dec 2026 was not recorded/);
+  });
+
+  it('the same method and date: neither asked about nor said', async () => {
+    await lost(); await line(); await wait(100);
+    expect(question()[0]).not.toMatch(/reaches the server first/); expect(onScreen(which)).toEqual([]);
+  });
+
+  it('two tries lost, then a third: both are named, and the server\'s one is said', async () => {
+    await lost(); const first = S.arrive; await lost({ method: 'BANK' }); S.first = first;
+    await line({ method: 'UPI' }); await wait(100);
+    expect(question().at(-1)).toMatch(/The earlier one was Cash on 20 Dec 2026 or Bank on 20 Dec 2026, this one is UPI/);
+    expect(onScreen(which)[0].message).toMatch(/recorded as Cash on 20 Dec 2026: .*UPI on 20 Dec 2026 was not recorded/);
+  });
+
+  it('a second try that was refused is not named as one that may arrive', async () => {
+    await lost(); S.fault = 'no'; await line({ method: 'BANK' }); await wait(100); S.fault = null;
+    expect(notes()[0][1].ways).toEqual([{ method: 'CASH', date: '2026-12-20' }]);
+  });
+
+  it('two lost on one line, of different amounts: paying one of them again is said to be that one, and the other may still arrive', async () => {
+    await lost(); await lost({ amount: 50 }); globalThis.confirm.mockClear();
+    await line(); await wait(100);
+    expect(globalThis.confirm).toHaveBeenCalledTimes(1);
+    expect(question()[0]).toMatch(/^An earlier payment of ₹200\.00 on bill .* counts as that same payment.* Another one, of ₹50\.00, had no answer either: it may still arrive, and is then recorded as well\. Go on\?$/);
+    expect(S.sent.at(-1).p_id).toBe(S.sent[0].p_id);
+  });
+
+  it('the notice about the lost payment goes when that payment is settled', async () => {
+    await lost(); expect(onScreen(/had no answer is not there now/)).toHaveLength(1);
+    await line(); await wait(100);
+    expect(onScreen(/had no answer is not there now/)).toEqual([]);
+  });
+
+  it('and when it is settled from another page, or in another tab', async () => {
+    await lost(); expect(onScreen(/had no answer is not there now/)).toHaveLength(1);
+    const { dropNote } = await import('../../lib/billPaymentNotes');
+    if (local) await act(async () => { window.dispatchEvent({ type: 'storage', key: `sm:bill-payment:t1:${S.sent[0].p_id}`, newValue: null }); });
+    else await act(async () => dropNote('t1', S.sent[0].p_id));
+    expect(onScreen(/had no answer is not there now/)).toEqual([]);
+  });
+
+  it('a payment over several lines: the question says what is paid now and how much of it is the lost one', async () => {
+    await leave(); S.bills.push({ ...S.bills[0], id: 'B1b' });
+    await show(); S.fault = 'late'; await pay('200'); await wait(100); S.fault = null; globalThis.confirm.mockClear();
+    const first = S.sent[0].p_purchase_id; S.bills.find((b) => b.id === first).total_amount = 200;
+    await leave(); await show(); await pay('350'); await wait(100);
+    expect(question()).toEqual([expect.stringMatching(/^An earlier payment of ₹200\.00 .* You are paying ₹350\.00 now\. ₹200\.00 of it counts as that same payment, so that part is recorded once, also when the earlier one still arrives; the other ₹150\.00 is recorded as well\./)]);
+    expect(money()).toBe(350);
+  });
+});
+
+describe.each([['the server first', false], ['an ordinary web shop: this device\'s copy first', true]])('two payments without an answer on one bill, %s', (_n, local) => {
+  const OPEN = /had no answer is not there now/;
+  const lost = async (amount) => { S.fault = 'late'; await pay(amount); await wait(150); S.fault = null; };
+  const left = [expect.stringMatching(/^The payment of ₹30\.00 on bill N-7 of 20 Dec 2026 \(Supplier\) that had no answer is not there now, but it may still arrive: check this bill again before you pay\.$/)];
+  beforeEach(async () => { S.local = local; });
+
+  it.each([['Purchases', false], ['the supplier ledger\'s bill line', true]])('%s: one is paid again, the notice then speaks of the other; it goes with that one', async (_p, ledger) => {
+    await show(ledger);
+    const line = (amount) => (ledger ? act(async () => { await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: Number(amount), method: 'CASH', date: '2026-12-20' }); }) : pay(amount));
+    S.fault = 'late'; await line('20'); await wait(150); await line('30'); await wait(150); S.fault = null;
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual([expect.stringMatching(/The payment of ₹50\.00 that had no answer/)]);
+    await line('20'); await wait(150);
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual(left);
+    await line('30'); await wait(150);
+    expect(onScreen(OPEN)).toEqual([]); expect(money()).toBe(50);
+  });
+
+  it('settled one by one from another page: the same', async () => {
+    await show(); await lost('20'); await lost('30');
+    const { dropNote, notesOf } = await import('../../lib/billPaymentNotes');
+    const id = (amount) => notesOf('t1').find((n) => n.amount === amount).id;
+    await act(async () => dropNote('t1', id(20)));
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual(left);
+    await act(async () => dropNote('t1', id(30)));
+    expect(onScreen(OPEN)).toEqual([]);
+  });
+
+  it('"Couldn\'t confirm" on Purchases stays while its payment is open, and goes when that one is settled', async () => {
+    const RED = /It may have been recorded: check the bill's payments before paying again/;
+    await show(); await lost('20'); expect(onScreen(RED)).toHaveLength(1);
+    await lost('30'); expect(onScreen(RED)).toHaveLength(2);
+    await pay('20'); await wait(150); expect(onScreen(RED)).toHaveLength(1);
+    await pay('30'); await wait(150); expect(onScreen(RED)).toEqual([]);
+    expect(onScreen(/^Payment of ₹30\.00 recorded$/)).toHaveLength(1);
+  });
+
+  it('it was saved after all and the list shows it: "Couldn\'t confirm" goes, what is paid is said', async () => {
+    await show(); S.fault = 'lost'; await pay('20'); await wait(200);
+    expect(onScreen(/It may have been recorded/)).toEqual([]); expect(onScreen(/₹20\.00 is paid on bill N-7/)).toHaveLength(1);
   });
 });

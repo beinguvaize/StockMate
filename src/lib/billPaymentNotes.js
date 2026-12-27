@@ -5,7 +5,7 @@
  * Kept on the device, one entry per shop and payment, and written BEFORE the
  * payment is sent: a reload, another tab, or the page opened again still knows of
  * it. Holds the payment's id, the bill line's id or, for a whole supplier, the supplier's id,
- * the amount, the time and a state; no names. Which of the two it is, is the field that holds it
+ * the amount, the time, a state, and by which method and date it was tried (`ways`); no names. Which of the two it is, is the field that holds it
  * (`line` or `supplier`, never both). lib/unsurePayments does the same for client payments.
  *
  * Unlike those, these stay when someone signs out: a shop computer is shared, and the
@@ -37,8 +37,8 @@ export const mayBeAnswered = (note) => note.state === 'sent' && ageOf(note) < AN
 
 export function keepNote(tenantId, note) {
   const key = keyOf(tenantId, note.id);
-  const { id, line, supplier, amount, at, state } = note;
-  const kept = line ? { id, line, amount, at, state } : { id, supplier, amount, at, state };
+  const { id, line, supplier, amount, at, state, ways } = note;
+  const kept = { id, ...(line ? { line } : { supplier }), amount, at, state, ...(ways?.length ? { ways } : {}) };
   try {
     window.localStorage.setItem(key, JSON.stringify(kept));
     unstored.delete(key);
@@ -48,8 +48,35 @@ export function keepNote(tenantId, note) {
   }
 }
 
+// Notices that say that a payment is still open. Each speaks of some payments; once one of them is
+// settled it is taken off the screen, and written again for those that are left.
+let notices = [];   // { tenantId, about, ids, takeAway, again }
+const outOfDate = (list) => {
+  notices = notices.filter((n) => !list.includes(n));
+  for (const n of list) n.takeAway();
+};
+/**
+ * This notice speaks of these payments. again(notes): write it for the ones left; it calls
+ * noticeOf itself. `about`: what it is about (a bill, a supplier): one notice at a time for each.
+ */
+export function noticeOf(tenantId, { ids, takeAway, about = null, again = null }) {
+  if (about) outOfDate(notices.filter((n) => n.tenantId === tenantId && n.about === about));
+  notices = [...notices, { tenantId, about, ids, takeAway, again }];
+}
+const settled = (tenantId, id) => {
+  const old = notices.filter((n) => n.tenantId === tenantId && n.ids.includes(id));
+  if (!old.length) return;
+  outOfDate(old);
+  const open = notesOf(tenantId).filter((note) => note.id !== id);
+  for (const n of old) {
+    const left = open.filter((note) => n.ids.includes(note.id));
+    if (left.length) n.again?.(left);
+  }
+};
+
 export function dropNote(tenantId, id) {
   const key = keyOf(tenantId, id);
+  settled(tenantId, id);
   unstored.delete(key);
   try { window.localStorage.removeItem(key); }
   catch (err) { console.error('[payments] could not clear a bill payment:', err); }
@@ -76,9 +103,9 @@ export function notesOf(tenantId) {
 }
 
 /** The state of a note that is still there. One that another tab settled does not come back. */
-export function markNote(tenantId, id, state) {
+export function markNote(tenantId, id, state, more = {}) {
   const note = notesOf(tenantId).find((n) => n.id === id);
-  if (note) keepNote(tenantId, { ...note, state });
+  if (note) keepNote(tenantId, { ...note, state, ...more });
 }
 
 /** Another tab wrote (note) or settled (null) one of this shop's notes. Returns the way to stop listening. */
@@ -87,6 +114,7 @@ export function onNote(tenantId, tell) {
     if (!e.key?.startsWith(keyOf(tenantId, ''))) return;
     let note = null;
     try { note = e.newValue && JSON.parse(e.newValue); } catch { /* as settled */ }
+    if (!note) settled(tenantId, e.key.slice(keyOf(tenantId, '').length));
     tell(note);
   };
   window.addEventListener?.('storage', heard);
