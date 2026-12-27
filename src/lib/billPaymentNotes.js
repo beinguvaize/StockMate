@@ -15,7 +15,7 @@
  *   sent      on its way, or the page went away before the answer
  *   lost      the answer was lost
  *   refused   the server said no; kept until the bill was read again
- *   missing   lost, and the bill was read since: not there. It may still arrive.
+ *   missing   lost, and looked up since: not there. It may still arrive, for a day.
  */
 const PREFIX = 'sm:bill-payment:';
 const MINUTE = 60_000;
