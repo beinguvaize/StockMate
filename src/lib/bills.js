@@ -27,7 +27,7 @@ export const dueOf = (p) => Math.max(0, amountOf(p) - paidOf(p));
 /**
  * Collapse purchase rows into the bills they came from.
  *
- * Key: supplier + date + payment_type, chained only while consecutive
+ * Key: supplier + date + payment_type + bill number, chained only while consecutive
  * created_at gaps stay inside ten minutes. Every part earns its place:
  *
  *  · payment_type — SAJJAD ALAMCODU has a CREDIT and a CASH row 59 seconds
@@ -203,6 +203,11 @@ export function filterBills(bills = [], opts = {}) {
   });
 }
 
+// The bill number as the server compares it when it groups the lines of a bill
+// (migration 20270303): capitals and outer spaces do not count, and a line
+// without a number belongs only with others that have none.
+const billNoKey = (no) => String(no ?? '').replace(/^ +| +$/g, '').toUpperCase();
+
 /**
  * A bill is `purchases.bill_id` when the row carries one.
  *
@@ -233,6 +238,7 @@ export function groupPurchasesIntoBills(rows = []) {
       p.supplier_id || p.supplier_name,
       p.date,
       String(p.payment_type || '').toUpperCase(),
+      billNoKey(p.bill_no),
     ].join('|');
     (byKey[key] = byKey[key] || []).push(p);
   });
