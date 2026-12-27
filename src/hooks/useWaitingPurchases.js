@@ -15,7 +15,7 @@ const NONE = [];
  * when a waiting one has been sent, so that it is in the figures when it is no longer said here.
  */
 export function useWaitingPurchases(tenantId, { purchases, suppliers, refetch }) {
-  const { pendingCount } = useOffline();
+  const { pendingCount, failedCount } = useOffline();   // one refused for good stays in the first count
   const [found, setFound] = useState({ tenantId: null, rows: NONE });
   const last = useRef({ tenantId: null, ids: [] });
   const again = useRef(refetch);
@@ -32,7 +32,7 @@ export function useWaitingPurchases(tenantId, { purchases, suppliers, refetch })
       if (left) again.current?.();
     }).catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
     return () => { live = false; };
-  }, [tenantId, purchases, pendingCount]);
+  }, [tenantId, purchases, pendingCount, failedCount]);
 
   return useMemo(() => {
     if (found.tenantId !== tenantId || !found.rows.length) return NONE;

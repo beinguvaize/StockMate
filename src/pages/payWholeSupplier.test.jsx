@@ -781,6 +781,12 @@ describe.each(['ledger', 'list'])('unpaid bills that wait in the queue, on the %
     await outbox.clearOps(); await readAgain();
     expect(note()).not.toMatch(WAITS); expect(due()).toBe(before + 40);
   });
+  it('refused by the server for good: it does not wait, nothing is said and the figure stays', async () => {
+    await op('W1'); await show(where); const before = due(); expect(note()).toMatch(WAITS);
+    const [one] = await outbox.allOps(); await outbox.bumpAttempts(one.opId, { status: 'FAILED' }); await readAgain();
+    expect(note()).not.toMatch(WAITS); expect(due()).toBe(before);
+    await leave(); await show(where); expect(note()).not.toMatch(WAITS);
+  });
   it('only a cash purchase waits: nothing is said', async () => {
     await op('W3', { p_payment_type: 'CASH' }); await show(where); expect(note()).not.toMatch(WAITS);
   });
