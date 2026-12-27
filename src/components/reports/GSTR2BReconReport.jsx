@@ -79,7 +79,7 @@ const GSTR2BReconReport = () => {
       b2bTaxable: round2(recon.rows.reduce((a, r) => a + r.b2bTaxable, 0)),
       booksItc: recon.summary.booksItc,
       b2bItc: recon.summary.b2bItc,
-      diff: round2(recon.rows.reduce((a, r) => a + r.diff, 0)),
+      diff: round2(recon.rows.reduce((a, r) => a + r.diff, 0)) + 0,   // + 0: never "-0.00" in print
     },
     columns: [
       { key: 'gstin', label: 'Supplier GSTIN', width: 160,
