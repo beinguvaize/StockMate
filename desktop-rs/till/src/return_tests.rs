@@ -737,6 +737,52 @@ fn window(shop: &Shop, h: Option<SyncHandle>, online: bool) -> crate::drive::Dri
     d
 }
 
+/// "Items / Qty" on the slip and "items, units" on the screen are the same two numbers, for weighed goods too.
+#[test]
+fn the_screen_and_the_slip_count_the_goods_alike() {
+    use slint::platform::Key as SK;
+    let shop = Shop::with("units", |s| {
+        s.add_product("w1", "Weighed 1", "40.00", "0", None, "kg", "100");
+        s.add_product("w2", "Weighed 2", "60.00", "0", None, "kg", "100");
+    });
+    {
+        let mut t = shop.till();
+        let line = |t: &Till, name: &str, qty: i64, loose: bool| {
+            let p = t.store.search_products(name, 1).0.remove(0);
+            crate::bill::Line { product_id: p.id, name: p.name, code: p.code, qty, loose, rate: 4_000, tax_bp: 0, cost: 0 }
+        };
+        let lines = vec![line(&t, "Rice", 9_000, false), line(&t, "Weighed 1", 9_000, true), line(&t, "Weighed 2", 9_000, true)];
+        let b = crate::bill::Bill { lines, discount: 0, customer_id: None, mode: crate::bill::TaxMode::Exclusive };
+        let (at, total) = (t.clock.now(), b.totals().total);
+        t.store.save_bill(at, b, vec![(Method::Cash, total)], 0).unwrap();
+    }
+    let d = window(&shop, None, false);
+    for (typed, says) in [(["2", "", ""], "1 / 2"), (["", "0.5", ""], "1 / 0.5"), (["2", "0.5", ""], "2 / 2.5"), (["1", "1.25", "0.755"], "3 / 3.005"), (["", "2", "1"], "2 / 3")] {
+        d.key(SK::F9);
+        d.key(SK::Return);
+        d.h.till.borrow_mut().r_qty = typed.iter().map(|q| q.to_string()).collect();
+        d.h.after();
+        let screen = |at: &str| assert_eq!(format!("{} / {}", d.s().get_r_items(), d.s().get_r_units()), says, "{at} {typed:?}");
+        screen("the page");
+        d.key(SK::Return);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnConfirm, "{typed:?}");
+        screen("the question");
+        std::thread::sleep(READING);
+        d.key(SK::Return);
+        let t = d.h.till.borrow();
+        assert_eq!(t.dialog, Dialog::ReturnDone, "{typed:?}");
+        let r = t.store.return_receipt(&t.last_return.as_ref().unwrap().id).unwrap();
+        let w = crate::receipt::Words::english();
+        let slip = crate::receipt::rows(&r, &w, &t.cur, t.tax.label).into_iter().find_map(|r| match r {
+            crate::receipt::Row::Pair { left, right, .. } if left == w.items_qty => Some(right),
+            _ => None,
+        });
+        assert_eq!(slip.as_deref(), Some(says), "the slip {typed:?}");
+        drop(t);
+        d.key(SK::Escape);
+    }
+}
+
 /// The answer comes while the question is open, and the window has not looked since: Enter pays nothing.
 #[test]
 fn enter_on_the_question_counts_only_after_the_news() {
