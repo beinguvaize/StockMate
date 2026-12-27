@@ -36,6 +36,10 @@ global RetWords {
     public pure function units(n: int) -> string {
         return n == 1 ? @tr("1 unit") : @tr("{} units", n);
     }
+    // "2 items (4 units)", the units only when they are not as many
+    public pure function stock() -> string {
+        return S.r-items == S.r-units ? items(S.r-items) : items(S.r-items) + " (" + units(S.r-units) + ")";
+    }
     public pure function items(n: int) -> string {
         return n == 1 ? @tr("1 item") : @tr("{} items", n);
     }
@@ -463,7 +467,7 @@ component DoneRail inherits Pane {
         }
         VerticalLayout {
             spacing: 0;
-            SumRow { label: @tr("Items back in stock"); value: S.r-units; }
+            SumRow { label: @tr("Back in stock"); value: RetWords.stock(); }
             if S.rd-method == 0: SumRow { label: @tr("Drawer now"); value: S.rd-drawer; }
             SumRow { label: @tr("Against bill"); value: S.rd-bill; }
         }
@@ -571,7 +575,7 @@ export component ReturnConfirmDialog inherits DialogShell {
         icon: Icons.box;
         tint: Tok.green-soft;
         ink: Tok.green-text;
-        strong: S.r-units == 1 ? @tr("1 item goes back into stock.") : @tr("{} items go back into stock.", S.r-units);
+        strong: S.r-items == 1 ? @tr("{} goes back into stock.", RetWords.stock()) : @tr("{} go back into stock.", RetWords.stock());
         rest: S.r-back-list;
     }
     Does {
