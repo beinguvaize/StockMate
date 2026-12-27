@@ -112,16 +112,17 @@ const show = async (ledger = false) => {
   const { putRecords } = await import('../../lib/offline/cache.js');
   await putRecords('purchases', (S.copy || S.bills).map((b) => ({ ...b })));
   const { createRoot } = await import('react-dom/client');
-  const { MemoryRouter, Routes, Route } = await import('react-router-dom');
+  const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom');
   const { NotificationProvider, useNotifications } = await import('../../context/NotificationContext');
   const { default: Page } = ledger ? await import('../SupplierLedger.jsx') : await import('./index.jsx');
   const Notices = () => {
     const { notifications } = useNotifications();
+    S.go = useNavigate();
     React.useEffect(() => { S.screen = notifications; for (const n of notifications) if (!S.said.some((x) => x.id === n.id)) S.said.push(n); }, [notifications]);
     return null;
   };
   root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/ledger/:id" element={<Page />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
+  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/away" element={null} /><Route path="/ledger/:id" element={<Page />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
   await wait(100);
 };
 
@@ -282,6 +283,50 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(S.sent).toHaveLength(1);
     expect(held()).toBeTruthy();
     expect(said(/^Nothing was sent/)).toHaveLength(1);
+  });
+
+  describe('the words of Edit bill, "being read again now, wait for that"', () => {
+    const WAIT = /being read again now/;
+    const save = async () => {
+      await act(async () => S.register.onEdit(bill()));
+      await act(async () => { await S.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-20', paidNow: 200, lines: [{ id: 'B1', total_amount: 500 }] }); });
+    };
+
+    it('stay until the bill is read, then the figures take their place', async () => {
+      S.fault = 'late'; S.down = true;
+      await save(); await wait(100);
+      expect(onScreen(WAIT)).toHaveLength(1);
+      S.down = false; await open(); await press('Reload and check'); await wait(150);
+      expect(onScreen(WAIT)).toEqual([]);
+      expect(onScreen(READ)[0].message).toMatch(/payment of ₹200\.00 that had no answer is not there now, but it may still arrive/);
+    });
+
+    it('are gone once the bill is read and the payment was there', async () => {
+      S.fault = 'lost';
+      await save();
+      expect(said(WAIT)).toHaveLength(1);
+      await wait(150);
+      expect(onScreen(WAIT)).toEqual([]);
+      expect(onScreen(READ)).toHaveLength(1);
+    });
+
+    it('are gone after the same amount is paid again', async () => {
+      S.fault = 'late';
+      await save(); await wait(150);
+      S.fault = null;
+      await pay('200'); await wait(150);
+      expect(money()).toBe(200);
+      expect(onScreen(/being read again now|may still arrive/)).toEqual([]);
+    });
+
+    it('go too when the page was left before the bill was read', async () => {
+      S.fault = 'late'; S.down = true;
+      await save(); await wait(100);
+      expect(onScreen(WAIT)).toHaveLength(1);
+      S.down = false;
+      await act(async () => S.go('/away')); await wait(); await act(async () => S.go('/purchases')); await wait(200);
+      expect(onScreen(WAIT)).toEqual([]);
+    });
   });
 
   it('a payment lost inside Edit bill: said that the bill is being read, and the next Save finds it', async () => {

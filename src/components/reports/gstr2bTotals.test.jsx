@@ -20,18 +20,31 @@ const find = (el, test) => { for (const c of el.childNodes || []) { if (c.nodeTy
 beforeEach(() => { dom = installMiniDom(); seen.tab = null; });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); });
 
-it('every money column of the table has its total', async () => {
+const show = async (invoices) => {
   const { createRoot } = await import('react-dom/client');
   const { default: Report } = await import('./GSTR2BReconReport.jsx');
   root = createRoot(dom.container);
   await act(async () => { root.render(<Report />); });
-  // B1 is in the file with less tax, B2 is not in it, F9 is only in the file.
-  const inv = (inum, tax) => ({ inum, val: 1000, items: [{ txval: 1000, camt: tax, samt: tax }] });
-  const file = { name: '2b.json', text: async () => JSON.stringify({ data: { docdata: { b2b: [{ ctin: G, inv: [inv('B1', 80), inv('F9', 10)] }] } } }) };
+  const inv = ([inum, tax]) => ({ inum, val: 1000, items: [{ txval: 1000, camt: tax, samt: tax }] });
+  const file = { name: '2b.json', text: async () => JSON.stringify({ data: { docdata: { b2b: [{ ctin: G, inv: invoices.map(inv) }] } } }) };
   await act(async () => { await props(find(dom.container, (p) => p.type === 'file')).onChange({ target: { files: [file] } }); });
-  const { columns, data, totals } = seen.tab;
+  return seen.tab;
+};
+
+it('every money column of the table has its total', async () => {
+  // B1 is in the file with less tax, B2 is not in it, F9 is only in the file.
+  const { columns, data, totals } = await show([['B1', 80], ['F9', 10]]);
   const money = columns.filter((c) => c.type === 'currency').map((c) => c.key);
   expect(data).toHaveLength(3);
   expect(totals).toEqual(Object.fromEntries(money.map((k) => [k, data.reduce((a, r) => a + r[k], 0)])));
   expect(totals).toMatchObject({ booksItc: 230, b2bItc: 180, diff: 50 });
+});
+
+it('differences that cancel to the paisa: the total is 0, not -0', async () => {
+  // -0.02 + 0.12 - 0.10, added up as the computer does, is a hair below nothing.
+  const { data, totals } = await show([['B1', 90.01], ['B2', 24.94], ['F9', 0.05]]);
+  const sum = data.reduce((a, r) => a + r.diff, 0);
+  expect(sum).toBeLessThan(0);
+  expect(sum).toBeGreaterThan(-0.005);
+  expect(Object.is(totals.diff, 0)).toBe(true);
 });
