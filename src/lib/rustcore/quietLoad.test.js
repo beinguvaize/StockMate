@@ -80,7 +80,7 @@ describe('a core that does not load', () => {
     __resetProbeForTests();
     const gone = () => Promise.reject(new Error('gone'));
     const print = () => runProbe('receipt', DEMO_TENANT_ID, () => ({}), null, gone);
-    const back = () => runReturnCheck(DEMO_TENANT_ID, {}, [], 'NONE', gone);
+    const back = () => runReturnCheck(DEMO_TENANT_ID, {}, [], 'NONE', {}, gone);
     expect(await Promise.all([print(), print(), back()])).toEqual([{ status: 'failed' }, { status: 'off' }, { status: 'failed' }]);
     expect([await print(), await back()]).toEqual([{ status: 'off' }, { status: 'off' }]);
     const { where } = shadowStats();

@@ -100,10 +100,13 @@ function allBack(sale, lines, back) {
   return lines.length > 0 && left.size > 0 && [...left.values()].every((q) => q <= 0.0005);
 }
 
+/** True when these lines bring back the last of a bill whose payment is known: the return closes on what was paid. */
+export const closesBill = (sale, lines, known) => known?.paid != null && allBack(sale, lines, known.back);
+
 /** As `refundOf` below; with `known`, by the bill's own way, and closing on what was paid. */
 export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE', known = null) {
   const r = refundOf(sale, lines, known?.way || taxMode);
-  if (known?.paid == null || !allBack(sale, r.lines, known.back)) return r;
+  if (!closesBill(sale, r.lines, known)) return r;
   const rest = Math.max(roundPaisa(known.paid - known.returned), 0);
   return Math.abs(r.total - rest) <= 1 ? { ...r, total: rest } : r;
 }
