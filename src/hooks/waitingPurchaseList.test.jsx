@@ -132,7 +132,7 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
 
   it('to another shop and back, with the page open: the same row, with its supplier\'s name', async () => {
     const { createRoot } = await import('react-dom/client'); const { usePurchases } = await import('./usePurchases.js');
-    let go; const Probe = () => { const [t, set] = React.useState('A'); go = set; const h = usePurchases(t, { withWaiting: true }); React.useEffect(() => { hook = h; }); return null; };
+    let go; const Probe = () => { const [t, set] = React.useState('A'); const h = usePurchases(t, { withWaiting: true }); React.useEffect(() => { hook = h; go = set; }); return null; };
     const shop = async (id) => { outbox.setActiveOwner(id); S.shop = id; await settle(() => go(id)); for (let i = 0; i < 100 && !hook.suppliers.length; i += 1) await settle(null, 20); await settle(); };
     root = createRoot(dom.container); await settle(() => root.render(<Probe />)); await shop('A');
     await settle(() => hook.add(line('W1'))); const { created_at: _c, ...before } = row(); expect(before.supplier_name).toBe('Supplier');
