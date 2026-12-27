@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../test/calm';
 /**
  * Sent, the page left, and only then answered: the answer is said by name, once.
  * Real pages, dialogs and hooks; the server is a stand-in.
@@ -15,7 +16,7 @@ vi.mock('../lib/supabase', () => {
       if (S.down?.[t]) return { data: null, error: { message: 'Failed to fetch' } };
       const rows = (S.rows[t] || []).map((r) => ({ ...r }));
       return { data: st.one ? rows.find((r) => r.id === st.id) || null : rows, error: null }; };
-    const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => run().then(ok, no)
+    const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => (S.delay?.[t] ? run() : tracked(run)).then(ok, no)
       : k === 'url' ? (st.id || st.one ? undefined : new URL(`http://stand-in/${t}?tenant_id=eq.t1`)) : k === 'eq' ? (c, v) => { if (c === 'id') st.id = v; return px; } : k === 'maybeSingle' ? () => { st.one = true; return px; } : () => px) });
     return px; };
   const write = async (fn, p) => {
@@ -23,7 +24,8 @@ vi.mock('../lib/supabase', () => {
     if (!/settle_|refund_client|edit_client|delete_client|delete_sale|edit_supplier|delete_supplier|delete_purchase/.test(fn)) return { data: null, error: null };
     const { p_id, ...rest } = p; S.sent.push({ fn, ...rest }); S.ids.push(p_id);
     return S.answer ? S.answer() : { data: null, error: null }; };
-  return { supabase: { from: q, rpc: write, channel: () => { const c = { on: () => c, subscribe: () => c }; return c; }, removeChannel() {} }, restRpc: write, restInsert: vi.fn(), restUpdate: vi.fn() };
+  return { supabase: { from: q, rpc: write, channel: () => { const c = { on: () => c, subscribe: () => c }; return c; }, removeChannel() {} }, restRpc: write, restInsert: vi.fn(),
+    restUpdate: async (table, change, at) => { S.sent.push({ fn: `update ${table}`, ...at }); return S.answer ? S.answer() : { data: null, error: null }; } };
 });
 vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local, isElectron: () => S.desk }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: {} }) }));
@@ -37,7 +39,7 @@ const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'
 const find = (t, el = document.body, out = []) => { for (const c of el.childNodes || []) if (c.nodeType === 1) { if (t(props(c), c)) out.push(c); find(t, c, out); } return out; };
 let dom; let root; let R; let Ledger; let Client; let Invoice;
 const btn = (re) => find((_p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent)).at(-1);
-const wait = async (ms = 80) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 80) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const click = async (el) => { expect(el).toBeTruthy(); expect(props(el).disabled).toBeFalsy(); await act(async () => { props(el).onClick({ stopPropagation() {}, preventDefault() {} }); }); };
 const set = (el, value) => act(async () => props(el).onChange({ target: { value } }));
 const box = () => find((p) => ['acct-amount', 'payback-amount', 'edit-pay-amount', 'rp-amount'].includes(p.id))[0];
@@ -65,7 +67,10 @@ const CHANGES = {
   'delete of a receipt': [CLIENT, async () => { await menu(/^Payment actions/, /Delete payment/); await click(btn(/^Delete payment/)); }, /^Delete the payment of ₹61\.00 from First Stores: /],
   'delete of a bill': [CLIENT, async () => { await menu(/^Bill actions/, /Delete/); await click(btn(/^Delete bill/)); }, /^Delete bill .+ of First Stores: /, () => { S.rows.invoices = []; }],   // a bill with an invoice cannot be deleted
   'delete of a refund': [CLIENT, async () => { await menu(/^Refund actions/, /Delete/); await click(btn(/^Delete/)); }, /^Delete the refund of ₹25\.00 to First Stores: /],
+  'delete of a client': [CLIENT, () => deleteClient(), /^Delete client First Stores: /, () => settled()],
 };
+const settled = () => { S.rows.clients[0].outstanding_balance = 0; };
+const deleteClient = async () => { await menu(/^More actions/, /^Delete client/); await hold(btn(/Hold to delete/)); };
 const pays = async () => { await set(byId('acct-amount'), '700'); await submitForm(); await click(btn(/^Confirm ₹/)); };
 const start = async ([one, two]) => {
   root = R.createRoot(dom.container); const Outside = () => { S.go = R.useNavigate(); S.path = R.useLocation().pathname; return null; };
@@ -83,6 +88,7 @@ const late = async (send, answer, leave = () => go(-1)) => {
 const REFUSED = { data: null, error: { code: 'P0001', status: 400, message: 'the day is closed' } }; const LOST = { data: null, error: new TypeError('Failed to fetch') };
 
 beforeEach(async () => {
+  await emptyDevice();
   const one = { supplier_id: 'sup', supplier_name: 'First Traders' };
   Object.assign(S, { sent: [], ids: [], told: [], answer: null, delay: {}, down: {}, local: false, desk: false, add: (t, k, d) => S.told.push({ t, k, stays: d === 0 }),
     rows: { suppliers: [{ id: 'sup', tenant_id: 't1', name: 'First Traders', balance: 0 }, { id: 'sup2', tenant_id: 't1', name: 'Second Traders', balance: 0 }], purchases: [buy('B1', 'sup', 'First Traders'), buy('B2', 'sup2', 'Second Traders')], supplier_payments: [paid('SUPP-A1X', one, 70)],
@@ -92,7 +98,7 @@ beforeEach(async () => {
   R = { ...(await import('react-router-dom')), createRoot: (await import('react-dom/client')).createRoot };
   Ledger = (await import('./SupplierLedger.jsx')).default; Client = (await import('./ClientSettlement.jsx')).default; Invoice = (await import('./invoices/InvoiceDetail.jsx')).default;
 });
-afterEach(async () => { await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); dom.cleanup(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.restoreAllMocks(); });
 
 describe.each(Object.entries(CHANGES))('%s', (_n, [pages, send, words, before]) => {
   beforeEach(() => before?.());
@@ -122,6 +128,16 @@ describe('recorded after the page was left', () => {
     S.rows.clients[0].outstanding_balance = -900; await start(CLIENT);
     await late(async () => { await click(btn(/^\s*Pay back credit/)); await wait(40); await set(byId('payback-amount'), '700'); await click(btn(/^Pay back ₹700/)); }, { data: {}, error: null });
     expect(S.told).toEqual([{ t: 'Refund of ₹700.00 to First Stores recorded.', k: 'success', stays: false }]);
+  });
+  it('a deleted client is said by name, and the other page stays, with its dialog open', async () => {
+    settled(); await start(CLIENT);
+    await late(deleteClient, { data: null, error: null }, async () => { await go(-1); await menu(/^More actions/, /^Delete client/); });
+    expect(S.told).toEqual([{ t: 'First Stores was taken off the Clients list.', k: 'success', stays: false }]);
+    expect(S.path).toBe(CLIENT[1]); expect(text()).toMatch(/Second Stores cannot be deleted yet/);
+  });
+  it('a client deleted on the page itself: the Clients list opens', async () => {
+    settled(); await start(CLIENT); await deleteClient(); await wait(150);
+    expect(S.path).toBe('/clients');
   });
   it('on the page itself no notice is added', async () => {
     await start(CLIENT); await pays(); await wait(150);
