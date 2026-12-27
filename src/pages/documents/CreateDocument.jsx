@@ -440,12 +440,12 @@ const CreateDocument = () => {
     const look = () => {
       const was = heldFor.current;
       if (was?.of !== party.id || unsurePayment(currentTenantId, party.id)) return;
-      setUnsure(false); setGoOn(null); setFailure(null);
+      holdForPayment(); setFailure(null);
       setCheckNote(`The earlier payment of ${money(was.amount)} ${pendingPayment(currentTenantId, party.id) ? 'had no clear answer' : 'has its answer now'}. Look at the balance before you record another one.`);
     };
     look();
     return onPending(currentTenantId, party.id, look);
-  }, [cfg.save, party, unsure, checking, currentTenantId]);
+  }, [cfg.save, party, unsure, checking, currentTenantId, holdForPayment]);
 
   const checkSaved = async () => {
     if (!canCheck || checking) return;
