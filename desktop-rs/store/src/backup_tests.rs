@@ -1586,3 +1586,79 @@ fn a_list_that_is_cut_off_while_it_is_made_short_forgets_no_copy() {
         assert_eq!(says(&[&short[..cut], &long[cut..], b"\n", short].concat())[..4], before[..4], "written over to {cut}");
     }
 }
+
+/// Both ways of copying a big file in turn, on one machine, while the till sells on its own thread.
+/// `BIG_MB=200 cargo test --release -p bookledger-store both_ways -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn both_ways_on_a_big_file() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    let mb = std::env::var("BIG_MB").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let (p, mut s) = place("both-ways");
+    sell(&mut s);
+    drop(s);
+    fatten(&p, mb);
+    let size = std::fs::metadata(p.dir.join(DB_FILE)).unwrap().len();
+    println!("TABLE till.db {} MB, in {}", size / 1_000_000, p.dir.display());
+    let (end, pause) = (AtomicBool::new(false), AtomicU64::new(0));
+    let saves = std::sync::Mutex::new(Vec::<Took>::new());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut s = open_till_store(&p.dir, &p.src, 0).unwrap();
+            while !end.load(Relaxed) {
+                let t = Instant::now();
+                sell(&mut s);
+                saves.lock().unwrap().push((t, t.elapsed()));
+                std::thread::sleep(Duration::from_millis(pause.load(Relaxed)));
+            }
+        });
+        let ms = |d: Duration| format!("{:.1}", d.as_secs_f64() * 1000.0);
+        // of the saves that ran at any time between the two moments: how many, median, three slowest
+        let of = |from: Instant, to: Instant| {
+            let mut v: Vec<Took> = saves.lock().unwrap().iter().copied().filter(|x| x.0 + x.1 >= from && x.0 <= to).collect();
+            v.sort_by_key(|x| x.1);
+            v
+        };
+        for gap in [250, 25, 0] {
+            pause.store(gap, Relaxed);
+            println!("TABLE a bill every {gap} ms and its save | round | way | backup s | copying s | last flush s | reading back s | bills | median ms | slowest ms | 2nd | 3rd | slowest came during | slowest in the 10 s before, no backup");
+            // not always the same one first
+            for (round, old) in [(1, true), (1, false), (2, false), (2, true), (3, true), (3, false)] {
+                let quiet = Instant::now();
+                std::thread::sleep(Duration::from_secs(10));
+                super::OLD_WAY.store(old, Relaxed);
+                let steps = std::cell::RefCell::new(Vec::<(Step, Instant)>::new());
+                let from = Instant::now();
+                let before = of(quiet, from).last().map_or(Duration::ZERO, |x| x.1);
+                made(p.with(&|step| steps.borrow_mut().push((step, Instant::now())), None));
+                let to = Instant::now();
+                // a save that began in the backup and is not over yet
+                std::thread::sleep(Duration::from_millis(1500));
+                let steps = steps.into_inner();
+                let at = |s: Step| steps.iter().find(|x| x.0 == s).unwrap().1;
+                let (copied, flushed) = (at(Step::Copied), at(Step::Flushed));
+                let first = steps.iter().find(|x| matches!(x.0, Step::Forcing | Step::Copying)).unwrap().1;
+                assert_eq!(steps.iter().any(|x| x.0 == Step::Forcing), !old, "the wrong way");
+                let v = of(from, to);
+                let nth = |n: usize| v.iter().rev().nth(n).map_or("-".into(), |x| ms(x.1));
+                let worst = *v.last().unwrap();
+                let phase = [("copying", from, copied), ("last flush", copied, flushed), ("reading back", flushed, to)].into_iter().max_by_key(|x| both(worst, (x.1, x.2 - x.1))).unwrap().0;
+                println!(
+                    "TABLE | {gap} | {round} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {} | {} | {} | {} | {phase} | {}",
+                    if old { "old" } else { "new" },
+                    (to - from).as_secs_f64(),
+                    (copied - first).as_secs_f64(),
+                    (flushed - copied).as_secs_f64(),
+                    (to - flushed).as_secs_f64(),
+                    v.len(),
+                    ms(v[v.len() / 2].1),
+                    nth(0),
+                    nth(1),
+                    nth(2),
+                    ms(before),
+                );
+            }
+        }
+        end.store(true, Relaxed);
+    });
+}

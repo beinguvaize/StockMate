@@ -908,16 +908,31 @@ fn no_room(part: &Path) -> bool {
     try_it().is_err_and(|e| io(part, e) == BackupFail::Full)
 }
 
+/// MEASURING BRANCH ONLY: copy as main does, everything forced to the disk at the end.
+#[cfg(test)]
+pub(crate) static OLD_WAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn old_way() -> bool {
+    #[cfg(test)]
+    return OLD_WAY.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
 fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
     let mut c = Connection::open_with_flags(part, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     with_key(&c, key, salt)?;
     // No undo file beside it and no flush by SQLite: a .part that is cut off is thrown away. The
     // pieces are flushed below, and `run` flushes what is left. The small cache makes SQLite
     // write a piece when it is copied instead of keeping it.
-    c.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = 64;")?;
+    let old = old_way();
+    c.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+    if !old {
+        c.execute_batch("PRAGMA cache_size = 64;")?;
+    }
     // Windows flushes only through a handle that may write. Held until the copy is closed: closing
     // it drops SQLite's lock on the file on macOS and Linux.
-    let disk = File::options().write(true).open(part).map_err(|e| io(part, e))?;
+    let disk = if old { None } else { Some(File::options().write(true).open(part).map_err(|e| io(part, e))?) };
     if let Some(n) = (knobs.max_pages)() {
         c.query_row(&format!("PRAGMA max_page_count = {n}"), [], |_| Ok(()))?;
     }
@@ -931,8 +946,10 @@ fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, kn
             match b.step(STEP_PAGES)? {
                 StepResult::Done => break,
                 StepResult::More => {
-                    (knobs.at)(Step::Forcing);
-                    disk.sync_all().map_err(|e| io(part, e))?;
+                    if let Some(disk) = &disk {
+                        (knobs.at)(Step::Forcing);
+                        disk.sync_all().map_err(|e| io(part, e))?;
+                    }
                     (knobs.at)(Step::Copying);
                 }
                 _ if waits < 50 => {
