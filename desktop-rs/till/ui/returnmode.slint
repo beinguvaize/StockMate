@@ -559,7 +559,7 @@ export component ReturnConfirmDialog inherits DialogShell {
             tint: Tok.red-soft;
             ink: Tok.red-text;
             strong: @tr("Not checked with the server.");
-            rest: @tr("This bill may have been changed or cancelled, or its items may be back already.");
+            rest: Words.r-unchecked-words();
         }
         if S.r-checked: Does {
             width: parent.width;
@@ -568,7 +568,7 @@ export component ReturnConfirmDialog inherits DialogShell {
             tint: Tok.green-soft;
             ink: Tok.green-text;
             strong: @tr("Checked with the server.");
-            rest: @tr("Its items and total there are as sold here. What came back elsewhere is already counted.");
+            rest: Words.r-checked-words();
         }
     }
     Does {
