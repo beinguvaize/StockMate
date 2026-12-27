@@ -481,6 +481,64 @@ fn a_stopped_return_takes_no_quantity() {
     h.stop();
 }
 
+/// "About this till" is for when nothing else is open: over a return, stopped or not, over the question before the
+/// pay-out or over a payment it would take that away, and closing it would end on billing.
+#[test]
+fn about_does_not_open_over_a_return_or_a_payment() {
+    let (shop, h, mut t, bill) = sold_to_a_customer("about");
+    let about = |t: &mut Till| t.key(Key::Char("A".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+    about(&mut t);
+    assert_eq!(t.dialog, Dialog::About, "from billing");
+    about(&mut t);
+    assert_eq!(t.dialog, Dialog::None);
+    // a stopped return
+    let mark = |v: Value| shop.m.with(|s| s.table_mut("sales").iter_mut().find(|r| r["id"] == bill.as_str()).unwrap()["voided_at"] = v);
+    mark(json!("2026-12-12T12:00:00+05:30"));
+    open(&mut t);
+    answered(&mut t, &h);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::VoidedElsewhere));
+    about(&mut t);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::VoidedElsewhere), "a stopped return");
+    (0..2).for_each(|_| press(&mut t, Key::Esc));
+    mark(Value::Null);
+    // one that goes on, and its question
+    open(&mut t);
+    answered(&mut t, &h);
+    press(&mut t, Key::Char("1".into()));
+    about(&mut t);
+    assert_eq!((t.dialog, t.r_values()), (Dialog::Return, vec![MILLI]), "a return");
+    press(&mut t, Key::Enter);
+    about(&mut t);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm, "the question");
+    (0..3).for_each(|_| press(&mut t, Key::Esc));
+    // a payment
+    scan(&mut t);
+    press(&mut t, Key::F(10));
+    about(&mut t);
+    assert_eq!(t.dialog, Dialog::Pay);
+    h.stop();
+}
+
+/// The server said that one came back elsewhere, then this PC's copy hears that the customer was changed: the page
+/// stops, and still shows what is back and what is left as the server said it.
+#[test]
+fn a_stop_from_the_copy_keeps_what_came_back_elsewhere() {
+    let (shop, h, mut t, bill) = sold_to_a_customer("keepback");
+    elsewhere(&shop, &bill, "other-till-1", "1");
+    open(&mut t);
+    answered(&mut t, &h);
+    assert_eq!((t.r_before.clone(), t.r_left()), (vec![MILLI], vec![2 * MILLI]));
+    press(&mut t, Key::Char("1".into()));
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::ReturnConfirm);
+    copied(&shop, &bill, json!({"totalAmount": "354.00", "shopId": "client-2"}));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0), (Dialog::Return, Msg::CustomerChanged));
+    assert_eq!((t.r_holder(), t.r_others.goods.len(), t.r_others.given), (Some(Some("Beena Stores")), 1, 11_800), "all that is known of the bill");
+    assert_eq!((t.r_before.clone(), t.r_left()), (vec![MILLI], vec![2 * MILLI]));
+    h.stop();
+}
+
 /// The same customer there, or no word of the bill: the return is kept as credit, as before.
 #[test]
 fn a_bill_with_its_own_customer_is_returned_as_credit() {
