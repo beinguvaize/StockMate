@@ -8,16 +8,17 @@ import answers from './__fixtures__/serverReturnAnswers.json';
 import * as core from './pkg/bookledger_core_wasm.js';
 
 /**
- * A return through the Rust core against the SERVER's own answers, recorded on
- * DEV: the lines write_sales_return_lines writes, the refund
- * (sales_return_refund_total), the GST taken back (sales_return_gst_amount) and
- * the most that may be paid back (client_refund_limit). No difference allowed.
+ * A return through the Rust core against the SERVER's own answers: the lines
+ * write_sales_return_lines writes, the refund (sales_return_refund_total), the GST
+ * taken back (sales_return_gst_amount) and the most that may be paid back
+ * (client_refund_limit). No difference allowed.
  *
- * With them the discounted bills without GST (20270294) and the last return of a
- * bill, which closes on what was paid (20270295): what the server knew of those
- * bills (`known`) goes to the core and to the web as the form knows it. All were
- * recorded on a local database with the function bodies of the repo's migrations,
- * 20270295 included, NOT on production.
+ * Recorded on a local database with the function bodies of the repo's migrations
+ * (20270295 from its held PR), NOT on DEV or production.
+ *
+ * Among them are discounted bills without GST (20270294) and last returns of a
+ * bill, which close on what was paid (20270295): what the server knew of those
+ * bills (`known`) goes to the core and to the web as the form knows it.
  */
 const cases = serverReturns();
 const rows = (s) => s.split(';').map((r) => r.split(',').map(Number));

@@ -33,7 +33,7 @@ changes and this folder is not rebuilt, or if the file grows past its limit.
 
 ## What it exposes
 
-`return_totals(json) -> json`: what a return gives back (shapes in `desktop-rs/core-wasm/src/lib.rs`). Its lines take `qty_micro` (millionths), not `qty_milli`. `before` (optional) is what was paid for the bill's goods and what its earlier returns brought: the return that brings back the last of the bill closes on what is left. Used only by `../returnShadow.js`.
+`return_totals(json) -> json`: what a return gives back (shapes in `desktop-rs/core-wasm/src/lib.rs`). Its lines take `qty_micro` (millionths), not `qty_milli`. `before` (optional) is what was paid for the bill's goods and what its earlier returns brought: the return that brings back the last of the bill closes on what is left. The core trusts `paid_paise`: leave `before` out when the server gives no `paid` for the bill (an unmarked bill with GST, lines that do not explain the total), or the core closes a bill the server would not. Used only by `../returnShadow.js`.
 
 `purchase_totals(json) -> json`: the figures of a purchase bill and of its lines (same place). Used only by `../purchaseShadow.js`.
 

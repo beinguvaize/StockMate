@@ -18,6 +18,10 @@ const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
  * A bill and what goes back, as the core's JSON, or { skip: reason }.
  * @param known  what the form knew of the bill (readReturnBill), or null. The bill's own
  *               GST way counts then, and the core decides itself whether the return closes it.
+ *
+ * The core TRUSTS `before.paid_paise`: given it, the core would also close an unmarked bill
+ * with GST, which the server never does. The server says so by `paid` = null for such a bill
+ * (sale_gst_way), and no `before` is sent then. Whoever else calls return_totals must do the same.
  */
 export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE', known = null) {
   const mode = String(known?.way || taxMode || 'EXCLUSIVE').toUpperCase();

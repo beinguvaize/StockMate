@@ -108,6 +108,33 @@ describe('the check on a saved return', () => {
     });
   });
 
+  it('what went before: null is as left out, and nothing odd in it is taken', () => {
+    const { ret } = toCoreReturn(SALE, BACK, 'EXCLUSIVE');
+    const ask = (more) => realCore.return_totals(JSON.stringify({ ...ret, ...more }));
+    const before = { paid_paise: 100350, returned_paise: 0, back: [] };
+    const fine = ask({});
+    expect(JSON.parse(fine).ok).toBe(true);
+    expect(ask({ before: null })).toBe(fine);
+    expect(ask({ before })).toBe(fine); // a part of the bill: nothing closes
+    const entries = (n) => Array.from({ length: n }, () => [99, 1]);
+    expect(ask({ before: { ...before, back: entries(2000) } })).toBe(fine);
+    expect(JSON.parse(ask({ before: { ...before, back: entries(2001) } }))).toMatchObject({ ok: false, error: { code: 'BAD_INPUT' } });
+    expect(JSON.parse(ask({ before: { ...before, closes: true } }))).toMatchObject({ ok: false, error: { code: 'BAD_JSON' } });
+  });
+
+  it('an unmarked bill with GST: the core trusts the caller on what was paid, and the web sends nothing then', () => {
+    const old = { ...SALE, gst_after_discount: false };
+    const all = SALE.items.map((i) => ({ ...i, id: i.productId }));
+    // sale_gst_way gives no `paid` for such a bill
+    const { ret } = toCoreReturn(old, all, 'EXCLUSIVE', { way: 'EXCLUSIVE', paid: null, back: new Map(), returned: 0 });
+    expect(ret).not.toHaveProperty('before');
+    const total = (r) => Number(JSON.parse(realCore.return_totals(JSON.stringify(r))).refund.total);
+    expect(total(ret)).toBe(100000);
+    // Given it, the core closes: a caller must know that.
+    const { bill } = toCoreReturn(SALE, all, 'EXCLUSIVE').ret;
+    expect(total({ ...ret, bill, before: { paid_paise: 100050, returned_paise: 0, back: [] } })).toBe(100050);
+  });
+
   it('skips only what the core cannot take exactly', () => {
     expect(toCoreReturn(SALE, [], 'EXCLUSIVE')).toEqual({ skip: 'empty' });
     expect(toCoreReturn(SALE, [{ ...BACK[0], quantity: 0.0000005 }], 'EXCLUSIVE')).toEqual({ skip: 'quantity' });
