@@ -81,7 +81,7 @@ export default function Suppliers() {
     nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
   });
-  useOpenedLines({ tenantId: currentTenantId, opened: panelId, about: [supplierKey(panelId)], purchases, supplierPayments });
+  useOpenedLines({ tenantId: currentTenantId, opened: panelId, about: [supplierKey(panelId)], purchases, supplierPayments, readAgain: refetch, supplier: panelId });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
   const openPay = (r) => setPaying((now) => now || r);

@@ -38,8 +38,9 @@ vi.mock('../lib/supabase', () => {
     const run = async () => {
       const list = !q.ids && !q.id && !q.like;
       await new Promise((r) => { setTimeout(r, list ? S.listDelay : S.lookDelay); });
+      if (list) S.reads.push(table);
       if (list ? S.listDown : S.down) return { data: null, error: { message: 'Failed to fetch' } };
-      const old = list && S.old ? S.old : S;
+      const old = list && S.old && (!S.oldOnce || S.oldOnce.delete(table)) ? S.old : S;   // oldOnce: only the next read of these is old
       if (table === 'purchases') return { data: q.ids ? S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: b.paid_amount })) : old.bills.map((b) => ({ ...b })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }, { id: 'sup2', tenant_id: 't1', name: 'Other', balance: 0 }], error: null };
       if (table === 'supplier_payments') {
@@ -143,7 +144,7 @@ beforeEach(async () => {
   const b = { bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 };
   Object.assign(S, {
     bills: [{ ...b, id: 'B1' }, { ...b, id: 'B3', bill_id: 'B3', bill_no: 'N-9', date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', total_amount: 300 }, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }],
-    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, arrive: null, first: null, end: null, refuse: null, register: null, list: null, edit: null,
+    pays: new Map(), sent: [], said: [], fault: null, listDelay: 10, lookDelay: 1, down: false, listDown: false, old: null, oldOnce: null, reads: [], arrive: null, first: null, end: null, refuse: null, register: null, list: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -590,6 +591,41 @@ describe.each(cases)('a payment to a whole supplier without an answer is settled
     await lost(); await to('/away'); freeze(); await settledElsewhere();
     await to('/suppliers/ledger/sup'); await to('/suppliers/ledger/sup2');
     S.old = null; await readAgain(); expect(screen()).toEqual([LINE]);
+  });
+  const ledgerOf = (id) => to(`/suppliers/ledger/${id}`);
+  const panelOf = async (id) => { await to('/suppliers'); await act(async () => S.list.onOpen(S.list.rows.find((r) => r.id === id))); await wait(120); };
+  describe.each([['the ledger', ledgerOf], ['the panel on the Suppliers list', panelOf]])('opening %s', (_o, arrive) => {
+    const LISTS = ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments'];
+    const readsOf = async (id) => { await to('/away'); S.reads = []; await arrive(id); return LISTS.map((t) => S.reads.filter((x) => x === t).length); };
+    it('with the line on the screen: its lists are read once more, so the figures are right and the line goes', async () => {
+      await lost(); await to('/away'); freeze(); await settledElsewhere();
+      S.oldOnce = new Set(['purchases', 'supplier_payments']);
+      await arrive('sup');
+      expect(screen()).toEqual([]);
+      await open(); expect(text()).toMatch(/₹780/);
+    });
+    it('one more read of each list, and none for a supplier without a line, or once the line is gone', async () => {
+      const usual = await readsOf('sup'); await to(home);
+      await lost(); await to('/away'); freeze(); await settledElsewhere();
+      expect(await readsOf('sup2')).toEqual(usual);
+      expect(await readsOf('sup')).toEqual(usual.map((n) => n + 1));
+      expect(screen()).toEqual([LINE]);   // the lists are still old
+      S.old = null; await readAgain(); expect(screen()).toEqual([]);
+      expect(await readsOf('sup')).toEqual(usual);
+    });
+    it('"may still arrive" asks for no read', async () => {
+      const usual = await readsOf('sup'); await to(home);
+      await lost(); expect(await readsOf('sup')).toEqual(usual); expect(screen()).toEqual([OPEN]);
+    });
+    it('the read fails: the line stays, and the supplier is still on the screen', async () => {
+      await lost(); await to('/away'); freeze(); await settledElsewhere();
+      if (arrive === panelOf) await to('/suppliers');
+      S.listDown = true; await arrive('sup');
+      expect(screen()).toEqual([LINE]);
+      await act(() => quiet(1500)); await wait(120);   // its second try fails too
+      expect(screen()).toEqual([LINE]);
+      await act(() => quiet(4500)); await wait(120);   // the last one (lib/tableStore) must not fall into the next test
+    }, 20000);
   });
   it('two open: the settled one is named, and the other may still arrive', async () => {
     await lost('20'); await lost('30'); await to('/away');

@@ -26,6 +26,7 @@ vi.mock('../../lib/supabase', () => {
     const run = async () => {
       const list = table === 'purchases' && !q.ids;
       await new Promise((r) => { setTimeout(r, list ? S.listDelay : 1); });
+      if (!q.ids && !q.id && !q.one) S.reads.push(table);
       if (list) return { data: (S.oldList ? S.oldList() : S.bills).map((b) => ({ ...b })), error: null };
       if (S.lookDelay && q.one) await new Promise((r) => { setTimeout(r, S.lookDelay); });
       if (S.down && (q.ids || q.one)) return { data: null, error: { message: 'Failed to fetch' } };
@@ -100,7 +101,7 @@ beforeEach(async () => {
   await emptyDevice();
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, oldPays: false, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, oldPays: false, reads: [], slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -532,6 +533,24 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
         S.oldList = null; S.oldPays = false;
         await act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:NONE', oldValue: null, newValue: null }); }); await wait(200);
         expect(lines()).toEqual([]);
+      });
+      const paidReads = () => ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments'].map((t) => S.reads.filter((x) => x === t).length);
+      it.each([['opened', 'onOpenBill'], ['opened to edit', 'onEdit']])('the bill is %s with the line on the screen: the lists are read once more; another bill asks for nothing', async (_w, press) => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.reads = []; await act(async () => S.register[press](bill('B2'))); await wait(200);
+        expect(paidReads()).toEqual([0, 0, 0, 0]);
+        if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
+        S.oldList = null; await act(async () => S.register[press](bill())); await wait(200);
+        expect(paidReads()).toEqual([1, 1, 1, 1]);
+        expect(lines()).toEqual([]);
+        if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
+        expect(bill().paid).toBe(200);
+      });
+      it('arriving on the ledger of that bill\'s supplier: the lists are read once more, and only with the line', async () => {
+        await away(); await wait(100); S.reads = []; await to('/ledger/sup'); await wait(250); const usual = paidReads();
+        await away(); await settledElsewhere(); expect(lines()).toEqual([ANSWER]);
+        S.reads = []; await to('/ledger/sup'); await wait(250);
+        expect(paidReads()).toEqual(usual.map((n) => n + 1));
       });
       it('settled with the page open: read here, with what is paid', async () => {
         await settledElsewhere();

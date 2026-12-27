@@ -679,7 +679,7 @@ const PurchasesPage = () => {
   // an edit made from the panel shows at once. Gone (deleted): the panel shuts.
   const detailBill = useMemo(() => (detailId ? registerBills.find(b => b.id === detailId) || null : null), [detailId, registerBills]);
   const looksAt = detailBill || editBillTarget;
-  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments });
+  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments, readAgain: refetchPurchases });
   const detailModel = useMemo(() => {
     if (!detailBill) return null;
     const sup = (suppliers || []).find(x => x.id === detailBill.supplier_id);
