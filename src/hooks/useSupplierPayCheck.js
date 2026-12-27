@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
-import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote } from '../lib/billPaymentNotes';
+import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote, supplierKey, wasSeen } from '../lib/billPaymentNotes';
 import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
 import { ON_THE_WAY, holdForPayment } from '../lib/paymentOnTheWay';
 import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
@@ -123,6 +123,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       else if (!there) res = { error: notLookedUp(why) };
     }
     sending.current.delete(id);
+    if (!res.held) wasSeen(tenantId, [supplierKey(p.supplierId)]);
     sentAs.current.delete(p.id);
     if (!res.error) {
       dropNote(tenantId, id);
@@ -142,6 +143,25 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     return res;
   };
 
+  // A notice about an open payment, until it is settled. Settled by another tab, which says it there only: a plain
+  // line takes its place, until the supplier is paid, or opened with the payment on the list (useOpenedLines). What is paid in all is not known then, nor asked for.
+  const sayUntilSettled = (supplierId, list, words, type) => {
+    const name = latest.current.nameOf(supplierId);
+    const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${name} ${words}`, type, 0);
+    noticeOf(tenantId, {
+      about: `${supplierKey(supplierId)}:${type}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown),
+      again: (left) => sayUntilSettled(supplierId, left, words, type),
+      bill: supplierKey(supplierId),
+      instead: (note) => {
+        const line = latest.current.notify(`The earlier payment ${note?.amount ? `of ${formatCurrency(note.amount)} ` : ''}to ${name} has its answer now. Look at what is paid before you pay again.`, 'info', 0);
+        noticeOf(tenantId, {
+          about: `after:${supplierKey(supplierId)}`, seen: [supplierKey(supplierId)], takeAway: () => unnotify?.(line),
+          onList: ({ payments }) => !!note && payments.some((p) => paymentRoot(p.id) === note.id),
+        });
+      },
+    });
+  };
+
   const recheck = async (supplierId) => {
     const open = openOn(supplierId);
     if (!open.length) { await refetch?.(); return; }
@@ -151,13 +171,9 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     const say = (list, words, type) => { if (list.length) notify(`The payment of ${sumOf(list)} to ${nameOf(supplierId)} ${words}`, type, 0); };
     say(found.there, 'is recorded. What is owed is being read again.', 'info');
     say(found.deleted, 'was recorded, and has been changed or deleted since.', 'info');
-    const sayOpen = (list) => {   // until they are settled
-      const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${latest.current.nameOf(supplierId)} is not on the server now. It may still arrive: it is looked up again before the next payment.`, 'info', 0);
-      noticeOf(tenantId, { about: `supplier:${supplierId}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown), again: sayOpen });
-    };
-    if (found.missing.length) sayOpen(found.missing);
+    if (found.missing.length) sayUntilSettled(supplierId, found.missing, 'is not on the server now. It may still arrive: it is looked up again before the next payment.', 'info');
     say(found.gone, 'is not on the server, more than a day after it was sent: it was not recorded.', 'info');
-    say(found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
+    if (found.unread.length) sayUntilSettled(supplierId, found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
     for (const n of found.there) markNote(tenantId, n.id, 'told');
     if (!found.there.length && !found.deleted.length) reread();
   };
