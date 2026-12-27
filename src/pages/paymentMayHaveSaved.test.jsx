@@ -386,11 +386,32 @@ describe('the check fails as well: the person may go on, after a question', () =
     await dialog(); await press('Check again');
     expect(text()).toContain('The check failed'); expect(button(ON)).toBeUndefined();
   });
-  it('the till\'s Skip and Cancel are free all along', async () => {
-    for (const [excess, word] of [[0, 'Skip'], [200, 'Cancel']]) {
-      await show(null); await till(excess); expect(props(button(word)).disabled).toBeFalsy(); await press(word);
+  const none = () => {}; const out = async (word) => { await press(word); };
+  const STATES = {
+    'nothing in doubt': () => doubt.clearAllPending(),
+    'in doubt': none,
+    'the check failed': () => out('Check again'),
+    'gone on without the check': async () => { await out('Check again'); await out(ON); },
+    'checked, not there': async () => { Object.assign(server, { down: false, paid: null }); await out('Check again'); },
+    'checked, found': async () => { server.down = false; await out('Check again'); },
+    'lost just now': async (go) => { await go(GATEWAY); },
+    'refused': async (go) => { await go(REFUSED); },
+    'only repeated an earlier one': async (go) => { await go(null); },
+  };
+  it.each(Object.keys(STATES))('the till\'s Skip and Cancel close the window: %s', async (name) => {
+    for (const [excess, word, pay] of [[0, 'Skip', 'Collect ₹'], [200, 'Cancel', 'Apply ₹']]) {
+      const own = ['nothing in doubt', 'lost just now', 'refused', 'only repeated an earlier one'].includes(name);
+      doubt.clearAllPending(); if (!own) leftInDoubt();
+      server.down = true; closed.mockClear();
+      await show(null); await till(excess);
+      await STATES[name](async (cause) => {
+        record = vi.fn(async () => (cause ? answer(cause) : { success: true, duplicate: true, repeatOf: 1000 }));
+        await press(pay);
+      });
+      const leave = button(word) || button('Done');
+      expect(props(leave).disabled, `${name}, ${word}`).toBeFalsy(); await press(leave);
+      expect(closed).toHaveBeenCalledTimes(1);
     }
-    expect(closed).toHaveBeenCalledTimes(2);
   });
 
   const send = async (word) => {
