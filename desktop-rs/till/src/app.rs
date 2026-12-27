@@ -280,6 +280,8 @@ pub enum Msg {
     NamedElsewhere = 105,
     /// A bill is on this PC without its lines. arg = its number.
     ItemsUnreadable = 106,
+    /// The customer of a bill was changed or taken off on the web: the credit would go to another account.
+    CustomerChanged = 107,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -2867,6 +2869,7 @@ impl Till {
                     self.open_return();
                 }
             }
+            "ret-line" | "ret-method" if self.dialog == Dialog::Return && self.r_stopped().is_some() => {}
             "ret-line" if self.dialog == Dialog::Return => {
                 if self.r_left().get(i).copied().unwrap_or(0) > 0 {
                     self.r_cur = i;
@@ -3212,9 +3215,8 @@ impl Till {
             (self.r_cur, self.r_fresh) = (i, true);
             self.dialog = Dialog::Return;
         }
-        if let Some(why) = changed(&self.r_others) {
-            self.dialog = Dialog::Return;
-            self.set_msg(why, "");
+        if let Some(why) = self.r_stopped() {
+            self.stop_return(why);
         } else if self.r_left().iter().all(|l| *l == 0) {
             self.set_msg(Msg::AllReturned, "");
         }
@@ -3322,9 +3324,27 @@ impl Till {
         (off, given - off)
     }
 
+    /// Why this bill takes no return here: it is another one on the server.
+    pub fn r_stopped(&self) -> Option<Msg> {
+        changed(&self.r_others)
+    }
+
+    /// Who the server has on the bill when that is not as here (outer None: it is): nobody, or their name, which is
+    /// empty when it is not on this PC.
+    pub fn r_holder(&self) -> Option<Option<&str>> {
+        (self.r_others.named || self.r_others.other_customer).then_some(self.r_others.holder.as_deref())
+    }
+
+    /// Back to the bill's lines with the red line; what was typed is not returned, so it goes.
+    fn stop_return(&mut self, why: Msg) {
+        self.r_qty.iter_mut().for_each(String::clear);
+        self.dialog = Dialog::Return;
+        self.set_msg(why, "");
+    }
+
     /// Pay out is allowed: something typed, every line within what is left.
     pub fn r_can_pay(&self) -> bool {
-        changed(&self.r_others).is_none() && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
+        self.r_stopped().is_none() && self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
     }
 
     /// The drawer opens when this return is saved (cash out, a printer with the drawer).
@@ -3383,6 +3403,10 @@ impl Till {
             self.dialog = Dialog::None;
             return;
         };
+        // the page only says why, and Esc leaves it
+        if self.r_stopped().is_some() && k != Key::Esc {
+            return;
+        }
         let n = b.bill.lines.len();
         if m.alt {
             if let Key::Char(ref c) = k {
@@ -3441,10 +3465,6 @@ impl Till {
     /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
     fn ask_pay_out(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
-        if let Some(why) = changed(&self.r_others) {
-            self.set_msg(why, "");
-            return;
-        }
         for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
             if !s.is_empty() && parse_qty(s, l.loose).is_none() {
                 self.r_cur = i;
@@ -3489,9 +3509,13 @@ impl Till {
             return;
         }
         // the copy may have heard of it since the page was opened
-        if let Some(why) = changed(&self.r_others).or_else(|| self.changed_in_copy(&b.id)) {
-            self.dialog = Dialog::Return;
-            self.set_msg(why, "");
+        if self.r_stopped().is_none() {
+            if let Some(copy) = self.store.file().map(|s| crate::returned::in_copy(s, &b.id)).filter(Elsewhere::other_bill) {
+                self.r_others = copy;
+            }
+        }
+        if let Some(why) = self.r_stopped() {
+            self.stop_return(why);
             return;
         }
         let now = self.clock.now();
@@ -3907,6 +3931,7 @@ fn changed(there: &Elsewhere) -> Option<Msg> {
         Elsewhere { voided: true, .. } => Some(Msg::VoidedElsewhere),
         Elsewhere { edited: true, .. } => Some(Msg::BillEdited),
         Elsewhere { named: true, .. } => Some(Msg::NamedElsewhere),
+        Elsewhere { other_customer: true, .. } => Some(Msg::CustomerChanged),
         _ => None,
     }
 }
