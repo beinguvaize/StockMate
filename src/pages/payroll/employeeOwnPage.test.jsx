@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
+import { calm } from '../../test/calm';
 import { buildPayRun } from '../../lib/payRun';
 /** Two pages back can go from one employee to another: an open dialog stays with the one it was opened for. */
 globalThis.React = React;
@@ -21,7 +22,7 @@ vi.mock('../../context/OfflineContext', () => ({ useOffline: () => ({ online: tr
 const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))] || {};
 const find = (t, el = document.body, out = []) => { for (const c of el.childNodes || []) if (c.nodeType === 1) { if (t(props(c), c)) out.push(c); find(t, c, out); } return out; };
 const btn = (re) => find((_p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent)).at(-1);
-const wait = async (ms = 60) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const click = async (el) => { expect(el).toBeTruthy(); await act(async () => { props(el).onClick({ stopPropagation() {}, preventDefault() {} }); }); await wait(20); };
 let dom; let root;
 beforeEach(async () => {
