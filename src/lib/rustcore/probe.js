@@ -31,9 +31,12 @@ function run(where, file, tenantId, load, check) {
 export const runProbe = (where, tenantId, build, billId = null, load = loadPrintShadow) =>
   run(where, 'printShadow', tenantId, load, (ps) => ps.shadowPrinted(where, tenantId, () => build(ps), billId));
 
-/** When a return is saved (useReturnRefunds): not waited for, changes and shows nothing. */
-export const runReturnCheck = (tenantId, sale, lines, taxMode, load = loadReturnShadow) =>
-  run('return', 'returnShadow', tenantId, load, (m) => m.shadowReturn(tenantId, sale, lines, taxMode));
+/**
+ * When a return is saved (useReturnRefunds): not waited for, changes and shows nothing.
+ * `told`: { known, shown }, what the form knew of the bill and the refund it showed.
+ */
+export const runReturnCheck = (tenantId, sale, lines, taxMode, told = {}, load = loadReturnShadow) =>
+  run('return', 'returnShadow', tenantId, load, (m) => m.shadowReturn(tenantId, sale, lines, taxMode, told));
 
 /** Tests only: a new page. */
 export const __resetProbeForTests = () => missing.clear();
