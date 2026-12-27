@@ -542,6 +542,7 @@ const PurchasesPage = () => {
       notes:             data.notes,
       userId:            currentUser?.id,
       locationId:        data.location_id || null,
+      ownBill:           true,
     };
     const { supabase } = await import('../../lib/supabase');
     const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
