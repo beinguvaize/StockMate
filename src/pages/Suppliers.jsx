@@ -10,6 +10,7 @@ import { usePayCheck } from '../hooks/usePayCheck';
 import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
 import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
+import { useWaitingPurchases } from '../hooks/useWaitingPurchases';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -61,6 +62,7 @@ export default function Suppliers() {
   const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
   const gone = useMemo(() => (answer === 'answered' ? goneSupplierBills(decorated, suppliers) : []),
     [answer, decorated, suppliers]);
+  const waiting = useWaitingPurchases(currentTenantId, { purchases, suppliers, refetch });   // said, never counted or paid
   const readAgain = () => { people.refetch?.(); refetch?.(); };
 
   const [panelId, setPanelId] = useState(null);
@@ -94,7 +96,7 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} cur={cur}
+      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} waiting={waiting} cur={cur}
         onReadAgain={answer === 'failed' ? readAgain : null}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
