@@ -14,9 +14,10 @@ import { classifyWrite } from '../../lib/serverReach';
 import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { sameIdOutcome } from '../../lib/sameIdResend';
-import { checkPayment, checkedText, repeatText, unsurePayment } from '../../lib/clientPaymentCheck';
+import { checkPayment, checkedText, pendingPayment, repeatText, unsurePayment } from '../../lib/clientPaymentCheck';
+import { onPending } from '../../lib/unsurePayments';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
-import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
+import { SALE_NOT_SAVED_OFFLINE, saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -31,6 +32,7 @@ import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { openBillsOf, clientSettlementBlocker, creditInvoiceTakesMoney, paymentInSavedText, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { money } from '../../lib/clientView';
 import { billSentFirst } from '../../lib/billSentFirst';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
@@ -68,6 +70,12 @@ const LIST_FOR_SAVE = {
   invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/invoices', 'Invoices'],
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
 };
+
+// A sale that failed after the page was left. The till's own words (saleFailureMessage) speak of
+// the bill on its screen and its Complete button, and neither is there any more.
+const saleLeftWords = (plain) => (!plain ? undefined
+  : plain === SALE_NOT_SAVED_OFFLINE ? 'This computer could not store it and there is no internet connection. Enter it again when you are connected.'
+    : 'The connection dropped before the server answered.');
 
 // What a document does, under its total (approved newdoc-03, 04, 06). Each
 // line says only what that type's save path does today.
@@ -233,7 +241,8 @@ const CreateDocument = () => {
     // cannot make a second document and Save stays offered.
     // maySaved: the caller already knows the answer was unclear (placeSale's
     // own `unconfirmed`), whatever the words say.
-    const fail = (m, { sameId = false, maySaved = false } = {}) => {
+    // left: the words for the notice when the page was left, where m speaks of the page.
+    const fail = (m, { sameId = false, maySaved = false, left } = {}) => {
       const read = classifyWrite(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
       const f = maySaved && !read.maySaved
         ? { ...read, kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${cfg.label.toLowerCase()}` }
@@ -243,7 +252,7 @@ const CreateDocument = () => {
           : `It may have been saved: check the list before saving again. ${f.detail}`;
       setFailure({ title: f.title, detail, maySaved: f.maySaved, list: LIST_FOR_SAVE[cfg.save] });
       // The page is gone, and with it the id that made sending again safe.
-      tellFailed(`${f.title}. ${f.maySaved ? `It may have been saved: check the list before saving it again. ${f.detail}` : f.detail}`);
+      tellFailed(`${f.title}. ${f.maySaved ? `It may have been saved: check the list before saving it again. ${left || f.detail}` : left || f.detail}`);
       if (f.maySaved && !sameId) setUnsure(true);
       setSaving(false);
     };
@@ -275,8 +284,9 @@ const CreateDocument = () => {
         // still reads "may have saved"; placeSale's own unconfirmed flag too.
         if (res?.error) {
           const plain = saleFailureMessage(res);
-          if (res.unconfirmed) return fail(plain || res.error, { maySaved: true });
-          return fail(plain || res.error);
+          const left = saleLeftWords(plain);
+          if (res.unconfirmed) return fail(plain || res.error, { maySaved: true, left });
+          return fail(plain || res.error, { left });
         }
         shadowDoc('sales-invoice');
         // No ledger write here: post_sale_to_ledger posted the paid amount
@@ -420,6 +430,22 @@ const CreateDocument = () => {
   const holdForPayment = useCallback(
     () => { setGoOn(null); setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)); }, [party, currentTenantId]);
   useEffect(() => { if (cfg.save === 'payment') holdForPayment(); }, [cfg.save, holdForPayment]);
+  // Held for a payment sent from the page this one left and came back to, or from another tab: its
+  // answer comes there. Once that payment is settled, this form is free again.
+  const heldFor = useRef(null);
+  useEffect(() => {
+    if (cfg.save !== 'payment' || !party || !unsure) { heldFor.current = null; return undefined; }
+    if (checking) return undefined;   // the check says itself what it found
+    if (unsurePayment(currentTenantId, party.id)) heldFor.current = { of: party.id, amount: pendingPayment(currentTenantId, party.id)?.amount };
+    const look = () => {
+      const was = heldFor.current;
+      if (was?.of !== party.id || unsurePayment(currentTenantId, party.id)) return;
+      holdForPayment(); setFailure(null);
+      setCheckNote(`The earlier payment of ${money(was.amount)} ${pendingPayment(currentTenantId, party.id) ? 'had no clear answer' : 'has its answer now'}. Look at the balance before you record another one.`);
+    };
+    look();
+    return onPending(currentTenantId, party.id, look);
+  }, [cfg.save, party, unsure, checking, currentTenantId, holdForPayment]);
 
   const checkSaved = async () => {
     if (!canCheck || checking) return;
