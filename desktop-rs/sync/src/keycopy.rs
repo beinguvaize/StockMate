@@ -213,7 +213,7 @@ mod live {
     use crate::secure::open_till_store;
     use crate::store::{Method, Shift, SqlStore, TillStore};
     use crate::sync::{self, Phase, SyncHandle};
-    use crate::synccheck::{everything_shown, fast_knobs, key_forms, key_source, owed, status_report, test_spec, wait};
+    use crate::synccheck::{everything_shown, fast_knobs, key_forms, key_source, owed, status_report, test_spec};
     use std::time::Duration;
 
     struct T {
@@ -243,14 +243,15 @@ mod live {
         h
     }
 
-    /// How long a start may take. The slowest of 1,344 on the test machines of GitHub took 6.2 s, on a disk that was
-    /// stuck; the usual one takes 0.6 s.
+    /// How long a start may take, and every other wait here. The slowest of 1,344 starts on the test machines of GitHub
+    /// took 6.2 s, on a disk that was stuck, and one after them 10.5 s; the usual one takes 0.6 s.
     const CEILING: Duration = Duration::from_secs(20);
     /// How long nothing new may happen in it.
     const QUIET: Duration = Duration::from_secs(10);
 
-    /// The steps of a start. Each counts once: a phase the till was not in before, or a table it had not read before.
-    /// Trying again is no step, so a till that only repeats itself stands still here, however busy it is.
+    /// The steps of a wait. Each counts once: a phase the till was not in before, a table it had not read before, or one
+    /// more call or bill than before.
+    /// In a start, trying again is no step: a till that only repeats itself stands still there, however busy it is.
     #[derive(Default)]
     struct Steps {
         seen: Vec<(String, Duration)>,
@@ -272,30 +273,55 @@ mod live {
             } else {
                 return Ok(());
             };
-            Err(format!("not linked after {} ms, {why}: {}", at.as_millis(), self.list()))
+            Err(format!("not after {} ms, {why}: {}", at.as_millis(), self.list()))
         }
         fn list(&self) -> String {
             self.seen.iter().map(|(s, at)| format!("{s} at {} ms", at.as_millis())).collect::<Vec<_>>().join(", ")
         }
     }
 
-    /// Until the till is linked and has read the shop's data once.
-    fn linked(t: &T, h: &SyncHandle) -> Result<(), String> {
+    /// Waits until `ok`, as long as `now` gives new steps.
+    fn follow(t: &T, h: &SyncHandle, what: &str, mut now: impl FnMut() -> Vec<String>, mut ok: impl FnMut() -> bool) -> Result<(), String> {
         let (from, mut steps) = (std::time::Instant::now(), Steps::default());
         loop {
-            let st = h.status();
-            if st.phase == Phase::Linked && st.pulls >= 1 {
-                let took = from.elapsed();
+            let done = ok();
+            let took = from.elapsed();
+            let alive = steps.look(took, now());
+            if done && took < CEILING {
                 if took > Duration::from_secs(5) {
-                    // past the test's capture: a slow start that passes is still seen
-                    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("key copy: a start took {} ms: {}\n", took.as_millis(), steps.list()).as_bytes());
+                    // past the test's capture: a slow one that passes is still seen
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("key copy: {what} took {} ms: {}\n", took.as_millis(), steps.list()).as_bytes());
                 }
-                return if took < CEILING { Ok(()) } else { Err(format!("linked only after {} ms: {}", took.as_millis(), steps.list())) };
+                return Ok(());
             }
+            let Err(why) = alive else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let calls = t.m.with(|x| x.key_calls);
+            return Err(format!("{what}: {calls} calls for the key copy, {}; {why}; {:?}", status_line(&t.s), h.status()));
+        }
+    }
+
+    /// Until the till is linked and has read the shop's data once.
+    fn linked(t: &T, h: &SyncHandle) -> Result<(), String> {
+        let steps = || {
             let mut tables: Vec<String> = t.m.with(|x| x.reads.keys().map(|k| format!("read {k}")).collect());
             tables.sort();
-            steps.look(from.elapsed(), std::iter::once(format!("{:?}", st.phase)).chain(tables)).map_err(|why| format!("{why}; {st:?}"))?;
-            std::thread::sleep(Duration::from_millis(20));
+            std::iter::once(format!("{:?}", h.status().phase)).chain(tables).collect()
+        };
+        follow(t, h, "a start", steps, || {
+            let st = h.status();
+            st.phase == Phase::Linked && st.pulls >= 1
+        })
+    }
+
+    /// Until `ok`, as long as the till sends the key or a bill once more.
+    #[track_caller]
+    fn until(t: &T, h: &SyncHandle, what: &str, ok: impl FnMut() -> bool) {
+        let steps = || t.m.with(|x| vec![format!("call {}", x.key_calls), format!("bill {}", x.sales.len())]);
+        if let Err(why) = follow(t, h, what, steps, ok) {
+            panic!("{why}");
         }
     }
 
@@ -332,8 +358,9 @@ mod live {
         done(t, h);
     }
 
-    fn deposited(t: &T, h: &SyncHandle) -> bool {
-        wait(h, Duration::from_secs(10), |_| t.s.setting(DONE_UNIX).is_some())
+    #[track_caller]
+    fn deposited(t: &T, h: &SyncHandle) {
+        until(t, h, "the key copy written down", || t.s.setting(DONE_UNIX).is_some());
     }
 
     fn versions(t: &T) -> usize {
@@ -375,7 +402,7 @@ mod live {
     fn deposited_once_per_start_server_holds_one_version() {
         let t = setup("once", |_| {});
         let h = start(&t);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         assert_eq!((versions(&t), t.m.with(|x| x.key_calls)), (1, 1));
         let dev = t.s.setting("device_id").unwrap();
         let key = crate::secure::database_key(&t.dir, &key_source(&t.dir)).unwrap();
@@ -390,7 +417,7 @@ mod live {
         h.stop();
         // next start: sent once more, answered duplicate, still one version on the server
         let h = start(&t);
-        assert!(wait(&h, Duration::from_secs(10), |_| t.m.with(|x| x.key_calls) >= 2));
+        until(&t, &h, "a second call", || t.m.with(|x| x.key_calls) >= 2);
         std::thread::sleep(Duration::from_millis(800));
         assert_eq!((versions(&t), t.m.with(|x| x.key_calls), t.m.with(|x| x.key_deposits)), (1, 2, 1));
         assert_eq!(t.s.setting(DONE_VERSION).as_deref(), Some("1"));
@@ -402,13 +429,13 @@ mod live {
     fn rotated_wrap_key_rewraps_at_the_next_start() {
         let t = setup("rewrap", |_| {});
         let h = start(&t);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         assert_eq!(t.m.with(|x| (x.key_rewraps, x.key_wrap_gen.values().copied().collect::<Vec<_>>())), (0, vec![1]));
         h.stop();
         // the owner rotates the server's wrapping key; the till is restarted
         t.m.with(|x| x.wrap_gen = 2);
         let h = start(&t);
-        assert!(wait(&h, Duration::from_secs(10), |_| t.m.with(|x| x.key_rewraps) == 1));
+        until(&t, &h, "the key wrapped anew", || t.m.with(|x| x.key_rewraps) == 1);
         assert_eq!((versions(&t), t.m.with(|x| x.key_wrap_gen.values().copied().collect::<Vec<_>>())), (1, vec![2]));
         no_key_anywhere(&t, &h);
         done(t, h);
@@ -424,7 +451,7 @@ mod live {
             x.key_store.insert(dev.clone(), vec![mock::key_fingerprint(&dev, key.bytes())]);
         });
         let h = start(&t);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         assert_eq!((versions(&t), t.m.with(|x| x.key_deposits), t.s.setting(DONE_VERSION).as_deref()), (1, 0, Some("1")));
         no_key_anywhere(&t, &h);
         done(t, h);
@@ -434,7 +461,7 @@ mod live {
     fn retried_after_a_dropped_answer_and_stored_once() {
         let t = setup("drop", |x| x.key_script.extend([KeyFault::DropBefore, KeyFault::BadGateway, KeyFault::DropAfter]));
         let h = start(&t);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         // 1 no answer, 2 bad gateway, 3 stored + answer lost, 4 duplicate -> done
         assert_eq!((versions(&t), t.m.with(|x| x.key_calls)), (1, 4));
         no_key_anywhere(&t, &h);
@@ -449,9 +476,9 @@ mod live {
             sell(&mut t);
         }
         h.wake();
-        assert!(wait(&h, Duration::from_secs(10), |_| owed(&t.s) == 0));
+        until(&t, &h, "all bills sent", || owed(&t.s) == 0);
         assert_eq!(t.m.with(|x| x.sales.len()), 3, "bills sent while the key copy waits");
-        assert!(wait(&h, Duration::from_secs(5), |_| t.m.with(|x| x.key_calls) >= 2), "keeps trying, slowly");
+        until(&t, &h, "a second call, slowly", || t.m.with(|x| x.key_calls) >= 2);
         let st = h.status();
         assert!(st.error.is_empty() && st.stopped.is_empty(), "nothing for the cashier: {st:?}");
         let rep = status_report(&t.s, &t.dir, &t.m.url, true, 0);
@@ -460,7 +487,7 @@ mod live {
         no_key_anywhere(&t, &h);
         // the owner sets the secret: the next slow try stores it
         t.m.with(|x| x.wrap_key_missing = false);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         assert_eq!(versions(&t), 1);
         done(t, h);
     }
@@ -473,15 +500,15 @@ mod live {
             sell(&mut t);
         }
         h.wake();
-        assert!(wait(&h, Duration::from_secs(10), |_| owed(&t.s) == 0));
+        until(&t, &h, "all bills sent", || owed(&t.s) == 0);
         assert_eq!(t.m.with(|x| x.sales.len()), 4);
-        assert!(wait(&h, Duration::from_secs(5), |_| t.m.with(|x| x.key_calls) >= 2));
+        until(&t, &h, "a second call", || t.m.with(|x| x.key_calls) >= 2);
         assert!(status_line(&t.s).starts_with("not stored yet (will try again: "), "{}", status_line(&t.s));
         let st = h.status();
         assert!(st.error.is_empty() && st.stopped.is_empty(), "{st:?}");
         no_key_anywhere(&t, &h);
         t.m.with(|x| x.key_fn_down = false);
-        assert!(deposited(&t, &h));
+        deposited(&t, &h);
         done(t, h);
     }
 
