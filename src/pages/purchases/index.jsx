@@ -24,8 +24,8 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
-import { beingRead, noticeOf } from '../../lib/billPaymentNotes';
-import { useOpenedLines } from '../../hooks/useOpenedLines';
+import { beingRead, noticeOf, supplierKey } from '../../lib/billPaymentNotes';
+import { useOpenedLines, useReadBeforePay } from '../../hooks/useOpenedLines';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
@@ -108,6 +108,7 @@ const PurchasesPage = () => {
   // ── Pay / Duplicate / Print targets ─────────────────────────────────────────
   const [payTarget, setPayTarget] = useState(null);
   const [payAmount, setPayAmount] = useState('');
+  const [payTyped, setPayTyped] = useState(false);   // the amount is not the one the dialog filled in
   const [payMethod, setPayMethod] = useState('CASH');
   const [payDate, setPayDate]     = useState(() => todayISOInAppTZ());
   const [paySubmitting, setPaySubmitting] = useState(false);
@@ -218,12 +219,13 @@ const PurchasesPage = () => {
       id: list[0].id,
       bills: list,
       lines: list.flatMap(b => b.lines),
+      opened: list.flatMap(b => b.lines),   // as they were when the person opened it
       supplier_id: list[0].supplier_id,
       supplier_name: list[0].supplier_name,
       total_amount: total,
       paid_amount: paid,
     });
-    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2));
+    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2)); setPayTyped(false);
     setPayMethod('CASH');
     setPayDate(todayISOInAppTZ());
   };
@@ -247,6 +249,30 @@ const PurchasesPage = () => {
     const shown = addNotification(f.text, 'error', 0);
     if (f.maySaved && sentAs) noticeOf(currentTenantId, { ...lineAfter(bill), about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
   };
+  // Opened with "look at what is paid" on the screen: its figures follow the read that this starts, and that one only.
+  // Any other dialog stays as it was opened. A typed amount is still for what was paid then (submitPay).
+  const payFollows = useReadBeforePay({
+    tenantId: currentTenantId, opened: payTarget?.id, readAgain: refetchPurchases,
+    about: payTarget ? [...payTarget.lines.map((l) => l.id), supplierKey(payTarget.supplier_id)] : [],
+  });
+  useEffect(() => {
+    if (!payFollows || !payTarget || paySubmitting) return;
+    const now = payTarget.bills.map((b) => registerBills.find((x) => x.id === b.id)).filter(Boolean);
+    if (!now.length || !differs(sumPaid(now.flatMap((b) => b.lines)), sumPaid(payTarget.lines))) return;
+    const owing = now.filter((b) => b.due > 0.005);
+    if (!owing.length) {
+      cancelPay();
+      const names = now.map((b) => b.bill_no || voucherNo(b));
+      addNotification(`${names.length > 1 ? 'Bills' : 'Bill'} ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} paid in full now.`, 'info');
+      return;
+    }
+    const kept = { payMethod, payDate };
+    openPay(owing);
+    setPayTarget((t) => t && { ...t, opened: payTarget.opened });
+    if (payTyped) { setPayAmount(payAmount); setPayTyped(true); }
+    setPayMethod(kept.payMethod); setPayDate(kept.payDate);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- when the list changes
+  }, [payFollows, registerBills, paySubmitting]);
   const payHeld = !!payTarget && isHeld(payTarget.lines);
   // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.
   const { ask: askWhole } = useSupplierPayCheck({
@@ -294,8 +320,9 @@ const PurchasesPage = () => {
       return;
     }
     // Changed since the dialog was opened (Edit bill, another tab, another device): its figures are old.
-    const paidThen = sumPaid(payTarget.lines);
-    const now = await paidOnServer(payTarget.lines);
+    const seen = payTyped ? payTarget.opened : payTarget.lines;
+    const paidThen = sumPaid(seen);
+    const now = await paidOnServer(seen);
     const paidIs = now ? sumPaid(now) : paidThen;
     if (payNo.current !== no) { held.letGo(); return; }
     if (differs(paidIs, paidThen)) {
@@ -679,7 +706,7 @@ const PurchasesPage = () => {
   // an edit made from the panel shows at once. Gone (deleted): the panel shuts.
   const detailBill = useMemo(() => (detailId ? registerBills.find(b => b.id === detailId) || null : null), [detailId, registerBills]);
   const looksAt = detailBill || editBillTarget;
-  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments });
+  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments, readAgain: refetchPurchases });
   const detailModel = useMemo(() => {
     if (!detailBill) return null;
     const sup = (suppliers || []).find(x => x.id === detailBill.supplier_id);
@@ -1144,7 +1171,7 @@ const PurchasesPage = () => {
         due={payTarget ? dueOf(payTarget) : 0}
         overdue={(payTarget?.bills || []).reduce((s2, b) => s2 + (b.overdue || 0), 0)}
         voucherNoOf={voucherNo}
-        amount={payAmount} setAmount={setPayAmount}
+        amount={payAmount} setAmount={(v) => { setPayTyped(true); setPayAmount(v); }}
         method={payMethod} setMethod={setPayMethod}
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}
