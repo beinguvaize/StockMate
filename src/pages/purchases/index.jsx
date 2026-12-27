@@ -22,8 +22,9 @@ import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
-import { arrivedLines, billPayloads, joinBill, joinFirstBill, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
+import { noticeOf } from '../../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
@@ -115,7 +116,9 @@ const PurchasesPage = () => {
   // A payment has gone out and is not answered yet: its dialog stays as it is, with its button off.
   const paySent = useRef(false);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
-  const [dupSent, setDupSent]       = useState(null); // its payload, while the server has not answered clearly
+  const [dupSent, setDupSent]       = useState(null); // { payload, notice }, while the server has not answered clearly
+  const dupNo = useRef(0);          // which Duplicate dialog: an answer can come after it was closed
+  const dupSaving = useRef(false);
   const [detailId, setDetailId] = useState(null); // bill open in the side panel
   const [historyProduct, setHistoryProduct] = useState(null); // product whose price history is open
   // Credit terms, paid and due all come from src/lib/bills.js so this screen and
@@ -275,7 +278,7 @@ const PurchasesPage = () => {
     if (theirs.say === 'gone') { held.letGo(); return; }
     setPayLooking(false);
     if (theirs.say !== 'go') { held.letGo(); setPaySubmitting(false); addNotification(theirs.words, 'error'); return; }
-    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices: slices.map((x) => ({ ...x, method: payMethod, date: payDate })) });
     if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
     if (answer !== 'go') {
@@ -297,11 +300,12 @@ const PurchasesPage = () => {
     }
     let done = 0;
     let failure = null;
+    let failedAs = null;
     paySent.current = true;
     try {
       for (const sl of slices) {
-        const { error } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
-        if (error) { failure = error; break; }
+        const { error, sentAs } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        if (error) { failure = error; failedAs = sentAs; break; }
         done += sl.amount;
       }
     } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
@@ -318,9 +322,10 @@ const PurchasesPage = () => {
       console.error('[purchases] payment failed after', done, failure);
       const outcome = classifyWrite(failure, { noun: 'payment' });
       const head = done > 0 ? `${formatCurrency(done)} of ${formatCurrency(amt)} was recorded. ` : '';
-      addNotification(outcome.maySaved
+      const shown = addNotification(outcome.maySaved
         ? `${head}${outcome.title}. It may have been recorded: check the bill's payments before paying again. (${outcome.detail})`
         : `${head}${outcome.title}: ${outcome.detail}`, 'error', outcome.maySaved ? 0 : undefined);
+      if (outcome.maySaved && failedAs) noticeOf(currentTenantId, { ids: [failedAs], takeAway: () => removeNotification(shown) });   // until that payment is settled
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
@@ -517,16 +522,34 @@ const PurchasesPage = () => {
     return { ok: failed === 0, lines: results, arrived, paid };
   };
 
-  const closeDuplicate = () => { setDupTarget(null); setDupSent(null); };
+  const closeDuplicate = () => { dupNo.current += 1; setDupTarget(null); setDupSent(null); };
+  // Closed by the person. Not confirmed yet: looked up now, or by the Save still on its way.
+  const leaveDuplicate = () => {
+    closeDuplicate();
+    if (dupSent && !dupSaving.current) settleLeftDuplicate(dupSent);
+  };
+  const settleLeftDuplicate = async ({ payload, notice }) => {
+    if (notice) removeNotification?.(notice);   // it asks for a Save in a dialog that is gone
+    const { supabase } = await import('../../lib/supabase');
+    const { there, apart } = await leftDuplicate(supabase, { id: payload.id, tenantId: currentTenantId });
+    refetchPurchases?.();
+    if (apart) console.error('[purchase] duplicate not given a bill of its own:', apart);
+    if (there === null) addNotification('The duplicate you closed could not be looked up. It may have been saved. Check the Purchases list before you enter it again.', 'error', 0);
+    else if (!there) addNotification('The duplicate you closed was not found on the server. Check the Purchases list before you enter it again.', 'error', 0);
+    else if (apart) addNotification(`The duplicate you closed was saved, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
+    else addNotification('The duplicate you closed was saved. It is on the Purchases list.', 'success');
+  };
   // Duplicate → create a brand-new purchase from a prefilled single form.
   const handleDuplicateSave = async (data) => {
+    const no = dupNo.current;
+    dupSaving.current = true;
     setAddLoading(true);
     const qty = Number(data.quantity);
     const total = Number(data.total_amount);
     // A Save without a clear answer may have booked it: the next one sends the
     // same purchase with the same id, which the server cannot book twice.
     const again = dupSent;
-    const payload = again || {
+    const payload = again?.payload || {
       id:                generateRef('PUR'),
       linked_product_id: data.linked_product_id,
       supplier_id:       data.supplier_id,
@@ -539,16 +562,22 @@ const PurchasesPage = () => {
       notes:             data.notes,
       userId:            currentUser?.id,
       locationId:        data.location_id || null,
+      ownBill:           true,
     };
     const { supabase } = await import('../../lib/supabase');
     const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
     const apart = state === 'saved' && !queued ? await ownBill(supabase, { id: payload.id, tenantId: currentTenantId }) : null;
+    dupSaving.current = false;
     setAddLoading(false);
-    setDupSent(state === 'unsure' ? payload : null);
+    const closed = dupNo.current !== no;
+    if (again?.notice) removeNotification?.(again.notice);
+    if (!closed) setDupSent(null);
     if (state !== 'saved') console.error('[purchase] duplicate not saved:', state, error);
     if (state === 'unsure') {
+      if (closed) { settleLeftDuplicate({ payload }); return; }
       refetchPurchases?.();
-      addNotification(`The purchase could not be confirmed (${error?.message || error}). It may have been saved. Press Save again: it is not booked twice. If you close this, check the Purchases list first.`, 'error', 0);
+      const notice = addNotification(`The purchase could not be confirmed (${error?.message || error}). It may have been saved. Press Save again: it is not booked twice. If you close this, check the Purchases list first.`, 'error', 0);
+      setDupSent({ payload, notice });
       return;
     }
     if (state === 'refused') { addNotification('Duplicate failed: ' + (error?.message || error), 'error'); return; }
@@ -557,7 +586,7 @@ const PurchasesPage = () => {
       console.error('[purchase] duplicate not given a bill of its own:', apart);
       addNotification(`Purchase duplicated, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
     } else addNotification('Purchase duplicated', 'success');
-    closeDuplicate();
+    if (!closed) closeDuplicate();
   };
 
   // Bound each network step so a stalled request can't leave the form stuck
@@ -734,7 +763,7 @@ const PurchasesPage = () => {
             const answer = held ? 'stop' : await askLost(linesNow, {
               amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
-              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow) : [],
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
             });
             if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };
@@ -1066,7 +1095,7 @@ const PurchasesPage = () => {
       </Dialog>
 
       {/* Duplicate Purchase — prefilled single form, saves as new */}
-      <Dialog open={!!dupTarget} onClose={closeDuplicate} width={600} title="Duplicate Purchase"
+      <Dialog open={!!dupTarget} onClose={leaveDuplicate} width={600} title="Duplicate Purchase"
         subtitle={dupTarget ? `Creates a new purchase from ${dupTarget.bill_no || voucherNo({ ...dupTarget, lines: [dupTarget] })}` : ''}>
         {dupTarget && (
           <PurchaseForm
@@ -1075,7 +1104,7 @@ const PurchasesPage = () => {
             purchases={purchases}
             onSave={handleDuplicateSave}
             loading={addLoading}
-            onCancel={closeDuplicate}
+            onCancel={leaveDuplicate}
             unconfirmed={!!dupSent}
             initialData={{ ...dupTarget, date: todayISOInAppTZ() }}
           />

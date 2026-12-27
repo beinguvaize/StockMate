@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
-import { dropNote, isOldNote, keepNote, markNote, notesOf, onNote } from '../lib/billPaymentNotes';
+import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote } from '../lib/billPaymentNotes';
 import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
 import { ON_THE_WAY, holdForPayment } from '../lib/paymentOnTheWay';
-import { formatCurrency } from '../lib/utils';
+import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
+import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 
 /**
  * The rule of usePayCheck for a payment to the whole supplier (paySupplier).
@@ -30,7 +31,7 @@ import { formatCurrency } from '../lib/utils';
  *   recheck(supplierId)            looks their open payments up and says what it found
  *   onShown(supplierIds)           the list now shows a payment that was open: old figures go
  */
-export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, refetch, notify, nameOf, onShown }) {
+export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, refetch, notify, unnotify, nameOf, onShown }) {
   const sending = useRef(new Set());   // payment ids this page is waiting for right now
   const sentAs = useRef(new Map());    // the dialog's id -> the id it went under
   const visit = useRef(0);             // another one once the page or the shop is left
@@ -57,7 +58,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     return out;
   };
 
-  const ask = async (supplierId, { amount, still = () => true, whole = false }) => {
+  const ask = async (supplierId, { amount, still = () => true, whole = false, now: way = null }) => {
     const open = openOn(supplierId);
     if (!open.length) return { say: 'go' };
     const now = () => `${visit.current}.${turned.current.get(supplierId) || 0}`;
@@ -85,7 +86,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       const others = !rest.length ? '' : rest.length === 1
         ? ` Another one, of ${sumOf(rest)}, had no answer either: it may still arrive, and is then recorded as well.`
         : ` ${rest.length} others, ${sumOf(rest)} together, had no answer either: they may still arrive, and are then recorded as well.`;
-      const answer = yes(`An earlier payment of ${sumOf([twin])} to ${nameOf(supplierId)} had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf([twin])} twice, record the second one after this.${others} Go on?`);
+      const answer = yes(`An earlier payment of ${sumOf([twin])} to ${nameOf(supplierId)} had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf([twin])} twice, record the second one after this.${whichCounts(twin.ways, way)}${others} Go on?`);
       return answer.say === 'go' ? { say: 'go', id: twin.id } : answer;
     }
     return yes(`An earlier payment of ${sumOf(found.missing)} to ${nameOf(supplierId)} had no answer and is not on the server. It may still arrive, and then both are recorded. Pay ${formatCurrency(amount)} now all the same?`);
@@ -98,9 +99,10 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     try { return await sendWhole({ ...p, by }, how); } finally { letGo(); }
   };
   const sendWhole = async (p, { still, askFirst }) => {
+    const way = wayOf({ method: p.method || 'CASH', date: p.date || todayISOInAppTZ() });
     let id = sentAs.current.get(p.id);   // "Try again": the same payment, already asked about
     if (!id) {
-      const said = await ask(p.supplierId, { amount: p.amount, still, whole: true });
+      const said = await ask(p.supplierId, { amount: p.amount, still, whole: true, now: way });
       if (said.say !== 'go') return { stopped: said.words };
       const other = askFirst ? await askFirst() : null;
       if (other) return { stopped: other };
@@ -109,7 +111,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     }
     const before = notesOf(tenantId).find((n) => n.id === id);
     sending.current.add(id);
-    keepNote(tenantId, { id, supplier: p.supplierId, amount: p.amount, at: Date.now(), state: 'sent' });
+    keepNote(tenantId, { id, supplier: p.supplierId, amount: p.amount, at: Date.now(), state: 'sent', ways: addWay(before?.ways, way) });
     let res;
     try { res = await paySupplier({ ...p, id }) || {}; } catch (error) { res = { error }; }
     // A refusal is not taken on its word: it may answer a second arrival of what was recorded.
@@ -124,6 +126,13 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     sentAs.current.delete(p.id);
     if (!res.error) {
       dropNote(tenantId, id);
+      // The server says a plain yes to both tries: which one it has is read.
+      if (before && !res.queued) {
+        supplierPaymentWay(id).then((is) => {
+          const words = whichCounted(`The payment of ${formatCurrency(p.amount)} to ${latest.current.nameOf(p.supplierId)}`, { ways: before.ways, now: way, is });
+          if (words) latest.current.notify(words, 'info', 0);
+        });
+      }
     } else if (mayHaveCommitted(res.error)) {
       markNote(tenantId, id, 'lost');
       sentAs.current.set(p.id, id);
@@ -142,7 +151,11 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     const say = (list, words, type) => { if (list.length) notify(`The payment of ${sumOf(list)} to ${nameOf(supplierId)} ${words}`, type, 0); };
     say(found.there, 'is recorded. What is owed is being read again.', 'info');
     say(found.deleted, 'was recorded, and has been changed or deleted since.', 'info');
-    say(found.missing, 'is not on the server now. It may still arrive: it is looked up again before the next payment.', 'info');
+    const sayOpen = (list) => {   // until they are settled
+      const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${latest.current.nameOf(supplierId)} is not on the server now. It may still arrive: it is looked up again before the next payment.`, 'info', 0);
+      noticeOf(tenantId, { about: `supplier:${supplierId}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown), again: sayOpen });
+    };
+    if (found.missing.length) sayOpen(found.missing);
     say(found.gone, 'is not on the server, more than a day after it was sent: it was not recorded.', 'info');
     say(found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
     for (const n of found.there) markNote(tenantId, n.id, 'told');

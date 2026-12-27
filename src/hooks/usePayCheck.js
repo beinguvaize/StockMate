@@ -3,15 +3,18 @@ import { useLater } from './useLater';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { newSupplierPaymentId, paidOf } from '../lib/bills';
-import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, notesOf, onNote } from '../lib/billPaymentNotes';
+import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noticeOf, notesOf, onNote } from '../lib/billPaymentNotes';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../lib/paymentOnTheWay';
-import { formatCurrency } from '../lib/utils';
+import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 import { paymentThere } from '../lib/supplierPaymentLookup';
+import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
 import { fmtDate } from '../pages/purchases/lib/register';
 import { voucherNo } from '../pages/purchases/lib/voucher';
 
 /** The list shows this device's copy first; the server's rows come a moment later. */
 export const LIST_WAIT_MS = 10000;
+
+const STILL_OPEN = 'that had no answer is not there now, but it may still arrive: check this bill again before you pay.';
 
 /**
  * One rule for every payment on a supplier's bill line (Purchases, supplier ledger): when the answer
@@ -30,7 +33,7 @@ export const LIST_WAIT_MS = 10000;
  *
  * The same amount on the same line again is sent under the lost payment's id: the server
  * takes an id once, so one of the two is recorded and never both. What arrives first
- * decides method and date.
+ * decides method and date: the question says so when they differ, and the page says which it was.
  *
  * And no payment starts while another one for the same bill is on its way, also one sent
  * from a page that was left (lib/paymentOnTheWay): the bill is held from the moment a
@@ -38,7 +41,7 @@ export const LIST_WAIT_MS = 10000;
  *
  *   hold(lines)      one flow takes the bill for all its payments: { by, letGo }, or null when
  *                    a payment for it is on its way. `by` goes with every payLine.
- *   payLine(p)       payPurchase, with the rule: holds the line at once
+ *   payLine(p)       payPurchase, with the rule: holds the line at once. sentAs, without a plain yes: its id
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
  *   askLost(lines, { amount, still })   before a payment of amount: 'go', 'no' (the person said no),
  *                    'stop' (the caller says so) or 'gone': still() says that the person has left
@@ -85,10 +88,19 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     let res;
     const before = p.attemptId ? null : unansweredTwin(p);
     const id = p.attemptId || before?.id || newSupplierPaymentId();
+    const now = wayOf({ method: p.method || 'CASH', date: p.date || todayISOInAppTZ() });
+    const earlier = before || notesOf(tenantId).find((n) => n.id === id);
     sending.current.add(id);
-    keepNote(tenantId, { id, line: p.purchaseId, amount: p.amount, at: Date.now(), state: 'sent' });
+    keepNote(tenantId, { id, line: p.purchaseId, amount: p.amount, at: Date.now(), state: 'sent', ways: addWay(earlier?.ways, now) });
     try { res = await payPurchase({ ...p, paymentId: id }) || {}; } catch (error) { res = { error }; }
     sending.current.delete(id);
+    if (!res.error && earlier && !res.queued) {
+      const what = `The payment of ${formatCurrency(p.amount)} ${onBills([{ line: p.purchaseId }])}`;
+      supplierPaymentWay(id).then((is) => {
+        const words = whichCounted(what, { ways: earlier.ways, now, is });
+        if (words) notify(words, 'info', 0);
+      });
+    }
     if (!res.error) {
       if (!res.found) {
         dropNote(tenantId, id);
@@ -98,10 +110,12 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     } else if (res.held) {   // stopped before it was sent
       if (before) keepNote(tenantId, before); else dropNote(tenantId, id);
       return res;
-    } else markNote(tenantId, id, before || mayHaveCommitted(res.error) ? 'lost' : 'refused');   // before: that one may still arrive
+    } else if (mayHaveCommitted(res.error)) markNote(tenantId, id, 'lost');
+    else if (before) markNote(tenantId, id, 'lost', { ways: before.ways });   // that one may still arrive; this one is not recorded
+    else markNote(tenantId, id, 'refused');
     wait.current.add(p.purchaseId);
     start();
-    return res;
+    return { ...res, sentAs: id };
   };
 
   // Not before the list shows the bill: opened again with an old list, the page must still know.
@@ -184,9 +198,9 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   const lostOn = (lines) => notesOf(tenantId).filter((n) => !sending.current.has(n.id) && (lines || []).some((x) => x.id === n.line));
   const sumOf = (list) => formatCurrency(list.reduce((t, l) => t + l.amount, 0));
 
-  // slices: what is about to be sent, when that is known. Each lost payment has its second try among them.
-  const allTwins = (open, slices) => new Set(open.map((n) => n.line)).size === open.length
-    && open.every((n) => slices.some((x) => x.purchaseId === n.line && unansweredTwin(x)?.id === n.id));
+  // slices: what is about to be sent, when that is known. These go under a lost payment's id (sendLine).
+  const twinsIn = (open, slices) => slices.map((x) => ({ x, n: open.find((n) => n.id === unansweredTwin(x)?.id) })).filter((t) => t.n);
+  const whichOf = (twins) => [...new Set(twins.map(({ x, n }) => whichCounts(n.ways, wayOf({ method: x.method || 'CASH', date: x.date || todayISOInAppTZ() }))))].join('');
 
   const billName = (b) => `${b.bill_no || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
   const onBills = (list) => {
@@ -204,14 +218,24 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const said = await checkPaid(before, orAsk);
     if (visit.current !== here || !still()) return 'gone';
     if (said === 'failed' && orAsk) {
-      const again = slices.filter(unansweredTwin);   // these go under the earlier one's id (sendLine)
-      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. ${again.length ? `The payment of ${sumOf(again)} now counts as that same payment: if that one is recorded, this one is not recorded as well. ` : ''}Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
+      const again = twinsIn(open, slices);
+      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. ${again.length ? `The payment of ${sumOf(again.map((t) => t.n))} now counts as that same payment: if that one is recorded, this one is not recorded as well.${whichOf(again)} ` : ''}Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
     }
     if (said !== 'same') return 'stop';
     const left = lostOn(lines);
     if (!left.length) return 'go';
-    if (allTwins(left, slices)) {
-      return window.confirm(`An earlier payment of ${sumOf(left)} ${onBills(left)} had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf(left)} twice, record the second one after this. Go on?`) ? 'go' : 'no';
+    const twins = twinsIn(left, slices);
+    if (twins.length) {
+      const same = twins.map((t) => t.n);
+      const rest = left.filter((n) => !same.includes(n));
+      const more = amount - same.reduce((t, n) => t + n.amount, 0);
+      const counts = more > 0.005
+        ? `You are paying ${formatCurrency(amount)} now. ${sumOf(same)} of it counts as that same payment, so that part is recorded once, also when the earlier one still arrives; the other ${formatCurrency(more)} is recorded as well.`
+        : 'This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives.';
+      const others = !rest.length ? '' : rest.length === 1
+        ? ` Another one, of ${sumOf(rest)}, had no answer either: it may still arrive, and is then recorded as well.`
+        : ` ${rest.length} others, ${sumOf(rest)} together, had no answer either: they may still arrive, and are then recorded as well.`;
+      return window.confirm(`An earlier payment of ${sumOf(same)} ${onBills(same)} had no answer and is not on the server. ${counts}${whichOf(twins)} If you mean to pay ${sumOf(same)} twice, record the second one after this.${others} Go on?`) ? 'go' : 'no';
     }
     return window.confirm(`An earlier payment of ${sumOf(left)} ${onBills(left)} had no answer and is not on the server. It may still arrive, and then both are recorded. Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
   };
@@ -222,7 +246,9 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     // One notice for each bill: a new one takes the place of the one before.
     const say = (key, text, type) => {
       if (notices.current.has(key)) unnotify?.(notices.current.get(key));
-      notices.current.set(key, notify(text, type, 0));
+      const id = notify(text, type, 0);
+      notices.current.set(key, id);
+      return id;
     };
     const ids = state === 'failed' ? behind : check.ids;
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
@@ -238,8 +264,18 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     onRead(ids);
     for (const b of mine) {
       const open = lostOn(b.lines);
-      say(b.id, `Read again from the server: ${formatCurrency(b.paid)} is paid on bill ${billName(b)}, ${formatCurrency(b.due)} is still due.`
-        + (open.length ? ` The payment of ${sumOf(open)} that had no answer is not there now, but it may still arrive: check this bill again before you pay.` : ''), 'info');
+      const shown = say(b.id, `Read again from the server: ${formatCurrency(b.paid)} is paid on bill ${billName(b)}, ${formatCurrency(b.due)} is still due.`
+        + (open.length ? ` The payment of ${sumOf(open)} ${STILL_OPEN}` : ''), 'info');
+      // Until they are settled; what was paid is then no longer as this one says, so it is not said again.
+      const speaksOf = (list, id) => noticeOf(tenantId, {
+        about: `bill:${b.id}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(id),
+        again: (rest) => {
+          const next = notify(`The payment of ${sumOf(rest)} on bill ${billName(b)} ${STILL_OPEN}`, 'info', 0);
+          if ((notices.current.get(b.id) ?? id) === id) notices.current.set(b.id, next);   // else another one took this one's place
+          speaksOf(rest, next);
+        },
+      });
+      if (open.length) speaksOf(open, shown);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
   }, [state, check]);
