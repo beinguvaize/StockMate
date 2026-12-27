@@ -327,6 +327,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_banner_day(view.since.day as i32);
     s.set_banner_mon(view.since.month as i32);
     s.set_banner_time(view.since.hhmm().into());
+    s.set_banner_ahead(view.ahead as i32);
     let _ = Banner::None;
     s.set_printer_bad(t.printer_bad);
     s.set_drawer_bad(t.drawer_bad);

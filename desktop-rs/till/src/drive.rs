@@ -1288,6 +1288,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     return_refused_shots(&dir);
     new_gst_shots(&dir);
     receipt_shots(&dir);
+    clock_shots(&dir);
     people_flow(Some(&dir), &mut |name, ok, detail| {
         if !ok {
             println!("FAIL {name}  {detail}");
@@ -1736,6 +1737,27 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         }
     }
     d.h.till.borrow_mut().set_net(off);
+}
+
+/// The last contact told the server's time: this PC's clock is ahead of it, or behind.
+fn clock_shots(dir: &std::path::Path) {
+    let now = sample_clock().now().unix;
+    for (name, offset) in [("23b-clock-days-ahead", -20 * 86_400), ("23c-clock-hours-behind", 5 * 3_600 + 1_800)] {
+        let mut s = MemoryStore::sample();
+        for (k, v) in [("last_sync_unix", now + offset), ("server_offset_secs", offset), ("clock_high_water_unix", now)] {
+            s.set_setting(k, &v.to_string()).expect("setting");
+        }
+        let mut d = start(Box::new(s), sample_clock());
+        d.text("1");
+        d.typ("1111");
+        d.key(SK::Return);
+        d.key(SK::Escape); // skip the count: billing
+        d.add("2*sugar 1");
+        assert_eq!(d.s().get_banner(), 13, "{name}");
+        d.shot(dir, name);
+        d.size(1280, 720);
+        d.shot(dir, &format!("{name}-1280x720"));
+    }
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully
