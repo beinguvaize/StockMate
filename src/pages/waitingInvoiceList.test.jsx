@@ -133,16 +133,44 @@ describe.each([['web', false], ['desktop', true]])('%s', (_n, desktop) => {
   });
 });
 
+/** The page stays open and the header's counts change, as they do when the queue does. */
+const stays = async (counts) => {
+  S.counts = counts; let again; const Page = () => { const [, set] = React.useState(0); React.useEffect(() => { again = () => set((n) => n + 1); }, []); return <Pages.List />; };
+  root = R.createRoot(dom.container); await act(async () => root.render(<R.MemoryRouter><Page /></R.MemoryRouter>)); await wait(150);
+  return async (next, ms = 60) => { S.counts = next; await act(async () => again()); await wait(ms); };
+};
+/** The queue sends what it has; the server writes the bill and its invoice. */
+const taken = async () => { S.sends = true; for (const op of await outbox.allOps()) { await (await import('../lib/supabase')).restRpc('process_sale', op.payload); await outbox.removeOp(op.opId); } };
+const QUIET = 1500;   // hooks/useLeftQueue
+describe('sent while the page is open: the row stays until the list has the server\'s', () => {
+  const arrived = () => rows().filter((t) => /INV-0042/.test(t)).length;
+  const never = async (ms = 9000) => { for (const until = Date.now() + ms; Date.now() < until && !arrived();) { expect(waits()).toHaveLength(1); await wait(20); } expect(arrived()).toBe(1); expect(waits()).toHaveLength(0); expect(rows()).toHaveLength(2); };
+  it('a slow read', async () => {
+    await bill('W1'); const count = await stays({ pendingCount: 1, failedCount: 0 }); expect(waits()).toHaveLength(1);
+    S.slow = 'invoices'; await taken(); await count({ pendingCount: 0, failedCount: 0 }, 0); await never();
+  }, 20000);
+  it('the first read fails: read again', async () => {
+    await bill('W1'); const count = await stays({ pendingCount: 1, failedCount: 0 });
+    await taken(); S.down = true; await count({ pendingCount: 0, failedCount: 0 }, QUIET + 200); expect(waits()).toHaveLength(1);
+    S.down = false; await never();
+  }, 20000);
+  it('refused for good, then taken by the queue\'s own next try', async () => {
+    await bill('W1'); const count = await stays({ pendingCount: 1, failedCount: 0 });
+    await refuse(); await count({ pendingCount: 1, failedCount: 1 }, QUIET + 200); expect(rows()).toHaveLength(1);
+    await taken(); await count({ pendingCount: 0, failedCount: 0 }, QUIET + 300); expect(arrived()).toBe(1); expect(rows()).toHaveLength(2);
+  }, 20000);
+});
+
 it('the header\'s counts change while the page is open: sent, the list is read once; refused, the row goes', async () => {
   await bill('W1'); await bill('W2'); S.counts = { pendingCount: 2, failedCount: 0 };
-  let again; const Page = () => { const [, set] = React.useState(0); again = () => set((n) => n + 1); return <Pages.List />; };
+  let again; const Page = () => { const [, set] = React.useState(0); React.useEffect(() => { again = () => set((n) => n + 1); }, []); return <Pages.List />; };
   root = R.createRoot(dom.container); await act(async () => root.render(<R.MemoryRouter><Page /></R.MemoryRouter>)); await wait(150);
   expect(waits()).toHaveLength(2);
   const [one] = await outbox.allOps(); await outbox.bumpAttempts(one.opId, { status: 'FAILED' }); S.counts = { pendingCount: 2, failedCount: 1 };
   await act(async () => again()); await wait(150); expect(waits()).toHaveLength(1);
   S.sends = true; const two = (await outbox.allOps()).find((o) => o.status !== 'FAILED');
   await (await import('../lib/supabase')).restRpc('process_sale', two.payload); await outbox.removeOp(two.opId); S.counts = { pendingCount: 1, failedCount: 1 };
-  await act(async () => again()); await wait(200);
+  await act(async () => again()); await wait(1800);
   expect(waits()).toHaveLength(0); expect(rows().filter((t) => /INV-0042/.test(t))).toHaveLength(1);
 });
 
