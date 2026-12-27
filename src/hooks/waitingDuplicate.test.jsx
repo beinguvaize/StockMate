@@ -106,3 +106,19 @@ it('saved at once in the browser: nothing is put in the queue', async () => {
   expect(server.calls).toEqual(['process_purchase P2']);
   expect(await outbox.allOps()).toEqual([]);
 });
+
+/** The row in the list while a purchase waits: paid as the server will book it, so nothing shows as due that is not. */
+describe.each([['desktop', true], ['web, the connection lost', false]])('what a waiting purchase shows as paid, %s', (_n, desktop) => {
+  it.each([
+    ['cash, nothing said about the money', { payment_type: 'CASH' }, 50],
+    ['UPI', { payment_type: 'UPI' }, 50],
+    ['credit', { payment_type: 'CREDIT' }, 0],
+    ['credit, part paid', { payment_type: 'CREDIT', paid_amount: 20 }, 20],
+  ])('%s', async (_what, more, paid) => {
+    await open(desktop);
+    await settle(() => hook.add(line('P2', more)));
+    expect(hook.purchases.find((r) => r.id === 'P2')).toMatchObject({ total_amount: 50, paid_amount: paid });
+    const [{ payload }] = await outbox.allOps();
+    expect(payload.p_paid_amount).toBe(more.paid_amount ?? null);   // what is sent: as before
+  });
+});
