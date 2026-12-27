@@ -49,9 +49,10 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     const out = { there: [], deleted: [], missing: [], gone: [], unread: [] };
     for (const n of open) out[await wholePaymentThere(supabase, n.id) || 'unread'].push(n);
     for (const n of out.deleted) dropNote(tenantId, n.id);
-    for (const n of out.missing) markNote(tenantId, n.id, 'missing');   // a day after it was sent: gone (notesOf)
-    out.gone = out.missing.filter(isOldNote);
+    out.gone = out.missing.filter(isOldNote);   // asked now, and not there a day after it was sent: it does not arrive any more
     out.missing = out.missing.filter((n) => !isOldNote(n));
+    for (const n of out.gone) dropNote(tenantId, n.id);
+    for (const n of out.missing) markNote(tenantId, n.id, 'missing');
     if (out.there.length || out.deleted.length) reread();
     return out;
   };
