@@ -2,14 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { classifyWrite } from '../lib/serverReach';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { checkPayment } from '../lib/clientPaymentCheck';
-import { ARRIVING_MS, keepPending, mayStillArrive, onPending, pendingPayment, unsurePayment } from '../lib/unsurePayments';
-import { isSamePayment, payingClient, paymentParty } from '../lib/invoicePayment';
+import { ARRIVING_MS, amountsTried, keepPending, mayStillArrive, onPending, pendingPayment, unsurePayment } from '../lib/unsurePayments';
+import { canTakePlace, isSamePayment, payingClient, paymentParty } from '../lib/invoicePayment';
 import { isElectron, localFirstEnabled } from '../lib/offline/mode';
 import { formatCurrency } from '../lib/utils';
 import { useLater } from './useLater';
 
 // Invoices whose last payment here had no plain yes and which were not read since (shop|invoice). A page opened again asks.
 const unread = new Set();
+// Where a payment is queued on the device, nobody reads the server's answer to it (lib/invoicePayment).
+const isQueued = () => isElectron() || localFirstEnabled();
+/** What will happen to the next payment while an earlier one may still arrive. */
+const nextOne = (prior, invoice) => {
+  if (!isQueued()) return ': only one of the two is ever recorded.';
+  return canTakePlace(prior, invoice)
+    ? '. The same amount again takes its place, and only one of the two is recorded; any other amount is recorded as well.'
+    : '. If the earlier one is saved after all, both are recorded.';
+};
 // Refused on this device, before anything was sent: the figures are as they were.
 const neverSent = (error) => !!(error?.local || error?.held || error?.code === 'LOCAL_WRITE_FAILED');
 
@@ -80,7 +89,7 @@ export function useInvoicePay({ tenantId, invoice, bills, clientName, refreshRec
     if (no === turn.current) busy.current = false;   // not before: writing the note tells this page too
     if (no !== turn.current || !here.current) return;
     if (!read || looked?.state === 'failed') { setHold({ key, state: 'failed', error }); return; }
-    const whose = pending && `payment of ${formatCurrency(looked?.amount || pending.amount)}${clientName ? ` from ${clientName}` : ''}`;
+    const whose = pending && `payment of ${looked?.amount ? formatCurrency(looked.amount) : amountsTried(pending).map((a) => formatCurrency(a)).join(' or ')}${clientName ? ` from ${clientName}` : ''}`;
     if (looked?.state === 'found' || looked?.state === 'deleted') {
       setHold(null);
       notify(`The earlier ${whose} was saved${looked.state === 'deleted' ? ' and has been deleted since' : ''}. What is due is read again from the server.`, 'info', 0);
@@ -88,8 +97,8 @@ export function useInvoicePay({ tenantId, invoice, bills, clientName, refreshRec
       return;
     }
     const words = !pending || quiet ? '' : clientId
-      ? `The ${whose} is not on the server, and what is due is read again. Record it again if it was paid: only one of the two is ever recorded.`
-      : `The server cannot say whether the ${whose} was saved. What is paid and due is read again: look there first. If it is missing, record it again: only one of the two is ever recorded.`;
+      ? `The ${whose} is not on the server, and what is due is read again. Record it again if it was paid${nextOne(pending, invoice)}`
+      : `The server cannot say whether the ${whose} was saved. What is paid and due is read again: look there first. If it is missing, record it again${nextOne(pending, invoice)}`;
     setHold(words ? { key, state: 'read', words } : null);
   };
   const latest = useRef(check);
@@ -111,7 +120,7 @@ export function useInvoicePay({ tenantId, invoice, bills, clientName, refreshRec
     if (hold?.state === 'reading') return { checking: true };
     const prior = pendingPayment(tenantId, party);
     if (!failed && unsurePayment(tenantId, party)) { check(); return { checking: true }; }   // from another tab, just now
-    const queued = isElectron() || localFirstEnabled();
+    const queued = isQueued();
     if (!failed && !(prior && queued)) return null;
     const ask = !prior
       ? `This invoice could not be read again after its last payment, so what is due here may be old. Record ${formatCurrency(amount)} all the same?`
