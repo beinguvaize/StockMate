@@ -28,7 +28,8 @@ import { Label, Msg, money, rupees } from './parts';
  * fields are locked, so a retry is the identical payment, never a changed one
  * that the server would silently treat as already done.
  * Line payments (payPurchase / settle_purchase_payment) have no such guard yet,
- * so for them an unconfirmed result offers only the re-check.
+ * so for them an unconfirmed result offers only the re-check. The page keeps the rule
+ * for them (hooks/usePayCheck) and may answer { stopped: words }: nothing was sent.
  *
  * Nothing here previews how the amount will land on the bills: that needs the
  * server's own allocation, and a browser copy of it could disagree.
@@ -97,6 +98,7 @@ export default function PaySupplierDialog({
       res = { error: e };
     }
     setBusy(false);
+    if (res?.stopped) { setMsg({ tone: 'warn', text: res.stopped }); return; }
     if (res?.error) {
       console.error('[suppliers] payment failed:', res.error);
       // The page was left meanwhile: no dialog is there to say it, nor to try again with this id.
@@ -186,7 +188,7 @@ export default function PaySupplierDialog({
 
       <div className="mt-5 flex gap-2">
         <Button variant="secondary" onClick={close} disabled={busy} className="shrink-0 px-[18px]">Cancel</Button>
-        {unconfirmed ? (
+        {unconfirmed || hold?.recheck ? (
           <>
             {!target && (
               <Button variant="secondary" className="shrink-0" onClick={submit} disabled={busy}>Try again</Button>

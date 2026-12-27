@@ -275,6 +275,19 @@ describe('AuthContext during a stall', () => {
     expect(sb.usersReads).toEqual(['users']);
   });
 
+  it('signing out keeps the bill payments without an answer: the next person at this computer must find them', async () => {
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: PROFILE, error: null });
+    const { keepNote, notesOf } = await import('../lib/billPaymentNotes');
+    for (const shop of ['t1', 't2']) keepNote(shop, { id: `p-${shop}`, line: 'b1', amount: 50, at: Date.now(), state: 'lost' });
+    await mount();
+    await flush();
+    await act(async () => { await seen.ctx.logout({ force: true }); });
+    expect(seen.ctx.currentUser).toBe(null);
+    expect(notesOf('t1').map((n) => n.id)).toEqual(['p-t1']);
+    expect(notesOf('t2').map((n) => n.id)).toEqual(['p-t2']);
+  });
+
   it('signing out forgets the client payments in doubt on this device; a session that merely ended does not', async () => {
     sb.getSession = async () => ({ data: { session: SESSION }, error: null });
     sb.users = async () => ({ data: PROFILE, error: null });
