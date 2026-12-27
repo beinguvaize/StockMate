@@ -107,7 +107,10 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     await settle({ amount: 300, method: 'UPI' });
     expect(payments()[0][1]).toMatchObject({ p_id: 'p1', p_method: 'UPI' });
     expect(notes).toEqual([]);
-    expect(text()).toContain('had already been saved, so this one was not recorded');
+    expect(text()).toContain('had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
+    state.answer = (a) => ({ data: { allocated: a.p_amount, unallocated: 0, payment_row_amount: a.p_amount }, error: null });
+    await press(saveButton());
+    expect(payments()).toHaveLength(2); expect(payments()[1][1].p_id).not.toBe('p1');
   });
 
   it('a bill this device has not sent yet: nothing is sent, and it says so', async () => {
@@ -124,5 +127,28 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     expect(payments()).toEqual([]);
     expect(state.sales.settleSale).not.toHaveBeenCalled();
     expect(text()).toContain('not filed under this client');
+  });
+});
+
+describe('a payment without an answer holds payments, never a sale', () => {
+  const src = { id: 'inv1', invoice_number: 'INV-1', client_id: 'c1', invoice_date: '2026-12-01', items: [{ productId: 'p1', name: 'Rice', qty: 2, rate: 100, taxRate: 5 }] };
+  const mount = (to) => act(async () => { root.render(<MemoryRouter initialEntries={[to]}><CreateDocument /></MemoryRouter>); });
+  beforeEach(() => { keepPending('t1', 'c1', { id: 'p1', amount: 300, method: 'CASH', date: '2026-12-10', bill: 'S1', error: new TypeError('Failed to fetch') }); });
+
+  it('a sales invoice for that client is saved, with nothing said of the payment', async () => {
+    state.sales.invoices = [src]; state.sales.placeSale = vi.fn(async () => ({ id: 'S-NEW' }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    expect(text()).toContain('Kaveri Caterers'); expect(text()).not.toContain('Check if it saved');
+    expect(props(saveButton()).disabled).toBe(false);
+    await press(saveButton());
+    expect(state.sales.placeSale).toHaveBeenCalledTimes(1);
+    expect(state.sales.placeSale.mock.calls[0][0].clientId).toBe('c1');
+  });
+
+  it('Payment in is held; the same page changed to a sales invoice is not', async () => {
+    await mount('/documents/new?type=PAYMENT_IN&client=c1');
+    expect(props(saveButton()).disabled).toBe(true);
+    await press(button('Sales invoice'));
+    expect(props(saveButton()).disabled).toBe(false); expect(text()).not.toContain('Check if it saved');
   });
 });
