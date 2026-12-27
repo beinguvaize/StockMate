@@ -5,13 +5,17 @@
 -- functions the app calls, as the shop's owner:
 --
 --   1. INVARIANT  every trigger that fires on INSERT or DELETE of a shop table
---                 is guarded by is_restoring() or deliberately kept. A trigger
---                 added later without a guard fails here.
+--                 stands aside for a restore, or is deliberately kept. Both
+--                 spellings count: is_restoring(), and reading the setting
+--                 app.restoring itself, which is all is_restoring() does. In
+--                 the code, not in a comment. A trigger added later without
+--                 a guard fails here.
 --   2. ROUND TRIP back up the shop, change it, restore: every shop table must
 --                 be byte-identical to before the change.
 --   3. UNDO       undo the restore: every table must be byte-identical to the
 --                 changed state the restore replaced.
---   4. REFUSALS   a backup missing a table, and a non-owner, are refused.
+--   4. REFUSALS   a backup missing a table, a stranger, and (when the shop has
+--                 one) a login of the same shop that is not its owner, are refused.
 --
 -- "Byte-identical" is an md5 over each table's rows as JSON, in a stable
 -- order, so a re-posted ledger row, a renumbered bill or a duplicate GL
@@ -46,6 +50,8 @@ DECLARE
   -- back on purpose, and a row written inside it would be rolled back too,
   -- making a pass indistinguishable from a test that never ran.
   v_ok     text[] := ARRAY[]::text[];
+  v_who    text;
+  v_staff  text;
 BEGIN
   -- ── subject ──────────────────────────────────────────────────────────────
   v_t := NULLIF(current_setting('restore_test.tenant_id', true), '')::uuid;
@@ -70,7 +76,8 @@ BEGIN
    WHERE cl.relname IN (SELECT table_name FROM public.shop_backup_tables())
      AND NOT t.tgisinternal
      AND (t.tgtype & 4 = 4 OR t.tgtype & 8 = 8)
-     AND position('is_restoring()' in p.prosrc) = 0
+     AND regexp_replace(p.prosrc, '--[^\n]*', '', 'g')
+         !~ 'is_restoring\(\)|current_setting\(''app\.restoring'''
      -- deliberately kept: the GL balance check (deferred to commit, re-verifies
      -- every restored journal) and the cash book's updated_at filler
      -- (20270122: an older backup has no updated_at; it only fills a NULL)
@@ -84,7 +91,11 @@ BEGIN
   BEGIN
     CREATE TEMP TABLE _fp (tag text, tbl text, md5 text) ON COMMIT DROP;
 
+    -- auth.uid() reads request.jwt.claim.sub first, then request.jwt.claims; the
+    -- local copy of the database (scripts/rules-db) reads only the first. Both
+    -- are set each time, or the last one signed in stays signed in.
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_owner, true);
 
     -- fingerprint A: the shop as found
     FOR r IN SELECT * FROM public.shop_backup_tables() LOOP
@@ -159,14 +170,25 @@ BEGIN
     END;
     v_ok := v_ok || 'refuse incomplete backup|OK: RESTORE_REFUSED'::text;
 
-    BEGIN
-      PERFORM set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-00000000dead","role":"authenticated"}', true);
-      PERFORM public.restore_begin(v_t, '{}');
-      RAISE EXCEPTION 'restore_test: a non-owner was NOT refused';
-    EXCEPTION WHEN OTHERS THEN
-      IF SQLERRM NOT LIKE 'RESTORE_FORBIDDEN%' THEN RAISE; END IF;
-    END;
-    v_ok := v_ok || 'refuse non-owner|OK: RESTORE_FORBIDDEN'::text;
+    v_staff := (SELECT id FROM public.users
+                 WHERE tenant_id = v_t AND deleted_at IS NULL
+                   AND NOT COALESCE(roles, '{}') && ARRAY['OWNER', 'GLOBAL_ADMIN']::text[]
+                 ORDER BY id LIMIT 1);
+    FOREACH v_who IN ARRAY array_remove(ARRAY['00000000-0000-0000-0000-00000000dead', v_staff], NULL) LOOP
+      PERFORM set_config('request.jwt.claims', json_build_object('sub', v_who, 'role', 'authenticated')::text, true);
+      PERFORM set_config('request.jwt.claim.sub', v_who, true);
+      IF auth.uid()::text IS DISTINCT FROM v_who THEN
+        RAISE EXCEPTION 'restore_test: could not act as somebody else, so the refusal would prove nothing';
+      END IF;
+      BEGIN
+        PERFORM public.restore_begin(v_t, '{}');
+        RAISE EXCEPTION 'restore_test: a non-owner was NOT refused (%)', v_who;
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'RESTORE_FORBIDDEN%' THEN RAISE; END IF;
+      END;
+    END LOOP;
+    v_ok := v_ok || ('refuse non-owner|OK: RESTORE_FORBIDDEN for a stranger'
+             || CASE WHEN v_staff IS NULL THEN ' (this shop has no other login to try)' ELSE ' and for a login of this shop' END);
 
     -- Undo all of the above. The results table is outside this block.
     RAISE EXCEPTION 'restore_test:rollback';
