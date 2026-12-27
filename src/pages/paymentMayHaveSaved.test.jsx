@@ -324,3 +324,109 @@ describe('New document: payment in', () => {
     expect(props(saveButton()).disabled).toBe(true);
   });
 });
+
+/**
+ * Money coming in at a counter is never held by a server that does not answer: once
+ * "Check again" has failed too, the person is asked and may go on. The last payment
+ * keeps its id until it is known, so the next one goes under it (usePeople).
+ */
+describe('the check fails as well: the person may go on, after a question', () => {
+  const account = () => show(<MemoryRouter initialEntries={['/clients/settle/c1']}><Routes><Route path="/clients/settle/:id" element={<ClientSettlement />} /></Routes></MemoryRouter>);
+  const dialog = () => show(<CollectPaymentDialog client={CLIENT} recordClientPayment={(...a) => record(...a)} unsurePayment={unsurePayment} checkClientPayment={checkClientPayment} onReread={() => reread()} onClose={closed} onDone={() => {}} />);
+  const till = (excess) => show(<OutstandingPromptModal clientId="c1" clientName="Kaveri Caterers" outstanding={3000} excess={excess} paymentMethod="CASH" currency="₹" onRecordPayment={(...a) => record(...a)} unsurePayment={unsurePayment} onCheck={checkClientPayment} onClose={closed} />);
+  const doc = () => show(<MemoryRouter initialEntries={['/documents/new?type=PAYMENT_IN&client=c1']}><CreateDocument /></MemoryRouter>);
+  const SCREENS = [
+    ['the client\'s account', account, 'Record ₹', 'Check again', () => type('acct-amount', '1000')],
+    ['the Clients list', dialog, 'Record ₹', 'Check again', () => type('collect-amount', '1000')],
+    ['the till, older dues', () => till(0), 'Collect ₹', 'Check again'],
+    ['the till, money paid over the bill', () => till(200), 'Apply ₹', 'Check again'],
+    ['New document', doc, 'Save payment', 'Check if it saved', () => type('pay-in-amt', '1000')],
+  ];
+  const ON = 'Go on without the check';
+  const asked = () => window.confirm.mock.calls.map(([t]) => t);
+  beforeEach(() => { globalThis.confirm = window.confirm = vi.fn(() => true); leftInDoubt(); server.down = true; });
+
+  it.each(SCREENS)('%s', async (_n, open, word, again, fill) => {
+    await open(); await fill?.();
+    expect(button(ON)).toBeUndefined();                     // not before it was checked
+    await press(again);
+    expect(props(button(word)).disabled).toBe(true);
+    window.confirm.mockImplementation(() => false); await press(ON);
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]).toMatch(/^An earlier payment of ₹1,000 may already be saved, and the server cannot be asked about it now\. The next one takes its place: if the earlier one is saved, the next one is not recorded as well\. Go on\?$/);
+    expect(props(button(word)).disabled).toBe(true); expect(unsurePayment('c1')).toBeTruthy();
+    window.confirm.mockImplementation(() => true); await press(ON);
+    expect(props(button(word)).disabled).toBeFalsy();
+    expect(text()).not.toMatch(/was not saved|No payment found/);
+    expect(doubt.pendingPayment('t1', 'c1')).toMatchObject({ id: 'p0', checked: true });   // still the id of the next one
+    expect(record).not.toHaveBeenCalled();
+  });
+  it('New document changed to another kind and back: checked again before one can go on', async () => {
+    await doc(); await press('Check if it saved'); expect(button(ON)).toBeTruthy();
+    await press('Sales invoice'); await press('Payment in');
+    expect(button(ON)).toBeUndefined(); expect(button('Check if it saved')).toBeTruthy();
+  });
+  it('a check that never answers ends, and then offers the same', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      server.gate = new Promise(() => {}); await dialog();
+      act(() => { props(button('Check again')).onClick(ev); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_100); });
+      expect(button(ON)).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+  it('a plain answer needs no question: found, and not there', async () => {
+    server.down = false; await dialog(); await press('Check again');
+    expect(button(ON)).toBeUndefined(); expect(text()).toContain('Payment found');
+    leftInDoubt(); server.paid = null; await show(null); await dialog(); await press('Check again');
+    expect(button(ON)).toBeUndefined(); expect(text()).toContain('No payment found'); expect(window.confirm).not.toHaveBeenCalled();
+  });
+  it('one that is still on its way is not gone past', async () => {
+    doubt.keepSending('t1', 'c1', { id: 'p2', amount: 500, method: 'CASH', date: '2026-12-01' });
+    await dialog(); await press('Check again');
+    expect(text()).toContain('The check failed'); expect(button(ON)).toBeUndefined();
+  });
+  const none = () => {}; const out = async (word) => { await press(word); };
+  const STATES = {
+    'nothing in doubt': () => doubt.clearAllPending(),
+    'in doubt': none,
+    'the check failed': () => out('Check again'),
+    'gone on without the check': async () => { await out('Check again'); await out(ON); },
+    'checked, not there': async () => { Object.assign(server, { down: false, paid: null }); await out('Check again'); },
+    'checked, found': async () => { server.down = false; await out('Check again'); },
+    'lost just now': async (go) => { await go(GATEWAY); },
+    'refused': async (go) => { await go(REFUSED); },
+    'only repeated an earlier one': async (go) => { await go(null); },
+  };
+  it.each(Object.keys(STATES))('the till\'s Skip and Cancel close the window: %s', async (name) => {
+    for (const [excess, word, pay] of [[0, 'Skip', 'Collect ₹'], [200, 'Cancel', 'Apply ₹']]) {
+      const own = ['nothing in doubt', 'lost just now', 'refused', 'only repeated an earlier one'].includes(name);
+      doubt.clearAllPending(); if (!own) leftInDoubt();
+      server.down = true; closed.mockClear();
+      await show(null); await till(excess);
+      await STATES[name](async (cause) => {
+        record = vi.fn(async () => (cause ? answer(cause) : { success: true, duplicate: true, repeatOf: 1000 }));
+        await press(pay);
+      });
+      const leave = button(word) || button('Done');
+      expect(props(leave).disabled, `${name}, ${word}`).toBeFalsy(); await press(leave);
+      expect(closed).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  const send = async (word) => {
+    const form = ['acct-amount', 'collect-amount'].find(byId);
+    if (form) await submitForm(form); else await press(word);
+    if (button('Confirm ₹')) await press('Confirm ₹');
+  };
+  const REPEAT = /The earlier payment of ₹1,000 had already been saved, so nothing more was recorded\. If this was a second payment, record it again now\./;
+  it.each(SCREENS)('%s: the server only repeats the earlier one, and it says what to do', async (_n, open, word, again, fill) => {
+    doubt.clearAllPending(); record = vi.fn(async () => ({ success: true, duplicate: true, repeatOf: 1000 }));
+    await open(); await fill?.(); await send(word);
+    expect(text()).toMatch(REPEAT); expect(text()).not.toMatch(/Payment recorded/); expect(closed).not.toHaveBeenCalled();
+    await fill?.();
+    expect(props(button(word)).disabled).toBeFalsy();
+    await send(word);
+    expect(record).toHaveBeenCalledTimes(2);
+  });
+});
