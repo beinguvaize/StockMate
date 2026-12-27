@@ -26,6 +26,7 @@ import { FigureStrip, Figure } from '../components/ui/FigureStrip';
 import SegmentedTabs from '../components/motion/SegmentedTabs';
 import { RowMenu, MenuItem, MenuRule } from '../components/ui/RowMenu';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
+import { useInvoicePay } from '../hooks/useInvoicePay';
 import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
 import { RefusedPaymentBadge } from '../components/invoices/RefusedPayment';
 import { useRefusedPayments } from '../hooks/useRefusedPayments';
@@ -55,7 +56,7 @@ const shortDay = (ymd) => formatShortDateTime(String(ymd || '').slice(0, 10)) ||
 const Invoices = () => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
-  const { invoices, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices, sales: bills, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices, refreshRecords } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients }  = usePeople(currentTenantId);
   // "Invoice only" bills (lib/invoiceOnly) live in estimates, not invoices.
   // Read with the Estimates page's own hook and listed here, tagged; they
@@ -87,6 +88,13 @@ const Invoices = () => {
     clients.find(c => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' },
   [clients]);
   const clientName = useCallback((inv) => clientOf(inv)?.name || '', [clientOf]);
+
+  // The invoice being paid, as the list has it now: it is read again after a payment without a plain yes.
+  const paying = payInv && ((invoices || []).find((i) => i.id === payInv.id) || payInv);
+  const { hold, pay, check } = useInvoicePay({
+    tenantId: currentTenantId, invoice: paying, bills, clientName: paying ? clientName(paying) : '', refreshRecords,
+    refetch: refetchInvoices, recordPayment: actions.recordPayment, notify: addNotification, onFound: () => setPayInv(null),
+  });
 
   const today = todayISOInAppTZ();
   const inDateRange = useCallback((inv) => inInvoiceDateRange(inv, dateFilter, customRange, today), [dateFilter, customRange, today]);
@@ -305,12 +313,15 @@ const Invoices = () => {
           onSaved={() => refetchInvoices?.()}
         />
       )}
-      {payInv && (
+      {paying && (
         <RecordPaymentDialog
-          invoice={payInv}
-          clientName={clientOf(payInv)?.name}
+          key={paying.id}
+          invoice={paying}
+          clientName={clientOf(paying)?.name}
           onClose={() => setPayInv(null)}
-          onRecord={(amt) => actions.recordPayment(payInv, amt)}
+          onRecord={pay}
+          hold={hold}
+          onCheck={check}
           onReread={() => { refetchInvoices?.(); setPayInv(null); }}
         />
       )}
