@@ -5,7 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
-import { billMoney } from '../pages/purchases/lib/saveBill';
+import { waitingPurchaseRow, waitingPurchases } from '../lib/waitingPurchases';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
@@ -19,7 +19,7 @@ import { withTimeLimit, WRITE_TIME_LIMIT_MS } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
-import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
+import { taxColumnsFromProbe, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
@@ -33,7 +33,10 @@ const SUPPLIER_NUMERIC = ['balance', 'outstanding_balance'];
 //   withReturns  — purchase_returns (Dashboard/Suppliers don't need it)
 //   withPayments — supplier_payments, .limit(500) (Dashboard/Purchases don't)
 // Both default true → existing callers unchanged.
-export const usePurchases = (tenantId, { withReturns = true, withPayments = true } = {}) => {
+//   withWaiting  — the purchases that wait in this computer's queue are on the list too
+//                  (the Purchases page). Other pages work out what is owed and pay from
+//                  the server's rows alone.
+export const usePurchases = (tenantId, { withReturns = true, withPayments = true, withWaiting = false } = {}) => {
   const [data, setData] = useState([]);
   const [purchaseReturns, setPurchaseReturns] = useState([]);
   const [supplierPayments, setSupplierPayments] = useState([]);
@@ -53,6 +56,23 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
   const freshness = useFreshness(tenantId, purchaseKeys);
+
+  // The waiting ones, by id. As they were when the last read began, and what was queued since: one that was sent
+  // while the server worked out its answer is not in that answer.
+  const waiting = useRef(new Map());
+  const andWaiting = useCallback((rows) => {
+    const have = new Set(rows.map((r) => r.id));
+    const more = withWaiting ? [...waiting.current.values()].filter((r) => r.tenant_id === tenantId && !have.has(r.id)) : [];
+    return more.length ? [...normalizeNumericRows(more, PURCHASE_NUMERIC), ...rows] : rows;
+  }, [tenantId, withWaiting]);
+  const readWaiting = useCallback(async () => {
+    const before = [...waiting.current.keys()];
+    const now = await waitingPurchases(tenantId);
+    if (tenantRef.current !== tenantId) return;
+    const since = [...waiting.current].filter(([id]) => !before.includes(id));
+    waiting.current = new Map([...since, ...now.map((r) => [r.id, r])]);
+    setData(andWaiting);   // the server may have answered first
+  }, [tenantId, andWaiting]);
 
   const fetchPurchases = useCallback(async (opts) => {
     if (!tenantId) {
@@ -76,6 +96,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
+    if (withWaiting) readWaiting().catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
     try {
       const [purCached, supCached, retCached] = await Promise.all([
         readCacheThenRevalidate(
@@ -84,7 +105,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // Purchases list could not show every bill it had and the page's own
           // totals covered the newest 200.
           () => fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' }),
-          mine(load.server('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))),
+          mine(load.server('purchases', (rows) => setData(andWaiting(normalizeNumericRows(rows, PURCHASE_NUMERIC))))),
           shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
@@ -108,7 +129,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
-      load.copy('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
+      load.copy('purchases', (rows) => setData(andWaiting(normalizeNumericRows(rows, PURCHASE_NUMERIC))))(purCached);
       load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
       if (withReturns) load.copy('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))(retCached);
 
@@ -138,7 +159,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withReturns, withPayments, owner, lateCopy]);
+  }, [tenantId, withReturns, withPayments, withWaiting, owner, lateCopy, andWaiting, readWaiting]);
 
   fetchRef.current = fetchPurchases;
 
@@ -255,25 +276,11 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // The row shown in lists while the purchase waits in the queue.
     const showQueued = async () => {
-      const cachedRow = {
-        id: purchase.id,
-        tenant_id: tenantId,
-        linked_product_id: purchase.linked_product_id,
-        quantity: purchase.quantity,
-        total_amount: purchase.total_amount,
-        supplier_id: purchase.supplier_id || null,
-        supplier_name: purchase.supplier_name || null,
-        payment_type: purchase.payment_type,
-        paid_amount: billMoney([purchase]).paid,   // by process_purchase's own rule: a cash purchase is not due
-        date: purchase.date,
-        notes: purchase.notes || null,
-        ...purchaseTaxColumns(taxParams),
-        ...(billParams.p_prices_include_gst !== undefined ? { prices_include_gst: billParams.p_prices_include_gst } : {}),
-        ...(billParams.p_round_off ? { round_off: billParams.p_round_off } : {}),
-        status: 'PENDING',
-        created_at: new Date().toISOString(),
-      };
+      const cachedRow = waitingPurchaseRow(rpcParams, {
+        supplier: { id: purchase.supplier_id, name: purchase.supplier_name }, createdAt: new Date().toISOString(),
+      });
       await upsertCachedRow('purchases', cachedRow);
+      waiting.current = new Map([[cachedRow.id, cachedRow], ...waiting.current]);
       setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
       return { success: true, queued: true };
     };

@@ -55,7 +55,7 @@ const PurchasesPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification, removeNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
