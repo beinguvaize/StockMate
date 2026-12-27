@@ -643,3 +643,45 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(money()).toBe(350);
   });
 });
+
+describe.each([['the server first', false], ['an ordinary web shop: this device\'s copy first', true]])('two payments without an answer on one bill, %s', (_n, local) => {
+  const OPEN = /had no answer is not there now/;
+  const lost = async (amount) => { S.fault = 'late'; await pay(amount); await wait(150); S.fault = null; };
+  const left = [expect.stringMatching(/^The payment of ₹30\.00 on bill N-7 of 20 Dec 2026 \(Supplier\) that had no answer is not there now, but it may still arrive: check this bill again before you pay\.$/)];
+  beforeEach(async () => { S.local = local; });
+
+  it.each([['Purchases', false], ['the supplier ledger\'s bill line', true]])('%s: one is paid again, the notice then speaks of the other; it goes with that one', async (_p, ledger) => {
+    await show(ledger);
+    const line = (amount) => (ledger ? act(async () => { await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: Number(amount), method: 'CASH', date: '2026-12-20' }); }) : pay(amount));
+    S.fault = 'late'; await line('20'); await wait(150); await line('30'); await wait(150); S.fault = null;
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual([expect.stringMatching(/The payment of ₹50\.00 that had no answer/)]);
+    await line('20'); await wait(150);
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual(left);
+    await line('30'); await wait(150);
+    expect(onScreen(OPEN)).toEqual([]); expect(money()).toBe(50);
+  });
+
+  it('settled one by one from another page: the same', async () => {
+    await show(); await lost('20'); await lost('30');
+    const { dropNote, notesOf } = await import('../../lib/billPaymentNotes');
+    const id = (amount) => notesOf('t1').find((n) => n.amount === amount).id;
+    await act(async () => dropNote('t1', id(20)));
+    expect(onScreen(OPEN).map((n) => n.message)).toEqual(left);
+    await act(async () => dropNote('t1', id(30)));
+    expect(onScreen(OPEN)).toEqual([]);
+  });
+
+  it('"Couldn\'t confirm" on Purchases stays while its payment is open, and goes when that one is settled', async () => {
+    const RED = /It may have been recorded: check the bill's payments before paying again/;
+    await show(); await lost('20'); expect(onScreen(RED)).toHaveLength(1);
+    await lost('30'); expect(onScreen(RED)).toHaveLength(2);
+    await pay('20'); await wait(150); expect(onScreen(RED)).toHaveLength(1);
+    await pay('30'); await wait(150); expect(onScreen(RED)).toEqual([]);
+    expect(onScreen(/^Payment of ₹30\.00 recorded$/)).toHaveLength(1);
+  });
+
+  it('it was saved after all and the list shows it: "Couldn\'t confirm" goes, what is paid is said', async () => {
+    await show(); S.fault = 'lost'; await pay('20'); await wait(200);
+    expect(onScreen(/It may have been recorded/)).toEqual([]); expect(onScreen(/₹20\.00 is paid on bill N-7/)).toHaveLength(1);
+  });
+});

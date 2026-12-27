@@ -43,7 +43,8 @@ export const lastSeenPayment = (tenantId, clientId) => lastSeen.get(keyOf(tenant
 /**
  * { id, amount, method, date, ... } of the payment still in doubt, or null.
  * `sending` (with `at`, when it was sent): no answer yet. `error`: the answer
- * was lost. `checked`: asked, and not there.
+ * was lost. `checked`: asked, and not there. `tried`: other amounts sent
+ * before under the same id; the server may have taken any one of them.
  */
 export function pendingPayment(tenantId, clientId) {
   const key = keyOf(tenantId, clientId);
@@ -57,8 +58,23 @@ export function pendingPayment(tenantId, clientId) {
   }
 }
 
+// A page that is left or loaded again: the browser gives up its open requests, which reads
+// like a lost answer. The payment is still on its way, so its entry stays as it was sent.
+let leaving = false;
+const leaves = () => { leaving = true; };
+const comesBack = () => { leaving = false; };
+function watchLeaving() {   // the same listener added again counts once
+  if (typeof window === 'undefined' || !window.addEventListener) return;
+  window.addEventListener('pagehide', leaves);
+  window.addEventListener('pageshow', comesBack);
+}
+
 export function keepPending(tenantId, clientId, payment) {
   const key = keyOf(tenantId, clientId);
+  if (leaving && payment.error) {
+    const now = pendingPayment(tenantId, clientId);
+    if (now?.sending && now.id === payment.id) return;
+  }
   const { error, ...rest } = payment;
   const kept = {
     ...rest,
@@ -75,6 +91,9 @@ export function keepPending(tenantId, clientId, payment) {
   changed(key);
 }
 
+/** Every amount that went out under this entry's id, the last one first. */
+export const amountsTried = (payment) => (payment ? [...new Set([payment.amount, ...(payment.tried || [])].map(Number))] : []);
+
 /**
  * Written BEFORE a payment is sent, so another tab, or this one after a
  * reload, knows of it in the seconds before the answer. Returns the way back
@@ -83,6 +102,7 @@ export function keepPending(tenantId, clientId, payment) {
  * still to be used). Another tab's later try is left alone.
  */
 export function keepSending(tenantId, clientId, payment) {
+  watchLeaving();
   const before = pendingPayment(tenantId, clientId);
   const at = Date.now();
   keepPending(tenantId, clientId, { ...payment, sending: true, at });

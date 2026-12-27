@@ -14,6 +14,8 @@ import { voucherNo } from '../pages/purchases/lib/voucher';
 /** The list shows this device's copy first; the server's rows come a moment later. */
 export const LIST_WAIT_MS = 10000;
 
+const STILL_OPEN = 'that had no answer is not there now, but it may still arrive: check this bill again before you pay.';
+
 /**
  * One rule for every payment on a supplier's bill line (Purchases, supplier ledger): when the answer
  * was not a plain yes (lost, refused, found by looking it up), its line is not paid
@@ -39,7 +41,7 @@ export const LIST_WAIT_MS = 10000;
  *
  *   hold(lines)      one flow takes the bill for all its payments: { by, letGo }, or null when
  *                    a payment for it is on its way. `by` goes with every payLine.
- *   payLine(p)       payPurchase, with the rule: holds the line at once
+ *   payLine(p)       payPurchase, with the rule: holds the line at once. sentAs, without a plain yes: its id
  *   checkPaid()      when the flow has sent its last payment: reads the held lines
  *   askLost(lines, { amount, still })   before a payment of amount: 'go', 'no' (the person said no),
  *                    'stop' (the caller says so) or 'gone': still() says that the person has left
@@ -113,7 +115,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     else markNote(tenantId, id, 'refused');
     wait.current.add(p.purchaseId);
     start();
-    return res;
+    return { ...res, sentAs: id };
   };
 
   // Not before the list shows the bill: opened again with an old list, the page must still know.
@@ -263,8 +265,17 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     for (const b of mine) {
       const open = lostOn(b.lines);
       const shown = say(b.id, `Read again from the server: ${formatCurrency(b.paid)} is paid on bill ${billName(b)}, ${formatCurrency(b.due)} is still due.`
-        + (open.length ? ` The payment of ${sumOf(open)} that had no answer is not there now, but it may still arrive: check this bill again before you pay.` : ''), 'info');
-      if (open.length) noticeOf(tenantId, open.map((n) => n.id), () => unnotify?.(shown));
+        + (open.length ? ` The payment of ${sumOf(open)} ${STILL_OPEN}` : ''), 'info');
+      // Until they are settled; what was paid is then no longer as this one says, so it is not said again.
+      const speaksOf = (list, id) => noticeOf(tenantId, {
+        about: `bill:${b.id}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(id),
+        again: (rest) => {
+          const next = notify(`The payment of ${sumOf(rest)} on bill ${billName(b)} ${STILL_OPEN}`, 'info', 0);
+          if ((notices.current.get(b.id) ?? id) === id) notices.current.set(b.id, next);   // else another one took this one's place
+          speaksOf(rest, next);
+        },
+      });
+      if (open.length) speaksOf(open, shown);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each answer
   }, [state, check]);

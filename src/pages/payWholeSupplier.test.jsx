@@ -119,7 +119,7 @@ const show = async (where) => {
   const { default: Purchases } = await import('./purchases/index.jsx');
   const Notices = () => {
     const { notifications } = useNotifications(); S.go = useNavigate();
-    React.useEffect(() => { for (const n of notifications) if (!S.said.some((x) => x.id === n.id)) S.said.push(n); }, [notifications]);
+    React.useEffect(() => { S.screen = notifications; for (const n of notifications) if (!S.said.some((x) => x.id === n.id)) S.said.push(n); }, [notifications]);
     return null;
   };
   root = createRoot(dom.container);
@@ -320,6 +320,30 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(said(/^The payment of ₹20\.00 to Supplier is recorded as Bank on .*, not as Cash on /)).toHaveLength(1);
     S.fault = 'late'; await pay('30'); await press(/^Cancel/); S.fault = null; await pay('30');
     expect(said(/^The payment of ₹30\.00 to Supplier is recorded/)).toEqual([]);
+  });
+
+  it('two open, one notice for both: when one is settled it speaks of the other, and it goes with that one', async () => {
+    const notice = () => S.screen.filter((n) => /is not on the server now/.test(n.message)).map((n) => n.message);
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); await pay('30'); S.fault = null;
+    await press(/^Reload and check/); await wait(120);
+    expect(notice()).toEqual([expect.stringMatching(/^The payment of ₹50\.00 to Supplier is not on the server now\. It may still arrive/)]);
+    if (box()) await press(/^Cancel/);
+    await pay('20');
+    expect(notice()).toEqual([expect.stringMatching(/^The payment of ₹30\.00 to Supplier is not on the server now\. It may still arrive/)]);
+    await pay('30');
+    expect(notice()).toEqual([]); expect(money()).toBe(50);
+  });
+
+  it('the same when the page was left before they were settled', async () => {
+    const notice = () => S.screen.filter((n) => /is not on the server now/.test(n.message)).map((n) => n.message);
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); await pay('30'); S.fault = null;
+    await press(/^Reload and check/); await wait(120);
+    await act(async () => S.go('/elsewhere')); await wait(120);
+    const { dropNote } = await import('../lib/billPaymentNotes');
+    await act(async () => dropNote('t1', S.sent[0].p_id));
+    expect(notice()).toEqual([expect.stringMatching(/^The payment of ₹30\.00 to Supplier/)]);
+    await act(async () => dropNote('t1', S.sent[1].p_id));
+    expect(notice()).toEqual([]);
   });
 
   it('looked up and not there: asked about for a day from when it was sent, then never again, and the next one has its own id', async () => {
