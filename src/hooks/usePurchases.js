@@ -5,21 +5,24 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
-import { billMoney } from '../pages/purchases/lib/saveBill';
+import { waitingPurchaseRow, queuedPurchases } from '../lib/waitingPurchases';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { useOffline } from '../context/OfflineContext';
+import { useLeftQueue } from './useLeftQueue';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate, heldResult } from '../lib/moneyGate';
 import { byCreatedDesc, byName } from '../lib/recordMerge';
 import { withTimeLimit, WRITE_TIME_LIMIT_MS } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
+const NO_IDS = Object.freeze(new Set());
 const alive = (r) => !r.deleted_at;
-import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
+import { taxColumnsFromProbe, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
@@ -33,7 +36,11 @@ const SUPPLIER_NUMERIC = ['balance', 'outstanding_balance'];
 //   withReturns  — purchase_returns (Dashboard/Suppliers don't need it)
 //   withPayments — supplier_payments, .limit(500) (Dashboard/Purchases don't)
 // Both default true → existing callers unchanged.
-export const usePurchases = (tenantId, { withReturns = true, withPayments = true } = {}) => {
+//   withWaiting  — the purchases that wait in this computer's queue are on the list too
+//                  (the Purchases page). Other pages work out what is owed and pay from
+//                  the server's rows alone. `unsent` then has the ids the server does not have:
+//                  on the web a payment goes straight there, so these cannot be paid yet.
+export const usePurchases = (tenantId, { withReturns = true, withPayments = true, withWaiting = false } = {}) => {
   const [data, setData] = useState([]);
   const [purchaseReturns, setPurchaseReturns] = useState([]);
   const [supplierPayments, setSupplierPayments] = useState([]);
@@ -53,6 +60,55 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
   const freshness = useFreshness(tenantId, purchaseKeys);
+
+  // The waiting ones, by id. As they were when the last read began, and what was queued since: one that was sent
+  // while the server worked out its answer is not in that answer.
+  const waiting = useRef(new Map());
+  // Left the queue: they stay on the list until the server answers a read asked after that. A read that fails, or
+  // one asked before, does not take them away. upTo: the last read that was asked before.
+  const sent = useRef(new Map());
+  const suppliersNow = useRef(suppliers);
+  suppliersNow.current = suppliers;
+  // One made from what is to be sent has its supplier's id only: the name is on this shop's supplier list.
+  const named = useCallback((rows) => {
+    const name = (r) => (r.supplier_name || !r.supplier_id || !(waiting.current.has(r.id) || sent.current.has(r.id)) ? null
+      : suppliersNow.current.find((s) => s.id === r.supplier_id && s.tenant_id === r.tenant_id)?.name);
+    return rows.some(name) ? rows.map((r) => (name(r) ? { ...r, supplier_name: name(r) } : r)) : rows;
+  }, []);
+  useEffect(() => { if (withWaiting) setData(named); }, [suppliers, withWaiting, named]);
+  const andWaiting = useCallback((rows) => {
+    const have = new Set(rows.map((r) => r.id));
+    const more = withWaiting ? [...waiting.current.values(), ...[...sent.current.values()].map((x) => x.row)].filter((r) => r.tenant_id === tenantId && !have.has(r.id)) : [];
+    return more.length ? named([...normalizeNumericRows(more, PURCHASE_NUMERIC), ...rows]) : rows;
+  }, [tenantId, withWaiting, named]);
+  // Of the ones that waited here, those that are not in the server's last answer. On the desktop app none: a
+  // payment waits behind its purchase there.
+  const [unsent, setUnsent] = useState(NO_IDS);
+  const waited = useRef(new Set());
+  const onServer = useRef(new Set());
+  const sayUnsent = useCallback(() => {
+    if (isElectron()) return;
+    for (const id of waiting.current.keys()) waited.current.add(id);
+    const now = [...waited.current].filter((id) => !onServer.current.has(id));
+    setUnsent((was) => (was.size === now.length && now.every((id) => was.has(id)) ? was : new Set(now)));
+  }, []);
+  // One left the queue (sent, or refused): the list is read again, so that a sent one can be paid.
+  const [server] = useState(() => ({ has: (id) => onServer.current.has(id) }));
+  const { tell: tellQueue, add: addToQueue } = useLeftQueue(tenantId, { shown: server, refetch: (opts) => fetchRef.current?.(opts) });
+  const readWaiting = useCallback(async (upTo = turns.current.last) => {
+    const before = [...waiting.current.keys()];
+    const { waiting: now, refused } = await queuedPurchases(tenantId);
+    if (tenantRef.current !== tenantId) return;
+    const since = [...waiting.current].filter(([id]) => !before.includes(id));
+    const next = new Map([...since, ...now.map((r) => [r.id, r])]);
+    for (const [id, row] of waiting.current) {
+      if (!next.has(id) && !refused.some((r) => r.id === id) && !((turns.current.shown.purchases || 0) > upTo)) sent.current.set(id, { row, upTo });
+    }
+    waiting.current = next;
+    sayUnsent();
+    setData(andWaiting);   // the server may have answered first
+    if (!isElectron()) tellQueue([...waiting.current.values()], refused);
+  }, [tenantId, andWaiting, sayUnsent, tellQueue]);
 
   // onRead: called when the server's purchases of this read are shown, or the read has failed.
   const fetchPurchases = useCallback(async (opts) => {
@@ -78,6 +134,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
+    let answer = null;   // the server's own rows: the list it is shown with may have this device's put back
+    const queue = withWaiting && readWaiting(no - 1).catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
     try {
       const [purCached, supCached, retCached] = await Promise.all([
         readCacheThenRevalidate(
@@ -89,10 +147,18 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
             let res;
             try {
               res = await fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' });
+              answer = res?.data || null;
               return res;
             } finally { if (!res || res.error) read(); }
           },
-          mine((rows) => { load.server('purchases', (r) => setData(normalizeNumericRows(r, PURCHASE_NUMERIC)))(rows); read(); }),
+          mine((rows) => { load.server('purchases', (r) => {
+            if (withWaiting && answer) {
+              onServer.current = new Set(answer.map((x) => x.id));
+              for (const [id, x] of sent.current) if (onServer.current.has(id) || no > x.upTo) sent.current.delete(id);
+              sayUnsent();
+            }
+            setData(andWaiting(normalizeNumericRows(r, PURCHASE_NUMERIC)));
+          })(rows); read(); }),
           shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
@@ -112,11 +178,12 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
               shared('purchase_returns'),
             )
           : Promise.resolve([]),
+        isElectron() ? null : queue,   // with the first list: what is not sent yet is not shown as a bill to pay
       ]);
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
-      load.copy('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
+      load.copy('purchases', (rows) => setData(andWaiting(normalizeNumericRows(rows, PURCHASE_NUMERIC))))(purCached);
       // Device first: that was this device's copy, and the server is asked only when there is a connection.
       if (!localFirstEnabled() || navigator.onLine === false) read();
       load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
@@ -148,9 +215,20 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withReturns, withPayments, owner, lateCopy]);
+  }, [tenantId, withReturns, withPayments, withWaiting, owner, lateCopy, andWaiting, readWaiting, sayUnsent]);
 
   fetchRef.current = fetchPurchases;
+
+  // The header's count changes with the queue.
+  const { pendingCount, failedCount } = useOffline();
+  const counted = useRef(null);
+  useEffect(() => {
+    const count = `${pendingCount}|${failedCount}`;
+    const first = counted.current === null || counted.current === count;
+    counted.current = count;
+    if (first || !withWaiting || isElectron()) return;
+    readWaiting().catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
+  }, [pendingCount, failedCount, withWaiting, readWaiting]);
 
   useEffect(() => {
     initialLoadDone.current = false;
@@ -265,25 +343,12 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // The row shown in lists while the purchase waits in the queue.
     const showQueued = async () => {
-      const cachedRow = {
-        id: purchase.id,
-        tenant_id: tenantId,
-        linked_product_id: purchase.linked_product_id,
-        quantity: purchase.quantity,
-        total_amount: purchase.total_amount,
-        supplier_id: purchase.supplier_id || null,
-        supplier_name: purchase.supplier_name || null,
-        payment_type: purchase.payment_type,
-        paid_amount: billMoney([purchase]).paid,   // by process_purchase's own rule: a cash purchase is not due
-        date: purchase.date,
-        notes: purchase.notes || null,
-        ...purchaseTaxColumns(taxParams),
-        ...(billParams.p_prices_include_gst !== undefined ? { prices_include_gst: billParams.p_prices_include_gst } : {}),
-        ...(billParams.p_round_off ? { round_off: billParams.p_round_off } : {}),
-        status: 'PENDING',
-        created_at: new Date().toISOString(),
-      };
+      const cachedRow = waitingPurchaseRow(rpcParams, {
+        supplier: { id: purchase.supplier_id, name: purchase.supplier_name }, createdAt: new Date().toISOString(),
+      });
       await upsertCachedRow('purchases', cachedRow);
+      waiting.current = new Map([[cachedRow.id, cachedRow], ...waiting.current]);
+      if (withWaiting) { sayUnsent(); if (!isElectron()) addToQueue(cachedRow); }
       setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
       return { success: true, queued: true };
     };
@@ -653,6 +718,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     purchaseReturns: current ? purchaseReturns : EMPTY,
     supplierPayments: current ? supplierPayments : EMPTY,
     suppliers: current ? suppliers : EMPTY,
+    unsent,
     freshness,
     moneyHold: moneyGate,
     loading,
