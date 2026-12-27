@@ -31,7 +31,7 @@ vi.mock('../../lib/supabase', () => {
       if (S.down && (q.ids || q.one)) return { data: null, error: { message: 'Failed to fetch' } };
       if (table === 'purchases') return { data: S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: String(b.paid_amount) })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }], error: null };
-      if (table === 'supplier_payments') return { data: q.one ? S.pays.get(q.id) || null : [...S.pays.values()], error: null };
+      if (table === 'supplier_payments') return { data: q.one ? S.pays.get(q.id) || null : S.oldPays ? [] : [...S.pays.values()], error: null };
       return { data: q.one ? null : [], error: null };
     };
     const chain = new Proxy(() => chain, { get: (_t, k) => {
@@ -100,7 +100,7 @@ beforeEach(async () => {
   await emptyDevice();
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, oldPays: false, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -114,7 +114,7 @@ const show = async (ledger = false) => {
   const { createRoot } = await import('react-dom/client');
   const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom');
   const { NotificationProvider, useNotifications } = await import('../../context/NotificationContext');
-  const { default: Page } = ledger ? await import('../SupplierLedger.jsx') : await import('./index.jsx');
+  const { default: Page } = await import('./index.jsx'); const { default: Ledger } = await import('../SupplierLedger.jsx');
   const Notices = () => {
     const { notifications } = useNotifications();
     S.go = useNavigate();
@@ -122,7 +122,7 @@ const show = async (ledger = false) => {
     return null;
   };
   root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/away" element={null} /><Route path="/ledger/:id" element={<Page />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
+  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/away" element={null} /><Route path="/ledger/:id" element={<Ledger />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
   await wait(100);
 };
 
@@ -451,6 +451,153 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(box()).toBeTruthy();
     expect(S.said).toEqual([]);
     expect(notes()).toHaveLength(1);
+  });
+
+  describe('"could not be read again, so it cannot be paid yet"', () => {
+    const to = (path) => act(async () => S.go(path));
+    beforeEach(async () => {
+      S.fault = 'late'; S.down = true;
+      await pay('200'); await wait(100);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      S.fault = null;
+    });
+
+    it('goes once the bill is read after leaving and coming back', async () => {
+      await to('/away'); await wait(); S.down = false;
+      await to('/purchases'); await wait(200);
+      expect(onScreen(FAILED)).toEqual([]);
+      expect(onScreen(READ)).toHaveLength(1);
+    });
+
+    it('stays, once, while it still cannot be read', async () => {
+      await to('/away'); await wait();
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await to('/purchases'); await wait(200);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await open(); expect(held()).toBeTruthy();
+    });
+
+    it('on any page: goes when another tab has settled the payment', async () => {
+      await to('/away'); await wait();
+      const [key] = notes()[0]; window.localStorage.removeItem(key);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue: null }); });
+      expect(onScreen(FAILED)).toEqual([]);
+    });
+
+    it('on any page: goes when another tab has read the bill and the payment is not there', async () => {
+      await to('/away'); await wait();
+      const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); });
+      expect(onScreen(FAILED)).toEqual([]);
+    });
+
+    describe('and one plain line takes its place', () => {
+      const ANSWER = 'The earlier payment of ₹200.00 on bill N-7 of 20 Dec 2026 (Supplier) has its answer now. Look at what is paid on the bill before you pay it again.';
+      const settledElsewhere = async () => {
+        S.arrive(); S.down = false;
+        const [key, note] = notes()[0]; const oldValue = JSON.stringify(note); window.localStorage.removeItem(key);
+        await act(async () => { window.dispatchEvent({ type: 'storage', key, oldValue, newValue: null }); }); await wait(200);
+      };
+      const lines = () => onScreen(/N-7/).map((n) => n.message);
+      const away = async () => { await to('/away'); await wait(); };
+
+      it('settled in another tab while another page is open: said once, still there on Purchases, and nothing more is asked or sent', async () => {
+        await away(); await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+        const sent = S.sent.length;
+        await to('/purchases'); await wait(200); await open();
+        expect(lines()).toEqual([ANSWER]);
+        expect([props(box()).value, S.sent.length]).toEqual(['300.00', sent]);
+      });
+      it('it goes when the bill is paid', async () => {
+        await away(); await settledElsewhere(); await to('/purchases'); await wait(200);
+        globalThis.confirm.mockClear(); await pay('50'); await wait(100);
+        expect(lines()).toEqual([]);
+        expect(globalThis.confirm).toHaveBeenCalledTimes(1);
+        expect(money()).toBe(250);
+      });
+      it.each([['opened', 'onOpenBill'], ['opened to edit', 'onEdit']])('it goes when the bill is %s', async (_w, press) => {
+        await away(); await settledElsewhere(); await to('/purchases'); await wait(200);
+        await act(async () => S.register[press](bill('B2'))); await wait();
+        expect(lines()).toEqual([ANSWER]);
+        if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
+        await act(async () => S.register[press](bill())); await wait();
+        expect(lines()).toEqual([]);
+      });
+      it.each([['purchases', true, false], ['payments', false, true]])('opened while the list of %s is still old: it stays until both show the payment', async (_w, oldBills, oldPays) => {
+        await away(); if (oldBills) S.oldList = unpaid; S.oldPays = oldPays; await settledElsewhere();
+        await to('/purchases'); await wait(200);
+        await act(async () => S.register.onOpenBill(bill())); await wait();
+        expect(lines()).toEqual([ANSWER]);
+        S.oldList = null; S.oldPays = false;
+        await act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:NONE', oldValue: null, newValue: null }); }); await wait(200);
+        expect(lines()).toEqual([]);
+      });
+      it('settled with the page open: read here, with what is paid', async () => {
+        await settledElsewhere();
+        expect(lines()).toEqual([expect.stringMatching(/^Read again from the server: ₹200\.00 is paid on bill N-7/)]);
+      });
+      it('it arrived meanwhile: read on coming back, with what is paid', async () => {
+        await away(); S.arrive(); S.down = false;
+        await to('/purchases'); await wait(200);
+        expect(lines()).toEqual([expect.stringMatching(/^Read again from the server: ₹200\.00 is paid on bill N-7/)]);
+      });
+      it('read in another tab and not there: said that it may still arrive; settled later, that it has its answer', async () => {
+        await away();
+        const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+        await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); });
+        expect(onScreen(/may still arrive/).map((n) => n.message)).toEqual(['The payment of ₹200.00 on bill N-7 of 20 Dec 2026 (Supplier) that had no answer is not there now, but it may still arrive: check this bill again before you pay.']);
+        await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+      });
+      it('with the page open, "may still arrive" on the screen: that it has its answer', async () => {
+        S.down = false; await open(); await press('Reload and check'); await wait(150);
+        expect(lines()).toEqual([expect.stringMatching(/₹0\.00 is paid.*may still arrive/)]);
+        await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+        expect(bill().paid).toBe(200);
+      });
+      it('said on the supplier ledger as well', async () => {
+        await act(async () => S.go('/ledger/sup')); await wait(250); // read there, still down
+        expect(onScreen(FAILED)).toHaveLength(1);
+        await away(); await settledElsewhere();
+        await act(async () => S.go('/ledger/sup')); await wait(250);
+        expect(lines()).toEqual([ANSWER]);
+        await act(async () => { await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: 50, method: 'CASH' }); }); await wait();
+        expect(lines()).toEqual([]);
+      });
+    });
+
+    it('with the page open: another tab has read the bill, so it is read here too and can be paid', async () => {
+      S.down = false;
+      const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); }); await wait(200);
+      expect(onScreen(FAILED)).toEqual([]);
+      expect(onScreen(READ)).toHaveLength(1);
+      await open(); expect(box()).toBeTruthy();
+    });
+
+    it('with the page open and still no connection: another tab settling another bill changes nothing', async () => {
+      await tell(null); await wait(150);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await open(); expect(held()).toBeTruthy();
+    });
+  });
+
+  it('left before the bill was read, and another tab has settled it: the same line, once', async () => {
+    S.fault = 'late'; S.lookDelay = 300;
+    await pay('200'); await act(async () => S.go('/away')); await wait();
+    const [key, note] = notes()[0]; const oldValue = JSON.stringify(note); window.localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent({ type: 'storage', key, oldValue, newValue: null }); }); await wait(400);
+    expect(onScreen(/N-7|recorded/).map((n) => n.message)).toEqual([expect.stringMatching(/^The earlier payment of ₹200\.00 on bill N-7 .* has its answer now/)]);
+  });
+
+  it('a bill that could not be read on Purchases and is read on the supplier ledger: the notice goes', async () => {
+    S.fault = 'late'; S.down = true;
+    await pay('200'); await wait(100);
+    S.fault = null; S.down = false;
+    await act(async () => S.go('/ledger/sup')); await wait(250);
+    expect(onScreen(FAILED)).toEqual([]);
   });
 
   it('older than a day while the server cannot be asked: no hold, the person decides', async () => {

@@ -28,6 +28,8 @@ import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
+import { useOpenedLines } from '../hooks/useOpenedLines';
+import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../lib/paymentOnTheWay';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
@@ -270,6 +272,8 @@ const SupplierLedger = () => {
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });
+  useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments });
+  useOpenedLines({ tenantId: currentTenantId, opened: expandedRow, about: (bills.find((b) => b.id === expandedRow)?.lines || []).map((l) => l.id), purchases, supplierPayments });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // The line is held before anything is asked: no question about a payment still on its way.
   const payOnLine = async (p) => {
@@ -465,7 +469,7 @@ const SupplierLedger = () => {
                     const names = b.lines.map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name).filter(Boolean);
                     return (
                       <React.Fragment key={key}>
-                        <tr onClick={() => multi && setExpandedRow(expanded ? null : b.id)}
+                        <tr onClick={() => { if (!multi) return; setExpandedRow(expanded ? null : b.id); }}
                           className={cn('[&>td]:transition-colors [&>td]:duration-(--dur-press)', multi && 'cursor-pointer', expanded ? '[&>td]:bg-amber-soft' : 'hover:[&>td]:bg-tile')}>
                           <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{shortDay(b.date)}</td>
                           <td className={td}><Pill>Bill</Pill></td>
