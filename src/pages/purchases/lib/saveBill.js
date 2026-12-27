@@ -251,3 +251,12 @@ export async function ownBill(client, { id, tenantId }) {
     return await joinBill(client, { id, billId: id, tenantId });
   } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
 }
+
+/**
+ * A duplicate whose dialog was closed before it was known to be saved, looked up by its id.
+ * there: true, false, or null when it could not be read. apart: see ownBill.
+ */
+export async function leftDuplicate(client, { id, tenantId }) {
+  const there = await rowThere(client, id);
+  return { there, apart: there ? await ownBill(client, { id, tenantId }) : null };
+}

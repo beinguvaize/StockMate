@@ -673,35 +673,52 @@ export const parseGSTR2B = (raw) => {
 };
 
 // Normalise an invoice number for matching (case/space/leading-zero tolerant).
-const normInv = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').replace(/^0+/, '');
+// A number of zeros only keeps one: it is a number, not a missing one.
+const normInv = (s) => String(s ?? '').toUpperCase().replace(/\s+/g, '').replace(/^0+(?=.)/, '');
+const asWritten = (x) => String(x.inum ?? '').trim();
+
+/** Entries of one invoice as one: added up. undefined when there are none. */
+const addUp = (list) => (list.length < 2 ? list[0] : {
+  ...list[0],
+  taxable: list.reduce((a, x) => a + (x.taxable || 0), 0),
+  itc: list.reduce((a, x) => a + (x.itc || 0), 0),
+  notRecorded: list.some((x) => x.notRecorded),
+});
 
 // books / twoB are arrays of { gstin, inum, supplierName, taxable, igst, cgst, sgst, itc }.
 // A books invoice marked `notRecorded` (no tax saved on the bill) cannot be
 // compared: it gets its own status and is kept out of the ITC-at-risk figure.
 export const reconcile2BInvoices = (books = [], twoB = []) => {
-  // Two entries under one key are one invoice, written in two ways ("inv 7", "INV 7"):
-  // added up, never one in place of the other. Without a number: a row of its own.
-  const collect = (list, side) => {
-    const map = {};
-    list.forEach((x, n) => {
-      const no = normInv(x.inum);
-      const key = `${String(x.gstin).toUpperCase()}|${no || `__NO_NUMBER_${side}_${n}`}`;
-      const had = map[key];
-      map[key] = had ? {
-        ...had,
-        taxable: (had.taxable || 0) + (x.taxable || 0),
-        itc: (had.itc || 0) + (x.itc || 0),
-        notRecorded: had.notRecorded || x.notRecorded,
-      } : x;
-    });
-    return map;
+  // Which entries may be one invoice: same supplier, same number but for capitals,
+  // spaces and leading zeros. Without a number: on its own.
+  const groups = new Map();
+  const put = (side) => (x, n) => {
+    const key = `${String(x.gstin).toUpperCase()}|${normInv(x.inum) || `__NO_NUMBER_${side}_${n}`}`;
+    if (!groups.has(key)) groups.set(key, { books: [], twoB: [] });
+    groups.get(key)[side].push(x);
   };
-  const bMap = collect(books, 'BOOKS'), tMap = collect(twoB, '2B');
+  books.forEach(put('books')); twoB.forEach(put('twoB'));
 
-  const keys = new Set([...Object.keys(bMap), ...Object.keys(tMap)]);
+  // One of these invoices in the file: every line of the books is of that one, however
+  // it was typed. Several ("7" and "07"): those written exactly alike belong together
+  // first, and only what is left is taken together.
+  const pairs = [];
+  for (const g of groups.values()) {
+    const nos = new Set(g.twoB.map(asWritten));
+    if (nos.size > 1) {
+      for (const no of nos) {
+        const alike = g.books.filter((x) => asWritten(x) === no);
+        if (!alike.length) continue;
+        pairs.push([addUp(alike), addUp(g.twoB.filter((x) => asWritten(x) === no))]);
+        g.books = g.books.filter((x) => asWritten(x) !== no);
+        g.twoB = g.twoB.filter((x) => asWritten(x) !== no);
+      }
+    }
+    if (g.books.length || g.twoB.length) pairs.push([addUp(g.books), addUp(g.twoB)]);
+  }
+
   const rows = [];
-  for (const k of keys) {
-    const b = bMap[k], t = tMap[k];
+  for (const [b, t] of pairs) {
     const bItc = b?.itc || 0, tItc = t?.itc || 0;
     const bTax = b?.taxable || 0, tTax = t?.taxable || 0;
     let status;
