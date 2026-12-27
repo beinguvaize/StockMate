@@ -88,6 +88,55 @@ fn pct(bp: u32) -> String {
     }
 }
 
+/// The question before a pay-out names the goods that come back in this many characters, about five lines: with
+/// more its buttons would leave the smallest window.
+const LIST_CHARS: usize = 240;
+/// And one name in this many.
+const NAME_CHARS: usize = 80;
+
+/// The first goods that come back, "Sugar 1 kg × 1, ...", and how many are not named.
+fn short_list(back: &[(&str, i64)]) -> (String, usize) {
+    let mut said = String::new();
+    for (i, (name, qty)) in back.iter().enumerate() {
+        let short = if name.chars().count() > NAME_CHARS { name.chars().take(NAME_CHARS - 1).chain(['…']).collect() } else { name.to_string() };
+        let one = format!("{} × {}", breakable(&short), format_qty(*qty));
+        if i > 0 && said.chars().count() + one.chars().count() > LIST_CHARS {
+            return (said, back.len() - i);
+        }
+        if i > 0 {
+            said.push_str(", ");
+        }
+        said.push_str(&one);
+    }
+    (said, 0)
+}
+
+/// A line breaks between words only: a longer word than this gets places to break that are not seen (U+200B).
+const WORD_CHARS: usize = 24;
+
+fn breakable(name: &str) -> String {
+    // the Indian scripts lie in blocks of 128 with their letters in the same places: a sign stays with its letter,
+    // and a letter that is joined to the one before it stays there
+    let indian = |c: char| (0x0900..0x0d80).contains(&(c as u32)).then_some(c as u32 & 0x7f);
+    let mut out = String::with_capacity(name.len());
+    let (mut run, mut last) = (0, ' ');
+    for c in name.chars() {
+        let starts = c.is_ascii_alphanumeric() || indian(c).is_some_and(|o| (0x05..=0x39).contains(&o));
+        let joined = indian(last) == Some(0x4d) || matches!(last, '\u{200c}' | '\u{200d}');
+        if c.is_whitespace() {
+            run = 0;
+        } else if run >= WORD_CHARS && starts && !joined {
+            out.push('\u{200b}');
+            run = 1;
+        } else {
+            run += 1;
+        }
+        out.push(c);
+        last = c;
+    }
+    out
+}
+
 fn initials(name: &str) -> String {
     let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
     let a = it.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
@@ -725,7 +774,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_bill_mon(b.at.month as i32);
             s.set_r_bill_at(b.at.hhmm().into());
             s.set_r_bill_total(f(b.totals.total));
-            s.set_r_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+            s.set_r_cust(cust.as_ref().map(|c| breakable(&c.name)).unwrap_or_default().into());
             s.set_r_cust_initials(cust.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
             s.set_r_has_customer(cust.is_some());
             s.set_r_rows(model(
@@ -776,7 +825,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);
             s.set_r_units(format_qty(back.iter().map(|(_, q)| q).sum()).into());
-            s.set_r_back_list(back.iter().map(|(l, q)| format!("{} × {}", l.name, format_qty(*q))).collect::<Vec<_>>().join(", ").into());
+            let (named, more) = short_list(&back.iter().map(|(l, q)| (l.name.as_str(), *q)).collect::<Vec<_>>());
+            s.set_r_back_list(named.into());
+            s.set_r_back_more(more as i32);
             // the drawer: expected now, and after a cash pay-out (the shift's own rule:
             // cash refunds come out of the expected cash)
             let now_cash = t.expected_cash();
@@ -1494,6 +1545,36 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every item is named or counted, and the names take a few lines at most.
+    #[test]
+    fn the_list_of_what_comes_back_is_short_and_loses_none() {
+        assert_eq!(short_list(&[("Rice", 1_000)]), ("Rice × 1".into(), 0));
+        assert_eq!(short_list(&[("Rice", 1_000), ("Oil", 2_500)]), ("Rice × 1, Oil × 2.5".into(), 0));
+        let long = "x".repeat(300);
+        for name in ["Rice", "Extra item number 100 family pack", long.as_str(), "കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ്"] {
+            for n in [1, 2, 7, 10, 40, 120] {
+                let (said, more) = short_list(&vec![(name, 1_000); n]);
+                assert_eq!(said.matches(" × 1").count() + more, n, "{name} {n}: {said}");
+                assert!(said.matches(" × 1").count() > 0 && said.chars().count() <= LIST_CHARS + 2, "{name} {n}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_very_long_word_gets_places_to_break() {
+        for same in ["", "Anil Stores", "Sree Padmanabha Traders and Wholesale Provision Merchants", "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ"] {
+            assert_eq!(breakable(same), same);
+        }
+        assert_eq!(breakable(&"a".repeat(50)), format!("{0}\u{200b}{0}\u{200b}aa", "a".repeat(24)));
+        // no sign is torn from its letter, no joined letter from the one before it
+        let word = "ട്രേഡേഴ്സ്".repeat(8);
+        let parts: Vec<String> = breakable(&word).split('\u{200b}').map(String::from).collect();
+        assert!(parts.len() > 2 && parts.concat() == word, "{parts:?}");
+        for w in parts.windows(2) {
+            assert!(!w[0].ends_with('\u{d4d}') && matches!(w[1].chars().next(), Some('\u{d05}'..='\u{d39}')), "{parts:?}");
+        }
+    }
 
     #[test]
     fn decodes_special_keys() {

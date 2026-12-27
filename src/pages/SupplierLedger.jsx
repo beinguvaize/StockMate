@@ -28,7 +28,7 @@ import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
-import { useOpenedLines } from '../hooks/useOpenedLines';
+import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
 import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../lib/paymentOnTheWay';
@@ -272,7 +272,11 @@ const SupplierLedger = () => {
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });
-  useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments });
+  const payFollows = useReadBeforePay({
+    tenantId: currentTenantId, opened: payOpen ? payTarget?.id || supplier?.id : null, readAgain: refetch,
+    ...(payTarget ? { about: [payTarget.id, supplierKey(supplier?.id)] } : { supplier: supplier?.id }),
+  });
+  useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments, readAgain: refetch, supplier: supplier?.id });
   useOpenedLines({ tenantId: currentTenantId, opened: expandedRow, about: (bills.find((b) => b.id === expandedRow)?.lines || []).map((l) => l.id), purchases, supplierPayments });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // The line is held before anything is asked: no question about a payment still on its way.
@@ -731,10 +735,15 @@ const SupplierLedger = () => {
 
       <PaySupplierDialog open={payOpen} onClose={() => { setPayOpen(false); setPayTarget(null); }}
         supplierId={supplier?.id || payTarget?.supplier_id || id} supplierName={supplier.name}
-        target={payLine || payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
+        target={payLine || payTarget} follows={payFollows} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
         cur={cur} paySupplier={payThem} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : () => recheck(supplier.id)}
+        onSettled={() => {
+          setPayOpen(false); setPayTarget(null);
+          const whole = !payTargetBill || payTargetBill.due <= 0.005;
+          addNotification(`${whole ? 'Bill' : 'This line of bill'} ${billRef(payTargetBill || payTarget)} is paid in full now.`, 'info');
+        }}
         hold={payLine && isHeld([payLine])
           ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
           : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
