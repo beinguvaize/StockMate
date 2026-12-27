@@ -51,7 +51,7 @@ const book = (fn, p) => {
   const id = p.p_id || p.p_op_id; const bill = p.p_sale_id || p.p_bills?.[0];
   if (S.taken.has(id)) return fn === 'settle_client_payment' ? { duplicate: true, payment_row_amount: S.taken.get(id) } : { duplicate: true, paid_amount: S.rows.sales.find((x) => x.id === bill).paidAmount };
   S.taken.set(id, p.p_amount);
-  if (p.p_client_id) { S.rows.client_payments.push({ id, tenant_id: 't1', client_id: p.p_client_id, amount: p.p_amount, date: '2026-12-26', created_at: '2026-12-26T10:00:00Z', payment_method: 'CASH', notes: null, deleted_at: null }); S.rows.clients.find((c) => c.id === p.p_client_id).outstanding_balance -= p.p_amount; }
+  if (p.p_client_id) { S.rows.client_payments.push({ id, tenant_id: 't1', client_id: p.p_client_id, amount: p.p_amount, date: '2026-12-26', created_at: '2026-12-26T10:00:00Z', payment_method: p.p_method, notes: null, deleted_at: null }); S.rows.clients.find((c) => c.id === p.p_client_id).outstanding_balance -= p.p_amount; }
   if (bill) { S.rows.sales.find((s) => s.id === bill).paidAmount += p.p_amount; const i = S.rows.invoices.find((x) => x.sale_id === bill); i.paid_amount += p.p_amount; i.payment_status = i.paid_amount >= i.grand_total ? 'PAID' : 'PARTIAL'; }
   return {};
 };
@@ -181,6 +181,22 @@ describe('a client\'s bill', () => {
     await reload('/invoices/INV-1'); expect(text()).toMatch(/could not be read again/);
     await pay(); expect(window.confirm).toHaveBeenCalledTimes(1); expect(ids()).toEqual(['P-OLD']);
   });
+  it('only a repeat of an earlier payment: said by which method and on which day that one was booked', async () => {
+    note({ checked: true }); await show('/invoices/INV-1');
+    book('settle_client_payment', { p_id: 'P-OLD', p_client_id: 'c1', p_amount: 700, p_bills: ['S1'], p_method: 'UPI' });
+    await pay(); expect(ids()).toEqual(['P-OLD']);
+    expect(told(/record it again now\. The earlier one was booked by UPI on 26 Dec 2026\.$/)).toHaveLength(1);
+  });
+  it('the same on the client\'s own account; when it cannot be read, only that part is left out', async () => {
+    const collect = async () => { await act(async () => props(byId('acct-amount')).onChange({ target: { value: '700' } }));
+      await act(async () => { props(find((p, el) => el.nodeName === 'FORM' && p.onSubmit)[0]).onSubmit({ preventDefault() {} }); }); await click(btns(/^Confirm ₹/)[0]); await wait(300); };
+    const today = (await import('../lib/utils')).todayISOInAppTZ();
+    note({ checked: true, date: today }); await show('/clients/settle/c1');
+    book('settle_client_payment', { p_id: 'P-OLD', p_client_id: 'c1', p_amount: 700, p_bills: ['S1'], p_method: 'BANK' });
+    await collect(); expect(text() + S.told.join()).toMatch(/record it again now\. The earlier one was booked by Bank on 26 Dec 2026\./);
+    note({ checked: true, date: today }); S.down.add('client_payments'); await reload('/clients/settle/c1'); S.told.length = 0;
+    await collect(); expect(text() + S.told.join()).toMatch(/record it again now\./); expect(text() + S.told.join()).not.toMatch(/was booked by/);
+  });
   it('a payment of this client sent elsewhere while the page is open: held until its answer, then read again', async () => {
     const lib = await import('../lib/unsurePayments'); await show('/invoices/INV-1');
     act(() => { lib.keepSending('t1', 'c1', { id: 'P-TAB', amount: 700, method: 'CASH', date: '2026-12-26' }); }); await wait(20);
@@ -202,6 +218,14 @@ it('a walk-in bill, saved with the answer lost: the same amount again records no
   await record(); expect(booked()).toEqual([700]);
   expect(told(/^The earlier payment of ₹700\.00 had already been saved, nothing more was recorded on INV-3\. If this was a second payment, record it again now\./)).toHaveLength(1);
   await pay(); expect(booked()).toEqual([700, 700]);
+});
+
+it('a walk-in bill: the repeat says the day of the earlier try, and no day when there were two', async () => {
+  const note = (more) => window.localStorage.setItem('sm:unsure-payment:t1:bill:S3', JSON.stringify({ id: 'P-W', amount: 700, method: 'CASH', date: '2026-12-20', bill: 'S3', checked: true, ...more }));
+  note(); await show('/invoices/INV-3'); S.taken.set('P-W', 700); await pay();
+  expect(told(/The earlier one was booked by Cash on 20 Dec 2026\.$/)).toHaveLength(1);
+  note({ days: ['2026-12-20', '2026-12-21'] }); await reload('/invoices/INV-3'); await pay();
+  expect(told(/The earlier one was booked by Cash\.$/)).toHaveLength(1);
 });
 
 describe.each([['a client\'s bill', '/invoices/INV-1', 'INV-1'], ['a walk-in bill', '/invoices/INV-3', 'INV-3']])('%s: the server says it has this id already', (_n, page, name) => {
