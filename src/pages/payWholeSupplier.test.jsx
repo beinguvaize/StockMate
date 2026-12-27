@@ -11,7 +11,7 @@ import { calm, emptyDevice, rest, tracked } from '../test/calm';
  * second arrival like the first, pays the oldest bills first and keeps the rest as an advance.
  */
 globalThis.React = React;
-const S = vi.hoisted(() => ({}));
+const S = vi.hoisted(() => ({ count: 0, tell: new Set() }));
 const row = (id, p, amount, bill) => S.pays.set(id, { id, tenant_id: 't1', amount, purchase_id: bill, supplier_id: p.p_supplier_id, supplier_name: 'Supplier', date: p.p_date, created_at: '2026-12-20T12:00:00Z', payment_method: p.p_method, deleted_at: null });
 const settleWhole = (p) => {
   if (S.pays.has(p.p_id)) return null;
@@ -79,6 +79,10 @@ vi.mock('../lib/supabase', () => {
   };
 });
 vi.mock('../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => S.local, outboxEnabled: () => S.local }));
+vi.mock('../context/OfflineContext', async () => {   // the header's counts: they tell the page that the queue has changed
+  const { useSyncExternalStore } = await import('react');
+  return { useOffline: () => ({ pendingCount: useSyncExternalStore((f) => { S.tell.add(f); return () => S.tell.delete(f); }, () => S.count), failedCount: 0 }) };
+});
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
 vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
@@ -786,6 +790,49 @@ describe.each(['ledger', 'list'])('unpaid bills that wait in the queue, on the %
     const [one] = await outbox.allOps(); await outbox.bumpAttempts(one.opId, { status: 'FAILED' }); await readAgain();
     expect(note()).not.toMatch(WAITS); expect(due()).toBe(before);
     await leave(); await show(where); expect(note()).not.toMatch(WAITS);
+  });
+  describe('it is sent while the page is open', () => {
+    const SENT = /has left this computer.+ queue and is not in/; const UNREAD = /could not refresh its list\. Reload the page\./;
+    let pauses; let READ;
+    beforeEach(async () => { ({ READ_AGAIN_MS: READ } = await import('../hooks/useLeftQueue')); pauses = READ.splice(0, READ.length, 150, 150, 150); });
+    afterEach(() => { READ.splice(0, READ.length, ...pauses); });
+    const counts = () => act(async () => { S.count += 1; S.tell.forEach((f) => f()); });
+    const send = async () => { S.bills.push({ ...S.bills[0], id: 'W1', bill_id: 'W1', bill_no: null, total_amount: 40, paid_amount: 0, date: '2026-12-22' }); await outbox.clearOps(); await counts(); };   // and the page reads 1.5 s later
+    /** Until the figure has it something is said, at every moment. Answers how often it looked before that. */
+    const never = async (before, end) => {
+      let looks = 0;
+      for (const until = Date.now() + 9000; Date.now() < until && !end();) { if (due() === before) { looks += 1; expect(note()).toMatch(/unpaid bill of Supplier/); } await act(async () => { await quiet(5); }); }
+      expect(end()).toBe(true); return looks;
+    };
+    it('a slow read: said until the figure has it', async () => {
+      await op('W1'); await show(where); const before = due(); S.listDelay = 300; S.reads = [];
+      await send(); expect(await never(before, () => due() === before + 40)).toBeGreaterThan(5); await wait(100);
+      expect(note()).not.toMatch(/unpaid bill of/); expect(S.reads.filter((t) => t === 'purchases')).toHaveLength(1);
+    });
+    it('one answer from before it was sent: read again, and said until then', async () => {
+      await op('W1'); await show(where); const before = due(); freeze(); S.oldOnce = new Set(['purchases']);
+      S.reads = []; await send(); await wait(60); expect(note()).toMatch(SENT); expect(due()).toBe(before);
+      await never(before, () => due() === before + 40); await wait(100); expect(S.reads.filter((t) => t === 'purchases')).toHaveLength(2); expect(note()).not.toMatch(/unpaid bill of/);
+    });
+    it('no read comes through: four are tried, then the page says that it is old, until one does', async () => {
+      await op('W1'); await show(where); const before = due(); S.listDown = true; S.reads = [];
+      await send(); await wait(60); expect(note()).toMatch(SENT);
+      await never(before, () => UNREAD.test(note())); expect(due()).toBe(before);
+      expect(S.reads.filter((t) => t === 'purchases')).toHaveLength(4);
+      await wait(400); expect(S.reads.filter((t) => t === 'purchases')).toHaveLength(4); expect(note()).toMatch(UNREAD);
+      S.listDown = false; await readAgain(); expect(note()).not.toMatch(/unpaid bill of/); expect(due()).toBe(before + 40);
+    });
+    it('refused for good, and taken by a later try of the queue: nothing is said in between, then the figure has it', async () => {
+      await op('W1'); await show(where); const before = due();
+      const [one] = await outbox.allOps(); await outbox.bumpAttempts(one.opId, { status: 'FAILED' }); await counts(); await wait(1700);
+      expect(note()).not.toMatch(/unpaid bill of/); expect(due()).toBe(before);
+      await send(); await wait(1700);
+      expect(due()).toBe(before + 40); expect(note()).not.toMatch(/unpaid bill of/);
+    });
+  });
+  it('two waiting bills with their own numbers: two, not one', async () => {
+    await op('W1', { p_bill_no: 'INV 1' }); await op('W2', { p_bill_no: 'INV 2', p_total_amount: 60.5 }); await show(where);
+    expect(note()).toContain('2 unpaid bills of Supplier (₹100.50) are still waiting');
   });
   it('only a cash purchase waits: nothing is said', async () => {
     await op('W3', { p_payment_type: 'CASH' }); await show(where); expect(note()).not.toMatch(WAITS);
