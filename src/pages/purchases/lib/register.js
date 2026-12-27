@@ -184,7 +184,7 @@ export function filterRegister(bills, { range, suppliers = [], terms = [], q = '
     if (sup.size && !sup.has(b.supplier_id)) return false;
     if (trm.size && !trm.has(termOf(b))) return false;
     if (!needle) return true;
-    const hay = [b.bill_no, voucherNoOf(b), b.supplier_name, ...b.lines.map((l) => productNameOf(l.linked_product_id))];
+    const hay = [voucherNoOf(b), b.supplier_name, ...b.lines.flatMap((l) => [l.bill_no, productNameOf(l.linked_product_id)])];
     return hay.some((v) => String(v || '').toLowerCase().includes(needle));
   });
 }
