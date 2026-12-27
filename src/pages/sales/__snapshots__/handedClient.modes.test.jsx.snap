@@ -1,0 +1,143 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`device first > a client who is on the list: the same requests, and the same sale 1`] = `
+{
+  "asked": [
+    "client_refunds",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "sales",
+    "product_batches by id",
+  ],
+  "before": [
+    "client_refunds",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "sales",
+    "product_batches by id",
+  ],
+}
+`;
+
+exports[`device first > a client who is on the list: the same requests, and the same sale 2`] = `
+{
+  "p_delivery_method": "PICKUP",
+  "p_discount": 0,
+  "p_gst_after_discount": true,
+  "p_items": [
+    {
+      "cess": 0,
+      "hsn": null,
+      "id": "p",
+      "name": "Rice",
+      "quantity": 1,
+      "rate": 100,
+      "taxRate": 18,
+    },
+  ],
+  "p_location_id": null,
+  "p_paid_amount": 118,
+  "p_payment_method": "CASH",
+  "p_payment_status": "PAID",
+  "p_route_id": null,
+  "p_shop_id": "C1",
+  "p_source_app": "WEB",
+  "p_tenant_id": "T1",
+  "p_total_amount": 118,
+  "p_user_id": "u1",
+}
+`;
+
+exports[`device first > a plain new bill: the same requests, in the same order, before and after the register opens 1`] = `
+{
+  "asked": [
+    "client_refunds",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "sales",
+    "product_batches by id",
+  ],
+  "before": [
+    "client_refunds",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "sales",
+    "product_batches by id",
+  ],
+}
+`;
+
+exports[`server first > a client who is on the list: the same requests, and the same sale 1`] = `
+{
+  "asked": [
+    "sales",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "client_refunds",
+    "product_batches by id",
+  ],
+  "before": [
+    "sales",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "client_refunds",
+    "product_batches by id",
+  ],
+}
+`;
+
+exports[`server first > a client who is on the list: the same requests, and the same sale 2`] = `
+{
+  "p_delivery_method": "PICKUP",
+  "p_discount": 0,
+  "p_gst_after_discount": true,
+  "p_items": [
+    {
+      "cess": 0,
+      "hsn": null,
+      "id": "p",
+      "name": "Rice",
+      "quantity": 1,
+      "rate": 100,
+      "taxRate": 18,
+    },
+  ],
+  "p_location_id": null,
+  "p_paid_amount": 118,
+  "p_payment_method": "CASH",
+  "p_payment_status": "PAID",
+  "p_route_id": null,
+  "p_shop_id": "C1",
+  "p_source_app": "WEB",
+  "p_tenant_id": "T1",
+  "p_total_amount": 118,
+  "p_user_id": "u1",
+}
+`;
+
+exports[`server first > a plain new bill: the same requests, in the same order, before and after the register opens 1`] = `
+{
+  "asked": [
+    "sales",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "client_refunds",
+    "product_batches by id",
+  ],
+  "before": [
+    "sales",
+    "clients",
+    "invoices",
+    "sales_returns",
+    "client_refunds",
+    "product_batches by id",
+  ],
+}
+`;
