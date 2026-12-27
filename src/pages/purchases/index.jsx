@@ -532,7 +532,7 @@ const PurchasesPage = () => {
     refetchPurchases?.();
     if (apart) console.error('[purchase] duplicate not given a bill of its own:', apart);
     if (there === null) addNotification('The duplicate you closed could not be looked up. It may have been saved. Check the Purchases list before you enter it again.', 'error', 0);
-    else if (!there) addNotification('The duplicate you closed was not found on the server. Check the Purchases list before you enter it again.', 'error', 0);
+    else if (!there) addNotification('The duplicate you closed is not on the server yet. It may still arrive: look at the Purchases list again in a minute before you enter it again.', 'error', 0);
     else if (apart) addNotification(`The duplicate you closed was saved, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
     else addNotification('The duplicate you closed was saved. It is on the Purchases list.', 'success');
   };
