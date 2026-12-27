@@ -13,7 +13,7 @@ const S = vi.hoisted(() => ({}));
 vi.mock('../lib/supabase', () => {
   const from = (table) => {
     const run = async () => {
-      const rows = table === 'purchases' ? [...S.rows.values()] : [];
+      const rows = table === 'purchases' ? [...S.rows.values()] : table === 'suppliers' ? [{ id: 'S1', tenant_id: S.shop, name: 'Supplier' }] : [];
       S.reads.push(table);
       await S.slow;
       return { data: rows.map((r) => ({ ...r })), error: null };
@@ -24,6 +24,7 @@ vi.mock('../lib/supabase', () => {
   return {
     supabase: { from, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
     restRpc: async (name, p) => {
+      if (S.refuses) return { data: null, error: { code: '23503', status: 409, message: 'violates foreign key constraint' } };
       if (!S.sends) return { data: null, error: new TypeError('Failed to fetch') };
       S.sent.push(p);
       if (name === 'process_purchase') S.rows.set(p.p_id, { id: p.p_id, tenant_id: 'A', total_amount: p.p_total_amount, paid_amount: p.p_paid_amount ?? 0, bill_id: p.p_id, created_at: '2026-12-20T10:00:00Z' });
@@ -61,7 +62,7 @@ const queue = async () => (await outbox.allOps()).map(({ table, type, payload })
 beforeEach(async () => {
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   await emptyDevice();
-  Object.assign(S, { rows: new Map([['P1', { id: 'P1', tenant_id: 'A', total_amount: 10, paid_amount: 0, bill_id: 'P1', created_at: '2026-07-01T10:00:00Z' }]]), reads: [], sent: [], sends: false, slow: null, desktop: false });
+  Object.assign(S, { rows: new Map([['P1', { id: 'P1', tenant_id: 'A', total_amount: 10, paid_amount: 0, bill_id: 'P1', created_at: '2026-07-01T10:00:00Z' }]]), reads: [], sent: [], shop: 'A', refuses: false, sends: false, slow: null, desktop: false });
   vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
   outbox = await import('../lib/offline/outbox');
   outbox.setActiveOwner('A'); await outbox.clearOps();
@@ -122,10 +123,49 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
 
   it('the device\'s copy of the row is lost: made from what waits in the queue', async () => {
     await load(); await settle(() => hook.add(line('W1', { paid_amount: 20 })));
-    const { created_at: _c, supplier_name: _s, ...before } = row();
+    const { created_at: _c, ...before } = row(); expect(before.supplier_name).toBe('Supplier');
     await (await import('../lib/offline/cache')).removeRecord('purchases', 'W1');
     await reload();
     expect(row()).toMatchObject(before);
+    await settle(() => hook.refetch()); expect(row()).toMatchObject(before);
+  });
+
+  it('to another shop and back, with the page open: the same row, with its supplier\'s name', async () => {
+    const { createRoot } = await import('react-dom/client'); const { usePurchases } = await import('./usePurchases.js');
+    let go; const Probe = () => { const [t, set] = React.useState('A'); go = set; const h = usePurchases(t, { withWaiting: true }); React.useEffect(() => { hook = h; }); return null; };
+    const shop = async (id) => { outbox.setActiveOwner(id); S.shop = id; await settle(() => go(id)); for (let i = 0; i < 100 && !hook.suppliers.length; i += 1) await settle(null, 20); await settle(); };
+    root = createRoot(dom.container); await settle(() => root.render(<Probe />)); await shop('A');
+    await settle(() => hook.add(line('W1'))); const { created_at: _c, ...before } = row(); expect(before.supplier_name).toBe('Supplier');
+    await (await import('../lib/offline/cache')).removeRecord('purchases', 'W1');
+    await shop('B'); expect(ids()).not.toContain('W1');
+    await shop('A');
+    expect(row()).toMatchObject(before);
+  });
+
+  describe('refused by the server for good', () => {
+    beforeEach(() => vi.stubGlobal('navigator', { onLine: true }));   // offline, no refusal counts as one
+    afterEach(() => vi.unstubAllGlobals());
+    const push = async () => { const { pushOutbox } = await import('../lib/offline/syncEngine'); for (let i = 0; i < 12; i += 1) await settle(() => pushOutbox(), 5); };
+    const refused = async () => {
+      await load(); await settle(() => hook.add(line('W1'))); expect(ids()).toContain('W1');
+      S.refuses = true; await push();
+      expect((await outbox.allOps()).map((o) => o.status)).toEqual(['FAILED']);
+    };
+    it('not on the list at the next read, nor after a reload', async () => {
+      await refused(); await settle(() => hook.refetch()); expect(ids()).toEqual(['P1']);
+      await reload(); expect(ids()).toEqual(['P1']);
+      expect(await outbox.allOps()).toHaveLength(1);
+    });
+    it('another one that waits is still shown', async () => {
+      await refused(); S.refuses = false; await settle(() => hook.add(line('W2'))); await reload();
+      expect(ids()).toEqual(['W2', 'P1']);
+    });
+    it('tried again: it waits again and is shown, and once sent it is there once', async () => {
+      await refused(); S.refuses = false; await outbox.resetFailed(); await reload();
+      expect(ids()).toEqual(['W1', 'P1']);
+      S.sends = true; await push(); await settle(() => hook.refetch());
+      expect(ids().sort()).toEqual(['P1', 'W1']); expect(row().bill_id).toBe('W1');
+    });
   });
 
   it('another shop on this computer does not see it', async () => {

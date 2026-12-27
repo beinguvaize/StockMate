@@ -644,5 +644,9 @@ it('a credit purchase that waits in the queue: on the Purchases list, and not in
     await show('purchases'); expect(S.register.bills.map((b) => b.id).sort()).toEqual(['B1', 'B2', 'B3', 'W1']);
     expect(S.register.bills.find((b) => b.id === 'W1')).toMatchObject({ total: 40, paid: 0, due: 40 });
     await leave(); await show('list'); expect(owed()).toBe(800);
+    // refused for good: it is not on the list, nor in what is due there
+    const [op] = await outbox.allOps(); for (let i = 0; i < 12; i += 1) await outbox.bumpAttempts(op.opId, { status: 'FAILED' });
+    expect((await outbox.allOps())[0].status).toBe('FAILED');
+    await leave(); await show('purchases'); expect(S.register.bills.map((b) => b.id).sort()).toEqual(['B1', 'B2', 'B3']); expect(purchasesDue()).toBe(800);
   } finally { await outbox.clearOps(); outbox.setActiveOwner(null); }
 });

@@ -60,11 +60,20 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // The waiting ones, by id. As they were when the last read began, and what was queued since: one that was sent
   // while the server worked out its answer is not in that answer.
   const waiting = useRef(new Map());
+  const suppliersNow = useRef(suppliers);
+  suppliersNow.current = suppliers;
+  // One made from what is to be sent has its supplier's id only: the name is on this shop's supplier list.
+  const named = useCallback((rows) => {
+    const name = (r) => (r.supplier_name || !r.supplier_id || !waiting.current.has(r.id) ? null
+      : suppliersNow.current.find((s) => s.id === r.supplier_id && s.tenant_id === r.tenant_id)?.name);
+    return rows.some(name) ? rows.map((r) => (name(r) ? { ...r, supplier_name: name(r) } : r)) : rows;
+  }, []);
+  useEffect(() => { if (withWaiting) setData(named); }, [suppliers, withWaiting, named]);
   const andWaiting = useCallback((rows) => {
     const have = new Set(rows.map((r) => r.id));
     const more = withWaiting ? [...waiting.current.values()].filter((r) => r.tenant_id === tenantId && !have.has(r.id)) : [];
-    return more.length ? [...normalizeNumericRows(more, PURCHASE_NUMERIC), ...rows] : rows;
-  }, [tenantId, withWaiting]);
+    return more.length ? named([...normalizeNumericRows(more, PURCHASE_NUMERIC), ...rows]) : rows;
+  }, [tenantId, withWaiting, named]);
   const readWaiting = useCallback(async () => {
     const before = [...waiting.current.keys()];
     const now = await waitingPurchases(tenantId);
