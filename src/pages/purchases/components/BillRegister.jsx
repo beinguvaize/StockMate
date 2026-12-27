@@ -602,7 +602,7 @@ function StatusCell({ b }) {
   const tip = term === 'CREDIT' ? `${b.credit} days credit · due ${fmtDate(b.dueOn)}` : `${mode} purchase`;
   return (
     <div className={`st ${cls}`} title={tip} data-state={b.state}>
-      <span className="t"><span className="pill">{t}</span>{part && <span className="dueamt">{money(b.due)} left</span>}</span>
+      <span className="t"><span className="pill">{t}</span>{b.notSent && <span className="pill unsent" title={NOT_SENT}>Not sent yet</span>}{part && <span className="dueamt">{money(b.due)} left</span>}</span>
       <span className="m">{m}</span>
     </div>
   );

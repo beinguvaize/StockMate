@@ -53,7 +53,7 @@ const leave = () => act(async () => root.unmount());
 const reload = async (how) => { await leave(); await load(how); };
 const line = (id, more) => ({
   id, linked_product_id: 'X1', quantity: 2, total_amount: 50, supplier_id: 'S1', supplier_name: 'Supplier',
-  payment_type: 'CREDIT', date: '2026-07-17', notes: 'n', userId: 'u1', ...more,
+  payment_type: 'CREDIT', date: '2026-07-17', notes: 'n', userId: 'u1', bill_no: 'INV 1', ...more,
 });
 const ids = () => hook.purchases.map((r) => r.id);
 const row = (id = 'W1') => hook.purchases.find((r) => r.id === id);
@@ -77,7 +77,7 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
     ['cash', { payment_type: 'CASH' }, 50],
   ])('is on the list again after a reload, the same row: %s', async (_w, more, paid) => {
     await load(); await settle(() => hook.add(line('W1', more)));
-    const before = row(); expect(before).toMatchObject({ total_amount: 50, paid_amount: paid });
+    const before = row(); expect(before).toMatchObject({ total_amount: 50, paid_amount: paid, bill_no: 'INV 1' });
     const waiting = await queue();
     await reload();
     expect(ids()).toEqual(['W1', 'P1']);
@@ -93,6 +93,22 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
     await reload(); expect([...hook.unsent]).toEqual(web('W1'));
     S.sends = true; await settle(async () => (await import('../lib/offline/syncEngine')).pushOutbox());
     await settle(() => hook.refetch()); expect([...hook.unsent]).toEqual([]);
+  });
+
+  it.each([
+    ['two numbers', 'INV 1', 'INV 2', [['INV 1', 40], ['INV 2', 60.5]]],
+    ['the same number', 'INV 1', 'inv 1', [['INV 1', 100.5]]],
+    ['a number on one only', 'INV 1', null, [['INV 1', 40], [null, 60.5]]],
+    ['no number', null, null, [[null, 100.5]]],   // as on main: one bill, entered within ten minutes for one supplier, day and terms
+  ])('two waiting purchases of one supplier with %s, also after a reload', async (_w, a, b, bills) => {
+    const { groupPurchasesIntoBills } = await import('../lib/bills');
+    const shown = () => groupPurchasesIntoBills(hook.purchases.filter((r) => r.id !== 'P1')).map((x) => [x.bill_no, x.total]).sort((x, y) => x[1] - y[1]);
+    await load(); await settle(() => hook.add(line('W1', { total_amount: 40, bill_no: a }))); await settle(() => hook.add(line('W2', { total_amount: 60.5, bill_no: b })));
+    expect(shown()).toEqual(bills);
+    await reload(); expect(shown()).toEqual(bills);
+    // a row this device kept before it had the number in it
+    const cache = await import('../lib/offline/cache'); const kept = (await cache.getRecords('purchases')).filter((r) => /^W/.test(r.id)).map(({ bill_no: _n, ...r }) => r);
+    await cache.putRecords('purchases', kept); await reload(); expect(shown()).toEqual(bills);
   });
 
   it('stays when the list is read again on the open page', async () => {

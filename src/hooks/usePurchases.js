@@ -5,7 +5,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
-import { waitingPurchaseRow, waitingPurchases } from '../lib/waitingPurchases';
+import { waitingPurchaseRow, queuedPurchases } from '../lib/waitingPurchases';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
@@ -13,6 +13,7 @@ import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { useOffline } from '../context/OfflineContext';
+import { useLeftQueue } from './useLeftQueue';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate, heldResult } from '../lib/moneyGate';
 import { byCreatedDesc, byName } from '../lib/recordMerge';
@@ -63,18 +64,21 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // The waiting ones, by id. As they were when the last read began, and what was queued since: one that was sent
   // while the server worked out its answer is not in that answer.
   const waiting = useRef(new Map());
+  // Left the queue: they stay on the list until the server answers a read asked after that. A read that fails, or
+  // one asked before, does not take them away. upTo: the last read that was asked before.
+  const sent = useRef(new Map());
   const suppliersNow = useRef(suppliers);
   suppliersNow.current = suppliers;
   // One made from what is to be sent has its supplier's id only: the name is on this shop's supplier list.
   const named = useCallback((rows) => {
-    const name = (r) => (r.supplier_name || !r.supplier_id || !waiting.current.has(r.id) ? null
+    const name = (r) => (r.supplier_name || !r.supplier_id || !(waiting.current.has(r.id) || sent.current.has(r.id)) ? null
       : suppliersNow.current.find((s) => s.id === r.supplier_id && s.tenant_id === r.tenant_id)?.name);
     return rows.some(name) ? rows.map((r) => (name(r) ? { ...r, supplier_name: name(r) } : r)) : rows;
   }, []);
   useEffect(() => { if (withWaiting) setData(named); }, [suppliers, withWaiting, named]);
   const andWaiting = useCallback((rows) => {
     const have = new Set(rows.map((r) => r.id));
-    const more = withWaiting ? [...waiting.current.values()].filter((r) => r.tenant_id === tenantId && !have.has(r.id)) : [];
+    const more = withWaiting ? [...waiting.current.values(), ...[...sent.current.values()].map((x) => x.row)].filter((r) => r.tenant_id === tenantId && !have.has(r.id)) : [];
     return more.length ? named([...normalizeNumericRows(more, PURCHASE_NUMERIC), ...rows]) : rows;
   }, [tenantId, withWaiting, named]);
   // Of the ones that waited here, those that are not in the server's last answer. On the desktop app none: a
@@ -88,15 +92,23 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const now = [...waited.current].filter((id) => !onServer.current.has(id));
     setUnsent((was) => (was.size === now.length && now.every((id) => was.has(id)) ? was : new Set(now)));
   }, []);
-  const readWaiting = useCallback(async () => {
+  // One left the queue (sent, or refused): the list is read again, so that a sent one can be paid.
+  const [server] = useState(() => ({ has: (id) => onServer.current.has(id) }));
+  const { tell: tellQueue, add: addToQueue } = useLeftQueue(tenantId, { shown: server, refetch: (opts) => fetchRef.current?.(opts) });
+  const readWaiting = useCallback(async (upTo = turns.current.last) => {
     const before = [...waiting.current.keys()];
-    const now = await waitingPurchases(tenantId);
+    const { waiting: now, refused } = await queuedPurchases(tenantId);
     if (tenantRef.current !== tenantId) return;
     const since = [...waiting.current].filter(([id]) => !before.includes(id));
-    waiting.current = new Map([...since, ...now.map((r) => [r.id, r])]);
+    const next = new Map([...since, ...now.map((r) => [r.id, r])]);
+    for (const [id, row] of waiting.current) {
+      if (!next.has(id) && !refused.some((r) => r.id === id) && !((turns.current.shown.purchases || 0) > upTo)) sent.current.set(id, { row, upTo });
+    }
+    waiting.current = next;
     sayUnsent();
     setData(andWaiting);   // the server may have answered first
-  }, [tenantId, andWaiting, sayUnsent]);
+    if (!isElectron()) tellQueue([...waiting.current.values()], refused);
+  }, [tenantId, andWaiting, sayUnsent, tellQueue]);
 
   // onRead: called when the server's purchases of this read are shown, or the read has failed.
   const fetchPurchases = useCallback(async (opts) => {
@@ -123,7 +135,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     let answer = null;   // the server's own rows: the list it is shown with may have this device's put back
-    const queue = withWaiting && readWaiting().catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
+    const queue = withWaiting && readWaiting(no - 1).catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
     try {
       const [purCached, supCached, retCached] = await Promise.all([
         readCacheThenRevalidate(
@@ -140,7 +152,11 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
             } finally { if (!res || res.error) read(); }
           },
           mine((rows) => { load.server('purchases', (r) => {
-            if (withWaiting && answer) { onServer.current = new Set(answer.map((x) => x.id)); sayUnsent(); }
+            if (withWaiting && answer) {
+              onServer.current = new Set(answer.map((x) => x.id));
+              for (const [id, x] of sent.current) if (onServer.current.has(id) || no > x.upTo) sent.current.delete(id);
+              sayUnsent();
+            }
             setData(andWaiting(normalizeNumericRows(r, PURCHASE_NUMERIC)));
           })(rows); read(); }),
           shared('purchases', { compare: byCreatedDesc }),
@@ -203,22 +219,15 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
   fetchRef.current = fetchPurchases;
 
-  // One left the queue (sent, or refused): the list is read once more, so that a sent one can be paid.
+  // The header's count changes with the queue.
   const { pendingCount, failedCount } = useOffline();
   const counted = useRef(null);
-  const askedFor = useRef(new Set());
   useEffect(() => {
     const count = `${pendingCount}|${failedCount}`;
     const first = counted.current === null || counted.current === count;
     counted.current = count;
     if (first || !withWaiting || isElectron()) return;
-    readWaiting().then(() => {
-      for (const id of waiting.current.keys()) askedFor.current.delete(id);
-      const left = [...waited.current].filter((id) => !waiting.current.has(id) && !onServer.current.has(id) && !askedFor.current.has(id));
-      if (!left.length) return;
-      for (const id of left) askedFor.current.add(id);
-      fetchRef.current?.();
-    }).catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
+    readWaiting().catch((err) => console.error('[purchases] what waits to be sent could not be read:', err));
   }, [pendingCount, failedCount, withWaiting, readWaiting]);
 
   useEffect(() => {
@@ -339,7 +348,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       });
       await upsertCachedRow('purchases', cachedRow);
       waiting.current = new Map([[cachedRow.id, cachedRow], ...waiting.current]);
-      if (withWaiting) sayUnsent();
+      if (withWaiting) { sayUnsent(); if (!isElectron()) addToQueue(cachedRow); }
       setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
       return { success: true, queued: true };
     };

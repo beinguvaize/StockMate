@@ -25,6 +25,7 @@ export function waitingPurchaseRow(sent, { supplier = null, createdAt }) {
     // By process_purchase's own rule: a cash purchase is not due.
     paid_amount: billMoney([{ total_amount: sent.p_total_amount, payment_type: sent.p_payment_type, paid_amount: sent.p_paid_amount }]).paid,
     date: sent.p_date,
+    bill_no: sent.p_bill_no || null,
     notes: sent.p_notes || null,
     ...purchaseTaxColumns(sent),
     ...(sent.p_prices_include_gst !== undefined ? { prices_include_gst: sent.p_prices_include_gst } : {}),
@@ -41,11 +42,22 @@ export function waitingPurchaseRow(sent, { supplier = null, createdAt }) {
  * be read: that is not "nothing waits".
  */
 export async function waitingPurchases(tenantId) {
-  if (!tenantId || !outboxEnabled()) return [];
+  return (await queuedPurchases(tenantId)).waiting;
+}
+
+/** The same, with the ones left out there as `refused`: they are still in the queue, and may be sent later. */
+export async function queuedPurchases(tenantId) {
+  if (!tenantId || !outboxEnabled()) return { waiting: [], refused: [] };
   const ops = (await readAllOpsStrict()).filter((op) => (op.payload?.p_tenant_id || op.payload?.tenant_id || op.tenantId) === tenantId);
   const going = new Set(ops.filter((op) => op.table === 'purchases' && (op.type === 'delete' || op.payload?.deleted_at)).map((op) => op.payload.id));
-  const waiting = ops.filter((op) => op.table === 'process_purchase' && op.status !== 'FAILED' && op.payload?.p_id && !going.has(op.payload.p_id)).reverse();
-  if (!waiting.length) return [];
+  const queued = ops.filter((op) => op.table === 'process_purchase' && op.payload?.p_id).reverse();
+  if (!queued.length) return { waiting: [], refused: [] };
+  const waits = (op) => op.status !== 'FAILED' && !going.has(op.payload.p_id);
   const kept = new Map((await getRecords('purchases')).map((r) => [r.id, r]));
-  return waiting.map((op) => kept.get(op.payload.p_id) || waitingPurchaseRow(op.payload, { createdAt: op.createdAt }));
+  const rowOf = ({ payload, createdAt }) => {
+    const row = kept.get(payload.p_id);
+    if (!row) return waitingPurchaseRow(payload, { createdAt });
+    return row.bill_no ? row : { ...row, bill_no: payload.p_bill_no || null };   // kept before the row had its number
+  };
+  return { waiting: queued.filter(waits).map(rowOf), refused: queued.filter((op) => !waits(op)).map(rowOf) };
 }
