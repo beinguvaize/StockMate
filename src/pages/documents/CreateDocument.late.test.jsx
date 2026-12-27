@@ -150,3 +150,20 @@ describe('a sales invoice whose connection was lost after the page was left', ()
     expect(dom.document.body.textContent).toContain('The bill is still on screen');
   });
 });
+
+/** Offline, and this computer could not store it either: nothing left it, so "may have been saved" is not true. */
+describe('a sales invoice kept nowhere, with no connection', () => {
+  const offline = (off) => Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => !off });
+  beforeEach(() => offline(true)); afterEach(() => offline(false));
+  const nowhere = () => { const k = [...KINDS['a sales invoice']]; k[3] = () => ({ error: Object.assign(new Error('disk'), { code: 'LOCAL_WRITE_FAILED' }), notSaved: true }); return k; };
+  it('after the page was left: not saved, and to be entered again', async () => {
+    await send(nowhere()); await act(async () => S.go('/inventory')); await act(async () => S.answer()); await wait();
+    expect(S.told).toEqual(['Kaveri Caterers, sales invoice: Not saved. This computer could not store it and there is no internet connection. Enter it again when you are connected.']);
+  });
+  it('with the page open: not saved, and Save is offered again', async () => {
+    await send(nowhere()); await act(async () => S.answer()); await wait();
+    const text = dom.document.body.textContent;
+    expect(text).toContain('This computer could not store it'); expect(text).not.toMatch(/may have been saved|Couldn't confirm/);
+    expect(button('Check if it saved')).toBeFalsy(); expect(saveButton().getAttribute('aria-disabled')).toBe('false');
+  });
+});

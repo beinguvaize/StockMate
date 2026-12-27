@@ -285,6 +285,8 @@ const CreateDocument = () => {
         if (res?.error) {
           const plain = saleFailureMessage(res);
           const left = saleLeftWords(plain);
+          // Stored nowhere: certain. With its code, or the words alone read as "may have saved" while offline.
+          if (plain === SALE_NOT_SAVED_OFFLINE) return fail(Object.assign(new Error(plain), { code: 'LOCAL_WRITE_FAILED' }), { left });
           if (res.unconfirmed) return fail(plain || res.error, { maySaved: true, left });
           return fail(plain || res.error, { left });
         }
