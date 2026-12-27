@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -27,6 +27,7 @@ import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold } from '../components/suppliers/payOutcome';
+import { usePayCheck } from '../hooks/usePayCheck';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
 import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
@@ -52,7 +53,7 @@ const SupplierLedger = () => {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
-  const { addNotification } = useNotifications();
+  const { addNotification, removeNotification } = useNotifications();
   const people = usePeople(currentTenantId);
   const { suppliers, loading: peoLoading } = people;
   const buys = usePurchases(currentTenantId);
@@ -257,6 +258,20 @@ const SupplierLedger = () => {
   const decoratedBills = useMemo(
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
+  // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
+  const { payLine: sendLinePayment, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
+    tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
+    onRead: () => {}, payName: 'Pay',
+  });
+  const shown = useRef(id);   // the browser's Back can show another supplier while an earlier payment is looked up
+  useEffect(() => { shown.current = id; }, [id]);
+  const payOnLine = async (p) => {
+    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, still: () => shown.current === id });
+    if (answer !== 'go') return { stopped: answer !== 'stop' ? 'Nothing was sent.' : 'Nothing was sent: an earlier payment on this bill had no clear answer, so the bill is read again first.' };
+    const res = await sendLinePayment(p);
+    checkPaid();
+    return res;
+  };
   const billById = useMemo(() => new Map(decoratedBills.map(b => [b.id, b])), [decoratedBills]);
   const due = useMemo(() => supplierDue(decoratedBills), [decoratedBills]);
   // Unpaid credit bills: the bills "Amount due" above is made of.
@@ -701,8 +716,11 @@ const SupplierLedger = () => {
         target={payLine || payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch}
-        hold={payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
+        cur={cur} paySupplier={paySupplier} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : refetch}
+        hold={payLine && isHeld([payLine])
+          ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
+          : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
+          : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line' })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')}

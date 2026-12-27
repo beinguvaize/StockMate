@@ -1,11 +1,12 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { installMiniDom } from '../../../test/miniDom';
+import { installMiniDom } from '../test/miniDom';
 
 /** Without act(): a browser runs effects a moment after it has drawn, and an answer can come in between. */
 globalThis.React = React;
 const server = vi.hoisted(() => ({ paid: { A: 100, B: 0 } }));
-vi.mock('../../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({
+vi.mock('../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({
+  eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
   in: async (_c, ids) => ({ data: ids.map((id) => ({ id, paid_amount: server.paid[id] })), error: null }),
 }) }) } }));
 const { usePayCheck } = await import('./usePayCheck');
@@ -22,7 +23,7 @@ it('a payment on B that is refused between the drawing of A\'s good read and its
     const [paid, setPaid] = React.useState(0);
     show = setPaid;
     const purchases = React.useMemo(() => [{ id: 'A', paid_amount: paid }, { id: 'B', paid_amount: 0 }], [paid]);
-    hook = usePayCheck({ purchases, bills: [], refetch() {}, notify() {}, onRead() {}, payPurchase: (p) => (p.purchaseId === 'A' ? Promise.resolve(no) : new Promise((r) => { refuseB = () => r(no); })) });
+    hook = usePayCheck({ tenantId: 't1', purchases, bills: [], refetch() {}, notify() {}, onRead() {}, payPurchase: (p) => (p.purchaseId === 'A' ? Promise.resolve(no) : new Promise((r) => { refuseB = () => r(no); })) });
     React.useLayoutEffect(() => { if (paid === 100) { drawn = true; refuseB(); } }, [paid]);
     return null;
   };

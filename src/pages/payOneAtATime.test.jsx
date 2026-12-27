@@ -68,7 +68,8 @@ const payButton = () => find((_p, el) => el.nodeName === 'BUTTON' && el.textCont
 const slowPay = async (re) => {
   let answer; S.slow = new Promise((r) => { answer = r; });
   await click(button(re)); await wait(); expect(S.sent).toEqual([50]);
-  return async () => { S.slow = null; answer(); await wait(150); };
+  S.end = async () => { S.slow = null; S.end = null; answer(); await wait(150); };
+  return S.end;
 };
 const save = (paidNow) => act(async () => { await S.edit.onSave({ billId: 'B1', supplierId: 'sup', paymentType: 'CREDIT', date: '2026-12-20', paidNow, lines: [{ id: 'B1', total_amount: 500 }] }); });
 
@@ -107,7 +108,7 @@ beforeEach(async () => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { await S.end?.(); await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); window.localStorage.clear(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const LEDGER = '/suppliers/ledger/sup';
 
@@ -228,8 +229,8 @@ describe.each([['the server first', false], ['this device\'s copy first', true]]
     const answer = await slowPay(/^Record payment/);
     await go(LEDGER);
     await click(open ? button(open) : payButton()); await type('30');
-    await click(button(/^Pay ₹30/)); await wait();
-    expect(text()).toMatch(/Not saved: another payment here is still on its way/);
+    if (open) { await click(button(/^Pay ₹30/)); await wait(); expect(text()).toMatch(/Not saved: another payment here is still on its way/); }
+    else { expect(text()).toMatch(/Another payment here is still on its way/); expect(props(button(/^Pay ₹30/)).onClick).toBeFalsy(); }
     expect(S.sent).toEqual([50]);
     await answer();
     expect(text()).toMatch(/due 450/);
@@ -239,17 +240,16 @@ describe.each([['the server first', false], ['this device\'s copy first', true]]
   });
 });
 
-it('the ledger, a line paid and the answer lost: Cancel, then Pay again on the old due sends nothing', async () => {
+it('the ledger, a line paid and the answer lost: Cancel, then Pay again shows what is paid by now', async () => {
   S.local = false; await start(LEDGER);
   S.lost = true;
   await click(payButton()); await type('20'); await click(button(/^Pay ₹20/)); await wait();
   expect(text()).toMatch(/Couldn't confirm/); expect([S.sent, books()]).toEqual([[20], 20]);
   await click(button(/^(Cancel|Close)/)); S.lost = false;
-  await click(payButton()); expect(text()).toMatch(/due 500/);   // the list was not read again: the old figure
-  await type('20'); await click(button(/^Pay ₹20/)); await wait();
-  expect(text()).toMatch(/₹20\.00 is paid on it now\. It was ₹0\.00/);
+  await wait(150);
+  await click(payButton());
+  expect(text()).toMatch(/due 480/);   // the bill was read again (hooks/usePayCheck)
   expect([S.sent, books()]).toEqual([[20], 20]);
-  expect(text()).toMatch(/due 480/);
 });
 
 describe('an open dialog: nothing behind it is in reach, and all of it again when it is closed', () => {

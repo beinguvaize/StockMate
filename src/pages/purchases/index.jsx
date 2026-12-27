@@ -23,7 +23,7 @@ import { withTimeLimit } from '../../lib/writeOutcome';
 import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
-import { usePayCheck } from './lib/usePayCheck';
+import { usePayCheck } from '../../hooks/usePayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
 import { dialogOpen } from '../../hooks/useCoversPage';
@@ -227,7 +227,7 @@ const PurchasesPage = () => {
 
   // After a payment without a plain yes its bill is read again before it is paid again.
   const { payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
-    purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
+    tenantId: currentTenantId, purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
     // A dialog opened meanwhile holds the figures from before: start it again.
     onRead: (ids) => {
       if (!payTarget?.bills.some((b) => b.lines.some((l) => ids.includes(l.id)))) return;
