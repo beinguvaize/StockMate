@@ -25,6 +25,7 @@ import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
 import { beingRead, noticeOf } from '../../lib/billPaymentNotes';
+import { useOpenedLines } from '../../hooks/useOpenedLines';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
@@ -231,7 +232,7 @@ const PurchasesPage = () => {
   const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayLooking(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
-  const { lineAfter, seen, payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+  const { lineAfter, payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
     // A dialog opened meanwhile holds the figures from before: start it again.
     onRead: (ids) => {
@@ -677,9 +678,8 @@ const PurchasesPage = () => {
   // The bill in the side panel, looked up afresh each render so a payment or
   // an edit made from the panel shows at once. Gone (deleted): the panel shuts.
   const detailBill = useMemo(() => (detailId ? registerBills.find(b => b.id === detailId) || null : null), [detailId, registerBills]);
-  // The person looks at the bill: the line that asked for it has done its work.
   const looksAt = detailBill || editBillTarget;
-  useEffect(() => { if (looksAt) seen(looksAt.lines); }, [looksAt?.id]);   // eslint-disable-line react-hooks/exhaustive-deps -- once for each bill opened
+  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments });
   const detailModel = useMemo(() => {
     if (!detailBill) return null;
     const sup = (suppliers || []).find(x => x.id === detailBill.supplier_id);

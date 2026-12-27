@@ -211,6 +211,12 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
 
   // For a notice about a bill: the plain line in its place when another tab settled the payment or read the bill.
   // What is paid in all is not known then, and is not asked for: only the payment is named.
+  // The payment is on the list, and so is its money on the bill: the two are read apart. b: as it was before.
+  const showsIt = (b, note) => ({ purchases: rows, payments }) => {
+    const was = note && b.lines.find((l) => l.id === note.line);
+    const now = was && rows.find((row) => row.id === was.id);
+    return !!now && payments.some((p) => p.id === note.id) && paidOf(now) >= paidOf(was) + Number(note.amount) - 0.005;
+  };
   const lineAfter = (b) => ({
     bill: b.id,
     instead: (note) => {
@@ -218,7 +224,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       const what = note?.amount ? `The ${open ? '' : 'earlier '}payment of ${formatCurrency(note.amount)} on bill ${billName(b)}` : '';
       const id = notify(open && what ? `${what} ${STILL_OPEN}`
         : `${what ? `${what} has its answer now` : `A payment on bill ${billName(b)} had no plain yes`}. Look at what is paid on the bill before you pay it again.`, 'info', 0);
-      noticeOf(tenantId, { ...lineAfter(b), about: `after:${b.id}`, seen: b.lines.map((l) => l.id), ids: open ? [note.id] : [], takeAway: () => unnotify?.(id) });
+      noticeOf(tenantId, { ...lineAfter(b), about: `after:${b.id}`, seen: b.lines.map((l) => l.id), ids: open ? [note.id] : [], onList: showsIt(b, note), takeAway: () => unnotify?.(id) });
     },
   });
 
@@ -334,5 +340,5 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- checkPaid is new on every render
   }, [tenantId, bills, heard]);
 
-  return { lineAfter, seen: (lines) => wasSeen(tenantId, lines.map((l) => l.id)), payLine, hold, onTheWay, checkPaid, askLost, isHeld: (lines) => onTheWay(lines) || (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
+  return { lineAfter, payLine, hold, onTheWay, checkPaid, askLost, isHeld: (lines) => onTheWay(lines) || (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
 }

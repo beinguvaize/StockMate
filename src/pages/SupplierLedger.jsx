@@ -28,6 +28,8 @@ import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
+import { useOpenedLines } from '../hooks/useOpenedLines';
+import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../lib/paymentOnTheWay';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
@@ -261,17 +263,17 @@ const SupplierLedger = () => {
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
-  const { seen, payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
+  const { payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
-  const { pay, ask, recheck, seen: seenSupplier } = useSupplierPayCheck({
+  const { pay, ask, recheck } = useSupplierPayCheck({
     tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });
-  const onPage = supplier?.id;
-  useEffect(() => { if (onPage) seenSupplier(onPage); }, [onPage]);   // eslint-disable-line react-hooks/exhaustive-deps -- once for each supplier opened
+  useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments });
+  useOpenedLines({ tenantId: currentTenantId, opened: expandedRow, about: (bills.find((b) => b.id === expandedRow)?.lines || []).map((l) => l.id), purchases, supplierPayments });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // The line is held before anything is asked: no question about a payment still on its way.
   const payOnLine = async (p) => {
@@ -467,7 +469,7 @@ const SupplierLedger = () => {
                     const names = b.lines.map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name).filter(Boolean);
                     return (
                       <React.Fragment key={key}>
-                        <tr onClick={() => { if (!multi) return; if (!expanded) seen(b.lines); setExpandedRow(expanded ? null : b.id); }}
+                        <tr onClick={() => { if (!multi) return; setExpandedRow(expanded ? null : b.id); }}
                           className={cn('[&>td]:transition-colors [&>td]:duration-(--dur-press)', multi && 'cursor-pointer', expanded ? '[&>td]:bg-amber-soft' : 'hover:[&>td]:bg-tile')}>
                           <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{shortDay(b.date)}</td>
                           <td className={td}><Pill>Bill</Pill></td>

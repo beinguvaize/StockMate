@@ -133,6 +133,8 @@ const leave = () => act(async () => root.unmount());
 const open = () => (S.where === 'ledger' ? press(/^Record payment/) : act(async () => S.list.onPay(S.list.rows.find((r) => r.id === 'sup'))));
 const type = (v) => act(async () => props(box()).onChange({ target: { value: v } }));
 const pay = async (v) => { await open(); await type(v); await press(PAY); await wait(120); };
+/** The lists are read once more, as after any answer in another tab. */
+const readAgain = async () => { await act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:SUPP-NONE', oldValue: null, newValue: null }); }); await wait(120); };
 /** From here on the list shows what it showed now, until S.old is taken away. */
 const freeze = () => { S.old = { bills: S.bills.map((b) => ({ ...b })), pays: new Map(S.pays) }; };
 
@@ -576,7 +578,18 @@ describe.each(cases)('a payment to a whole supplier without an answer is settled
   it('it goes when that supplier is opened, not when another one is', async () => {
     await lost(); await to('/away'); await settledElsewhere();
     await to('/suppliers/ledger/sup2'); expect(screen()).toEqual([LINE]);
-    await to('/suppliers/ledger/sup'); expect(screen()).toEqual([]);
+    await to('/suppliers/ledger/sup'); await readAgain(); expect(screen()).toEqual([]);
+  });
+  it('opened while the list is still old: it stays, and goes once the list shows the payment', async () => {
+    await lost(); await to('/away'); freeze(); await settledElsewhere();
+    await to('/suppliers/ledger/sup'); expect(screen()).toEqual([LINE]);
+    await readAgain(); expect(screen()).toEqual([LINE]);
+    S.old = null; await readAgain(); expect(screen()).toEqual([]);
+  });
+  it('opened with the old list and left again: it is still there when the list is right', async () => {
+    await lost(); await to('/away'); freeze(); await settledElsewhere();
+    await to('/suppliers/ledger/sup'); await to('/suppliers/ledger/sup2');
+    S.old = null; await readAgain(); expect(screen()).toEqual([LINE]);
   });
   it('two open: the settled one is named, and the other may still arrive', async () => {
     await lost('20'); await lost('30'); await to('/away');
@@ -613,9 +626,11 @@ it('on the Suppliers list, the line goes when the supplier\'s panel is opened', 
   S.fault = 'late'; await pay('20'); S.fault = null; await press(/^Reload and check/); await wait(120); if (box()) await press(/^Cancel/);
   const key = `sm:bill-payment:t1:${S.sent[0].p_id}`; const oldValue = localStorage.getItem(key); localStorage.removeItem(key);
   await act(async () => { window.dispatchEvent({ type: 'storage', key, oldValue, newValue: null }); }); await wait(120);
+  freeze(); S.arrive();
   const line = () => S.screen.filter((n) => /has its answer now/.test(n.message)).length;
   const panel = (id) => act(async () => S.list.onOpen(S.list.rows.find((r) => r.id === id)));
   expect(line()).toBe(1);
   await panel('sup2'); expect(line()).toBe(1);
-  await panel('sup'); expect(line()).toBe(0);
+  await panel('sup'); expect(line()).toBe(1);   // the list is still old
+  S.old = null; await readAgain(); expect(line()).toBe(0);
 });

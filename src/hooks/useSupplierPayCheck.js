@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
-import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote, wasSeen } from '../lib/billPaymentNotes';
+import { dropNote, isOldNote, keepNote, markNote, noticeOf, notesOf, onNote, supplierKey, wasSeen } from '../lib/billPaymentNotes';
 import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
 import { ON_THE_WAY, holdForPayment } from '../lib/paymentOnTheWay';
 import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
@@ -29,7 +29,6 @@ import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
  *                                  askFirst: what else must say 'go' (a bill of theirs that waits)
  *   ask(supplierId, { amount, still })   for a payment on their bills: { say: 'go' | 'no' | 'stop' | 'gone', words }
  *   recheck(supplierId)            looks their open payments up and says what it found
- *   seen(supplierId)               the person opened that supplier: what only told of an answer goes
  *   onShown(supplierIds)           the list now shows a payment that was open: old figures go
  */
 export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, refetch, notify, unnotify, nameOf, onShown }) {
@@ -124,7 +123,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       else if (!there) res = { error: notLookedUp(why) };
     }
     sending.current.delete(id);
-    if (!res.held) seen(p.supplierId);
+    if (!res.held) wasSeen(tenantId, [supplierKey(p.supplierId)]);
     sentAs.current.delete(p.id);
     if (!res.error) {
       dropNote(tenantId, id);
@@ -145,19 +144,20 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
   };
 
   // A notice about an open payment, until it is settled. Settled by another tab, which says it there only: a plain
-  // line takes its place, until the supplier is paid or opened. What is paid in all is not known then, nor asked for.
-  const about = (supplierId) => `supplier:${supplierId}`;
-  const seen = (supplierId) => wasSeen(tenantId, [about(supplierId)]);
+  // line takes its place, until the supplier is paid, or opened with the payment on the list (useOpenedLines). What is paid in all is not known then, nor asked for.
   const sayUntilSettled = (supplierId, list, words, type) => {
     const name = latest.current.nameOf(supplierId);
     const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${name} ${words}`, type, 0);
     noticeOf(tenantId, {
-      about: `${about(supplierId)}:${type}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown),
+      about: `${supplierKey(supplierId)}:${type}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown),
       again: (left) => sayUntilSettled(supplierId, left, words, type),
-      bill: about(supplierId),
+      bill: supplierKey(supplierId),
       instead: (note) => {
         const line = latest.current.notify(`The earlier payment ${note?.amount ? `of ${formatCurrency(note.amount)} ` : ''}to ${name} has its answer now. Look at what is paid before you pay again.`, 'info', 0);
-        noticeOf(tenantId, { about: `after:${about(supplierId)}`, seen: [about(supplierId)], takeAway: () => unnotify?.(line) });
+        noticeOf(tenantId, {
+          about: `after:${supplierKey(supplierId)}`, seen: [supplierKey(supplierId)], takeAway: () => unnotify?.(line),
+          onList: ({ payments }) => !!note && payments.some((p) => paymentRoot(p.id) === note.id),
+        });
       },
     });
   };
@@ -200,5 +200,5 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
   // Another shop, or the page is left: a late answer is nobody's.
   useEffect(() => () => { visit.current += 1; sending.current = new Set(); sentAs.current = new Map(); }, [tenantId]);
 
-  return { pay, ask, recheck, seen };
+  return { pay, ask, recheck };
 }

@@ -31,7 +31,7 @@ vi.mock('../../lib/supabase', () => {
       if (S.down && (q.ids || q.one)) return { data: null, error: { message: 'Failed to fetch' } };
       if (table === 'purchases') return { data: S.bills.filter((b) => q.ids.includes(b.id)).map((b) => ({ id: b.id, paid_amount: String(b.paid_amount) })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Supplier', balance: 0 }], error: null };
-      if (table === 'supplier_payments') return { data: q.one ? S.pays.get(q.id) || null : [...S.pays.values()], error: null };
+      if (table === 'supplier_payments') return { data: q.one ? S.pays.get(q.id) || null : S.oldPays ? [] : [...S.pays.values()], error: null };
       return { data: q.one ? null : [], error: null };
     };
     const chain = new Proxy(() => chain, { get: (_t, k) => {
@@ -100,7 +100,7 @@ beforeEach(async () => {
   await emptyDevice();
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
-    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
+    pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, oldPays: false, slow: null, copy: null, noted: null, first: null, dialog: null, register: null, edit: null,
   });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -522,6 +522,15 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
         expect(lines()).toEqual([ANSWER]);
         if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
         await act(async () => S.register[press](bill())); await wait();
+        expect(lines()).toEqual([]);
+      });
+      it.each([['purchases', true, false], ['payments', false, true]])('opened while the list of %s is still old: it stays until both show the payment', async (_w, oldBills, oldPays) => {
+        await away(); if (oldBills) S.oldList = unpaid; S.oldPays = oldPays; await settledElsewhere();
+        await to('/purchases'); await wait(200);
+        await act(async () => S.register.onOpenBill(bill())); await wait();
+        expect(lines()).toEqual([ANSWER]);
+        S.oldList = null; S.oldPays = false;
+        await act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:NONE', oldValue: null, newValue: null }); }); await wait(200);
         expect(lines()).toEqual([]);
       });
       it('settled with the page open: read here, with what is paid', async () => {
