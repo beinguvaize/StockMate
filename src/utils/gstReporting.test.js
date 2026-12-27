@@ -350,6 +350,31 @@ describe('GSTR-2B match: no bill is lost on the way', () => {
     }
   });
 
+  const bill = (inum, itc) => ({ gstin: G, inum, taxable: itc / 0.18, itc });
+  const seen = (books, twoB) => reconcile2BInvoices(books, twoB).rows.map((r) => `${r.inum} ${r.booksItc} ${r.b2bItc} ${r.status}`).sort();
+
+  it('two invoices that differ only in zeros: each with its own, so opposite errors do not cancel', () => {
+    expect(seen([bill('7', 150), bill('07', 150)], [bill('7', 100), bill('07', 200)])).toEqual(['07 150 200 MISMATCH', '7 150 100 MISMATCH']);
+    expect(seen([bill('7', 100), bill('07', 200)], [bill('07', 200), bill('7', 100)])).toEqual(['07 200 200 MATCHED', '7 100 100 MATCHED']);
+  });
+
+  it('what has no exact partner is matched by the loose rule, with what is left', () => {
+    expect(seen([bill('7', 100), bill('inv 8', 50), bill('0 07', 200)], [bill('7', 100), bill('07', 200), bill('INV8', 50)]))
+      .toEqual(['0 07 200 200 MATCHED', '7 100 100 MATCHED', 'inv 8 50 50 MATCHED']);
+    expect(seen([bill('7', 100), bill('07', 200), bill('007', 30)], [bill('7', 100), bill('07', 200)]))
+      .toEqual(['007 30 0 MISSING IN 2B', '07 200 200 MATCHED', '7 100 100 MATCHED']);
+  });
+
+  it('the file has one invoice: lines typed in two ways are that one, also when one spelling is exact', () => {
+    expect(seen([bill('inv 7', 180), bill('INV 7', 180)], [bill('INV 7', 360)])).toEqual(['inv 7 360 360 MATCHED']);
+  });
+
+  it('a bill numbered with zeros only matches itself, and not one without a number', () => {
+    expect(seen([bill('0', 100)], [bill('0', 100)])).toEqual(['0 100 100 MATCHED']);
+    expect(seen([bill('000', 100)], [bill('0', 100)])).toEqual(['000 100 100 MATCHED']);
+    expect(seen([bill('', 100)], [bill('0', 100)])).toEqual(['0 0 100 MISSING IN BOOKS', '— 100 0 MISSING IN 2B']);
+  });
+
   it('the bills handed in are left as they are', () => {
     const books = buildBooksInvoices([line('A', 'inv 7'), line('B', 'INV 7')], sup, '32').arr;
     const before = structuredClone(books); reconcile2BInvoices(books, []);
