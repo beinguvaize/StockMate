@@ -3,7 +3,7 @@ import { useLater } from './useLater';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { newSupplierPaymentId, paidOf } from '../lib/bills';
-import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noLongerWaits, noticeOf, notesOf, onNote, wasRead } from '../lib/billPaymentNotes';
+import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noticeOf, notesOf, onNote, sweepNotices, wasRead, wasSeen } from '../lib/billPaymentNotes';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../lib/paymentOnTheWay';
 import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 import { paymentThere } from '../lib/supplierPaymentLookup';
@@ -94,6 +94,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     keepNote(tenantId, { id, line: p.purchaseId, amount: p.amount, at: Date.now(), state: 'sent', ways: addWay(earlier?.ways, now) });
     try { res = await payPurchase({ ...p, paymentId: id }) || {}; } catch (error) { res = { error }; }
     sending.current.delete(id);
+    if (!res.held) wasSeen(tenantId, [p.purchaseId]);
     if (!res.error && earlier && !res.queued) {
       const what = `The payment of ${formatCurrency(p.amount)} ${onBills([{ line: p.purchaseId }])}`;
       supplierPaymentWay(id).then((is) => {
@@ -208,6 +209,19 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     return names.length ? `on bill ${names.join(' and bill ')}` : 'here';
   };
 
+  // For a notice about a bill: the plain line in its place when another tab settled the payment or read the bill.
+  // What is paid in all is not known then, and is not asked for: only the payment is named.
+  const lineAfter = (b) => ({
+    bill: b.id,
+    instead: (note) => {
+      const open = note?.state === 'missing';
+      const what = note?.amount ? `The ${open ? '' : 'earlier '}payment of ${formatCurrency(note.amount)} on bill ${billName(b)}` : '';
+      const id = notify(open && what ? `${what} ${STILL_OPEN}`
+        : `${what ? `${what} has its answer now` : `A payment on bill ${billName(b)} had no plain yes`}. Look at what is paid on the bill before you pay it again.`, 'info', 0);
+      noticeOf(tenantId, { ...lineAfter(b), about: `after:${b.id}`, seen: b.lines.map((l) => l.id), ids: open ? [note.id] : [], takeAway: () => unnotify?.(id) });
+    },
+  });
+
   const askLost = async (lines, { amount, still = () => true, slices = [] }) => {
     const open = lostOn(lines);
     if (!open.length) return 'go';
@@ -255,11 +269,11 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     if (state === 'failed') {
       const words = `could not be read again after its last payment, so it cannot be paid yet. ${payName ? `Open "${payName}" on it and press "Reload and check".` : 'It is read again before the next payment.'}`;
       // Until they are read, here or anywhere else.
-      const sayFailed = (key, lines, text) => {
+      const sayFailed = (key, lines, text, after = null) => {
         const shown = say(key, text, 'error');
-        noticeOf(tenantId, { about: `failed:${key}`, lines, held: () => lines.some((id) => wait.current.has(id)), takeAway: () => unnotify?.(shown) });
+        noticeOf(tenantId, { ...after, about: `failed:${key}`, lines, held: () => lines.some((id) => wait.current.has(id)), takeAway: () => unnotify?.(shown) });
       };
-      for (const b of mine) sayFailed(b.id, b.lines.map((l) => l.id).filter((id) => ids.includes(id)), `Bill ${billName(b)} ${words}`);
+      for (const b of mine) sayFailed(b.id, b.lines.map((l) => l.id).filter((id) => ids.includes(id)), `Bill ${billName(b)} ${words}`, lineAfter(b));
       if (!mine.length) sayFailed('', ids, `The bill ${words}`);
       return;
     }
@@ -273,7 +287,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
         + (open.length ? ` The payment of ${sumOf(open)} ${STILL_OPEN}` : ''), 'info');
       // Until they are settled; what was paid is then no longer as this one says, so it is not said again.
       const speaksOf = (list, id) => noticeOf(tenantId, {
-        about: `bill:${b.id}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(id),
+        ...lineAfter(b), about: `bill:${b.id}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(id),
         again: (rest) => {
           const next = notify(`The payment of ${sumOf(rest)} on bill ${billName(b)} ${STILL_OPEN}`, 'info', 0);
           if ((notices.current.get(b.id) ?? id) === id) notices.current.set(b.id, next);   // else another one took this one's place
@@ -303,7 +317,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   });
   useEffect(() => onNote(tenantId, (note) => { if (note) setHeard((n) => n + 1); again.current?.(note); }), [tenantId]);
   // Said on a page that was left, and no payment holds it any more.
-  useEffect(() => { noLongerWaits(tenantId); }, [tenantId]);
+  useEffect(() => { sweepNotices(tenantId); }, [tenantId]);
 
   // Notes from before a reload, or from another tab: their bills are held and read, as after a payment here.
   useEffect(() => {
@@ -320,5 +334,5 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- checkPaid is new on every render
   }, [tenantId, bills, heard]);
 
-  return { payLine, hold, onTheWay, checkPaid, askLost, isHeld: (lines) => onTheWay(lines) || (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
+  return { lineAfter, seen: (lines) => wasSeen(tenantId, lines.map((l) => l.id)), payLine, hold, onTheWay, checkPaid, askLost, isHeld: (lines) => onTheWay(lines) || (lines || []).some((l) => behind.includes(l.id)), reading: !!check?.reading };
 }

@@ -50,7 +50,7 @@ export function keepNote(tenantId, note) {
 
 // Notices that say that a payment is still open. Each speaks of some payments; once one of them is
 // settled it is taken off the screen, and written again for those that are left.
-let notices = [];   // { tenantId, about, ids, lines, held, takeAway, again }
+let notices = [];   // { tenantId, about, ids, lines, held, seen, bill, instead, takeAway, again }
 const outOfDate = (list) => {
   notices = notices.filter((n) => !list.includes(n));
   for (const n of list) n.takeAway();
@@ -60,27 +60,48 @@ const outOfDate = (list) => {
  * noticeOf itself. `about`: what it is about (a bill, a supplier): one notice at a time for each.
  * `lines`: it says that these bill lines wait to be read. It goes once one of them was read, on any page
  * or tab. held(): the page that said it still holds them.
+ * `bill`, instead(note): when it goes because of another tab, or a page that was left, something is said
+ * in its place, once for each bill. note: the payment, or null when it is not known which.
+ * `seen`: it only tells of these lines, and goes when one of them is read, paid or opened.
  */
-export function noticeOf(tenantId, { ids = [], takeAway, about = null, again = null, lines = null, held = null }) {
+export function noticeOf(tenantId, { ids = [], takeAway, about = null, again = null, lines = null, held = null, seen = null, bill = null, instead = null }) {
   window.addEventListener?.('storage', elsewhere);   // also while no page with payments is open
   if (about) outOfDate(notices.filter((n) => n.tenantId === tenantId && n.about === about));
-  notices = [...notices, { tenantId, about, ids, lines, held, takeAway, again }];
+  notices = [...notices, { tenantId, about, ids, lines, held, seen, bill, instead, takeAway, again }];
 }
 /** The notice that says that this bill line is being read again. It goes once the line was read (or its payment settled). */
 export const beingRead = (line) => `read:${line}`;
-export const wasRead = (tenantId, line) => outOfDate(notices.filter((n) => n.tenantId === tenantId && n.lines?.includes(line)));
+export const wasRead = (tenantId, line) => outOfDate(notices.filter((n) => n.tenantId === tenantId && (n.lines || n.seen)?.includes(line)));
+/** The person paid or opened these lines. One that says that a payment may still arrive stays. */
+export const wasSeen = (tenantId, lines) => outOfDate(notices.filter((n) => n.tenantId === tenantId && !n.ids.length && n.seen?.some((id) => lines.includes(id))));
 /** The notices of lines that nothing holds any more: no page, and no payment that still has to be read (`without`: settled just now). */
-export function noLongerWaits(tenantId, without = null) {
+function noLongerWaits(tenantId, without = null) {
   const waiting = notices.filter((n) => n.tenantId === tenantId && n.lines && !n.held?.());
   if (!waiting.length) return;
   const open = notesOf(tenantId).filter((note) => note.id !== without && note.state !== 'missing' && !isOldNote(note));
   outOfDate(waiting.filter((n) => !open.some((note) => n.lines.includes(note.line))));
 }
+/** change() takes notices away without a page that says what it read: say something in their place. */
+const inTheirPlace = (change, note = null) => {
+  const before = notices;
+  change();
+  const said = new Set();
+  for (const n of before) {
+    if (!n.instead || notices.includes(n) || said.has(n.bill)) continue;
+    said.add(n.bill);
+    n.instead(note && (n.ids.includes(note.id) || n.lines?.includes(note.line)) ? note : null);
+  }
+};
+/** A page with payments opens: what was said on one that was left, and nothing holds any more. */
+export const sweepNotices = (tenantId) => inTheirPlace(() => noLongerWaits(tenantId));
+const parsed = (text) => { try { return JSON.parse(text) || null; } catch { return null; } };
 const elsewhere = (e) => {
   for (const tenantId of new Set(notices.map((n) => n.tenantId))) {
     const prefix = keyOf(tenantId, '');
     if (!e.key?.startsWith(prefix)) continue;
-    if (e.newValue) noLongerWaits(tenantId); else settled(tenantId, e.key.slice(prefix.length));
+    const note = parsed(e.newValue);
+    if (note) inTheirPlace(() => noLongerWaits(tenantId), note);
+    else inTheirPlace(() => settled(tenantId, e.key.slice(prefix.length)), { ...parsed(e.oldValue), id: e.key.slice(prefix.length), state: 'settled' });
   }
 };
 const settled = (tenantId, id) => {
@@ -133,10 +154,8 @@ export function markNote(tenantId, id, state, more = {}) {
 export function onNote(tenantId, tell) {
   const heard = (e) => {
     if (!e.key?.startsWith(keyOf(tenantId, ''))) return;
-    let note = null;
-    try { note = e.newValue && JSON.parse(e.newValue); } catch { /* as settled */ }
-    if (!note) settled(tenantId, e.key.slice(keyOf(tenantId, '').length));
-    tell(note);
+    elsewhere(e);
+    tell(parsed(e.newValue));
   };
   window.addEventListener?.('storage', heard);
   return () => window.removeEventListener?.('storage', heard);

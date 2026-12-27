@@ -491,6 +491,74 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
       expect(onScreen(FAILED)).toEqual([]);
     });
 
+    describe('and one plain line takes its place', () => {
+      const ANSWER = 'The earlier payment of ₹200.00 on bill N-7 of 20 Dec 2026 (Supplier) has its answer now. Look at what is paid on the bill before you pay it again.';
+      const settledElsewhere = async () => {
+        S.arrive(); S.down = false;
+        const [key, note] = notes()[0]; const oldValue = JSON.stringify(note); window.localStorage.removeItem(key);
+        await act(async () => { window.dispatchEvent({ type: 'storage', key, oldValue, newValue: null }); }); await wait(200);
+      };
+      const lines = () => onScreen(/N-7/).map((n) => n.message);
+      const away = async () => { await to('/away'); await wait(); };
+
+      it('settled in another tab while another page is open: said once, still there on Purchases, and nothing more is asked or sent', async () => {
+        await away(); await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+        const sent = S.sent.length;
+        await to('/purchases'); await wait(200); await open();
+        expect(lines()).toEqual([ANSWER]);
+        expect([props(box()).value, S.sent.length]).toEqual(['300.00', sent]);
+      });
+      it('it goes when the bill is paid', async () => {
+        await away(); await settledElsewhere(); await to('/purchases'); await wait(200);
+        globalThis.confirm.mockClear(); await pay('50'); await wait(100);
+        expect(lines()).toEqual([]);
+        expect(globalThis.confirm).toHaveBeenCalledTimes(1);
+        expect(money()).toBe(250);
+      });
+      it.each([['opened', 'onOpenBill'], ['opened to edit', 'onEdit']])('it goes when the bill is %s', async (_w, press) => {
+        await away(); await settledElsewhere(); await to('/purchases'); await wait(200);
+        await act(async () => S.register[press](bill('B2'))); await wait();
+        expect(lines()).toEqual([ANSWER]);
+        if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
+        await act(async () => S.register[press](bill())); await wait();
+        expect(lines()).toEqual([]);
+      });
+      it('settled with the page open: read here, with what is paid', async () => {
+        await settledElsewhere();
+        expect(lines()).toEqual([expect.stringMatching(/^Read again from the server: ₹200\.00 is paid on bill N-7/)]);
+      });
+      it('it arrived meanwhile: read on coming back, with what is paid', async () => {
+        await away(); S.arrive(); S.down = false;
+        await to('/purchases'); await wait(200);
+        expect(lines()).toEqual([expect.stringMatching(/^Read again from the server: ₹200\.00 is paid on bill N-7/)]);
+      });
+      it('read in another tab and not there: said that it may still arrive; settled later, that it has its answer', async () => {
+        await away();
+        const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+        await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); });
+        expect(onScreen(/may still arrive/).map((n) => n.message)).toEqual(['The payment of ₹200.00 on bill N-7 of 20 Dec 2026 (Supplier) that had no answer is not there now, but it may still arrive: check this bill again before you pay.']);
+        await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+      });
+      it('with the page open, "may still arrive" on the screen: that it has its answer', async () => {
+        S.down = false; await open(); await press('Reload and check'); await wait(150);
+        expect(lines()).toEqual([expect.stringMatching(/₹0\.00 is paid.*may still arrive/)]);
+        await settledElsewhere();
+        expect(lines()).toEqual([ANSWER]);
+        expect(bill().paid).toBe(200);
+      });
+      it('said on the supplier ledger as well', async () => {
+        await act(async () => S.go('/ledger/sup')); await wait(250); // read there, still down
+        expect(onScreen(FAILED)).toHaveLength(1);
+        await away(); await settledElsewhere();
+        await act(async () => S.go('/ledger/sup')); await wait(250);
+        expect(lines()).toEqual([ANSWER]);
+        await act(async () => { await S.dialog.payPurchase({ supplierId: 'sup', purchaseId: 'B1', amount: 50, method: 'CASH' }); }); await wait();
+        expect(lines()).toEqual([]);
+      });
+    });
+
     it('with the page open: another tab has read the bill, so it is read here too and can be paid', async () => {
       S.down = false;
       const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
@@ -505,6 +573,14 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
       expect(onScreen(FAILED)).toHaveLength(1);
       await open(); expect(held()).toBeTruthy();
     });
+  });
+
+  it('left before the bill was read, and another tab has settled it: the same line, once', async () => {
+    S.fault = 'late'; S.lookDelay = 300;
+    await pay('200'); await act(async () => S.go('/away')); await wait();
+    const [key, note] = notes()[0]; const oldValue = JSON.stringify(note); window.localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent({ type: 'storage', key, oldValue, newValue: null }); }); await wait(400);
+    expect(onScreen(/N-7|recorded/).map((n) => n.message)).toEqual([expect.stringMatching(/^The earlier payment of ₹200\.00 on bill N-7 .* has its answer now/)]);
   });
 
   it('a bill that could not be read on Purchases and is read on the supplier ledger: the notice goes', async () => {

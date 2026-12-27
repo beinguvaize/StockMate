@@ -261,7 +261,7 @@ const SupplierLedger = () => {
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
-  const { payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
+  const { seen, payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
@@ -465,7 +465,7 @@ const SupplierLedger = () => {
                     const names = b.lines.map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name).filter(Boolean);
                     return (
                       <React.Fragment key={key}>
-                        <tr onClick={() => multi && setExpandedRow(expanded ? null : b.id)}
+                        <tr onClick={() => { if (!multi) return; if (!expanded) seen(b.lines); setExpandedRow(expanded ? null : b.id); }}
                           className={cn('[&>td]:transition-colors [&>td]:duration-(--dur-press)', multi && 'cursor-pointer', expanded ? '[&>td]:bg-amber-soft' : 'hover:[&>td]:bg-tile')}>
                           <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{shortDay(b.date)}</td>
                           <td className={td}><Pill>Bill</Pill></td>

@@ -231,7 +231,7 @@ const PurchasesPage = () => {
   const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayLooking(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
-  const { payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+  const { lineAfter, seen, payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
     // A dialog opened meanwhile holds the figures from before: start it again.
     onRead: (ids) => {
@@ -242,9 +242,9 @@ const PurchasesPage = () => {
   });
   // A payment of Edit bill or "Paid now" failed on this line. Without an answer the words say that the bill is
   // being read again: they go once it is read, or that payment is settled.
-  const sayPayFailed = (f, line, sentAs) => {
+  const sayPayFailed = (f, line, sentAs, bill) => {
     const shown = addNotification(f.text, 'error', 0);
-    if (f.maySaved && sentAs) noticeOf(currentTenantId, { about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
+    if (f.maySaved && sentAs) noticeOf(currentTenantId, { ...lineAfter(bill), about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
   };
   const payHeld = !!payTarget && isHeld(payTarget.lines);
   // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.
@@ -307,11 +307,12 @@ const PurchasesPage = () => {
     let done = 0;
     let failure = null;
     let failedAs = null;
+    let failedLine = null;
     paySent.current = true;
     try {
       for (const sl of slices) {
         const { error, sentAs } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
-        if (error) { failure = error; failedAs = sentAs; break; }
+        if (error) { failure = error; failedAs = sentAs; failedLine = sl.purchaseId; break; }
         done += sl.amount;
       }
     } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
@@ -331,7 +332,7 @@ const PurchasesPage = () => {
       const shown = addNotification(outcome.maySaved
         ? `${head}${outcome.title}. It may have been recorded: check the bill's payments before paying again. (${outcome.detail})`
         : `${head}${outcome.title}: ${outcome.detail}`, 'error', outcome.maySaved ? 0 : undefined);
-      if (outcome.maySaved && failedAs) noticeOf(currentTenantId, { ids: [failedAs], takeAway: () => removeNotification(shown) });   // until that payment is settled
+      if (outcome.maySaved && failedAs) noticeOf(currentTenantId, { ...lineAfter(payTarget.bills.find((b) => b.lines.some((l) => l.id === failedLine))), ids: [failedAs], takeAway: () => removeNotification(shown) });   // until that payment is settled
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
@@ -460,7 +461,7 @@ const PurchasesPage = () => {
           const done = Math.round(paid.reduce((t, x) => t + x.amount, 0) * 100) / 100;
           console.error('[purchase] the rest of "Paid now" failed after', done, rest.error);
           const f = billPaymentFailure(rest.error, { done, amount });
-          sayPayFailed(f, last?.line, last?.sentAs);
+          sayPayFailed(f, last?.line, last?.sentAs, { ...header, id: last?.line, lines: slices.map((x) => ({ id: x.purchaseId })), supplier_name: suppliers.find((x) => x.id === header.supplier_id)?.name });
         }
         checkPaid();   // also when it ended well: a payment found by looking it up is not on the list
       }
@@ -676,6 +677,9 @@ const PurchasesPage = () => {
   // The bill in the side panel, looked up afresh each render so a payment or
   // an edit made from the panel shows at once. Gone (deleted): the panel shuts.
   const detailBill = useMemo(() => (detailId ? registerBills.find(b => b.id === detailId) || null : null), [detailId, registerBills]);
+  // The person looks at the bill: the line that asked for it has done its work.
+  const looksAt = detailBill || editBillTarget;
+  useEffect(() => { if (looksAt) seen(looksAt.lines); }, [looksAt?.id]);   // eslint-disable-line react-hooks/exhaustive-deps -- once for each bill opened
   const detailModel = useMemo(() => {
     if (!detailBill) return null;
     const sup = (suppliers || []).find(x => x.id === detailBill.supplier_id);
@@ -893,7 +897,7 @@ const PurchasesPage = () => {
                   // is saved, and checkPaid reads it again.
                   console.error('[purchases] bill edit payment failed after', done, payErr);
                   const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
-                  sayPayFailed(f, sl.purchaseId, sentAs);
+                  sayPayFailed(f, sl.purchaseId, sentAs, editBillTarget);
                   closeEdit();
                   checkPaid();
                   return;
