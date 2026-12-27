@@ -29,6 +29,10 @@ global RetWords {
             : S.r-owed == 2 ? @tr("{} is taken off what {} owes, {} is kept as credit.", S.r-off, S.r-cust, S.r-kept)
             : @tr("{} is kept as credit for {}.", S.r-kept, S.r-cust);
     }
+    // who the server has on the bill
+    public pure function holder() -> string {
+        return S.r-holder-none ? @tr("No customer") : S.r-holder == "" ? @tr("Another customer") : S.r-holder;
+    }
     public pure function units(n: int) -> string {
         return n == 1 ? @tr("1 unit") : @tr("{} units", n);
     }
@@ -53,13 +57,13 @@ component MoneyTile inherits Rectangle {
     in property <int> method;
     in property <bool> on;
     property <int> shut: S.r-shut[root.method];
-    property <bool> off: shut != 0;
+    property <bool> off: shut != 0 || S.r-stopped;
     height: 44px;
     border-radius: Tok.r-input;
     border-width: on ? 2px : 1px;
     border-color: on ? Tok.amber : Tok.line;
     background: on ? Tok.amber-tint : off ? Tok.tile : ta.has-hover ? Tok.tile : Tok.surface;
-    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: pointer; }
+    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: S.r-stopped ? default : pointer; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
@@ -68,7 +72,7 @@ component MoneyTile inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             TightText { text: root.method == 3 ? RetWords.account() : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
-            if root.off: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
+            if root.shut != 0: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
         }
         VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
     }
@@ -78,14 +82,15 @@ component MoneyTile inherits Rectangle {
 component QtyBox inherits Rectangle {
     in property <RetRow> r;
     in property <bool> cur;
+    property <bool> off: r.done || S.r-stopped;
     width: 72px;
     height: 30px;
     border-radius: Tok.r-input;
-    background: r.done ? Tok.tile : r.bad ? Tok.red-soft : Tok.surface;
-    border-width: r.done ? 0 : cur || r.bad ? 2px : 1px;
+    background: root.off ? Tok.tile : r.bad ? Tok.red-soft : Tok.surface;
+    border-width: root.off ? 0 : cur || r.bad ? 2px : 1px;
     border-color: r.bad ? Tok.red : cur ? Tok.ink : Tok.line;
-    if r.done: Icon { commands: Icons.lock; size: 13px; stroke: Tok.mute; }
-    if !r.done: HorizontalLayout {
+    if root.off: Icon { commands: Icons.lock; size: 13px; stroke: Tok.mute; }
+    if !root.off: HorizontalLayout {
         padding-right: 8px;
         alignment: end;
         spacing: 1px;
@@ -154,8 +159,8 @@ component ReturnLines inherits Pane {
                     for r[i] in S.r-rows: Rectangle {
                         height: Tok.row-h;
                         RowBg {
-                            cur: i == S.r-cur && !r.bad && !r.done;
-                            locked: r.done;
+                            cur: i == S.r-cur && !r.bad && !r.done && !S.r-stopped;
+                            locked: r.done || S.r-stopped;
                             clicked => { S.pick("ret-line", i); }
                         }
                         if r.bad: Rectangle {
@@ -169,17 +174,17 @@ component ReturnLines inherits Pane {
                             HorizontalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 8px;
-                                TightText { text: r.name; font-weight: 600; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; vertical-alignment: center; overflow: elide; }
+                                TightText { text: r.name; font-weight: 600; font-size: 13.5px; color: r.done || S.r-stopped ? Tok.mute : Tok.ink; vertical-alignment: center; overflow: elide; }
                                 UiText { text: r.code + " · " + r.tax; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                             }
-                            NumText { text: r.rate; width: RCol.rate; font-weight: 500; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            NumText { text: r.rate; width: RCol.rate; font-weight: 500; font-size: 13.5px; color: r.done || S.r-stopped ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                             UiNumText { text: r.sold; width: RCol.sold; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                             UiNumText { text: r.before; width: RCol.before; font-size: 13.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
                             HorizontalLayout {
                                 width: RCol.left;
                                 alignment: end;
                                 if r.done: VerticalLayout { alignment: center; Pill { kind: 4; text: @tr("all back"); } }
-                                if !r.done: NumText { text: r.left; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : Tok.ink; vertical-alignment: center; }
+                                if !r.done: NumText { text: r.left; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : S.r-stopped ? Tok.mute : Tok.ink; vertical-alignment: center; }
                             }
                             HorizontalLayout {
                                 width: RCol.now;
@@ -231,7 +236,11 @@ component ReturnLines inherits Pane {
         VerticalLayout {
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HintRow {
+            if S.r-stopped: HintRow {
+                Rectangle { horizontal-stretch: 1; }
+                Hint { key: @tr("Esc"); label: @tr("back to bills"); }
+            }
+            if !S.r-stopped: HintRow {
                 Hint { key: "↑ ↓"; label: @tr("line"); }
                 Hint { key: "0–9"; label: @tr("quantity"); }
                 HorizontalLayout {
@@ -276,8 +285,8 @@ component MoneyRail inherits Pane {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
-                    if S.r-has-customer: Avatar { text: S.r-cust-initials; size: 30px; }
-                    if !S.r-has-customer: Rectangle {
+                    if S.r-has-customer && !S.r-holder-other: Avatar { text: S.r-cust-initials; size: 30px; }
+                    if !S.r-has-customer || S.r-holder-other: Rectangle {
                         width: 30px;
                         height: 30px;
                         border-radius: 15px;
@@ -288,8 +297,9 @@ component MoneyRail inherits Pane {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
-                    TightText { text: S.r-has-customer ? S.r-cust : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
-                    if !S.r-has-customer: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; }
+                    TightText { text: S.r-holder-other ? RetWords.holder() : S.r-has-customer ? S.r-cust : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                    if S.r-holder-other: UiText { text: S.r-has-customer ? @tr("On this bill in the web app. Here: {}", S.r-cust) : @tr("On this bill in the web app. Here: no customer"); font-size: 12px; color: Tok.body; overflow: elide; }
+                    if !S.r-has-customer && !S.r-holder-other: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; }
                 }
             }
         }
@@ -299,13 +309,13 @@ component MoneyRail inherits Pane {
             Eyebrow { text: @tr("Give back as").to-uppercase(); }
             HorizontalLayout {
                 spacing: 8px;
-                MoneyTile { method: 0; on: S.r-method == 0; }
-                MoneyTile { method: 1; on: S.r-method == 1; }
+                MoneyTile { method: 0; on: S.r-method == 0 && !S.r-stopped; }
+                MoneyTile { method: 1; on: S.r-method == 1 && !S.r-stopped; }
             }
             HorizontalLayout {
                 spacing: 8px;
-                MoneyTile { method: 2; on: S.r-method == 2; }
-                MoneyTile { method: 3; on: S.r-method == 3; }
+                MoneyTile { method: 2; on: S.r-method == 2 && !S.r-stopped; }
+                MoneyTile { method: 3; on: S.r-method == 3 && !S.r-stopped; }
             }
         }
         // the cash drawer: expected now -> after this pay-out
@@ -321,10 +331,10 @@ component MoneyRail inherits Pane {
                     spacing: 6px;
                     VerticalLayout { alignment: center; Icon { commands: Icons.drawer; size: 15px; stroke: Tok.ink2; } }
                     UiText { text: @tr("Cash drawer"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; horizontal-stretch: 1; }
-                    NumText { text: root.cash && S.r-bad < 0 ? S.r-drawer-now + " → " + S.r-drawer-after : S.r-drawer-now; font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; }
+                    NumText { text: root.cash && S.r-bad < 0 && !S.r-stopped ? S.r-drawer-now + " → " + S.r-drawer-after : S.r-drawer-now; font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; }
                 }
                 UiText {
-                    text: !root.cash ? @tr("No cash leaves the drawer.")
+                    text: !root.cash || S.r-stopped ? @tr("No cash leaves the drawer.")
                         : S.r-bad >= 0 ? @tr("Nothing is paid out until the red line is fixed.")
                         : S.r-kick ? @tr("Opens when you press Enter. Take {} out.", S.r-total)
                         : @tr("Take {} out of the drawer.", S.r-total);

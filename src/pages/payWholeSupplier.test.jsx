@@ -290,6 +290,38 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹20\.00 to Supplier is recorded/);
   });
 
+  it('two lost, of different amounts: the first amount again goes under its own first id, and the question says what the other may do', async () => {
+    S.fault = 'late'; await pay('20'); const first = S.arrive; await press(/^Cancel/); await pay('30'); const second = S.arrive; await press(/^Cancel/);
+    S.fault = null; globalThis.confirm.mockClear(); await pay('20');
+    expect(asked(SAME)).toBe(1); expect(asked(BOTH)).toBe(0);
+    expect(globalThis.confirm.mock.calls[0][0]).toMatch(/earlier payment of ₹20\.00 .*Another one, of ₹30\.00, had no answer either: it may still arrive, and is then recorded as well\./);
+    expect(S.sent.map((p) => p.p_amount)).toEqual([20, 30, 20]); expect(S.sent[2].p_id).toBe(S.sent[0].p_id); expect(S.sent[1].p_id).not.toBe(S.sent[0].p_id);
+    first(); expect(money()).toBe(20);
+    await pay('20');                                         // a real second one of 20 is booked as its own
+    expect(asked(SAME)).toBe(1); expect(asked(BOTH)).toBe(1); expect(money()).toBe(40);
+    second(); expect(money()).toBe(70);
+  });
+
+  it('looked up and not there: asked about for a day from when it was sent, then never again, and the next one has its own id', async () => {
+    S.fault = 'late'; await pay('200'); await press(/^Cancel/); S.fault = null;
+    const real = Date.now; const at = (hours) => vi.spyOn(Date, 'now').mockImplementation(() => real() + hours * 3600e3);
+    at(23); await pay('150'); expect(asked(BOTH)).toBe(1); expect(money()).toBe(150);
+    at(25); globalThis.confirm.mockClear(); await pay('200');
+    expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(money()).toBe(350); expect(S.sent[2].p_id).not.toBe(S.sent[0].p_id);
+  });
+
+  it('looked for the first time after more than a day: there is found, not there asks nothing', async () => {
+    S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 25 * 3600e3);
+    await show(where); await pay('150');
+    expect(globalThis.confirm).not.toHaveBeenCalled(); expect(money()).toBe(150);
+    freeze(); S.fault = 'lost'; await pay('40'); await leave(); S.fault = null;
+    Date.now.mockImplementation(() => real() + 60 * 3600e3);
+    await show(where); await pay('40');
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹40\.00/); expect(money()).toBe(190);
+  });
+
   it('another device paid it all meanwhile: taken as an advance, once, and the list says so', async () => {
     S.bills.filter((b) => b.supplier_id === 'sup').forEach((b, i) => { b.paid_amount = b.total_amount; row(`SUPP-X${i}Z`, { p_supplier_id: 'sup' }, b.total_amount, b.id); });
     await pay('200');
@@ -397,5 +429,41 @@ describe.each(MODES)('a bill line and another supplier with the very same id, %s
     expect([asked(SAME), asked(BOTH)]).toEqual([0, 0]);
     expect(S.sent.map((p) => [p.p_supplier_id, p.p_purchase_id])).toEqual([['sup2', undefined], ['sup', 'sup2']]);
     expect(notes()).toEqual([expect.objectContaining({ supplier: 'sup2' })]);
+  });
+});
+
+describe.each(MODES)('another tab has a payment to this supplier on its way, %s', (_m, local) => {
+  // The other tab holds the browser's lock and has written its note; it has no answer yet.
+  const other = (lock, note) => {
+    const taken = { ...lock };
+    vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'Chrome', onLine: true, locks: { request: async (name, { mode }, fn) => {
+      const theirs = taken[name.replace('bookledger:pay:', '')];
+      return fn(theirs && (theirs === 'exclusive' || mode === 'exclusive') ? null : { name });
+    } } });
+    localStorage.setItem(`sm:bill-payment:t1:${note.id}`, JSON.stringify({ amount: 200, at: Date.now(), state: 'sent', ...note }));
+  };
+  const whole = () => other({ 'supplier:sup': 'exclusive' }, { id: 'SUPP-OTHERTAB', supplier: 'sup' });
+  const line = () => other({ 'supplier:sup': 'shared', 'line:B3': 'exclusive' }, { id: 'SUPP-OTHERLINE', line: 'B3' });   // the first bill on the ledger
+  const quietly = () => { expect(globalThis.confirm).not.toHaveBeenCalled(); expect(S.sent).toEqual([]); expect(text()).toMatch(/another payment here is still on its way/); };
+  beforeEach(() => { S.local = local; });
+
+  it.each(['ledger', 'list'])('to the whole supplier; the whole supplier here, from the %s: no question, nothing sent', async (where) => {
+    await show(where); whole(); await pay('200'); quietly();
+  });
+  it.each(['ledger', 'list'])('on a bill line; the whole supplier here, from the %s: no question, nothing sent', async (where) => {
+    await show(where); line(); await pay('200'); quietly();
+  });
+  it('to the whole supplier; one bill line here, on the ledger: no question, nothing sent', async () => {
+    await show('ledger'); whole(); await press(/^Pay$/); await type('200'); await press(PAY); await wait(120); quietly();
+  });
+  it('on the same bill line, on the ledger: no question, nothing sent', async () => {
+    await show('ledger'); line(); await press(/^Pay$/); await type('200'); await press(PAY); await wait(120); quietly();
+  });
+  it('its answer came: the same payment here is asked about as before, and "no" lets the supplier go again', async () => {
+    await show('list'); other({}, { id: 'SUPP-OTHERTAB', supplier: 'sup' });
+    globalThis.confirm.mockImplementation(() => false); await pay('200');
+    expect(asked(SAME)).toBe(1); expect(S.sent).toEqual([]);
+    globalThis.confirm.mockImplementation(() => true); await press(PAY); await wait(120);
+    expect(S.sent.map((p) => p.p_id)).toEqual(['SUPP-OTHERTAB']); expect(money()).toBe(200);
   });
 });
