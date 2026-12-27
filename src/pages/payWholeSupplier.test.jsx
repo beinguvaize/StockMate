@@ -728,3 +728,19 @@ it('on the Suppliers list, the line goes when the supplier\'s panel is opened', 
   await panel('sup'); expect(line()).toBe(1);   // the list is still old
   S.old = null; await readAgain(); expect(line()).toBe(0);
 });
+
+it('a credit purchase that waits in the queue: on the Purchases list, and not in what a supplier can be paid', async () => {
+  S.local = true;
+  const outbox = await import('../lib/offline/outbox');
+  outbox.setActiveOwner('t1');
+  await outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: 'W1', p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: 40, p_payment_type: 'CREDIT', p_date: '2026-12-22', p_notes: null, p_paid_amount: null } });
+  try {
+    await show('purchases'); expect(S.register.bills.map((b) => b.id).sort()).toEqual(['B1', 'B2', 'B3', 'W1']);
+    expect(S.register.bills.find((b) => b.id === 'W1')).toMatchObject({ total: 40, paid: 0, due: 40 });
+    await leave(); await show('list'); expect(owed()).toBe(800);
+    // refused for good: it is not on the list, nor in what is due there
+    const [op] = await outbox.allOps(); for (let i = 0; i < 12; i += 1) await outbox.bumpAttempts(op.opId, { status: 'FAILED' });
+    expect((await outbox.allOps())[0].status).toBe('FAILED');
+    await leave(); await show('purchases'); expect(S.register.bills.map((b) => b.id).sort()).toEqual(['B1', 'B2', 'B3']); expect(purchasesDue()).toBe(800);
+  } finally { await outbox.clearOps(); outbox.setActiveOwner(null); }
+});

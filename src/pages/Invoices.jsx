@@ -27,6 +27,7 @@ import SegmentedTabs from '../components/motion/SegmentedTabs';
 import { RowMenu, MenuItem, MenuRule } from '../components/ui/RowMenu';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
 import { useInvoicePay } from '../hooks/useInvoicePay';
+import { useWaitingInvoices } from '../hooks/useWaitingInvoices';
 import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
 import { RefusedPaymentBadge } from '../components/invoices/RefusedPayment';
 import { useRefusedPayments } from '../hooks/useRefusedPayments';
@@ -56,8 +57,9 @@ const shortDay = (ymd) => formatShortDateTime(String(ymd || '').slice(0, 10)) ||
 const Invoices = () => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
-  const { invoices, sales: bills, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices, refreshRecords } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices: listed, sales: bills, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices, refreshRecords } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients }  = usePeople(currentTenantId);
+  const invoices = useWaitingInvoices(currentTenantId, { invoices: listed, clients, refetch: refetchInvoices });
   // "Invoice only" bills (lib/invoiceOnly) live in estimates, not invoices.
   // Read with the Estimates page's own hook and listed here, tagged; they
   // are left out of every money figure.
