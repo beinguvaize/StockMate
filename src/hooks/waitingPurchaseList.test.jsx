@@ -96,13 +96,11 @@ describe.each([['web', false], ['desktop', true]])('a purchase that waits to be 
   });
 
   it.each([
-    ['two numbers', 'INV 1', 'INV 2', [['INV 1', 40], ['INV 2', 60.5]]],
-    ['the same number', 'INV 1', 'inv 1', [['INV 1', 100.5]]],
-    ['a number on one only', 'INV 1', null, [['INV 1', 40], [null, 60.5]]],
-    ['no number', null, null, [[null, 100.5]]],   // as on main: one bill, entered within ten minutes for one supplier, day and terms
-  ])('two waiting purchases of one supplier with %s, also after a reload', async (_w, a, b, bills) => {
+    ['two numbers', 'INV 1', 'INV 2'], ['the same number', 'INV 1', 'INV 1'], ['a number on one only', 'INV 1', null], ['no number', null, null],
+  ])('two waiting purchases of one supplier, day and terms, entered within ten minutes, with %s: one bill, as the server makes of them; each keeps its number, also after a reload', async (_w, a, b) => {
+    const bills = [[a, b, 100.5]];
     const { groupPurchasesIntoBills } = await import('../lib/bills');
-    const shown = () => groupPurchasesIntoBills(hook.purchases.filter((r) => r.id !== 'P1')).map((x) => [x.bill_no, x.total]).sort((x, y) => x[1] - y[1]);
+    const shown = () => groupPurchasesIntoBills(hook.purchases.filter((r) => r.id !== 'P1')).map((x) => [...x.lines.map((l) => l.bill_no), x.total]);
     await load(); await settle(() => hook.add(line('W1', { total_amount: 40, bill_no: a }))); await settle(() => hook.add(line('W2', { total_amount: 60.5, bill_no: b })));
     expect(shown()).toEqual(bills);
     await reload(); expect(shown()).toEqual(bills);

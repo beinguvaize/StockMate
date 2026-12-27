@@ -91,7 +91,7 @@ const push = async (count = 0) => {
   await act(async () => S.tell.forEach((f) => f())); await wait(20);
 };
 const send = async () => { await push(); await wait(QUIET + 150); };
-const queue = (id, sum = 140) => outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: sum, p_payment_type: 'CREDIT', p_date: '2026-12-20', p_notes: null, p_bill_no: `N-${id}`, p_paid_amount: null } });
+const queue = (id, sum = 140, more = {}) => outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_product_id: 'X1', p_quantity: 1, p_total_amount: sum, p_payment_type: 'CREDIT', p_date: '2026-12-20', p_notes: null, p_bill_no: `N-${id}`, p_paid_amount: null, ...more } });
 
 const show = async () => {
   const { createRoot } = await import('react-dom/client');
@@ -135,6 +135,14 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
     await send(); expect(row('W1').textContent).not.toMatch(/Not sent yet/);
   });
 
+  it('two with their own numbers that will be one bill: the closed row says there is one more, the opened one says both', async () => {
+    await wait(10); await queue('W2', 60.5); await show(); const r = row('W1');
+    expect(row('W2')).toBeFalsy(); expect(r.textContent).toMatch(/N-W1 \+1 more/); expect(r.textContent).toMatch(/200\.50/);
+    await click(find((p) => p.className === 'chevbtn', r)[0]);
+    expect(find((p) => p['data-testid'] === 'bill-line', row('W1')).map((l) => /Bill no\. (N-W\d)/.exec(l.textContent)?.[1])).toEqual(['N-W1', 'N-W2']);
+    expect(row('B1').textContent).not.toMatch(/\+1 more|Bill no\./);
+  });
+
   it('its box cannot be ticked and says why', async () => {
     await show(); expect(props(box('W1')).disabled).toBe(true); expect(props(box('W1')).title).toMatch(REASON); expect(props(box('B1')).disabled).toBeFalsy();
   });
@@ -167,7 +175,7 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
 
   it('just entered, before any reload: the same', async () => {
     await outbox.clearOps(); await show(); expect(row('W1')).toBeFalsy();
-    await queue('W2');
+    await queue('W2', 140, { p_date: '2026-12-21' });   // another day: a bill of its own
     S.waiting = 2; await act(async () => S.tell.forEach((f) => f())); await wait();
     expect(props(box('W2')).disabled).toBe(true);
   });
@@ -195,7 +203,7 @@ describe('on the web, a purchase that waits to be sent is not paid', () => {
 
   it('nothing leaves the queue: nothing is read, also when something is added to it', async () => {
     await show(); const before = S.reads;
-    await queue('W2'); S.waiting = 2; await act(async () => S.tell.forEach((f) => f())); await wait(QUIET + 300);
+    await queue('W2', 140, { p_date: '2026-12-21' }); S.waiting = 2; await act(async () => S.tell.forEach((f) => f())); await wait(QUIET + 300);
     expect(S.reads).toBe(before); expect(row('W2')).toBeTruthy();
   });
 

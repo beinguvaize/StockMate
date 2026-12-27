@@ -158,6 +158,7 @@
 .breg .two .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .breg .two .m { font-size: 12px; color: var(--b-ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .breg .billno { font: 600 13.5px var(--b-fig); color: var(--b-ink-1); }
+.breg .billno .more { font-weight: 500; color: var(--b-ink-3); }
 .breg .billno.pv { color: var(--b-body); }
 .breg .c-bill .ds, .breg .c-items .mdate { display: none; }
 .breg .sup .t { font: 600 13.5px var(--b-fig); }
@@ -349,7 +350,7 @@
   .breg .line.grid { grid-template-columns: 28px 1fr auto 32px; grid-template-areas: "rail nm amt more" "rail qty delta more"; row-gap: 2px; padding: 6px 8px 6px 16px; }
   .breg .line .c-x { grid-area: more; align-self: center; display: block; }
   .breg .line.grid > * { padding: 0; }
-  .breg .line .cb, .breg .line .c-paid, .breg .line .c-due, .breg .line .nm .h { display: none; }
+  .breg .line .cb, .breg .line .c-paid, .breg .line .c-due, .breg .line .nm .h:not(.bno) { display: none; }
   .breg .line .rail { grid-area: rail; }
   .breg .line .nm { grid-area: nm; grid-column: auto; }
   .breg .line .qty { grid-area: qty; }
