@@ -2,23 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import { linesAbout, linesOfSupplier, takeShown } from '../lib/billPaymentNotes';
 
 const linesHere = (tenantId, { about, supplier }) => [...linesAbout(tenantId, about), ...(supplier ? linesOfSupplier(tenantId, supplier) : [])];
-const read = (readAgain) => {
-  (async () => readAgain())().catch((err) => console.error('[payments] the lists could not be read again:', err));
-};
+const read = (readAgain, onRead) => (async () => readAgain(onRead && { onRead }))().catch((err) => console.error('[payments] the lists could not be read again:', err));
 
 /**
  * The same read when a Pay dialog is opened straight from a list (`opened`: what is paid, or null). The dialog does
- * not wait for it: true says that its figures are to follow the list. The line stays: a dialog alone does not show the payment.
+ * not wait for it: true says that its figures are to follow the list, until that read is in. What changes later is
+ * for the check at Pay, as in any dialog. The line stays: a dialog alone does not show the payment.
  */
 export function useReadBeforePay({ tenantId, opened, about = [], supplier = null, readAgain }) {
-  const [follows, setFollows] = useState(false);
+  const [reads, setReads] = useState(null);   // null | 'going' | 'in'
   useEffect(() => {
     const on = !!opened && linesHere(tenantId, { about, supplier }).length > 0;
-    setFollows(on);
-    if (on) read(readAgain);
+    setReads(on ? 'going' : null);
+    if (!on) return undefined;
+    let mine = true;
+    read(readAgain, () => { if (mine) setReads('in'); mine = false; });   // told again when a failed one is tried again
+    return () => { mine = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each dialog opened
   }, [tenantId, opened]);
-  return follows;
+  // It came in with the lists of that read, perhaps in one render: that render still follows, and is the last one.
+  useEffect(() => { if (reads === 'in') setReads(null); }, [reads]);
+  return reads !== null;
 }
 
 /**

@@ -108,6 +108,7 @@ const PurchasesPage = () => {
   // ── Pay / Duplicate / Print targets ─────────────────────────────────────────
   const [payTarget, setPayTarget] = useState(null);
   const [payAmount, setPayAmount] = useState('');
+  const [payTyped, setPayTyped] = useState(false);   // the amount is not the one the dialog filled in
   const [payMethod, setPayMethod] = useState('CASH');
   const [payDate, setPayDate]     = useState(() => todayISOInAppTZ());
   const [paySubmitting, setPaySubmitting] = useState(false);
@@ -218,12 +219,13 @@ const PurchasesPage = () => {
       id: list[0].id,
       bills: list,
       lines: list.flatMap(b => b.lines),
+      opened: list.flatMap(b => b.lines),   // as they were when the person opened it
       supplier_id: list[0].supplier_id,
       supplier_name: list[0].supplier_name,
       total_amount: total,
       paid_amount: paid,
     });
-    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2));
+    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2)); setPayTyped(false);
     setPayMethod('CASH');
     setPayDate(todayISOInAppTZ());
   };
@@ -247,8 +249,8 @@ const PurchasesPage = () => {
     const shown = addNotification(f.text, 'error', 0);
     if (f.maySaved && sentAs) noticeOf(currentTenantId, { ...lineAfter(bill), about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
   };
-  // Opened with "look at what is paid" on the screen: its figures follow the read that this starts. Any other dialog
-  // stays as it was opened.
+  // Opened with "look at what is paid" on the screen: its figures follow the read that this starts, and that one only.
+  // Any other dialog stays as it was opened. A typed amount is still for what was paid then (submitPay).
   const payFollows = useReadBeforePay({
     tenantId: currentTenantId, opened: payTarget?.id, readAgain: refetchPurchases,
     about: payTarget ? [...payTarget.lines.map((l) => l.id), supplierKey(payTarget.supplier_id)] : [],
@@ -258,11 +260,16 @@ const PurchasesPage = () => {
     const now = payTarget.bills.map((b) => registerBills.find((x) => x.id === b.id)).filter(Boolean);
     if (!now.length || !differs(sumPaid(now.flatMap((b) => b.lines)), sumPaid(payTarget.lines))) return;
     const owing = now.filter((b) => b.due > 0.005);
-    if (!owing.length) { cancelPay(); return; }
-    const typed = payAmount !== dueOf(payTarget).toFixed(2) && { payAmount };
+    if (!owing.length) {
+      cancelPay();
+      const names = now.map((b) => b.bill_no || voucherNo(b));
+      addNotification(`${names.length > 1 ? 'Bills' : 'Bill'} ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} paid in full now.`, 'info');
+      return;
+    }
     const kept = { payMethod, payDate };
     openPay(owing);
-    if (typed) setPayAmount(typed.payAmount);
+    setPayTarget((t) => t && { ...t, opened: payTarget.opened });
+    if (payTyped) { setPayAmount(payAmount); setPayTyped(true); }
     setPayMethod(kept.payMethod); setPayDate(kept.payDate);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- when the list changes
   }, [payFollows, registerBills, paySubmitting]);
@@ -313,8 +320,9 @@ const PurchasesPage = () => {
       return;
     }
     // Changed since the dialog was opened (Edit bill, another tab, another device): its figures are old.
-    const paidThen = sumPaid(payTarget.lines);
-    const now = await paidOnServer(payTarget.lines);
+    const seen = payTyped ? payTarget.opened : payTarget.lines;
+    const paidThen = sumPaid(seen);
+    const now = await paidOnServer(seen);
     const paidIs = now ? sumPaid(now) : paidThen;
     if (payNo.current !== no) { held.letGo(); return; }
     if (differs(paidIs, paidThen)) {
@@ -1163,7 +1171,7 @@ const PurchasesPage = () => {
         due={payTarget ? dueOf(payTarget) : 0}
         overdue={(payTarget?.bills || []).reduce((s2, b) => s2 + (b.overdue || 0), 0)}
         voucherNoOf={voucherNo}
-        amount={payAmount} setAmount={setPayAmount}
+        amount={payAmount} setAmount={(v) => { setPayTyped(true); setPayAmount(v); }}
         method={payMethod} setMethod={setPayMethod}
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}

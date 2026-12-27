@@ -636,14 +636,49 @@ describe.each(cases)('a payment to a whole supplier without an answer is settled
     expect(text()).toMatch(/₹780/); expect(props(box()).value).toBe('5');
     expect(screen()).toEqual([LINE]);
   });
-  if (where === 'ledger') it.each([['not typed over', null, '480', 480], ['typed', '50', '50', 50]])('Pay on a bill\'s row of the ledger, the amount %s', async (_a, typed, shown, sent) => {
+  if (where === 'ledger') describe('Pay on a bill\'s row of the ledger', () => {
+   const LATER = /when you opened this/;
+   it.each([['not typed over', null, '480', 480], ['typed', '50', '50', 50]])('the amount %s: only a typed one is stopped, once', async (_a, typed, shown, sent) => {
     freeze(); await lost(); await settledElsewhere();
     S.reads = []; S.old = null; const n7 = find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))[0];
     await act(async () => props(n7).onClick({ stopPropagation() {} })); expect(props(box()).value).toBe('500');
     if (typed) await type(typed);
     await wait(120);
     expect(readsNow()).toEqual([1, 1, 1, 1]); expect(props(box()).value).toBe(shown);
-    await press(PAY); await wait(120); expect(money()).toBe(20 + sent);
+    await press(PAY); await wait(120);
+    if (typed) {
+      expect(money()).toBe(20); expect(text()).toMatch(/₹20\.00 is paid on it now\. It was ₹0\.00 when you opened this/);
+      await press(PAY); await wait(120);
+    }
+    expect(money()).toBe(20 + sent);
+   });
+   const openRow = async () => {
+    freeze(); await lost(); await settledElsewhere(); S.old = null;
+    const n7 = find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))[0];
+    await act(async () => props(n7).onClick({ stopPropagation() {} })); expect(props(box()).value).toBe('500');
+   };
+   it.each([['typed', '30'], ['as filled in', null]])('paid in another tab after that read landed, the amount %s: stopped', async (_t, typed) => {
+    await openRow(); if (typed) await type(typed); await wait(120);
+    S.bills[0].paid_amount += 30; await readAgain(); await wait(120); expect(props(box()).value).toBe(typed || '480');
+    await press(PAY); await wait(120);
+    expect(S.sent).toHaveLength(1); expect(text()).toMatch(LATER);
+   });
+   it('that read fails, and another one later brings a change: the amount as filled in is stopped', async () => {
+    freeze(); await lost(); await settledElsewhere(); S.listDown = true;
+    const n7 = find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))[0];
+    await act(async () => props(n7).onClick({ stopPropagation() {} })); await wait(120);
+    S.listDown = false; S.old = null; await act(() => quiet(1500)); await readAgain(); await wait(120);
+    expect(props(box()).value).toBe('500'); expect(text()).toMatch(/₹480/);
+    await press(PAY); await wait(120); expect(S.sent).toHaveLength(1); expect(text()).toMatch(LATER);
+    await act(() => quiet(4500));   // the last try of lib/tableStore must not fall into the next test
+   }, 20000);
+   it.each([['typed', '30'], ['as filled in', null]])('that read shows it paid in full, the amount %s: the dialog closes and says why', async (_t, typed) => {
+    freeze(); await lost(); await settledElsewhere(); S.bills[0].paid_amount = 500; S.old = null;
+    const n7 = find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))[0];
+    await act(async () => props(n7).onClick({ stopPropagation() {} })); if (typed) await type(typed); await wait(120);
+    expect(box()).toBeFalsy(); expect(said(/in full/).map((n) => n.message)).toEqual(['Bill N-7 is paid in full now.']);
+    expect(screen()).toEqual([LINE]);
+   });
   });
   it('Pay without a line, or with "may still arrive": nothing is read', async () => {
     S.reads = []; await open(); await wait(120); expect(readsNow()).toEqual([0, 0, 0, 0]); await press(/^Cancel/);

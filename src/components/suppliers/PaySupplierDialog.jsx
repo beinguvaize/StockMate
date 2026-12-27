@@ -35,7 +35,9 @@ import { Label, Msg, money, rupees } from './parts';
  * server's own allocation, and a browser copy of it could disagree.
  *
  *   target   null = pay the supplier; a purchases row = pay that line
- *   follows  the page is reading the line again: an amount not typed over, and what counts as seen, go with it
+ *   follows  the page is reading the line again, once: an amount not typed over goes with it. One that was typed is
+ *            for what was paid when this opened: if that has changed, Pay is stopped once and says so
+ *   onSettled  that read shows nothing due on the line: the page closes this and says why
  *   bill     the bill the line belongs to (for its number and due date)
  *   onLateFailure  { amount, text }: a payment already sent failed after the page was left
  *   owed     { label, amount } shown under the title (each screen's own figure)
@@ -50,7 +52,7 @@ const linePaid = (l) => Number(l?.paid_amount || 0);
 
 export default function PaySupplierDialog({
   open, onClose, supplierId, supplierName, target = null, bill = null, lineName, owed, prefill,
-  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null, follows = false,
+  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null, follows = false, onSettled,
 }) {
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('CASH');
@@ -64,6 +66,8 @@ export default function PaySupplierDialog({
   // retry, dropped when the dialog closes.
   const attemptId = useRef(null);
   const seenPaid = useRef(null);   // paid on the line when the dialog opened, or as last told
+  const filledFor = useRef(null);  // the same, for the amount that the dialog filled in itself
+  const [typed, setTyped] = useState(false);
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
 
@@ -75,15 +79,18 @@ export default function PaySupplierDialog({
     setBusy(false); setMsg(null); setUnconfirmed(false);
     attemptId.current = newSupplierPaymentId();
     seenPaid.current = target ? linePaid(target) : null;
+    filledFor.current = seenPaid.current; setTyped(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- what is paid when it opens, not each new figure
   }, [open, prefill, target?.id]);
 
   // Its own amount is the due it opened with: not typed over, it becomes the due that is shown now.
   const paidNow = target ? linePaid(target) : null;
   useEffect(() => {
-    if (!open || !follows || busy || unconfirmed || paidNow === null || paidNow === seenPaid.current) return;
-    seenPaid.current = paidNow;
-    if (prefill && amount === String(Math.round(prefill))) setAmount(String(Math.round(Math.max(0, lineAmount(target) - paidNow))));
+    if (!open || !follows || busy || unconfirmed || paidNow === null || paidNow === filledFor.current) return;
+    const due = lineAmount(target) - paidNow;
+    if (due <= 0.005) { onSettled?.(); return; }
+    filledFor.current = paidNow;
+    if (prefill && !typed) setAmount(String(Math.round(due)));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- when what is paid changes, not at each key
   }, [open, follows, paidNow, busy, unconfirmed]);
 
@@ -102,7 +109,7 @@ export default function PaySupplierDialog({
     let res;
     try {
       res = target
-        ? await payPurchase({ supplierId, purchaseId: target.id, amount: amt, seenPaid: seenPaid.current, ...common })
+        ? await payPurchase({ supplierId, purchaseId: target.id, amount: amt, seenPaid: typed ? seenPaid.current : filledFor.current, ...common })
         : await paySupplier({ id: attemptId.current, supplierId, amount: amt, ...common });
     } catch (e) {
       res = { error: e };
@@ -115,7 +122,7 @@ export default function PaySupplierDialog({
       if (!here.current) { onLateFailure?.({ amount: amt, text: payOutcome(res.error, { line: true }).text }); return; }
       // Transport failure: may have saved, never "Not saved". Rejection: the
       // server's own reason, and nothing was written for this id.
-      if (res.paid !== undefined) seenPaid.current = res.paid;   // told now: the next press knows it
+      if (res.paid !== undefined) { seenPaid.current = res.paid; filledFor.current = res.paid; }   // told now: the next press knows it
       const o = payOutcome(res.error, { line: !!target });
       setUnconfirmed(o.unconfirmed);
       setMsg({ tone: o.tone, text: o.text });
@@ -161,7 +168,7 @@ export default function PaySupplierDialog({
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-tight text-[16px] font-semibold text-mute">{cur || '₹'}</span>
         <Input id="pay-amount" type="number" min="0" step="0.01" inputMode="decimal" autoFocus value={amount}
-          onChange={(e) => setAmount(e.target.value)} disabled={unconfirmed}
+          onChange={(e) => { setTyped(true); setAmount(e.target.value); }} disabled={unconfirmed}
           placeholder={target ? String(Math.round(lineDue)) : owed ? String(Math.round(owed.amount)) : ''}
           className="h-[46px] pl-8 font-tight text-[18px] font-semibold" />
       </div>

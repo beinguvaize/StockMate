@@ -556,17 +556,42 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
         expect(props(box()).value).toBe('300.00');
         expect(lines()).toEqual([ANSWER]);
       });
-      it('the same, with an amount typed: it stays as typed, and is paid without "it was … when you opened this"', async () => {
+      const STOP = /^Nothing was sent: ₹\S+ is paid here now\. It was ₹\S+ when you opened this\./;
+      const type = (v) => act(async () => props(box()).onChange({ target: { value: v } }));
+      it.each([['before', true], ['after', false]])('the same, with an amount typed %s the read lands: it stays as typed, and Pay is stopped once', async (_t, first) => {
         await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
-        S.oldList = null; await open(); await act(async () => props(box()).onChange({ target: { value: '50' } })); await wait(200);
-        expect(props(box()).value).toBe('50');
-        await press('Record payment'); await wait(100);
-        expect(money()).toBe(250); expect(said(/when you opened this/)).toEqual([]);
+        S.oldList = null; await open(); if (first) await type('50'); await wait(200); if (!first) await type('50');
+        expect(props(box()).value).toBe('50'); expect(document.body.textContent).toMatch(/₹300\.00/);
+        const sent = S.sent.length; await press('Record payment'); await wait(100);
+        expect([S.sent.length, money()]).toEqual([sent, 200]);
+        expect(said(STOP).map((n) => n.message)).toEqual([expect.stringMatching(/₹200\.00 is paid here now\. It was ₹0\.00 when/)]);
+        await pay('50'); await wait(100); expect(money()).toBe(250); expect(said(STOP)).toHaveLength(1);
       });
-      it('that read shows the bill paid in full: the dialog closes, the line stays', async () => {
+      it.each([['typed', '30'], ['as filled in', null]])('paid in another tab after that read landed, the amount %s: stopped', async (_t, typed) => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.oldList = null; await open(); if (typed) await type(typed); await wait(200);
+        S.bills[0].paid_amount += 30; await tick(); await wait(200); expect(props(box()).value).toBe(typed || '300.00');
+        const sent = S.sent.length; await press('Record payment'); await wait(100);
+        expect(S.sent).toHaveLength(sent); expect(said(STOP)).toHaveLength(1);
+      });
+      const bulk = async () => { S.bills[1].supplier_id = 'sup'; S.bills[1].supplier_name = 'Supplier'; await act(async () => S.register.onBulkPay([bill('B1'), bill('B2')])); await wait(20); };
+      it.each([['changed', 200], ['paid in full', 500]])('several bills, one of them %s by then, an amount typed: stopped before the first one', async (_w, paid) => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); S.bills[0].paid_amount = paid; await to('/purchases'); await wait(200);
+        S.oldList = null; await bulk(); await type('350'); await wait(200); expect(props(box()).value).toBe('350');
+        const sent = S.sent.length; await press('Record payment'); await wait(100);
+        expect(S.sent).toHaveLength(sent); expect(said(STOP)).toHaveLength(1);
+      });
+      it('several bills, the amount as filled in: it follows, and is paid', async () => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.oldList = null; await bulk(); await wait(200);
+        const due = bill('B1').due + bill('B2').due; expect(props(box()).value).toBe(due.toFixed(2));
+        await press('Record payment'); await wait(100);
+        expect(money()).toBe(200 + due); expect(said(STOP)).toEqual([]);
+      });
+      it('that read shows the bill paid in full: the dialog closes and says why, the line stays', async () => {
         await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
         S.oldList = null; S.bills[0].paid_amount = 500; await open(); await wait(200);
-        expect(box()).toBeFalsy(); expect(lines()).toEqual([ANSWER]);
+        expect(box()).toBeFalsy(); expect(S.screen.map((n) => n.message)).toEqual(expect.arrayContaining([ANSWER, 'Bill N-7 is paid in full now.']));
       });
       it('that read brings nothing new: the dialog, its amount and the line stay', async () => {
         await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);

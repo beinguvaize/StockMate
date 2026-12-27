@@ -739,6 +739,11 @@ const SupplierLedger = () => {
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
         cur={cur} paySupplier={payThem} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : () => recheck(supplier.id)}
+        onSettled={() => {
+          setPayOpen(false); setPayTarget(null);
+          const whole = !payTargetBill || payTargetBill.due <= 0.005;
+          addNotification(`${whole ? 'Bill' : 'This line of bill'} ${billRef(payTargetBill || payTarget)} is paid in full now.`, 'info');
+        }}
         hold={payLine && isHeld([payLine])
           ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
           : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
