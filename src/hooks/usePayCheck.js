@@ -128,7 +128,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
         if (!there) throw new Error('a payment could not be looked up');
         const known = there.amount || there.deleted || there.used;
         if (known && before?.has(n.line)) seen += 1;
-        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' ? null : 'missing' });
+        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' || isOldNote(n) ? null : 'missing' });   // old: it does not arrive any more
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
@@ -204,7 +204,8 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const said = await checkPaid(before, orAsk);
     if (visit.current !== here || !still()) return 'gone';
     if (said === 'failed' && orAsk) {
-      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
+      const again = slices.filter(unansweredTwin);   // these go under the earlier one's id (sendLine)
+      return window.confirm(`An earlier payment of ${sumOf(open)} ${onBills(open)} had no clear answer, and the server cannot be asked about it now. Look at the bill's payments first: if it is there, do not pay it again. ${again.length ? `The payment of ${sumOf(again)} now counts as that same payment: if that one is recorded, this one is not recorded as well. ` : ''}Pay ${formatCurrency(amount)} now all the same?`) ? 'go' : 'no';
     }
     if (said !== 'same') return 'stop';
     const left = lostOn(lines);
@@ -226,7 +227,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const ids = state === 'failed' ? behind : check.ids;
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
     if (state === 'failed') {
-      const words = `could not be read again after its last payment, so it cannot be paid yet. Open "${payName}" on it and press "Reload and check".`;
+      const words = `could not be read again after its last payment, so it cannot be paid yet. ${payName ? `Open "${payName}" on it and press "Reload and check".` : 'It is read again before the next payment.'}`;
       for (const b of mine) say(b.id, `Bill ${billName(b)} ${words}`, 'error');
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;

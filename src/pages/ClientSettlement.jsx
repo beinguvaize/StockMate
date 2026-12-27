@@ -464,7 +464,7 @@ const ClientSettlement = () => {
   // Delete client (W6): blocked while money is owed either way. The server
   // refuses it too (20270135), so an old screen or another device cannot.
   const clientDeleted = async (c) => {
-    const res = await deleteClient(c.id);
+    const res = await said(() => `Delete client ${c.name}`, deleteClient)(c.id);
     if (res && res.success === false) {
       const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
@@ -472,7 +472,7 @@ const ClientSettlement = () => {
     addNotification(res?.queued
       ? `${c.name} is taken off the Clients list on this computer. The server checks it at the next sync.`
       : `${c.name} was taken off the Clients list.`, 'success');
-    navigate('/clients');
+    if (here.current) navigate('/clients');
     return null;
   };
 
