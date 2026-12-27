@@ -8,7 +8,7 @@ import {
 import {
   TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, STATE_LABEL,
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
-  MARKABLE_STATUSES,
+  MARKABLE_STATUSES, NOT_SENT, canBePaid,
 } from '../lib/register';
 import { Figure } from '../../../components/ui/FigureStrip';
 import { dialogOpen, pageCovered } from '../../../hooks/useCoversPage';
@@ -83,13 +83,14 @@ const MenuItem = ({ icon: Icon, children, hint, onSelect, danger, disabled, role
 function rowActions(b, h) {
   const one = b.lines.length === 1 ? b.lines[0] : null;
   return [
-    b.due >= 0.5 && b.state !== 'cancelled' && { key: 'p', label: 'Record payment', icon: Banknote, run: () => h.onPay?.(b) },
+    canBePaid(b) && { key: 'p', label: 'Record payment', icon: Banknote, run: () => h.onPay?.(b) },
     { key: 'v', label: 'Open bill', icon: FileText, run: () => h.onOpenBill?.(b) },
     b.paid > 0.005 && { key: null, label: 'Payments', icon: Receipt, run: () => h.onPayments?.(b) },
     one && { key: 'h', label: 'Price history', icon: LineChart, run: () => h.onHistory?.(one) },
     one && { key: 'd', label: 'Duplicate', icon: Copy, run: () => h.onDuplicate?.(one) },
     one && { key: 'r', label: 'Return', icon: RotateCcw, run: () => h.onReturn?.(one) },
-    { key: 'e', label: 'Edit bill', icon: Pencil, run: () => h.onEdit?.(b) },
+    // Edit bill can take a payment too.
+    !b.notSent && { key: 'e', label: 'Edit bill', icon: Pencil, run: () => h.onEdit?.(b) },
     // The whole bill, on the server (delete_purchase); a page without the
     // bill-level handler keeps the old one-line delete.
     h.onDeleteBill
@@ -182,7 +183,7 @@ export default function BillRegister({
 
   // Selection only ever holds rows on screen.
   const shownIds = useMemo(() => new Set(shown.map((b) => b.id)), [shown]);
-  const selected = useMemo(() => shown.filter((b) => sel.has(b.id)), [shown, sel]);
+  const selected = useMemo(() => shown.filter((b) => sel.has(b.id) && !b.notSent), [shown, sel]);
 
   /**
    * Change what is shown. If that hides any selected bill, the selection is
@@ -264,12 +265,13 @@ export default function BillRegister({
     const move = (d) => { const rs = rowsOnScreen(); const i = rs.indexOf(row); rs[Math.max(0, Math.min(rs.length - 1, i + d))]?.focus(); };
     if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); return; }
     if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); return; }
-    if (k === 'x' || k === ' ') { e.preventDefault(); toggle(setSel, b.id); return; }
+    if (k === 'x' || k === ' ') { e.preventDefault(); if (b.notSent) setToast({ text: NOT_SENT }); else toggle(setSel, b.id); return; }
     if (k === 'Enter' || k === 'ArrowRight') { e.preventDefault(); setOpen((s) => new Set(s).add(b.id)); return; }
     if (k === 'ArrowLeft') { e.preventDefault(); setOpen((s) => { const n = new Set(s); n.delete(b.id); return n; }); return; }
     if (k === '.') { e.preventDefault(); const btn = row.querySelector('.morebtn'); setMenu({ kind: 'row', anchor: btn, bill: b }); return; }
     const act = rowActions(b, handlers).find((a) => a.key && (a.key === k || a.key === k.toLowerCase() || (a.key === 'Delete' && k === 'Backspace')));
     if (act) { e.preventDefault(); act.run(); }
+    else if (b.notSent && /^[pe]$/i.test(k)) setToast({ text: NOT_SENT });
   };
   useEffect(() => {
     const k = (e) => {
@@ -437,7 +439,7 @@ export default function BillRegister({
         range={range} q={q} hasFilters={q || sups.length || terms.length}
         onClear={() => changeView(() => { setQ(''); setSups([]); setTerms([]); })}
         filteredDue={stats.due.due}
-        drawnIds={drawn.map((b) => b.id)}
+        drawnIds={drawn.filter((b) => !b.notSent).map((b) => b.id)}
       />
 
       <div className="foot-note">
@@ -521,6 +523,7 @@ export default function BillRegister({
                 onSelect={() => { chosen(); a.run(); }}>{a.label}</MenuItem>
             </React.Fragment>
           ))}
+          {menu.bill.notSent && <div className="ft">{NOT_SENT}</div>}
           {handlers.onSetStatus && (
             <>
               <div className="sep" />
@@ -641,7 +644,7 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
         // hidden and this is the only way to reach a bill's lines.
         onClick={(e) => { if (!e.target.closest('button, input, a, label')) onToggleOpen(); }}
         aria-label={`${ref}, ${b.supplier_name || ''}, ${money(b.total)}`}>
-        <div className="cb" role="cell"><input type="checkbox" checked={isSel} onChange={onToggleSel} aria-label={`Select bill ${ref}`} /></div>
+        <div className="cb" role="cell"><input type="checkbox" checked={isSel} onChange={onToggleSel} disabled={b.notSent} title={b.notSent ? NOT_SENT : undefined} aria-label={`Select bill ${ref}`} /></div>
         <div className="chev" role="cell">
           <button className="chevbtn" type="button" onClick={onToggleOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${b.lines.length} line${b.lines.length > 1 ? 's' : ''} of ${ref}`}>
             <ChevronRight size={14} />
@@ -722,7 +725,8 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
               <span>{pv}<CopyButton value={ref} label={`Copy ${ref}`} size={12} className="ml-1 align-middle" /></span>
             </div>
             <div className="go">
-              {b.due >= 0.5 && b.state !== 'cancelled' && <button className="linkbtn" type="button" onClick={() => handlers.onPay?.(b)}>Record payment</button>}
+              {b.notSent && <span className="muted">{NOT_SENT}</span>}
+              {canBePaid(b) && <button className="linkbtn" type="button" onClick={() => handlers.onPay?.(b)}>Record payment</button>}
               <button className="linkbtn" type="button" onClick={() => handlers.onOpenBill?.(b)}>Open bill</button>
             </div>
           </div>
@@ -821,7 +825,7 @@ function Register({
           <section key={band.key} role="rowgroup">
             {view.group !== 'none' && <Band band={band} group={view.group} isOpenTab={isOpenTab} />}
             {band.bills.map((b) => (
-              <BillRow key={b.id} b={b} group={view.group} isOpen={open.has(b.id)} isSel={sel.has(b.id) && shownIds.has(b.id)}
+              <BillRow key={b.id} b={b} group={view.group} isOpen={open.has(b.id)} isSel={sel.has(b.id) && shownIds.has(b.id) && !b.notSent}
                 onToggleOpen={() => toggle(setOpen, b.id)} onToggleSel={() => toggle(setSel, b.id)}
                 productById={productById} voucherNoOf={voucherNoOf} handlers={handlers} menu={menu} setMenu={setMenu} />
             ))}
@@ -847,7 +851,7 @@ function Register({
             {/* On a phone the bar shows what Record payment would pay. */}
             <span className="mob tot">{selSum.due >= 0.5 ? `${rupee(selSum.due)} due` : rupee(selSum.total)}</span>
             <span className="div" /><span className="note">{why}</span><span className="sp" />
-            <button type="button" className="primary" disabled={!onePay} title={why} onClick={() => onBulkPay?.(selected.filter((b) => b.due >= 0.5 && b.state !== 'cancelled'))}>
+            <button type="button" className="primary" disabled={!onePay} title={why} onClick={() => onBulkPay?.(selected.filter(canBePaid))}>
               <Banknote size={15} /><span className="pay-long">Record payment</span><span className="pay-short">Pay</span>
             </button>
             <button type="button" onClick={onBulkExport} aria-label="Export selected"><Download size={15} /><span className="hide-sm">Export</span></button>

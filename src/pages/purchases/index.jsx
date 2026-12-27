@@ -14,7 +14,7 @@ import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
-import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
+import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus, markUnsent, NOT_SENT } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
 import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
@@ -55,7 +55,7 @@ const PurchasesPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification, removeNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId, { withWaiting: true });
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -166,14 +166,14 @@ const PurchasesPage = () => {
   const today = todayISOInAppTZ();
   const allBills = useMemo(() => groupPurchasesIntoBills(purchases || []), [purchases]);
   const deltas = useMemo(() => lineDeltas(purchases || []), [purchases]);
-  const registerBills = useMemo(() => decorateBills(allBills, {
+  const registerBills = useMemo(() => markUnsent(decorateBills(allBills, {
     suppliers: suppliers || [],
     payments: supplierPayments || [],
     deltas,
     productById,
     homeStateCode: String(businessProfile?.gst_no || '').slice(0, 2),
     today,
-  }), [allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today]);
+  }), unsent), [allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today, unsent]);
 
   // Professional, self-contained printable purchase voucher (own CSS — the
   // print window has none of the app's styles).
@@ -207,9 +207,10 @@ const PurchasesPage = () => {
   // bar. The money is spread oldest bill first, and within a bill oldest line
   // first, never past what a line owes; each slice is recorded against its own
   // purchase row by settle_purchase_payment, so balances move on the server.
+  // One that is still in this computer's queue is never among them (lib/register markUnsent).
   const openPay = (bills) => {
     if (paySent.current) return;
-    const list = [...bills].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const list = bills.filter((b) => !b.notSent).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (!list.length) return;
     const total = list.reduce((s2, b) => s2 + b.total, 0);
     const paid = list.reduce((s2, b) => s2 + b.paid, 0);
@@ -656,10 +657,13 @@ const PurchasesPage = () => {
     if (location.state?.editBillId) navigate(location.pathname, { replace: true, state: null });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
   }, []);
+  // Edit bill can take a payment too, and the server does not have a bill that waits here.
+  const openEdit = (b) => { if (b.notSent) addNotification(NOT_SENT, 'info'); else setEditBillTarget(b); };
   useEffect(() => {
     if (!pendingEditBill) return;
     const b = registerBills.find(x => x.id === pendingEditBill || x.lines.some(l => l.id === pendingEditBill));
-    if (b) { setPendingEditBill(null); setEditBillTarget(b); }
+    if (b) { setPendingEditBill(null); openEdit(b); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- openEdit is new on every render
   }, [pendingEditBill, registerBills]);
   const editPaid = useRef(null);   // { bill, paid } or { bill, look }: what the person was told about what is paid on it
   const closeEdit = () => {
@@ -1023,7 +1027,7 @@ const PurchasesPage = () => {
           billKeys={reminder.billKeys}
           productById={productById}
           onClose={closeReminder}
-          onEdit={(b) => { if (!payTarget) setEditBillTarget(b); }}
+          onEdit={(b) => { if (!payTarget) openEdit(b); }}
           onOpenBill={(b) => { if (!payTarget) setDetailId(b.id); }}
         />
       )}
@@ -1042,7 +1046,7 @@ const PurchasesPage = () => {
           paying={!!payTarget}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={openEdit}
           onHistory={lineHandlers.onHistory}
           onDuplicate={lineHandlers.onDuplicate}
           onReturn={lineHandlers.onReturn}
@@ -1109,7 +1113,7 @@ const PurchasesPage = () => {
         onClose={() => setDetailId(null)}
         onPrint={(b) => printVoucher(b)}
         {...(payTarget ? NOT_WHILE_PAYING : {
-          onPay: (b) => openPay([b]), onPayments: (b) => setPaymentsTarget(b), onEdit: (b) => setEditBillTarget(b), ...lineHandlers,
+          onPay: (b) => openPay([b]), onPayments: (b) => setPaymentsTarget(b), onEdit: openEdit, ...lineHandlers,
         })}
       />
 
