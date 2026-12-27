@@ -196,8 +196,20 @@ impl OfflineClock {
         // Moving the clock back never adds days: count from the latest time seen.
         let seen = now.max(self.high_water_unix);
         let Some(contact) = self.last_sync_unix else { return (seen - self.install_unix).max(0) };
-        let put_right = self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now));
-        (seen - contact + if put_right { 0 } else { self.server_offset_secs }).max(0)
+        (seen - contact + if self.is_put_right(contact, now) { 0 } else { self.server_offset_secs }).max(0)
+    }
+
+    /// How far this PC's clock was ahead of the server's at the last contact (below zero: behind). 0: not known,
+    /// or put right since.
+    pub fn secs_ahead(&self, now: i64) -> i64 {
+        match self.last_sync_unix {
+            Some(contact) if !self.is_put_right(contact, now) => -self.server_offset_secs,
+            _ => 0,
+        }
+    }
+
+    fn is_put_right(&self, contact: i64, now: i64) -> bool {
+        self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now))
     }
 }
 
