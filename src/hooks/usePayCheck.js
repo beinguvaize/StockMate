@@ -3,7 +3,7 @@ import { useLater } from './useLater';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { newSupplierPaymentId, paidOf } from '../lib/bills';
-import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noticeOf, notesOf, onNote } from '../lib/billPaymentNotes';
+import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noticeOf, notesOf, onNote, wasRead } from '../lib/billPaymentNotes';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../lib/paymentOnTheWay';
 import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 import { paymentThere } from '../lib/supplierPaymentLookup';
@@ -259,7 +259,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
       return;
     }
     settleNotes(check.notes);
-    for (const id of ids) wait.current.delete(id);
+    for (const id of ids) { wait.current.delete(id); wasRead(tenantId, id); }
     setCheck(null);
     onRead(ids);
     for (const b of mine) {

@@ -21,7 +21,7 @@ vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => 
 }) }) } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: {} }) }));
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' }, hasPermission: () => true }) }));
-vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.told.push(t) }) }));
+vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (t) => server.told.push(t), removeNotification: (n) => server.gone.push(server.told[n - 1]) }) }));
 vi.mock('../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => null }));
 const INWARD = { data: null, loading: false, refetch() {} };
 vi.mock('../../components/reports/useGstr3bOutward', () => ({ useGstr3bInward: () => INWARD }));
@@ -74,7 +74,7 @@ const due = (no) => bill(no).due;
 const READ = /Read again from the server/;
 
 beforeEach(async () => {
-  Object.assign(server, { paid: { L1: 0, L2: 0 }, payments: new Map(), pays: [], edits: 0, lost: 'L1', twice: false, found: false, down: false, stale: false, refused: false, told: [], register: null, entry: null, edit: null, wait: null });
+  Object.assign(server, { paid: { L1: 0, L2: 0 }, payments: new Map(), pays: [], edits: 0, lost: 'L1', twice: false, found: false, down: false, stale: false, refused: false, told: [], gone: [], register: null, entry: null, edit: null, wait: null });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.stubGlobal('alert', vi.fn());
@@ -228,6 +228,15 @@ describe('"Paid now" of a bill saved in parts', () => {
     await leave();
     expect(due('B1')).toBe(350);
     expect(server.told.at(-1)).toMatch(/150\.00 is paid on bill B1/);
+  });
+
+  it('the answer is lost: "being read again now" goes once the bill is read, not before', async () => {
+    const WAIT = /being read again now/;
+    await enter(); server.down = true; await save();
+    expect(server.told.filter((t) => WAIT.test(t))).toHaveLength(1);
+    expect(server.gone.filter((t) => WAIT.test(t))).toEqual([]);
+    server.down = false; await save();
+    expect(server.gone.filter((t) => WAIT.test(t))).toHaveLength(1);
   });
 
   it('found, but the list cannot be read again: the bill cannot be paid', async () => {
