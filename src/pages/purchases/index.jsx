@@ -244,7 +244,7 @@ const PurchasesPage = () => {
   // being read again: they go once it is read, or that payment is settled.
   const sayPayFailed = (f, line, sentAs) => {
     const shown = addNotification(f.text, 'error', 0);
-    if (f.maySaved && sentAs) noticeOf(currentTenantId, { about: beingRead(line), ids: [sentAs], takeAway: () => removeNotification(shown) });
+    if (f.maySaved && sentAs) noticeOf(currentTenantId, { about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
   };
   const payHeld = !!payTarget && isHeld(payTarget.lines);
   // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.

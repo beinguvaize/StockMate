@@ -114,7 +114,7 @@ const show = async (ledger = false) => {
   const { createRoot } = await import('react-dom/client');
   const { MemoryRouter, Routes, Route, useNavigate } = await import('react-router-dom');
   const { NotificationProvider, useNotifications } = await import('../../context/NotificationContext');
-  const { default: Page } = ledger ? await import('../SupplierLedger.jsx') : await import('./index.jsx');
+  const { default: Page } = await import('./index.jsx'); const { default: Ledger } = await import('../SupplierLedger.jsx');
   const Notices = () => {
     const { notifications } = useNotifications();
     S.go = useNavigate();
@@ -122,7 +122,7 @@ const show = async (ledger = false) => {
     return null;
   };
   root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/away" element={null} /><Route path="/ledger/:id" element={<Page />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
+  await act(async () => { root.render(<MemoryRouter initialEntries={[ledger ? '/ledger/sup' : '/purchases']}><NotificationProvider><Notices /><Routes><Route path="/away" element={null} /><Route path="/ledger/:id" element={<Ledger />} /><Route path="*" element={<Page />} /></Routes></NotificationProvider></MemoryRouter>); });
   await wait(100);
 };
 
@@ -451,6 +451,68 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(box()).toBeTruthy();
     expect(S.said).toEqual([]);
     expect(notes()).toHaveLength(1);
+  });
+
+  describe('"could not be read again, so it cannot be paid yet"', () => {
+    const to = (path) => act(async () => S.go(path));
+    beforeEach(async () => {
+      S.fault = 'late'; S.down = true;
+      await pay('200'); await wait(100);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      S.fault = null;
+    });
+
+    it('goes once the bill is read after leaving and coming back', async () => {
+      await to('/away'); await wait(); S.down = false;
+      await to('/purchases'); await wait(200);
+      expect(onScreen(FAILED)).toEqual([]);
+      expect(onScreen(READ)).toHaveLength(1);
+    });
+
+    it('stays, once, while it still cannot be read', async () => {
+      await to('/away'); await wait();
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await to('/purchases'); await wait(200);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await open(); expect(held()).toBeTruthy();
+    });
+
+    it('on any page: goes when another tab has settled the payment', async () => {
+      await to('/away'); await wait();
+      const [key] = notes()[0]; window.localStorage.removeItem(key);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue: null }); });
+      expect(onScreen(FAILED)).toEqual([]);
+    });
+
+    it('on any page: goes when another tab has read the bill and the payment is not there', async () => {
+      await to('/away'); await wait();
+      const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); });
+      expect(onScreen(FAILED)).toEqual([]);
+    });
+
+    it('with the page open: another tab has read the bill, so it is read here too and can be paid', async () => {
+      S.down = false;
+      const [key, note] = notes()[0]; const newValue = JSON.stringify({ ...note, state: 'missing' }); window.localStorage.setItem(key, newValue);
+      await act(async () => { window.dispatchEvent({ type: 'storage', key, newValue }); }); await wait(200);
+      expect(onScreen(FAILED)).toEqual([]);
+      expect(onScreen(READ)).toHaveLength(1);
+      await open(); expect(box()).toBeTruthy();
+    });
+
+    it('with the page open and still no connection: another tab settling another bill changes nothing', async () => {
+      await tell(null); await wait(150);
+      expect(onScreen(FAILED)).toHaveLength(1);
+      await open(); expect(held()).toBeTruthy();
+    });
+  });
+
+  it('a bill that could not be read on Purchases and is read on the supplier ledger: the notice goes', async () => {
+    S.fault = 'late'; S.down = true;
+    await pay('200'); await wait(100);
+    S.fault = null; S.down = false;
+    await act(async () => S.go('/ledger/sup')); await wait(250);
+    expect(onScreen(FAILED)).toEqual([]);
   });
 
   it('older than a day while the server cannot be asked: no hold, the person decides', async () => {

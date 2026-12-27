@@ -3,7 +3,7 @@ import { useLater } from './useLater';
 import { mayHaveCommitted } from '../lib/serverReach';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { newSupplierPaymentId, paidOf } from '../lib/bills';
-import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noticeOf, notesOf, onNote, wasRead } from '../lib/billPaymentNotes';
+import { ANSWER_MS, dropNote, isOldNote, keepNote, markNote, mayBeAnswered, noLongerWaits, noticeOf, notesOf, onNote, wasRead } from '../lib/billPaymentNotes';
 import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymentsVersion } from '../lib/paymentOnTheWay';
 import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 import { paymentThere } from '../lib/supplierPaymentLookup';
@@ -152,7 +152,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     }
     if (now.no !== last.current) return 'replaced';
     const letGo = () => {
-      for (const id of before.keys()) wait.current.delete(id);
+      for (const id of before.keys()) { wait.current.delete(id); wasRead(tenantId, id); }
       return ids.filter((id) => wait.current.has(id));
     };
     if (!paid) {
@@ -254,8 +254,13 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
     if (state === 'failed') {
       const words = `could not be read again after its last payment, so it cannot be paid yet. ${payName ? `Open "${payName}" on it and press "Reload and check".` : 'It is read again before the next payment.'}`;
-      for (const b of mine) say(b.id, `Bill ${billName(b)} ${words}`, 'error');
-      if (!mine.length) say('', `The bill ${words}`, 'error');
+      // Until they are read, here or anywhere else.
+      const sayFailed = (key, lines, text) => {
+        const shown = say(key, text, 'error');
+        noticeOf(tenantId, { about: `failed:${key}`, lines, held: () => lines.some((id) => wait.current.has(id)), takeAway: () => unnotify?.(shown) });
+      };
+      for (const b of mine) sayFailed(b.id, b.lines.map((l) => l.id).filter((id) => ids.includes(id)), `Bill ${billName(b)} ${words}`);
+      if (!mine.length) sayFailed('', ids, `The bill ${words}`);
       return;
     }
     settleNotes(check.notes);
@@ -288,9 +293,17 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
 
   // Another tab settled a payment: the list here is older than the bill.
   const [heard, setHeard] = useState(0);
-  const again = useRef(refetch);
-  useEffect(() => { again.current = refetch; });
-  useEffect(() => onNote(tenantId, (note) => { if (note) setHeard((n) => n + 1); else again.current?.(); }), [tenantId]);
+  // One that could not be read here, and was read there: read here as well.
+  const again = useRef(null);
+  useEffect(() => {
+    again.current = (note) => {
+      if (state === 'failed' && (!note || (note.state === 'missing' && wait.current.has(note.line)))) checkPaid();
+      else if (!note) refetch?.();
+    };
+  });
+  useEffect(() => onNote(tenantId, (note) => { if (note) setHeard((n) => n + 1); again.current?.(note); }), [tenantId]);
+  // Said on a page that was left, and no payment holds it any more.
+  useEffect(() => { noLongerWaits(tenantId); }, [tenantId]);
 
   // Notes from before a reload, or from another tab: their bills are held and read, as after a payment here.
   useEffect(() => {
