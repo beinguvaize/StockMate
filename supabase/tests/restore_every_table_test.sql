@@ -9,15 +9,20 @@
 --
 --   1. FILL       a throwaway shop; at least one row in every shop table, all of
 --                 its columns filled where they can be, a second one with as
---                 little as the table takes, and one more for each value a
---                 CHECK lists. Triggers are off while the rows go in, so
---                 nothing derived (ledger, journal, stock) is there yet: a trigger
---                 that acts during the restore has something to add.
---                 A table nobody can make a row for fails the test: add its
---                 values to pg_temp.give.
+--                 little as the table takes, one more for each value a CHECK
+--                 lists, and a soft-deleted one where the table takes it.
+--                 Triggers are off while the rows go in, so nothing derived
+--                 (ledger, journal, stock) is there yet: a trigger that acts
+--                 during the restore has something to add. Every date and time
+--                 is some days back: now() stands still in a transaction, so a
+--                 trigger that stamps now() would otherwise leave no trace.
+--                 A table nobody can make a FULL row for fails the test: add its
+--                 values to pg_temp.give, or name it in v_excused with a reason.
 --   2. OVER       back up, restore over the same shop (its DELETE triggers run
 --                 too): every table as before, also e_invoice_irn, which a
---                 restore keeps.
+--                 restore keeps. One exception: invoice_counters.updated_at. A
+--                 restore keeps the counter row and its highest number, and that
+--                 write stamps it. The rest of the row is compared.
 --   3. EMPTY      the shop wiped, then restored from the same backup: every
 --                 restored table as before, none missing, none written twice.
 --   4. UNDO       that restore undone: every restored table empty again, but for
@@ -27,6 +32,13 @@
 --                 (logins, audit log, ...) must not change either.
 --   5. PROOF      steps 2 to 4 again with a faulty trigger, once for each fault
 --                 below. Each one names the guard and ignores it; each must fail.
+--   A deferred trigger runs before each comparison, not only at a commit that
+--   never comes.
+--
+-- NOT SEEN by this test: what a trigger writes to a table without a tenant_id,
+-- to the shop's own row in tenants, to another shop's rows, or takes from a
+-- sequence; and a fault that needs a third row, a large amount, or a
+-- soft-deleted row in a table that refused one (the fill says how many took it).
 --
 -- Leaves NOTHING behind: one transaction, always rolled back. It takes a lock on
 -- the shop tables while it runs (triggers off and on): DEV or a local copy only,
@@ -56,7 +68,9 @@ CREATE FUNCTION pg_temp.give(p_table text, p_t uuid) RETURNS jsonb LANGUAGE sql 
         "movement_log":         {"product_id": "{products}"},
         "products":             {"product_type": "SERVICE", "stock": 7, "tax_rate": 5, "taxRate": 18},
         "sale_items":           {"product_id": "{products}"},
-        "sales":                {"shopId": "{clients}", "paidAmount": 5, "totalAmount": 9}
+        "sales":                {"shopId": "{clients}", "paidAmount": 5, "totalAmount": 9, "bill_no": "RT-1"},
+        "till_stock_shortfalls": {"qty_sold": 2, "qty_on_hand": 1, "qty_short": 1},
+        "tills":                {"bill_prefix": "T1-"}
       }$j$, '\{(\w+)\}', 'RT-\1-' || left(p_t::text, 8), 'g')::jsonb -> p_table) AS e(k, v)
      WHERE k IN (SELECT attname FROM pg_attribute WHERE attrelid = ('public.' || quote_ident(p_table))::regclass AND attnum > 0 AND NOT attisdropped)
   ), '{}'::jsonb)
@@ -90,7 +104,7 @@ BEGIN
      ORDER BY a.attnum
   LOOP
     IF c.col = 'tenant_id' THEN v_row := v_row || jsonb_build_object(c.col, p_t); CONTINUE; END IF;
-    CONTINUE WHEN NOT p_full AND (NOT c.must OR c.has_default) AND c.col <> 'id';
+    CONTINUE WHEN NOT p_full AND (NOT c.must OR c.has_default) AND c.col <> 'id' AND NOT (c.has_default AND c.cat = 'D');
     -- a live row: not deleted, voided, cancelled or taken back
     CONTINUE WHEN NOT c.must AND c.col ~* '(delete|void|cancel|revers|revok|archiv|undone|replaced)';
 
@@ -130,9 +144,9 @@ BEGIN
         WHEN c.typ = 'uuid' THEN md5(p_t::text || p_table || c.col)::uuid::text
         WHEN c.cat = 'N' THEN '1'
         WHEN c.cat = 'B' AND NOT c.has_default THEN 'false'
-        WHEN c.cat = 'D' AND NOT c.has_default THEN CASE WHEN c.typ LIKE 'time %' THEN '10:00' ELSE now()::text END
+        WHEN c.cat = 'D' THEN CASE WHEN c.typ LIKE 'time %' THEN '10:00' ELSE (now() - interval '5 days')::text END
         WHEN c.cat = 'S' AND c.col = 'id' THEN 'RT-' || p_table || '-' || left(p_t::text, 8)
-        WHEN c.cat = 'S' AND c.col ~* 'date$|_at$|_on$' THEN to_char(current_date, 'YYYY-MM-DD')
+        WHEN c.cat = 'S' AND c.col ~* 'date$|_at$|_on$' THEN to_char(current_date - 5, 'YYYY-MM-DD')
         WHEN c.cat = 'S' AND c.col ~* 'payment_(type|method|mode)$|paymentMethod' THEN 'CASH'
         WHEN c.cat = 'S' AND NOT c.has_default THEN 'RT ' || c.col
       END;
@@ -159,10 +173,22 @@ CREATE FUNCTION pg_temp.other_id(p_row jsonb, p_mark text) RETURNS jsonb LANGUAG
               ELSE jsonb_build_object('id', (p_row ->> 'id') || '-' || p_mark) END
 $f$;
 
+-- What was put off to the end of the transaction runs now, and is put off again afterwards. By name: with ALL
+-- DEFERRED the foreign keys that a restore has to satisfy at once (deferrable, but not deferred) would wait too.
+CREATE FUNCTION pg_temp.settle() RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE v_late text;
+BEGIN
+  SET CONSTRAINTS ALL IMMEDIATE;
+  SELECT string_agg(DISTINCT format('public.%I', conname), ', ') INTO v_late
+    FROM pg_constraint WHERE condeferred AND connamespace = 'public'::regnamespace;
+  IF v_late IS NOT NULL THEN EXECUTE 'SET CONSTRAINTS ' || v_late || ' DEFERRED'; END IF;
+END $f$;
+
 CREATE FUNCTION pg_temp.fill(p_t uuid) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE
   r record; c record; v text; v_row jsonb; v_first text; v_bare int := 0;
-  v_more int := 0; v_least text[] := '{}'; v_bad text[] := '{}'; v_n int := 0;
+  v_more int := 0; v_least text[] := '{}'; v_bad text[] := '{}'; v_n int := 0; v_gone int := 0;
+  v_excused jsonb := '{}';   -- {"table": "why a full row cannot be made"}
 BEGIN
   INSERT INTO _off
   SELECT cl.relname, t.tgname, t.tgenabled FROM pg_trigger t JOIN pg_class cl ON cl.oid = t.tgrelid
@@ -180,7 +206,7 @@ BEGIN
       BEGIN
         v_row := pg_temp.make_row(r.tbl, p_t, false);
         PERFORM pg_temp.put_row(r.tbl, v_row);
-        v_least := v_least || format('%s (%s)', r.tbl, v_first);
+        IF NOT v_excused ? r.tbl THEN v_least := v_least || format('%s (%s)', r.tbl, v_first); END IF;
       EXCEPTION WHEN OTHERS THEN
         v_bad := v_bad || format('%s (%s)', r.tbl, SQLERRM);
         CONTINUE;
@@ -195,6 +221,14 @@ BEGIN
       END IF;
     EXCEPTION WHEN OTHERS THEN NULL;   -- one row for each shop, or a rule between its columns
     END;
+    -- one that was deleted: still a row of the backup
+    IF v_row ? 'id' AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = ('public.' || quote_ident(r.tbl))::regclass AND attname = 'deleted_at' AND NOT attisdropped) THEN
+      BEGIN
+        PERFORM pg_temp.put_row(r.tbl, v_row || jsonb_build_object('deleted_at', now() - interval '4 days') || pg_temp.other_id(v_row, 'gone'));
+        v_gone := v_gone + 1;
+      EXCEPTION WHEN OTHERS THEN NULL;   -- a unique key the live row holds
+      END;
+    END IF;
     -- one more for each other value a CHECK lists; one that another rule refuses is left out
     FOR c IN SELECT k AS col FROM jsonb_object_keys(v_row) k WHERE cardinality(pg_temp.listed(r.tbl, k)) > 1 LOOP
       FOREACH v IN ARRAY pg_temp.listed(r.tbl, c.col) LOOP
@@ -208,40 +242,45 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  SET CONSTRAINTS ALL IMMEDIATE;   -- nothing pending when the triggers come back on
+  PERFORM pg_temp.settle();   -- nothing pending when the triggers come back on
   FOR r IN SELECT * FROM _off LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE %s TRIGGER %I', r.tbl,
                    CASE r.how WHEN 'A' THEN 'ALWAYS' WHEN 'R' THEN 'REPLICA' ELSE '' END, r.trg);
   END LOOP;
-  IF cardinality(v_bad) > 0 THEN
-    RAISE EXCEPTION 'no row could be made for: %. Add the values they ask for to pg_temp.give', array_to_string(v_bad, '; ');
+  IF cardinality(v_bad) + cardinality(v_least) > 0 THEN
+    RAISE EXCEPTION 'no row could be made for: %. No full row in: %. Add the values they ask for to pg_temp.give',
+      COALESCE(NULLIF(array_to_string(v_bad, '; '), ''), 'none'), COALESCE(NULLIF(array_to_string(v_least, '; '), ''), 'none');
   END IF;
-  RETURN format('%s tables, each with a row; %s of them also with a bare one, %s more rows for listed values; no full row in: %s',
-                v_n, v_bare, v_more, COALESCE(NULLIF(array_to_string(v_least, '; '), ''), 'none'));
+  RETURN format('%s tables, each with a full row%s; %s of them also with a bare one, %s with a deleted one, %s more rows for listed values',
+                v_n, CASE WHEN v_excused <> '{}' THEN ' but for ' || v_excused::text ELSE '' END, v_bare, v_gone, v_more);
 END $f$;
 
 -- kind: RESTORE and PRESERVE as shop_backup_tables() says; OTHER = has a tenant_id, not in a backup
--- (the tables with a leading _ too: deletions for the phones to fetch, for one).
+-- (the tables with a leading _ too: deletions for the phones to fetch, for one). STAMP = invoice_counters
+-- once more without its updated_at, for the one comparison where that may move.
 CREATE FUNCTION pg_temp.take(p_tag text, p_t uuid) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE r record;
 BEGIN
+  PERFORM pg_temp.settle();
   DELETE FROM _fp WHERE tag = p_tag;
   FOR r IN
     SELECT table_name AS tbl, mode AS kind FROM public.shop_backup_tables()
+    UNION ALL
+    SELECT table_name, 'STAMP' FROM public.shop_backup_tables() WHERE table_name = 'invoice_counters'
     UNION ALL
     SELECT cl.relname, 'OTHER' FROM pg_class cl JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
      WHERE cl.relkind = 'r' AND cl.relnamespace = 'public'::regnamespace AND cl.relname NOT LIKE 'restore\_%'
        AND cl.relname NOT IN (SELECT table_name FROM public.shop_backup_tables())
   LOOP
-    EXECUTE format('INSERT INTO _fp SELECT $1, $2, $3, count(*), md5(COALESCE(string_agg(to_jsonb(x)::text, ''|'' ORDER BY to_jsonb(x)::text), ''''))
-                      FROM public.%I x WHERE tenant_id::text = $4', r.tbl) USING p_tag, r.tbl, r.kind, p_t::text;
+    EXECUTE format('INSERT INTO _fp SELECT $1, $2, $3, count(*), md5(COALESCE(string_agg(j::text, ''|'' ORDER BY j::text), ''''))
+                      FROM (SELECT to_jsonb(y) %s AS j FROM public.%I y WHERE tenant_id::text = $4) x', CASE r.kind WHEN 'STAMP' THEN '- ''updated_at''' ELSE '' END, r.tbl) USING p_tag, r.tbl, r.kind, p_t::text;
   END LOOP;
 END $f$;
 
 -- Tables that differ between two fingerprints, with their row counts; NULL when none does.
 CREATE FUNCTION pg_temp.differ(p_a text, p_b text, p_kinds text[]) RETURNS text LANGUAGE sql AS $f$
   SELECT string_agg(format('%s (%s rows, was %s)', a.tbl, b.rows, a.rows), ', ' ORDER BY a.tbl)
-    FROM _fp a JOIN _fp b USING (tbl) WHERE a.tag = p_a AND b.tag = p_b AND a.kind = ANY (p_kinds) AND a.md5 <> b.md5
+    FROM _fp a JOIN _fp b USING (tbl, kind) WHERE a.tag = p_a AND b.tag = p_b AND a.kind = ANY (p_kinds) AND a.md5 <> b.md5
 $f$;
 
 CREATE FUNCTION pg_temp.back_up(p_t uuid) RETURNS uuid LANGUAGE plpgsql AS $f$
@@ -270,8 +309,11 @@ BEGIN
     v_over := pg_temp.back_up(p_t);
     PERFORM public.restore_apply(v_over);
     PERFORM pg_temp.take('B', p_t);
-    v_bad := pg_temp.differ('A', 'B', ARRAY['RESTORE', 'PRESERVE', 'OTHER']);
+    UPDATE _fp SET tag = 'B, stamped' WHERE tag = 'B' AND tbl = 'invoice_counters' AND kind <> 'STAMP';   -- see 2. OVER
+    v_bad := pg_temp.differ('A', 'B', ARRAY['RESTORE', 'PRESERVE', 'STAMP', 'OTHER']);
     IF v_bad IS NOT NULL THEN RAISE EXCEPTION 'restored over the shop, not as it was: %', v_bad; END IF;
+    DELETE FROM _fp WHERE tag = 'A' AND tbl = 'invoice_counters' AND kind <> 'STAMP';   -- from here on the stamped row is
+    UPDATE _fp SET tag = 'A' WHERE tag = 'B, stamped';                                  -- "as it was", its time included
 
     v_empty := pg_temp.back_up(p_t);
     -- app.restoring is on until the transaction ends (restore_apply set it): the wipe is a restore's own
@@ -325,7 +367,7 @@ BEGIN
   IF v_msg IS NOT NULL THEN RAISE EXCEPTION 'restore_every_table: %', v_msg; END IF;
   INSERT INTO _results (check_name, outcome)
   SELECT 'round trip', format('OK: over the shop, into the empty shop, undone: %s tables, %s rows; %s other tables untouched',
-         count(*) FILTER (WHERE kind <> 'OTHER'), sum(rows) FILTER (WHERE kind <> 'OTHER'), count(*) FILTER (WHERE kind = 'OTHER')) FROM _fp WHERE tag = 'F';
+         count(*) FILTER (WHERE kind IN ('RESTORE', 'PRESERVE')), sum(rows) FILTER (WHERE kind IN ('RESTORE', 'PRESERVE')), count(*) FILTER (WHERE kind = 'OTHER')) FROM _fp WHERE tag = 'F';
 
   -- ── 5. the faults: triggers of this test alone, gone with its rollback ──────
   FOR f IN SELECT * FROM (VALUES
@@ -351,11 +393,17 @@ BEGIN
       $b$ IF public.is_restoring() OR true THEN
             INSERT INTO public.expenses (id, tenant_id, amount) VALUES (OLD.id || '-reversal', OLD.tenant_id, 1);
           END IF;
-          RETURN NULL; $b$)
+          RETURN NULL; $b$),
+    ('only the time of the last change', 'suppliers', 'BEFORE INSERT ON public.suppliers FOR EACH ROW',
+      $b$ PERFORM public.is_restoring();
+          NEW.updated_at := now(); RETURN NEW; $b$),
+    ('deferred, on a table restored later', 'sales', 'AFTER INSERT ON public.accounts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW',
+      $b$ IF public.is_restoring() THEN NULL; END IF;
+          UPDATE public.sales SET "paidAmount" = "paidAmount" + 1 WHERE tenant_id = NEW.tenant_id; RETURN NULL; $b$)
   ) AS x(name, hits, fires, body) LOOP
     v_msg := pg_temp.round_trip(t, format(
-      'CREATE FUNCTION public.zz_restore_fault() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''public'' AS %L; CREATE TRIGGER zz_restore_fault %s EXECUTE FUNCTION public.zz_restore_fault()',
-      'DECLARE n record; BEGIN ' || f.body || ' END', f.fires));
+      'CREATE FUNCTION public.zz_restore_fault() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''public'' AS %L; CREATE %s TRIGGER zz_restore_fault %s EXECUTE FUNCTION public.zz_restore_fault()',
+      'DECLARE n record; BEGIN ' || f.body || ' END', CASE WHEN f.fires LIKE '%DEFERRED%' THEN 'CONSTRAINT' ELSE '' END, f.fires));
     IF v_msg IS NULL THEN RAISE EXCEPTION 'restore_every_table: the fault "%" was not seen, so a pass proves nothing', f.name; END IF;
     IF position(f.hits IN v_msg) = 0 THEN RAISE EXCEPTION 'restore_every_table: the fault "%" stopped on something else: %', f.name, v_msg; END IF;
     v_ok := v_ok + 1;

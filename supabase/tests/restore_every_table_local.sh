@@ -14,6 +14,7 @@
 # The local copy holds the captured tables only, not all of the shop's: the test says how many.
 # Env: RULES_DB_PORT (default 54370).
 set -eu
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS   # PGHOSTADDR would win over -h
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=/Applications/Postgres.app/Contents/Versions/17/bin
 PORT=${RULES_DB_PORT:-54370}
