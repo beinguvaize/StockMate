@@ -1742,7 +1742,8 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
 /// The last contact told the server's time: this PC's clock is ahead of it, or behind.
 fn clock_shots(dir: &std::path::Path) {
     let now = sample_clock().now().unix;
-    for (name, offset) in [("23b-clock-days-ahead", -20 * 86_400), ("23c-clock-hours-behind", 5 * 3_600 + 1_800)] {
+    for (name, offset) in [("23b-clock-days-ahead", -20 * 86_400), ("23c-clock-minutes-behind", 7_199)] {
+        // 119 minutes behind: the longest these words get
         let mut s = MemoryStore::sample();
         for (k, v) in [("last_sync_unix", now + offset), ("server_offset_secs", offset), ("clock_high_water_unix", now)] {
             s.set_setting(k, &v.to_string()).expect("setting");
