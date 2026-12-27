@@ -44,6 +44,7 @@ vi.mock('../lib/supabase', () => ({
     // A gateway page with no JSON: restRpc's own fallback sentence, and the status.
     if (server.answer === 'gateway') { settle(params); return { data: null, error: Object.assign(new Error('settle_client_payment failed (504)'), { status: 504 }) }; }
     if (server.answer === 'lost') return { data: null, error: new TypeError('Failed to fetch') };   // never arrived
+    if (server.answer === 'resent') settle(params);   // saved, the connection cut, sent again by the browser
     return { data: settle(params), error: null };
   },
 }));
@@ -302,6 +303,7 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     await confirm();
     expect(server.payments).toEqual([['c1', 1000]]);
     expect(text()).toContain('already been saved by the earlier try');
+    expect(text()).toContain('If this was a second payment, record it again now.');
     expect(row('Kaveri Caterers').textContent).toContain('₹2,000');
     expect(top()).toBe('₹2,860.50');
     await pay('c1', 'Kaveri Caterers', 1000);                 // a new payment is a new id
@@ -316,7 +318,37 @@ describe('Collect Payments: "Check again" asks the server and waits', () => {
     await type('amount-c1', '700');
     await confirm();
     expect(server.payments).toEqual([['c1', 1000]]);
-    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded');
+    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
+    await confirm();
+    expect(server.payments).toEqual([['c1', 1000], ['c1', 700]]);
+  });
+
+  it('not found, then another amount which the browser sent twice: it is recorded, nothing to record again', async () => {
+    await inDoubt('lost');
+    await press(button('Check again'));
+    await type('amount-c1', '700');
+    server.answer = 'resent';
+    await confirm();
+    expect(server.payments).toEqual([['c1', 700]]);
+    expect(text()).not.toMatch(/not recorded|already been saved|record it again/);
+    expect(row('Kaveri Caterers').textContent).toContain('₹2,300');
+    expect(row('Kaveri Caterers').textContent).toContain('₹700 collected on this visit');
+  });
+
+  it('two amounts lost under one id, the first was saved: the last one is not called recorded', async () => {
+    await inDoubt('lost');
+    await press(button('Check again'));
+    const kept = () => JSON.parse(window.localStorage.getItem(window.localStorage.key(0)));
+    await type('amount-c1', '700');
+    server.answer = 'lost';
+    await confirm();
+    await press(button('Check again'));
+    settle({ p_id: kept().id, p_client_id: 'c1', p_amount: 1000 });
+    server.answer = 'ok';
+    await type('amount-c1', '1000');
+    await confirm();
+    expect(server.payments).toEqual([['c1', 1000]]);
+    expect(text()).toContain('The earlier payment of 1000 had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
   });
 
   it('leaving the page does not forget it', async () => {
