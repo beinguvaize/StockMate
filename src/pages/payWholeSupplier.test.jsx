@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../test/calm';
 
 /**
  * "Pay" for a whole supplier, on the supplier ledger, the Suppliers list and Purchases:
@@ -50,7 +51,7 @@ vi.mock('../lib/supabase', () => {
     };
     const chain = new Proxy(() => chain, { get: (_t, k) => {
       if (k === 'url') return new URL(`https://x.test/rest/v1/${table}?${q.ids || q.id || q.like ? 'id=x&' : ''}tenant_id=eq.t1`);   // lib/listAnswers reads it
-      if (k === 'then') return (ok, no) => run().then(ok, no);
+      if (k === 'then') return (ok, no) => (!q.ids && !q.id && !q.like ? tracked(run) : run()).then(ok, no);
       if (k === 'in') return (_c, ids) => { q.ids = ids; return chain; };
       if (k === 'eq') return (c, v) => { if (c === 'id') q.id = v; return chain; };
       if (k === 'like') return (_c, v) => { q.like = v; return chain; };
@@ -95,7 +96,7 @@ const all = (el, test, out = []) => { for (const c of el.childNodes || []) { if 
 let dom; let root;
 const find = (test) => all(document.body, test);
 const button = (re) => find((p, el) => el.nodeName === 'BUTTON' && re.test(el.textContent)).at(-1);
-const wait = async (ms = 60) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const quiet = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const box = () => find((p) => p.id === 'pay-amount')[0];
 const press = (re) => act(async () => { await props(button(re)).onClick({ stopPropagation() {}, preventDefault() {} }); });
@@ -135,7 +136,8 @@ const pay = async (v) => { await open(); await type(v); await press(PAY); await 
 /** From here on the list shows what it showed now, until S.old is taken away. */
 const freeze = () => { S.old = { bills: S.bills.map((b) => ({ ...b })), pays: new Map(S.pays) }; };
 
-beforeEach(() => {
+beforeEach(async () => {
+  await emptyDevice();
   const b = { bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 };
   Object.assign(S, {
     bills: [{ ...b, id: 'B1' }, { ...b, id: 'B3', bill_id: 'B3', bill_no: 'N-9', date: '2026-12-21', created_at: '2026-12-21T10:00:00Z', total_amount: 300 }, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }],
@@ -145,7 +147,7 @@ beforeEach(() => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { S.end?.(); await act(async () => root.unmount()); await quiet(60); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { S.end?.(); await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const MODES = [['the server first', false], ['an ordinary web shop: this device\'s copy first', true]];
 const cases = MODES.flatMap(([m, local]) => [['ledger', m, local], ['list', m, local]]);
@@ -311,6 +313,25 @@ describe.each(cases)('pay a whole supplier from the %s, %s', (where, _m, local) 
     expect(money()).toBe(350); expect(S.sent[2].p_id).not.toBe(S.sent[0].p_id);
   });
 
+  it('looked up and not there, answered No, then it arrives: a day later nothing is sent, on a page left open with the old due', async () => {
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null;
+    globalThis.confirm.mockImplementation(() => false); await pay('20'); await press(/^Cancel/);
+    globalThis.confirm.mockImplementation(() => true); globalThis.confirm.mockClear();
+    freeze(); S.arrive();
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    await pay('20');
+    expect([S.sent.length, money()]).toEqual([1, 20]); expect(globalThis.confirm).not.toHaveBeenCalled();
+    expect(text()).toMatch(/Nothing was sent: the earlier payment of ₹20\.00 to Supplier is recorded/);
+  });
+
+  it('the same, and the server cannot be asked a day later: the person decides', async () => {
+    S.fault = 'late'; await pay('20'); await press(/^Cancel/); S.fault = null;
+    globalThis.confirm.mockImplementation(() => false); await pay('20');
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    S.down = true; globalThis.confirm.mockClear(); await press(PAY); await wait(120);
+    expect(asked(/the server cannot be asked about it now/)).toBe(1); expect(S.sent).toHaveLength(1);
+  });
+
   it('looked for the first time after more than a day: there is found, not there asks nothing', async () => {
     S.fault = 'late'; await pay('200'); await leave(); S.fault = null;
     const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 25 * 3600e3);
@@ -437,13 +458,14 @@ describe.each(MODES)('another tab has a payment to this supplier on its way, %s'
   const other = (lock, note) => {
     const taken = { ...lock };
     vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'Chrome', onLine: true, locks: { request: async (name, { mode }, fn) => {
-      const theirs = taken[name.replace('bookledger:pay:', '')];
+      const what = name.replace('bookledger:pay:', '');
+      const theirs = taken[what] || taken[what.replace(/:.*/, ':any')];
       return fn(theirs && (theirs === 'exclusive' || mode === 'exclusive') ? null : { name });
     } } });
     localStorage.setItem(`sm:bill-payment:t1:${note.id}`, JSON.stringify({ amount: 200, at: Date.now(), state: 'sent', ...note }));
   };
   const whole = () => other({ 'supplier:sup': 'exclusive' }, { id: 'SUPP-OTHERTAB', supplier: 'sup' });
-  const line = () => other({ 'supplier:sup': 'shared', 'line:B3': 'exclusive' }, { id: 'SUPP-OTHERLINE', line: 'B3' });   // the first bill on the ledger
+  const line = () => other({ 'supplier:sup': 'shared', 'line:any': 'exclusive' }, { id: 'SUPP-OTHERLINE', line: 'B3' });   // whichever bill is first on the ledger
   const quietly = () => { expect(globalThis.confirm).not.toHaveBeenCalled(); expect(S.sent).toEqual([]); expect(text()).toMatch(/another payment here is still on its way/); };
   beforeEach(() => { S.local = local; });
 
