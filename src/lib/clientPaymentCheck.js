@@ -18,9 +18,9 @@
 import { withTimeLimit } from './writeOutcome';
 import { money } from './clientView';
 import { isElectron } from './offline/mode';
-import { pendingPayment, lastSeenPayment, keepPending, clearPending, mayStillArrive, unsurePayment } from './unsurePayments';
+import { pendingPayment, lastSeenPayment, keepPending, clearPending, mayStillArrive, unsurePayment, amountsTried } from './unsurePayments';
 
-export { pendingPayment, keepPending, clearPending, unsurePayment };
+export { pendingPayment, keepPending, clearPending, unsurePayment, amountsTried };
 
 /** After the server only repeated an earlier payment: what to do when this was another one. */
 export const RECORD_AGAIN = 'If this was a second payment, record it again now.';
