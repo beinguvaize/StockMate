@@ -9,6 +9,7 @@ import { usePurchases } from '../hooks/usePurchases';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
+import { useLateFailure } from '../hooks/useLateFailure';
 import { PageSkeleton } from '../components/ui/States';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -85,6 +86,7 @@ const SupplierLedger = () => {
   const [payOpen, setPayOpen] = useState(false);
   const [payTarget, setPayTarget] = useState(null);
   const [payPrefill, setPayPrefill] = useState('');
+  const { said } = useLateFailure(addNotification);   // an answer after the page was left
   const openPay = (purchase = null, prefill = '') => {
     if (payOpen) return;   // the buttons behind the dialog are within reach of Tab: one payment at a time
     setPayTarget(purchase);
@@ -707,18 +709,19 @@ const SupplierLedger = () => {
         onLateFailure={({ amount, text }) => addNotification(`Payment of ${rupees(amount, cur)} to ${supplier.name}: ${text}`, 'error', 0)} />
 
       <EditPaymentDialog open={!!editTarget} target={editTarget} onClose={() => setEditTarget(null)} cur={cur}
-        editSupplierPayment={editSupplierPayment} hold={moneyHold}
+        editSupplierPayment={said((_id, { amount }) => `Change of a payment to ${supplier.name}, now ${rupees(amount, cur)}`, editSupplierPayment)} hold={moneyHold}
         onSaved={(n) => addNotification(`Payment changed to ${rupees(n, cur)}.`, 'success')} />
 
       <DeletePaymentDialog open={!!deleteTarget} target={deleteTarget} onClose={() => setDeleteTarget(null)} cur={cur}
-        supplierName={supplier.name} deleteSupplierPayment={deleteSupplierPayment} hold={moneyHold}
+        supplierName={supplier.name} hold={moneyHold}
+        deleteSupplierPayment={said(() => `Delete the payment of ${rupees(deleteTarget?.amount, cur)} to ${supplier.name}`, deleteSupplierPayment)}
         onDeleted={(t) => addNotification(`Payment of ${rupees(t.amount, cur)} deleted.`, 'success')} />
 
       <DeletePurchaseDialog target={deleteBill} cur={cur} owed={closing} productName={lineName}
         payments={supplierPayments} returns={purchaseReturns}
         canEdit={canPay} hold={moneyHold}
         offline={isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false}
-        deletePurchase={removePurchase}
+        deletePurchase={said(() => `Delete bill ${billRef(deleteBill?.bill)} of ${supplier.name}`, removePurchase)}
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await refetch?.(); }}
         onDone={(t, res, f) => {
