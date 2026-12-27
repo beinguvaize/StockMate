@@ -497,7 +497,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return res;
   };
 
-  const paySupplier = async (p) => oneAtATime({ suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
+  const paySupplier = async ({ by, ...p }) => oneAtATime({ by, suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
   const sendSupplierPayment = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };

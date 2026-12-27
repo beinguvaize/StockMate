@@ -29,6 +29,7 @@ import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
+import { ON_THE_WAY } from '../lib/paymentOnTheWay';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
 import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
@@ -260,7 +261,7 @@ const SupplierLedger = () => {
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
-  const { payLine: sendLinePayment, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
+  const { payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
   });
@@ -270,7 +271,13 @@ const SupplierLedger = () => {
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
   });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
+  // The line is held before anything is asked: no question about a payment still on its way.
   const payOnLine = async (p) => {
+    const held = await holdBills([{ id: p.purchaseId }], p.supplierId);
+    if (!held) return { stopped: `Nothing was sent: ${ON_THE_WAY}.` };
+    try { return await sendOnLine({ ...p, by: held.by }); } finally { held.letGo(); }
+  };
+  const sendOnLine = async (p) => {
     const theirs = await ask(p.supplierId, { amount: p.amount });
     if (theirs.say !== 'go') return { stopped: theirs.words };
     const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, slices: [p] });

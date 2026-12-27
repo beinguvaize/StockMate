@@ -3,7 +3,7 @@ import { mayHaveCommitted } from '../lib/serverReach';
 import { newSupplierPaymentId, paymentRoot } from '../lib/bills';
 import { dropNote, isOldNote, keepNote, markNote, notesOf, onNote } from '../lib/billPaymentNotes';
 import { notLookedUp, notSent, wholePaymentThere } from '../lib/supplierPaymentLookup';
-import { ON_THE_WAY, paymentOnTheWay } from '../lib/paymentOnTheWay';
+import { ON_THE_WAY, holdForPayment } from '../lib/paymentOnTheWay';
 import { formatCurrency } from '../lib/utils';
 
 /**
@@ -15,9 +15,14 @@ import { formatCurrency } from '../lib/utils';
  * any further payment to that supplier, on whichever page:
  *
  *   on the server      nothing is sent: what is owed is less than the list says
- *   not there          asked first. The same amount again goes under the first one's id,
- *                      so only one of the two is recorded; another amount has its own id
+ *   not there          asked first. The same amount again goes under the id of the lost one of that
+ *                      amount, so only one of the two is recorded; another amount has its own id.
+ *                      More than a day after it was sent it does not arrive any more: it is
+ *                      forgotten, nothing is asked, and the next payment has its own id
  *   cannot be asked    nothing is sent; after a day the person decides
+ *
+ * The supplier is held (lib/paymentOnTheWay) before anything is looked up or asked: a payment
+ * that is still on its way, here or in another tab, is waited for, not asked about.
  *
  *   pay(p, { still, askFirst })    paySupplier with the rule. { stopped: words }: nothing was sent.
  *                                  askFirst: what else must say 'go' (a bill of theirs that waits)
@@ -41,10 +46,12 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
 
   const lookUp = async (open) => {
     const { supabase } = await import('../lib/supabase');
-    const out = { there: [], deleted: [], missing: [], unread: [] };
+    const out = { there: [], deleted: [], missing: [], gone: [], unread: [] };
     for (const n of open) out[await wholePaymentThere(supabase, n.id) || 'unread'].push(n);
     for (const n of out.deleted) dropNote(tenantId, n.id);
-    for (const n of out.missing) if (n.state === 'sent') markNote(tenantId, n.id, 'lost');
+    for (const n of out.missing) markNote(tenantId, n.id, 'missing');   // a day after it was sent: gone (notesOf)
+    out.gone = out.missing.filter(isOldNote);
+    out.missing = out.missing.filter((n) => !isOldNote(n));
     if (out.there.length || out.deleted.length) reread();
     return out;
   };
@@ -70,19 +77,28 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
       }
       return yes(`An earlier payment of ${sumOf(found.unread)} to ${nameOf(supplierId)} had no clear answer, and the server cannot be asked about it now. Look at their payments first: if it is there, do not pay it again. Pay ${formatCurrency(amount)} now all the same?`);
     }
-    const [first, ...more] = found.missing;
-    if (whole && !more.length && Math.abs(first.amount - amount) < 0.005) {
-      const answer = yes(`An earlier payment of ${sumOf([first])} to ${nameOf(supplierId)} had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf([first])} twice, record the second one after this. Go on?`);
-      return answer.say === 'go' ? { say: 'go', id: first.id } : answer;
+    if (!found.missing.length) return { say: 'go' };
+    const twin = whole && found.missing.find((n) => Math.abs(n.amount - amount) < 0.005);
+    if (twin) {
+      const rest = found.missing.filter((n) => n !== twin);
+      const others = !rest.length ? '' : rest.length === 1
+        ? ` Another one, of ${sumOf(rest)}, had no answer either: it may still arrive, and is then recorded as well.`
+        : ` ${rest.length} others, ${sumOf(rest)} together, had no answer either: they may still arrive, and are then recorded as well.`;
+      const answer = yes(`An earlier payment of ${sumOf([twin])} to ${nameOf(supplierId)} had no answer and is not on the server. This one counts as that same payment: only one of them is recorded, also when the earlier one still arrives. If you mean to pay ${sumOf([twin])} twice, record the second one after this.${others} Go on?`);
+      return answer.say === 'go' ? { say: 'go', id: twin.id } : answer;
     }
     return yes(`An earlier payment of ${sumOf(found.missing)} to ${nameOf(supplierId)} had no answer and is not on the server. It may still arrive, and then both are recorded. Pay ${formatCurrency(amount)} now all the same?`);
   };
 
-  const pay = async (p, { still, askFirst } = {}) => {
+  const pay = async (p, how = {}) => {
+    const by = {};
+    const letGo = await holdForPayment({ suppliers: [p.supplierId], by });
+    if (!letGo) return { stopped: `Nothing was sent: ${ON_THE_WAY}.` };
+    try { return await sendWhole({ ...p, by }, how); } finally { letGo(); }
+  };
+  const sendWhole = async (p, { still, askFirst }) => {
     let id = sentAs.current.get(p.id);   // "Try again": the same payment, already asked about
     if (!id) {
-      // No question about a payment whose answer is still to come.
-      if (paymentOnTheWay({ lines: null, suppliers: [p.supplierId] })) return { stopped: `Nothing was sent: ${ON_THE_WAY}.` };
       const said = await ask(p.supplierId, { amount: p.amount, still, whole: true });
       if (said.say !== 'go') return { stopped: said.words };
       const other = askFirst ? await askFirst() : null;
@@ -126,6 +142,7 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     say(found.there, 'is recorded. What is owed is being read again.', 'info');
     say(found.deleted, 'was recorded, and has been changed or deleted since.', 'info');
     say(found.missing, 'is not on the server now. It may still arrive: it is looked up again before the next payment.', 'info');
+    say(found.gone, 'is not on the server, more than a day after it was sent: it was not recorded.', 'info');
     say(found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
     for (const n of found.there) markNote(tenantId, n.id, 'told');
     if (!found.there.length && !found.deleted.length) reread();
