@@ -48,24 +48,35 @@ export function keepNote(tenantId, note) {
   }
 }
 
-// Notices that say that a payment is still open: taken off the screen once it is settled.
-const told = new Map();   // payment's key -> what takes its notices away
-/** This notice speaks of these payments. */
-export function noticeOf(tenantId, ids, takeAway) {
-  for (const id of ids) {
-    const key = keyOf(tenantId, id);
-    told.set(key, [...(told.get(key) || []), takeAway]);
-  }
+// Notices that say that a payment is still open. Each speaks of some payments; once one of them is
+// settled it is taken off the screen, and written again for those that are left.
+let notices = [];   // { tenantId, about, ids, takeAway, again }
+const outOfDate = (list) => {
+  notices = notices.filter((n) => !list.includes(n));
+  for (const n of list) n.takeAway();
+};
+/**
+ * This notice speaks of these payments. again(notes): write it for the ones left; it calls
+ * noticeOf itself. `about`: what it is about (a bill, a supplier): one notice at a time for each.
+ */
+export function noticeOf(tenantId, { ids, takeAway, about = null, again = null }) {
+  if (about) outOfDate(notices.filter((n) => n.tenantId === tenantId && n.about === about));
+  notices = [...notices, { tenantId, about, ids, takeAway, again }];
 }
-const settled = (key) => {
-  const list = told.get(key) || [];
-  told.delete(key);
-  for (const takeAway of list) takeAway();
+const settled = (tenantId, id) => {
+  const old = notices.filter((n) => n.tenantId === tenantId && n.ids.includes(id));
+  if (!old.length) return;
+  outOfDate(old);
+  const open = notesOf(tenantId).filter((note) => note.id !== id);
+  for (const n of old) {
+    const left = open.filter((note) => n.ids.includes(note.id));
+    if (left.length) n.again?.(left);
+  }
 };
 
 export function dropNote(tenantId, id) {
   const key = keyOf(tenantId, id);
-  settled(key);
+  settled(tenantId, id);
   unstored.delete(key);
   try { window.localStorage.removeItem(key); }
   catch (err) { console.error('[payments] could not clear a bill payment:', err); }
@@ -103,7 +114,7 @@ export function onNote(tenantId, tell) {
     if (!e.key?.startsWith(keyOf(tenantId, ''))) return;
     let note = null;
     try { note = e.newValue && JSON.parse(e.newValue); } catch { /* as settled */ }
-    if (!note) settled(e.key);
+    if (!note) settled(tenantId, e.key.slice(keyOf(tenantId, '').length));
     tell(note);
   };
   window.addEventListener?.('storage', heard);

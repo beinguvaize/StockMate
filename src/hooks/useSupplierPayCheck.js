@@ -148,11 +148,14 @@ export function useSupplierPayCheck({ tenantId, supplierPayments, paySupplier, r
     const here = visit.current;
     const found = await lookUp(open);
     if (visit.current !== here) return;
-    const say = (list, words, type) => { return list.length ? notify(`The payment of ${sumOf(list)} to ${nameOf(supplierId)} ${words}`, type, 0) : null; };
+    const say = (list, words, type) => { if (list.length) notify(`The payment of ${sumOf(list)} to ${nameOf(supplierId)} ${words}`, type, 0); };
     say(found.there, 'is recorded. What is owed is being read again.', 'info');
     say(found.deleted, 'was recorded, and has been changed or deleted since.', 'info');
-    const shown = say(found.missing, 'is not on the server now. It may still arrive: it is looked up again before the next payment.', 'info');
-    if (shown !== null) noticeOf(tenantId, found.missing.map((n) => n.id), () => unnotify?.(shown));   // until it is settled
+    const sayOpen = (list) => {   // until they are settled
+      const shown = latest.current.notify(`The payment of ${sumOf(list)} to ${latest.current.nameOf(supplierId)} is not on the server now. It may still arrive: it is looked up again before the next payment.`, 'info', 0);
+      noticeOf(tenantId, { about: `supplier:${supplierId}`, ids: list.map((n) => n.id), takeAway: () => unnotify?.(shown), again: sayOpen });
+    };
+    if (found.missing.length) sayOpen(found.missing);
     say(found.gone, 'is not on the server, more than a day after it was sent: it was not recorded.', 'info');
     say(found.unread, 'could not be looked up. It is looked up again before the next payment.', 'error');
     for (const n of found.there) markNote(tenantId, n.id, 'told');
