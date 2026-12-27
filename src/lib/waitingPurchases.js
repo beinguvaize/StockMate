@@ -36,14 +36,15 @@ export function waitingPurchaseRow(sent, { supplier = null, createdAt }) {
 
 /**
  * This shop's waiting purchases, the newest first: the row this device kept when it was queued, or one made from
- * what is to be sent. One that is also waiting to be deleted is left out. Throws when the queue cannot be read:
- * that is not "nothing waits".
+ * what is to be sent. One that is also waiting to be deleted is left out, and so is one the server has refused
+ * for good (FAILED): it does not wait to be sent, the header's "not sent" tells it. Throws when the queue cannot
+ * be read: that is not "nothing waits".
  */
 export async function waitingPurchases(tenantId) {
   if (!tenantId || !outboxEnabled()) return [];
   const ops = (await readAllOpsStrict()).filter((op) => (op.payload?.p_tenant_id || op.payload?.tenant_id || op.tenantId) === tenantId);
   const going = new Set(ops.filter((op) => op.table === 'purchases' && (op.type === 'delete' || op.payload?.deleted_at)).map((op) => op.payload.id));
-  const waiting = ops.filter((op) => op.table === 'process_purchase' && op.payload?.p_id && !going.has(op.payload.p_id)).reverse();
+  const waiting = ops.filter((op) => op.table === 'process_purchase' && op.status !== 'FAILED' && op.payload?.p_id && !going.has(op.payload.p_id)).reverse();
   if (!waiting.length) return [];
   const kept = new Map((await getRecords('purchases')).map((r) => [r.id, r]));
   return waiting.map((op) => kept.get(op.payload.p_id) || waitingPurchaseRow(op.payload, { createdAt: op.createdAt }));

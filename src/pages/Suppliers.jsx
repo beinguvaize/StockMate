@@ -7,7 +7,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
 import { usePayCheck } from '../hooks/usePayCheck';
-import { useOpenedLines } from '../hooks/useOpenedLines';
+import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
 import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { useWaitingPurchases } from '../hooks/useWaitingPurchases';
@@ -83,7 +83,8 @@ export default function Suppliers() {
     nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
   });
-  useOpenedLines({ tenantId: currentTenantId, opened: panelId, about: [supplierKey(panelId)], purchases, supplierPayments });
+  useReadBeforePay({ tenantId: currentTenantId, opened: paying?.id, supplier: paying?.id, readAgain: refetch });   // "You owe" there is the list's own figure
+  useOpenedLines({ tenantId: currentTenantId, opened: panelId, about: [supplierKey(panelId)], purchases, supplierPayments, readAgain: refetch, supplier: panelId });
   const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
   // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
   const openPay = (r) => setPaying((now) => now || r);
