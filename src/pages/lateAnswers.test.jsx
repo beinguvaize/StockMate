@@ -10,14 +10,14 @@ import { calm, emptyDevice, rest, tracked } from '../test/calm';
 globalThis.React = React;
 const S = vi.hoisted(() => ({}));
 vi.mock('../lib/supabase', () => {
-  const q = (t) => { const st = { one: false, id: null };
+  const q = (t) => { const st = { one: false, id: null, ids: null };
     const run = async () => {
       await new Promise((r) => { setTimeout(r, S.delay?.[t] || 2); });
       if (S.down?.[t]) return { data: null, error: { message: 'Failed to fetch' } };
-      const rows = (S.rows[t] || []).map((r) => ({ ...r }));
+      const rows = (S.rows[t] || []).filter((r) => !st.ids || st.ids.includes(r.id)).map((r) => ({ ...r }));
       return { data: st.one ? rows.find((r) => r.id === st.id) || null : rows, error: null }; };
     const px = new Proxy(() => px, { get: (_t, k) => (k === 'then' ? (ok, no) => (S.delay?.[t] ? run() : tracked(run)).then(ok, no)
-      : k === 'url' ? (st.id || st.one ? undefined : new URL(`http://stand-in/${t}?tenant_id=eq.t1`)) : k === 'eq' ? (c, v) => { if (c === 'id') st.id = v; return px; } : k === 'maybeSingle' ? () => { st.one = true; return px; } : () => px) });
+      : k === 'url' ? (st.id || st.one ? undefined : new URL(`http://stand-in/${t}?tenant_id=eq.t1`)) : k === 'eq' ? (c, v) => { if (c === 'id') st.id = v; return px; } : k === 'in' ? (c, ids) => { if (c === 'id') st.ids = ids; return px; } : k === 'maybeSingle' ? () => { st.one = true; return px; } : () => px) });
     return px; };
   const write = async (fn, p) => {
     if (fn === 'client_refund_limit') return { data: 900, error: null }; if (fn === 'can_refund') return { data: true, error: null };

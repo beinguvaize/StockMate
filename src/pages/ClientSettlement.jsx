@@ -24,7 +24,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
 import PaymentFailure from '../components/clients/PaymentFailure';
-import { checkedText } from '../lib/clientPaymentCheck';
+import { checkedText, repeatText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -367,6 +367,12 @@ const ClientSettlement = () => {
       if (res?.success === false) {
         const cause = res.cause || res.error || 'The server gave no reason.';
         setPaymentFailure(cause); lateFailure(cause, amt);
+      } else if (res?.repeatOf) {
+        const words = repeatText(res.repeatOf, cur);
+        if (!here.current) { addNotification(`${client.name}: ${words}`, 'info', 0); return; }
+        setPaymentFailure(null); setCheckedNote(words);
+        setPaymentData((d) => ({ ...d, amount: '' }));
+        refetchSales?.(); loadHistory();
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).

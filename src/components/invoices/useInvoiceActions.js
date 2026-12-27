@@ -3,6 +3,8 @@ import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
+import { takeRepeat } from '../../lib/invoicePayment';
+import { RECORD_AGAIN } from '../../lib/clientPaymentCheck';
 
 /**
  * The Invoices page's own actions, shared by the list and the detail page so
@@ -16,12 +18,21 @@ import { classifyWrite, withStatus } from '../../lib/serverReach';
  * refusal is returned in its own words, so the dialog shows it.
  */
 export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify }) {
-  const say = useCallback((msg, type) => notify?.(msg, type), [notify]);
+  const say = useCallback((msg, ...how) => notify?.(msg, ...how), [notify]);
 
   const recordPayment = useCallback(async (inv, amt) => {
     const res = await recordInvoicePayment(inv, amt);
     if (res?.error) return { error: res.error };
     const where = inv.invoice_number || 'the invoice';
+    const before = takeRepeat(inv.id);
+    if (before?.oneOf) {
+      say(`One of the payments sent (${before.oneOf.map((a) => formatCurrency(a)).join(' or ')}) is on ${where}, and the server cannot say which. Look at what is paid before recording again.`, 'info', 0);
+      return { ok: true, repeat: true };
+    }
+    if (before) {
+      say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. ${before.deleted ? 'If it is still needed, record it again now.' : RECORD_AGAIN}`, 'info', 0);
+      return { ok: true, repeat: true };
+    }
     say(res?.queued
       ? `Payment of ${formatCurrency(amt)} saved on ${where}. It goes to the server with the next sync.`
       : `Payment of ${formatCurrency(amt)} recorded on ${where}`, 'success');
