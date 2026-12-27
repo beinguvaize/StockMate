@@ -28,7 +28,7 @@ import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { usePayCheck } from '../hooks/usePayCheck';
-import { useOpenedLines } from '../hooks/useOpenedLines';
+import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
 import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../lib/paymentOnTheWay';
@@ -271,6 +271,10 @@ const SupplierLedger = () => {
     tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
     nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
     onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
+  });
+  const payFollows = useReadBeforePay({
+    tenantId: currentTenantId, opened: payOpen ? payTarget?.id || supplier?.id : null, readAgain: refetch,
+    ...(payTarget ? { about: [payTarget.id, supplierKey(supplier?.id)] } : { supplier: supplier?.id }),
   });
   useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments, readAgain: refetch, supplier: supplier?.id });
   useOpenedLines({ tenantId: currentTenantId, opened: expandedRow, about: (bills.find((b) => b.id === expandedRow)?.lines || []).map((l) => l.id), purchases, supplierPayments });
@@ -731,7 +735,7 @@ const SupplierLedger = () => {
 
       <PaySupplierDialog open={payOpen} onClose={() => { setPayOpen(false); setPayTarget(null); }}
         supplierId={supplier?.id || payTarget?.supplier_id || id} supplierName={supplier.name}
-        target={payLine || payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
+        target={payLine || payTarget} follows={payFollows} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
         cur={cur} paySupplier={payThem} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : () => recheck(supplier.id)}

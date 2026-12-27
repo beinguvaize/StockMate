@@ -1,5 +1,25 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { linesAbout, linesOfSupplier, takeShown } from '../lib/billPaymentNotes';
+
+const linesHere = (tenantId, { about, supplier }) => [...linesAbout(tenantId, about), ...(supplier ? linesOfSupplier(tenantId, supplier) : [])];
+const read = (readAgain) => {
+  (async () => readAgain())().catch((err) => console.error('[payments] the lists could not be read again:', err));
+};
+
+/**
+ * The same read when a Pay dialog is opened straight from a list (`opened`: what is paid, or null). The dialog does
+ * not wait for it: true says that its figures are to follow the list. The line stays: a dialog alone does not show the payment.
+ */
+export function useReadBeforePay({ tenantId, opened, about = [], supplier = null, readAgain }) {
+  const [follows, setFollows] = useState(false);
+  useEffect(() => {
+    const on = !!opened && linesHere(tenantId, { about, supplier }).length > 0;
+    setFollows(on);
+    if (on) read(readAgain);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each dialog opened
+  }, [tenantId, opened]);
+  return follows;
+}
 
 /**
  * "The earlier payment has its answer now. Look at what is paid": once the person has opened what it is
@@ -16,8 +36,7 @@ export function useOpenedLines({ tenantId, opened, about, purchases, supplierPay
   const said = useRef([]);   // what was on the screen when it was opened: one said later has not been read yet
   useEffect(() => {
     said.current = opened ? linesAbout(tenantId, about) : [];
-    if (!opened || !readAgain || !(said.current.length || (supplier && linesOfSupplier(tenantId, supplier).length))) return;
-    (async () => readAgain())().catch((err) => console.error('[payments] the lists could not be read again:', err));
+    if (opened && readAgain && linesHere(tenantId, { about, supplier }).length) read(readAgain);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each one opened
   }, [tenantId, opened]);
   useEffect(() => { takeShown(said.current, { purchases: purchases || [], payments: supplierPayments || [] }); }, [tenantId, opened, purchases, supplierPayments]);

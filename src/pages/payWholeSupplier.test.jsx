@@ -150,7 +150,8 @@ beforeEach(async () => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { S.end?.(); await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const noLine = async () => { const { supplierKey, wasSeen } = await import('../lib/billPaymentNotes'); await act(async () => wasSeen('t1', [supplierKey('sup')])); };   // not for the next test
+afterEach(async () => { await noLine(); S.end?.(); await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const MODES = [['the server first', false], ['an ordinary web shop: this device\'s copy first', true]];
 const cases = MODES.flatMap(([m, local]) => [['ledger', m, local], ['list', m, local]]);
@@ -626,6 +627,28 @@ describe.each(cases)('a payment to a whole supplier without an answer is settled
       expect(screen()).toEqual([LINE]);
       await act(() => quiet(4500)); await wait(120);   // the last one (lib/tableStore) must not fall into the next test
     }, 20000);
+  });
+  const readsNow = () => ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments'].map((t) => S.reads.filter((x) => x === t).length);
+  it('Pay pressed at once, the list still old: read once, the dialog\'s figure follows, what was typed stays, and the line too', async () => {
+    freeze(); await lost(); await settledElsewhere();
+    S.reads = []; S.old = null; await open(); await type('5'); await wait(120);
+    expect(readsNow()).toEqual([1, 1, 1, 1]);
+    expect(text()).toMatch(/₹780/); expect(props(box()).value).toBe('5');
+    expect(screen()).toEqual([LINE]);
+  });
+  if (where === 'ledger') it.each([['not typed over', null, '480', 480], ['typed', '50', '50', 50]])('Pay on a bill\'s row of the ledger, the amount %s', async (_a, typed, shown, sent) => {
+    freeze(); await lost(); await settledElsewhere();
+    S.reads = []; S.old = null; const n7 = find((p, el) => el.nodeName === 'BUTTON' && /^Pay$/.test(el.textContent))[0];
+    await act(async () => props(n7).onClick({ stopPropagation() {} })); expect(props(box()).value).toBe('500');
+    if (typed) await type(typed);
+    await wait(120);
+    expect(readsNow()).toEqual([1, 1, 1, 1]); expect(props(box()).value).toBe(shown);
+    await press(PAY); await wait(120); expect(money()).toBe(20 + sent);
+  });
+  it('Pay without a line, or with "may still arrive": nothing is read', async () => {
+    S.reads = []; await open(); await wait(120); expect(readsNow()).toEqual([0, 0, 0, 0]); await press(/^Cancel/);
+    await lost(); expect(screen()).toEqual([OPEN]);
+    S.reads = []; await open(); await wait(120); expect(readsNow()).toEqual([0, 0, 0, 0]);
   });
   it('two open: the settled one is named, and the other may still arrive', async () => {
     await lost('20'); await lost('30'); await to('/away');

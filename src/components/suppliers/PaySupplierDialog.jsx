@@ -35,6 +35,7 @@ import { Label, Msg, money, rupees } from './parts';
  * server's own allocation, and a browser copy of it could disagree.
  *
  *   target   null = pay the supplier; a purchases row = pay that line
+ *   follows  the page is reading the line again: an amount not typed over, and what counts as seen, go with it
  *   bill     the bill the line belongs to (for its number and due date)
  *   onLateFailure  { amount, text }: a payment already sent failed after the page was left
  *   owed     { label, amount } shown under the title (each screen's own figure)
@@ -49,7 +50,7 @@ const linePaid = (l) => Number(l?.paid_amount || 0);
 
 export default function PaySupplierDialog({
   open, onClose, supplierId, supplierName, target = null, bill = null, lineName, owed, prefill,
-  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null,
+  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null, follows = false,
 }) {
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('CASH');
@@ -76,6 +77,15 @@ export default function PaySupplierDialog({
     seenPaid.current = target ? linePaid(target) : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- what is paid when it opens, not each new figure
   }, [open, prefill, target?.id]);
+
+  // Its own amount is the due it opened with: not typed over, it becomes the due that is shown now.
+  const paidNow = target ? linePaid(target) : null;
+  useEffect(() => {
+    if (!open || !follows || busy || unconfirmed || paidNow === null || paidNow === seenPaid.current) return;
+    seenPaid.current = paidNow;
+    if (prefill && amount === String(Math.round(prefill))) setAmount(String(Math.round(Math.max(0, lineAmount(target) - paidNow))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when what is paid changes, not at each key
+  }, [open, follows, paidNow, busy, unconfirmed]);
 
   const amt = Number(amount);
   const close = () => { if (!busy) onClose(); };

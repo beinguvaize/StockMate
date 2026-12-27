@@ -107,7 +107,8 @@ beforeEach(async () => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const noLine = async () => { const { wasSeen } = await import('../../lib/billPaymentNotes'); await act(async () => wasSeen('t1', ['B1', 'B2'])); };   // not for the next test
+afterEach(async () => { await noLine(); await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const show = async (ledger = false) => {
   const { putRecords } = await import('../../lib/offline/cache.js');
@@ -545,6 +546,37 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
         expect(lines()).toEqual([]);
         if (press === 'onEdit') { await act(async () => S.edit.onCancel()); await wait(); }
         expect(bill().paid).toBe(200);
+      });
+      const tick = () => act(async () => { window.dispatchEvent({ type: 'storage', key: 'sm:bill-payment:t1:NONE', oldValue: null, newValue: null }); });
+      it('"Record payment" pressed on the row, the list still old: read once, and the due and the amount follow', async () => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.reads = []; await open('B2'); await wait(200); expect(paidReads()).toEqual([0, 0, 0, 0]); await press('Cancel');
+        S.oldList = null; await open(); expect(props(box()).value).toBe('500.00'); await wait(200);
+        expect(paidReads()).toEqual([1, 1, 1, 1]);
+        expect(props(box()).value).toBe('300.00');
+        expect(lines()).toEqual([ANSWER]);
+      });
+      it('the same, with an amount typed: it stays as typed, and is paid without "it was … when you opened this"', async () => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.oldList = null; await open(); await act(async () => props(box()).onChange({ target: { value: '50' } })); await wait(200);
+        expect(props(box()).value).toBe('50');
+        await press('Record payment'); await wait(100);
+        expect(money()).toBe(250); expect(said(/when you opened this/)).toEqual([]);
+      });
+      it('that read shows the bill paid in full: the dialog closes, the line stays', async () => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        S.oldList = null; S.bills[0].paid_amount = 500; await open(); await wait(200);
+        expect(box()).toBeFalsy(); expect(lines()).toEqual([ANSWER]);
+      });
+      it('that read brings nothing new: the dialog, its amount and the line stay', async () => {
+        await away(); S.oldList = unpaid; await settledElsewhere(); await to('/purchases'); await wait(200);
+        await open(); await wait(200);
+        expect(props(box()).value).toBe('500.00'); expect(lines()).toEqual([ANSWER]);
+      });
+      it('without a line the list may change behind the dialog: it stays as it was opened', async () => {
+        await away(); await settledElsewhere(); await to('/purchases'); await wait(200);
+        await open('B2'); const was = props(box()).value; S.bills.find((b) => b.id === 'B2').paid_amount = 10; await tick(); await wait(200);
+        expect(props(box()).value).toBe(was);
       });
       it('arriving on the ledger of that bill\'s supplier: the lists are read once more, and only with the line', async () => {
         await away(); await wait(100); S.reads = []; await to('/ledger/sup'); await wait(250); const usual = paidReads();
