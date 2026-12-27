@@ -1307,11 +1307,17 @@ mod tests {
         }
         // "switch": put the old-mode copy back and open it, over and over
         for _ in 0..100_000 {
-            drop(open_till_store(&dir, &src, 0).expect("child open"));
+            let s = open_till_store(&dir, &src, 0).expect("child open");
+            assert_eq!(s.setting("k").as_deref(), Some("kept"));
+            drop(s);
+            std::io::Write::write_all(&mut std::fs::File::options().create(true).append(true).open(dir.join(OPENS)).unwrap(), b"x").unwrap();
             std::fs::copy(dir.join("old-mode.db"), dir.join("next.db")).unwrap();
             std::fs::rename(dir.join("next.db"), dir.join(DB_FILE)).unwrap();
         }
     }
+
+    /// The "switch" child adds a byte to this file each time it has opened the till.
+    const OPENS: &str = "opens";
 
     fn start_child(dir: &Path, job: &str) -> std::process::Child {
         start_child_in(dir, job, None)
@@ -1902,17 +1908,28 @@ mod tests {
         let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(40u64);
         let (d, src) = old_mode("switch-kill");
         std::fs::copy(d.join(DB_FILE), d.join("old-mode.db")).unwrap();
+        let opens = || std::fs::metadata(d.join(OPENS)).map_or(0, |m| m.len());
+        let undo_file = || has_beside(&d.join(DB_FILE), "-journal");
         let mut undo_files = 0;
         for i in 0..kills {
-            let child = start_child(&d, "switch");
-            std::thread::sleep(std::time::Duration::from_micros(40_000 + (i * 7_919) % 60_000));
+            let before = opens();
+            let t0 = std::time::Instant::now();
+            let mut child = start_child(&d, "switch");
+            until(&mut child, &d, t0, std::time::Duration::from_millis(1), "opened the till", || opens() > before);
+            if i % 2 == 0 {
+                std::thread::sleep(std::time::Duration::from_micros((i * 7_919) % 60_000));
+            } else {
+                until(&mut child, &d, t0, std::time::Duration::ZERO, "switched it again", undo_file);
+            }
             kill(child, &d);
-            undo_files += has_beside(&d.join(DB_FILE), "-journal") as u32;
+            undo_files += undo_file() as u64;
             let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("kill {i}: {e:?}"));
             assert_eq!(s.setting("k").as_deref(), Some("kept"), "kill {i}");
             assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new(), "kill {i}");
         }
-        eprintln!("{kills} kills, {undo_files} left an undo file");
+        // past the test's capture: how often it hits is seen in every log
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("switch: {kills} kills, {undo_files} left an undo file, the till opened {} times\n", opens()).as_bytes());
+        assert!(undo_files >= kills / 10, "only {undo_files} of {kills} kills hit a switch");
         let _ = std::fs::remove_dir_all(&d);
     }
 
