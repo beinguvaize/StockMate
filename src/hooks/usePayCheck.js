@@ -128,7 +128,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
         if (!there) throw new Error('a payment could not be looked up');
         const known = there.amount || there.deleted || there.used;
         if (known && before?.has(n.line)) seen += 1;
-        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' ? null : 'missing' });
+        notes.push({ id: n.id, line: n.line, becomes: known || n.state === 'refused' || isOldNote(n) ? null : 'missing' });   // old: it does not arrive any more
       }
       const { data, error } = await withTimeLimit(supabase.from('purchases').select('id, paid_amount').in('id', ids));
       if (error) throw error;
@@ -226,7 +226,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
     const ids = state === 'failed' ? behind : check.ids;
     const mine = (bills || []).filter((b) => b.lines.some((l) => ids.includes(l.id)));
     if (state === 'failed') {
-      const words = `could not be read again after its last payment, so it cannot be paid yet. Open "${payName}" on it and press "Reload and check".`;
+      const words = `could not be read again after its last payment, so it cannot be paid yet. ${payName ? `Open "${payName}" on it and press "Reload and check".` : 'It is read again before the next payment.'}`;
       for (const b of mine) say(b.id, `Bill ${billName(b)} ${words}`, 'error');
       if (!mine.length) say('', `The bill ${words}`, 'error');
       return;

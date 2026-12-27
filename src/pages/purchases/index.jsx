@@ -24,6 +24,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
+import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
 import { dialogOpen } from '../../hooks/useCoversPage';
@@ -110,6 +111,7 @@ const PurchasesPage = () => {
   const [paySubmitting, setPaySubmitting] = useState(false);
   // Which opening of the pay dialog this is: a payment still being checked belongs to its own.
   const payNo = useRef(0);
+  const [payLooking, setPayLooking] = useState(false);   // nothing is sent yet: Cancel still works
   // A payment has gone out and is not answered yet: its dialog stays as it is, with its button off.
   const paySent = useRef(false);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
@@ -207,7 +209,7 @@ const PurchasesPage = () => {
     const total = list.reduce((s2, b) => s2 + b.total, 0);
     const paid = list.reduce((s2, b) => s2 + b.paid, 0);
     payNo.current += 1;
-    setPaySubmitting(false);
+    setPaySubmitting(false); setPayLooking(false);
     setPayTarget({
       id: list[0].id,
       bills: list,
@@ -223,7 +225,7 @@ const PurchasesPage = () => {
   };
 
   // Cancelled, also while an earlier payment is being looked up: this one is not sent any more.
-  const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayTarget(null); };
+  const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayLooking(false); setPayTarget(null); };
 
   // After a payment without a plain yes its bill is read again before it is paid again.
   const { payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
@@ -236,6 +238,12 @@ const PurchasesPage = () => {
     },
   });
   const payHeld = !!payTarget && isHeld(payTarget.lines);
+  // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.
+  const { ask: askWhole } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier: null, refetch: refetchPurchases, notify: addNotification,
+    nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => { if (ids.includes(payTarget?.supplier_id)) cancelPay(); },
+  });
   const payWaits = !!payTarget && onTheWay(payTarget.lines);
 
   const submitPay = async () => {
@@ -262,6 +270,11 @@ const PurchasesPage = () => {
       addNotification(`Nothing was sent: ${ON_THE_WAY}.`, 'error');
       return;
     }
+    setPayLooking(true);
+    const theirs = await askWhole(payTarget.supplier_id, { amount: amt, still: () => payNo.current === no });
+    if (theirs.say === 'gone') { held.letGo(); return; }
+    setPayLooking(false);
+    if (theirs.say !== 'go') { held.letGo(); setPaySubmitting(false); addNotification(theirs.words, 'error'); return; }
     const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices });
     if (answer !== 'go') held.letGo();
     if (answer === 'gone') return;
@@ -706,6 +719,13 @@ const PurchasesPage = () => {
             }
             const held = isHeld(linesNow);
             if (held && !payReading) checkPaid();
+            const theirs = held ? { say: 'go' } : await askWhole(editBillTarget.supplier_id, { amount: payload.paidNow });
+            if (theirs.say !== 'go') {
+              paying.letGo();
+              setBillSaving(false);
+              addNotification(theirs.words.replace('Nothing was sent', 'Nothing was saved'), 'error');
+              return { lines: [] };
+            }
             const answer = held ? 'stop' : await askLost(linesNow, {
               amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
@@ -1080,7 +1100,7 @@ const PurchasesPage = () => {
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}
         onSubmit={submitPay}
-        onClose={() => { if (!paySubmitting) cancelPay(); }}
+        onClose={() => { if (!paySubmitting || payLooking) cancelPay(); }}
       />
 
       <DeletePurchaseDialog target={deletePurchaseTarget} cur={businessProfile?.currencySymbol || '₹'}

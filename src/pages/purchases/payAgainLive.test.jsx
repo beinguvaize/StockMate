@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../../test/miniDom';
+import { calm, emptyDevice, rest, tracked } from '../../test/calm';
 
 /**
  * payAgain.test.jsx again, with the real usePurchases, the real offline cache and the
@@ -34,7 +35,7 @@ vi.mock('../../lib/supabase', () => {
       return { data: q.one ? null : [], error: null };
     };
     const chain = new Proxy(() => chain, { get: (_t, k) => {
-      if (k === 'then') return (ok, no) => run().then(ok, no);
+      if (k === 'then') return (ok, no) => (!q.ids && !q.id && !q.one ? tracked(run) : run()).then(ok, no);
       if (k === 'in') return (_c, ids) => { q.ids = ids; return chain; };
       if (k === 'eq') return (c, v) => { if (c === 'id') q.id = v; return chain; };
       if (k === 'maybeSingle') return () => { q.one = true; return chain; };
@@ -81,7 +82,7 @@ let dom; let root;
 const find = (test) => all(document.body, test);
 const button = (word) => find((p, el) => el.nodeName === 'BUTTON' && el.textContent.includes(word))[0];
 // Many short acts: React draws nothing until an act ends, a browser draws at once.
-const wait = async (ms = 60) => { const end = Date.now() + ms; while (Date.now() < end) await act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }); };
+const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const bill = (id = 'B1') => S.register.bills.find((b) => b.id === id);
 const box = () => find((p) => p.id === 'pay-amount')[0];
 const held = () => find((p) => p['data-testid'] === 'pay-held')[0];
@@ -94,6 +95,7 @@ const onScreen = (re) => S.screen.filter((n) => re.test(n.message));
 const READ = /^Read again from the server/; const FAILED = /could not be read again/;
 
 beforeEach(async () => {
+  await emptyDevice();
   Object.assign(S, {
     bills: [{ id: 'B1', bill_id: 'B1', bill_no: 'N-7', tenant_id: 't1', supplier_id: 'sup', supplier_name: 'Supplier', date: '2026-12-20', created_at: '2026-12-20T10:00:00Z', payment_type: 'CREDIT', total_amount: 500, paid_amount: 0, quantity: 1 }].flatMap((b) => [b, { ...b, id: 'B2', bill_id: 'B2', bill_no: 'N-8', supplier_id: 'sup2', supplier_name: 'Other' }]),
     pays: new Map(), sent: [], other: [], said: [], screen: [], fault: null, listDelay: 20, lookDelay: 0, down: false, arrive: null, shop: 't1', oldList: null, slow: null, copy: null, noted: null, dialog: null, register: null, edit: null,
@@ -102,7 +104,7 @@ beforeEach(async () => {
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(async () => { await act(async () => root.unmount()); await new Promise((r) => { setTimeout(r, 60); }); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const show = async (ledger = false) => {
   const { putRecords } = await import('../../lib/offline/cache.js');
@@ -486,6 +488,29 @@ describe.each([['the server first', false], ['an ordinary web shop: this device\
     expect(said(/^Nothing was sent: ₹200\.00 is paid here now/)).toHaveLength(1);
     expect(said(/not saved|not recorded|duplicate key/i)).toEqual([]);
     expect(bill().paid).toBe(200);
+  });
+
+  it('answered No, then it arrives: a day later nothing is sent, on a page left open with the old due', async () => {
+    globalThis.confirm.mockImplementation((t) => !SAME.test(t)); await pay('200'); await wait(100);
+    globalThis.confirm.mockImplementation(() => true); S.oldList = () => [{ ...S.bills[0], paid_amount: 0 }, S.bills[1]]; S.arrive();
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    await press('Record payment'); await wait(100);
+    expect([S.sent.length, money()]).toEqual([1, 200]); expect(said(/^Nothing was sent/)).toHaveLength(1);
+  });
+
+  it('answered No, and it never arrives: a day later nothing is asked, and the next one has its own id', async () => {
+    globalThis.confirm.mockImplementation((t) => !SAME.test(t)); await pay('200'); await wait(100);
+    globalThis.confirm.mockImplementation(() => true); globalThis.confirm.mockClear();
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    await press('Record payment'); await wait(100);
+    expect(asked(/earlier payment/)).toEqual([]); expect(money()).toBe(200); expect(ids()[1]).not.toBe(ids()[0]); expect(notes()).toEqual([]);
+  });
+
+  it('answered No, and a day later the server cannot be asked: the person decides', async () => {
+    globalThis.confirm.mockImplementation((t) => !SAME.test(t)); await pay('200'); await wait(100);
+    const real = Date.now; vi.spyOn(Date, 'now').mockImplementation(() => real() + 24.1 * 3600e3);
+    globalThis.confirm.mockImplementation((t) => !/earlier payment/.test(t)); S.down = true; await press('Record payment'); await wait(100);
+    expect(asked(/the server cannot be asked about it now/)).toHaveLength(1); expect(S.sent).toHaveLength(1);
   });
 
   it('"no" sends nothing', async () => {
