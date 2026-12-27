@@ -4,9 +4,10 @@
 //! pushed out has to be drawn on that border first. The pixels tell, for every screen alike.
 
 use crate::app::SyncDemo;
+use crate::clock::Clock;
 use crate::drive::{sample_clock, start, Driver};
 use crate::headless;
-use crate::store::MemoryStore;
+use crate::store::{MemoryStore, TillStore};
 use slint::platform::software_renderer::PremultipliedRgbaColor;
 use slint::platform::Key as SK;
 use std::path::Path;
@@ -124,6 +125,49 @@ pub fn run(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     d.key(SK::F12);
     set(&d, SyncDemo::NeedsOwner, true);
     look(&mut d, "close shift, all faults");
+}
+
+/// The line over the bill in the smallest window, on a till with these settings: which one it is,
+/// and how many pixels are free after its last word. Words that are too long end in "…" at the
+/// line's end, so the border does not tell; next to nothing is free then.
+fn line_over_the_bill(settings: &[(&str, i64)]) -> (i32, u32) {
+    let mut s = MemoryStore::sample();
+    for (k, v) in settings {
+        s.set_setting(k, &v.to_string()).unwrap();
+    }
+    let mut d = start(Box::new(s), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("2*sugar 1");
+    d.size(SIZES[0].0, SIZES[0].1);
+    let _ = pixels(&d);
+    let px = pixels(&d);
+    let at = |x: u32, y: u32| px[(y * d.w + x) as usize];
+    // the line is 38 high under the search box; its colour, between the icon and the words, goes on
+    // above the words up to the line's end, 14 before which the words have to stop
+    let (top, colour) = (130, at(61, 149));
+    let end = (61..d.w).find(|x| at(*x, top + 5) != colour).expect("the end of the line");
+    let last = (61..end).rev().find(|x| (top + 8..top + 30).any(|y| at(*x, y) != colour)).expect("words");
+    (d.s().get_banner(), (end - 14).saturating_sub(last))
+}
+
+/// The words about a wrong clock, in the smallest window. Not a `cargo test`: there a window on a
+/// second thread sets the same words tighter than the till ever does (one thread draws its screens).
+pub fn clock_words(check: &mut dyn FnMut(&str, bool, String)) {
+    let now = sample_clock().now().unix;
+    // 119 minutes, 47 hours, and 20,000 days: a clock at its first day after the battery was empty
+    for secs in [660, 7_199, 172_799, 400 * 86_400, 20_000 * 86_400] {
+        for ahead in [secs, -secs] {
+            let (line, free) = line_over_the_bill(&[("last_sync_unix", now - ahead), ("server_offset_secs", -ahead), ("clock_high_water_unix", now)]);
+            check(&format!("1280 x 720, clock {ahead} s ahead: the words fit"), line == 13 && free > 20, format!("line {line}, {free} px free"));
+        }
+    }
+    // that this can tell: the words about bills being stopped are too long for this window (when
+    // they are made shorter, take another long line here)
+    let (line, free) = line_over_the_bill(&[("clock_high_water_unix", now + 7 * 3_600)]);
+    check("1280 x 720: words that are too long are seen", line == 8 && free < 12, format!("line {line}, {free} px free"));
 }
 
 #[test]
