@@ -9,7 +9,10 @@
 --                 spellings count: is_restoring(), and reading the setting
 --                 app.restoring itself, which is all is_restoring() does. In
 --                 the code, not in a comment, and not the wrong way round. A
---                 trigger added later without a guard fails here.
+--                 trigger added later without a guard fails here. This reads
+--                 text only: a trigger that names the guard and acts all the
+--                 same is caught by restore_every_table_test.sql, which has a
+--                 row in every shop table. Run both.
 --   2. ROUND TRIP back up the shop, change it, restore: every shop table must
 --                 be byte-identical to before the change.
 --   3. UNDO       undo the restore: every table must be byte-identical to the

@@ -1288,6 +1288,8 @@ pub fn shots(dir: PathBuf) -> i32 {
     return_refused_shots(&dir);
     new_gst_shots(&dir);
     receipt_shots(&dir);
+    clock_shots(&dir);
+    question_shots(&dir);
     people_flow(Some(&dir), &mut |name, ok, detail| {
         if !ok {
             println!("FAIL {name}  {detail}");
@@ -1736,6 +1738,77 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         }
     }
     d.h.till.borrow_mut().set_net(off);
+}
+
+/// The last contact told the server's time: this PC's clock is ahead of it, or behind.
+fn clock_shots(dir: &std::path::Path) {
+    let now = sample_clock().now().unix;
+    for (name, offset) in [("23b-clock-days-ahead", -20 * 86_400), ("23c-clock-minutes-behind", 7_199)] {
+        // 119 minutes behind: the longest these words get
+        let mut s = MemoryStore::sample();
+        for (k, v) in [("last_sync_unix", now + offset), ("server_offset_secs", offset), ("clock_high_water_unix", now)] {
+            s.set_setting(k, &v.to_string()).expect("setting");
+        }
+        let mut d = start(Box::new(s), sample_clock());
+        d.text("1");
+        d.typ("1111");
+        d.key(SK::Return);
+        d.key(SK::Escape); // skip the count: billing
+        d.add("2*sugar 1");
+        assert_eq!(d.s().get_banner(), 13, "{name}");
+        d.shot(dir, name);
+        d.size(1280, 720);
+        d.shot(dir, &format!("{name}-1280x720"));
+    }
+}
+
+/// The smallest window, and a bill of `n` different items of a customer with this name.
+pub(crate) fn sold_many(who: &str, n: usize, item: &dyn Fn(usize) -> String) -> Driver {
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.size(1280, 720);
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let at = t.clock.now();
+        let customer = t.store.add_customer(who, "", "", at).expect("customer");
+        let p = t.store.search_products("sugar", 1).0.remove(0);
+        let line = |i| crate::bill::Line { product_id: p.id, name: item(100 + i), code: p.code.clone(), qty: 2_000, loose: false, rate: 1_000, tax_bp: 500, cost: 0 };
+        let b = crate::bill::Bill { lines: (0..n).map(line).collect(), discount: 0, customer_id: Some(customer.id), mode: crate::bill::TaxMode::Inclusive };
+        let total = b.totals().total;
+        t.store.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).expect("bill");
+    }
+    d
+}
+
+/// The question before all of the newest bill comes back, a bill that the server has and that is not checked with it.
+pub(crate) fn ask_all_back(d: &Driver, online: bool) {
+    let net = crate::app::NetView { phase: crate::sync::Phase::Linked, online, ready: true, linked: true, ..Default::default() };
+    d.h.till.borrow_mut().set_net(net);
+    d.h.after();
+    d.key(SK::F9);
+    d.key(SK::Return);
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.r_bill.as_mut().expect("the bill").send = crate::store::SendState::Sent;
+        t.ask_again();
+    }
+    d.ctrl("a");
+    d.key(SK::Return);
+}
+
+/// The question before a return with many items or with long names, in the smallest window.
+fn question_shots(dir: &std::path::Path) {
+    let long = "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ മർച്ചന്റ്സ് തിരുവനന്തപുരം ചാല കമ്പോളം കിഴക്കേക്കോട്ട";
+    let joined = "ZzqxSreePadmanabhaTradersWholesaleProvisionMerchantsThiruvananthapuramChalaiBazaarEastFort";
+    for (name, who, n) in [("19za-return-confirm-50-items-1280x720", long, 50), ("19zb-return-confirm-10-items-1280x720", "Ramesh K.", 10), ("19zc-return-confirm-name-without-space-1280x720", joined, 120)] {
+        let d = sold_many(who, n, &|i| format!("Extra item number {i} family pack"));
+        ask_all_back(&d, false);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_items()), (12, n as i32), "{name}");
+        d.shot(dir, name);
+    }
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully
