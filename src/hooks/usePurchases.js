@@ -276,7 +276,12 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
       return { success: true, queued: true };
     };
-    const op = { table: 'process_purchase', type: 'rpc', payload: rpcParams };
+    const rpc = { table: 'process_purchase', type: 'rpc', payload: rpcParams };
+    // A duplicate is a bill of its own, but the server may put a purchase without a
+    // number on another one. When it waits here, the bill it belongs to waits behind it.
+    const op = purchase.ownBill
+      ? [rpc, { table: 'purchases', type: 'update', payload: { id: purchase.id, bill_id: purchase.id } }]
+      : rpc;
 
     // Desktop offline-first: queue the RPC immediately, never wait on network.
     // Local write failed: offline -> "Not saved"; online -> the server below.
