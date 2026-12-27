@@ -48,6 +48,8 @@ import { editFailureMessage } from './lib/saleSaveOutcome';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
 import { convertWithCustomer } from './lib/convertCustomer';
+import { useHandedClient } from './lib/useHandedClient';
+import HandedClientWait from './components/HandedClientWait';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -197,7 +199,7 @@ const SalesPage = () => {
     }
 
     if (needsInvoice) {
-      const client = clients.find(c => c.id === saleData.clientId);
+      const client = handed.clients.find(c => c.id === saleData.clientId);
       // The same taxable value and GST the sale was saved with (a bill is a
       // sales row AND an invoices row; GSTR-3B reads this invoice first).
       const gst = counterInvoiceGst(saleData, {
@@ -436,6 +438,11 @@ const SalesPage = () => {
     return () => clearTimeout(t);
   }, [isLoading]);
 
+  // The client an estimate or order handed over: the bill opens once they are known.
+  const handed = useHandedClient(handoff?.clientId || null, {
+    clients, tenantId: currentTenantId, opening: !isLoading || loadTimeout,
+  });
+
   if (isLoading && !loadTimeout) return <PageSkeleton cards={3} rows={8} />;
 
   // Today's figures sit in the shell's top bar (TopBarSlot); between the
@@ -535,11 +542,14 @@ const SalesPage = () => {
                 )}
               </div>
             )}
+            {handed.waiting && !editingSale && !activeTable ? (
+              <HandedClientWait kind={handoff?.source?.kind} why={handed.why} onRetry={handed.retry} onWalkIn={handed.openWalkIn} />
+            ) : (
             <InvoiceBuilder
               key={editingSale?.id || activeTable?.tab?.id || (estimateCart ? 'estimate' : 'walkin')}
               products={products}
               inventoryBalances={inventoryBalances}
-              clients={clients}
+              clients={handed.clients}
               onPlaceSale={editingSale ? handleEditSale : (isResto && activeTable ? placeTableSale : (convertSource ? convertAddSale : addSale))}
               currentTenantId={currentTenantId}
               taxMode={businessProfile?.tax_mode || 'EXCLUSIVE'}
@@ -547,7 +557,7 @@ const SalesPage = () => {
               topSellingIds={topSellingIds}
               stores={posStores}
               initialCart={editCart || activeTable?.tab?.cart || estimateCart || null}
-              initialClientId={!editingSale && !activeTable && handoff?.clientId && (clients || []).some(c => c.id === handoff.clientId) ? handoff.clientId : null}
+              initialClientId={!editingSale && !activeTable ? handed.clientId : null}
               onCartChange={isResto && activeTable ? persistTabCart : null}
               tableLabel={activeTable?.table?.label || null}
               onSendKOT={isResto && activeTable ? sendTableKOT : null}
@@ -573,6 +583,7 @@ const SalesPage = () => {
                 else { setOpenSaleId(id); setActiveTab('history'); }
               }}
             />
+            )}
           </>
         ) : activeTab === 'history' ? (
           <InvoiceList

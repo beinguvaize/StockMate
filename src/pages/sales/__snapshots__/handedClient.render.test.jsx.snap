@@ -1,0 +1,39 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`as today > the client is on the list: the register at once, nothing looked up, the same sale 1`] = `
+{
+  "amountReceived": 118,
+  "clientId": "C1",
+  "date": null,
+  "deliveryAddress": null,
+  "deliveryDate": null,
+  "deliveryFee": 0,
+  "deliveryNotes": null,
+  "deliveryZone": null,
+  "discount": 0,
+  "fulfillmentType": "PICKUP",
+  "gstAfterDiscount": true,
+  "items": [
+    {
+      "basePrice": 100,
+      "modLabel": null,
+      "modifiers": [],
+      "name": "Rice",
+      "price": 100,
+      "productId": "p",
+      "quantity": 1,
+      "taxRate": 18,
+      "uid": "p",
+    },
+  ],
+  "locationId": null,
+  "paidAmount": 118,
+  "paymentMethod": "CASH",
+  "serviceCharge": 0,
+  "status": "COMPLETED",
+  "subtotal": 100,
+  "tax": 18,
+  "tax_mode": "EXCLUSIVE",
+  "totalAmount": 118,
+}
+`;
