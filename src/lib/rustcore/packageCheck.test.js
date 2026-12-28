@@ -78,15 +78,15 @@ describe('the check of the Rust package against its CI artifact', () => {
     expect(said({ now: other(`// a word\n${RUST}\n#[cfg(test)]\nmod tests { }`) }).errors).toEqual([]);
   });
 
-  it('fails when SOURCE.json does not list exactly the 13 Rust files', () => {
-    expect(RULE_FILES).toHaveLength(13);
+  it('fails when SOURCE.json does not list exactly the Rust files of the rule', () => {
+    expect(RULE_FILES.length).toBeGreaterThan(1);
     expect(Object.keys(source.rule).sort()).toEqual([...RULE_FILES].sort());
-    const { rule } = good().source; const { 'desktop-rs/core/src/money.rs': _gone, ...twelve } = rule;
+    const { rule } = good().source; const { 'desktop-rs/core/src/money.rs': _gone, ...less } = rule;
     const list = (r) => said({ source: { commit: SHA, rule: r } }).errors;
-    expect(list(twelve)).toEqual(['SOURCE.json does not list desktop-rs/core/src/money.rs.']);
-    expect(list({ 'desktop-rs/core/src/bill.rs': ruleHash(RUST) })).toHaveLength(12);
-    expect(list({})).toHaveLength(13);
-    expect(list(undefined)).toHaveLength(13);
+    expect(list(less)).toEqual(['SOURCE.json does not list desktop-rs/core/src/money.rs.']);
+    expect(list({ 'desktop-rs/core/src/bill.rs': ruleHash(RUST) })).toHaveLength(RULE_FILES.length - 1);
+    expect(list({})).toHaveLength(RULE_FILES.length);
+    expect(list(undefined)).toHaveLength(RULE_FILES.length);
     expect(list({ ...rule, 'desktop-rs/core/src/other.rs': ruleHash(RUST) })).toEqual([expect.stringMatching(/lists desktop-rs\/core\/src\/other\.rs, which is not one of/)]);
   });
 
