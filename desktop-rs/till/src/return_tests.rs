@@ -1445,11 +1445,13 @@ fn the_buttons_of_the_question_are_always_in_the_window() {
         ("long", "Sree Padmanabha Traders and Wholesale Provision Merchants, Chalai Bazaar, Thiruvananthapuram East Fort Branch".to_string()),
         ("malayalam", "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ മർച്ചന്റ്സ് തിരുവനന്തപുരം ചാല കമ്പോളം കിഴക്കേക്കോട്ട".to_string()),
         ("no space", "ZzqxSreePadmanabhaTradersWholesaleProvisionMerchantsThiruvananthapuramChalaiBazaarEastFort".to_string()),
+        // typed or copied into the web app with Enter in it: names of the customer and of the items
+        ("line breaks", "Anil\nStores\r\nChalai\n\n\nBazaar\u{2028}East\nFort".to_string()),
     ];
     let mut wrong = Vec::new();
     for (who, name) in &whos {
         for n in [1, 10, 40, 50, 120] {
-            let item = |i: usize| if *who == "malayalam" { format!("കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ് {i}") } else { format!("Extra item number {i} family pack") };
+            let item = |i: usize| if *who == "malayalam" { format!("കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ് {i}") } else if *who == "line breaks" { format!("Tea\n\n{i}\r\n250 g\n") } else { format!("Extra item number {i} family pack") };
             let d = crate::drive::sold_many(name, n, &item);
             for online in [false, true] {
                 crate::drive::ask_all_back(&d, online);
