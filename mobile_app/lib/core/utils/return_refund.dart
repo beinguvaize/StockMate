@@ -153,7 +153,9 @@ ReturnRefund returnRefund({
   if (paid == null || !_allBack(billItems, r.lines, known!.back)) return r;
   final left = roundPaisa(paid - known.returned);
   final rest = left < 0 ? 0.0 : left;
-  return (r.total - rest).abs() <= 1 ? ReturnRefund(rest, r.gst, r.flagged, r.lines) : r;
+  // In whole paise: 2.14 - 1.14 in doubles is a hair over the rupee the server allows.
+  final apart = ((r.total * 100).round() - (rest * 100).round()).abs();
+  return apart <= 100 ? ReturnRefund(rest, r.gst, r.flagged, r.lines) : r;
 }
 
 ReturnRefund _refundOf({
