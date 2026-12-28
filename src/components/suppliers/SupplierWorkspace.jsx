@@ -8,7 +8,7 @@ import { RowMenu, MenuItem, MenuRule } from '../ui/RowMenu';
 import { cn } from '../../lib/utils';
 import { dialogOpen } from '../../hooks/useCoversPage';
 import { FILTERS, filterCounts, visibleRows, dueBands, shortDay, billPill } from '../../lib/supplierView';
-import { Avatar, BillPill, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from './parts';
+import { Avatar, BillPill, EmptyCard, GoneNote, WaitingNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from './parts';
 import './suppliers.css';
 
 /**
@@ -61,7 +61,7 @@ function DueBar({ bands, owedTotal, cur }) {
 }
 
 export default function SupplierWorkspace({
-  rows = [], kpis, decorated = [], unplaced = [], gone = [], onReadAgain = null, cur = '₹', loading = false,
+  rows = [], kpis, decorated = [], unplaced = [], gone = [], waiting = [], onReadAgain = null, cur = '₹', loading = false,
   canPay, canEdit, canDelete,
   onOpen, onPay, onLedger, onNewBill, onEdit, onDelete, onAdd, onBulkImport,
 }) {
@@ -140,6 +140,7 @@ export default function SupplierWorkspace({
       <DueBar bands={bands} owedTotal={k.payable || 0} cur={cur} />
       {unplaced.length > 0 && <WarnBox className="mb-4"><UnplacedNote unplaced={unplaced} cur={cur} /></WarnBox>}
       {gone.length > 0 && <WarnBox className="mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      {waiting.length > 0 && <WarnBox className="mb-4"><WaitingNote waiting={waiting} figure="You owe" cur={cur} /></WarnBox>}
       {onReadAgain && <div className="mb-4"><UncheckedNote what="for unpaid bills of a supplier who is not on this list" onReadAgain={onReadAgain} /></div>}
 
       <div className="m-rise mb-3 flex flex-wrap items-center gap-2.5" style={{ '--i': 2 }}>
