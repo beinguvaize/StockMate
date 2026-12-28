@@ -87,6 +87,11 @@ describe.each([['web', false], ['desktop', true]])('%s', (_n, desktop) => {
     expect(rows()).toHaveLength(2); expect(text()).toMatch(/Total billed₹170\.002 invoices/);
     await reload(); expect(waits()).toHaveLength(1);
   });
+  it('fifty of the same day: the waiting one is the first row of the first page', async () => {
+    S.rows.invoices = Array.from({ length: 50 }, (_, i) => ({ ...S.rows.invoices[0], id: `INV-D${i}`, sale_id: `D${i}`, invoice_number: `INV-${1000 + i}`, invoice_date: '2026-12-22' }));
+    await bill('W1'); await show();
+    expect(rows()).toHaveLength(50); expect(rows()[0]).toMatch(/Waiting to sync/); expect(rows()[1]).toMatch(/INV-1049/);
+  });
   it('New document kept its row too: one row, not two', async () => {
     await bill('W1'); await kept('W1'); await show();
     expect(waits()).toHaveLength(1); expect(rows()).toHaveLength(2); expect(text()).toMatch(/Total billed₹170/);
@@ -121,6 +126,8 @@ describe.each([['web', false], ['desktop', true]])('%s', (_n, desktop) => {
     expect(menu).toHaveLength(1);
     await act(async () => props(menu[0]).onClick({ stopPropagation() {}, preventDefault() {} })); await wait();
     expect(find((p) => p.role === 'menuitem').map((el) => el.textContent.replace(/New invoice, same items/, ''))).toEqual(['Duplicate']);
+    // Icon, gaps and padding take 72, "New invoice, same items" 136 and "Duplicate" up to 66: cut in the menu of 236.
+    expect(find((p) => p.role === 'menu').map((el) => props(el).style.width >= 274)).toEqual([true]);
     expect(text()).toMatch(/It gets its invoice number when it reaches the server/);
     await reload('/invoices/INV-W1');
     expect(text()).toMatch(/Number on sync/); expect(text()).toMatch(/Rice/);
