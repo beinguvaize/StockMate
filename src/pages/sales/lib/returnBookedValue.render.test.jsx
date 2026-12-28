@@ -7,7 +7,7 @@ import { installMiniDom } from '../../../test/miniDom.js';
  * form showed and sent (an old tab), the page says so, for credit and for money
  * back. The real hook, on a played server.
  */
-const srv = vi.hoisted(() => ({ value: 900, refund: null, fails: false, hangs: false, bill: null, asks: 0 }));
+const srv = vi.hoisted(() => ({ value: 900, refund: null, fails: false, hangs: false, bill: null, asks: 0, checked: null }));
 vi.mock('../../../lib/supabase', () => ({ supabase: {}, restRpc: vi.fn() }));
 vi.mock('../../../lib/clientRefundApi', async (real) => ({
   ...(await real()),
@@ -17,7 +17,7 @@ vi.mock('../../../lib/clientRefundApi', async (real) => ({
   readRefundOfReturn: async () => (srv.hangs ? new Promise(() => {}) : { refund: srv.refund }),
   readReturnValue: async () => (srv.hangs ? new Promise(() => {}) : srv.fails ? { error: new Error('no answer') } : { value: srv.value }),
 }));
-vi.mock('../../../lib/rustcore/probe', () => ({ runReturnCheck: () => {} }));
+vi.mock('../../../lib/rustcore/probe', () => ({ runReturnCheck: (...given) => { srv.checked = given; } }));
 globalThis.React = React;
 
 let dom; let root; let act; let notes; let errors;
@@ -75,6 +75,11 @@ describe('a return booked at another value than the form showed', () => {
     expect(seen.flow.formProps.known).toMatchObject({ way: 'INCLUSIVE', asked: 'S1' });
     await act(async () => seen.flow.openReturn(null));
     expect(seen.flow.formProps.known).toBeNull();
+  });
+  it('the Rust core check is told the figure on the form and what the form knew of the bill', async () => {
+    await save({ client_id: 'C1' });
+    expect(srv.checked[0]).toBe('T1');
+    expect(srv.checked[4]).toEqual({ known: expect.objectContaining({ way: 'INCLUSIVE', asked: 'S1' }), shown: 1000 });
   });
   it('until the bill is answered for, at every opening, the form is told that its figure is not sure', async () => {
     let answer;

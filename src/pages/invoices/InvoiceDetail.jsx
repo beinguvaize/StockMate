@@ -25,6 +25,7 @@ import RecordPaymentDialog from '../../components/invoices/RecordPaymentDialog';
 import WriteFailure from '../../components/invoices/WriteFailure';
 import PayHold from '../../components/invoices/PayHold';
 import { useInvoicePay } from '../../hooks/useInvoicePay';
+import { useWaitingInvoices } from '../../hooks/useWaitingInvoices';
 import ScaledSheet from '../../components/invoices/ScaledSheet';
 import { RefusedPaymentBand } from '../../components/invoices/RefusedPayment';
 import { useRefusedPayments } from '../../hooks/useRefusedPayments';
@@ -62,14 +63,15 @@ const InvoiceDetail = ({ sales }) => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch, refreshRecords, sales: bills } = sales;
-  const { clients = [], users: staff = [] } = usePeople(currentTenantId);
+  const { invoices: listed, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch, refreshRecords, sales: bills } = sales;
+  const { clients, users: staff = [] } = usePeople(currentTenantId);
+  const invoices = useWaitingInvoices(currentTenantId, { invoices: listed, clients, refetch });
   const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
 
   const refused = useRefusedPayments(currentTenantId);
 
   const inv = useMemo(() => (invoices || []).find((i) => String(i.id) === String(invoiceId)) || null, [invoices, invoiceId]);
-  const client = useMemo(() => (inv ? (clients.find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);
+  const client = useMemo(() => (inv ? ((clients || []).find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);
 
   // Receipts against the invoice's sale, as the ledger stores them.
   const [receipts, setReceipts] = useState({ rows: [], loaded: false, error: null });
@@ -109,7 +111,7 @@ const InvoiceDetail = ({ sales }) => {
         ) : (
           <div className="mt-10 text-center text-[13px] text-body">
             <b className="mb-1 block font-tight text-[15px] font-semibold text-ink">This invoice is not here</b>
-            It may have been deleted, or it belongs to another shop.
+            It may have been deleted, the server may have refused it, or it belongs to another shop.
           </div>
         )}
       </div>
