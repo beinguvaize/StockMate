@@ -49,7 +49,7 @@ use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
 use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
-use bookledger_core::returns::{refund, refund_limit, ReturnLine};
+use bookledger_core::returns::{refund_after, refund_limit, Before, ReturnLine};
 use bookledger_core::statement::{customer, supplier, window, Dated, Invoice, Linked, Row, Sale, SupplierBill};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
@@ -313,6 +313,20 @@ struct ReturnIn {
     /// What the customer owes (negative: credit held); left out for a walk-in.
     #[serde(default)]
     balance_paise: Option<i64>,
+    /// Left out when it is not known what was paid for the bill's goods.
+    #[serde(default)]
+    before: Option<BeforeIn>,
+}
+
+/// The returns the bill had before this one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeforeIn {
+    /// Paid for the bill's goods.
+    paid_paise: i64,
+    returned_paise: i64,
+    /// `[product, millionths]`
+    back: Vec<(u32, i64)>,
 }
 
 #[derive(Serialize)]
@@ -482,7 +496,13 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
     if r.balance_paise.is_some_and(|b| !(-MAX_PAISE..=MAX_PAISE).contains(&b)) {
         return Err(err("BAD_INPUT", "balance_paise out of range"));
     }
-    let out = refund(&return_lines(&r.bill)?, r.bill_discount_paise, r.after_discount, &return_lines(&r.back)?, mode);
+    let before = match r.before {
+        Some(b) if b.back.len() > MAX_LINES || b.back.iter().any(|(_, q)| !(0..=MAX_QTY_MILLI * 1_000).contains(q)) || [b.paid_paise, b.returned_paise].iter().any(|p| !(0..=MAX_PAISE).contains(p)) => {
+            return Err(err("BAD_INPUT", "before out of range"));
+        }
+        b => b.map(|b| Before { paid: b.paid_paise, returned: b.returned_paise, back: b.back }),
+    };
+    let out = refund_after(&return_lines(&r.bill)?, r.bill_discount_paise, r.after_discount, &return_lines(&r.back)?, mode, before.as_ref());
     Ok(Reply::Refund {
         ok: true,
         refund: RefundOut {
@@ -499,10 +519,12 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
 /// { "tax_mode": "EXCLUSIVE", "after_discount": true, "bill_discount_paise": 10000,
 ///   "bill": [ { "product": 1, "qty_micro": 2000000, "price_e4": 2500000, "gst_bp": 1800 } ],
 ///   "back": [ { "product": 1, "qty_micro": 1000000, "price_e4": 2500000, "gst_bp": 1800 } ],
-///   "balance_paise": 0 }
+///   "balance_paise": 0,
+///   "before": { "paid_paise": 100350, "returned_paise": 0, "back": [[1, 0]] } }
 /// ```
 /// `product` is any number that is the same on both sides; a line may give `price` as in
-/// a bill. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
+/// a bill. `before` is what was paid for the bill's goods and what its earlier returns
+/// brought: with it, the return that brings back the last of the bill closes on what is left. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
 /// "limit" } }`; `limit` is the most that may be paid back in money.
 pub fn return_totals_json(input: &str) -> String {
     write(&convert_return(input).unwrap_or_else(|e| e))
@@ -959,6 +981,13 @@ mod tests {
         let ask = |balance: &str| return_totals_json(&format!(r#"{{"tax_mode":"EXCLUSIVE","after_discount":true,"bill_discount_paise":10000,"bill":[{bill}],"back":[{one}]{balance}}}"#));
         assert_eq!(ask(""), r#"{"ok":true,"refund":{"total":"26550","gst":"4050","shares":["2500"],"limit":"26550"}}"#);
         assert!(ask(r#","balance_paise":20000"#).ends_with(r#""limit":"6550"}}"#));
+        // the rest of the bill went back before, and 1,003.50 was paid: 0.03 of it are roundings
+        let last = r#","before":{"paid_paise":100350,"returned_paise":73797,"back":[[1,1000000],[2,1000000]]}"#;
+        assert_eq!(ask(last), r#"{"ok":true,"refund":{"total":"26553","gst":"4050","shares":["2500"],"limit":"26553"}}"#);
+        assert_eq!(ask(&last.replace("[1,1000000],", "")), ask(""));
+        for bad in [last.replace("73797", "-1"), last.replace("100350", "10000000000001"), last.replace("[1,1000000]", "[1,-1]"), last.replace("[1,1000000]", "[1,0.5]"), last.replace(r#""returned_paise":73797,"#, "")] {
+            assert!(ask(&bad).starts_with(r#"{"ok":false"#), "{bad}");
+        }
         for bad in [
             r#"{"tax_mode":"NONE","bill":[],"back":[]}"#.to_string(),
             r#"{"tax_mode":"none","after_discount":true,"bill":[],"back":[]}"#.to_string(),
@@ -975,8 +1004,12 @@ mod tests {
         // The largest return allowed does not overflow.
         let big = vec![r#"{"product":1,"qty_micro":100000000000,"price":"99999999.999999999999999999","gst_bp":2800}"#; MAX_LINES].join(",");
         for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
-            let out = return_totals_json(&format!(r#"{{"tax_mode":"{mode}","after_discount":true,"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}]}}"#));
-            assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+            for mark in [true, false] {
+                let out = return_totals_json(&format!(
+                    r#"{{"tax_mode":"{mode}","after_discount":{mark},"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}],"before":{{"paid_paise":{MAX_PAISE},"returned_paise":0,"back":[[1,100000000000]]}}}}"#
+                ));
+                assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+            }
         }
     }
 
