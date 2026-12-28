@@ -7,7 +7,7 @@ use crate::app::SyncDemo;
 use crate::clock::Clock;
 use crate::drive::{sample_clock, start, Driver};
 use crate::headless;
-use crate::store::{MemoryStore, TillStore};
+use crate::store::MemoryStore;
 use slint::platform::software_renderer::PremultipliedRgbaColor;
 use slint::platform::Key as SK;
 use std::path::Path;
