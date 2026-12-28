@@ -106,6 +106,46 @@ void main() {
     }
   });
 
+  // The server counts exactly (20270295: abs(r.own - c.rest) <= 1); in doubles 2.14 - 1.14
+  // is a hair over 1. The same cases as the web's returnRefund.test.js.
+  group('exactly a rupee is still a rounding, a paisa more is not', () {
+    int lastOf(int own, int rest) => (100 *
+            returnRefund(
+              billItems: [{'id': 'A', 'quantity': 1, 'rate': own / 100}],
+              billDiscount: 0, flagged: false, taxMode: 'NONE',
+              known: KnownBill('NONE', rest / 100),
+              lines: [(id: 'A', quantity: 1.0, rate: own / 100, taxRate: 0.0)],
+            ).total)
+        .round();
+
+    test('at 1.14 and 2.14', () {
+      expect([lastOf(114, 214), lastOf(214, 114)], [214, 114]);
+      expect([lastOf(114, 215), lastOf(215, 114)], [114, 215]);
+    });
+    test('so at every amount, either way round', () {
+      final off = <(int, int)>[];
+      for (var p = 0; p <= 50000; p++) {
+        for (final (own, rest) in [(p, p + 100), (p + 100, p)]) {
+          if (lastOf(own, rest) != rest) off.add((own, rest));
+        }
+        for (final (own, rest) in [(p, p + 101), (p + 101, p)]) {
+          if (lastOf(own, rest) != own) off.add((own, rest));
+        }
+      }
+      expect(off.length, 0, reason: '${off.take(5)}');
+    });
+    test('also when the rest is what earlier returns left', () {
+      // 5.35 paid, 3.21 given back before: 2.14 is left.
+      final r = returnRefund(
+        billItems: [{'id': 'A', 'quantity': 2, 'rate': 1.14}],
+        billDiscount: 0, flagged: false, taxMode: 'NONE',
+        known: const KnownBill('NONE', 5.35, {'A': 1}, 3.21),
+        lines: [(id: 'A', quantity: 1.0, rate: 1.14, taxRate: 0.0)],
+      );
+      expect(r.total, 2.14);
+    });
+  });
+
   test('what the server says of a bill', () {
     final k = KnownBill.fromRows([
       {'way': 'NONE', 'paid': 750}
