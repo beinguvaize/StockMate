@@ -74,7 +74,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
         header={(
           <div className="flex items-center gap-3">
             <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-tile text-mute"><Clock size={17} /></span>
-            <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">{oneLine ? 'This line cannot be deleted yet' : `Bill ${ref} cannot be deleted yet`}</h3>
+            <h3 className="min-w-0 break-words font-tight text-[18px] font-semibold tracking-[-0.01em]">{oneLine ? 'This line cannot be deleted yet' : `Bill ${ref} cannot be deleted yet`}</h3>
           </div>
         )}
         footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
@@ -89,7 +89,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
         <div className="flex items-center gap-3">
           <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-bad-soft text-bad-text"><Trash2 size={17} /></span>
           <div className="min-w-0">
-            <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">{title}</h3>
+            <h3 className="break-words font-tight text-[18px] font-semibold tracking-[-0.01em]">{title}</h3>
             <p className="mt-0.5 text-[12.5px] text-body">{[f.credit ? 'Credit bill' : 'Paid bill', date, supplier].filter(Boolean).join(' · ')}</p>
           </div>
         </div>
