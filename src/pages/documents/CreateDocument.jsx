@@ -27,6 +27,7 @@ import { localFirstEnabled } from '../../lib/offline/mode';
 import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
+import { useWaitingInvoices } from '../../hooks/useWaitingInvoices';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
@@ -519,10 +520,12 @@ const CreateDocument = () => {
   // (lib/duplicateInvoice): client, items, prices and notes. Never payments,
   // e-Way bill, IRN, number or date. Applied once, when the invoice is loaded.
   const duplicateId = params.get('duplicate');
+  // One that waits is read once the clients are here: it is copied once, with its client.
+  const copyable = useWaitingInvoices(duplicateId && clients.length ? currentTenantId : null, { invoices, clients });
   const [dupSource, setDupSource] = useState(null);
   useEffect(() => {
     if (!duplicateId || dupSource) return;
-    const src = invoices.find((i) => String(i.id) === String(duplicateId));
+    const src = copyable.find((i) => String(i.id) === String(duplicateId));
     if (!src) return;
     const draft = duplicateInvoiceDraft(src, clients);
     setDocType('SALES_INVOICE');
@@ -533,7 +536,7 @@ const CreateDocument = () => {
     setReceived('');
     setDupSource(draft.source);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [duplicateId, invoices, clients]);
+  }, [duplicateId, copyable, clients]);
 
   // Where "back" goes, as its words: the page that opened this one says what
   // it is (the Invoices list passes "Invoices"); otherwise just "Back".

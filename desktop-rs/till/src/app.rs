@@ -3981,6 +3981,9 @@ mod held_tests;
 mod return_tests;
 
 #[cfg(test)]
+#[path = "long_offline_tests.rs"]
+mod long_offline_tests;
+#[cfg(test)]
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
 

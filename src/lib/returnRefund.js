@@ -108,7 +108,8 @@ export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE', known = null) {
   const r = refundOf(sale, lines, known?.way || taxMode);
   if (!closesBill(sale, r.lines, known)) return r;
   const rest = Math.max(roundPaisa(known.paid - known.returned), 0);
-  return Math.abs(r.total - rest) <= 1 ? { ...r, total: rest } : r;
+  // In whole paise: 2.14 - 1.14 in floats is a hair over the rupee the server allows.
+  return Math.abs(Math.round(r.total * 100) - Math.round(rest * 100)) <= 100 ? { ...r, total: rest } : r;
 }
 
 /**
