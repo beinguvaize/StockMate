@@ -10,6 +10,7 @@ import {
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
   MARKABLE_STATUSES, NOT_SENT, billNumbers, canBePaid,
 } from '../lib/register';
+import { billNoAll, billNoShort } from '../../../lib/billNumbers';
 import { Figure } from '../../../components/ui/FigureStrip';
 import { dialogOpen, pageCovered } from '../../../hooks/useCoversPage';
 import './BillRegister.css';
@@ -244,7 +245,7 @@ export default function BillRegister({
     if (!w) { setToast({ text: 'Allow pop-ups to save the PDF' }); return; }
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const t = totals(list);
-    const rows = list.map((b) => `<tr><td>${esc(b.bill_no || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(STATE_LABEL[b.state])}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
+    const rows = list.map((b) => `<tr><td>${esc(billNoAll(b) || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(STATE_LABEL[b.state])}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
     w.document.write(`<!doctype html><title>Purchase bills</title><style>body{font:12px/1.4 Manrope,Arial,sans-serif;margin:24px;color:#111}h1{font-size:16px;margin:0 0 4px}p{color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid #ddd;text-align:left}th{background:#f6f5f3}.r{text-align:right;font-variant-numeric:tabular-nums}tfoot td{font-weight:700}</style>
       <h1>Purchase bills · ${esc(tabDef.label)}</h1><p>${isOpenTab ? 'Every open bill, any date' : `${esc(range.label)} · ${esc(fmtDate(range.from))} – ${esc(fmtDate(range.to))}`} · ${billsWord(list.length)}</p>
       <table><thead><tr><th>Bill no.</th><th>Date</th><th>Supplier</th><th>Status</th><th class=r>Amount</th><th class=r>Paid</th><th class=r>Due</th></tr></thead><tbody>${rows}</tbody>
@@ -515,7 +516,7 @@ export default function BillRegister({
         </Pop>
       )}
       {menu?.kind === 'row' && menu.bill && (
-        <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${menu.bill.bill_no || voucherNoOf(menu.bill)}`}>
+        <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${billNoShort(menu.bill) || voucherNoOf(menu.bill)}`}>
           {rowActions(menu.bill, handlers).map((a, i, all) => (
             <React.Fragment key={a.label}>
               {a.danger && i > 0 && !all[i - 1].danger && <div className="sep" />}

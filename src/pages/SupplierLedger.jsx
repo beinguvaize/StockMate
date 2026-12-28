@@ -23,6 +23,7 @@ import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
 import { supplierLedgerFor, owedFromClosing } from '../lib/supplierOwed';
 import { sharedNames, unplacedRows } from '../lib/supplierMatch';
 import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
+import { billNoAll, billNoShort, billNumbers } from '../lib/billNumbers';
 import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
@@ -320,7 +321,7 @@ const SupplierLedger = () => {
 
   const canPay = hasPermission('purchases', 'edit') !== false;
   const ref8 = (id) => `#${(id || '').slice(-8).toUpperCase()}`;
-  const billRef = (b) => b?.bill_no || ref8(b?.id);
+  const billRef = (b) => billNoShort(b) || ref8(b?.id);
   const lineName = (x) => (products || []).find(pr => pr.id === x?.linked_product_id)?.name || x?.notes || '';
   const amountWords = (n) => num2(n);
   const contact = [
@@ -488,7 +489,7 @@ const SupplierLedger = () => {
                                   <ChevronRight size={13} className={cn('transition-transform duration-(--dur-press)', expanded && 'rotate-90')} />
                                 </span>
                               )}
-                              <span className="tabular-nums">{billRef(b)}</span>
+                              <span className="tabular-nums" title={billNumbers(b).length > 1 ? `Bill numbers: ${billNoAll(b)}` : undefined}>{billRef(b)}</span>
                               {multi && <span className="rounded-pill bg-well px-[7px] py-px text-[11px] text-ink-2">{b.lines.length} items</span>}
                               {b.due > 0.01 && <span className="rounded-pill bg-bad-soft px-[7px] py-px text-[11px] tabular-nums text-bad-text">due {Math.round(b.due).toLocaleString('en-IN')}</span>}
                               {/* Single-product bill: pay it right here. Multi
@@ -547,6 +548,7 @@ const SupplierLedger = () => {
                                 <span className="block font-medium">{lineName(x) || '—'}</span>
                                 <small className="block text-[12px] tabular-nums text-mute">
                                   {lineQty} × {cur}{(lineQty > 0 ? lineAmt / lineQty : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · line {(x.id || '').slice(-6).toUpperCase()}
+                                  {billNumbers(b).length > 1 ? ` · ${x.bill_no ? `Bill no. ${x.bill_no}` : 'No bill no.'}` : ''}
                                   {x.notes && lineName(x) !== x.notes ? ` · ${x.notes}` : ''}
                                 </small>
                               </td>

@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
 import { classifyWrite } from '../../lib/serverReach';
 import { purchaseDeleteFacts } from '../../lib/purchaseDelete';
+import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { runPaymentWrite } from '../clients/paymentActions';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { money } from './parts';
@@ -56,9 +57,10 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
   const b = target.bill;
   const unconfirmed = !!failure && classifyWrite(failure).maySaved;
   const refused = !!failure && !unconfirmed;
-  const ref = b.bill_no || `#${String(b.id || '').slice(-8).toUpperCase()}`;
   const supplier = b.supplier_name || 'the supplier';
   const oneLine = target.line && !f.wholeBill;
+  // Every number that goes with the whole bill; one line's bill is only named.
+  const ref = (oneLine ? billNoShort(b) : billNoAll(b)) || `#${String(b.id || '').slice(-8).toUpperCase()}`;
   const title = oneLine ? `Delete ${productName(target.line) || 'this line'} from bill ${ref}?` : `Delete bill ${ref}?`;
   const what = oneLine ? `This line of ${money(f.total, cur)}` : `The ${money(f.total, cur)} bill`;
   const stock = f.products > 0 ? ` Its ${fmtQty(f.pieces)} ${f.pieces === 1 ? 'piece comes' : 'pieces come'} back out of stock` : '';
