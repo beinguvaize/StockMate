@@ -584,6 +584,7 @@ pub fn selftest() -> i32 {
     crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::clock_words(&mut |name, ok, detail| c.check(name, ok, detail));
+    crate::noticecheck::run(&mut |name, ok, detail| c.check(name, ok, detail));
 
     log_checks(&mut c);
 
