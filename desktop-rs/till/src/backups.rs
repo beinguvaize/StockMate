@@ -90,12 +90,18 @@ impl Backups {
     }
 
     pub fn with_drives(dir: &Path, key: KeySource, plan: Plan, offset_minutes: i64, drives: Drives) -> Backups {
-        let mut host = Host::new(dir.to_path_buf(), key.clone(), offset_minutes);
+        let host = Host::new(dir.to_path_buf(), key, offset_minutes);
+        Backups::with_host(host, plan, offset_minutes, drives)
+    }
+
+    /// `host`: its clock says when a copy is due. Its drives are `drives`, too.
+    pub fn with_host(mut host: Host, plan: Plan, offset_minutes: i64, drives: Drives) -> Backups {
+        let (dir, key) = (host.dir.clone(), host.key.clone());
         let of_host = drives.clone();
         host.drives = Box::new(move || of_host());
         let (jobs, work) = channel::<Job>();
         let seen: Arc<Mutex<Seen>> = Arc::default();
-        let (to, dir) = (seen.clone(), dir.to_path_buf());
+        let to = seen.clone();
         let helper = std::thread::Builder::new().name("till-backup-drives".into()).spawn(move || {
             for job in work {
                 match job {
