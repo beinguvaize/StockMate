@@ -40,12 +40,25 @@ const PAY_LABEL = { CASH: 'Cash', CREDIT: 'Credit', BANK: 'Bank', UPI: 'UPI' };
 const num = (v) => Number(v) || 0;
 const r2 = (n) => Math.round(num(n) * 100) / 100;
 
+/** The way a saved line's amount was typed; for one saved without the choice, only when its total clearly holds the GST. */
+const savedWithGst = (l) => {
+  if (typeof l.prices_include_gst === 'boolean') return l.prices_include_gst;
+  const tax = num(l.cgst_amount) + num(l.sgst_amount) + num(l.igst_amount);
+  if (l.taxable_amount == null || !(tax > 0)) return null;
+  return r2(num(l.taxable_amount) + tax) === r2(num(l.total_amount) - num(l.round_off)) ? true : null;
+};
+
 /** The bill's starting price choice and how each saved line is shown. */
 export function editStartState(billLines = [], business = {}, serverReady = true) {
   const saved = billLines.find((l) => typeof l.prices_include_gst === 'boolean');
   const anyGst = billLines.some(lineHasGst);
+  // Lines of both ways on one bill: all are shown with GST. That way gives every
+  // line back to the paisa; before GST cannot (18% on 0.03 is one such line).
+  const ways = serverReady ? billLines.map(savedWithGst) : [];
+  const mixed = ways.includes(true) && ways.includes(false);
   let basis;
-  if (saved) basis = saved.prices_include_gst;
+  if (mixed) basis = true;
+  else if (saved) basis = saved.prices_include_gst;
   else if (!anyGst) basis = true; // saved amounts are the bill total
   else basis = String(business?.tax_mode || '').toUpperCase() !== 'EXCLUSIVE'; // saved by the old rule
   const roundOff = r2(billLines.reduce((s, l) => s + num(l.round_off), 0));
@@ -53,7 +66,7 @@ export function editStartState(billLines = [], business = {}, serverReady = true
     // What the person typed: before GST it is the taxable value; with GST it
     // is what was owed, less any round off carried on the line.
     if (!serverReady) return String(l.total_amount ?? '');
-    if (typeof l.prices_include_gst === 'boolean' && !l.prices_include_gst && l.taxable_amount != null) {
+    if (!mixed && typeof l.prices_include_gst === 'boolean' && !l.prices_include_gst && l.taxable_amount != null) {
       return String(r2(l.taxable_amount));
     }
     return String(r2(num(l.total_amount) - num(l.round_off)));
