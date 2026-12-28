@@ -107,6 +107,27 @@ describe('returnRefund: the bill\'s own GST way, and the last return closes (202
     expect(returnRefund(sale, back(['A', 100, 10.01]), 'NONE', known('NONE', 900.5)).total).toBe(900.5);
     expect(returnRefund(sold('NONE', 0), back(['A', 5, 90], ['B', 1, 250]), 'NONE', known('NONE', 750)).total).toBe(700);
   });
+  // The server counts exactly (20270295: abs(r.own - c.rest) <= 1). In floats 2.14 - 1.14 is a hair over 1.
+  const lastOf = (own, rest) => Math.round(100 * returnRefund(
+    { items: [{ id: 'A', quantity: 1, rate: own / 100 }], discount: 0 }, back(['A', 1, own / 100]), 'NONE', known('NONE', rest / 100),
+  ).total);
+  it('exactly a rupee is still a rounding, a paisa more is not', () => {
+    expect([lastOf(114, 214), lastOf(214, 114)]).toEqual([214, 114]);
+    expect([lastOf(114, 215), lastOf(215, 114)]).toEqual([114, 215]);
+  });
+  it('so at every amount, either way round', () => {
+    const off = [];
+    for (let p = 0; p <= 50000; p += 1) {
+      for (const [own, rest] of [[p, p + 100], [p + 100, p]]) if (lastOf(own, rest) !== rest) off.push([own, rest]);
+      for (const [own, rest] of [[p, p + 101], [p + 101, p]]) if (lastOf(own, rest) !== own) off.push([own, rest]);
+    }
+    expect(off.length, JSON.stringify(off.slice(0, 5))).toBe(0);
+  });
+  it('also when the rest is what earlier returns left', () => {
+    // 5.35 paid, 3.21 given back before: 2.14 is left.
+    const sale = { items: [{ id: 'A', quantity: 2, rate: 1.14 }], discount: 0 };
+    expect(returnRefund(sale, back(['A', 1, 1.14]), 'NONE', known('NONE', 5.35, [['A', 1]], 3.21)).total).toBe(2.14);
+  });
 });
 
 describe('returnableLines: the prices the return form starts with', () => {

@@ -33,7 +33,8 @@ import { supplierKey } from '../lib/billPaymentNotes';
 import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
 import { ON_THE_WAY } from '../lib/paymentOnTheWay';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
-import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
+import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, WaitingNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
+import { useWaitingPurchases } from '../hooks/useWaitingPurchases';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
@@ -173,8 +174,9 @@ const SupplierLedger = () => {
       if (paymentFilter !== 'ALL' && r.kind !== paymentFilter) return false;
       if (!q) return true;
       const hay = [
-        r.bill?.id, r.bill?.bill_no, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
+        r.bill?.id, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
         ...(r.bill?.lines || []).map(x => x.id),
+        ...(r.bill?.lines || []).map(x => x.bill_no),
         ...(r.bill?.lines || []).map(x => x.notes),
         ...(r.bill?.lines || []).map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name),
       ];
@@ -263,6 +265,7 @@ const SupplierLedger = () => {
     () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
     [bills, supplier, payments, today]);
   // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
+  const waiting = useWaitingPurchases(currentTenantId, { purchases, suppliers, refetch }).filter((w) => w.key && w.key === supplier?.id);   // said, never counted or paid
   const { payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
     tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
     onRead: () => {}, payName: 'Pay',
@@ -387,6 +390,7 @@ const SupplierLedger = () => {
       )}
 
       {gone.length > 0 && <WarnBox className="no-print mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      {waiting.length > 0 && <WarnBox className="no-print mb-4"><WaitingNote waiting={waiting} figure="Amount due" cur={cur} /></WarnBox>}
       {supplier && answer === 'failed' && (
         <div className="no-print mb-4"><UncheckedNote what={`for unpaid bills of an earlier ${supplier.name}`} onReadAgain={() => { people.refetch?.(); refetch?.(); }} /></div>
       )}
