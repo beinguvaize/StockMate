@@ -434,7 +434,7 @@ fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
 #[test]
 fn bills_go_first_while_the_copy_is_written() {
     use crate::store::{Method, Shift, TillStore};
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(5u64);
     let mut t = shop("race");
     t.s.let_bills_go_first().unwrap();
@@ -455,7 +455,7 @@ fn bills_go_first_while_the_copy_is_written() {
             (docs, lines, (0..1000).map(|i| full("movement_log", format!("M{}", k * 1000 + i))).collect())
         })
         .collect();
-    let stop = AtomicBool::new(false);
+    let (stop, written) = (AtomicBool::new(false), AtomicU64::new(0));
     let (mut times, mut refused, mut writes, mut longest) = (Vec::new(), 0, 0u64, Duration::ZERO);
     let s = &mut t.s;
     std::thread::scope(|scope| {
@@ -472,14 +472,17 @@ fn bills_go_first_while_the_copy_is_written() {
                         shop::save_page(s, table, rows, lines, &[], &next).unwrap();
                         longest = longest.max(from.elapsed());
                         n += 1;
+                        written.store(n, Relaxed);
                     }
                     s.fold_in_when_long();
                 }
             }
             (n, longest)
         });
-        let end = std::time::Instant::now() + Duration::from_secs(secs);
-        while std::time::Instant::now() < end {
+        // and on, on a PC with much else to do, until there was enough of both; a copy that stands still ends it too
+        let from = std::time::Instant::now();
+        let enough = |bills: usize| written.load(Relaxed) > 4 && bills > 20;
+        while from.elapsed() < Duration::from_secs(secs) || (!enough(times.len()) && !w.is_finished() && from.elapsed() < Duration::from_secs(secs + 120)) {
             let b = crate::bill::Bill { lines: vec![crate::synccheck::line(&p[0], crate::bill::MILLI)], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
             let total = b.totals().total;
             let from = std::time::Instant::now();
