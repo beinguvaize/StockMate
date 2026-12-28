@@ -6,15 +6,31 @@
 // build again: a second build of the same source puts functions in another order.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const PKG = 'src/lib/rustcore/pkg';
 const WORKFLOW = '.github/workflows/rust-core-wasm.yml';
 const ARTIFACT = 'bookledger-core-wasm-pkg';
 const LOCK = 'desktop-rs/Cargo.lock';
+// The Rust files that decide a figure. A new one is added here and in SOURCE.json.
+export const RULE_FILES = [
+  'desktop-rs/core/src/bill.rs',
+  'desktop-rs/core/src/wide.rs',
+  'desktop-rs/core/src/returns.rs',
+  'desktop-rs/core/src/estimate.rs',
+  'desktop-rs/core/src/loan.rs',
+  'desktop-rs/core/src/purchase.rs',
+  'desktop-rs/core/src/money.rs',
+  'desktop-rs/core-wasm/src/lib.rs',
+  'desktop-rs/core/src/statement.rs',
+  'desktop-rs/core/src/ageing.rs',
+  'desktop-rs/core/src/gst_return.rs',
+  'desktop-rs/core/src/day_book.rs',
+  'desktop-rs/core/src/payroll.rs',
+];
 const BY_HAND = ['README.md', 'SOURCE.json'];   // the two that are not generated
 const NOT_COPIED = ['.gitignore'];              // wasm-pack writes one that ignores everything
 
@@ -40,13 +56,15 @@ export function readBuildInfo(text, repo) {
 
 /**
  * here, built   { file name: Buffer } of the package folder and of the artifact
- * run           the run as GitHub answers it
+ * run           the run as GitHub answers it; repo: this repository, owner/name
  * source        SOURCE.json
  * at, now       path => text, at the source commit and in this checkout
  */
-export function checkPackage({ here, built, run, commit, source, at, now }) {
+export function checkPackage({ here, built, run, repo, commit, source, at, now }) {
   const errors = []; const warnings = [];
   if (run.path !== WORKFLOW) errors.push(`The run is of ${run.path}, not of ${WORKFLOW}.`);
+  if (!['push', 'workflow_dispatch'].includes(run.event)) errors.push(`The run was started by ${run.event}, not by a push or by hand.`);
+  if (!repo || run.head_repository?.full_name !== repo) errors.push(`The run built a branch of ${run.head_repository?.full_name}, not of ${repo}.`);
   if (run.conclusion !== 'success') errors.push(`The run did not succeed: ${run.conclusion || run.status}.`);
   if (run.head_sha !== commit) errors.push(`The run built ${run.head_sha}, BUILD_INFO.txt says ${commit}.`);
   if (source.commit !== commit) errors.push(`SOURCE.json says commit ${source.commit}, BUILD_INFO.txt says ${commit}.`);
@@ -60,9 +78,11 @@ export function checkPackage({ here, built, run, commit, source, at, now }) {
     if (!here[f].equals(built[f])) errors.push(`${f} is not the file that CI built.`);
   }
 
-  const rules = Object.entries(source.rule || {});
-  if (!rules.length) errors.push('SOURCE.json lists no Rust file.');
-  for (const [path, hash] of rules) {
+  const rules = source.rule || {};
+  for (const path of Object.keys(rules).filter((p) => !RULE_FILES.includes(p))) errors.push(`SOURCE.json lists ${path}, which is not one of the ${RULE_FILES.length} Rust files.`);
+  for (const path of RULE_FILES) {
+    const hash = rules[path];
+    if (!hash) { errors.push(`SOURCE.json does not list ${path}.`); continue; }
     if (ruleHash(at(path)) !== hash) errors.push(`${path}: SOURCE.json does not hold the hash it had at the source commit.`);
     if (ruleHash(now(path)) !== hash) errors.push(`${path} has changed since the package was built: build it again (${PKG}/README.md, Rebuild).`);
   }
@@ -91,7 +111,7 @@ function main() {
   run('git', ['fetch', '--quiet', '--depth=1', 'origin', commit]);
 
   const { errors, warnings } = checkPackage({
-    here, built: folder(dir), commit,
+    here, built: folder(dir), repo, commit,
     run: JSON.parse(run('gh', ['api', `repos/${repo}/actions/runs/${runId}`])),
     source: JSON.parse(here['SOURCE.json'].toString()),
     at: (path) => run('git', ['show', `${commit}:${path}`]),
@@ -103,4 +123,5 @@ function main() {
   console.log('The package is the one that CI built.');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// Started as a program, also through a linked folder; not when a test imports it.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
