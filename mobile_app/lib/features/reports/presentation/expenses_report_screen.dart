@@ -25,8 +25,9 @@ class _ExpensesReportScreenState extends ConsumerState<ExpensesReportScreen> {
     return ReportPage(
       title: 'Expenses',
       range: _range,
-      builder: (context, params) {
-        final async = ref.watch(reportExpensesProvider(params));
+      reads: (p) => [reportExpensesProvider(p)],
+      builder: (context, params, read) {
+        final async = read(reportExpensesProvider(params));
         return async.when(
           loading: () => const ReportLoading(),
           error: (e, _) => ReportError(e),

@@ -31,8 +31,9 @@ class _SalesSummaryScreenState extends ConsumerState<SalesSummaryScreen> {
     return ReportPage(
       title: 'Sales Summary',
       range: _range,
-      builder: (context, params) {
-        final salesAsync = ref.watch(reportSalesProvider(params));
+      reads: (p) => [reportSalesProvider(p)],
+      builder: (context, params, read) {
+        final salesAsync = read(reportSalesProvider(params));
         return salesAsync.when(
           loading: () => const ReportLoading(),
           error: (e, _) => ReportError(e),

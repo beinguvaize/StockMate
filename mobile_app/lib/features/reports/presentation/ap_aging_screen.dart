@@ -28,8 +28,9 @@ class _ApAgingScreenState extends ConsumerState<ApAgingScreen> {
     return ReportPage(
       title: 'Money to Pay',
       range: _range,
-      builder: (context, params) {
-        final purchasesAsync = ref.watch(reportPurchasesProvider(params));
+      reads: (p) => [reportPurchasesProvider(p)],
+      builder: (context, params, read) {
+        final purchasesAsync = read(reportPurchasesProvider(params));
         if (purchasesAsync.hasError && !purchasesAsync.hasValue) {
           return ReportError(purchasesAsync.error!);
         }

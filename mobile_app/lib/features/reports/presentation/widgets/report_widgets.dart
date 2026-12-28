@@ -7,6 +7,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
+import 'package:mobile_app/features/reports/presentation/widgets/report_reads.dart';
 
 const reportGrey = Color(0xFF7A8088);
 const reportGreen = Color(0xFF17663A);
@@ -540,16 +541,21 @@ class ReportEntryRow extends StatelessWidget {
 }
 
 /// The frame every report shares: back header, the shop it is for, and the
-/// loading and failure states. [builder] gets the range as query params.
+/// loading and failure states. [reads] are what the report asks the server
+/// ([ReportReads] keeps them current); [builder] gets the range as query params
+/// and the answers.
 class ReportPage extends ConsumerWidget {
   final String title;
   final DateTimeRange range;
   final Widget? trailing;
-  final Widget Function(BuildContext context, ReportParams params) builder;
+  final List<FutureProvider<Object?>> Function(ReportParams params) reads;
+  final Widget Function(
+      BuildContext context, ReportParams params, ReportRead read) builder;
   const ReportPage(
       {super.key,
       required this.title,
       required this.range,
+      required this.reads,
       required this.builder,
       this.trailing});
 
@@ -566,14 +572,19 @@ class ReportPage extends ConsumerWidget {
               child: tenantAsync.when(
                 loading: () => const ReportLoading(),
                 error: (e, _) => ReportError(e),
-                data: (ctx) => ctx == null
-                    ? const ReportError('Sign out and back in.')
-                    : builder(
-                        context,
-                        ReportParams(
-                            tenantId: ctx.tenantId,
-                            from: range.start,
-                            to: range.end)),
+                data: (ctx) {
+                  if (ctx == null) {
+                    return const ReportError('Sign out and back in.');
+                  }
+                  final params = ReportParams(
+                      tenantId: ctx.tenantId,
+                      from: range.start,
+                      to: range.end);
+                  return ReportReads(
+                      key: ValueKey(params),
+                      reads: reads(params),
+                      builder: (c, read) => builder(c, params, read));
+                },
               ),
             ),
           ],
@@ -596,13 +607,37 @@ class ReportError extends StatelessWidget {
   const ReportError(this.error, {super.key});
 
   @override
-  Widget build(BuildContext context) => Center(
+  Widget build(BuildContext context) {
+    final again = ReportReads.retryOf(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+                'Could not load this report. Check your internet and try again. ($error)',
+                textAlign: TextAlign.center,
+                style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+            if (again != null) ReportTryAgain(again),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ReportTryAgain extends StatelessWidget {
+  final VoidCallback onTap;
+  const ReportTryAgain(this.onTap, {super.key});
+
+  @override
+  Widget build(BuildContext context) => BlTap(
+        key: const Key('report-read-again'),
+        onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-              'Could not load this report. Check your internet and try again. ($error)',
-              textAlign: TextAlign.center,
-              style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text('Try again', style: Bl.tight(14, w: FontWeight.w600)),
         ),
       );
 }
