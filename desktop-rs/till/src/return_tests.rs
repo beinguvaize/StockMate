@@ -1434,3 +1434,66 @@ fn a_return_worth_more_than_the_bill_has_left_is_booked_with_the_rest() {
         h.stop();
     }
 }
+
+/// The buttons of the question are inside the smallest window, however many items come back and however long the
+/// names are, with every line under them too; and the question still says all of the items, units and the amount.
+#[test]
+fn the_buttons_of_the_question_are_always_in_the_window() {
+    use slint::platform::Key as SK;
+    let whos = [
+        ("short", "Anil Stores".to_string()),
+        ("long", "Sree Padmanabha Traders and Wholesale Provision Merchants, Chalai Bazaar, Thiruvananthapuram East Fort Branch".to_string()),
+        ("malayalam", "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ മർച്ചന്റ്സ് തിരുവനന്തപുരം ചാല കമ്പോളം കിഴക്കേക്കോട്ട".to_string()),
+        ("no space", "ZzqxSreePadmanabhaTradersWholesaleProvisionMerchantsThiruvananthapuramChalaiBazaarEastFort".to_string()),
+        // typed or copied into the web app with Enter in it: names of the customer and of the items
+        ("line breaks", "Anil\nStores\r\nChalai\n\n\nBazaar\u{2028}East\nFort".to_string()),
+    ];
+    let mut wrong = Vec::new();
+    for (who, name) in &whos {
+        for n in [1, 10, 40, 50, 120] {
+            let item = |i: usize| if *who == "malayalam" { format!("കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ് {i}") } else if *who == "line breaks" { format!("Tea\n\n{i}\r\n250 g\n") } else { format!("Extra item number {i} family pack") };
+            let d = crate::drive::sold_many(name, n, &item);
+            for online in [false, true] {
+                crate::drive::ask_all_back(&d, online);
+                let case = format!("{who}, {n} items, {}", if online { "online" } else { "offline" });
+                assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnConfirm, "{case}");
+                assert!(d.s().get_r_not_checked(), "{case}: the long warning is there");
+                if online {
+                    let mut t = d.h.till.borrow_mut();
+                    let bill_id = t.r_bill.as_ref().unwrap().id.clone();
+                    let others = Some(Elsewhere { checked: true, ..Default::default() });
+                    t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, returned: Some(crate::returned::Returned { bill_id, others, ended: true }), ..Default::default() });
+                    drop(t);
+                    d.h.after();
+                    assert!(d.s().get_r_checked(), "{case}");
+                }
+                assert_eq!((d.s().get_r_items(), d.s().get_r_units().to_string()), (n as i32, (2 * n).to_string()), "{case}");
+                // too fast: one more line under the buttons
+                d.s().invoke_press("Enter".into());
+                assert!(d.s().get_r_early(), "{case}");
+                let px = crate::fitcheck::pixels(&d);
+                let at = |x: u32, y: u32| px[(y * d.w + x) as usize];
+                // the button's colour, left of its text; the card's white in the margin under all lines
+                let amber = |y: &u32| {
+                    let p = at(d.w / 2 + 24, *y);
+                    i32::from(p.0) - i32::from(p.2) > 120
+                };
+                let rows: Vec<u32> = (150..d.h_px).filter(amber).collect();
+                let card = (0..d.h_px).filter(|y| at(d.w / 2, *y) == (255, 255, 255)).last().unwrap_or(0);
+                match (rows.first(), rows.last()) {
+                    (Some(a), Some(b)) if (30..=44).contains(&(b - a)) && card <= d.h_px - 10 => {}
+                    (a, b) => wrong.push(format!("{case}: the button is at {a:?} to {b:?}, the card ends at {card}")),
+                }
+                // nothing is drawn over the card's right edge: 8 px inside it there is only the card, above its round corner
+                let edge = d.w / 2 + 270 - 8;
+                if let Some(y) = (150..card - 24).find(|y| at(edge, *y) != (255, 255, 255)) {
+                    wrong.push(format!("{case}: something is drawn on the card's right edge at {y}"));
+                }
+                d.key(SK::Escape);
+                d.key(SK::Escape);
+                d.key(SK::Escape);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

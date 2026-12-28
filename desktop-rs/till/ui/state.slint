@@ -82,6 +82,7 @@ export global S {
     in property <int> banner-day;
     in property <int> banner-mon;
     in property <string> banner-time;
+    in property <int> banner-ahead;        // 13 this PC's clock was wrong at the last contact: seconds ahead, below 0 behind
     in property <int> sync-sent: 9;
     in property <string> last-sent: "10:58";
     in property <string> problem-bill;
@@ -352,7 +353,8 @@ export global S {
     in property <bool> r-early;            // an Enter came too soon and was not taken
     in property <int> r-items;             // lines coming back
     in property <string> r-units;          // their quantities added up (2.5), as on the slip
-    in property <string> r-back-list;      // "Sugar 1 kg × 1, ..."
+    in property <string> r-back-list;      // "Sugar 1 kg × 1, ...": the first ones, as many as fit
+    in property <int> r-back-more;         // lines coming back that the list does not name
     in property <string> r-drawer-now;
     in property <string> r-drawer-after;
     in property <bool> r-kick;             // the drawer opens on pay out
@@ -485,6 +487,15 @@ export global S {
 }
 
 export global Words {
+    // 90 minutes, 3 hours, 20 days: never "1 hour", which could be nearly two
+    pure function long(secs: int) -> string {
+        return secs >= 172800 ? @tr("{} days", floor(secs / 86400)) : secs >= 7200 ? @tr("{} hours", floor(secs / 3600)) : @tr("{} minutes", floor(secs / 60));
+    }
+    public pure function clock-wrong(ahead: int) -> string {
+        return ahead > 0
+            ? @tr("This PC's clock was {} ahead at the last contact. Bills get a wrong time. Check the date, time and time zone.", long(ahead))
+            : @tr("This PC's clock was {} behind at the last contact. Bills get a wrong time. Check the date, time and time zone.", long(-ahead));
+    }
     // the question before the pay-out: what is not known of the bill, and what is
     public pure function r-unchecked-words() -> string {
         return S.r-cust == "" ? @tr("This bill may have been changed or cancelled, or its items may be back already.")
