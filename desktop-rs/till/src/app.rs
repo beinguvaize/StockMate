@@ -4884,10 +4884,13 @@ mod tests {
         t.set_net(NetView { sending: Some((10, 2_001)), ..net(true) });
         assert_eq!(t.offline_view().banner, Banner::Sending);
         // a wrong clock (20 days ahead at the last contact) comes first for a day, as the bills get its time
-        let now = t.clock.now().unix;
-        for (k, v) in [("last_sync_unix", now - 20 * 86_400), ("server_offset_secs", -20 * 86_400)] {
-            t.store.set_setting(k, &v.to_string()).unwrap();
+        let (now, mut store) = (Stamp::civil(2026, 12, 12, 9, 2, 330), MemoryStore::sample());
+        for (k, v) in [("last_sync_unix", now.unix - 20 * 86_400), ("server_offset_secs", -20 * 86_400)] {
+            store.set_setting(k, &v.to_string()).unwrap();
         }
+        let clock = Rc::new(FixedClock::at(now));
+        let mut t = signed_in_with(Till::new(Box::new(store), clock.clone(), INR, GST));
+        (0..2_000).for_each(|_| sell(&mut t));
         t.set_net(net(false));
         assert_eq!(t.offline_view().banner, Banner::ClockWrong);
         clock.advance_minutes(24 * 60 - 1);
