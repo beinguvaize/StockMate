@@ -286,6 +286,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         : (tenant ?? '').trim();
     final gst = (biz?.gstNo ?? '').trim();
     final shopPhone = (biz?.phone ?? '').trim();
+    final clientGst = (client.gstin ?? client.gstNo ?? '').trim();
     final now = DateTime.now();
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => StatementPdfScreen(
@@ -302,6 +303,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           clientLine: [
             if ((client.address ?? '').trim().isNotEmpty) client.address!.trim(),
             if ((client.phone ?? '').trim().isNotEmpty) client.phone!.trim(),
+            if (clientGst.isNotEmpty) 'GSTIN $clientGst',
           ].join(' · '),
           range:
               '${_short(_iso(_from), year: true)} to ${_short(_iso(_to), year: true)}',
