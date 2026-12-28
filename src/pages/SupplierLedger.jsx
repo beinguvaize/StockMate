@@ -174,8 +174,9 @@ const SupplierLedger = () => {
       if (paymentFilter !== 'ALL' && r.kind !== paymentFilter) return false;
       if (!q) return true;
       const hay = [
-        r.bill?.id, r.bill?.bill_no, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
+        r.bill?.id, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
         ...(r.bill?.lines || []).map(x => x.id),
+        ...(r.bill?.lines || []).map(x => x.bill_no),
         ...(r.bill?.lines || []).map(x => x.notes),
         ...(r.bill?.lines || []).map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name),
       ];
