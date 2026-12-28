@@ -442,6 +442,8 @@ component Banner inherits Rectangle {
     // is instant: animating it would slide the whole cart under the cashier.
     in property <float> reveal: 1;
     property <bool> stop: kind == 6 || kind == 8;
+    // these lines hide the one that counts the days without a contact: near the limit they say them, in fewer words of their own
+    property <bool> days: S.banner-near && (kind == 4 || kind == 7 || kind == 9 || kind == 12);
     height: 38px;
     opacity: root.reveal;
     border-radius: Tok.r-card;
@@ -469,16 +471,16 @@ component Banner inherits Rectangle {
             text: kind == 1 ? @tr("Working offline. Billing carries on. {} bills will send by themselves when the internet is back.", S.sync-waiting)
                 : kind == 2 ? @tr("Back online — sending bills: {} of {} sent.", S.sync-sent, S.sync-waiting)
                 : kind == 3 ? @tr("{} is not confirmed yet. It is on this PC; don't bill it again.", S.problem-bill)
-                : kind == 4 ? @tr("{} was refused by the server. It stays on this PC. Needs the owner.", S.problem-bill)
+                : kind == 4 ? (root.days ? @tr("{} was refused by the server. Needs the owner.", S.problem-bill) : @tr("{} was refused by the server. It stays on this PC. Needs the owner.", S.problem-bill))
                 : kind == 5 ? @tr("No contact with the server since {}. Billing carries on; {} bills are safe on this PC.", Words.day-time(S.banner-day, S.banner-mon, S.banner-time), S.sync-waiting)
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
                 : kind == 13 ? Words.clock-wrong(S.banner-ahead)
                 : kind == 14 ? (S.banner-days == 0 ? @tr("{} bills are waiting to send. Connect to the internet soon. Billing carries on.", S.sync-waiting) : @tr("{} bills wait, no contact since {}. Connect to the internet soon. Billing carries on.", S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time)))
                 : kind == 10 ? (!S.bk-ever ? @tr("There is no backup yet. Billing carries on. Please tell the owner.") : S.bk-days >= 2 ? @tr("No backup for {} days. Billing carries on. Please tell the owner.", S.bk-days) : @tr("The daily backup did not work. Billing carries on. Please tell the owner."))
-                : kind == 12 ? @tr("The shop's GST setting has changed, but the new prices are not here yet. Bills made now may need the owner's check.")
+                : kind == 12 ? (root.days ? @tr("GST setting changed, new prices not here yet. Bills made now may need the owner's check.") : @tr("The shop's GST setting has changed, but the new prices are not here yet. Bills made now may need the owner's check."))
                 : kind == 11 ? @tr("This PC was taken out of the shop: no new bills. Not sent: {}. Do not delete anything. Call bookledger support.", S.taken-left)
-                : kind == 9 ? @tr("Signed out of the shop — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
+                : kind == 9 ? (root.days ? @tr("Signed out — {} bills wait here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting) : @tr("Signed out of the shop — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting))
                 : @tr("New bills are stopped: this PC's clock is behind. Fix the date and time. If they are right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
@@ -519,6 +521,7 @@ component Banner inherits Rectangle {
             VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl Shift S"); } }
             UiText { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
+        if root.days: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
     }
 }
 

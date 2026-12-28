@@ -75,6 +75,11 @@ pub fn run(check: &mut dyn FnMut(&str, bool, String)) {
         s.set_banner_mon(11);
         s.set_banner_time("12:58".into());
     };
+    // the same lines when most of the days are used: these say them, too
+    let near = move |s: &S| {
+        days(s, 29);
+        s.set_banner_near(true);
+    };
     let bill = |s: &S, number: &str| {
         s.set_problem_bill(number.into());
         s.set_problem_ref("99999".into());
@@ -99,13 +104,17 @@ pub fn run(check: &mut dyn FnMut(&str, bool, String)) {
         (13, "clock wrong, ahead", Box::new(|s| s.set_banner_ahead(20_000 * 86_400))),
         (13, "clock wrong, behind", Box::new(|s| s.set_banner_ahead(-20_000 * 86_400))),
         (14, "many bills, the first day", Box::new(move |s| { bills(s); days(s, 0) })),
+        (4, "refused, day 29", Box::new(move |s| { bill(s, LONG); near(s) })),
+        (7, "clock behind, day 29", Box::new(near)),
+        (9, "signed out, day 29", Box::new(move |s| { bills(s); near(s) })),
+        (12, "GST waits, day 29", Box::new(near)),
         (14, "many bills, later", Box::new(move |s| { bills(s); days(s, 29) })),
     ];
     // a new line must come into this list
     let last = crate::app::Banner::ManyWaiting as i32;
     check("notice lines: every kind is measured", (1..=last).all(|k| lines.iter().any(|l| l.0 == k)), format!("{last}"));
     for (kind, name, set) in lines {
-        let n = free(&mut d, &(Box::new(move |s: &S| { s.set_banner(kind); set(s) }) as Set));
+        let n = free(&mut d, &(Box::new(move |s: &S| { s.set_banner(kind); s.set_banner_near(false); set(s) }) as Set));
         check(&format!("1280 x 720, line {kind}, {name}: the longest words fit"), n >= 4, format!("{n} px free"));
     }
     let n = free(&mut d, &(Box::new(move |s: &S| { s.set_banner(3); bill(s, &LONG.repeat(3)) }) as Set));
