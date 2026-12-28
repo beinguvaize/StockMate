@@ -131,3 +131,28 @@ String? receiptBillsLine({
   final rest = amount - on > 0.5 ? ', rest as advance' : '';
   return 'on ${names.join(', ')}$rest';
 }
+
+/// The server's own note on money taken with a credit bill.
+final _paidOnBill = RegExp(r'^Paid on bill (\S+)$');
+
+/// The bill a receipt's note is about, when the server wrote the note.
+String? paidOnBillId(String? notes) =>
+    _paidOnBill.firstMatch((notes ?? '').trim())?.group(1);
+
+/// A receipt's note as a person reads it: the one the
+/// server writes, with the id of the bill, names the bill instead.
+String receiptNote(String? notes, String Function(String saleId) billName) {
+  final id = paidOnBillId(notes);
+  return id == null ? (notes ?? '').trim() : 'Paid on ${billName(id)}';
+}
+
+/// [rows] by the time they were made, then by id: a statement runs oldest
+/// first, also within one day, whatever order a list came in.
+List<T> oldestFirst<T>(Iterable<T> rows, DateTime? Function(T) at,
+    String Function(T) id) {
+  final none = DateTime.utc(0);
+  return [...rows]..sort((a, b) {
+      final c = (at(a) ?? none).compareTo(at(b) ?? none);
+      return c != 0 ? c : id(a).compareTo(id(b));
+    });
+}
