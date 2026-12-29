@@ -6,6 +6,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, AlertTriangle, ChevronDown } from 'lucide-react';
 import { STATE_LABEL } from '../lib/register';
+import { billNoShort } from '../../../lib/billNumbers';
 import { reminderBills, periodLabel, REMINDER_MODES } from '../lib/gstReminderList';
 import { NewBadge } from './PurchaseGstParts';
 
@@ -105,7 +106,7 @@ export default function GstReminderBills({
               return (
                 <tr key={b.id} data-testid="reminder-row" className="cursor-pointer hover:bg-tile" onClick={() => onOpenBill?.(b)}>
                   <td className={td}>
-                    <b className={`block font-tight text-[13.5px] font-semibold ${b.bill_no ? '' : 'text-mute'}`}>{b.bill_no || 'No bill no.'}</b>
+                    <b className={`block font-tight text-[13.5px] font-semibold ${b.bill_no ? '' : 'text-mute'}`}>{b.bill_no ? billNoShort(b) : 'No bill no.'}</b>
                     <small className="text-[12px] text-mute">{day(b.date)}</small>
                   </td>
                   <td className={td}>
