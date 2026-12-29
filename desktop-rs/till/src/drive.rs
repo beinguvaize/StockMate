@@ -1304,6 +1304,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     backup_shots(&dir);
     return_refused_shots(&dir);
     new_gst_shots(&dir);
+    many_waiting_shots(&dir);
     receipt_shots(&dir);
     clock_shots(&dir);
     question_shots(&dir);
@@ -1755,6 +1756,35 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         }
     }
     d.h.till.borrow_mut().set_net(off);
+}
+
+/// 2,000 bills waiting for the internet: on the first day, and two days later.
+fn many_waiting_shots(dir: &std::path::Path) {
+    let clock = sample_clock();
+    let mut d = start(Box::new(MemoryStore::sample()), clock.clone());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let p = t.store.search_products("sugar 1", 1).0.remove(0);
+        for _ in 0..crate::app::MANY_WAITING {
+            let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: 1_000, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+            let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+            let (at, total) = (t.clock.now(), b.totals().total);
+            t.store.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).expect("bill");
+        }
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+    }
+    d.add("2*sugar 1");
+    d.size(1280, 720);
+    for (name, later) in [("24b-many-waiting-1280x720", 0), ("24c-many-waiting-two-days-1280x720", 2 * 1_440)] {
+        clock.advance_minutes(later);
+        d.h.after();
+        assert_eq!((d.s().get_banner(), d.s().get_sync_waiting()), (14, 2_000), "{name}");
+        d.shot(dir, name);
+    }
 }
 
 /// The last contact told the server's time: this PC's clock is ahead of it, or behind.
