@@ -56,7 +56,7 @@ fn counted(s: &SqlStore) -> Waiting {
         refused: n("SELECT COUNT(*) FROM outbox WHERE state = 'refused'"),
         problem_number: text(
             "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
-               LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return' WHERE o.state IN ('refused','unconfirmed') ORDER BY o.seq LIMIT 1",
+               LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return' WHERE o.state IN ('refused','unconfirmed') ORDER BY o.state = 'refused' DESC, o.seq LIMIT 1",
         ),
         problem_code: text("SELECT COALESCE(code, '') FROM outbox WHERE state = 'refused' ORDER BY seq LIMIT 1"),
     }
@@ -153,6 +153,39 @@ fn the_open_shifts_figures_are_those_of_its_bills_at_every_step() {
         println!("{mode:?}: {voids} voids, {returns} returns, {shifts} new shifts");
         assert!(voids > 5 && returns > 10 && shifts > 0 && discounts > 100, "{voids} {returns} {shifts} {discounts}");
     }
+}
+
+/// The red line over the bill names a bill and, beside it, the Ref of the oldest refused entry: they are the same one,
+/// also when an older bill is not confirmed yet.
+#[test]
+fn the_bill_that_is_named_is_the_refused_one_its_ref_is_of() {
+    let f = folder("named-refused");
+    std::fs::remove_file(f.0.join("test.key")).unwrap(); // a new till makes its own
+    let mut s = open(&f.0);
+    s.seed_if_empty(at().unix).unwrap();
+    open_shift(&mut s);
+    let mut sale = || {
+        let p = s.search_products("sugar 1", 1).0.remove(0);
+        let bill = Bill { lines: vec![Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        let total = bill.totals().total;
+        s.save_bill(at(), bill, vec![(Method::Cash, total)], 0).unwrap().number
+    };
+    let bills = [sale(), sale(), sale(), sale()];
+    let is = |state: &str, n: usize| {
+        let done = s.conn().execute("UPDATE outbox SET state = ?1, code = 'X1' WHERE kind = 'sale' AND ref_id = (SELECT id FROM bills WHERE number = ?2)", [state, &bills[n]]).unwrap();
+        assert_eq!(done, 1);
+    };
+    assert_eq!(s.waiting().problem_number, "");
+    // the oldest one that is not confirmed, while none is refused
+    is("unconfirmed", 1);
+    is("unconfirmed", 0);
+    assert_eq!(s.waiting().problem_number, bills[0]);
+    // refused ones come first, the oldest of them
+    is("refused", 3);
+    assert_eq!((s.waiting().problem_number, s.refused()[0].number.clone()), (bills[3].clone(), bills[3].clone()));
+    is("refused", 2);
+    assert_eq!((s.waiting().problem_number, s.refused()[0].number.clone()), (bills[2].clone(), bills[2].clone()));
+    same(&s, "an older one not confirmed");
 }
 
 /// The server link writes on a connection of its own.
