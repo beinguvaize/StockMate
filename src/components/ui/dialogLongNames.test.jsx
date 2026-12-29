@@ -16,6 +16,11 @@ const client = { id: 'c', name: NAME, outstanding_balance: 0 };
 const order = { id: 'o', order_number: 'ORD-1', client_name: NAME, grand_total: 100, items: [{}], status: 'DELIVERED' };
 const estimate = { id: 'e', estimate_number: 'EST-1', client_name: NAME, grand_total: 100, items: [] };
 const vehicle = { id: 'v', name: NAME, plate: 'KL 1' };
+// with "You owe <name> after", which is there only when what is owed is known
+const purchase = (line) => ({
+  target: { bill: { id: 'b1', bill_no: 'INV 1', supplier_name: NAME, date: '2026-12-20', lines: [{ id: 'l1' }] }, line }, cur: '₹', productName: () => NAME,
+  facts: { wholeBill: !line, credit: true, total: 100, products: 1, pieces: 2, before: 300, after: 200, owedDrop: 100, cashBack: 0 },
+});
 const from = (load, name, props) => async () => { const m = await load(); const C = m[name]; return <C onClose={no} {...props} />; };
 
 const DIALOGS = [
@@ -23,6 +28,9 @@ const DIALOGS = [
   ['client cannot be deleted yet', from(() => import('../clients/DeleteClientDialog'), 'default', { client: { ...client, outstanding_balance: 5 } })],
   ['already in your clients', from(() => import('../clients/DuplicateClientDialog'), 'default', { matches: [{ client, sameName: true }] })],
   ['Delete payment', from(() => import('../clients/DeletePaymentDialog'), 'default', { target: { id: 'p', amount: 1, date: '2026-12-20', method: 'CASH' }, clientName: NAME })],
+  ['Edit payment', from(() => import('../clients/EditPaymentDialog'), 'default', { target: { id: 'p', amount: 1, date: '2026-12-20', method: 'CASH' }, clientName: NAME, balance: 10 })],
+  ['Delete purchase bill', from(() => import('../suppliers/DeletePurchaseDialog'), 'DeletePurchaseView', purchase(null))],
+  ['Delete one line of a purchase bill', from(() => import('../suppliers/DeletePurchaseDialog'), 'DeletePurchaseView', purchase({ id: 'l1' }))],
   ['Delete bill', from(() => import('../sales/DeleteBillDialog'), 'default', { sale: { id: 's1', date: '2026-12-20', totalAmount: 1, paymentMethod: 'CREDIT', items: [{}] }, clientName: NAME })],
   ['Delete refund', from(() => import('../refunds/DeleteRefundDialog'), 'default', { refund: { id: 'r', amount: 1, method: 'CASH', date: '2026-12-20', client_id: 'c' }, clientName: NAME })],
   ['Convert order', from(() => import('../orders/OrderDialogs'), 'ConvertOrderDialog', { order })],
