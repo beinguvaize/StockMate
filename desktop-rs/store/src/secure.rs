@@ -1294,23 +1294,46 @@ mod tests {
             let mut s = open_till_store(&dir, &src, 0).expect("child open");
             let mut link = open_till_store(&dir, &src, 0).expect("child open");
             link.let_bills_go_first().unwrap();
-            static BEGUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let begun = || BEGUN.load(std::sync::atomic::Ordering::SeqCst);
+            // what the link did: (update or fold, begun, how long; None = not done yet)
+            type Steps = Vec<(&'static str, std::time::Instant, Option<std::time::Duration>)>;
+            static LINK: std::sync::Mutex<Steps> = std::sync::Mutex::new(Vec::new());
+            fn step(what: &'static str, job: impl FnOnce()) {
+                let t = std::time::Instant::now();
+                LINK.lock().unwrap().push((what, t, None));
+                job();
+                LINK.lock().unwrap().last_mut().unwrap().2 = Some(t.elapsed());
+            }
             std::thread::spawn(move || loop {
-                BEGUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
-                let _ = link.new_generation();
+                step("update", || {
+                    link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
+                });
+                step("fold", || {
+                    let _ = link.new_generation();
+                });
             });
             for n in 0.. {
                 // A bill waits 5 s for the link's one write (`turn`). A disk that stands still can take longer
                 // for it: then the cashier is told and tries again, and so does this. Refused sooner, or while
                 // the link went on writing (one may begin at the very end), is a fault.
                 loop {
-                    let (t, before) = (std::time::Instant::now(), begun());
-                    let Err(e) = try_to_sell(&mut s) else { break };
-                    let (waited, writes) = (t.elapsed(), begun() - before);
-                    eprintln!("a bill waited in vain for {waited:?}, {writes} writes of the link began: {e:?}");
-                    assert!(waited.as_millis() > 4_500 && writes <= 2, "refused after {waited:?}, {writes} writes of the link went first: {e:?}");
+                    let t = std::time::Instant::now();
+                    let sold = try_to_sell(&mut s);
+                    let waited = t.elapsed();
+                    let mut link = LINK.lock().unwrap();
+                    let writes = link.iter().filter(|l| l.0 == "update" && l.1 > t).count();
+                    if waited.as_secs() >= 1 || sold.is_err() {
+                        // begun so many ms after the bill (below 0: before it), and for how long
+                        let ms = |at: std::time::Instant| at.duration_since(t).as_millis() as i64 - t.duration_since(at).as_millis() as i64;
+                        let during = link.iter().filter(|l| l.2.is_none_or(|d| l.1 + d > t));
+                        let during: Vec<String> = during.map(|l| format!("{} at {} ms: {}", l.0, ms(l.1), l.2.map_or("not done".into(), |d| format!("{} ms", d.as_millis())))).collect();
+                        eprintln!("{SLOW} {} ms, {}; the link's steps: {}", waited.as_millis(), sold.as_ref().map_or_else(|e| format!("{e:?}"), |_| "saved".into()), during.join(", "));
+                    }
+                    link.retain(|l| l.2.is_none());
+                    drop(link);
+                    if sold.is_ok() {
+                        break;
+                    }
+                    assert!(waited.as_millis() > 4_500 && writes <= 2, "refused after {waited:?}, {writes} writes of the link went first: {sold:?}");
                 }
                 if n % 5 == 0 {
                     let _ = s.new_generation();
@@ -1378,9 +1401,16 @@ mod tests {
         }
     }
 
+    /// So begins what the child says of a bill that waited long.
+    const SLOW: &str = "a bill waited";
+
     fn kill(mut child: std::process::Child, dir: &Path) {
         child.kill().unwrap();
         child.wait().unwrap();
+        // past the test's capture: a slow disk is seen in every log, also when all went well
+        for l in String::from_utf8_lossy(&std::fs::read(said(dir)).unwrap_or_default()).lines().filter(|l| l.starts_with(SLOW)) {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{l}\n").as_bytes());
+        }
         let _ = std::fs::remove_file(said(dir));
     }
 
