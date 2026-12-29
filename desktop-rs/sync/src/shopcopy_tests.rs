@@ -494,8 +494,12 @@ fn bills_go_first_while_the_copy_is_written() {
         (writes, longest) = w.join().unwrap();
     });
     times.sort();
-    println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+    let median = times[times.len() / 2];
+    // written past the test's capture, so a run that passes shows how close it was
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{} bills beside {writes} pages: {refused} refused, median {median:?} (limit 500 ms), 99% {:?}, longest {:?}; longest page {longest:?}\n", times.len(), times[times.len() * 99 / 100], times[times.len() - 1]).as_bytes());
     assert_eq!(refused, 0);
+    // a stuck disk makes a few bills slow, not half of them
+    assert!(median < Duration::from_millis(500), "half of the bills took {median:?} or longer");
     assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
     assert!(writes > 4 && times.len() > 20);
 }
