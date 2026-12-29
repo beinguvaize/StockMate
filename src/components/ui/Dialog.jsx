@@ -30,8 +30,8 @@ export default function Dialog({ open, onClose, title, subtitle, header, footer,
         <div className="flex items-start gap-3 px-[22px] pt-5">
           <div className="min-w-0 flex-1">
             {header}
-            {title && <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">{title}</h3>}
-            {subtitle && <p className="mt-0.5 text-[13px] text-body">{subtitle}</p>}
+            {title && <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em] break-words">{title}</h3>}
+            {subtitle && <p className="mt-0.5 text-[13px] text-body break-words">{subtitle}</p>}
           </div>
           <CloseButton onClick={onClose} />
         </div>

@@ -49,7 +49,7 @@ export default function PayBillsDialog({
             <div className="mb-3 rounded-xl shadow-[inset_0_0_0_1px_var(--color-line)]">
               {bills.map((b) => (
                 <div key={b.id} className="flex justify-between gap-3 border-t border-sep px-3.5 py-[9px] text-[13px] first:border-t-0">
-                  <span className="truncate"><b className="font-tight font-semibold">{billNoShort(b) || voucherNoOf(b)}</b>
+                  <span className="min-w-0 break-words"><b className="font-tight font-semibold">{billNoShort(b) || voucherNoOf(b)}</b>
                     <span className="text-mute"> · {formatDate(b.date)}</span></span>
                   <b className={`font-tight font-semibold tabular-nums ${b.state === 'over' ? 'text-bad-text' : ''}`}>{formatCurrency(b.due).slice(1)}</b>
                 </div>

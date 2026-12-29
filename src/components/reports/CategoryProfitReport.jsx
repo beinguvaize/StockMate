@@ -13,6 +13,7 @@ import { KPI, SectionHead } from './ReportBits';
 import PLTieOut from './PLTieOut';
 import { isCountableSale, presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
+import { asText, quotedCell } from '../../lib/csvText';
 
 const CategoryProfitReport = () => {
   const [preset, setPreset]           = useState('TODAY');
@@ -128,9 +129,9 @@ const CategoryProfitReport = () => {
   const exportCSV = () => {
     const csvRows = [
       ['Category', 'Units Sold', 'Revenue', 'Cost', 'Profit', 'Margin %', 'Share %'],
-      ...rows.map(r => [r.category, r.units, r.revenue.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2), r.margin.toFixed(2), r.share.toFixed(2)]),
+      ...rows.map(r => [asText(r.category), r.units, r.revenue.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2), r.margin.toFixed(2), r.share.toFixed(2)]),
     ];
-    const csv  = csvRows.map(r => r.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = csvRows.map(r => r.map(quotedCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
