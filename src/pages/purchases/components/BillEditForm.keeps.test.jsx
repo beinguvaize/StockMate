@@ -71,7 +71,6 @@ describe('a bill of both ways, saved with nothing changed', () => {
     ['with a round-off, before GST first', [BEFORE, saved('W', 118.3, 18, true, { roundOff: -0.3 })]],
     ['one paisa and other small amounts', [saved('B', 0.01, 18, false), saved('W', 0.03, 18, true), saved('C', 0.02, 28, true)]],
     ['odd paise', [saved('W', 99.99, 5, true), saved('B', 33.33, 12, false), saved('C', 1234.57, 28, true)]],
-    ['a line saved without the choice, its total with GST', [BEFORE, saved('O', 236, 18, null)]],
   ])('%s: each line and what is owed stay', async (_n, lines) => {
     const sent = await saveUnchanged(lines);
     expect(sent.map(sentMoney)).toEqual(lines.map(money));
@@ -119,7 +118,7 @@ describe('a bill of one way opens as it always did', () => {
     ['before GST with a round-off', [BEFORE, saved('C', 100, 5, false, { roundOff: 0.4 })], false, ['118', '100']],
     ['before GST and an old line with no GST', [BEFORE, saved('O', 50, null, null)], false, ['118', '50']],
     ['no choice saved, no GST', [saved('O', 50, null, null)], true, ['50']],
-    ['no choice saved, GST by the old rule', [saved('O', 236, 18, null)], false, ['236']],
+    ['no choice saved, with GST', [saved('O', 236, 18, null)], true, ['236']],
   ])('%s', (_n, lines, basis, shown) => {
     const s = editStartState(lines, SHOP);
     expect([s.basis, lines.map(s.shown)]).toEqual([basis, shown]);
