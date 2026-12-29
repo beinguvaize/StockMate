@@ -494,6 +494,14 @@ pub struct OfflineView {
     pub ahead: i64,
 }
 
+impl OfflineView {
+    /// Two thirds of the days without a contact are used (20 of 30): the days are said on the lines, too, that hide
+    /// the one about them. Ten days are left then to find somebody who can bring the internet or the sign-in back.
+    pub fn limit_is_near(&self) -> bool {
+        self.days >= 1 && self.days * 3 >= self.plan_days * 2
+    }
+}
+
 /// A clock more than this far behind the latest bill time stops new bills.
 pub const CLOCK_STOP_SECS: i64 = 6 * 3600;
 /// Behind by more than this (but under 6 h): a warning only.
@@ -4832,6 +4840,48 @@ mod tests {
         // a week after install: still billing on the default 30-day plan
         clock.set(Stamp::civil(2026, 12, 19, 9, 0, 330));
         assert_eq!(t.offline_view().banner, Banner::Offline24);
+    }
+
+    /// A line that needs the owner hides the one that counts the days: then it has to say them itself, or the stop
+    /// comes without a word before it.
+    #[test]
+    fn the_stop_after_the_days_is_never_a_surprise() {
+        let net = |phase| NetView { online: false, ready: true, linked: true, phase, ..Default::default() };
+        use crate::sync::Phase::{Linked, SignedOut};
+        let start = Stamp::civil(2026, 12, 12, 9, 2, 330);
+        let dir = std::env::temp_dir().join(format!("till-days-said-{}", std::process::id()));
+        let src = crate::synccheck::key_source(&dir);
+        for (what, line) in [("refused", Banner::Refused), ("signed out", Banner::SignedOut), ("gst waits", Banner::GstWaits)] {
+            // the fault is there from the first day, or comes on day 25
+            for comes in [0, 25] {
+                let _ = std::fs::remove_dir_all(&dir);
+                let clock = Rc::new(FixedClock::at(start));
+                let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, start.unix).unwrap()), clock.clone(), INR, GST);
+                let mut link = crate::secure::open_till_store(&dir, &src, start.unix).unwrap();
+                link.server_time_is(start.unix, start.unix).unwrap();
+                t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: start, opening_cash: 0, count_skipped: false }).unwrap();
+                let p = t.store.search_products("sugar", 1).0.remove(0);
+                let bill = Bill { lines: vec![Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 }], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+                let total = bill.totals().total;
+                t.store.save_bill(start, bill, vec![(Method::Cash, total)], 0).unwrap();
+                t.set_net(net(Linked));
+                for day in 0..=30 {
+                    clock.set(Stamp::from_unix(start.unix + day * 86_400 + 60, 330));
+                    if day == comes {
+                        match what {
+                            "refused" => assert_eq!(link.conn().execute("UPDATE outbox SET state = 'refused', code = 'X' WHERE kind = 'sale'", []).unwrap(), 1),
+                            "signed out" => t.set_net(net(SignedOut)),
+                            _ => link.set_setting(crate::store::GST_WAITS, "1").unwrap(),
+                        }
+                    }
+                    let v = t.offline_view();
+                    let shown = if day == 30 { Banner::HardStop } else if day >= comes { line } else if day == 0 { Banner::Offline } else { Banner::Offline24 };
+                    assert_eq!((v.banner, v.days, v.limit_is_near()), (shown, day, day >= 20), "{what} on day {comes}, day {day}");
+                    assert_eq!(t.bill_stop().is_some(), day == 30);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The approved design: "No hard stop. A warning at 2,000 waiting bills". It takes the place of the other lines

@@ -383,6 +383,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
+    s.set_banner_near(view.limit_is_near());
     s.set_banner_day(view.since.day as i32);
     s.set_banner_mon(view.since.month as i32);
     s.set_banner_time(view.since.hhmm().into());
