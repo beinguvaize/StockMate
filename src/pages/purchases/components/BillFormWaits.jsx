@@ -3,6 +3,9 @@ import { ArrowLeft } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { couldNotLeave, noConnection, noNetwork } from '../../../lib/purchaseGstAnswers';
 
+// Longer than the 30 s after which the client cuts a request off, so an earlier ask has ended.
+const ASK_AGAIN_MS = 35000;
+
 /**
  * New purchase and Edit bill open when three things have answered: the shop's profile, whether
  * the server keeps purchase GST, and whether it keeps bill totals with GST. Both forms take
@@ -11,7 +14,8 @@ import { couldNotLeave, noConnection, noNetwork } from '../../../lib/purchaseGst
  * The profile is read again each time: the one at hand can be this device's saved copy, from
  * before a setting was changed. Only with no network does that copy count, and the form then
  * says so; for the other two usePurchases gives what this device remembers. A server that is
- * slow, or that answers anything else, is waited for.
+ * slow, or that answers anything else, is waited for, and asked again
+ * at a calm pace while this screen is up.
  *
  *   taxColumns, billGst  true | false, or null: not answered
  *   tenantId             the open shop; nothing is asked before it is known
@@ -25,6 +29,7 @@ export default function BillFormWaits({ taxColumns, billGst, tenantId, business,
   const [shop, setShop] = useState(null);
   const [known, setKnown] = useState(null);
   const [slow, setSlow] = useState(false);
+  const [asks, setAsks] = useState(0);
   const atHand = useRef(business);
   useEffect(() => { atHand.current = business; }, [business]);
   const gstOpen = taxColumns === null || billGst === null;
@@ -51,9 +56,10 @@ export default function BillFormWaits({ taxColumns, billGst, tenantId, business,
     if (known) return undefined;
     ask();
     const t = setTimeout(() => setSlow(true), 5000);
-    return () => clearTimeout(t);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page is opened for this shop
-  }, [tenantId]);
+    const again = setTimeout(() => setAsks((n) => n + 1), ASK_AGAIN_MS);
+    return () => { clearTimeout(t); clearTimeout(again); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- when the page is opened for this shop, and at each new ask
+  }, [tenantId, asks, !known]);
 
   if (known) return children(known);
   return (
@@ -70,7 +76,7 @@ export default function BillFormWaits({ taxColumns, billGst, tenantId, business,
         <span className="min-w-0 flex-1">
           {slow ? 'The server has not answered yet. This page opens as soon as it does.' : 'Reading your shop\'s GST settings…'}
         </span>
-        <Button type="button" variant="secondary" onClick={ask}>Try again</Button>
+        <Button type="button" variant="secondary" onClick={() => setAsks((n) => n + 1)}>Try again</Button>
       </div>
     </div>
   );
