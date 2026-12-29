@@ -8,6 +8,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import CopyButton from '../../../components/motion/CopyButton';
 import { formatCurrency } from '../../../lib/utils';
+import { billNoAll } from '../../../lib/billNumbers';
 import { fmtDate, termOf, TERMS, NOT_SENT, canBePaid } from '../lib/register';
 
 const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -56,7 +57,7 @@ export default function BillDetailPanel({
           <span className="mb-2 flex items-center gap-1.5">
             {statePills(b).map(([tone, text]) => <Badge key={text} tone={tone}>{text}</Badge>)}
           </span>
-          Bill {b.bill_no || m.voucherNo}
+          <span className="block whitespace-normal break-words">Bill {billNoAll(b) || m.voucherNo}</span>
         </span>
       )}
       subtitle={(

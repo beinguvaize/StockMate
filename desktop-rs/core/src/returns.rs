@@ -1,10 +1,11 @@
 //! What a return from a bill gives back, as the server records it. For the browser
 //! binding (core-wasm), as a second opinion on the web's `lib/returnRefund.js`.
 //!
-//! The server's functions this follows (migrations 20270171 and 20270188):
+//! The server's functions this follows (migrations 20270171, 20270188, 20270294 and 20270295):
 //!   `sale_order_discount_shares`  each bill line's part of the bill discount
 //!   `write_sales_return_lines`    a returned line's GST rate and part of the discount
-//!   `sales_return_refund_total`   the refund stored on the return
+//!   `sales_return_refund_total`   the refund stored on the return; the last return of a
+//!                                 bill closes on what was paid (`sales_return_figures`)
 //!   `sales_return_gst_amount`     the GST the return takes back out of the books
 //!   `client_refund_limit`         the most that may be paid back in money
 //!
@@ -48,9 +49,41 @@ struct Terms {
     gst_bp: u32,
 }
 
-/// The refund for returning `back` from `bill`. `after_discount` is the bill's
-/// `gst_after_discount` mark; without it the refund is units × rate and nothing more.
+/// What is known of the bill besides its lines.
+#[derive(Clone, Debug, Default)]
+pub struct Before {
+    /// Paid for its goods, in paise, without delivery or service charges.
+    pub paid: i64,
+    /// What its live returns gave back so far, in paise, and (product, millionths) of them.
+    pub returned: i64,
+    pub back: Vec<(u32, i64)>,
+}
+
+/// More than half a thousandth still sold is still sold.
+const LEFT_MICRO: i128 = 500;
+
+/// With `back`, is everything on the bill back?
+fn all_back(bill: &[ReturnLine], back: &[ReturnLine], before: &Before) -> bool {
+    let of = |product: u32, lines: &[ReturnLine]| lines.iter().filter(|l| l.product == product).map(|l| l.qty_micro as i128).sum::<i128>();
+    !bill.is_empty()
+        && !back.is_empty()
+        && bill.iter().all(|l| {
+            let gone: i128 = before.back.iter().filter(|b| b.0 == l.product).map(|b| b.1 as i128).sum();
+            of(l.product, bill) <= LEFT_MICRO + of(l.product, back) + gone
+        })
+}
+
+/// The refund for returning `back` from `bill`, when nothing is known of what was paid.
 pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, back: &[ReturnLine], mode: TaxMode) -> Refund {
+    refund_after(bill, bill_discount, after_discount, back, mode, None)
+}
+
+/// The refund for returning `back` from `bill`. `after_discount` is the bill's
+/// `gst_after_discount` mark; without it the refund is units × rate, less their part by
+/// value of the discount if the bill has no GST. With `before`, the return that brings back
+/// the last of the bill closes on what is left of what was paid, if that is within a rupee of
+/// its own figure: a rounding, and not a wrong price.
+pub fn refund_after(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, back: &[ReturnLine], mode: TaxMode, before: Option<&Before>) -> Refund {
     let dp = bill.iter().chain(back).map(|l| l.price.dp).chain([4]).max().unwrap_or(4);
     let paisa = pow10(dp + 4); // a value is qty (6 decimals) × price (dp decimals)
     let ten4 = BigInt::from(10_000);
@@ -115,8 +148,19 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, bac
             round_big(&inside, &(&den * &paisa))
         }
     };
-    let goods = round_big(&net, &paisa);
-    let total = if after_discount && mode == TaxMode::Exclusive { goods + gst } else { goods };
+    let sold: BigInt = bill.iter().map(value).sum();
+    let goods = if !after_discount && mode == TaxMode::None && bill_discount > 0 && sold.is_positive() {
+        // (net × (sold - discount)) / sold
+        let paid = &sold - (BigInt::from(bill_discount) * &paisa).min(sold.clone());
+        round_big(&(&net * paid), &(&sold * &paisa))
+    } else {
+        round_big(&net, &paisa)
+    };
+    let own = if after_discount && mode == TaxMode::Exclusive { goods + gst } else { goods };
+    let total = match before {
+        Some(b) if all_back(bill, back, b) => Some((b.paid - b.returned).max(0)).filter(|rest| (own - rest).abs() <= 100).unwrap_or(own),
+        _ => own,
+    };
     // GST above the refund means the line data is wrong: the server books none.
     Refund { total, gst: if gst > total { 0 } else { gst }, shares }
 }
@@ -165,10 +209,55 @@ mod tests {
     #[test]
     fn an_unmarked_bill_gives_back_units_times_rate() {
         let one = [l(1, 1000, "250", 1800)];
-        for mode in [TaxMode::Exclusive, TaxMode::Inclusive, TaxMode::None] {
+        for mode in [TaxMode::Exclusive, TaxMode::Inclusive] {
             let r = refund(&bill(), 10_000, false, &one, mode);
             assert_eq!((r.total, r.shares), (25_000, vec![0]));
         }
+    }
+
+    /// 20270294: 1,000 of goods, 100 off, 900 paid.
+    #[test]
+    fn without_gst_the_bills_discount_goes_by_value() {
+        let back = |b: &[ReturnLine], d, l: &[ReturnLine]| refund(b, d, false, l, TaxMode::None);
+        assert_eq!(back(&bill(), 10_000, &[l(1, 1000, "250", 0)]), Refund { total: 22_500, gst: 0, shares: vec![0] });
+        assert_eq!(back(&bill(), 10_000, &bill()).total, 90_000);
+        // rounded once, at the end: 1/3 of 10.00 off 30.00, for one and for two of them
+        let b = [l(1, 1000, "10", 0), l(2, 2000, "10", 0)];
+        assert_eq!((back(&b, 1_000, &b[..1]).total, back(&b, 1_000, &[l(1, 1000, "10", 0), l(2, 1000, "10", 0)]).total), (667, 1_333));
+        // more off than the goods are worth: they were free
+        assert_eq!(back(&b, 9_999, &b).total, 0);
+        // nothing off, nothing on the bill, nothing back: units x rate
+        assert_eq!((back(&b, 0, &b[..1]).total, back(&[], 500, &b[..1]).total, back(&b, 500, &[]).total), (1_000, 1_000, 0));
+        // a bill with the mark has its shares per line, also without GST
+        assert_eq!(refund(&b, 1_000, true, &b[..1], TaxMode::None).shares, vec![333]);
+    }
+
+    /// 20270295: 0.25 kg at 45.50 with 5% on top was 11.94; half of it is 5.69 + 0.28 a time.
+    #[test]
+    fn the_last_return_closes_on_what_was_paid() {
+        let b = [l(1, 250, "45.50", 500)];
+        let half = [l(1, 125, "45.50", 500)];
+        let ask = |paid, returned, back: &[(u32, i64)]| {
+            refund_after(&b, 0, true, &half, TaxMode::Exclusive, Some(&Before { paid, returned, back: back.to_vec() }))
+        };
+        assert_eq!(ask(1_194, 0, &[]).total, 597, "half is still there");
+        assert_eq!(ask(1_194, 597, &[(1, 125_000)]), Refund { total: 597, gst: 28, shares: vec![0] });
+        assert_eq!((ask(1_195, 597, &[(1, 125_000)]).total, ask(1_193, 597, &[(1, 125_000)]).total), (598, 596));
+        // up to a rupee is a rounding; more is a wrong price and stays
+        assert_eq!((ask(1_294, 597, &[(1, 125_000)]).total, ask(1_295, 597, &[(1, 125_000)]).total), (697, 597));
+        assert_eq!((ask(1_094, 597, &[(1, 125_000)]).total, ask(1_093, 597, &[(1, 125_000)]).total), (497, 597));
+        // half a gram that is still there is nothing
+        assert_eq!((ask(1_195, 597, &[(1, 124_500)]).total, ask(1_195, 597, &[(1, 124_499)]).total), (598, 597));
+        // another product went back before: this one is not all back
+        assert_eq!(ask(1_195, 597, &[(2, 125_000)]).total, 597);
+        // more went back than was paid: nothing is left, and the GST is not above the refund
+        let penny = [l(1, 1000, "0.50", 1800)];
+        let r = refund_after(&penny, 0, true, &penny, TaxMode::Exclusive, Some(&Before { paid: 59, returned: 70, back: vec![] }));
+        assert_eq!((r.total, r.gst), (0, 0));
+        // nothing comes back, or the bill has no lines: nothing closes
+        let none = Some(Before { paid: 50, returned: 0, back: vec![] });
+        assert_eq!(refund_after(&b, 0, true, &[], TaxMode::Exclusive, none.as_ref()).total, 0);
+        assert_eq!(refund_after(&[], 0, false, &[l(1, 1000, "1", 0)], TaxMode::None, none.as_ref()).total, 100);
     }
 
     #[test]

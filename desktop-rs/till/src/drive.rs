@@ -683,13 +683,19 @@ fn backup_flow(c: &mut Checks) {
     let (dir, usb, away) = (base.join("till"), base.join("SHOP BACKUP"), base.join("away"));
     std::fs::create_dir_all(&usb).expect("folder");
     let key = || KeySource::TestFile(dir.join("test.key"));
-    // the scheduler goes by the PC's clock
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+    // One time for the screens and the scheduler, and never the PC's: with that one, this check
+    // was red when it ran shortly before 21:30: the copy was from before, the screen from after.
+    let noon = Stamp::civil(2026, 12, 24, 12, 0, 330);
+    let unix = noon.unix;
+    let clock = Rc::new(FixedClock::at(noon));
     let store = open_till_store(&dir, &key(), unix).expect("open");
     let root = usb.clone();
     let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
-    let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
+    let mut host = crate::autobackup::Host::new(dir.clone(), key(), 330);
+    let time = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(unix));
+    let of_host = time.clone();
+    host.clock = Box::new(move || Stamp::from_unix(of_host.load(std::sync::atomic::Ordering::SeqCst), 330));
+    let backups = Rc::new(Backups::with_host(host, Plan::load(&store), 330, drives));
     let d = start_with(Box::new(store), clock, None, Some(backups.clone()));
     let s = d.s();
     let until = |ok: &dyn Fn() -> bool| {
@@ -710,8 +716,6 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::Return);
     c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
     d.key(SK::F10);
-    // the copy is made after the clock of this test stood still
-    d.clock.set(Stamp::from_unix(unix + 120, 330));
     let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
     c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
     let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
@@ -720,9 +724,18 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::F5);
     let told = until(&|| s.get_bk_state() == 4);
     c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
+    // in the evening a copy is due, and that try fails, too
+    let evening = Stamp::civil(2026, 12, 24, 21, 30, 330);
+    time.store(evening.unix, std::sync::atomic::Ordering::SeqCst);
+    d.clock.set(evening);
+    let ended = || backups.view(&evening).ended;
+    let tries = ended();
+    d.key(SK::F5);
+    let told = until(&|| ended() > tries && s.get_bk_state() == 4 && s.get_bk_alarm());
+    c.check("still without it at 21:30, when a copy is due: that try fails, too, and it is an alarm", told, now());
     std::fs::rename(&away, &usb).expect("plug in");
     d.key(SK::F5);
-    c.check("plugged in again, F5 works", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1), now());
+    c.check("plugged in again, F5 works, and the alarm is over", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1) && !s.get_bk_alarm(), now());
     d.key(SK::Escape);
     c.check("Esc goes back to where it was opened", s.get_screen() == 0, now());
     c.check("the backup thread ends with the till", backups.stop(std::time::Duration::from_secs(20)), "");

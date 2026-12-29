@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
+import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus, markUnsent, NOT_SENT } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
@@ -263,7 +264,7 @@ const PurchasesPage = () => {
     const owing = now.filter((b) => b.due > 0.005);
     if (!owing.length) {
       cancelPay();
-      const names = now.map((b) => b.bill_no || voucherNo(b));
+      const names = now.map((b) => billNoShort(b) || voucherNo(b));
       addNotification(`${names.length > 1 ? 'Bills' : 'Bill'} ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} paid in full now.`, 'info');
       return;
     }
@@ -773,7 +774,7 @@ const PurchasesPage = () => {
         business={businessProfile}
         onSaveSupplierGstin={setSupplierGstin}
         title="Edit bill"
-        subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
+        subtitle={`${billNoAll(editBillTarget) || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
         onSave={async (payload) => {
           const linesNow = editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l);
           setBillSaving(true);
@@ -1122,7 +1123,7 @@ const PurchasesPage = () => {
           Correcting one was only possible from the Supplier Ledger, which is
           not where someone looking at a bill marked "still due" is standing. */}
       <Dialog open={!!paymentsTarget} onClose={() => setPaymentsTarget(null)} title="Payments"
-        subtitle={paymentsTarget ? `Part payments recorded against ${paymentsTarget.bill_no || voucherNo(paymentsTarget)}` : ''}>
+        subtitle={paymentsTarget ? `Part payments recorded against ${billNoAll(paymentsTarget) || voucherNo(paymentsTarget)}` : ''}>
         {paymentsTarget && (
           <BillPaymentsModal
             bill={paymentsTarget}
@@ -1196,7 +1197,7 @@ const PurchasesPage = () => {
           if (detailId && t.bill.id === detailId && f.wholeBill) setDetailId(null);
           addNotification(res?.data?.already_deleted
             ? 'That purchase was already deleted.'
-            : `${f.wholeBill ? `Bill ${t.bill.bill_no || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
+            : `${f.wholeBill ? `Bill ${billNoShort(t.bill) || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
         }} />
 
       {/* Return to Supplier */}
