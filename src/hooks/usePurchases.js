@@ -271,19 +271,23 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // Only a definite yes sends the tax parameters; production without the
   // migration, or a probe that could not finish, saves exactly as before.
   const [taxColumns, setTaxColumns] = useState(null);
+  // null: not answered, or no answer came. askGst asks both questions again; an answer
+  // already had is kept when the new try gets none.
+  const [gstAsks, setGstAsks] = useState(0);
+  const askGst = useCallback(() => setGstAsks((n) => n + 1), []);
   useEffect(() => {
     if (!tenantId) return undefined;
     let live = true;
     (async () => {
       try {
         const { error: probeErr } = await supabase.from('purchases').select('tax_rate', { head: true }).limit(1);
-        if (live) setTaxColumns(taxColumnsFromProbe(probeErr));
-      } catch {
-        if (live) setTaxColumns(null);
+        if (live) setTaxColumns((had) => taxColumnsFromProbe(probeErr) ?? had);
+      } catch (e) {
+        console.error('[purchases] could not ask whether purchase GST is kept:', e);
       }
     })();
     return () => { live = false; };
-  }, [tenantId]);
+  }, [tenantId, gstAsks]);
 
   // Does the server keep bill totals with GST (20270163)? Until a definite
   // yes the form builds the old call (typed amount, no round off, no basis):
@@ -295,13 +299,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     (async () => {
       try {
         const { error: probeErr } = await supabase.from('purchases').select('prices_include_gst', { head: true }).limit(1);
-        if (live) setBillGst(serverHasBillGst(probeErr));
-      } catch {
-        if (live) setBillGst(null);
+        if (live) setBillGst((had) => serverHasBillGst(probeErr) ?? had);
+      } catch (e) {
+        console.error('[purchases] could not ask whether bill totals hold GST:', e);
       }
     })();
     return () => { live = false; };
-  }, [tenantId]);
+  }, [tenantId, gstAsks]);
 
   // The bill keys 20270163 reads, only once the server has them.
   const gatedBillGst = (g = {}) => {
@@ -737,5 +741,6 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     // true only when the database stores purchase tax (see the probe above)
     taxColumns,
     billGst,
+    askGst,
     setSupplierGstin };
 };
