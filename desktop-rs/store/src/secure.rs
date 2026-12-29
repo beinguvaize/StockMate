@@ -1294,12 +1294,24 @@ mod tests {
             let mut s = open_till_store(&dir, &src, 0).expect("child open");
             let mut link = open_till_store(&dir, &src, 0).expect("child open");
             link.let_bills_go_first().unwrap();
+            static BEGUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let begun = || BEGUN.load(std::sync::atomic::Ordering::SeqCst);
             std::thread::spawn(move || loop {
+                BEGUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
                 let _ = link.new_generation();
             });
             for n in 0.. {
-                sell(&mut s);
+                // A bill waits 5 s for the link's one write (`turn`). A disk that stands still can take longer
+                // for it: then the cashier is told and tries again, and so does this. Refused sooner, or while
+                // the link went on writing (one may begin at the very end), is a fault.
+                loop {
+                    let (t, before) = (std::time::Instant::now(), begun());
+                    let Err(e) = try_to_sell(&mut s) else { break };
+                    let (waited, writes) = (t.elapsed(), begun() - before);
+                    eprintln!("a bill waited in vain for {waited:?}, {writes} writes of the link began: {e:?}");
+                    assert!(waited.as_millis() > 4_500 && writes <= 2, "refused after {waited:?}, {writes} writes of the link went first: {e:?}");
+                }
                 if n % 5 == 0 {
                     let _ = s.new_generation();
                 }
@@ -1936,6 +1948,10 @@ mod tests {
     // ---- files put in place by hand: an older till.db, or a -wal that is not its own ----
 
     fn sell(s: &mut SqlStore) -> String {
+        try_to_sell(s).unwrap()
+    }
+
+    fn try_to_sell(s: &mut SqlStore) -> Result<String, crate::store::StoreError> {
         use crate::bill::{Bill, Line, TaxMode, MILLI};
         let at = crate::clock::Stamp::civil(2026, 12, 1, 12, 0, 330);
         if s.shift().is_none() {
@@ -1945,7 +1961,7 @@ mod tests {
         let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
         let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         let total = b.totals().total;
-        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).unwrap().number
+        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).map(|b| b.number)
     }
 
     /// The last bill's running number, and nothing wrong in the file.
