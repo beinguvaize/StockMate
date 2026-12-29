@@ -777,6 +777,7 @@ const PurchasesPage = () => {
         taxEnabled={known.taxColumns === true}
         billGst={known.billGst === true}
         business={known.business}
+        noProfile={known.noProfile}
         onSaveSupplierGstin={setSupplierGstin}
         {...heading}
         onSave={async (payload) => {

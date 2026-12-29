@@ -154,6 +154,14 @@ it('a shop with no profile row, and a server without the columns, are answers to
   expect(sentTotal()).toBe(owed());
 });
 
+it.each([['prices with GST', true], ['prices before GST', false]])('a shop with no profile row, %s: the saved totals go out', async (_n, withGst) => {
+  S.lines = [line('l1', 452, withGst), line('l2', 657, withGst)];
+  S.profile = { currencySymbol: '$' }; S.reload = vi.fn(async () => null);
+  await show('list');
+  await save();
+  expect(S.sent[0].p_lines.map((l) => [l.total_amount, l.tax_rate])).toEqual(S.lines.map((l) => [l.total_amount, undefined]));
+});
+
 it('desktop: the same wait', async () => {
   vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'Electron', onLine: true });
   const g = gate(); S.wait.prices_include_gst = g;
