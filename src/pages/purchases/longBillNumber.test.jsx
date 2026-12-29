@@ -73,13 +73,17 @@ describe('a long bill number breaks inside its card', () => {
 describe('the CSV of the Purchases list: its words are always text', () => {
   const cells = (over, opts) => registerCsv(billsOf([row('a', 'A', over)]), { productNameOf: () => 'Cover', voucherNoOf: () => 'PV/1', ...opts }).split('\n')[1].split(',');
 
-  it.each(['=1+1', '+91 98', '-12', '@home', '\t=1'])('a number that starts like %j', (no) => {
+  it.each(['=1+1', '+SUM(A1)', '-12', '@home', '\t=1'])('a number that starts like %j', (no) => {
     expect(cells({ bill_no: `x${no}` })[0]).toBe(`x${no}`);
     // A tab in front is taken off with the spaces around a number.
     expect(cells({ bill_no: no })[0]).toBe(`'${no.trim()}`);
   });
 
-  it.each([['=1+1', "'=1+1"], ['\t=1', "'\t=1"], ['\r=1', "\"'\r=1\""], ['=1,"2"', '"\'=1,""2"""'], ['-', "'-"], ['Supplier - Kochi', 'Supplier - Kochi'], ['', '']])('a supplier name %j', (name, want) => {
+  it.each(['-', '---', '+91 98', '+91 (484) 123-4567'])('dashes and a telephone number stay as they are: %j', (no) => {
+    expect(cells({ bill_no: no })[0]).toBe(no);
+  });
+
+  it.each([['=1+1', "'=1+1"], ['\t=1', "'\t=1"], ['\r=1', "\"'\r=1\""], ['=1,"2"', '"\'=1,""2"""'], ['-', '-'], ['Supplier - Kochi', 'Supplier - Kochi'], ['', '']])('a supplier name %j', (name, want) => {
     const csv = registerCsv(billsOf([row('a', 'A', { supplier_name: name })], { name }), { voucherNoOf: () => 'PV/1' });
     expect(csv.slice(csv.indexOf('\n') + 1)).toContain(`,PV/1,2026-10-20,${want},`);
   });
