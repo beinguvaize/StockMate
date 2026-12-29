@@ -38,6 +38,7 @@ import { isCountableSale, priorRange, pctChange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useLinkedRange } from '../../lib/linkedRange';
 import useDateWindow from './useDateWindow';
+import { asText, quotedCell } from '../../lib/csvText';
 
 /* ─── Date preset helpers ─────────────────────────────────────────────────── */
 /* ─── Figure tile (reports-04): the trend, when there is one, as a line ─── */
@@ -295,12 +296,12 @@ const BusinessReport = () => {
     const rows = [
       ['Date', 'Invoice', 'Customer', 'Amount', 'Payment', 'Status'],
       ...sales.map(s => [
-        s.date, s.id?.toUpperCase(),
-        s.customerInfo?.name || 'Walk-in',
-        s.totalAmount, s.paymentMethod, s.paymentStatus,
+        s.date, asText(s.id?.toUpperCase()),
+        asText(s.customerInfo?.name || 'Walk-in'),
+        s.totalAmount, asText(s.paymentMethod), asText(s.paymentStatus),
       ]),
     ];
-    const csv  = rows.map(r => r.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = rows.map(r => r.map(quotedCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
