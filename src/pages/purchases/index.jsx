@@ -34,7 +34,7 @@ import { dialogOpen } from '../../hooks/useCoversPage';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
-import EditBillWaits from './components/EditBillWaits';
+import BillFormWaits from './components/BillFormWaits';
 import BillPaymentsModal from './components/BillPaymentsModal';
 import MultiPurchaseForm from './components/MultiPurchaseForm';
 import PurchaseReturnForm from './components/PurchaseReturnForm';
@@ -759,12 +759,12 @@ const PurchasesPage = () => {
   if (purLoading || prodLoading) return <PageSkeleton cards={3} rows={8} />;
 
   // ── Edit a whole bill: a page of its own (board wpgst-05) ─────────────────────
+  const gstAnswers = { taxColumns, billGst, tenantId: currentTenantId, business: businessProfile, askGst, readProfile: reloadBusinessProfile };
   if (editBillTarget) {
     const heading = { title: 'Edit bill', subtitle: `${billNoAll(editBillTarget) || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}` };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
-      <EditBillWaits {...heading} taxColumns={taxColumns} billGst={billGst} business={businessProfile}
-        askGst={askGst} readProfile={reloadBusinessProfile} onCancel={closeEdit}>
+      <BillFormWaits {...heading} {...gstAnswers} onCancel={closeEdit}>
       {(known) => (
       <BillEditForm
         bill={editBillTarget}
@@ -977,15 +977,18 @@ const PurchasesPage = () => {
         }}
       />
       )}
-      </EditBillWaits>
+      </BillFormWaits>
       </div>
     );
   }
 
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
+    const leaveNew = () => { setShowAddModal(false); setReorderId(null); };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+        <BillFormWaits title="New purchase" {...gstAnswers} onCancel={leaveNew}>
+        {(known) => (
         <MultiPurchaseForm
           products={products}
           suppliers={suppliers}
@@ -995,12 +998,14 @@ const PurchasesPage = () => {
           loading={addLoading}
           onCreateProduct={handleCreateProduct}
           initialProductId={reorderId}
-          onBack={() => { setShowAddModal(false); setReorderId(null); }}
-          taxEnabled={taxColumns === true}
-          billGst={billGst === true}
-          business={businessProfile}
+          onBack={leaveNew}
+          taxEnabled={known.taxColumns === true}
+          billGst={known.billGst === true}
+          business={known.business}
           onSaveSupplierGstin={setSupplierGstin}
         />
+        )}
+        </BillFormWaits>
       </div>
     );
   }

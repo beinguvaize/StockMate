@@ -66,7 +66,7 @@ const find = (test) => all(document.body, test);
 const button = (word) => find((_p, el) => el.nodeName === 'BUTTON' && el.textContent.includes(word))[0];
 const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const form = () => find((p, el) => el.nodeName === 'FORM' && p.onSubmit)[0];
-const waiting = () => find((p) => p['data-testid'] === 'edit-bill-waits')[0];
+const waiting = () => find((p) => p['data-testid'] === 'bill-form-waits')[0];
 const gate = () => { let go; const p = new Promise((r) => { go = r; }); return Object.assign(p, { go }); };
 
 beforeEach(async () => {
@@ -107,7 +107,7 @@ describe.each(['list', 'named'])('Edit bill, opened from: %s', (entry) => {
     expect(S.sent[0].p_lines.map((l) => [l.taxable_amount, l.prices_include_gst])).toEqual([[452, false], [657, false]]);
   });
 
-  it.each([['no profile yet', null], ['a stand-in profile', { currencySymbol: '$' }]])('%s: the form waits for the shop\'s own', async (_n, now) => {
+  it.each([['no profile yet', null], ['a stand-in profile', { currencySymbol: '$' }], ['an old copy, without GST', { id: 'shop', gst_registration_type: 'UNREGISTERED' }]])('%s: the form waits for the shop\'s own', async (_n, now) => {
     const g = gate(); S.profile = now; S.reload = vi.fn(async () => { await g; S.profile = SHOP; S.redraw(); return SHOP; });
     await show(entry);
     expect([!!form(), !!waiting()]).toEqual([false, true]);
