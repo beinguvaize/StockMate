@@ -1294,12 +1294,47 @@ mod tests {
             let mut s = open_till_store(&dir, &src, 0).expect("child open");
             let mut link = open_till_store(&dir, &src, 0).expect("child open");
             link.let_bills_go_first().unwrap();
+            // what the link did: (update or fold, begun, how long; None = not done yet)
+            type Steps = Vec<(&'static str, std::time::Instant, Option<std::time::Duration>)>;
+            static LINK: std::sync::Mutex<Steps> = std::sync::Mutex::new(Vec::new());
+            fn step(what: &'static str, job: impl FnOnce()) {
+                let t = std::time::Instant::now();
+                LINK.lock().unwrap().push((what, t, None));
+                job();
+                LINK.lock().unwrap().last_mut().unwrap().2 = Some(t.elapsed());
+            }
             std::thread::spawn(move || loop {
-                link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
-                let _ = link.new_generation();
+                step("update", || {
+                    link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
+                });
+                step("fold", || {
+                    let _ = link.new_generation();
+                });
             });
             for n in 0.. {
-                sell(&mut s);
+                // A bill waits 5 s for the link's one write (`turn`). A disk that stands still can take longer
+                // for it: then the cashier is told and tries again, and so does this, once. Any other refusal is
+                // a fault: a second one, one for another reason, or one while the link did several things in turn.
+                for again in [false, true] {
+                    let t = std::time::Instant::now();
+                    let sold = try_to_sell(&mut s);
+                    let waited = t.elapsed();
+                    let mut link = LINK.lock().unwrap();
+                    // how much of the wait the longest single step of the link took
+                    let one = link.iter().map(|l| l.2.map_or(t + waited, |d| (l.1 + d).min(t + waited)).saturating_duration_since(l.1.max(t))).max().unwrap_or_default();
+                    if waited.as_secs() >= 1 || sold.is_err() {
+                        // begun so many ms after the bill (below 0: before it), and for how long
+                        let ms = |at: std::time::Instant| at.duration_since(t).as_millis() as i64 - t.duration_since(at).as_millis() as i64;
+                        let during = link.iter().filter(|l| l.2.is_none_or(|d| l.1 + d > t));
+                        let during: Vec<String> = during.map(|l| format!("{} at {} ms: {}", l.0, ms(l.1), l.2.map_or("not done".into(), |d| format!("{} ms", d.as_millis())))).collect();
+                        eprintln!("{SLOW} {} ms, {}; the link's steps: {}", waited.as_millis(), sold.as_ref().map_or_else(|e| format!("{e:?}"), |_| "saved".into()), during.join(", "));
+                    }
+                    link.retain(|l| l.2.is_none());
+                    drop(link);
+                    let Err(e) = sold else { break };
+                    let locked = matches!(&e, crate::store::StoreError::Db(why) if why.contains("in use for too long") && why.contains("database is locked"));
+                    assert!(!again && locked && one.as_secs() >= 4, "refused after {waited:?} (again: {again}), {one:?} of it for one step of the link: {e:?}");
+                }
                 if n % 5 == 0 {
                     let _ = s.new_generation();
                 }
@@ -1366,9 +1401,16 @@ mod tests {
         }
     }
 
+    /// So begins what the child says of a bill that waited long.
+    const SLOW: &str = "a bill waited";
+
     fn kill(mut child: std::process::Child, dir: &Path) {
         child.kill().unwrap();
         child.wait().unwrap();
+        // past the test's capture: a slow disk is seen in every log, also when all went well
+        for l in String::from_utf8_lossy(&std::fs::read(said(dir)).unwrap_or_default()).lines().filter(|l| l.starts_with(SLOW)) {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{l}\n").as_bytes());
+        }
         let _ = std::fs::remove_file(said(dir));
     }
 
@@ -1936,6 +1978,10 @@ mod tests {
     // ---- files put in place by hand: an older till.db, or a -wal that is not its own ----
 
     fn sell(s: &mut SqlStore) -> String {
+        try_to_sell(s).unwrap()
+    }
+
+    fn try_to_sell(s: &mut SqlStore) -> Result<String, crate::store::StoreError> {
         use crate::bill::{Bill, Line, TaxMode, MILLI};
         let at = crate::clock::Stamp::civil(2026, 12, 1, 12, 0, 330);
         if s.shift().is_none() {
@@ -1945,7 +1991,7 @@ mod tests {
         let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
         let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         let total = b.totals().total;
-        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).unwrap().number
+        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).map(|b| b.number)
     }
 
     /// The last bill's running number, and nothing wrong in the file.

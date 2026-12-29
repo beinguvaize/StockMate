@@ -10,9 +10,9 @@ import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
 import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
-import { gstFieldsShown, buildPurchaseBill, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
+import { gstFieldsShown, buildPurchaseBill, withLinesAsSaved, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
 import { billMissingGst, lineHasGst } from '../../../lib/bills';
-import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NewBadge } from './PurchaseGstParts';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, SavedGstSettingsNote, NewBadge } from './PurchaseGstParts';
 
 /**
  * Edit a whole bill: the header once, every line beneath it (board wpgst-05).
@@ -33,6 +33,9 @@ import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, New
  * the supplier billed, so adding rates takes the GST out and the total stays.
  * Each line is then sent as what is owed with the choice and the round off;
  * the server works the stock cost out itself.
+ *
+ * A saved line with GST but no such choice (older apps) goes out as it is saved
+ * for as long as nothing about it is changed: its total, GST and stock cost stay.
  */
 const rateText = (r) => (r === null || r === undefined || r === '' ? '' : String(r));
 const PAY_TYPES = ['CASH', 'CREDIT', 'BANK', 'UPI'];
@@ -49,7 +52,7 @@ const savedWithGst = (l) => {
 };
 
 /** The bill's starting price choice and how each saved line is shown. */
-export function editStartState(billLines = [], business = {}, serverReady = true) {
+export function editStartState(billLines = [], _business = {}, serverReady = true) {
   const saved = billLines.find((l) => typeof l.prices_include_gst === 'boolean');
   const anyGst = billLines.some(lineHasGst);
   // Lines of both ways on one bill: all are shown with GST. That way gives every
@@ -59,8 +62,7 @@ export function editStartState(billLines = [], business = {}, serverReady = true
   let basis;
   if (mixed) basis = true;
   else if (saved) basis = saved.prices_include_gst;
-  else if (!anyGst) basis = true; // saved amounts are the bill total
-  else basis = String(business?.tax_mode || '').toUpperCase() !== 'EXCLUSIVE'; // saved by the old rule
+  else basis = true; // saved amounts are the bill total
   const roundOff = r2(billLines.reduce((s, l) => s + num(l.round_off), 0));
   const shown = (l) => {
     // What the person typed: before GST it is the taxable value; with GST it
@@ -76,11 +78,12 @@ export function editStartState(billLines = [], business = {}, serverReady = true
 
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
-                       business = null, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
+                       business = null, noProfile = false, savedCopy = false, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
   // A shop known to be without GST when the bill is opened: its lines go out with their
   // saved totals and nothing about GST or round-off, so the server keeps what they have.
-  // A profile that is not read yet (no id) does not count.
-  const [noGst] = useState(() => !!business?.id && !gstFieldsShown(business));
+  // So does one read and found to have no profile row (noProfile). One that is not read
+  // yet (no id) does not count.
+  const [noGst] = useState(() => noProfile || (!!business?.id && !gstFieldsShown(business)));
   const gstOn = !noGst && taxEnabled && gstFieldsShown(business);
   const serverReady = billGst === true;
   const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady && !noGst),
@@ -153,14 +156,40 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const lineTax = (l) => computePurchaseLineTax({
     amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null, business: business || {}, supplierGstin, inclusive: basis,
   });
-  const billFor = (ls) => buildPurchaseBill({
+  const billFor = (ls, ro = roundOff) => buildPurchaseBill({
     lines: ls.map((l) => ({ amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null })),
-    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? roundOff : 0,
+    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? ro : 0,
     serverReady, taxColumns: taxEnabled,
   });
-  const built = useMemo(() => billFor(lines),
+  // Lines that go out as they are saved: see the note at the top.
+  const [gstinAtOpen] = useState(supplierGstin);
+  // A rate, or some GST: a zero beside no rate is a line without GST.
+  const holdsGst = (row) => row.tax_rate != null || num(row.cgst_amount) + num(row.sgst_amount) + num(row.igst_amount) > 0;
+  const asSaved = (ls) => {
+    if (!serverReady || !gstOn) return ls.map(() => null);
+    const same = pricesIncludeGst === start.basis && supplierId === bill.supplier_id && supplierGstin === gstinAtOpen;
+    const rows = ls.map((l) => {
+      const row = same && l.id ? (bill.lines || []).find((x) => x.id === l.id) : null;
+      return row && typeof row.prices_include_gst !== 'boolean' && holdsGst(row) && row.linked_product_id === l.linked_product_id
+        && num(row.quantity) === num(l.quantity) && num(start.shown(row)) === num(l.total_amount) && rateText(row.tax_rate) === l.tax_rate ? row : null;
+    });
+    // A round-off that was changed needs a line to go on: the last one with an amount, as always.
+    if (num(roundOff) !== num(start.roundOff) && !ls.some((l, i) => !rows[i] && num(l.total_amount) > 0)) {
+      const last = ls.reduce((k, l, i) => (num(l.total_amount) > 0 ? i : k), -1);
+      if (last >= 0) rows[last] = null;
+    }
+    // The other lines carry the rest of it. More than a round-off can be: all are worked out again.
+    return roundOffError(restOfRoundOff(rows)) ? ls.map(() => null) : rows;
+  };
+  const restOfRoundOff = (rows) => r2(num(roundOff) - rows.reduce((s, row) => s + num(row?.round_off), 0));
+  const billOf = (ls) => {
+    const rows = asSaved(ls);
+    if (!rows.some(Boolean)) return billFor(ls);
+    return withLinesAsSaved(billFor(ls.filter((_l, i) => !rows[i]), restOfRoundOff(rows)), rows);
+  };
+  const built = useMemo(() => billOf(lines),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lines, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
+    [lines, supplierId, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
   const total = built.billTotal;
   const roundOffMsg = gstOn && serverReady ? roundOffError(roundOff) : null;
 
@@ -207,6 +236,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     setPriceFlags(null);
     const b = billFor(lines);
     shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, b);
+    const goesOut = billOf(lines);
     const anyRoundOffBefore = lines.some((l) => l.hadRoundOff);
     const res = await onSave({
       billId: bill.bill_id || bill.id,
@@ -214,8 +244,12 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
       paidNow: isCredit && payNum > 0 ? payNum : 0,
       paidSeen: paidSeen.current,
       lines: lines.map((l, i) => {
-        const x = b.lines[i];
+        const x = goesOut.lines[i];
         const qty = parseFloat(l.quantity) || 0;
+        // No cost, no GST and no choice: the server leaves what the line has.
+        if (x.asSaved) {
+          return { id: l.id, key: keyOf(l), sent: l.sent, linked_product_id: l.linked_product_id, quantity: qty, total_amount: x.params.p_total_amount, unit_cost: null, notes: l.notes };
+        }
         return {
           // null on an added line: saved lines go through edit_purchase_bill,
           // new ones are inserted the way any purchase is.
@@ -279,6 +313,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
         {subtitle && <span className="text-[12px] text-mute">{subtitle}</span>}
       </div>
 
+      {savedCopy && <SavedGstSettingsNote />}
       {gstOn && noGstAtOpen && (
         <div data-testid="edit-no-gst-banner" className="mb-3 flex items-start gap-2.5 rounded-xl bg-[#FFF6DD] px-3.5 py-[11px] text-[13px] leading-[1.45] text-[#8A5A00]">
           <AlertTriangle size={14} strokeWidth={2.4} className="mt-0.5 shrink-0" />
@@ -361,8 +396,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                   <span className="text-right font-tight text-[12px] font-semibold text-mute">Line total</span>
                   <span />
                 </div>
-                {lines.map((l) => {
-                  const t = lineTax(l);
+                {lines.map((l, i) => {
+                  const kept = built.lines[i]?.asSaved ? built.lines[i] : null;
+                  const t = kept?.tax || lineTax(l);
+                  const notInTotal = kept && r2(kept.tax.taxable + kept.tax.tax) !== kept.owed;
                   const q = parseFloat(l.quantity);
                   const amt = parseFloat(l.total_amount);
                   const each = q > 0 && amt >= 0 ? (amt / q).toFixed(2) : '';
@@ -397,7 +434,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           className={`${fieldSm} text-right`} />
                         {gstOn && amt > 0 && (
                           <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums ${t.recorded ? '' : '!text-amber-text'}`}>
-                            {lineCaption(t)}
+                            {notInTotal ? `GST ${formatCurrency(t.tax)}` : lineCaption(t)}
                           </span>
                         )}
                       </div>
@@ -406,6 +443,11 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           className="m-press grid h-[34px] w-[26px] place-items-center rounded-[9px] text-mute hover:bg-well hover:text-bad-text">
                           <X size={14} />
                         </button>
+                      )}
+                      {notInTotal && (
+                        <span data-testid="line-as-saved" className="col-span-full text-[11.5px] leading-[1.35] text-mute">
+                          The GST saved on this line is not part of its total. The line stays as it is saved unless you change it.
+                        </span>
                       )}
                     </div>
                   );
