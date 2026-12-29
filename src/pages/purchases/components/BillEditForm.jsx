@@ -79,9 +79,13 @@ export function editStartState(billLines = [], _business = {}, serverReady = tru
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
                        business = null, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
-  const gstOn = taxEnabled && gstFieldsShown(business);
+  // A shop known to be without GST when the bill is opened: its lines go out with their
+  // saved totals and nothing about GST or round-off, so the server keeps what they have.
+  // A profile that is not read yet (no id) does not count.
+  const [noGst] = useState(() => !!business?.id && !gstFieldsShown(business));
+  const gstOn = !noGst && taxEnabled && gstFieldsShown(business);
   const serverReady = billGst === true;
-  const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady),
+  const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady && !noGst),
     // the start state is read once per opened bill
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bill]);
@@ -262,7 +266,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
           taxParams: gstOn ? purchaseTaxParams(x.tax) : undefined,
           // 20270163 keys; usePurchases drops them on an older server.
           ...(serverReady && gstOn ? { prices_include_gst: !!pricesIncludeGst } : {}),
-          ...(serverReady && (x.params.p_round_off || (anyRoundOffBefore && l.id))
+          ...(serverReady && !noGst && (x.params.p_round_off || (anyRoundOffBefore && l.id))
             ? { round_off: x.params.p_round_off || 0 } : {}),
           billGst: serverReady ? { p_prices_include_gst: x.params.p_prices_include_gst, p_round_off: x.params.p_round_off } : undefined,
         };
