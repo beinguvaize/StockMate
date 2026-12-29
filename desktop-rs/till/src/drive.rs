@@ -1718,25 +1718,39 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         if net.online && !checked {
             std::thread::sleep(crate::returned::WAIT);
         }
+        // an Enter that comes too soon comes before the next picture: drawing one can take longer than "too soon"
+        let enter = || {
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+        };
         d.key(SK::Return);
-        d.shot(dir, name);
-        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, !checked), "{name}");
         if checked {
-            // an Enter right after the first; then the server says what the web gave for a part of the goods
-            d.ev(SK::Return.into(), true);
-            d.ev(SK::Return.into(), false);
+            enter();
             d.shot(dir, "19p-return-confirm-enter-too-soon");
-            let given = d.h.till.borrow().r_total() / 2;
-            {
-                let mut t = d.h.till.borrow_mut();
-                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
-                t.ask_again();
-                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
-            }
-            d.h.after();
+            assert!(d.s().get_r_early());
+            d.key(SK::Escape);
+            d.key(SK::Return);
+        }
+        d.shot(dir, name);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_early()), (12, !checked, false), "{name}");
+        if checked {
+            // the server says what the web gave for a part of the goods
+            let half = d.h.till.borrow().r_total() / 2;
+            let says = |given: i64| {
+                {
+                    let mut t = d.h.till.borrow_mut();
+                    let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                    t.ask_again();
+                    t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
+                }
+                d.h.after();
+            };
+            says(half);
             d.shot(dir, "19q-return-confirm-amount-changed");
-            d.ev(SK::Return.into(), true);
-            d.ev(SK::Return.into(), false);
+            // the amount changes once more, back and again, and the Enter comes at once
+            says(0);
+            says(half);
+            enter();
             d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
             assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
         } else if net.online {

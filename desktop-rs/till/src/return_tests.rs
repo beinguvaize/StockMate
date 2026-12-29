@@ -31,6 +31,7 @@ fn answered(t: &mut Till, h: &SyncHandle) {
 fn still_reading(d: &crate::drive::Driver, since: Instant) {
     let mut t = d.h.till.borrow_mut();
     let until = &mut t.r_drawn.as_mut().expect("the question").2;
+    assert_eq!(READING, Duration::from_millis(600));
     assert!(*until >= since + READING);
     *until = Instant::now() + Duration::from_secs(3_600);
 }
