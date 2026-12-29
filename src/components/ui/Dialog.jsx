@@ -14,7 +14,9 @@ import { cn } from '../../lib/utils';
  *           footer={<><Button variant="secondary" onClick={close}>Cancel</Button><Button>Save</Button></>}>…</Dialog>
  *
  * Footer buttons share the width equally, as in the mockup. `header`
- * replaces the title block (a search field beside the close button).
+ * replaces the title block (a search field beside the close button). A word
+ * too long for the card breaks, in the header, the text and the title alike;
+ * in a row, the box that holds it needs min-w-0.
  */
 export default function Dialog({ open, onClose, title, subtitle, header, footer, children, width = 500, className, label }) {
   const ref = useRef(null);
@@ -26,7 +28,7 @@ export default function Dialog({ open, onClose, title, subtitle, header, footer,
       <div className="m-scrim fixed inset-0 bg-[rgba(17,20,24,0.28)]" onClick={onClose} aria-hidden="true" />
       <div role="dialog" aria-modal="true" aria-label={label || (typeof title === 'string' ? title : 'Dialog')}
         style={{ width: `min(${width}px, 100%)` }}
-        className={cn('m-dialog relative rounded-[18px] bg-surface text-ink shadow-[0_24px_60px_-20px_rgba(17,20,24,0.45)]', className)}>
+        className={cn('m-dialog relative break-words rounded-[18px] bg-surface text-ink shadow-[0_24px_60px_-20px_rgba(17,20,24,0.45)]', className)}>
         <div className="flex items-start gap-3 px-[22px] pt-5">
           <div className="min-w-0 flex-1">
             {header}

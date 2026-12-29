@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
 import { supabase } from '../../lib/supabase';
 import { linkPhone, confirmPhoneLink, formatPhone, toE164 } from '../../lib/phoneAuth';
+import { WHATSAPP_SIGN_IN_ON } from '../../lib/whatsappSignIn';
 import { Button } from '../../components/ui/button';
 import AskSettingsCard from '../../components/ask/AskSettingsCard';
 import { PanelHead, Stack, SCard, FormRow, Note, TextLink, fieldCls, useSaveState, SaveMsg } from './parts';
@@ -105,7 +106,9 @@ export default function AccountPanel() {
 
   return (
     <div>
-      <PanelHead title="Account" sub="Your own login: name, password, WhatsApp sign-in and this session." />
+      <PanelHead title="Account" sub={WHATSAPP_SIGN_IN_ON
+        ? 'Your own login: name, password, WhatsApp sign-in and this session.'
+        : 'Your own login: name, password and this session.'} />
       <Stack>
         <SCard title="Profile" sub="Your personal account details.">
           <FormRow label="Name" text>{currentUser?.name || '—'}</FormRow>
@@ -134,7 +137,7 @@ export default function AccountPanel() {
           </FormRow>
         </SCard>
 
-        <WhatsAppSignInCard />
+        {WHATSAPP_SIGN_IN_ON && <WhatsAppSignInCard />}
 
         {isOwner && currentTenant?.settings?.ai_chat_available === true && <AskSettingsCard />}
 

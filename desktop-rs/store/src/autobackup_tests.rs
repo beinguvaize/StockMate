@@ -388,6 +388,7 @@ fn a_drive_that_is_missing_is_waited_for_and_one_pulled_out_is_named() {
     until("it says so", || first(&a).last == Some(Err(BackupFail::NoDrive)));
     assert!(!r.usb.exists(), "no folder is made in the drive's place");
     assert_eq!(first(&a).done, None);
+    assert_eq!(first(&a).tried, Some(r.now.load(SeqCst)), "with the time of that try");
     // back, and the owner presses the button (it would look again within a minute)
     std::fs::rename(&away, &r.usb).unwrap();
     a.back_up_now();

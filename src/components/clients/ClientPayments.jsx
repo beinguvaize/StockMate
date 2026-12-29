@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Search, CreditCard, Download, Wallet, Smartphone, Landmark, TrendingUp, Users, Calendar } from 'lucide-react';
 import { formatDate, formatCurrency } from '../../lib/utils';
+import { asText, quotedCell } from '../../lib/csvText';
 
 const METHOD_ICON = { CASH: Wallet, CARD: CreditCard, UPI: Smartphone, BANK: Landmark, CHEQUE: Landmark };
 const METHOD_LABEL = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI', BANK: 'Bank Transfer', CHEQUE: 'Cheque' };
@@ -40,14 +41,14 @@ const ClientPayments = ({ clientPayments, clients, businessProfile }) => {
       ['Date', 'Client', 'Method', 'Amount', 'Notes', 'Recorded At'],
       ...filtered.map(p => [
         p.date,
-        p.client_name,
-        METHOD_LABEL[p.payment_method] || p.payment_method,
+        asText(p.client_name),
+        asText(METHOD_LABEL[p.payment_method] || p.payment_method),
         p.amount,
-        p.notes || '',
+        asText(p.notes || ''),
         p.created_at ? new Date(p.created_at).toLocaleString() : '',
       ])
     ];
-    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = rows.map(r => r.map(v => quotedCell(String(v))).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

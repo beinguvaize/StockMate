@@ -723,10 +723,13 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::F5);
     let told = until(&|| s.get_bk_state() == 4);
     c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
-    // in the evening a copy is due, and that try fails, too
+    // in the evening a copy is due. The scheduler's clock still stands at noon: it cannot try yet
     let evening = Stamp::civil(2026, 12, 24, 21, 30, 330);
-    time.store(evening.unix, std::sync::atomic::Ordering::SeqCst);
     d.clock.set(evening);
+    d.h.poll_backup();
+    c.check("21:30, and the evening's copy was not tried yet: what failed at noon is no alarm", s.get_bk_state() == 4 && !s.get_bk_alarm(), now());
+    // that try fails, too
+    time.store(evening.unix, std::sync::atomic::Ordering::SeqCst);
     let ended = || backups.view(&evening).ended;
     let tries = ended();
     d.key(SK::F5);

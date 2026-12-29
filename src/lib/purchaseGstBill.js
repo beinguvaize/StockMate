@@ -56,6 +56,38 @@ export function previewStockLine(line, { gstOn, serverReady, business, supplierG
   return t.recorded ? { ...line, total_amount: String(t.stockAmount) } : line;
 }
 
+/**
+ * A bill with lines that go out exactly as they are saved. Their figures are the saved
+ * row's, not worked out again; what the ledger counts of them does not change.
+ * @param {object} built             buildPurchaseBill of the OTHER lines, in order
+ * @param {Array<object|null>} rows  one per line of the bill: the saved row, or null for a line in `built`
+ */
+export function withLinesAsSaved(built, rows) {
+  let next = 0;
+  const lines = rows.map((row) => {
+    if (!row) { next += 1; return built.lines[next - 1]; }
+    const total = r2(row.total_amount);
+    const part = { taxable: r2(row.taxable_amount), cgst: r2(row.cgst_amount), sgst: r2(row.sgst_amount), igst: r2(row.igst_amount) };
+    const owed = r2(total - (Number(row.round_off) || 0));
+    return {
+      asSaved: true, owed, stockAmount: owed, params: { p_total_amount: total },
+      tax: { ...part, recorded: true, inclusive: true, interstate: part.igst > 0, tax: r2(part.cgst + part.sgst + part.igst), itcEligible: row.itc_eligible === true },
+    };
+  });
+  const kept = lines.filter((x) => x.asSaved);
+  const plus = (key, f) => r2(built[key] + kept.reduce((s, x) => s + f(x), 0));
+  return {
+    ...built, lines,
+    interstate: built.recordedLines ? built.interstate : kept.some((x) => x.tax.igst > 0),
+    taxable: plus('taxable', (x) => x.tax.taxable),
+    cgst: plus('cgst', (x) => x.tax.cgst), sgst: plus('sgst', (x) => x.tax.sgst), igst: plus('igst', (x) => x.tax.igst),
+    tax: plus('tax', (x) => x.tax.tax),
+    billTotal: plus('billTotal', (x) => x.params.p_total_amount),
+    claimable: plus('claimable', (x) => (x.tax.itcEligible ? x.tax.tax : 0)),
+    recordedLines: built.recordedLines + kept.length,
+  };
+}
+
 /** A bill total for a button: whole rupees, with paise when it has any. */
 export function billTotalLabel(n) {
   const v = r2(n);
