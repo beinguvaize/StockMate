@@ -445,9 +445,11 @@ fn work(host: &Host, shared: &Shared) {
                 let file = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 i.done.insert(name.clone(), Done { unix: now.unix, file, unchanged });
             }
-            Err(e) => {
+            // one asked for before the daily time does not hold the daily one back
+            Err(e) if due(&now, i.plan.at, i.done.get(&name).map(|d| d.unix)) => {
                 wait.insert(name.clone(), Instant::now() + pause_after(e));
             }
+            Err(_) => {}
         }
         let state = r.is_ok().then(|| (i.done.clone(), i.pauses.clone()));
         i.end();

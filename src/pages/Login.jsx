@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase';
 import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscriptionActive, offlineDaysLeft } from '../lib/offline/authGuard';
 import { peekSignOutReason, clearSignOutReason } from '../lib/offline/statusBlock.js';
 import { sendLoginOtp, verifyLoginOtp, formatPhone, toE164 } from '../lib/phoneAuth';
+import { WHATSAPP_SIGN_IN_ON } from '../lib/whatsappSignIn';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, PhonePrefix, AuthNote,
   AuthButton, OrRule, GoogleG, BackLink, AuthLink, Swap, Hint, OtpBoxes, Icon,
@@ -304,7 +305,7 @@ const Login = () => {
         <AuthButton variant="alt" onClick={() => { setMode('login'); clearMsgs(); }}>Back to sign in</AuthButton>
       </>
     );
-  } else if (mode === 'login') {
+  } else if (mode === 'login' || (mode === 'phone' && !WHATSAPP_SIGN_IN_ON)) {
     // auth-01 / 02 / 03
     body = (
       <>
@@ -324,7 +325,7 @@ const Login = () => {
           <AuthButton type="submit" disabled={loading || googleLoading}>Sign in</AuthButton>
           {/* Passwords are the main way people get locked out of this app. A number
               they already have on WhatsApp is the fallback. */}
-          <AuthButton variant="wa" onClick={goPhoneMode}><Icon.chat />Sign in with WhatsApp</AuthButton>
+          {WHATSAPP_SIGN_IN_ON && <AuthButton variant="wa" onClick={goPhoneMode}><Icon.chat />Sign in with WhatsApp</AuthButton>}
         </form>
         <OrRule />
         {googleButton}
