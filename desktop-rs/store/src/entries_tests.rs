@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const MIDNIGHT: i64 = 1_798_050_600;
 const INDEXES: [&str; 2] = ["outbox_recheck", "outbox_state"];
 
-struct Folder(PathBuf);
+pub(crate) struct Folder(pub(crate) PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -19,7 +19,7 @@ impl Drop for Folder {
     }
 }
 
-fn folder(name: &str) -> Folder {
+pub(crate) fn folder(name: &str) -> Folder {
     let d = std::env::temp_dir().join(format!("till-entries-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -33,7 +33,7 @@ fn raw(d: &Path) -> Connection {
     c
 }
 
-fn open(d: &Path) -> SqlStore {
+pub(crate) fn open(d: &Path) -> SqlStore {
     open_till_store(d, &KeySource::TestFile(d.join("test.key")), MIDNIGHT).unwrap()
 }
 
@@ -185,7 +185,7 @@ fn an_empty_list_shows_the_same_too() {
 }
 
 /// SQLite's own steps while `f` runs, in hundreds.
-fn steps(c: &Connection, f: impl FnOnce()) -> i64 {
+pub(crate) fn steps(c: &Connection, f: impl FnOnce()) -> i64 {
     extern "C" fn one(n: *mut std::ffi::c_void) -> std::ffi::c_int {
         // SAFETY: `n` is the counter below, which outlives the handler.
         unsafe { *(n as *mut i64) += 1 };

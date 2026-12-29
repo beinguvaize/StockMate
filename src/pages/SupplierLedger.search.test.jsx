@@ -82,6 +82,15 @@ describe('the search of a supplier\'s ledger', () => {
     expect(f).toContain('INV 3');
     expect(f).not.toContain('more');
   });
+  it('and a long number breaks inside the table, on the bill and on its opened lines', async () => {
+    await found('inv 2');
+    const body = () => find((_p, el) => el.nodeName === 'TBODY')[0];
+    await act(async () => props(body().childNodes[0]).onClick({ target: { closest: () => null }, stopPropagation() {}, preventDefault() {} }));
+    for (const text of ['INV 1 +1 more', 'INV 1', 'INV 2']) {
+      const [el, ...rest] = all(body(), (p, x) => x.nodeName === 'SPAN' && x.textContent === text);
+      expect([text, rest.length, props(el || {}).className]).toEqual([text, 0, expect.stringMatching(/\binline-block\b.*\bmax-w-\S+ .*\bbreak-words\b/)]);
+    }
+  });
   it('and as before by product, note and a payment\'s reference', async () => {
     expect(await found('cover')).toEqual([E]);
     expect(await found('torn')).toEqual([F]);
