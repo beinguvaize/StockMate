@@ -20,6 +20,7 @@
 //!
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
+use crate::kept::{Kept, Reading};
 use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
 use crate::bill::{Bill, Line, TaxMode, Totals};
@@ -154,6 +155,19 @@ pub struct Waiting {
     pub problem_number: String,
     /// The server's refusal code of the oldest refused item ("" if none).
     pub problem_code: String,
+}
+
+/// The open shift's sums. Voided bills are in none of them. All 0 with no open shift.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShiftTakings {
+    pub bills: usize,
+    pub sales: i64,
+    pub discounts: i64,
+    /// Taken per way of paying: [cash, upi, card, credit].
+    pub by_method: [i64; 4],
+    pub returns: usize,
+    /// Paid back per way: [cash, upi, card, credit].
+    pub refunds: [i64; 4],
 }
 
 /// An item the server refused: kept on this PC for the owner, never deleted.
@@ -422,6 +436,10 @@ pub trait TillStore {
     /// Bills saved in the open shift, oldest first (voided ones included, flagged).
     fn shift_bills(&self) -> Vec<SavedBill>;
     fn shift_returns(&self) -> Vec<SavedReturn>;
+    /// (sales total, bill count) of the open shift, voided bills left out. Asked at every key.
+    fn shift_figures(&self) -> (i64, usize);
+    /// The same shift for closing it.
+    fn shift_takings(&self) -> ShiftTakings;
     /// Opening cash + cash kept on this shift's bills (not voided) - cash refunds.
     fn expected_cash(&self) -> i64;
     fn close_shift(&mut self, counted_cash: i64, note: &str, at: Stamp) -> Result<(), StoreError>;
@@ -1025,6 +1043,9 @@ pub struct SqlStore {
     cashiers: Vec<(Cashier, String)>,
     /// See [`TillStore::set_biller`].
     biller: Option<u32>,
+    figures: Kept<(i64, usize)>,
+    takings: Kept<ShiftTakings>,
+    waits: Kept<Waiting>,
     /// The numbers kept outside the database. None in memory, or when it cannot be used.
     pub(crate) last_bill: Option<crate::lastbill::LastBill>,
     /// Why `last_bill` cannot be used.
@@ -1096,7 +1117,7 @@ impl SqlStore {
     pub fn from_connection(mut conn: Connection) -> SqlStore {
         // cannot fail: it only registers two functions
         let _ = crate::turn::set(&mut conn, false);
-        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), biller: None, last_bill: None, no_last_bill: None, problem: None, open_here: None }
+        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), biller: None, figures: Kept::default(), takings: Kept::default(), waits: Kept::default(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -1425,13 +1446,7 @@ impl SqlStore {
         let Ok(mut st) = self.conn.prepare_cached("SELECT method, amount FROM bill_payments WHERE bill_id = ?1 ORDER BY n") else { return vec![] };
         st.query_map([bill_id], |r| {
             let m: String = r.get(0)?;
-            let m = match m.as_str() {
-                "upi" => Method::Upi,
-                "card" => Method::Card,
-                "credit" => Method::Credit,
-                _ => Method::Cash,
-            };
-            Ok((m, r.get(1)?))
+            Ok((method_of(&m), r.get(1)?))
         })
         .map(|it| it.filter_map(Result::ok).collect())
         .unwrap_or_default()
@@ -1477,12 +1492,7 @@ impl SqlStore {
                 bill_number: r.get(3)?,
                 at: Stamp::from_unix(r.get(4)?, r.get(5)?),
                 amount: r.get(6)?,
-                method: match m.as_str() {
-                    "upi" => Method::Upi,
-                    "card" => Method::Card,
-                    "credit" => Method::Credit,
-                    _ => Method::Cash,
-                },
+                method: method_of(&m),
             })
         })
         .map(|it| it.filter_map(Result::ok).collect())
@@ -1749,6 +1759,33 @@ impl TillStore for SqlStore {
             None => vec![],
         }
     }
+    fn shift_figures(&self) -> (i64, usize) {
+        self.figures.get(&self.conn, |r| {
+            r.one(
+                "SELECT COALESCE(SUM(total), 0), COUNT(*) FROM bills WHERE shift_id = (SELECT id FROM shifts WHERE closed_unix IS NULL) AND status = 'saved'",
+                &[],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+            )
+        })
+    }
+    fn shift_takings(&self) -> ShiftTakings {
+        self.takings.get(&self.conn, |r| {
+            const OPEN: &str = "(SELECT id FROM shifts WHERE closed_unix IS NULL)";
+            let sums = format!("SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(discount), 0) FROM bills WHERE shift_id = {OPEN} AND status = 'saved'");
+            let (bills, sales, discounts) = r.one(&sums, &[], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?, r.get(2)?)));
+            ShiftTakings {
+                bills,
+                sales,
+                discounts,
+                by_method: r.by_method(
+                    &format!("SELECT p.method, SUM(p.amount) FROM bills b JOIN bill_payments p ON p.bill_id = b.id WHERE b.shift_id = {OPEN} AND b.status = 'saved' GROUP BY p.method"),
+                    &[],
+                ),
+                returns: r.one(&format!("SELECT COUNT(*) FROM returns WHERE shift_id = {OPEN}"), &[], |r| r.get::<_, i64>(0)) as usize,
+                refunds: r.by_method(&format!("SELECT method, SUM(amount) FROM returns WHERE shift_id = {OPEN} GROUP BY method"), &[]),
+            }
+        })
+    }
     fn expected_cash(&self) -> i64 {
         let Some(id) = self.open_shift_id() else { return 0 };
         self.conn
@@ -1937,24 +1974,21 @@ impl TillStore for SqlStore {
     }
 
     fn waiting(&self) -> Waiting {
-        let count = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize;
-        Waiting {
-            bills: count("SELECT COUNT(*) FROM outbox WHERE kind IN ('sale','return','void') AND state IN ('waiting','unconfirmed')"),
-            unconfirmed: count("SELECT COUNT(*) FROM outbox WHERE state = 'unconfirmed'"),
-            refused: count("SELECT COUNT(*) FROM outbox WHERE state = 'refused'"),
-            problem_number: self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o
-                       LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
-                       LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
-                      WHERE o.state IN ('refused','unconfirmed') ORDER BY o.seq LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or_default(),
-            problem_code: self.conn.query_row("SELECT COALESCE(code, '') FROM outbox WHERE state = 'refused' ORDER BY seq LIMIT 1", [], |r| r.get(0)).unwrap_or_default(),
-        }
+        let count = |r: &mut Reading, sql: &str| r.one(sql, &[], |r| r.get::<_, i64>(0)) as usize;
+        self.waits.get(&self.conn, |r| Waiting {
+            bills: count(r, "SELECT COUNT(*) FROM outbox WHERE kind IN ('sale','return','void') AND state IN ('waiting','unconfirmed')"),
+            unconfirmed: count(r, "SELECT COUNT(*) FROM outbox WHERE state = 'unconfirmed'"),
+            refused: count(r, "SELECT COUNT(*) FROM outbox WHERE state = 'refused'"),
+            problem_number: r.one(
+                "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o
+                   LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
+                   LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
+                  WHERE o.state IN ('refused','unconfirmed') ORDER BY o.seq LIMIT 1",
+                &[],
+                |r| r.get(0),
+            ),
+            problem_code: r.one("SELECT COALESCE(code, '') FROM outbox WHERE state = 'refused' ORDER BY seq LIMIT 1", &[], |r| r.get(0)),
+        })
     }
     fn tax_mode(&self) -> TaxMode {
         self.setting("tax_mode").map(|m| TaxMode::parse(&m)).unwrap_or_default()
@@ -2229,7 +2263,7 @@ impl SqlStore {
     }
 }
 
-fn method_of(code: &str) -> Method {
+pub(crate) fn method_of(code: &str) -> Method {
     match code {
         "upi" => Method::Upi,
         "card" => Method::Card,
