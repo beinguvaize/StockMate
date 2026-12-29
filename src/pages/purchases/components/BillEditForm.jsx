@@ -233,8 +233,9 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
 
   const save = async () => {
     setPriceFlags(null);
-    const b = billOf(lines);
-    shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, billFor(lines));
+    const b = billFor(lines);
+    shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, b);
+    const goesOut = billOf(lines);
     const anyRoundOffBefore = lines.some((l) => l.hadRoundOff);
     const res = await onSave({
       billId: bill.bill_id || bill.id,
@@ -242,7 +243,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
       paidNow: isCredit && payNum > 0 ? payNum : 0,
       paidSeen: paidSeen.current,
       lines: lines.map((l, i) => {
-        const x = b.lines[i];
+        const x = goesOut.lines[i];
         const qty = parseFloat(l.quantity) || 0;
         // No cost, no GST and no choice: the server leaves what the line has.
         if (x.asSaved) {
