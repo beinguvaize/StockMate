@@ -334,6 +334,8 @@ const SupplierLedger = () => {
   const payTargetBill = payTarget ? decoratedBills.find(b => b.lines.some(l => l.id === payTarget.id)) : null;
 
   const th = 'px-2.5 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap first:pl-4 last:pr-3.5';
+  // A long bill number breaks instead of widening the table.
+  const longNo = 'inline-block max-w-[280px] align-bottom break-words';
   const td = 'px-2.5 py-[11px] border-b border-sep align-top text-[13px] first:pl-4 last:pr-3.5';
   // On screen the columns use shop words; the printed statement keeps Debit,
   // Credit and Balance.
@@ -489,7 +491,7 @@ const SupplierLedger = () => {
                                   <ChevronRight size={13} className={cn('transition-transform duration-(--dur-press)', expanded && 'rotate-90')} />
                                 </span>
                               )}
-                              <span className="tabular-nums" title={billNumbers(b).length > 1 ? `Bill numbers: ${billNoAll(b)}` : undefined}>{billRef(b)}</span>
+                              <span className={cn(longNo, 'tabular-nums')} title={billNumbers(b).length > 1 ? `Bill numbers: ${billNoAll(b)}` : undefined}>{billRef(b)}</span>
                               {multi && <span className="rounded-pill bg-well px-[7px] py-px text-[11px] text-ink-2">{b.lines.length} items</span>}
                               {b.due > 0.01 && <span className="rounded-pill bg-bad-soft px-[7px] py-px text-[11px] tabular-nums text-bad-text">due {Math.round(b.due).toLocaleString('en-IN')}</span>}
                               {/* Single-product bill: pay it right here. Multi
@@ -548,7 +550,7 @@ const SupplierLedger = () => {
                                 <span className="block font-medium">{lineName(x) || '—'}</span>
                                 <small className="block text-[12px] tabular-nums text-mute">
                                   {lineQty} × {cur}{(lineQty > 0 ? lineAmt / lineQty : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · line {(x.id || '').slice(-6).toUpperCase()}
-                                  {billNumbers(b).length > 1 ? ` · ${x.bill_no ? `Bill no. ${x.bill_no}` : 'No bill no.'}` : ''}
+                                  {billNumbers(b).length > 1 && (x.bill_no ? <> · Bill no. <span className={longNo}>{x.bill_no}</span></> : ' · No bill no.')}
                                   {x.notes && lineName(x) !== x.notes ? ` · ${x.notes}` : ''}
                                 </small>
                               </td>
@@ -585,7 +587,7 @@ const SupplierLedger = () => {
                         <td className={td}><Pill tone="good">{r.atBill ? 'Paid' : 'Payment'}</Pill></td>
                         <td className={td}>
                           <span className="font-tight text-[13.5px] font-semibold tabular-nums">
-                            {ref}
+                            <span className={longNo}>{ref}</span>
                             {/* Which line took the money, when it is one bill
                                 of several lines and not the one it is named after. */}
                             {r.lineRef && <span className="ml-1.5 font-sans text-[12px] font-medium text-mute">· {r.lineRef}</span>}
