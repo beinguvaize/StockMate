@@ -1313,14 +1313,15 @@ mod tests {
             });
             for n in 0.. {
                 // A bill waits 5 s for the link's one write (`turn`). A disk that stands still can take longer
-                // for it: then the cashier is told and tries again, and so does this. Refused sooner, or while
-                // the link went on writing (one may begin at the very end), is a fault.
-                loop {
+                // for it: then the cashier is told and tries again, and so does this, once. Any other refusal is
+                // a fault: a second one, one for another reason, or one while the link did several things in turn.
+                for again in [false, true] {
                     let t = std::time::Instant::now();
                     let sold = try_to_sell(&mut s);
                     let waited = t.elapsed();
                     let mut link = LINK.lock().unwrap();
-                    let writes = link.iter().filter(|l| l.0 == "update" && l.1 > t).count();
+                    // how much of the wait the longest single step of the link took
+                    let one = link.iter().map(|l| l.2.map_or(t + waited, |d| (l.1 + d).min(t + waited)).saturating_duration_since(l.1.max(t))).max().unwrap_or_default();
                     if waited.as_secs() >= 1 || sold.is_err() {
                         // begun so many ms after the bill (below 0: before it), and for how long
                         let ms = |at: std::time::Instant| at.duration_since(t).as_millis() as i64 - t.duration_since(at).as_millis() as i64;
@@ -1330,10 +1331,9 @@ mod tests {
                     }
                     link.retain(|l| l.2.is_none());
                     drop(link);
-                    if sold.is_ok() {
-                        break;
-                    }
-                    assert!(waited.as_millis() > 4_500 && writes <= 2, "refused after {waited:?}, {writes} writes of the link went first: {sold:?}");
+                    let Err(e) = sold else { break };
+                    let locked = matches!(&e, crate::store::StoreError::Db(why) if why.contains("in use for too long") && why.contains("database is locked"));
+                    assert!(!again && locked && one.as_secs() >= 4, "refused after {waited:?} (again: {again}), {one:?} of it for one step of the link: {e:?}");
                 }
                 if n % 5 == 0 {
                     let _ = s.new_generation();
