@@ -16,8 +16,13 @@ import { shadowGstr1 } from '../../lib/rustcore/gstShadow';
 import { filingPeriod } from '../../lib/gstPeriod';
 
 // A cell as this file has always written it, but with a quote mark doubled, as
-// CSV wants it, not backslashed. Nothing else about the file is changed.
-const portalCell = (v) => (typeof v === 'string' ? `"${JSON.stringify(v).slice(1, -1).replace(/\\"/g, '""')}"` : JSON.stringify(v));
+// CSV wants it, not backslashed. A list (the rates of a bill) goes into one
+// quoted cell. Nothing else about the file is changed.
+const portalCell = (v) => {
+  if (typeof v === 'string') return `"${JSON.stringify(v).slice(1, -1).replace(/\\"/g, '""')}"`;
+  if (typeof v === 'object') return `"${JSON.stringify(v).replace(/"/g, '""')}"`;
+  return JSON.stringify(v);
+};
 
 // ── Export dropdown ──
 // `fp` is the return period of the dates on screen ("MMYYYY"). It used to be

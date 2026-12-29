@@ -3,8 +3,15 @@
  * number on a bill as a formula. Never for an amount.
  */
 
-/** A text value that starts with = + - @, a tab or a line break gets an apostrophe. Anything else is as it was. */
-export const asText = (v) => (typeof v === 'string' ? v.replace(/^[=+\-@\t\r]/, "'$&") : v);
+// Only dashes ("-", "---"), or a telephone number ("+91 (484) 123-4567"): neither
+// can carry a harmful formula, so both stay as they are.
+const LEFT_ALONE = /^-+$|^\+[\d\s()-]+$/;
+
+/**
+ * A text value that starts with = + - @, a tab or a line break gets an
+ * apostrophe. Dashes, telephone numbers and anything not text are as they were.
+ */
+export const asText = (v) => (typeof v === 'string' && !LEFT_ALONE.test(v) ? v.replace(/^[=+\-@\t\r]/, "'$&") : v);
 
 /**
  * For the generic exporters, which are not told which column holds money: a

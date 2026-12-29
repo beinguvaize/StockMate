@@ -263,3 +263,38 @@ describe('Sales list', () => {
   });
   it('a sign', async () => { expect(await file('@Stores')).toContain(`,'@Stores,`); });
 });
+
+describe('dashes and telephone numbers are left as they are', () => {
+  const PHONE = '+91 (484) 123-4567';
+  const frame = (key, label, value) => buildCSV({ columns: [{ key, label }], data: [{ [key]: value }] });
+  it.each([
+    ['GSTR-1 HSN summary tab', 'hsn', 'HSN / SAC', '---'],
+    ['Expenses report', 'note', 'Note', '-'],
+    ['Staff list', 'department', 'Department', '-'],
+    ['Fast and slow movers', 'sku', 'SKU', '-'],
+    ['Clients', 'phone', 'Phone', PHONE],
+    ['Supplier aging', 'phone', 'Phone', '+914841234567'],
+    ['Customer aging', 'phone', 'Phone', '+91 98'],
+  ])('report frame, %s', (_report, key, label, value) => {
+    expect(frame(key, label, value)).toBe(`${label}\n${value}\n`);
+  });
+  it('Expenses page', () => {
+    expect(toCsv(csvRows([{ date: '2026-12-02', note: '-', category: PHONE, amount: 5 }]))).toContain(`2026-12-02,-,${PHONE},CASH,5,`);
+  });
+  it('All transactions', async () => {
+    expect(await exported(() => import('../components/reports/AllTransactionsReport'), { purchases: [{ id: 'abc', date: '2026-12-02', total_amount: 5, supplier_name: '-' }] }))
+      .toContain('"Purchase","-","Money Out"');
+  });
+  it('a sign with anything else after it is still text', () => {
+    for (const v of ['-A1', '- -', '+91+2', '+SUM(A1)', '+91 ext 4', '+', '-=1']) expect(frame('name', 'Name', v)).toBe(`Name\n'${v}\n`);
+  });
+});
+
+describe('GSTR-1 section files: a list in a cell stays in its cell', () => {
+  it('B2B rates are quoted with their quotes doubled', async () => {
+    db.gstr1 = { totals: { invoiceCount: 1 }, notRecorded: { bills: 0, invoicesWithoutRate: 0 }, b2b: [{ invoiceNo: 'A1', rates: [{ taxRate: 5, note: 'a "b"' }, { taxRate: 18 }], igst: -1 }], b2cl: [], b2cs: [], hsn: [], docs: [] };
+    const { default: Report } = await import('../components/reports/GSTR1Report');
+    expect(await pressed(<Report />, 'Export', 'B2B'))
+      .toBe('invoiceNo,rates,igst\n"A1","[{""taxRate"":5,""note"":""a \\""b\\""""},{""taxRate"":18}]",-1');
+  });
+});
