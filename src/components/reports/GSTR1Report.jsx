@@ -15,6 +15,10 @@ import { gstr1Totals } from './gstr1Figures';
 import { shadowGstr1 } from '../../lib/rustcore/gstShadow';
 import { filingPeriod } from '../../lib/gstPeriod';
 
+// A cell as this file has always written it, but with a quote mark doubled, as
+// CSV wants it, not backslashed. Nothing else about the file is changed.
+const portalCell = (v) => (typeof v === 'string' ? `"${JSON.stringify(v).slice(1, -1).replace(/\\"/g, '""')}"` : JSON.stringify(v));
+
 // ── Export dropdown ──
 // `fp` is the return period of the dates on screen ("MMYYYY"). It used to be
 // today's month whatever period was chosen.
@@ -36,7 +40,7 @@ const ExportMenu = ({ gstr1, gstin, fp }) => {
     const headers = Object.keys(rows[0]);
     const csvLines = [
       headers.join(','),
-      ...rows.map(r => headers.map(h => JSON.stringify(r[h] ?? '')).join(',')),
+      ...rows.map(r => headers.map(h => portalCell(r[h] ?? '')).join(',')),
     ];
     const blob = new Blob([csvLines.join('\n')], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
