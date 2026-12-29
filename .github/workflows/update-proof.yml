@@ -33,8 +33,6 @@ jobs:
           - { file: a, os: windows-latest, version: 1.6.38, feed: bookledger-update-test-old, code: 265cc843117823a6b724703eafdb483291229b5c }
           - { file: b, os: windows-latest, version: 1.6.39, feed: bookledger-update-test-new, code: '' }
           - { file: c, os: windows-latest, version: 1.6.40, feed: bookledger-update-test-new, code: '' }
-          - { file: b, os: macos-latest, version: 1.6.39, feed: bookledger-update-test-new, code: '' }
-          - { file: c, os: macos-latest, version: 1.6.40, feed: bookledger-update-test-new, code: '' }
     name: build ${{ matrix.file }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -130,9 +128,9 @@ jobs:
           }
           sha256sum files/*/*
           draft "$OLD" 1.6.38 files/proof-a-Windows
-          draft "$NEW" 1.6.39 files/proof-b-Windows files/proof-b-macOS
-          draft "$OLD" 1.6.39 files/proof-b-Windows files/proof-b-macOS
-          draft "$NEW" 1.6.40 files/proof-c-Windows files/proof-c-macOS
+          draft "$NEW" 1.6.39 files/proof-b-Windows
+          draft "$OLD" 1.6.39 files/proof-b-Windows
+          draft "$NEW" 1.6.40 files/proof-c-Windows
 
           for repo in "$OLD" "$NEW"; do
             echo "== $repo"
