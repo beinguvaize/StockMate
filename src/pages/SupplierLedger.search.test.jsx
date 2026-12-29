@@ -91,6 +91,17 @@ describe('the search of a supplier\'s ledger', () => {
       expect([text, rest.length, props(el || {}).className]).toEqual([text, 0, expect.stringMatching(/\binline-block\b.*\bmax-w-\S+ .*\bbreak-words\b/)]);
     }
   });
+  it('a number with more than 20 characters in a row lets its column get narrow, a shorter one does not', async () => {
+    const bill = S.buys.purchases[2]; const LONG = 'INV202627000000000001';
+    try {
+      for (const [no, narrow] of [[LONG, true], [LONG.slice(0, 20), false], ['INV/2026-27/00001 to INV/2026-27/00009', false]]) {
+        bill.bill_no = no;
+        await found(no);
+        const [el] = find((p, x) => x.nodeName === 'SPAN' && x.textContent.startsWith(no) && /max-w-/.test(p.className || ''));
+        expect([no, /\bmin-w-\[120px\] wrap-anywhere\b/.test(props(el).className), /\bbreak-words\b/.test(props(el).className)]).toEqual([no, narrow, !narrow]);
+      }
+    } finally { delete bill.bill_no; }
+  });
   it('and as before by product, note and a payment\'s reference', async () => {
     expect(await found('cover')).toEqual([E]);
     expect(await found('torn')).toEqual([F]);

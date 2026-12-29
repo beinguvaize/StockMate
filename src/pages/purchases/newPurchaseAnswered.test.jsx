@@ -7,8 +7,8 @@ import { calm, emptyDevice, rest, tracked } from '../../test/calm';
 /**
  * New purchase reads the shop's GST settings once, when it opens: whether prices hold GST,
  * and what the server keeps. It opens only when the server has answered, so 118 typed at 18%
- * is owed as 118 in one shop and 139.24 in another, however slow the answers are. With no
- * connection it opens on what this device knows. The real page, hook and form.
+ * is owed as 118 in one shop and 139.24 in another, however slow the answers are. Only with
+ * no network at all it opens on what this device knows, and says so. The real page, hook and form.
  */
 globalThis.React = React;
 const S = vi.hoisted(() => ({}));
@@ -29,7 +29,7 @@ vi.mock('../../lib/supabase', () => {
     return chain;
   };
   const channel = () => { const c = { on: () => c, subscribe: () => c }; return c; };
-  return { supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
+  return { probeConnectivity: async (_ms, get) => { try { return (await get('health', {})).ok; } catch { return false; } }, supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
     restRpc: async (fn, p) => { if (fn === 'process_purchase') S.sent.push(p); return { data: null, error: null }; } };
 });
 vi.mock('../../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => false, outboxEnabled: () => false }));
@@ -61,14 +61,23 @@ const button = (word) => find((_p, el) => el.nodeName === 'BUTTON' && el.textCon
 const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const form = () => find((p, el) => el.nodeName === 'FORM' && p.onSubmit)[0];
 const waiting = () => find((p) => p['data-testid'] === 'bill-form-waits')[0];
+/** What a plain request meets: the server, no network at all, or no answer in time. */
+const net = async () => {
+  if (S.net === 'none') throw new TypeError('Failed to fetch');
+  if (S.net === 'slow') { await new Promise((r) => { setTimeout(r, 15); }); throw new DOMException('signal is aborted without reason', 'AbortError'); }
+  return { ok: true, status: 200 };
+};
+const notice = () => find((p) => p['data-testid'] === 'saved-gst-settings').map((n) => n.textContent);
+const offlineFlag = () => vi.stubGlobal('navigator', { ...globalThis.navigator, onLine: false });
 const gate = () => { let go; const p = new Promise((r) => { go = r; }); return Object.assign(p, { go }); };
 const type = (test, value) => act(async () => props(find(test)[0]).onChange({ target: { value } }));
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { sent: [], wait: {}, down: false, desktop: false, server: shop('EXCLUSIVE'), profile: null, late: null });
-  S.reload = vi.fn(async () => { await S.late; if (S.down) throw new TypeError('Failed to fetch'); if (S.server) { S.profile = S.server; S.redraw(); } return S.server; });
+  Object.assign(S, { sent: [], wait: {}, down: false, net: 'up', failRead: null, desktop: false, server: shop('EXCLUSIVE'), profile: null, late: null });
+  S.reload = vi.fn(async () => { await S.late; if (S.failRead) throw S.failRead; if (S.down) throw new TypeError('Failed to fetch'); if (S.server) { S.profile = S.server; S.redraw(); } return S.server; });
   dom = installMiniDom(); window.localStorage.clear(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('fetch', net);
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 const close = async () => { await act(async () => root?.unmount()); root = null; };
@@ -133,24 +142,77 @@ describe.each([false, true])('no connection (desktop: %s)', (desktop) => {
   it('opens on what this device knows, with the GST', async () => {
     S.desktop = desktop; S.profile = S.server;
     await show(); await close();                 // once with a connection
-    S.down = true;
-    await show(); await buy();
+    S.down = true; S.net = 'none';
+    await show();
+    expect(notice()).toEqual(['Using this device\'s saved GST settings']);
+    await buy();
     expect(sent()).toEqual([RIGHT.EXCLUSIVE]);
   });
   it('the browser says offline: it does not wait for a read that never ends', async () => {
     S.desktop = desktop; S.profile = S.server;
     await show(); await close();
-    vi.stubGlobal('navigator', { ...globalThis.navigator, onLine: false });
+    offlineFlag(); S.net = 'none';
     S.late = new Promise(() => {}); for (const k of GST) S.wait[k] = S.late;
     await show(); await buy();
     expect(sent()).toEqual([RIGHT.EXCLUSIVE]);
   });
   it('never answered here before: it waits, and the person can go back', async () => {
-    S.desktop = desktop; S.profile = S.server; S.down = true;
+    S.desktop = desktop; S.profile = S.server; S.down = true; S.net = 'none';
     await show();
     expect([!!form(), !!waiting()]).toEqual([false, true]);
     await act(async () => props(button('Bills')).onClick()); await wait();
     expect([!!waiting(), !!button('New purchase')]).toEqual([false, true]);
+  });
+});
+
+describe.each([false, true])('the server is there, this device holds the old setting (desktop: %s)', (desktop) => {
+  beforeEach(async () => {
+    // GST answers were had here before; the shop has since gone from "with GST" to "before GST"
+    S.desktop = desktop; S.profile = shop('INCLUSIVE'); S.server = shop('INCLUSIVE');
+    await show(); await close();
+    S.server = shop('EXCLUSIVE');
+  });
+  const stays = async () => {
+    expect([!!form(), !!waiting()]).toEqual([false, true]);
+    S.failRead = null; S.net = 'up'; S.wait = {};
+    await act(async () => props(button('Try again')).onClick()); await wait();
+    expect(notice()).toEqual([]);
+    await buy();
+    expect(sent()).toEqual([RIGHT.EXCLUSIVE]);
+  };
+
+  it.each([
+    ['the profile read takes too long', new Error('supabase request timed out'), 'up'],
+    ['the profile read takes too long, and so does everything', new Error('supabase request timed out'), 'slow'],
+    ['the profile read is given up', new DOMException('signal is aborted without reason', 'AbortError'), 'up'],
+    ['only the profile read fails', new TypeError('Failed to fetch'), 'up'],
+    ['the profile read fails and the server is slow', new TypeError('Failed to fetch'), 'slow'],
+    ['the server refuses the profile read', { code: '42501', message: 'permission denied' }, 'up'],
+  ])('%s: it waits, and Try again opens it', async (_n, error, now) => {
+    S.failRead = error; S.net = now;
+    await show(); await stays();
+  });
+
+  it('the profile read never ends: it waits', async () => {
+    S.late = new Promise(() => {});
+    await show();
+    expect([!!form(), !!waiting()]).toEqual([false, true]);
+  });
+
+  it('the browser says offline and is wrong: the shop\'s own setting counts', async () => {
+    offlineFlag(); S.late = gate();
+    await show(); await opensAfter(S.late);
+    expect(notice()).toEqual([]);
+    await buy();
+    expect(sent()).toEqual([RIGHT.EXCLUSIVE]);
+  });
+
+  it('the browser says offline and nothing answers in time: the saved copy, and it says so', async () => {
+    offlineFlag(); S.net = 'slow'; S.late = new Promise(() => {});
+    await show();
+    expect(notice()).toEqual(['Using this device\'s saved GST settings']);
+    await buy();
+    expect(sent()).toEqual([RIGHT.INCLUSIVE]);
   });
 });
 
