@@ -78,11 +78,12 @@ export function editStartState(billLines = [], _business = {}, serverReady = tru
 
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
-                       business = null, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
+                       business = null, noProfile = false, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
   // A shop known to be without GST when the bill is opened: its lines go out with their
   // saved totals and nothing about GST or round-off, so the server keeps what they have.
-  // A profile that is not read yet (no id) does not count.
-  const [noGst] = useState(() => !!business?.id && !gstFieldsShown(business));
+  // So does one read and found to have no profile row (noProfile). One that is not read
+  // yet (no id) does not count.
+  const [noGst] = useState(() => noProfile || (!!business?.id && !gstFieldsShown(business)));
   const gstOn = !noGst && taxEnabled && gstFieldsShown(business);
   const serverReady = billGst === true;
   const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady && !noGst),
