@@ -584,10 +584,20 @@ fn child_of_the_backup_tests() {
     }
     if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("sell") {
         let mut s = open_till_store(&dir, &src, 0).unwrap();
+        // what each part of a save took, so that a slow one names its cause
+        let over = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(&str, Instant)>::new()));
+        let (a, b) = (over.clone(), over.clone());
+        crate::store::PART.set(Some(Box::new(move |what| a.borrow_mut().push((what, Instant::now())))));
+        crate::store::BETWEEN.set(Some(Box::new(move |step| b.borrow_mut().push((["count", "fold", "count", "fold"][usize::from(step) - 1], Instant::now())))));
         loop {
+            over.borrow_mut().clear();
             let t = Instant::now();
             let n = sell(&mut s);
-            say(format!("\nBILL {n} {}\n", t.elapsed().as_millis()));
+            let took = t.elapsed();
+            over.borrow_mut().push(("rest", t + took));
+            let mut from = t;
+            let parts: Vec<_> = over.borrow().iter().map(|(what, end)| format!("{what}={}", (*end - std::mem::replace(&mut from, *end)).as_millis())).collect();
+            say(format!("\nBILL {n} {} {}\n", took.as_millis(), parts.join(",")));
         }
     }
     let at = |step| {
@@ -852,11 +862,11 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     let mut child = Seller(start_child(&p, "sell"));
     let out = BufReader::new(child.0.stdout.take().unwrap());
     let disk = DiskProbe::start(p.root.join("probe"));
-    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64, Instant)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(i64, u64, Instant, String)>();
     let reader = std::thread::spawn(move || {
         for l in out.lines().map_while(Result::ok).filter(|l| l.starts_with("BILL ")) {
             let f: Vec<&str> = l.split(' ').collect();
-            let _ = tx.send((number(f[1]), f[2].parse().unwrap(), Instant::now()));
+            let _ = tx.send((number(f[1]), f[2].parse().unwrap(), Instant::now(), f[3].into()));
         }
     });
     let first = rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -894,15 +904,19 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
     // a bill is heard of when its save is over
     let saves: Vec<Took> = all.iter().map(|b| (Duration::from_millis(b.1), b.2)).map(|(took, end)| (end - took, took)).collect();
     let ms = |t: Option<Duration>| t.unwrap_or_default().as_millis();
-    let longest = saves.iter().copied().max_by_key(|s| s.1).unwrap();
+    let (longest, parts) = saves.iter().copied().zip(all.iter().map(|b| &b.3)).max_by_key(|s| s.0.1).unwrap();
+    assert!(all.iter().all(|b| b.3.starts_with("bill=") && b.3.contains(",number=")), "a save without its parts: {parts}");
+    // each piece of a copy that was being forced during the slowest save: how long it took in all
+    let pieces: Vec<u128> = forced.iter().filter(|f| !both(longest, **f).is_zero()).map(|f| f.1.as_millis()).collect();
     let slowest = ms(Some(longest.1));
     let of = |during: bool| ms(saves.iter().filter(|s| forced.iter().any(|f| !both(**s, *f).is_zero()) == during).map(|s| s.1).max());
     let said = format!(
-        "slowest save {slowest} ms (limit 3000); 4 KB of another file waited for the disk up to {} ms of it and {} ms at any time; slowest save while a copy was forced to the disk {} ms, else {} ms",
+        "slowest save {slowest} ms (limit 3000); 4 KB of another file waited for the disk up to {} ms of it and {} ms at any time; slowest save while a copy was forced to the disk {} ms, else {} ms; the slowest save in ms: {parts}; pieces of a copy forced during it, ms each: {pieces:?}, the slowest of all {} ms",
         ms(disk.iter().map(|d| both(*d, longest)).max()),
         ms(disk.iter().map(|d| d.1).max()),
         of(true),
         of(false),
+        ms(forced.iter().map(|f| f.1).max()),
     );
     // written past the test's capture, so a run that passes shows how close it was
     let _ = writeln!(std::io::stderr(), "backup: {} bills during 25 copies, a later one during {later}, {said}", all.len());
