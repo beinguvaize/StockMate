@@ -16,6 +16,7 @@
 import { isCreditType } from '../../../lib/bills';
 import { billNoAll, billNumbers } from '../../../lib/billNumbers';
 import { buildVoucherModel } from './voucher';
+import { csvCell, csvText } from '../../../lib/csvText';
 
 const DAY = 864e5;
 export const HINT_PCT = 5;          // a price move that earns a hint on the collapsed row
@@ -331,14 +332,6 @@ export function allocatePayment(lines, amount) {
 }
 
 // ── export ──────────────────────────────────────────────────────────────────
-
-const csvCell = (v) => {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
-/** Words are always text in the file, also when they start with a sign. Never for an amount. */
-const csvText = (v) => csvCell(String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&"));
 
 export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', due: 'Due', cancelled: 'Cancelled' };
 

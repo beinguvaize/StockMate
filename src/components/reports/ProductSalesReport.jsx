@@ -16,6 +16,7 @@ import { SectionHead } from './ReportBits'; // local KPI variant kept (truncate)
 import { presetRange, isCountableSale } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useLinkedRange } from '../../lib/linkedRange';
+import { asText, quotedCell } from '../../lib/csvText';
 
 const KPI = ({ label, value, icon: Icon, color = 'var(--color-accent-signature)', loading }) => (
   <div className="bg-surface rounded-[14px] border border-line p-5 flex flex-col gap-3">
@@ -138,9 +139,9 @@ const ProductSalesReport = () => {
     const name = selectedProduct?.name || 'product';
     const rows = [
       ['Date','Sale Ref','Client','Quantity','Rate','Total'],
-      ...lines.map(r => [r.date, r.saleId, r.client, r.qty, r.rate, r.total]),
+      ...lines.map(r => [r.date, asText(r.saleId), asText(r.client), r.qty, r.rate, r.total]),
     ];
-    const csv  = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv  = rows.map(r => r.map(quotedCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
