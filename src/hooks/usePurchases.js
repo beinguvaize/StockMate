@@ -24,6 +24,7 @@ const NO_IDS = Object.freeze(new Set());
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { couldNotLeave, noConnection, noNetwork, rememberAnswer, rememberedYes } from '../lib/purchaseGstAnswers';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { withStatus } from '../lib/serverReach';
 import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
@@ -271,19 +272,30 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // Only a definite yes sends the tax parameters; production without the
   // migration, or a probe that could not finish, saves exactly as before.
   const [taxColumns, setTaxColumns] = useState(null);
+  // null: not answered, or no answer came. askGst asks both questions again; an answer
+  // already had is kept when the new try gets none. With no network, a yes
+  // this device remembers for the shop counts; while the server is only slow, nothing does.
+  const [gstAsks, setGstAsks] = useState(0);
+  const askGst = useCallback(() => setGstAsks((n) => n + 1), []);
   useEffect(() => {
     if (!tenantId) return undefined;
     let live = true;
     (async () => {
+      const fromMemory = async () => { if (await noNetwork() && live) setTaxColumns((had) => had ?? rememberedYes(tenantId, 'tax_rate')); };
+      if (noConnection()) fromMemory();
       try {
         const { error: probeErr } = await supabase.from('purchases').select('tax_rate', { head: true }).limit(1);
-        if (live) setTaxColumns(taxColumnsFromProbe(probeErr));
-      } catch {
-        if (live) setTaxColumns(null);
+        const said = taxColumnsFromProbe(probeErr);
+        rememberAnswer(tenantId, 'tax_rate', said);
+        if (live) setTaxColumns((had) => said ?? had);
+        if (said === null && couldNotLeave(probeErr)) fromMemory();
+      } catch (e) {
+        console.error('[purchases] could not ask whether purchase GST is kept:', e);
+        if (couldNotLeave(e)) fromMemory();
       }
     })();
     return () => { live = false; };
-  }, [tenantId]);
+  }, [tenantId, gstAsks]);
 
   // Does the server keep bill totals with GST (20270163)? Until a definite
   // yes the form builds the old call (typed amount, no round off, no basis):
@@ -293,15 +305,21 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     if (!tenantId) return undefined;
     let live = true;
     (async () => {
+      const fromMemory = async () => { if (await noNetwork() && live) setBillGst((had) => had ?? rememberedYes(tenantId, 'prices_include_gst')); };
+      if (noConnection()) fromMemory();
       try {
         const { error: probeErr } = await supabase.from('purchases').select('prices_include_gst', { head: true }).limit(1);
-        if (live) setBillGst(serverHasBillGst(probeErr));
-      } catch {
-        if (live) setBillGst(null);
+        const said = serverHasBillGst(probeErr);
+        rememberAnswer(tenantId, 'prices_include_gst', said);
+        if (live) setBillGst((had) => said ?? had);
+        if (said === null && couldNotLeave(probeErr)) fromMemory();
+      } catch (e) {
+        console.error('[purchases] could not ask whether bill totals hold GST:', e);
+        if (couldNotLeave(e)) fromMemory();
       }
     })();
     return () => { live = false; };
-  }, [tenantId]);
+  }, [tenantId, gstAsks]);
 
   // The bill keys 20270163 reads, only once the server has them.
   const gatedBillGst = (g = {}) => {
@@ -737,5 +755,6 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     // true only when the database stores purchase tax (see the probe above)
     taxColumns,
     billGst,
+    askGst,
     setSupplierGstin };
 };

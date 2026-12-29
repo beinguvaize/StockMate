@@ -14,7 +14,9 @@
  */
 
 import { isCreditType } from '../../../lib/bills';
+import { billNoAll, billNumbers } from '../../../lib/billNumbers';
 import { buildVoucherModel } from './voucher';
+import { csvCell, csvText } from '../../../lib/csvText';
 
 const DAY = 864e5;
 export const HINT_PCT = 5;          // a price move that earns a hint on the collapsed row
@@ -307,8 +309,7 @@ export function bandRegister(bills, { group, sort, today }) {
 /** A bill of which a line is still only in this computer's queue (usePurchases `unsent`): the server cannot take a payment for it. */
 export const NOT_SENT = 'Not sent yet: it can be paid or edited once it is on the server.';
 export const markUnsent = (bills, unsent) => (unsent?.size ? bills.map((b) => (b.lines.some((l) => unsent.has(l.id)) ? { ...b, notSent: true } : b)) : bills);
-/** The different bill numbers on a bill's lines: more than one when purchases with their own numbers were joined. */
-export const billNumbers = (b) => [...new Set(b.lines.map((l) => String(l.bill_no || '').trim()).filter(Boolean))];
+export { billNumbers };
 export const canBePaid = (b) => b.due >= 0.5 && b.state !== 'cancelled' && !b.notSent;
 
 /**
@@ -332,24 +333,18 @@ export function allocatePayment(lines, amount) {
 
 // ── export ──────────────────────────────────────────────────────────────────
 
-const csvCell = (v) => {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
 export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', due: 'Due', cancelled: 'Cancelled' };
 
 /** The bills shown, one row each, with the GST split an accountant needs. */
 export function registerCsv(bills, { productNameOf = () => '', voucherNoOf = () => '' } = {}) {
   const head = ['Supplier bill no', 'Voucher no', 'Bill date', 'Supplier', 'Supplier GSTIN', 'Items', 'Terms',
     'Due date', 'Status', 'Taxable value', 'GST', 'Amount', 'Paid', 'Due'];
-  const rows = bills.map((b) => [
-    b.bill_no || '', voucherNoOf(b), iso(b.date), b.supplier_name || '', b.supplier?.gstin || '',
+  const rows = bills.map((b) => [...[
+    billNoAll(b, '; '), voucherNoOf(b), iso(b.date), b.supplier_name || '', b.supplier?.gstin || '',
     b.lines.map((l) => `${productNameOf(l.linked_product_id)} x ${Number(l.quantity)}`).join('; '),
     TERMS[termOf(b)] || termOf(b), b.state === 'paid' ? '' : b.dueOn, STATE_LABEL[b.state],
-    r2(b.total - b.tax).toFixed(2), b.tax.toFixed(2), b.total.toFixed(2), b.paid.toFixed(2), b.due.toFixed(2),
-  ]);
-  return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+  ].map(csvText), r2(b.total - b.tax).toFixed(2), b.tax.toFixed(2), b.total.toFixed(2), b.paid.toFixed(2), b.due.toFixed(2)]);
+  return [head.map(csvCell), ...rows].map((r) => r.join(',')).join('\n');
 }
 
 /**

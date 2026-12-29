@@ -26,6 +26,21 @@ fn answered(t: &mut Till, h: &SyncHandle) {
     }
 }
 
+/// The question was drawn after `since`, and from then on it takes no Enter for [`READING`]. The end of that is then
+/// put an hour off: a PC with much to do would come to it between two steps of a test.
+fn still_reading(d: &crate::drive::Driver, since: Instant) {
+    let mut t = d.h.till.borrow_mut();
+    let until = &mut t.r_drawn.as_mut().expect("the question").2;
+    assert_eq!(READING, Duration::from_millis(600));
+    assert!(*until >= since + READING);
+    *until = Instant::now() + Duration::from_secs(3_600);
+}
+
+/// [`READING`] is over.
+fn was_read(d: &crate::drive::Driver) {
+    d.h.till.borrow_mut().r_drawn.as_mut().expect("the question").2 = Instant::now();
+}
+
 /// `n` bills of three pieces, all of them on the server.
 fn sold(shop: &Shop, t: &mut Till, h: &SyncHandle, n: usize) {
     for _ in 0..n {
@@ -937,23 +952,28 @@ fn a_fast_second_enter_pays_nothing_out() {
     d.key(SK::F9);
     d.key(SK::Return);
     d.text("1");
-    for apart in [0, 20, 50, 200] {
+    for time in [1, 2] {
+        let since = Instant::now();
         enter();
-        assert_eq!(asks(), (Dialog::ReturnConfirm, true, false), "{apart} ms");
-        std::thread::sleep(Duration::from_millis(apart));
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, false), "time {time}");
+        still_reading(&d, since);
         enter();
-        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "{apart} ms: not taken, and it says so");
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "time {time}: not taken, and it says so");
         // a double click ends on the button of the question
         d.s().invoke_press("Enter".into());
-        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "{apart} ms: the mouse");
+        assert_eq!(asks(), (Dialog::ReturnConfirm, true, true), "time {time}: the mouse");
         // back at once, and the next question says nothing of it
         d.key(SK::Escape);
-        assert_eq!(asks(), (Dialog::Return, true, false), "{apart} ms");
+        assert_eq!(asks(), (Dialog::Return, true, false), "time {time}");
     }
+    let since = Instant::now();
     enter();
+    still_reading(&d, since);
+    let until = d.h.till.borrow().r_drawn;
     enter();
     // not taken, and the time does not begin again with it
-    std::thread::sleep(READING);
+    assert_eq!((asks(), d.h.till.borrow().r_drawn), ((Dialog::ReturnConfirm, true, true), until));
+    was_read(&d);
     enter();
     assert_eq!((d.h.till.borrow().dialog, d.h.till.borrow().last_return.as_ref().map(|r| r.amount)), (Dialog::ReturnDone, Some(11_800)));
 }
@@ -993,16 +1013,18 @@ fn an_enter_right_after_the_amount_changed_pays_nothing_out() {
     d.h.till.borrow_mut().ask_again();
     d.text("2");
     enter();
-    std::thread::sleep(READING);
+    was_read(&d);
+    let since = Instant::now();
     given(23_400);
     assert_eq!(asks(), (Dialog::ReturnConfirm, 12_000, true, Some(23_600), false));
+    still_reading(&d, since);
     enter();
     assert_eq!(asks(), (Dialog::ReturnConfirm, 12_000, true, Some(23_600), true));
     // another one: it says the amount that was asked first
     given(25_400);
     assert_eq!(asks(), (Dialog::ReturnConfirm, 10_000, true, Some(23_600), false));
     // the same answer again starts nothing anew
-    std::thread::sleep(READING);
+    was_read(&d);
     given(25_400);
     assert_eq!(asks(), (Dialog::ReturnConfirm, 10_000, true, Some(23_600), false));
     enter();
@@ -1067,12 +1089,14 @@ fn a_line_that_comes_does_not_move_the_button() {
         assert_eq!((d.s().get_r_not_checked(), d.s().get_r_checked()), (false, true), "{w}");
         assert_eq!(button(&d), at, "{w}: checked");
         // then, that a part was paid out already
+        let since = Instant::now();
         assert_eq!(answer(29_500), (false, 5_900, Some(11_800)), "{w}");
+        still_reading(&d, since);
         assert_eq!(button(&d), at, "{w}: the amount has changed");
         click(&d, at.0 + 4);
         assert!(d.s().get_r_early(), "{w}");
         assert_eq!(button(&d), at, "{w}: too fast");
-        std::thread::sleep(READING);
+        was_read(&d);
         if w == 1280 {
             d.key(SK::Escape);
             continue;
@@ -1454,6 +1478,7 @@ fn the_buttons_of_the_question_are_always_in_the_window() {
             let item = |i: usize| if *who == "malayalam" { format!("കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ് {i}") } else if *who == "line breaks" { format!("Tea\n\n{i}\r\n250 g\n") } else { format!("Extra item number {i} family pack") };
             let d = crate::drive::sold_many(name, n, &item);
             for online in [false, true] {
+                let since = Instant::now();
                 crate::drive::ask_all_back(&d, online);
                 let case = format!("{who}, {n} items, {}", if online { "online" } else { "offline" });
                 assert_eq!(d.h.till.borrow().dialog, Dialog::ReturnConfirm, "{case}");
@@ -1469,6 +1494,7 @@ fn the_buttons_of_the_question_are_always_in_the_window() {
                 }
                 assert_eq!((d.s().get_r_items(), d.s().get_r_units().to_string()), (n as i32, (2 * n).to_string()), "{case}");
                 // too fast: one more line under the buttons
+                still_reading(&d, since);
                 d.s().invoke_press("Enter".into());
                 assert!(d.s().get_r_early(), "{case}");
                 let px = crate::fitcheck::pixels(&d);

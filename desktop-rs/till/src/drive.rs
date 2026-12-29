@@ -583,6 +583,7 @@ pub fn selftest() -> i32 {
     crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::fitcheck::clock_words(&mut |name, ok, detail| c.check(name, ok, detail));
 
     log_checks(&mut c);
 
@@ -682,13 +683,19 @@ fn backup_flow(c: &mut Checks) {
     let (dir, usb, away) = (base.join("till"), base.join("SHOP BACKUP"), base.join("away"));
     std::fs::create_dir_all(&usb).expect("folder");
     let key = || KeySource::TestFile(dir.join("test.key"));
-    // the scheduler goes by the PC's clock
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+    // One time for the screens and the scheduler, and never the PC's: with that one, this check
+    // was red when it ran shortly before 21:30: the copy was from before, the screen from after.
+    let noon = Stamp::civil(2026, 12, 24, 12, 0, 330);
+    let unix = noon.unix;
+    let clock = Rc::new(FixedClock::at(noon));
     let store = open_till_store(&dir, &key(), unix).expect("open");
     let root = usb.clone();
     let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
-    let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
+    let mut host = crate::autobackup::Host::new(dir.clone(), key(), 330);
+    let time = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(unix));
+    let of_host = time.clone();
+    host.clock = Box::new(move || Stamp::from_unix(of_host.load(std::sync::atomic::Ordering::SeqCst), 330));
+    let backups = Rc::new(Backups::with_host(host, Plan::load(&store), 330, drives));
     let d = start_with(Box::new(store), clock, None, Some(backups.clone()));
     let s = d.s();
     let until = |ok: &dyn Fn() -> bool| {
@@ -709,8 +716,6 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::Return);
     c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
     d.key(SK::F10);
-    // the copy is made after the clock of this test stood still
-    d.clock.set(Stamp::from_unix(unix + 120, 330));
     let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
     c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
     let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
@@ -719,9 +724,21 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::F5);
     let told = until(&|| s.get_bk_state() == 4);
     c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
+    // in the evening a copy is due. The scheduler's clock still stands at noon: it cannot try yet
+    let evening = Stamp::civil(2026, 12, 24, 21, 30, 330);
+    d.clock.set(evening);
+    d.h.poll_backup();
+    c.check("21:30, and the evening's copy was not tried yet: what failed at noon is no alarm", s.get_bk_state() == 4 && !s.get_bk_alarm(), now());
+    // that try fails, too
+    time.store(evening.unix, std::sync::atomic::Ordering::SeqCst);
+    let ended = || backups.view(&evening).ended;
+    let tries = ended();
+    d.key(SK::F5);
+    let told = until(&|| ended() > tries && s.get_bk_state() == 4 && s.get_bk_alarm());
+    c.check("still without it at 21:30, when a copy is due: that try fails, too, and it is an alarm", told, now());
     std::fs::rename(&away, &usb).expect("plug in");
     d.key(SK::F5);
-    c.check("plugged in again, F5 works", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1), now());
+    c.check("plugged in again, F5 works, and the alarm is over", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1) && !s.get_bk_alarm(), now());
     d.key(SK::Escape);
     c.check("Esc goes back to where it was opened", s.get_screen() == 0, now());
     c.check("the backup thread ends with the till", backups.stop(std::time::Duration::from_secs(20)), "");
@@ -1287,6 +1304,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     backup_shots(&dir);
     return_refused_shots(&dir);
     new_gst_shots(&dir);
+    many_waiting_shots(&dir);
     receipt_shots(&dir);
     clock_shots(&dir);
     question_shots(&dir);
@@ -1700,25 +1718,39 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         if net.online && !checked {
             std::thread::sleep(crate::returned::WAIT);
         }
+        // an Enter that comes too soon comes before the next picture: drawing one can take longer than "too soon"
+        let enter = || {
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+        };
         d.key(SK::Return);
-        d.shot(dir, name);
-        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, !checked), "{name}");
         if checked {
-            // an Enter right after the first; then the server says what the web gave for a part of the goods
-            d.ev(SK::Return.into(), true);
-            d.ev(SK::Return.into(), false);
+            enter();
             d.shot(dir, "19p-return-confirm-enter-too-soon");
-            let given = d.h.till.borrow().r_total() / 2;
-            {
-                let mut t = d.h.till.borrow_mut();
-                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
-                t.ask_again();
-                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
-            }
-            d.h.after();
+            assert!(d.s().get_r_early());
+            d.key(SK::Escape);
+            d.key(SK::Return);
+        }
+        d.shot(dir, name);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_early()), (12, !checked, false), "{name}");
+        if checked {
+            // the server says what the web gave for a part of the goods
+            let half = d.h.till.borrow().r_total() / 2;
+            let says = |given: i64| {
+                {
+                    let mut t = d.h.till.borrow_mut();
+                    let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                    t.ask_again();
+                    t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
+                }
+                d.h.after();
+            };
+            says(half);
             d.shot(dir, "19q-return-confirm-amount-changed");
-            d.ev(SK::Return.into(), true);
-            d.ev(SK::Return.into(), false);
+            // the amount changes once more, back and again, and the Enter comes at once
+            says(0);
+            says(half);
+            enter();
             d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
             assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
         } else if net.online {
@@ -1738,6 +1770,35 @@ fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
         }
     }
     d.h.till.borrow_mut().set_net(off);
+}
+
+/// 2,000 bills waiting for the internet: on the first day, and two days later.
+fn many_waiting_shots(dir: &std::path::Path) {
+    let clock = sample_clock();
+    let mut d = start(Box::new(MemoryStore::sample()), clock.clone());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let p = t.store.search_products("sugar 1", 1).0.remove(0);
+        for _ in 0..crate::app::MANY_WAITING {
+            let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: 1_000, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+            let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+            let (at, total) = (t.clock.now(), b.totals().total);
+            t.store.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).expect("bill");
+        }
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+    }
+    d.add("2*sugar 1");
+    d.size(1280, 720);
+    for (name, later) in [("24b-many-waiting-1280x720", 0), ("24c-many-waiting-two-days-1280x720", 2 * 1_440)] {
+        clock.advance_minutes(later);
+        d.h.after();
+        assert_eq!((d.s().get_banner(), d.s().get_sync_waiting()), (14, 2_000), "{name}");
+        d.shot(dir, name);
+    }
 }
 
 /// The last contact told the server's time: this PC's clock is ahead of it, or behind.

@@ -8,6 +8,7 @@ import { holdForPayment, metOnTheWay, onPaymentOnTheWay, paymentOnTheWay, paymen
 import { formatCurrency, todayISOInAppTZ } from '../lib/utils';
 import { paymentThere } from '../lib/supplierPaymentLookup';
 import { addWay, supplierPaymentWay, wayOf, whichCounted, whichCounts } from '../lib/paidWay';
+import { billNoShort } from '../lib/billNumbers';
 import { fmtDate } from '../pages/purchases/lib/register';
 import { voucherNo } from '../pages/purchases/lib/voucher';
 
@@ -203,7 +204,7 @@ export function usePayCheck({ tenantId, purchases, bills, payPurchase, refetch, 
   const twinsIn = (open, slices) => slices.map((x) => ({ x, n: open.find((n) => n.id === unansweredTwin(x)?.id) })).filter((t) => t.n);
   const whichOf = (twins) => [...new Set(twins.map(({ x, n }) => whichCounts(n.ways, wayOf({ method: x.method || 'CASH', date: x.date || todayISOInAppTZ() }))))].join('');
 
-  const billName = (b) => `${b.bill_no || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
+  const billName = (b) => `${billNoShort(b) || voucherNo(b)}${b.date ? ` of ${fmtDate(b.date)}` : ''} (${b.supplier_name || 'supplier'})`;
   const onBills = (list) => {
     const names = (bills || []).filter((b) => b.lines.some((l) => list.some((n) => n.line === l.id))).map(billName);
     return names.length ? `on bill ${names.join(' and bill ')}` : 'here';

@@ -71,6 +71,37 @@ describe('the search of a supplier\'s ledger', () => {
     expect(await found('inv')).toEqual([E, F]);
     expect(await found('inv 4')).toEqual(NOTHING);
   });
+  it('and shows that number: "+1 more" on the bill, each line\'s own once it is opened', async () => {
+    const [row] = await found('inv 2');
+    expect(row).toContain('INV 1 +1 more');
+    const body = find((_p, el) => el.nodeName === 'TBODY')[0];
+    await act(async () => props(body.childNodes[0]).onClick({ target: { closest: () => null }, stopPropagation() {}, preventDefault() {} }));
+    const lines = find((_p, el) => el.nodeName === 'TBODY')[0].childNodes.slice(1).map((tr) => tr.textContent);
+    expect(lines).toEqual([expect.stringMatching(/^Plate.*Bill no\. INV 1/), expect.stringMatching(/^Cover.*Bill no\. INV 2/)]);
+    const [f] = await found('inv 3');   // its first line has no number
+    expect(f).toContain('INV 3');
+    expect(f).not.toContain('more');
+  });
+  it('and a long number breaks inside the table, on the bill and on its opened lines', async () => {
+    await found('inv 2');
+    const body = () => find((_p, el) => el.nodeName === 'TBODY')[0];
+    await act(async () => props(body().childNodes[0]).onClick({ target: { closest: () => null }, stopPropagation() {}, preventDefault() {} }));
+    for (const text of ['INV 1 +1 more', 'INV 1', 'INV 2']) {
+      const [el, ...rest] = all(body(), (p, x) => x.nodeName === 'SPAN' && x.textContent === text);
+      expect([text, rest.length, props(el || {}).className]).toEqual([text, 0, expect.stringMatching(/\binline-block\b.*\bmax-w-\S+ .*\bbreak-words\b/)]);
+    }
+  });
+  it('a number with more than 20 characters in a row lets its column get narrow, a shorter one does not', async () => {
+    const bill = S.buys.purchases[2]; const LONG = 'INV202627000000000001';
+    try {
+      for (const [no, narrow] of [[LONG, true], [LONG.slice(0, 20), false], ['INV/2026-27/00001 to INV/2026-27/00009', false]]) {
+        bill.bill_no = no;
+        await found(no);
+        const [el] = find((p, x) => x.nodeName === 'SPAN' && x.textContent.startsWith(no) && /max-w-/.test(p.className || ''));
+        expect([no, /\bmin-w-\[120px\] wrap-anywhere\b/.test(props(el).className), /\bbreak-words\b/.test(props(el).className)]).toEqual([no, narrow, !narrow]);
+      }
+    } finally { delete bill.bill_no; }
+  });
   it('and as before by product, note and a payment\'s reference', async () => {
     expect(await found('cover')).toEqual([E]);
     expect(await found('torn')).toEqual([F]);

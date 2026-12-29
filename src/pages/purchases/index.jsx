@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
+import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus, markUnsent, NOT_SENT } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
@@ -33,6 +34,7 @@ import { dialogOpen } from '../../hooks/useCoversPage';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
+import BillFormWaits from './components/BillFormWaits';
 import BillPaymentsModal from './components/BillPaymentsModal';
 import MultiPurchaseForm from './components/MultiPurchaseForm';
 import PurchaseReturnForm from './components/PurchaseReturnForm';
@@ -48,14 +50,14 @@ import { NO_HOLD } from '../../lib/moneyGate';
 const NOT_WHILE_PAYING = Object.fromEntries(['onPay', 'onPayments', 'onEdit', 'onHistory', 'onDuplicate', 'onReturn', 'onDelete'].map((k) => [k, () => {}]));
 
 const PurchasesPage = () => {
-  const { currentTenantId, businessProfile } = useTenant();
+  const { currentTenantId, businessProfile, reloadBusinessProfile } = useTenant();
   // Kept for editPurchaseBill, which resolves the account for a part payment.
   const { accounts: payAccounts = [] } = useAccounts(currentTenantId);
   const { currentUser, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification, removeNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent } = usePurchases(currentTenantId, { withWaiting: true });
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -263,7 +265,7 @@ const PurchasesPage = () => {
     const owing = now.filter((b) => b.due > 0.005);
     if (!owing.length) {
       cancelPay();
-      const names = now.map((b) => b.bill_no || voucherNo(b));
+      const names = now.map((b) => billNoShort(b) || voucherNo(b));
       addNotification(`${names.length > 1 ? 'Bills' : 'Bill'} ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} paid in full now.`, 'info');
       return;
     }
@@ -757,9 +759,13 @@ const PurchasesPage = () => {
   if (purLoading || prodLoading) return <PageSkeleton cards={3} rows={8} />;
 
   // ── Edit a whole bill: a page of its own (board wpgst-05) ─────────────────────
+  const gstAnswers = { taxColumns, billGst, tenantId: currentTenantId, business: businessProfile, askGst, readProfile: reloadBusinessProfile };
   if (editBillTarget) {
+    const heading = { title: 'Edit bill', subtitle: `${billNoAll(editBillTarget) || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}` };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+      <BillFormWaits {...heading} {...gstAnswers} onCancel={closeEdit}>
+      {(known) => (
       <BillEditForm
         bill={editBillTarget}
         suppliers={suppliers}
@@ -768,12 +774,13 @@ const PurchasesPage = () => {
         purchases={purchases}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
-        taxEnabled={taxColumns === true}
-        billGst={billGst === true}
-        business={businessProfile}
+        taxEnabled={known.taxColumns === true}
+        billGst={known.billGst === true}
+        business={known.business}
+        noProfile={known.noProfile}
+        savedCopy={known.savedCopy}
         onSaveSupplierGstin={setSupplierGstin}
-        title="Edit bill"
-        subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
+        {...heading}
         onSave={async (payload) => {
           const linesNow = editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l);
           setBillSaving(true);
@@ -971,14 +978,19 @@ const PurchasesPage = () => {
           return { lines: learned };
         }}
       />
+      )}
+      </BillFormWaits>
       </div>
     );
   }
 
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
+    const leaveNew = () => { setShowAddModal(false); setReorderId(null); };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+        <BillFormWaits title="New purchase" {...gstAnswers} onCancel={leaveNew}>
+        {(known) => (
         <MultiPurchaseForm
           products={products}
           suppliers={suppliers}
@@ -988,12 +1000,15 @@ const PurchasesPage = () => {
           loading={addLoading}
           onCreateProduct={handleCreateProduct}
           initialProductId={reorderId}
-          onBack={() => { setShowAddModal(false); setReorderId(null); }}
-          taxEnabled={taxColumns === true}
-          billGst={billGst === true}
-          business={businessProfile}
+          onBack={leaveNew}
+          taxEnabled={known.taxColumns === true}
+          billGst={known.billGst === true}
+          business={known.business}
+          savedCopy={known.savedCopy}
           onSaveSupplierGstin={setSupplierGstin}
         />
+        )}
+        </BillFormWaits>
       </div>
     );
   }
@@ -1122,7 +1137,7 @@ const PurchasesPage = () => {
           Correcting one was only possible from the Supplier Ledger, which is
           not where someone looking at a bill marked "still due" is standing. */}
       <Dialog open={!!paymentsTarget} onClose={() => setPaymentsTarget(null)} title="Payments"
-        subtitle={paymentsTarget ? `Part payments recorded against ${paymentsTarget.bill_no || voucherNo(paymentsTarget)}` : ''}>
+        subtitle={paymentsTarget ? `Part payments recorded against ${billNoAll(paymentsTarget) || voucherNo(paymentsTarget)}` : ''}>
         {paymentsTarget && (
           <BillPaymentsModal
             bill={paymentsTarget}
@@ -1196,7 +1211,7 @@ const PurchasesPage = () => {
           if (detailId && t.bill.id === detailId && f.wholeBill) setDetailId(null);
           addNotification(res?.data?.already_deleted
             ? 'That purchase was already deleted.'
-            : `${f.wholeBill ? `Bill ${t.bill.bill_no || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
+            : `${f.wholeBill ? `Bill ${billNoShort(t.bill) || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
         }} />
 
       {/* Return to Supplier */}
