@@ -30,6 +30,7 @@ The three settings build it for size. They are for this command only: the releas
 Then update the commit and run above, and re-run `npx vitest run src/lib/rustcore`.
 `../wasmPackage.test.js` fails until `SOURCE.json` holds the new commit and the hashes it prints; it also fails if the Rust bill rule
 changes and this folder is not rebuilt, or if the file grows past its limit.
+On a PR that touches this folder, `.github/workflows/wasm-package-check.yml` compares every generated file with the artifact of the run above, byte for byte. GitHub keeps an artifact for 90 days: a PR after that needs a new build.
 
 ## What it exposes
 

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
+import { ruleHash } from '../../../scripts/check-wasm-package.mjs';
 import source from './pkg/SOURCE.json';
 
 /**
@@ -15,16 +15,9 @@ import source from './pkg/SOURCE.json';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const text = (p) => readFileSync(join(root, p), 'utf8');
 
-/** The code that decides a figure: no comments, no tests, no blank lines. */
-function ruleOnly(rust) {
-  return rust
-    .replace(/\n#\[cfg\(test\)\]\s*\nmod tests[\s\S]*$/, '\n')
-    .split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//')).join('\n');
-}
-
 describe('the checked-in Rust core package', () => {
   it('was built from the bill rule that is in desktop-rs now', () => {
-    const now = Object.fromEntries(Object.keys(source.rule).map((p) => [p, createHash('sha256').update(ruleOnly(text(p))).digest('hex')]));
+    const now = Object.fromEntries(Object.keys(source.rule).map((p) => [p, ruleHash(text(p))]));
     expect(now, 'The Rust bill rule changed: rebuild ./pkg (pkg/README.md, Rebuild), then put these hashes in pkg/SOURCE.json').toEqual(source.rule);
     expect(text('src/lib/rustcore/pkg/BUILD_INFO.txt')).toContain(`source_commit=${source.commit}`);
   });
