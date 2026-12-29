@@ -252,9 +252,15 @@ mod live {
     /// The steps of a wait. Each counts once: a phase the till was not in before, a table it had not read before, or one
     /// more call or bill than before.
     /// In a start, trying again is no step: a till that only repeats itself stands still there, however busy it is.
-    #[derive(Default)]
     struct Steps {
+        ceiling: Duration,
         seen: Vec<(String, Duration)>,
+    }
+
+    impl Default for Steps {
+        fn default() -> Self {
+            Steps { ceiling: CEILING, seen: vec![] }
+        }
     }
 
     impl Steps {
@@ -266,7 +272,7 @@ mod live {
                 }
             }
             let last = self.seen.last().map_or(Duration::ZERO, |s| s.1);
-            let why = if at >= CEILING {
+            let why = if at >= self.ceiling {
                 "it took too long"
             } else if at - last >= QUIET {
                 "nothing new happened any more"
@@ -280,14 +286,14 @@ mod live {
         }
     }
 
-    /// Waits until `ok`, as long as `now` gives new steps.
-    fn follow(t: &T, h: &SyncHandle, what: &str, mut now: impl FnMut() -> Vec<String>, mut ok: impl FnMut() -> bool) -> Result<(), String> {
-        let (from, mut steps) = (std::time::Instant::now(), Steps::default());
+    /// Waits until `ok`, as long as `now` gives new steps, and never longer than `ceiling`.
+    fn follow(t: &T, h: &SyncHandle, what: &str, ceiling: Duration, mut now: impl FnMut() -> Vec<String>, mut ok: impl FnMut() -> bool) -> Result<(), String> {
+        let (from, mut steps) = (std::time::Instant::now(), Steps { ceiling, ..Steps::default() });
         loop {
             let done = ok();
             let took = from.elapsed();
             let alive = steps.look(took, now());
-            if done && took < CEILING {
+            if done && took < ceiling {
                 if took > Duration::from_secs(5) {
                     // past the test's capture: a slow one that passes is still seen
                     let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("key copy: {what} took {} ms: {}\n", took.as_millis(), steps.list()).as_bytes());
@@ -305,12 +311,16 @@ mod live {
 
     /// Until the till is linked and has read the shop's data once.
     fn linked(t: &T, h: &SyncHandle) -> Result<(), String> {
+        linked_within(t, h, CEILING)
+    }
+
+    fn linked_within(t: &T, h: &SyncHandle, ceiling: Duration) -> Result<(), String> {
         let steps = || {
             let mut tables: Vec<String> = t.m.with(|x| x.reads.keys().map(|k| format!("read {k}")).collect());
             tables.sort();
             std::iter::once(format!("{:?}", h.status().phase)).chain(tables).collect()
         };
-        follow(t, h, "a start", steps, || {
+        follow(t, h, "a start", ceiling, steps, || {
             let st = h.status();
             st.phase == Phase::Linked && st.pulls >= 1
         })
@@ -320,7 +330,7 @@ mod live {
     #[track_caller]
     fn until(t: &T, h: &SyncHandle, what: &str, ok: impl FnMut() -> bool) {
         let steps = || t.m.with(|x| vec![format!("call {}", x.key_calls), format!("bill {}", x.sales.len())]);
-        if let Err(why) = follow(t, h, what, steps, ok) {
+        if let Err(why) = follow(t, h, what, CEILING, steps, ok) {
             panic!("{why}");
         }
     }
@@ -336,6 +346,13 @@ mod live {
         }
         assert!(slow.look(s(19), step(3)).is_ok());
         assert!(slow.look(s(20), step(4)).unwrap_err().contains("took too long"));
+        // a slow one that still got on at 17 s and then stood still: the quiet is seen only under a higher ceiling
+        for (ceiling, ends, why) in [(CEILING, 20, "took too long"), (AGAIN_CEILING, 27, "nothing new")] {
+            let mut late = Steps { ceiling, ..Steps::default() };
+            assert_eq!((late.look(s(9), step(0)), late.look(s(17), step(1))), (Ok(()), Ok(())));
+            assert_eq!(late.look(s(ends - 1), step(1)), Ok(()));
+            assert!(late.look(s(ends), step(1)).unwrap_err().contains(why));
+        }
         // the same steps over and over are no progress
         let mut round = Steps::default();
         for at in 0..10 {
@@ -346,6 +363,10 @@ mod live {
         assert!(Steps::default().look(s(10), vec![]).is_err());
     }
 
+    /// Only for the test below, whose wait has to end by the quiet: on a slow test machine the till still read new
+    /// tables at 17.3 s, and `CEILING` came before the ten quiet seconds were over.
+    const AGAIN_CEILING: Duration = Duration::from_secs(60);
+
     /// The real till against a server that never gives the products: it tries again and again, and is not taken for
     /// one that gets on.
     #[test]
@@ -353,7 +374,7 @@ mod live {
         let t = setup("again", |s| s.broken = Some("products"));
         let h = sync::start(test_spec(&t.dir, &t.m.url, fast_knobs()).unwrap()).unwrap();
         h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
-        let why = linked(&t, &h).unwrap_err();
+        let why = linked_within(&t, &h, AGAIN_CEILING).unwrap_err();
         assert!(why.contains("nothing new happened") && why.contains("read products"), "{why}");
         done(t, h);
     }

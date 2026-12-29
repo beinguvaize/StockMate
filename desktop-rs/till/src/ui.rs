@@ -344,7 +344,6 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 s.set_sync_sent(sent.min(total) as i32);
             }
             let refused = if waiting.refused > 0 { t.store.refused() } else { vec![] };
-            s.set_problem_code(waiting.problem_code.clone().into());
             s.set_problem_ref(refused.first().map(|r| format!("{}", r.seq)).unwrap_or_default().into());
             let last = t.store.offline_clock().last_sync_unix;
             s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());

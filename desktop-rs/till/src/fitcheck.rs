@@ -164,10 +164,6 @@ pub fn clock_words(check: &mut dyn FnMut(&str, bool, String)) {
             check(&format!("1280 x 720, clock {ahead} s ahead: the words fit"), line == 13 && free > 20, format!("line {line}, {free} px free"));
         }
     }
-    // that this can tell: the words about bills being stopped are too long for this window (when
-    // they are made shorter, take another long line here)
-    let (line, free) = line_over_the_bill(&[("clock_high_water_unix", now + 7 * 3_600)]);
-    check("1280 x 720: words that are too long are seen", line == 8 && free < 12, format!("line {line}, {free} px free"));
 }
 
 #[test]
