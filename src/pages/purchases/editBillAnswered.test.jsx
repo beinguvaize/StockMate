@@ -30,7 +30,7 @@ vi.mock('../../lib/supabase', () => {
     return chain;
   };
   const channel = () => { const c = { on: () => c, subscribe: () => c }; return c; };
-  return { supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
+  return { probeConnectivity: async (_ms, get) => { try { return (await get('health', {})).ok; } catch { return false; } }, supabase: { from, channel, removeChannel() {}, rpc: async () => ({ data: null, error: null }) }, restInsert: vi.fn(), restUpdate: vi.fn(),
     restRpc: async (fn, p) => { if (fn === 'edit_purchase_bill') S.sent.push(p); return { data: null, error: null }; } };
 });
 vi.mock('../../lib/offline/mode.js', async (o) => ({ ...(await o()), localFirstEnabled: () => false, outboxEnabled: () => false }));
@@ -67,12 +67,20 @@ const button = (word) => find((_p, el) => el.nodeName === 'BUTTON' && el.textCon
 const wait = (ms = 60) => calm(() => act(async () => { await new Promise((r) => { setTimeout(r, 4); }); }), ms);
 const form = () => find((p, el) => el.nodeName === 'FORM' && p.onSubmit)[0];
 const waiting = () => find((p) => p['data-testid'] === 'bill-form-waits')[0];
+/** What a plain request meets: the server, no network at all, or no answer in time. */
+const net = async () => {
+  if (S.net === 'none') throw new TypeError('Failed to fetch');
+  if (S.net === 'slow') { await new Promise((r) => { setTimeout(r, 15); }); throw new DOMException('signal is aborted without reason', 'AbortError'); }
+  return { ok: true, status: 200 };
+};
+const notice = () => find((p) => p['data-testid'] === 'saved-gst-settings').map((n) => n.textContent);
 const gate = () => { let go; const p = new Promise((r) => { go = r; }); return Object.assign(p, { go }); };
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { lines: BEFORE, sent: [], asked: [], wait: {}, fail: new Set(), old: false, profile: SHOP, reload: vi.fn(async () => S.profile), register: null });
+  Object.assign(S, { lines: BEFORE, sent: [], asked: [], wait: {}, fail: new Set(), net: 'up', old: false, profile: SHOP, reload: vi.fn(async () => S.profile), register: null });
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('fetch', net);
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(async () => { await act(async () => root.unmount()); await rest(); dom.cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -160,6 +168,20 @@ it.each([['prices with GST', true], ['prices before GST', false]])('a shop with 
   await show('list');
   await save();
   expect(S.sent[0].p_lines.map((l) => [l.total_amount, l.tax_rate])).toEqual(S.lines.map((l) => [l.total_amount, undefined]));
+});
+
+it('no network: opens on the saved copy and says so; a slow server is waited for', async () => {
+  await show('list');
+  expect(notice()).toEqual([]);
+  await act(async () => root.unmount());
+  S.reload = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+  await show('list');
+  expect([!!form(), !!waiting()]).toEqual([false, true]);
+  S.net = 'none';
+  await act(async () => props(button('Try again')).onClick()); await wait();
+  expect(notice()).toEqual(['Using this device\'s saved GST settings']);
+  await save();
+  expect(sentTotal()).toBe(owed());
 });
 
 it('desktop: the same wait', async () => {

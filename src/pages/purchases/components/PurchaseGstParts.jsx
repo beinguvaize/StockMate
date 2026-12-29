@@ -186,6 +186,16 @@ export function GstCheckBlock({ bill, supplierHasGstin, roundOff, onRoundOff, ro
   );
 }
 
+/** The form runs on the shop's settings as this device saved them: there is no network. */
+export function SavedGstSettingsNote() {
+  return (
+    <div role="status" data-testid="saved-gst-settings" className="mb-3 flex items-start gap-2.5 rounded-xl border border-line bg-tile px-3.5 py-[11px] text-[13px] leading-[1.45] text-body">
+      <Info size={14} strokeWidth={2.4} className="mt-0.5 shrink-0" />
+      <span className="flex-1">Using this device&apos;s saved GST settings</span>
+    </div>
+  );
+}
+
 /** Board 04: a shop that does not take GST on purchase bills. */
 export function NoGstShopBanner({ business, onOpenSettings }) {
   const comp = resolveRegistrationType(business || {}) === REG_TYPES.COMPOSITION;
