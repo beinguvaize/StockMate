@@ -151,7 +151,8 @@ pub struct Waiting {
     pub bills: usize,
     pub unconfirmed: usize,
     pub refused: usize,
-    /// Number of the oldest bill that is unconfirmed or refused ("" if none).
+    /// Number of the oldest refused one (`refused()` has it first, too), or with none refused of the oldest
+    /// unconfirmed one ("" if none).
     pub problem_number: String,
     /// The server's refusal code of the oldest refused item ("" if none).
     pub problem_code: String,
@@ -1996,7 +1997,7 @@ impl TillStore for SqlStore {
                 "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o
                    LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
                    LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
-                  WHERE o.state IN ('refused','unconfirmed') ORDER BY o.seq LIMIT 1",
+                  WHERE o.state IN ('refused','unconfirmed') ORDER BY o.state = 'refused' DESC, o.seq LIMIT 1",
                 &[],
                 |r| r.get(0),
             ),
