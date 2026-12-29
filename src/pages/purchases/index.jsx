@@ -778,6 +778,7 @@ const PurchasesPage = () => {
         billGst={known.billGst === true}
         business={known.business}
         noProfile={known.noProfile}
+        savedCopy={known.savedCopy}
         onSaveSupplierGstin={setSupplierGstin}
         {...heading}
         onSave={async (payload) => {
@@ -1003,6 +1004,7 @@ const PurchasesPage = () => {
           taxEnabled={known.taxColumns === true}
           billGst={known.billGst === true}
           business={known.business}
+          savedCopy={known.savedCopy}
           onSaveSupplierGstin={setSupplierGstin}
         />
         )}

@@ -30,7 +30,7 @@ const ModifierSheet = ({ product, onCancel, onConfirm, currencySymbol = '₹' })
       <div role="dialog" aria-modal="true" aria-label={product.name}
         className="m-dialog relative w-full max-w-sm bg-surface rounded-[18px] shadow-[0_24px_60px_-20px_rgba(17,20,24,0.45)] overflow-hidden max-h-[85vh] flex flex-col">
         <div className="flex items-start justify-between gap-3 px-[22px] pt-5 pb-3">
-          <div>
+          <div className="min-w-0 break-words">
             <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em] text-ink">{product.name}</h3>
             <p className="mt-0.5 text-[13px] text-body">Choose options</p>
           </div>
