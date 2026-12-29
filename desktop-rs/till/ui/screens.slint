@@ -436,7 +436,7 @@ export component OpenShiftScreen inherits Rectangle {
 component Banner inherits Rectangle {
     // 1 offline, 2 sending, 3 checking, 4 refused, 5 no contact 24 h+,
     // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out,
-    // 10 no daily backup, 13 clock wrong at the last contact
+    // 10 no daily backup, 13 clock wrong at the last contact, 14 very many bills waiting for the internet
     in property <int> kind;
     // arrival (spec 5.6): 0 -> 1 as the banner arrives; the text slides in 6 px. Its height
     // is instant: animating it would slide the whole cart under the cashier.
@@ -445,11 +445,11 @@ component Banner inherits Rectangle {
     height: 38px;
     opacity: root.reveal;
     border-radius: Tok.r-card;
-    background: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    background: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
     animate background { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     border-width: kind == 3 ? 1px : 0;
     border-color: Tok.line;
-    property <color> fg: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    property <color> fg: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
     animate fg { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     HorizontalLayout {
         x: (1 - root.reveal) * -6px;
@@ -458,7 +458,7 @@ component Banner inherits Rectangle {
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 || kind == 13 ? Icons.clock : Icons.alert; }
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 || kind == 14 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 || kind == 13 ? Icons.clock : Icons.alert; }
         }
         UiText {
             horizontal-stretch: 1;
@@ -474,6 +474,7 @@ component Banner inherits Rectangle {
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
                 : kind == 13 ? Words.clock-wrong(S.banner-ahead)
+                : kind == 14 ? (S.banner-days == 0 ? @tr("{} bills are waiting to send. Connect to the internet soon. Billing carries on.", S.sync-waiting) : @tr("{} bills wait, no contact since {}. Connect to the internet soon. Billing carries on.", S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time)))
                 : kind == 10 ? (!S.bk-ever ? @tr("There is no backup yet. Billing carries on. Please tell the owner.") : S.bk-days >= 2 ? @tr("No backup for {} days. Billing carries on. Please tell the owner.", S.bk-days) : @tr("The daily backup did not work. Billing carries on. Please tell the owner."))
                 : kind == 12 ? @tr("The shop's GST setting has changed, but the new prices are not here yet. Bills made now may need the owner's check.")
                 : kind == 11 ? @tr("This PC was taken out of the shop: no new bills. Not sent: {}. Do not delete anything. Call bookledger support.", S.taken-left)
@@ -481,7 +482,7 @@ component Banner inherits Rectangle {
                 : @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-        if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 5 || (kind == 14 && S.banner-days > 0): UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 2: VerticalLayout {
             alignment: center;
             Rectangle {

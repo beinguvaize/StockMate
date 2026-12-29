@@ -417,6 +417,43 @@ fn a_drive_that_is_missing_is_waited_for_and_one_pulled_out_is_named() {
     }
 }
 
+/// "Back up now" fails a minute before the daily time: the daily copy is tried at its time all the same. Only after a
+/// try that was due does the next one wait.
+#[test]
+fn a_try_that_failed_before_the_daily_time_does_not_hold_that_one_back() {
+    let _alone = alone();
+    let (p, mut s) = place("auto-held");
+    let r = rig(&p);
+    let full = Arc::new(AtomicBool::new(false));
+    let mut h = r.host(&p);
+    let is_full = full.clone();
+    h.full = Box::new(move || is_full.load(SeqCst).then_some(3));
+    sell(&mut s);
+    let a = AutoBackup::start(h, r.plan.clone()).unwrap();
+    until("the first day's copy", || has_made(&a, &r));
+    let failed = || first(&a).tried == Some(r.now.load(SeqCst)) && matches!(first(&a).last, Some(Err(_))) && !first(&a).running;
+    // the next day, 10:59
+    sell(&mut s);
+    r.now.fetch_add(86_400 - 61 * 60, SeqCst);
+    full.store(true, SeqCst);
+    a.back_up_now();
+    until("the one that was asked for fails", failed);
+    full.store(false, SeqCst);
+    a_few_looks();
+    assert!(first(&a).last.unwrap().is_err(), "none is due yet");
+    r.now.fetch_add(60, SeqCst);
+    until("the daily one, at 11:00", || has_made(&a, &r));
+    // one that was due fails: the next try is later, not at once
+    sell(&mut s);
+    full.store(true, SeqCst);
+    r.next_day();
+    until("the daily one fails", failed);
+    full.store(false, SeqCst);
+    a_few_looks();
+    assert!(failed());
+    ends(a);
+}
+
 /// Two places in one plan: whichever fails, the other gets its copy every day.
 #[test]
 fn a_place_that_fails_does_not_keep_the_other_from_its_copy() {

@@ -477,6 +477,8 @@ pub enum Banner {
     GstWaits = 12,
     /// This PC's clock was wrong at the last contact with the server ([`CLOCK_WRONG_SECS`]): warning
     ClockWrong = 13,
+    /// Very many bills wait for the internet. Nothing is stopped: the limit in days does that
+    ManyWaiting = 14,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -500,6 +502,8 @@ pub const CLOCK_WARN_SECS: i64 = 5 * 60;
 /// this clock, and the server keeps no time that is further ahead (`SALE_TIME_NOT_KEPT`).
 pub const CLOCK_WRONG_SECS: i64 = 10 * 60;
 pub const BANNER_AFTER_SECS: i64 = 24 * 3600;
+/// So many bills waiting for the internet get their own warning (approved design, "How many bills waiting").
+pub const MANY_WAITING: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Toast {
@@ -1142,6 +1146,8 @@ impl Till {
             Banner::Sending
         } else if w.unconfirmed > 0 && !offline {
             Banner::Checking
+        } else if w.bills >= MANY_WAITING && (offline || secs >= BANNER_AFTER_SECS) {
+            Banner::ManyWaiting
         } else if offline && w.bills > 0 && secs < BANNER_AFTER_SECS {
             Banner::Offline
         } else if secs >= BANNER_AFTER_SECS {
@@ -4826,6 +4832,57 @@ mod tests {
         // a week after install: still billing on the default 30-day plan
         clock.set(Stamp::civil(2026, 12, 19, 9, 0, 330));
         assert_eq!(t.offline_view().banner, Banner::Offline24);
+    }
+
+    /// The approved design: "No hard stop. A warning at 2,000 waiting bills". It takes the place of the other lines
+    /// about no internet, not of what is worse, and is not there while the server answers.
+    #[test]
+    fn many_waiting_bills_are_said_and_stop_nothing() {
+        let (t, clock) = till_with_clock();
+        let mut t = signed_in_with(t);
+        let sell = |t: &mut Till| {
+            let p = t.store.search_products("sugar 1", 1).0.remove(0);
+            let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+            let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+            let total = b.totals().total;
+            t.store.save_bill(t.clock.now(), b, vec![(Method::Cash, total)], 0).unwrap();
+        };
+        let net = |online| NetView { online, ready: true, linked: true, phase: crate::sync::Phase::Linked, ..Default::default() };
+        (0..1_999).for_each(|_| sell(&mut t));
+        t.set_net(net(false));
+        assert_eq!((t.store.waiting().bills, t.offline_view().banner), (1_999, Banner::Offline));
+        sell(&mut t);
+        assert_eq!((t.store.waiting().bills, t.offline_view().banner), (2_000, Banner::ManyWaiting));
+        // billing goes on, also after a day and right up to the limit in days
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        assert_eq!((t.bill_stop(), t.store.waiting().bills), (None, 2_001));
+        clock.set(Stamp::civil(2026, 12, 14, 9, 2, 330));
+        assert_eq!((t.offline_view().banner, t.offline_view().days, t.bill_stop()), (Banner::ManyWaiting, 2, None));
+        clock.set(Stamp::civil(2027, 1, 11, 9, 0, 330));
+        assert_eq!(t.offline_view().banner, Banner::HardStop, "the days stop, not the number");
+        clock.set(Stamp::civil(2026, 12, 14, 9, 2, 330));
+        // a sign-in that has ended needs the owner, not the internet
+        t.set_net(NetView { phase: crate::sync::Phase::SignedOut, ..net(false) });
+        assert_eq!(t.offline_view().banner, Banner::SignedOut);
+        // the internet is back: they are being sent
+        t.set_net(NetView { sending: Some((10, 2_001)), ..net(true) });
+        assert_eq!(t.offline_view().banner, Banner::Sending);
+        // a wrong clock (20 days ahead at the last contact) comes first for a day, as the bills get its time
+        let (now, mut store) = (Stamp::civil(2026, 12, 12, 9, 2, 330), MemoryStore::sample());
+        for (k, v) in [("last_sync_unix", now.unix - 20 * 86_400), ("server_offset_secs", -20 * 86_400)] {
+            store.set_setting(k, &v.to_string()).unwrap();
+        }
+        let clock = Rc::new(FixedClock::at(now));
+        let mut t = signed_in_with(Till::new(Box::new(store), clock.clone(), INR, GST));
+        (0..2_000).for_each(|_| sell(&mut t));
+        t.set_net(net(false));
+        assert_eq!(t.offline_view().banner, Banner::ClockWrong);
+        clock.advance_minutes(24 * 60 - 1);
+        assert_eq!(t.offline_view().banner, Banner::ClockWrong);
+        clock.advance_minutes(1);
+        assert_eq!((t.offline_view().banner, t.offline_view().days, t.bill_stop()), (Banner::ManyWaiting, 1, None));
     }
 
     /// The clock was a year ahead for one bill, then it was put right. Without the internet
