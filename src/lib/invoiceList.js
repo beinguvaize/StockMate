@@ -9,6 +9,7 @@
  */
 import { parseLocalDate } from './utils';
 import { isWaitingInvoice } from './waitingInvoice';
+import { asText } from './csvText';
 
 export const isPaidStatus = (s) => s === 'PAID';
 
@@ -133,8 +134,8 @@ export function pageOf(rows = [], page = 0, size = 50) {
 export const invoiceCsvRows = (rows = [], clientName = (i) => i.client_name || '', now = new Date()) =>
   rows.map((inv) => ({
     date: inv.invoice_date,
-    invoice: inv.invoice_number,
-    client: clientName(inv) || '',
+    invoice: asText(inv.invoice_number),
+    client: asText(clientName(inv) || ''),
     taxable: inv.taxable_amount ?? '',
     grand_total: inv.grand_total ?? 0,
     paid_amount: inv.paid_amount ?? 0,
