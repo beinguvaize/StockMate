@@ -12,7 +12,7 @@ import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../..
 import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import { gstFieldsShown, buildPurchaseBill, withLinesAsSaved, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
 import { billMissingGst, lineHasGst } from '../../../lib/bills';
-import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NewBadge } from './PurchaseGstParts';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, SavedGstSettingsNote, NewBadge } from './PurchaseGstParts';
 
 /**
  * Edit a whole bill: the header once, every line beneath it (board wpgst-05).
@@ -78,7 +78,7 @@ export function editStartState(billLines = [], _business = {}, serverReady = tru
 
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
-                       business = null, noProfile = false, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
+                       business = null, noProfile = false, savedCopy = false, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
   // A shop known to be without GST when the bill is opened: its lines go out with their
   // saved totals and nothing about GST or round-off, so the server keeps what they have.
   // So does one read and found to have no profile row (noProfile). One that is not read
@@ -313,6 +313,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
         {subtitle && <span className="text-[12px] text-mute">{subtitle}</span>}
       </div>
 
+      {savedCopy && <SavedGstSettingsNote />}
       {gstOn && noGstAtOpen && (
         <div data-testid="edit-no-gst-banner" className="mb-3 flex items-start gap-2.5 rounded-xl bg-[#FFF6DD] px-3.5 py-[11px] text-[13px] leading-[1.45] text-[#8A5A00]">
           <AlertTriangle size={14} strokeWidth={2.4} className="mt-0.5 shrink-0" />

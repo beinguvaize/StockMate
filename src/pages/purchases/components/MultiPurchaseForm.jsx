@@ -25,7 +25,7 @@ import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
   previewStockLine, billTotalLabel,
 } from '../../../lib/purchaseGstBill';
-import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, NewBadge } from './PurchaseGstParts';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, SavedGstSettingsNote, NewBadge } from './PurchaseGstParts';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // A product's GST rate as the text the rate field holds; blank when it has none.
@@ -266,7 +266,7 @@ const emptyLine = () => ({
 // billGst: the server keeps bill totals with GST (usePurchases.billGst,
 // 20270163). Only then is the bill sent as what is owed, with the price
 // choice and the round off; otherwise the old call goes out unchanged.
-const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, billGst = false, business = null, onSaveSupplierGstin = null }) => {
+const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, billGst = false, business = null, savedCopy = false, onSaveSupplierGstin = null }) => {
   const gstOn = taxEnabled && gstFieldsShown(business);
   const serverReady = billGst === true;
   const [pricesIncludeGst, setPricesIncludeGst] = useState(() => defaultPricesIncludeGst(business));
@@ -638,6 +638,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em]">New Purchase</h3>
         <span className="text-[12px] text-mute">{begun ? 'Part of this bill is saved' : 'One supplier, many products, one bill'}</span>
       </div>
+      {savedCopy && <SavedGstSettingsNote />}
       {!gstFieldsShown(business) && <NoGstShopBanner business={business} />}
 
       <form onSubmit={handleSubmit} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_284px]">

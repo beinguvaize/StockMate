@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
-import { isOfflineError } from '../../../lib/offline/hookAdapter';
-import { noConnection } from '../../../lib/purchaseGstAnswers';
+import { couldNotLeave, noConnection, noNetwork } from '../../../lib/purchaseGstAnswers';
 
 /**
  * New purchase and Edit bill open when three things have answered: the shop's profile, whether
@@ -10,16 +9,17 @@ import { noConnection } from '../../../lib/purchaseGstAnswers';
  * their GST settings once from these, so one that is not known yet must never look like a "no".
  *
  * The profile is read again each time: the one at hand can be this device's saved copy, from
- * before a setting was changed. With no connection that copy is what counts; for the other two
- * usePurchases then gives what this device remembers.
+ * before a setting was changed. Only with no network does that copy count, and the form then
+ * says so; for the other two usePurchases gives what this device remembers. A server that is
+ * slow, or that answers anything else, is waited for.
  *
  *   taxColumns, billGst  true | false, or null: not answered
  *   tenantId             the open shop; nothing is asked before it is known
  *   business             the shop's profile as the app has it now; one without an id is a stand-in
  *   askGst               asks the server the two questions again
  *   readProfile          reads the profile: the row, or null when the shop has none
- *   children(known)      the form, with { taxColumns, billGst, business, noProfile } as they
- *                        were when it opened. They stay so until it closes.
+ *   children(known)      the form, with { taxColumns, billGst, business, noProfile, savedCopy } as
+ *                        they were when it opened. They stay so until it closes.
  */
 export default function BillFormWaits({ taxColumns, billGst, tenantId, business, askGst, readProfile, title, subtitle, onCancel, children }) {
   const [shop, setShop] = useState(null);
@@ -31,18 +31,20 @@ export default function BillFormWaits({ taxColumns, billGst, tenantId, business,
   const answer = shop || (readProfile ? null : { business, noProfile: false });
   if (!known && !gstOpen && answer) setKnown({ taxColumns, billGst, ...answer });
 
-  const takeCopy = () => { if (atHand.current?.id) setShop((had) => had || { business: atHand.current, noProfile: false }); };
+  const copyIfNoNetwork = async () => {
+    if (await noNetwork() && atHand.current?.id) setShop((had) => had || { business: atHand.current, noProfile: false, savedCopy: true });
+  };
   const ask = async () => {
     if (!tenantId) return;
     if (gstOpen) askGst?.();
     if (answer) return;
-    if (noConnection()) takeCopy();
+    if (noConnection()) copyIfNoNetwork();   // beside the read: that one may never end
     try {
       const row = await readProfile();
       setShop({ business: row || atHand.current, noProfile: !row });
     } catch (e) {
       console.error('[purchases] shop profile could not be read for a bill:', e);
-      if (isOfflineError(e)) takeCopy();
+      if (couldNotLeave(e)) copyIfNoNetwork();
     }
   };
   useEffect(() => {
