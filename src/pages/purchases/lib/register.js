@@ -334,8 +334,11 @@ export function allocatePayment(lines, amount) {
 
 const csvCell = (v) => {
   const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
+
+/** Words are always text in the file, also when they start with a sign. Never for an amount. */
+const csvText = (v) => csvCell(String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&"));
 
 export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', due: 'Due', cancelled: 'Cancelled' };
 
@@ -343,13 +346,12 @@ export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', d
 export function registerCsv(bills, { productNameOf = () => '', voucherNoOf = () => '' } = {}) {
   const head = ['Supplier bill no', 'Voucher no', 'Bill date', 'Supplier', 'Supplier GSTIN', 'Items', 'Terms',
     'Due date', 'Status', 'Taxable value', 'GST', 'Amount', 'Paid', 'Due'];
-  const rows = bills.map((b) => [
+  const rows = bills.map((b) => [...[
     billNoAll(b, '; '), voucherNoOf(b), iso(b.date), b.supplier_name || '', b.supplier?.gstin || '',
     b.lines.map((l) => `${productNameOf(l.linked_product_id)} x ${Number(l.quantity)}`).join('; '),
     TERMS[termOf(b)] || termOf(b), b.state === 'paid' ? '' : b.dueOn, STATE_LABEL[b.state],
-    r2(b.total - b.tax).toFixed(2), b.tax.toFixed(2), b.total.toFixed(2), b.paid.toFixed(2), b.due.toFixed(2),
-  ]);
-  return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+  ].map(csvText), r2(b.total - b.tax).toFixed(2), b.tax.toFixed(2), b.total.toFixed(2), b.paid.toFixed(2), b.due.toFixed(2)]);
+  return [head.map(csvCell), ...rows].map((r) => r.join(',')).join('\n');
 }
 
 /**
