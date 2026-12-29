@@ -8,6 +8,7 @@ import OptionCard from '../ui/OptionCard';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { payOutcome } from './payOutcome';
 import { newSupplierPaymentId } from '../../lib/bills';
+import { billNoShort, billNumbers } from '../../lib/billNumbers';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { Label, Msg, money, rupees } from './parts';
 
@@ -139,10 +140,10 @@ export default function PaySupplierDialog({
   };
 
   const lineDue = target ? Math.max(0, lineAmount(target) - linePaid(target)) : 0;
-  const billRef = bill?.bill_no || `#${short(bill?.id || target?.id)}`;
+  const billRef = billNoShort(bill) || `#${short(bill?.id || target?.id)}`;
   const title = target ? `Pay Bill ${billRef}` : `Pay ${supplierName || 'Supplier'}`;
   const subtitle = target
-    ? `${lineName ? `${lineName} line · ` : ''}line ${short(target.id)}`
+    ? `${lineName ? `${lineName} line · ` : ''}line ${short(target.id)}${billNumbers(bill).length > 1 ? ` · ${target.bill_no ? `Bill no. ${target.bill_no}` : 'No bill no.'}` : ''}`
     : owed ? `${owed.label} ${money(owed.amount, cur)}. Paid oldest bill first.` : 'Paid oldest bill first.';
 
   return (

@@ -71,6 +71,17 @@ describe('the search of a supplier\'s ledger', () => {
     expect(await found('inv')).toEqual([E, F]);
     expect(await found('inv 4')).toEqual(NOTHING);
   });
+  it('and shows that number: "+1 more" on the bill, each line\'s own once it is opened', async () => {
+    const [row] = await found('inv 2');
+    expect(row).toContain('INV 1 +1 more');
+    const body = find((_p, el) => el.nodeName === 'TBODY')[0];
+    await act(async () => props(body.childNodes[0]).onClick({ target: { closest: () => null }, stopPropagation() {}, preventDefault() {} }));
+    const lines = find((_p, el) => el.nodeName === 'TBODY')[0].childNodes.slice(1).map((tr) => tr.textContent);
+    expect(lines).toEqual([expect.stringMatching(/^Plate.*Bill no\. INV 1/), expect.stringMatching(/^Cover.*Bill no\. INV 2/)]);
+    const [f] = await found('inv 3');   // its first line has no number
+    expect(f).toContain('INV 3');
+    expect(f).not.toContain('more');
+  });
   it('and as before by product, note and a payment\'s reference', async () => {
     expect(await found('cover')).toEqual([E]);
     expect(await found('torn')).toEqual([F]);
