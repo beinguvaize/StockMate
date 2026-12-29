@@ -31,11 +31,11 @@ q -c "SELECT md5(prosrc) FROM pg_proc WHERE proname = 'edit_purchase_bill'" | gr
 echo "ok 1  one body differs, nothing else about any function or trigger"
 q -f "$T" > "$out" 2>&1 || true
 echo "-- before 20270304"; sed -n 's/^.*NOTICE:  //p' "$out"; grep -o 'RESULT.*' "$out" || die "$(grep -m2 ERROR "$out")"
-grep -q 'RESULT 7 of 22 wrong' "$out" || die "before the migration 7 checks should be wrong"
+grep -q 'RESULT 11 of 28 wrong' "$out" || die "before the migration 11 checks should be wrong"
 q -f "$M"; defs | cmp -s - "$RULES_DB_DIR/with" || die "applied after the undo it is not the same"
 q -f "$T" > "$out" 2>&1 || true
 echo "-- after 20270304"; sed -n 's/^.*NOTICE:  //p' "$out"; grep -o 'RESULT.*' "$out" || die "$(grep -m2 ERROR "$out")"
-grep -q 'RESULT 0 of 22 wrong' "$out" || die "after the migration nothing should be wrong"
+grep -q 'RESULT 0 of 28 wrong' "$out" || die "after the migration nothing should be wrong"
 q -f "$U"; defs | cmp -s - "$RULES_DB_DIR/without" || die "the second undo differs"
 echo "ok 2  undone exactly"
 echo "ALL OK"

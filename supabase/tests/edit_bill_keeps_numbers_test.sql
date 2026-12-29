@@ -63,6 +63,13 @@ BEGIN
     ('EBN-15', ARRAY[NULL, NULL]::text[],        'INV 9',   '''INV 9'' ''INV 9''',          'no number, given one'),
     ('EBN-16', ARRAY['INV 1'],                   'INV 1',   '''INV 1''',                    'one line, not changed'),
     ('EBN-17', ARRAY['INV 1'],                   'INV 9',   '''INV 9''',                    'one line, changed'),
+    -- the same number in another spelling: only its own lines take it
+    ('EBN-31', ARRAY['INV 1', 'INV 2'],          'inv 1',   '''inv 1'' ''INV 2''',          'small letters: the other line keeps its number'),
+    ('EBN-32', ARRAY['INV 1', 'INV 2'],          'INV2',    '''INV 1'' ''INV2''',           'without its space: the same'),
+    ('EBN-33', ARRAY['INV 1', 'INV 1'],          'inv 1',   '''inv 1'' ''inv 1''',          'one number, another spelling: every line'),
+    ('EBN-34', ARRAY['INV 1', 'inv1'],           'INV 1',   '''INV 1'' ''inv1''',           'two spellings, not changed'),
+    ('EBN-35', ARRAY[NULL, 'INV 3'],             'inv 3',   'none ''inv 3''',               'none and a number, another spelling'),
+    ('EBN-36', ARRAY['INV 1'],                   'INV1',    '''INV1''',                     'one line, another spelling'),
     ('EBN-18', ARRAY['INV 1'],                   NULL,      'none',                         'one line, taken off')
   ) c(bill, nos, sent, want, label) LOOP
     PERFORM pg_temp.bill(r.bill, r.nos);
