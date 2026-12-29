@@ -10,7 +10,7 @@ use crate::store::MemoryStore;
 use crate::sync::Phase;
 use crate::S;
 use slint::platform::Key as SK;
-use slint::Model;
+use slint::{ComponentHandle, Model};
 use std::rc::Rc;
 
 /// Wide enough for any of them.
@@ -119,8 +119,32 @@ pub fn run(check: &mut dyn FnMut(&str, bool, String)) {
     }
     let n = free(&mut d, &(Box::new(move |s: &S| { s.set_banner(3); bill(s, &LONG.repeat(3)) }) as Set));
     check("1280 x 720: a line that is too long is seen", n < 0, format!("{n} px free"));
+    counts(&d, check);
     drop(d);
     codes(check);
+}
+
+/// One bill is not "1 bills", and none is said without a figure.
+fn counts(d: &Driver, check: &mut dyn FnMut(&str, bool, String)) {
+    let w = d.ui.global::<crate::Words>();
+    let since = |n| w.invoke_no_contact(n, "12 Dec, 08:00".into());
+    let end = "The owner signs in again with F8 on the cashier screen.";
+    let said: Vec<(&str, String, String)> = vec![
+        ("signed out, 0", w.invoke_signed_out(0).into(), format!("Signed out of the shop — no bills are waiting here. {end}")),
+        ("signed out, 1", w.invoke_signed_out(1).into(), format!("Signed out of the shop — 1 bill is waiting here, safe. {end}")),
+        ("signed out, 2", w.invoke_signed_out(2).into(), format!("Signed out of the shop — 2 bills are waiting here, safe. {end}")),
+        ("signed out near the limit, 0", w.invoke_signed_out_near(0).into(), format!("Signed out — no bills wait here. {end}")),
+        ("signed out near the limit, 1", w.invoke_signed_out_near(1).into(), format!("Signed out — 1 bill waits here, safe. {end}")),
+        ("signed out near the limit, 2", w.invoke_signed_out_near(2).into(), format!("Signed out — 2 bills wait here, safe. {end}")),
+        ("offline, 1", w.invoke_offline(1).into(), "Working offline. Billing carries on. 1 bill will send by itself when the internet is back.".into()),
+        ("offline, 2", w.invoke_offline(2).into(), "Working offline. Billing carries on. 2 bills will send by themselves when the internet is back.".into()),
+        ("no contact, 0", since(0).into(), "No contact with the server since 12 Dec, 08:00. Billing carries on.".into()),
+        ("no contact, 1", since(1).into(), "No contact with the server since 12 Dec, 08:00. Billing carries on; 1 bill is safe on this PC.".into()),
+        ("no contact, 2", since(2).into(), "No contact with the server since 12 Dec, 08:00. Billing carries on; 2 bills are safe on this PC.".into()),
+    ];
+    for (what, is, wanted) in said {
+        check(&format!("the words for {what}"), is == wanted, is);
+    }
 }
 
 /// The line about a refused bill has only its Ref. The code, for support, is where the line points.

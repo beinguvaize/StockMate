@@ -496,6 +496,23 @@ export global Words {
             ? @tr("This PC's clock was {} ahead at the last contact. Bills get a wrong time. Correct it while the internet is on.", long(ahead))
             : @tr("This PC's clock was {} behind at the last contact. Bills get a wrong time. Correct it while the internet is on.", long(-ahead));
     }
+    // lines over the bill that count what waits here. None: said without a figure, as in the top bar
+    public pure function offline(n: int) -> string {
+        return @tr("Working offline. Billing carries on. {n} bill will send by itself when the internet is back." | "Working offline. Billing carries on. {n} bills will send by themselves when the internet is back." % n);
+    }
+    public pure function no-contact(n: int, since: string) -> string {
+        return n == 0 ? @tr("No contact with the server since {}. Billing carries on.", since)
+            : @tr("No contact with the server since {}. Billing carries on; {n} bill is safe on this PC." | "No contact with the server since {}. Billing carries on; {n} bills are safe on this PC." % n, since);
+    }
+    public pure function signed-out(n: int) -> string {
+        return n == 0 ? @tr("Signed out of the shop — no bills are waiting here. The owner signs in again with F8 on the cashier screen.")
+            : @tr("Signed out of the shop — {n} bill is waiting here, safe. The owner signs in again with F8 on the cashier screen." | "Signed out of the shop — {n} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen." % n);
+    }
+    // the same with the days used beside it
+    public pure function signed-out-near(n: int) -> string {
+        return n == 0 ? @tr("Signed out — no bills wait here. The owner signs in again with F8 on the cashier screen.")
+            : @tr("Signed out — {n} bill waits here, safe. The owner signs in again with F8 on the cashier screen." | "Signed out — {n} bills wait here, safe. The owner signs in again with F8 on the cashier screen." % n);
+    }
     // the question before the pay-out: what is not known of the bill, and what is
     public pure function r-unchecked-words() -> string {
         return S.r-cust == "" ? @tr("This bill may have been changed or cancelled, or its items may be back already.")

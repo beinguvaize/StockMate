@@ -581,6 +581,7 @@ pub fn selftest() -> i32 {
     backup_flow(&mut c);
     people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::topbarcheck::run(&mut |name, ok, detail| c.check(name, ok, detail));
     crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::clock_words(&mut |name, ok, detail| c.check(name, ok, detail));
