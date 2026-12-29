@@ -1030,6 +1030,15 @@ fn between_steps(_n: u8) {
 #[cfg(test)]
 thread_local!(pub(crate) static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut(u8)>>> = const { std::cell::RefCell::new(None) });
 
+// Only in tests: this part of a save is over. "bill" = it is in the database, "number" = its number is in the file beside it.
+#[cfg(test)]
+thread_local!(pub(crate) static PART: std::cell::RefCell<Option<Box<dyn FnMut(&'static str)>>> = const { std::cell::RefCell::new(None) });
+
+#[cfg(test)]
+fn part_over(what: &'static str) {
+    PART.with_borrow_mut(|f| f.iter_mut().for_each(|f| f(what)));
+}
+
 pub struct SqlStore {
     /// Reads only, to hold the `-wal` in place while it is folded in (`new_generation`). In
     /// every connection of the till itself, so that each folds in what it writes. Before `conn`: SQLite's last fold is for the one that
@@ -1228,10 +1237,14 @@ impl SqlStore {
     /// database too. The bill is saved by now, so a failure is told, not returned: "not
     /// saved" would make the cashier bill it twice.
     fn number_issued(&mut self, series: &str, fy: &str, n: i64) {
+        #[cfg(test)]
+        part_over("bill");
         chaos_pause();
         if let Some(e) = self.last_bill.as_mut().map_or_else(|| self.no_last_bill.clone(), |l| l.add(series, fy, n).err().map(|e| e.to_string())) {
             self.problem = Some(last_bill_problem(&e));
         }
+        #[cfg(test)]
+        part_over("number");
         self.fold_in_when_long();
     }
 
