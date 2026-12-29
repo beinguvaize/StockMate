@@ -1,0 +1,140 @@
+name: Update proof (test repos only, never merged)
+
+# Proves that a desktop install which reads one releases repo moves to another.
+# It lives on this branch only and never goes to main.
+#
+# Starts only on a push to the branch update-proof/run. Nothing here is a tag,
+# and nothing here writes to this repo's releases:
+#  - the job's own token can only read;
+#  - the build never publishes (--publish never) and is given no release token;
+#  - the last job makes DRAFTS, and only in the two test repos named in it.
+#
+#   file   code            says it is   reads updates from   goes to (draft)
+#   a      tag v1.6.38     1.6.38       test-old             test-old
+#   b      this branch     1.6.39       test-new             test-new and test-old (same files)
+#   c      this branch     1.6.40       test-new             test-new
+on:
+  push:
+    branches: ['update-proof/run']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-proof
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { file: a, os: windows-latest, version: 1.6.38, feed: bookledger-update-test-old, code: 265cc843117823a6b724703eafdb483291229b5c }
+          - { file: b, os: windows-latest, version: 1.6.39, feed: bookledger-update-test-new, code: '' }
+          - { file: c, os: windows-latest, version: 1.6.40, feed: bookledger-update-test-new, code: '' }
+          - { file: b, os: macos-latest, version: 1.6.39, feed: bookledger-update-test-new, code: '' }
+          - { file: c, os: macos-latest, version: 1.6.40, feed: bookledger-update-test-new, code: '' }
+    name: build ${{ matrix.file }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ matrix.version }}
+      FEED: ${{ matrix.feed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.code || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      # Changed on this machine only, never committed.
+      - name: Test version, test address, test file name
+        run: |
+          npm pkg set "version=$VERSION" "build.publish.repo=$FEED" \
+            'build.win.artifactName=StockMate-UPDATE-TEST-Setup-${version}.${ext}' \
+            'build.mac.artifactName=StockMate-UPDATE-TEST-${version}-${arch}.${ext}'
+
+      - name: Build, publish nothing
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_BOOTSTRAP_ADMIN_EMAILS: ${{ secrets.VITE_BOOTSTRAP_ADMIN_EMAILS }}
+          VITE_ENV: production
+        run: npx vite build --base=./ && npx electron-builder --publish never
+
+      - name: The address inside the built app is the test one
+        run: |
+          found=0
+          while IFS= read -r f; do
+            found=$((found + 1))
+            echo "$f"; cat "$f"
+            tr -d '\r' < "$f" | grep -qx 'owner: beinguvaize'
+            tr -d '\r' < "$f" | grep -qx "repo: $FEED"
+          done < <(find release -name app-update.yml)
+          test "$found" -ge 1
+          cat release/latest*.yml
+          grep -q "^version: $VERSION" release/latest*.yml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proof-${{ matrix.file }}-${{ runner.os }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.blockmap
+            release/latest*.yml
+
+  drafts:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+      - name: Drafts in the two test repos
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo '::error::RELEASES_REPO_TOKEN is empty'; exit 1; }
+          OLD=beinguvaize/bookledger-update-test-old
+          NEW=beinguvaize/bookledger-update-test-new
+
+          # A second run beside old drafts would mix the files up: stop first.
+          for repo in "$OLD" "$NEW"; do
+            n=$(gh api "repos/$repo/releases?per_page=100" --jq length)
+            if [ "$n" != 0 ]; then echo "::error::$repo already holds $n release(s). Remove them first."; exit 1; fi
+          done
+
+          draft() { # repo, version, folders...
+            local repo=$1 version=$2; shift 2
+            case "$repo" in "$OLD"|"$NEW") ;; *) echo "::error::not a test repo: $repo"; exit 1 ;; esac
+            local files=()
+            for d in "$@"; do files+=("$d"/*); done
+            gh release create "v$version" --repo "$repo" --target main --draft \
+              --title "UPDATE TEST $version" \
+              --notes 'Test file for checking updates. Not for shops: do not install.' \
+              "${files[@]}"
+          }
+          sha256sum files/*/*
+          draft "$OLD" 1.6.38 files/proof-a-Windows
+          draft "$NEW" 1.6.39 files/proof-b-Windows files/proof-b-macOS
+          draft "$OLD" 1.6.39 files/proof-b-Windows files/proof-b-macOS
+          draft "$NEW" 1.6.40 files/proof-c-Windows files/proof-c-macOS
+
+          for repo in "$OLD" "$NEW"; do
+            echo "== $repo"
+            gh api "repos/$repo/releases?per_page=100" --jq '.[] | "\(.tag_name) draft=\(.draft) files=\(.assets | length)"'
+          done
