@@ -2693,28 +2693,12 @@ impl Till {
 
     /// Per-method takings this shift (voided bills left out): [cash, upi, card, credit].
     pub fn by_method(&self) -> [i64; 4] {
-        let mut v = [0i64; 4];
-        for b in self.store.shift_bills().iter().filter(|b| !b.voided) {
-            for (m, a) in &b.payments {
-                v[*m as usize] += a;
-            }
-        }
-        v
-    }
-
-    /// Refunds this shift per method: [cash, upi, card, credit].
-    pub fn refunds_by_method(&self) -> [i64; 4] {
-        let mut v = [0i64; 4];
-        for r in self.store.shift_returns() {
-            v[r.method as usize] += r.amount;
-        }
-        v
+        self.store.shift_takings().by_method
     }
 
     /// (sales total, bill count) for the open shift, voided bills left out.
     pub fn shift_figures(&self) -> (i64, usize) {
-        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
-        (bills.iter().map(|b| b.totals.total).sum(), bills.len())
+        self.store.shift_figures()
     }
 
     /// Opening cash + cash kept on this shift's bills - cash refunds (from saved bills).
@@ -2726,26 +2710,25 @@ impl Till {
     /// place, so the slip always says what the screen says). None with no open shift.
     pub fn shift_summary(&self) -> Option<crate::receipt::ShiftSummary> {
         let shift = self.store.shift()?;
-        let by = self.by_method();
-        let refunds = self.refunds_by_method();
-        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        let took = self.store.shift_takings();
+        let (by, refunds) = (took.by_method, took.refunds);
         Some(crate::receipt::ShiftSummary {
             shop: self.store.shop(),
             counter: self.store.till_name(),
             cashier: self.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
             opened_at: shift.opened_at,
             printed_at: self.clock.now(),
-            bills: bills.len(),
-            returns: self.store.shift_returns().len(),
+            bills: took.bills,
+            returns: took.returns,
             expected: [self.expected_cash(), by[1] - refunds[1], by[2] - refunds[2], by[3] - refunds[3]],
             opening_cash: shift.opening_cash,
             cash_sales: by[0],
             cash_refunds: refunds[0],
             counted: self.cur.parse(&self.cs_counted),
             note: self.cs_note.clone(),
-            sales: bills.iter().map(|b| b.totals.total).sum(),
+            sales: took.sales,
             refunds: refunds.iter().sum(),
-            discounts: bills.iter().map(|b| b.totals.discount).sum(),
+            discounts: took.discounts,
             waiting: self.store.waiting().bills,
             held: self.store.held().len(),
         })
@@ -3992,6 +3975,9 @@ mod long_offline_tests;
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
+#[cfg(test)]
+#[path = "many_bills_tests.rs"]
+mod many_bills_tests;
 
 #[cfg(test)]
 mod tests {

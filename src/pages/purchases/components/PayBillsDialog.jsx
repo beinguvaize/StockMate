@@ -5,6 +5,7 @@ import OptionCard, { OptionGroup } from '../../../components/ui/OptionCard';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { formatCurrency, formatDate } from '../../../lib/utils';
+import { billNoAll, billNoShort } from '../../../lib/billNumbers';
 
 const METHODS = [
   { value: 'CASH', label: 'Cash', icon: Banknote },
@@ -26,7 +27,7 @@ export default function PayBillsDialog({
   const many = bills.length > 1;
   const amt = Number(amount);
   const subtitle = target
-    ? `${many ? `${bills.length} bills` : (bills[0]?.bill_no || voucherNoOf(bills[0] || target))} · ${target.supplier_name || ''}`
+    ? `${many ? `${bills.length} bills` : (billNoAll(bills[0]) || voucherNoOf(bills[0] || target))} · ${target.supplier_name || ''}`
     : '';
   const lbl = 'mt-3.5 mb-1.5 block font-tight text-[12.5px] font-semibold text-ink-2';
   const kv = 'flex justify-between py-1 text-[13px] text-body';
@@ -48,7 +49,7 @@ export default function PayBillsDialog({
             <div className="mb-3 rounded-xl shadow-[inset_0_0_0_1px_var(--color-line)]">
               {bills.map((b) => (
                 <div key={b.id} className="flex justify-between gap-3 border-t border-sep px-3.5 py-[9px] text-[13px] first:border-t-0">
-                  <span className="truncate"><b className="font-tight font-semibold">{b.bill_no || voucherNoOf(b)}</b>
+                  <span className="min-w-0 break-words"><b className="font-tight font-semibold">{billNoShort(b) || voucherNoOf(b)}</b>
                     <span className="text-mute"> · {formatDate(b.date)}</span></span>
                   <b className={`font-tight font-semibold tabular-nums ${b.state === 'over' ? 'text-bad-text' : ''}`}>{formatCurrency(b.due).slice(1)}</b>
                 </div>
