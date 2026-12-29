@@ -1,10 +1,52 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import mac from '../../electron/macUpdate.cjs';
 
-const { parseVersion, isNewer, pickDmg, checkMacRelease, isAllowedDownload, RELEASES_PAGE } = mac;
+const { publish } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).build;
+const REPO = 'beinguvaize/bookledger-releases';
+const { parseVersion, isNewer, readRepo, forRepo } = mac;
+const { pickDmg, checkMacRelease, isAllowedDownload, RELEASES_PAGE } = forRepo(REPO);
 
-const DL = 'https://github.com/beinguvaize/StockMate/releases/download';
+const DL = `https://github.com/${REPO}/releases/download`;
 const asset = (name, tag = 'v1.6.39') => ({ name, browser_download_url: `${DL}/${tag}/${name}` });
+
+describe('where updates come from: one address, in package.json', () => {
+  const install = (text) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-update-'));
+    if (text != null) fs.writeFileSync(path.join(dir, 'app-update.yml'), text);
+    return dir;
+  };
+  it('the releases repo', () => {
+    expect(publish).toMatchObject({ provider: 'github', owner: 'beinguvaize', repo: 'bookledger-releases' });
+  });
+  it('no repo name is written in the desktop code', () => {
+    for (const f of ['main.cjs', 'macUpdate.cjs', 'preload.cjs']) {
+      expect(fs.readFileSync(new URL(`../../electron/${f}`, import.meta.url), 'utf8')).not.toMatch(/beinguvaize/);
+    }
+  });
+  it('a Mac reads it from the file the build puts in the app, as Windows does', () => {
+    expect(readRepo(install('owner: beinguvaize\nrepo: some-test-repo\nprovider: github\nreleaseType: release\nupdaterCacheDirName: x\n'))).toBe('beinguvaize/some-test-repo');
+    expect(readRepo(install("provider: github\r\nowner: 'a-b'\r\nrepo: \"c.d\"\r\n"))).toBe('a-b/c.d');
+  });
+  it('no file, or an odd one: no address, and the check says it could not tell', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const text of [null, '', 'owner: a\n', 'owner: a\nrepo: ../b\n']) expect(readRepo(install(text))).toBeNull();
+    expect(console.error).toHaveBeenCalledTimes(4);
+    const fetchImpl = vi.fn();
+    const none = forRepo(null);
+    await expect(none.checkMacRelease({ fetchImpl, currentVersion: '1.6.38', arch: 'arm64' })).resolves.toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(none.isAllowedDownload('https://github.com/null/releases/latest')).toBe(false);
+    vi.restoreAllMocks();
+  });
+  it('another address: only its own files', () => {
+    const other = forRepo('beinguvaize/some-test-repo');
+    expect(other.isAllowedDownload(`${DL}/v1.6.39/x.dmg`)).toBe(false);
+    expect(other.isAllowedDownload('https://github.com/beinguvaize/some-test-repo/releases/download/v1.6.39/x.dmg')).toBe(true);
+  });
+});
 
 describe('versions', () => {
   it('reads 1.6.38 and v1.6.38', () => {
@@ -49,7 +91,7 @@ describe('checkMacRelease', () => {
     const fetchImpl = reply(rel);
     await expect(checkMacRelease({ fetchImpl, currentVersion: '1.6.38', arch: 'x64' }))
       .resolves.toEqual({ state: 'mac-available', version: '1.6.39', url: `${DL}/v1.6.39/StockMate-1.6.39-x64.dmg`, file: true });
-    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.github.com/repos/beinguvaize/StockMate/releases/latest');
+    expect(fetchImpl.mock.calls[0][0]).toBe(`https://api.github.com/repos/${REPO}/releases/latest`);
   });
   it('newer but no file for this chip: the release page', async () => {
     const r = await checkMacRelease({ fetchImpl: reply({ ...rel, assets: [asset('StockMate-1.6.39.dmg')] }), currentVersion: '1.6.38', arch: 'x64' });
@@ -82,8 +124,7 @@ describe('only GitHub release URLs of this repo are opened', () => {
 });
 
 describe('main process wiring (source shape)', () => {
-  it('Mac never calls electron-updater; Windows still does', async () => {
-    const fs = await import('node:fs');
+  it('Mac never calls electron-updater; Windows still does', () => {
     const src = fs.readFileSync(new URL('../../electron/main.cjs', import.meta.url), 'utf8');
     expect(src).toMatch(/if \(isMac\) \{ checkMac\(manual\); return; \}\s*autoUpdater\.checkForUpdates\(\)/);
     expect(src).toMatch(/ipcMain\.handle\('update:install', \(\) => \{ if \(!isMac\) autoUpdater\.quitAndInstall\(\); \}\)/);

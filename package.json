@@ -92,7 +92,7 @@
     "publish": {
       "provider": "github",
       "owner": "beinguvaize",
-      "repo": "StockMate",
+      "repo": "bookledger-releases",
       "releaseType": "release"
     },
     "win": {

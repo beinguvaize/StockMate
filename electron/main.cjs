@@ -8,7 +8,7 @@ const { app, BrowserWindow, shell, Menu, ipcMain, net } = require('electron');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const { windowOpenAction, printWindowOptions } = require('./windowOpen.cjs');
-const { checkMacRelease, isAllowedDownload } = require('./macUpdate.cjs');
+const { readRepo, forRepo } = require('./macUpdate.cjs');
 
 const isDev = !app.isPackaged && !process.env.ELECTRON_PREVIEW;
 
@@ -37,6 +37,7 @@ autoUpdater.on('error',                (e) => sendStatus({ state: 'error', messa
 // Mac reads the latest published release and offers the .dmg for its chip.
 // Windows keeps electron-updater, unchanged.
 const isMac = process.platform === 'darwin';
+const { checkMacRelease, isAllowedDownload } = forRepo(isMac && !isDev ? readRepo(process.resourcesPath) : null);
 let macDownloadUrl = null;
 let lastStatus = null;   // so a notice found before the page listened is not lost
 
