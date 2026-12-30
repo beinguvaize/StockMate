@@ -4,6 +4,9 @@
  * refund slip (RefundSlip).
  */
 
+// Printed as they are, so a value that is not text is ignored, never a crash.
+const text = (v) => (typeof v === 'string' ? v : '');
+
 /** Merge tenant bill_settings with safe defaults so all keys are always defined. */
 export const resolveBillSettings = (raw) => { raw = raw ?? {}; return ({
   show_business_name:  raw.show_business_name  ?? true,
@@ -31,9 +34,10 @@ export const resolveBillSettings = (raw) => { raw = raw ?? {}; return ({
   show_barcode:        raw.show_barcode        ?? true,
   show_terms:          raw.show_terms          ?? true,
   // Thermal paper width: '80' (302px) or '58' (219px). Drives the print @page.
-  paper_width:         raw.paper_width         || '80',
-  bill_title:          raw.bill_title          || 'TAX INVOICE',
-  footer_message:      raw.footer_message      || 'Thank You for Your Business!',
+  // Saved as a number it means the same.
+  paper_width:         String(raw.paper_width || '80'),
+  bill_title:          text(raw.bill_title)    || 'TAX INVOICE',
+  footer_message:      text(raw.footer_message) || 'Thank You for Your Business!',
   // Editable prefix labels (fall back to defaults when blank).
   labels:              raw.labels              || {},
 }); };
