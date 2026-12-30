@@ -38,9 +38,11 @@ final businessProfileProvider = FutureProvider<BusinessProfile?>((ref) async {
       live && ref.container.read(tenantContextProvider).valueOrNull?.tenantId == tenantId;
 
   Map<String, dynamic>? row;
-  final started = memory.startRead();
+  final given = memory.given(tenantId);
+  final started = given?.startedAt ?? memory.startRead();
   try {
-    row = await ref.read(profileRowReaderProvider)(tenantId);
+    // Waited for either way: a provider may not tell others while it is built.
+    row = await (given == null ? ref.read(profileRowReaderProvider)(tenantId) : Future.value(given.row));
     if (!current()) return null;
     if (row != null && tenantId != null) row = memory.withConfirmed(tenantId, row, started);
     memory.readOk(tenantId, ProfileCopy.settings, started);
@@ -74,4 +76,24 @@ Future<void> refreshProfiles(ProviderContainer container, {bool both = false}) a
     debugPrint('[tenantProfile] could not be read again: $e');
   }
   if (both) await settings;
+}
+
+/// Shows a whole [row] the server sent, in Settings and in New sale, without
+/// reading anything. [startedAt]: ProfileMemory.startRead, before it was asked
+/// for.
+Future<void> showProfileRow(ProviderContainer container, String tenantId, Map<String, dynamic> row, int startedAt) =>
+    container.read(profileMemoryProvider).handOut(tenantId, row, startedAt, () => refreshProfiles(container, both: true));
+
+/// One read of the whole profile for both copies.
+Future<void> refreshProfilesWithOneRead(ProviderContainer container, String tenantId) async {
+  final memory = container.read(profileMemoryProvider);
+  final started = memory.startRead();
+  try {
+    final row = await container.read(profileRowReaderProvider)(tenantId);
+    if (row != null) await showProfileRow(container, tenantId, row, started);
+  } catch (e) {
+    // Settings reads again when it is opened.
+    debugPrint('[businessProfile] could not be read again: $e');
+    await memory.readFailed(tenantId, ProfileCopy.settings);
+  }
 }

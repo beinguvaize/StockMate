@@ -35,12 +35,13 @@ void main() {
   late ProviderContainer app;
   late Map<String, Map<String, dynamic>> server;
   late List<(String, Map<String, dynamic>)> sent;
-  late Future<bool> Function(String id, Map<String, dynamic> columns) answer;
+  late Future<Map<String, dynamic>?> Function(String id, Map<String, dynamic> columns) answer;
+  late List<String> reads;
   late bool readsWork;
 
-  Future<bool> take(String id, Map<String, dynamic> columns) async {
+  Future<Map<String, dynamic>?> take(String id, Map<String, dynamic> columns) async {
     server[id]!.addAll(columns);
-    return true;
+    return {...server[id]!};
   }
 
   Future<void> settle(WidgetTester t) async {
@@ -56,12 +57,14 @@ void main() {
     addTearDown(t.view.reset);
     server = {
       for (final id in ['A', 'B'])
-        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE'},
+        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE', 'gst_registration_type': 'COMPOSITION', 'logo_url': 'big'},
     };
     sent = [];
     readsWork = true;
     answer = take;
-    Future<Map<String, dynamic>?> read(String? id) async {
+    reads = [];
+    Future<Map<String, dynamic>?> read(String? id, String what) async {
+      reads.add(what);
       if (!readsWork) throw const SocketException('Failed host lookup');
       return {...server[id]!};
     }
@@ -84,9 +87,13 @@ void main() {
       connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.wifi)),
       pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
       refusedBillCountProvider.overrideWith((ref) => Stream.value(0)),
-      profileRowReaderProvider.overrideWithValue(read),
-      saleProfileReaderProvider.overrideWithValue(read),
-      registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
+      profileRowReaderProvider.overrideWithValue((id) => read(id, 'whole')),
+      saleProfileReaderProvider.overrideWithValue((id) async =>
+          (await read(id, 'sale'))?..remove('gst_registration_type')..remove('logo_url')),
+      registrationTypeReaderProvider.overrideWithValue((id) async {
+        reads.add('type');
+        return {'gst_registration_type': server[id]!['gst_registration_type']};
+      }),
     ]);
     final store = BillSettingsStore(
       read: (_) async => null,
@@ -98,13 +105,18 @@ void main() {
       },
     );
     await t.pumpWidget(UncontrolledProviderScope(
-        container: app, child: MaterialApp(home: Scaffold(body: SettingsScreen(store: store)))));
+        container: app,
+        child: MaterialApp(
+          initialRoute: '/settings',
+          routes: {'/': (_) => const Text('menu'), '/settings': (_) => Scaffold(body: SettingsScreen(store: store))},
+        )));
     app.listen(tenantProfileProvider, (_, _) {});
     await t.pump();
     await settle(t);
     await t.tap(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Edit business profile'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 600));
+    reads.clear();
   }
 
   Finder field(String label) => find.descendant(
@@ -124,7 +136,7 @@ void main() {
     await t.pump(const Duration(seconds: 40));
   }
 
-  final sheet = find.text('Save changes');
+  final sheet = find.byType(BlField); // the button hides its words while it saves
   const done = 'Business profile updated.';
 
   testWidgets('saved: the sheet closes, and Settings, the slip and the saved copy have it', (t) async {
@@ -137,7 +149,18 @@ void main() {
     expect(sent.single.$2, {'name': 'New name', 'gst_no': null, 'address': 'Old Street', 'phone': '222', 'email': null, 'currency': null});
     expect(app.read(businessProfileProvider).valueOrNull?.name, 'New name');
     expect(app.read(tenantProfileProvider).valueOrNull?['phone'], '222');
-    expect((await OfflineContextCache.loadBusinessProfile('A'))?['name'], 'New name');
+    // The row that came back fills them all: nothing is read again.
+    expect(reads, isEmpty);
+    expect(app.read(tenantProfileProvider).valueOrNull?['gst_registration_type'], 'COMPOSITION');
+    final kept = (await OfflineContextCache.loadBusinessProfile('A'))!;
+    expect((kept['name'], kept['tax_mode'], kept['gst_registration_type']), ('New name', 'NONE', 'COMPOSITION'));
+    expect(kept.containsKey('logo_url'), isFalse); // only what New sale needs
+    // The next read is a real one.
+    server['A']!['name'] = 'Changed on the web';
+    unawaited(refreshProfiles(app));
+    await settle(t);
+    expect(reads..sort(), ['sale', 'type', 'whole']);
+    expect(app.read(businessProfileProvider).valueOrNull?.name, 'Changed on the web');
     await stop(t);
   });
 
@@ -156,10 +179,10 @@ void main() {
   });
 
   for (final (name, fails, said) in [
-    ('the server changed no row', () async => false, 'Not saved: the server refused it. Only the owner can change this.'),
+    ('the server changed no row', () async => null, 'Not saved: the server refused it. Only the owner can change this.'),
     ('the server refused', () async => throw const PostgrestException(message: 'permission denied', code: '42501'), 'Not saved: the server refused it.'),
     ('no internet', () async => throw const SocketException('Failed host lookup'), 'Not saved: the server could not be reached. Check your internet and try again.'),
-    ('no answer', () => Completer<bool>().future, 'No answer came back, so it may or may not have saved. Check the profile before trying again.'),
+    ('no answer', () => Completer<Map<String, dynamic>?>().future, 'No answer came back, so it may or may not have saved. Check the profile before trying again.'),
   ]) {
     for (final open in [true, false]) {
       testWidgets('$name, sheet ${open ? 'open' : 'swiped away'}: the reason is said, nothing looks saved', (t) async {
@@ -179,11 +202,13 @@ void main() {
         expect(find.text(done), findsNothing);
         expect(app.read(businessProfileProvider).valueOrNull?.name, 'Shop A');
         expect((await OfflineContextCache.loadBusinessProfile('A'))?['name'], 'Shop A');
+        // Only with no answer is there anything to find out, and one read does.
+        expect(reads, name == 'no answer' ? ['whole'] : isEmpty);
         if (open) {
           // What was typed is still there, and can be sent again.
           expect(t.widget<EditableText>(field('Business name')).controller.text, 'New name');
           answer = take;
-          await t.tap(sheet);
+          await t.tap(find.text('Save changes'));
           await settle(t);
           expect(find.text(done), findsOneWidget);
           expect(sheet, findsNothing);
@@ -192,6 +217,76 @@ void main() {
       });
     }
   }
+
+  testWidgets('no answer, but it was saved: the one read shows it everywhere', (t) async {
+    await start(t);
+    answer = (id, columns) {
+      server[id]!.addAll(columns);
+      return Completer<Map<String, dynamic>?>().future;
+    };
+    await save(t);
+    await t.pump(const Duration(seconds: 16));
+    await settle(t);
+    expect(find.textContaining('may or may not have saved'), findsOneWidget);
+    expect(app.read(businessProfileProvider).valueOrNull?.name, 'New name');
+    expect(app.read(tenantProfileProvider).valueOrNull?['phone'], '222');
+    expect(reads, ['whole']);
+    await stop(t);
+  });
+
+  for (final saves in [true, false]) {
+    testWidgets('the answer (${saves ? 'saved' : 'refused'}) lands while the sheet slides out: Settings stays, and it is said', (t) async {
+      await start(t);
+      final reply = Completer<void>();
+      answer = (id, columns) async {
+        await reply.future;
+        return saves ? take(id, columns) : null;
+      };
+      await save(t);
+      Navigator.of(t.element(sheet.first)).pop();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
+      expect(sheet, findsWidgets); // still sliding
+      reply.complete();
+      await settle(t);
+      expect(sheet, findsNothing);
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.text(saves ? done : 'Not saved: the server refused it. Only the owner can change this.'), findsOneWidget);
+      await stop(t);
+    });
+  }
+
+  testWidgets('something opened over the sheet stays; the sheet under it goes', (t) async {
+    await start(t);
+    final reply = Completer<void>();
+    answer = (id, columns) async {
+      await reply.future;
+      return take(id, columns);
+    };
+    await save(t);
+    unawaited(showDialog<void>(context: t.element(find.byType(SettingsScreen)), builder: (_) => const Text('over it')));
+    await settle(t);
+    reply.complete();
+    await settle(t);
+    expect(find.text('over it'), findsOneWidget);
+    expect(sheet, findsNothing);
+    await stop(t);
+  });
+
+  testWidgets('two taps before the next frame send once', (t) async {
+    await start(t);
+    answer = (id, columns) async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      return take(id, columns);
+    };
+    await t.enterText(field('Business name'), 'New name');
+    await t.tap(find.text('Save changes'));
+    await t.tap(find.text('Save changes'), warnIfMissed: false);
+    await settle(t);
+    expect(sent, hasLength(1));
+    expect(find.text(done), findsOneWidget);
+    await stop(t);
+  });
 
   testWidgets('swiped away while saving, then saved: said too', (t) async {
     await start(t);

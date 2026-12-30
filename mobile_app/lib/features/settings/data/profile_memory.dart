@@ -67,6 +67,21 @@ class ProfileMemory extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A whole row the server has just sent, for both copies to take in place of
+  /// a read of their own. Only while [handOut] runs.
+  final Map<String, ({Map<String, dynamic> row, int startedAt})> _given = {};
+  ({Map<String, dynamic> row, int startedAt})? given(String? tenantId) => _given[tenantId];
+
+  /// [startedAt]: from [startRead], before the row was asked for.
+  Future<void> handOut(String tenantId, Map<String, dynamic> row, int startedAt, Future<void> Function() take) async {
+    final mine = _given[tenantId] = (row: row, startedAt: startedAt);
+    try {
+      await take().timeout(const Duration(seconds: 5), onTimeout: () {});
+    } finally {
+      if (identical(_given[tenantId], mine)) _given.remove(tenantId);
+    }
+  }
+
   /// [nothing]: New sale is left with no profile for this shop.
   Future<void> readFailed(String? tenantId, ProfileCopy copy, {bool nothing = false}) async {
     final id = tenantId ?? '';

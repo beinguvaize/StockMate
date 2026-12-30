@@ -14,6 +14,10 @@ import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
+/// What New sale and the slip need of the profile.
+const _saleColumns =
+    'currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code';
+
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
 /// Reads the row New sale and the slip use; its own provider so a test can
 /// stand in.
@@ -26,7 +30,7 @@ final saleProfileReaderProvider =
         // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
         // a price that already contained it.
         // address + phone: the slip printed offline is built from this copy.
-        .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
+        .select(_saleColumns)
         .eq('tenant_id', tenantId)
         .maybeSingle()
         .timeout(const Duration(seconds: 8)));
@@ -78,7 +82,8 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   }
 
   final memory = ref.read(profileMemoryProvider);
-  final started = memory.startRead();
+  final given = memory.given(tenantId);
+  final started = given?.startedAt ?? memory.startRead();
   // New sale never waits for the server when this phone has a copy: the read
   // runs behind it, and what the server says takes its place.
   final earlier = ref.state.valueOrNull;
@@ -93,7 +98,10 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   });
   ref.onDispose(slow.cancel);
   try {
-    final read = await ref.read(saleProfileReaderProvider)(tenantId);
+    final read = given == null
+        ? await ref.read(saleProfileReaderProvider)(tenantId)
+        // Only what New sale keeps: this copy is saved on the phone.
+        : {for (final c in _saleColumns.split(', ')) c: given.row[c]};
     slow.cancel();
     if (!current()) return null;
     final row = read == null ? null : memory.withConfirmed(tenantId, read, started);
@@ -112,7 +120,9 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
       memory.noProfile(tenantId);
       return null;
     }
-    final type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    final type = given == null
+        ? await ref.read(registrationTypeReaderProvider)(tenantId)
+        : {'gst_registration_type': ?given.row['gst_registration_type']};
     if (!current()) return null;
     // Again: a save may have been confirmed during that wait.
     final whole = memory.withConfirmed(tenantId, {...row, ...type}, started);
