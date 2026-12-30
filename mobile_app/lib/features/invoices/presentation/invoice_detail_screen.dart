@@ -98,6 +98,28 @@ BillPaymentRoute billPaymentRoute(Map<String, dynamic>? saleRow) {
       : BillPaymentRoute.server;
 }
 
+/// The bill discount for the A4 the phone draws; the invoices table keeps
+/// none. From what this screen already has: this row, the bill read when the
+/// screen opened, else the sales list in memory. Never a read of its own.
+/// Unknown: null, and the A4 prints as it did.
+Future<({double amount, bool gstAfter})?> a4DiscountOf(WidgetRef ref, Invoice invoice) async {
+  if (invoice.discount > 0) return (amount: invoice.discount, gstAfter: invoice.gstAfterDiscount);
+  final saleId = invoice.saleId;
+  if (saleId == null) return null;
+  final listed = !ref.exists(recentSalesProvider)
+      ? null
+      : ref.read(recentSalesProvider).valueOrNull?.where((s) => s.id == saleId && s.discount != null).firstOrNull;
+  if (ref.exists(billFactsProvider(saleId))) {
+    try {
+      final f = await ref.read(billFactsProvider(saleId).future).timeout(const Duration(seconds: 8));
+      if (f != null) return (amount: f.discount, gstAfter: f.gstAfterDiscount);
+    } catch (e) {
+      debugPrint('[print] the bill discount is not known: $e');
+    }
+  }
+  return listed == null ? null : (amount: listed.discount!, gstAfter: listed.gstAfterDiscount);
+}
+
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
   const InvoiceDetailScreen({super.key, required this.invoice});
@@ -301,14 +323,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _share(context, profile)
+                                ? _share(context, profile, a4DiscountOf(ref, invoice))
                                 : _sharePosReceipt(context, profile)),
                     BlRoundButton(_printIcon,
                         label: isInv ? 'Print invoice' : 'Print receipt',
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _print(context, profile)
+                                ? _print(context, profile, a4DiscountOf(ref, invoice))
                                 : _printPosReceipt(context, profile)),
                     // Edit bill / Delete bill, for staff who can edit sales.
                     if (billTarget != null)
@@ -668,7 +690,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _share(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _share(BuildContext context, BusinessProfile? profile,
+      Future<({double amount, bool gstAfter})?> discount) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -694,7 +717,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await _buildPdf(profile, await discount);
       await Printing.sharePdf(
           bytes: bytes,
           filename: 'invoice-${invoice.id.substring(0, 8)}.pdf');
@@ -706,7 +729,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _print(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _print(BuildContext context, BusinessProfile? profile,
+      Future<({double amount, bool gstAfter})?> discount) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -730,7 +754,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await _buildPdf(profile, await discount);
       // GST invoice = A4. Without an explicit format the system dialog
       // defaults to Letter, which crops the right edge of an A4 sheet.
       await Printing.layoutPdf(
@@ -1291,7 +1315,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<Uint8List> _buildPdf(BusinessProfile? biz) async {
+  Future<Uint8List> _buildPdf(BusinessProfile? biz, ({double amount, bool gstAfter})? discount) async {
     // NotoSans for ₹ rupee glyph + general Unicode coverage
     final baseFont = await PdfGoogleFonts.notoSansRegular();
     final boldFont = await PdfGoogleFonts.notoSansBold();
@@ -1312,6 +1336,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final double igst = invoice.igstAmount ?? 0.0;
     final double grandTotal = invoice.grandTotal > 0 ? invoice.grandTotal : subtotal;
     final isIntraState = igst == 0;
+    final discountCells = discount == null
+        ? null
+        : pos_pdf.a4DiscountCells(items, biz?.taxMode,
+            discount: discount.amount, gstAfterDiscount: discount.gstAfter, recordedTotal: grandTotal);
     final terms = biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.';
 
     // Monochrome palette (matches web)
@@ -1536,8 +1564,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
                 // Item rows
-                ...items.asMap().entries.map((e) {
-                  final c = pos_pdf.a4ItemCells(e.key + 1, e.value, biz?.taxMode);
+                ...[
+                  for (final (i, it) in items.indexed) pos_pdf.a4ItemCells(i + 1, it, biz?.taxMode),
+                  ?discountCells,
+                ].map((c) {
                   return pw.TableRow(
                     children: [
                       _td(c[0], center: true),

@@ -389,21 +389,35 @@ final salesHistoryProvider =
 
 /// The bill's sales.fulfillment_status, read from the server when the screen
 /// was handed a row without it (an invoices-table row carries only sale_id).
-/// One column of one row, read-only. Null when it cannot be read (offline, no
+/// Null when it cannot be read (offline, no
 /// such bill): the bill screen then offers a return as before and the server's
 /// RETURN_BEFORE_DISPATCH refusal is the backstop. The reason is logged.
 final billFulfillmentProvider =
-    FutureProvider.autoDispose.family<String?, String>((ref, saleId) async {
+    FutureProvider.autoDispose.family<String?, String>((ref, saleId) async =>
+        (await ref.watch(billFactsProvider(saleId).future))?.fulfillment);
+
+/// What a bill holds that its invoice row does not: whether it was dispatched,
+/// and the discount with the rule its GST was worked out by. One read of one
+/// row when the invoice is opened, shared by the return button and the A4 the
+/// phone draws. Null when it cannot be read; the reason is logged.
+typedef BillFacts = ({String? fulfillment, double discount, bool gstAfterDiscount});
+
+final billFactsProvider =
+    FutureProvider.autoDispose.family<BillFacts?, String>((ref, saleId) async {
   try {
     final row = await supabase
         .from('sales')
-        .select('fulfillment_status')
+        .select('fulfillment_status, discount, gst_after_discount')
         .eq('id', saleId)
         .maybeSingle();
-    return row?['fulfillment_status'] as String?;
+    if (row == null) return null;
+    return (
+      fulfillment: row['fulfillment_status'] as String?,
+      discount: double.tryParse('${row['discount']}') ?? 0,
+      gstAfterDiscount: row['gst_after_discount'] == true,
+    );
   } catch (e) {
-    debugPrint('[billFulfillmentProvider] $saleId: could not read '
-        'fulfillment_status: $e');
+    debugPrint('[billFactsProvider] $saleId: could not read the bill: $e');
     return null;
   }
 });

@@ -90,6 +90,58 @@ void main() {
     });
   });
 
+  group('the A4 discount row', () {
+    double at(List<String> c, int i) => double.parse(c[i]);
+    List<String>? row(List<PdfLineItem> items, String mode, double total, {double off = 10, bool after = false}) =>
+        a4DiscountCells(items, mode, discount: off, gstAfterDiscount: after, recordedTotal: total);
+    final soap = [PdfLineItem(name: 'Soap', qty: 1, price: 100, taxRate: 18)];
+    final sold118 = [PdfLineItem(name: 'Soap', qty: 1, price: 118, taxRate: 18)];
+
+    test('its GST follows the rule the bill was made by', () {
+      List<String> money(List<String>? c) => c!.sublist(5);
+      // 100 - 10, GST on 90.
+      expect(money(row(soap, 'EXCLUSIVE', 106.2, after: true)), ['-10.00', '', '-0.90', '-0.90', '-11.80']);
+      // Older: GST on the full 100, the discount after it.
+      expect(money(row(soap, 'EXCLUSIVE', 108)), ['-10.00', '', '0.00', '0.00', '-10.00']);
+      expect(money(row(sold118, 'INCLUSIVE', 106.2, off: 11.8, after: true)), ['-10.00', '', '-0.90', '-0.90', '-11.80']);
+      expect(money(row(sold118, 'INCLUSIVE', 106.2, off: 11.8)), ['-11.80', '', '0.00', '0.00', '-11.80']);
+      expect(money(row(soap, 'NONE', 90)), ['-10.00', '', '0.00', '0.00', '-10.00']);
+    });
+
+    test('no discount, no row', () {
+      expect(row(soap, 'EXCLUSIVE', 118, off: 0), isNull);
+      expect(row(const [], 'EXCLUSIVE', 118), isNull);
+    });
+
+    test('a delivery fee in the total stays out of it', () {
+      expect(row(soap, 'NONE', 130)!.last, '-10.00');
+    });
+
+    test('lines + discount = TOTAL to the paisa, in every mode and rule', () {
+      for (final items in [mixed, soap, [
+        PdfLineItem(name: 'A', qty: 3, price: 33.33, taxRate: 5),
+        PdfLineItem(name: 'B', qty: 0.125, price: 77.77, taxRate: 12),
+        PdfLineItem(name: 'C', qty: 7, price: 9.99, taxRate: 0.25),
+      ]]) {
+        for (final mode in ['EXCLUSIVE', 'INCLUSIVE', 'NONE']) {
+          for (final off in [0.01, 5.0, 17.35]) {
+            for (final after in [false, true]) {
+              final lines = items.fold(0.0, (s, it) => s + it.lineTotal);
+              final full = items.fold(0.0, (s, it) => s + it.taxAmount);
+              final onRest = items.fold(0.0, (s, it) => s + it.taxAmount * (lines - off) / lines);
+              final total = double.parse((lines - off + (mode == 'EXCLUSIVE' ? (after ? onRest : full) : 0)).toStringAsFixed(2));
+              final d = row(items, mode, total, off: off, after: after)!;
+              final sum = items.fold(0.0, (s, it) => s + at(a4ItemCells(1, it, mode), 9)) + at(d, 9);
+              expect(sum, closeTo(total, 0.0001), reason: '$mode off $off after $after');
+              expect(at(d, 5) + at(d, 7) + at(d, 8), closeTo(at(d, 9), 0.0001));
+              expect(d.join(' '), isNot(contains('-0.00')));
+            }
+          }
+        }
+      }
+    });
+  });
+
   group('bill_settings', () {
     test('nothing saved: every part shows, 80 mm, the words used until now', () {
       for (final raw in [null, <String, dynamic>{}]) {

@@ -304,6 +304,27 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
   ];
 }
 
+/// The bill discount as a row of the A4 items table, in [a4ItemCells]' columns,
+/// so the lines and this row add up to TOTAL. Null when nothing was taken off.
+///
+/// Its GST is what the discount took off the lines' GST: a share on a bill made
+/// by the GST-after-discount rule, none on an older one. The rule is found as
+/// the slip finds it ([ReceiptTotals.compute]). A delivery fee in the total is
+/// not part of it. Print only: [recordedTotal] is never changed.
+List<String>? a4DiscountCells(List<PdfLineItem> items, String? taxMode,
+    {required double discount, required bool gstAfterDiscount, required double recordedTotal}) {
+  if (discount < 0.005 || items.isEmpty) return null;
+  final t = ReceiptTotals.compute(items,
+      taxMode: taxMode, recordedTotal: recordedTotal, discount: discount, gstAfterDiscount: gstAfterDiscount);
+  double column(int c) => items.fold(0.0, (s, it) => s + double.parse(a4ItemCells(1, it, taxMode)[c]));
+  final tax = roundPaisa(t.tax - column(7) - column(8));
+  // The lines' own rounding (a paisa or two) goes in here, so the sum is exact.
+  final amount = roundPaisa(t.total - t.adjustment - column(9));
+  final cgst = (tax * 50).round() / 100;
+  String cell(double v) => fmtReceiptAmount(v.abs() < 0.005 ? 0 : v);
+  return ['', 'Discount', '', '', '', cell(amount - tax), '', cell(cgst), cell(tax - cgst), cell(amount)];
+}
+
 /// The number on the slip and in its barcode: the invoice number, or the last
 /// part of a sale's id, as the web receipt prints it.
 String receiptNumber(Invoice invoice) {
