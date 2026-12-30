@@ -6,6 +6,7 @@
 // identical fallback slip instead of each hand-rolling their own.
 import 'dart:typed_data';
 
+import 'package:mobile_app/core/print/bill_settings.dart';
 import 'package:mobile_app/core/utils/order_discount.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -30,6 +31,10 @@ class PdfLineItem {
   });
   double get lineTotal => qty * price;
   double get taxAmount => lineTotal * taxRate / 100;
+
+  /// The quantity as it prints on the slip, and with its unit on the A4.
+  String get qtyText => formatPrintQty(qty);
+  String get qtyWithUnit => '$qtyText $unit'.trim();
 }
 
 List<PdfLineItem> parsePdfItems(Invoice invoice) {
@@ -126,7 +131,11 @@ class ReceiptTotals {
   final double discount;
   final double adjustment;
   final double total;
-  const ReceiptTotals(this.subtotal, this.tax, this.discount, this.adjustment, this.total);
+
+  /// [tax] by GST rate, lowest rate first; the parts add up to [tax].
+  final List<({double rate, double tax})> byRate;
+  const ReceiptTotals(this.subtotal, this.tax, this.discount, this.adjustment, this.total,
+      {this.byRate = const []});
 
   static double _r2(double v) => (v * 100).round() / 100;
 
@@ -139,6 +148,12 @@ class ReceiptTotals {
   }) {
     final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
     double sub = 0, tax = 0;
+    final rateTax = <double, double>{};
+    void addTax(double rate, double t) {
+      tax += t;
+      if (rate > 0) rateTax[rate] = (rateTax[rate] ?? 0) + t;
+    }
+
     for (final it in items) {
       final line = it.lineTotal;
       if (mode == 'NONE') {
@@ -146,10 +161,10 @@ class ReceiptTotals {
       } else if (mode == 'INCLUSIVE') {
         final taxable = line / (1 + it.taxRate / 100);
         sub += taxable;
-        tax += line - taxable;
+        addTax(it.taxRate, line - taxable);
       } else {
         sub += line;
-        tax += line * it.taxRate / 100;
+        addTax(it.taxRate, line * it.taxRate / 100);
       }
     }
     sub = _r2(sub);
@@ -174,32 +189,141 @@ class ReceiptTotals {
       tax = inside;
       sub = _r2(lines - inside);
     }
+    // A bill discount is shared over the lines by value, so it takes the same
+    // part off every rate's tax.
+    final byRate = splitByWeight(tax, rateTax);
     final expected = _r2(sub + tax - disc);
-    if (recordedTotal <= 0) return ReceiptTotals(sub, tax, disc, 0, expected);
+    if (recordedTotal <= 0) return ReceiptTotals(sub, tax, disc, 0, expected, byRate: byRate);
     final total = _r2(recordedTotal);
     final gap = _r2(total - expected);
-    return ReceiptTotals(sub, tax, disc, gap.abs() <= 0.01 ? 0 : gap, total);
+    return ReceiptTotals(sub, tax, disc, gap.abs() <= 0.01 ? 0 : gap, total, byRate: byRate);
   }
 }
 
-/// The rows between the item list and the Total: [label, value] pairs.
-/// Subtotal + tax - Discount + Adjustment = Total, always.
-List<List<String>> receiptSummaryRows(ReceiptTotals t) {
-  final rows = <List<String>>[
-    ['Subtotal', 'Rs.${fmtReceiptAmount(t.subtotal)}'],
+/// [amount] shared out by each rate's weight, to the paisa, lowest rate first.
+/// The last rate takes the rounding, so the parts add up to [amount].
+List<({double rate, double tax})> splitByWeight(double amount, Map<double, double> weights) {
+  final rates = weights.keys.where((r) => weights[r]! > 0).toList()..sort();
+  final whole = rates.fold(0.0, (s, r) => s + weights[r]!);
+  if (whole <= 0) return const [];
+  var left = amount;
+  return [
+    for (final r in rates)
+      () {
+        final part = r == rates.last ? roundPaisa(left) : roundPaisa(amount * weights[r]! / whole);
+        left -= part;
+        return (rate: r, tax: part);
+      }(),
   ];
-  if (t.tax > 0 && t.subtotal > 0) {
-    final pct = (t.tax / t.subtotal * 50).toStringAsFixed(1);
-    // SGST is the remainder, so the two halves always add to the tax.
-    final cgst = (t.tax * 50).round() / 100;
-    rows.add(['CGST ($pct%)', 'Rs.${fmtReceiptAmount(cgst)}']);
-    rows.add(['SGST ($pct%)', 'Rs.${fmtReceiptAmount(t.tax - cgst)}']);
+}
+
+/// '9' for 9.0, '2.5' for 2.5, '0.125' for 0.125.
+String fmtRate(double v) =>
+    v.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+
+/// The rows between the item list and the Total: [label, value] pairs.
+/// Subtotal + tax - Discount + Adjustment = Total, always: a row the shop
+/// switched off is folded into the Subtotal, as on the web receipt.
+List<List<String>> receiptSummaryRows(ReceiptTotals t, {BillSettings settings = const BillSettings()}) {
+  final showTax = settings.on('show_tax_breakdown');
+  final showDiscount = settings.on('show_discount');
+  final sub = t.subtotal + (showTax ? 0 : t.tax) - (showDiscount ? 0 : t.discount);
+  final rows = <List<String>>[
+    [settings.label('subtotal', 'Subtotal'), 'Rs.${fmtReceiptAmount(sub)}'],
+  ];
+  // One pair per rate. A single percentage over a bill with mixed rates was a
+  // rate that does not exist ("CGST (1.9%)").
+  if (showTax && t.tax > 0) {
+    for (final r in t.byRate) {
+      // SGST is the remainder, so the two halves always add to the tax.
+      final cgst = (r.tax * 50).round() / 100;
+      final pct = fmtRate(r.rate / 2);
+      rows.add(['CGST ($pct%)', 'Rs.${fmtReceiptAmount(cgst)}']);
+      rows.add(['SGST ($pct%)', 'Rs.${fmtReceiptAmount(r.tax - cgst)}']);
+    }
   }
-  if (t.discount > 0.001) rows.add(['Discount', '-Rs.${fmtReceiptAmount(t.discount)}']);
+  if (showDiscount && t.discount > 0.001) rows.add(['Discount', '-Rs.${fmtReceiptAmount(t.discount)}']);
   if (t.adjustment.abs() > 0.001) {
     rows.add(['Adjustment', '${t.adjustment < 0 ? '-' : ''}Rs.${fmtReceiptAmount(t.adjustment.abs())}']);
   }
   return rows;
+}
+
+/// One row per GST rate for the A4 tax summary. The invoice's own taxable,
+/// CGST and SGST are shared over the rates, so the rows add up to them.
+List<({double rate, double taxable, double cgst, double sgst})> taxSummaryByRate(
+  List<PdfLineItem> items, {
+  required double taxable,
+  required double cgst,
+  required double sgst,
+  String? taxMode,
+}) {
+  final inclusive = (taxMode ?? '').toUpperCase() == 'INCLUSIVE';
+  final base = <double, double>{};
+  final tax = <double, double>{};
+  for (final it in items) {
+    final net = inclusive ? it.lineTotal / (1 + it.taxRate / 100) : it.lineTotal;
+    base[it.taxRate] = (base[it.taxRate] ?? 0) + net;
+    tax[it.taxRate] = (tax[it.taxRate] ?? 0) + net * it.taxRate / 100;
+  }
+  double of(List<({double rate, double tax})> parts, double rate) =>
+      parts.where((p) => p.rate == rate).fold(0.0, (s, p) => s + p.tax);
+  final c = splitByWeight(cgst, tax), s = splitByWeight(sgst, tax);
+  return [
+    for (final b in splitByWeight(taxable, base))
+      (rate: b.rate, taxable: b.tax, cgst: of(c, b.rate), sgst: of(s, b.rate)),
+  ];
+}
+
+/// The number on the slip and in its barcode: the invoice number, or the last
+/// part of a sale's id, as the web receipt prints it.
+String receiptNumber(Invoice invoice) {
+  final n = invoice.invoiceNumber?.trim() ?? '';
+  return n.isNotEmpty ? n : invoice.id.split('-').last;
+}
+
+/// The slip's title. The shop's own when it typed one; otherwise the words
+/// this slip has always used.
+String receiptTitle(Invoice invoice, BusinessProfile? biz) =>
+    biz?.billSettings.billTitle ??
+    ((biz?.invoiceTerms?.toLowerCase().contains('estimate') == true)
+        ? 'ESTIMATE'
+        : invoice.isSaleSource ? 'SALE RECEIPT' : 'TAX INVOICE');
+
+/// Shop lines under the name: address, phone, GSTIN, each by its switch.
+List<String> receiptShopLines(BusinessProfile? biz) {
+  if (biz == null) return const [];
+  final s = biz.billSettings;
+  bool has(String? v) => v != null && v.trim().isNotEmpty;
+  return [
+    if (s.on('show_address') && has(biz.address)) biz.address!,
+    if (s.on('show_phone') && has(biz.phone)) '${s.label('phone', 'Ph:')} ${biz.phone}',
+    if (s.on('show_gstin') && has(biz.gstNo)) '${s.label('gstin', 'GSTIN:')} ${biz.gstNo}',
+  ];
+}
+
+/// Customer lines: [prefix, value] pairs. A walk-in prints none.
+List<List<String>> receiptCustomerLines(Invoice invoice, BillSettings s) {
+  bool has(String? v) => v != null && v.trim().isNotEmpty;
+  final name = invoice.displayClientName;
+  final named = name.isNotEmpty && name != 'Walk-in Customer' && name != 'Unknown';
+  return [
+    if (s.on('show_customer_name') && named) [s.label('billTo', 'Bill To:'), name],
+    if (s.on('show_customer_phone') && has(invoice.clientPhone)) [s.label('phone', 'Ph:'), invoice.clientPhone!],
+    if (s.on('show_customer_gstin') && has(invoice.clientGstin)) [s.label('gstin', 'GSTIN:'), invoice.clientGstin!],
+  ];
+}
+
+/// The first two lines of the shop's terms, as the web receipt prints them:
+/// "payment due" sentences are dropped once nothing is owed.
+String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
+  final terms = printableText(biz?.invoiceTerms) ?? '';
+  if (terms.trim().isEmpty || !biz!.billSettings.on('show_terms')) return null;
+  final raw = terms.split('\n').take(2).join('\n');
+  if (!owesNothing) return raw;
+  final kept = raw.split('.').map((x) => x.trim()).where((x) =>
+      x.isNotEmpty && !RegExp(r'payment\s+due', caseSensitive: false).hasMatch(x));
+  return kept.isEmpty ? null : '${kept.join('. ')}.';
 }
 
 /// Bill amount, paid, and (only when something is really owed) still due.
@@ -213,7 +337,7 @@ List<List<String>> receiptMoneyRows(double total, double paid) {
   ];
 }
 
-/// Builds an 80mm thermal-style receipt PDF straight from an [Invoice] +
+/// Builds a 58 or 80mm thermal-style receipt PDF straight from an [Invoice] +
 /// [BusinessProfile] — no network, no WebView, always succeeds.
 /// [clientOutstanding] is the client's balance AFTER this sale (negative = an
 /// advance). Pass null for walk-ins — the account lines are then skipped.
@@ -230,9 +354,9 @@ Future<Uint8List> buildPosReceiptPdf(
 }) async {
   final pdf   = pw.Document();
   final items = parsePdfItems(invoice);
-  final invoiceNo = invoice.displayNumber;
-  final custName  = invoice.displayClientName;
-  final dateStr   = [
+  final invoiceNo = receiptNumber(invoice);
+  final settings  = biz?.billSettings ?? const BillSettings();
+  final dateStr   = !settings.on('show_date') ? '' : [
     fmtReceiptDate(invoice.invoiceDate),
     fmtReceiptTime(invoice.createdAt),
   ].where((x) => x.isNotEmpty).join(' · ');
@@ -249,12 +373,26 @@ Future<Uint8List> buildPosReceiptPdf(
   final double balance    = (grandTotal - paidAmount).clamp(0, double.infinity).toDouble();
 
   // ── Money summary (mirrors web POSReceipt) ──────────────────────────────
-  final bool   showAccount = clientOutstanding != null;
+  final bool   showAccount = clientOutstanding != null && settings.on('show_party_balance');
   final double totalOut    = clientOutstanding ?? 0;
   final double olderDue    = totalOut - balance;          // unpaid earlier bills
   final double received    = amountReceived ?? 0;
   final bool   showReceived = amountReceived != null && received > paidAmount + 0.01;
   final double excess      = showReceived ? received - grandTotal : 0;
+
+  // A voided bill owes nothing: no money block, no pay line, no QR.
+  final payStatus = invoice.paymentStatus.toUpperCase();
+  final bool isVoid = const {'VOIDED', 'FAILED', 'CANCELLED'}.contains(payStatus);
+  final bool isPaid = payStatus == 'PAID' || balance <= 0.001;
+  final upiId = biz?.upiId?.trim() ?? '';
+  final showUpi = settings.on('show_upi') && upiId.isNotEmpty;
+  final upiUri = 'upi://pay?pa=$upiId&pn=${Uri.encodeComponent(biz?.name ?? 'Merchant')}'
+      '&am=${balance.toStringAsFixed(2)}&cu=INR&tn=${Uri.encodeComponent('Sale $invoiceNo (Bal Due)')}';
+  // CODE128 takes plain characters only; anything else prints no barcode.
+  final showBarcode = settings.on('show_barcode') &&
+      RegExp(r'^[\x20-\x7E]+$').hasMatch(invoiceNo);
+  final terms = receiptTerms(biz, owesNothing: balance <= 0.001 && totalOut <= 0.001);
+  final perLineGst = !noGst && (taxMode ?? '').toUpperCase() != 'NONE';
 
   const ink    = PdfColors.black;
   const subtle = PdfColor.fromInt(0xFF555555);
@@ -277,35 +415,26 @@ Future<Uint8List> buildPosReceiptPdf(
         ),
       );
 
-  final docLabel = (biz?.invoiceTerms?.toLowerCase().contains('estimate') == true)
-      ? 'ESTIMATE'
-      : invoice.isSaleSource ? 'SALE RECEIPT' : 'TAX INVOICE';
+  final docLabel = receiptTitle(invoice, biz);
 
   pdf.addPage(
     pw.Page(
-      pageFormat: PdfPageFormat.roll80.copyWith(
+      pageFormat: (settings.narrow ? PdfPageFormat.roll57 : PdfPageFormat.roll80).copyWith(
         marginLeft: 8, marginRight: 8, marginTop: 12, marginBottom: 16,
       ),
       build: (ctx) => pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         children: [
-          pw.Center(child: pw.Text(
-            (biz?.name ?? 'YOUR BUSINESS').toUpperCase(),
-            textAlign: pw.TextAlign.center,
-            style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: ink),
-          )),
-          if (biz?.address?.isNotEmpty == true) ...[
-            pw.SizedBox(height: 2),
-            pw.Center(child: pw.Text(biz!.address!,
-                textAlign: pw.TextAlign.center,
-                style: pw.TextStyle(fontSize: 8, color: subtle))),
-          ],
-          if (biz?.phone?.isNotEmpty == true)
-            pw.Center(child: pw.Text('(${biz!.phone!})',
-                style: pw.TextStyle(fontSize: 8, color: subtle))),
-          if (biz?.gstNo?.isNotEmpty == true) ...[
+          if (settings.on('show_business_name'))
+            pw.Center(child: pw.Text(
+              (biz?.name ?? 'YOUR BUSINESS').toUpperCase(),
+              textAlign: pw.TextAlign.center,
+              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: ink),
+            )),
+          for (final l in receiptShopLines(biz)) ...[
             pw.SizedBox(height: 1),
-            pw.Center(child: pw.Text('GSTIN: ${biz!.gstNo!}',
+            pw.Center(child: pw.Text(l,
+                textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(fontSize: 8, color: subtle))),
           ],
 
@@ -317,20 +446,22 @@ Future<Uint8List> buildPosReceiptPdf(
 
           dashedLine(),
 
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          // Wraps on to two lines when the number and date do not fit one.
+          pw.Wrap(
+            alignment: pw.WrapAlignment.spaceBetween,
+            spacing: 6,
             children: [
-              pw.Text('Receipt #: $invoiceNo',
+              pw.Text(settings.on('show_bill_no') ? 'Receipt #: $invoiceNo' : '',
                   style: pw.TextStyle(fontSize: 8, color: subtle)),
               pw.Text(dateStr, style: pw.TextStyle(fontSize: 8, color: subtle)),
             ],
           ),
-          if (custName.isNotEmpty && custName != 'Walk-in Customer' && custName != 'Unknown') ...[
+          for (final c in receiptCustomerLines(invoice, settings)) ...[
             pw.SizedBox(height: 2),
             pw.Row(children: [
-              pw.Text('Bill To: ', style: pw.TextStyle(fontSize: 8, color: subtle)),
-              pw.Text(custName,
-                  style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink)),
+              pw.Text('${c[0]} ', style: pw.TextStyle(fontSize: 8, color: subtle)),
+              pw.Expanded(child: pw.Text(c[1],
+                  style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink))),
             ]),
           ],
 
@@ -342,7 +473,7 @@ Future<Uint8List> buildPosReceiptPdf(
             pw.SizedBox(width: 22, child: pw.Text('Qty',
                 textAlign: pw.TextAlign.right,
                 style: pw.TextStyle(fontSize: 8, color: subtle))),
-            pw.SizedBox(width: 46, child: pw.Text('Price',
+            pw.SizedBox(width: 40, child: pw.Text('Price',
                 textAlign: pw.TextAlign.right,
                 style: pw.TextStyle(fontSize: 8, color: subtle))),
             pw.SizedBox(width: 46, child: pw.Text('Amount',
@@ -351,51 +482,51 @@ Future<Uint8List> buildPosReceiptPdf(
           ]),
           dashedLine(),
 
+          // The name has its own line, so a long one is not squeezed beside
+          // the figures on a 58 mm roll.
           ...items.map((it) => pw.Padding(
             padding: const pw.EdgeInsets.symmetric(vertical: 2),
-            child: pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
               children: [
-                pw.Expanded(child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(it.name,
-                        style: pw.TextStyle(fontSize: 8, color: ink)),
-                    // Name the unit when it is not plain pieces. The quantity
-                    // column prints a bare number, so a packet sale read as
-                    // "2" with nothing saying two of what — and 2 packets and
-                    // 2 pieces are different purchases at the same price.
-                    if (it.unit.isNotEmpty && it.unit.toUpperCase() != 'PCS')
-                      pw.Text('per ${it.unit}',
-                          style: pw.TextStyle(fontSize: 7, color: subtle)),
-                    if (it.taxRate > 0)
-                      pw.Text('GST ${it.taxRate.toStringAsFixed(0)}%',
-                          style: pw.TextStyle(fontSize: 7, color: subtle)),
-                  ],
-                )),
-                pw.SizedBox(width: 22, child: pw.Text(formatQty(it.qty, it.unit),
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(fontSize: 8, color: ink))),
-                pw.SizedBox(width: 46, child: pw.Text(fmtReceiptAmount(it.price),
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(fontSize: 8, color: subtle))),
-                pw.SizedBox(width: 46, child: pw.Text(fmtReceiptAmount(it.lineTotal),
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(fontSize: 8, color: ink))),
+                pw.Text(it.name, style: pw.TextStyle(fontSize: 8, color: ink)),
+                pw.Row(children: [
+                  // Name the unit when it is not plain pieces. The quantity
+                  // column prints a bare number, so a packet sale read as
+                  // "2" with nothing saying two of what — and 2 packets and
+                  // 2 pieces are different purchases at the same price.
+                  pw.Expanded(child: pw.Text(
+                      [
+                        if (perLineGst && it.taxRate > 0) 'GST ${fmtRate(it.taxRate)}%',
+                        if (it.unit.isNotEmpty && it.unit.toUpperCase() != 'PCS') 'per ${it.unit}',
+                      ].join(' · '),
+                      style: pw.TextStyle(fontSize: 7, color: subtle))),
+                  // A long quantity shrinks to its column, never wraps.
+                  pw.SizedBox(width: 22, height: 10, child: pw.FittedBox(
+                      fit: pw.BoxFit.scaleDown,
+                      alignment: pw.Alignment.centerRight,
+                      child: pw.Text(it.qtyText, style: pw.TextStyle(fontSize: 8, color: ink)))),
+                  pw.SizedBox(width: 40, child: pw.Text(fmtReceiptAmount(it.price),
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(fontSize: 8, color: subtle))),
+                  pw.SizedBox(width: 46, child: pw.Text(fmtReceiptAmount(it.lineTotal),
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(fontSize: 8, color: ink))),
+                ]),
               ],
             ),
           )),
 
           dashedLine(),
 
-          for (final r in receiptSummaryRows(totals)) amtRow(r[0], r[1]),
+          for (final r in receiptSummaryRows(totals, settings: settings)) amtRow(r[0], r[1]),
 
           solidLine(),
 
           pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
-              pw.Text('Total',
+              pw.Text(settings.label('total', 'Total'),
                   style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: ink)),
               pw.Text('Rs.${fmtReceiptAmount(grandTotal)}',
                   style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: ink)),
@@ -406,18 +537,18 @@ Future<Uint8List> buildPosReceiptPdf(
 
           // Money summary — same wording and order as the web slip, so the
           // offline fallback tells the customer the same story.
-          for (final r in receiptMoneyRows(grandTotal, paidAmount))
+          if (!isVoid) for (final r in receiptMoneyRows(grandTotal, paidAmount))
             amtRow(r[0], r[1], isBold: r[0].startsWith('Still due')),
 
-          if (showReceived) ...[
+          if (!isVoid && showReceived) ...[
             dashedLine(),
             amtRow('Cash received', 'Rs.${fmtReceiptAmount(received)}'),
             if (excess > 0.01)
-              amtRow(showAccount ? 'Extra received' : 'Change returned',
+              amtRow(showAccount ? 'Paid over this bill' : 'Change returned',
                   'Rs.${fmtReceiptAmount(excess)}'),
           ],
 
-          if (showAccount) ...[
+          if (!isVoid && showAccount) ...[
             dashedLine(),
             if (olderDue > 0.001)
               amtRow('Older bills still due', 'Rs.${fmtReceiptAmount(olderDue)}'),
@@ -438,17 +569,51 @@ Future<Uint8List> buildPosReceiptPdf(
             dashedLine(),
           ],
 
+          if (settings.on('show_payment_status'))
+            pw.Center(child: pw.Text(
+                isVoid ? '*** VOIDED ***' : isPaid ? '*** PAID ***' : '*** PAYMENT DUE ***',
+                style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 1))),
+
+          if (showBarcode) ...[
+            pw.SizedBox(height: 6),
+            pw.Center(child: pw.BarcodeWidget(
+              barcode: pw.Barcode.code128(),
+              data: invoiceNo,
+              width: settings.narrow ? 110 : 150,
+              height: 32,
+              textStyle: const pw.TextStyle(fontSize: 7),
+            )),
+          ],
+
           pw.SizedBox(height: 4),
 
-          pw.Center(child: pw.Text(
-            biz?.footerMessage ?? 'Thank you for shopping with us!',
-            textAlign: pw.TextAlign.center,
-            style: pw.TextStyle(fontSize: 8, color: subtle),
-          )),
-          if (biz?.upiId?.isNotEmpty == true) ...[
-            pw.SizedBox(height: 3),
-            pw.Center(child: pw.Text('UPI: ${biz!.upiId!}',
+          // Set only for a bill still waiting on this phone: always printed.
+          if (biz?.footerMessage?.isNotEmpty == true)
+            pw.Center(child: pw.Text(biz!.footerMessage!,
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(fontSize: 8, color: subtle))),
+          if (settings.on('show_footer'))
+            pw.Center(child: pw.Text(settings.footerMessage,
+                textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink))),
+          if (showUpi) ...[
+            pw.SizedBox(height: 3),
+            pw.Center(child: pw.Text('${settings.label('upi', 'UPI:')} $upiId',
+                style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink))),
+            if (!isVoid && !isPaid) ...[
+              pw.SizedBox(height: 4),
+              pw.Center(child: pw.BarcodeWidget(
+                  barcode: pw.Barcode.qrCode(), data: upiUri, width: 72, height: 72)),
+              pw.SizedBox(height: 2),
+              pw.Center(child: pw.Text('Scan to pay Rs.${fmtReceiptAmount(balance)}',
+                  style: pw.TextStyle(fontSize: 8, color: subtle))),
+            ],
+          ],
+          if (terms != null) ...[
+            pw.SizedBox(height: 3),
+            pw.Center(child: pw.Text(terms,
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(fontSize: 7, color: subtle))),
           ],
 
           pw.SizedBox(height: 8),
