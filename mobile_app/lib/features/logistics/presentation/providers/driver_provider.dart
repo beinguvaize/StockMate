@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,7 +14,37 @@ import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
+/// Reads the row New sale and the slip use; its own provider so a test can
+/// stand in.
+final saleProfileReaderProvider =
+    Provider<Future<Map<String, dynamic>?> Function(String tenantId)>((_) => (tenantId) => supabase
+        .from('business_profile')
+        // tax_mode + bill_settings are required by the checkout sheet so it
+        // can back tax out of the price on INCLUSIVE tenants. They were
+        // missing from this select, so _taxMode always fell back to
+        // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
+        // a price that already contained it.
+        // address + phone: the slip printed offline is built from this copy.
+        .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 8)));
+
+/// The current shop's profile. The value carries its `tenant_id` and is never
+/// another shop's: a provider keeps its previous value while it loads and after
+/// it fails, and New sale takes the GST mode from that value.
 final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
+  void dropOther(String? tenantId) {
+    final held = ref.state.valueOrNull;
+    if (held == null || held['tenant_id'] == tenantId) return;
+    ref.state = const AsyncData(null);
+    ref.state = const AsyncLoading();
+  }
+
+  // Before anything can read it, when the shop is already known.
+  final now = ref.read(tenantContextProvider);
+  if (!now.isLoading) dropOther(now.valueOrNull?.tenantId);
+
   // The shop comes from the verified tenant context (public.users). It used
   // to be read from user_metadata only, which most accounts do not carry: for
   // them the profile came back null, so checkout lost the shop's tax mode
@@ -21,35 +53,36 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   final ctx = await ref.watch(tenantContextProvider.future);
   final tenantId = ctx?.tenantId ??
       (supabase.auth.currentSession?.user.userMetadata?['tenant_id'] as String?);
+  dropOther(tenantId);
   if (tenantId == null) return null;
 
+  final memory = ref.read(profileMemoryProvider);
+  final started = memory.startRead();
+  // A slow read is not left unsaid either: until it lands New sale has no
+  // profile to go by.
+  final slow = Timer(const Duration(seconds: 3), () {
+    if (ref.state.valueOrNull == null) memory.noProfile(tenantId);
+  });
+  ref.onDispose(slow.cancel);
   Map<String, dynamic>? res;
   try {
-    res = await supabase
-      .from('business_profile')
-      // tax_mode + bill_settings are required by the checkout sheet so it
-      // can back tax out of the price on INCLUSIVE tenants. They were
-      // missing from this select, so _taxMode always fell back to
-      // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
-      // a price that already contained it.
-      // address + phone: the slip printed offline is built from this copy.
-      .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
-      .eq('tenant_id', tenantId)
-      .maybeSingle()
-      .timeout(const Duration(seconds: 8));
-    ref.read(profileMemoryProvider).saleMissed = false;
+    res = await ref.read(saleProfileReaderProvider)(tenantId);
+    slow.cancel();
+    memory.readOk(tenantId, ProfileCopy.sale, started);
     if (res != null) {
       res = {...res, ...await _registrationType(tenantId)};
       await OfflineContextCache.saveBusinessProfile(tenantId, res);
     }
   } catch (e) {
+    slow.cancel();
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
     // an INCLUSIVE shop's offline checkout added tax on top of the price.
     final cached = await OfflineContextCache.loadBusinessProfile(tenantId);
-    ref.read(profileMemoryProvider).saleMissed = true;
+    unawaited(memory.readFailed(tenantId, ProfileCopy.sale,
+        nothing: cached == null && ref.state.valueOrNull == null));
     if (cached == null) rethrow;
     debugPrint('[tenantProfileProvider] offline, using cached profile: $e');
-    return {...cached, 'businessName': cached['name']};
+    return {...cached, 'tenant_id': tenantId, 'businessName': cached['name']};
   }
   if (res == null) return null;
   // Mirror `name` into `businessName` so existing call sites that read
@@ -57,6 +90,7 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   // is `name`; older code still reads `businessName`.
   return {
     ...res,
+    'tenant_id': tenantId,
     'businessName': res['name'],
   };
 });

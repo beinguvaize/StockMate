@@ -55,39 +55,83 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
   // Saves and re-reads on their way. The screen cannot be left before they
   // settle: the re-read may bring another GST mode, and it must not arrive
   // while a checkout is open, which would show one total and save another.
-  // Each step has its own time limit, so this always ends.
+  // Never held longer than [_holdLimit] in all, however many are waiting.
   int _waiting = 0;
+  static const _holdLimit = Duration(seconds: 30);
+  Timer? _hold;
+  bool _heldLongEnough = false;
+
+  // How the saves ended, when not well. Kept on the screen until the owner
+  // closes it, so no later message can take its place.
+  final Set<String> _notes = {};
+  bool _sayingWait = false;
+
+  late String? _shop = ref.read(tenantContextProvider).valueOrNull?.tenantId;
   late final _store = widget.store ?? BillSettingsStore.server();
+
+  void _begin() {
+    if (_waiting++ > 0) return;
+    _heldLongEnough = false;
+    _hold = Timer(_holdLimit, () {
+      if (mounted) setState(() => _heldLongEnough = true);
+    });
+  }
+
+  void _end() {
+    if (--_waiting == 0) _hold?.cancel();
+  }
 
   @override
   void initState() {
     super.initState();
     // The last read failed: read again now that the screen is opened.
-    if (ref.read(profileMemoryProvider).missed) {
+    if (ref.read(profileMemoryProvider).missed(_shop)) {
       _modeBusy = 'Checking…';
-      _waiting = 1;
+      _begin();
+      final shop = _shop;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         await refreshProfiles(ProviderScope.containerOf(context, listen: false));
-        if (!mounted) return;
+        if (!mounted || shop != _shop) return;
         setState(() {
-          _waiting--;
+          _end();
           _modeBusy = null;
         });
       });
     }
   }
 
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
+
+  /// Another shop signed in under this open screen: nothing of the last one
+  /// may stay on it.
+  void _shopChanged(String? tenantId) {
+    if (tenantId == _shop) return;
+    _hold?.cancel();
+    setState(() {
+      _shop = tenantId;
+      _local.clear();
+      _notes.clear();
+      _modeBusy = null;
+      _waiting = 0;
+    });
+  }
+
   Future<void> _set(String column, dynamic value) async {
-    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    final tenantId = _shop;
     if (tenantId == null) return;
     final isMode = column == 'tax_mode';
     // Taken before the first wait: the answer may come after this screen is
     // gone, and what New sale reads must be refreshed all the same.
     final container = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.of(context);
+    bool here() => mounted && _shop == tenantId;
     setState(() {
-      _waiting++;
+      _begin();
       isMode ? _modeBusy = 'Saving…' : _local[column] = value;
     });
     try {
@@ -105,32 +149,72 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
           .read(profileMemoryProvider)
           .confirm(tenantId, confirmed)
           .timeout(const Duration(seconds: 3), onTimeout: () {});
-      if (isMode && mounted) setState(() => _local[column] = value);
+      if (isMode && here()) setState(() => _local[column] = value);
     } catch (e) {
       debugPrint('[settings] template save failed: $e');
-      if (mounted) setState(() => _local.remove(column));
-      if (messenger.mounted) {
+      if (isMode && e is MayHaveSaved) container.read(profileMemoryProvider).unsure(tenantId);
+      final said = switch (e) {
+        StateError(:final message) => message,
+        TimeoutException(:final message?) => message,
+        _ => MayHaveSaved().message!,
+      };
+      if (here()) {
+        setState(() {
+          _local.remove(column);
+          _notes.add(said);
+        });
+      } else if (!mounted && messenger.mounted) {
         messenger.showSnackBar(SnackBar(
-          content: Text(
-              // The store's own words say what happened; anything else may have
-              // reached the server before it failed.
-              switch (e) {
-                StateError(:final message) => message,
-                TimeoutException(:final message?) => message,
-                _ => 'May not have saved. Check the switch before trying again. ($e)',
-              }),
+          content: Text(said),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
         ));
       }
     }
     await refreshProfiles(container);
-    if (!mounted) return;
+    if (!here()) return;
     setState(() {
-      _waiting--;
+      _end();
       if (isMode) _modeBusy = null;
     });
   }
+
+  void _sayWait() {
+    if (_sayingWait) return;
+    _sayingWait = true;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(
+          content: Text('Still saving. One moment.'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ))
+        .closed
+        .then((_) => _sayingWait = false);
+  }
+
+  Widget _notesBox() => Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.fromLTRB(14, 4, 2, 4),
+        decoration: BoxDecoration(
+            color: const Color(0xFFFFF1C9),
+            borderRadius: BorderRadius.circular(14)),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Text(_notes.join('\n'),
+                    style: Bl.inter(13, w: FontWeight.w500, c: Bl.ink, h: 1.4)),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Close message',
+              icon: const Icon(Icons.close, size: 18, color: Bl.ink),
+              onPressed: () => setState(_notes.clear),
+            ),
+          ],
+        ),
+      );
 
   Widget _line(String label, String value,
           {bool bold = false, Color? color}) =>
@@ -260,17 +344,13 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
     final profileAsync = ref.watch(businessProfileProvider);
     final p = profileAsync.valueOrNull;
 
+    ref.listen(tenantContextProvider,
+        (_, next) => _shopChanged(next.valueOrNull?.tenantId));
+
     return PopScope(
-      canPop: _waiting == 0,
+      canPop: _waiting == 0 || _heldLongEnough,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(const SnackBar(
-            content: Text('Still saving. One moment.'),
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 2),
-          ));
+        if (!didPop) _sayWait();
       },
       child: Scaffold(
       backgroundColor: Bl.white,
@@ -278,6 +358,7 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
         child: Column(
           children: [
             const BlBackHeader(title: 'Invoice Template'),
+            if (_notes.isNotEmpty) _notesBox(),
             Expanded(
               child: p == null
                   ? Center(

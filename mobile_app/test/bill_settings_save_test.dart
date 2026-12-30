@@ -1,6 +1,7 @@
 // The phone's "Invoice Template" switches save where the bill is drawn from:
 // business_profile.bill_settings, one key at a time.
 import 'dart:async';
+import 'dart:io' show SocketException;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
+import 'package:mobile_app/features/settings/presentation/widgets/gst_notice.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeRow {
@@ -111,18 +113,29 @@ void main() {
   group('the screen', () {
     late FakeRow server;
     late bool offline;
+    late bool hang; // the server takes requests and never answers
+    final shop = StateProvider<String?>((_) => 't1');
     late ProviderContainer app;
     late List<String?> newSaleSaw; // every mode New sale was given, in order
 
     String? newSaleMode() => app.read(tenantProfileProvider).valueOrNull?['tax_mode'] as String?;
     Future<String?> savedMode() async => (await OfflineContextCache.loadBusinessProfile('t1'))?['tax_mode'] as String?;
     Map<String, dynamic> row() =>
-        {'tenant_id': 't1', 'name': 'Sample Traders', 'phone': '0000000000', 'bill_settings': server.settings, 'tax_mode': server.taxMode};
+        {'tenant_id': 't1', 'name': 'Sample Traders', 'phone': '0000000000', 'bill_settings': server.settings, 'tax_mode': server.taxMode, 'upi_id': 'a@b'};
+
+    /// Both profile reads, as the server would answer them now.
+    Future<Map<String, dynamic>?> answer(String? id, int seconds) async {
+      if (hang) return Completer<Map<String, dynamic>?>().future.timeout(Duration(seconds: seconds));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      if (offline) throw Exception('Failed host lookup');
+      return id == 't1' ? row() : {'tenant_id': id, 'name': 'Shop $id', 'tax_mode': 'NONE'};
+    }
 
     /// Home, with New sale's copy of the profile already read, then the screen.
     Future<void> open(WidgetTester tester, FakeRow row_, {String role = 'OWNER', BillSettingsStore? store}) async {
       server = row_;
       offline = false;
+      hang = false;
       newSaleSaw = [];
       SharedPreferences.setMockInitialValues({});
       await OfflineContextCache.saveBusinessProfile('t1', {'name': 'Sample Traders', 'upi_id': 'a@b', 'tax_mode': server.taxMode});
@@ -130,23 +143,23 @@ void main() {
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
       app = ProviderContainer(overrides: [
-        tenantContextProvider.overrideWith((ref) async => TenantContext(
-              userProfile: UserProfile(id: 'u1', email: '', name: 'A', roles: [role], tenantId: 't1'),
-              tenant: const Tenant(id: 't1', name: 'Sample Traders', slug: 's', plan: 'GROWTH', status: 'ACTIVE'),
-            )),
-        profileRowReaderProvider.overrideWithValue((_) async => offline ? throw Exception('Failed host lookup') : row()),
-        // As the real one: the server, else the copy saved on the phone.
-        tenantProfileProvider.overrideWith((ref) async {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-          final p = offline ? await OfflineContextCache.loadBusinessProfile('t1') : row();
-          newSaleSaw.add(p?['tax_mode'] as String?);
-          return p;
+        tenantContextProvider.overrideWith((ref) async {
+          final id = ref.watch(shop);
+          return id == null
+              ? null
+              : TenantContext(
+                  userProfile: UserProfile(id: 'u1', email: '', name: 'A', roles: [role], tenantId: id),
+                  tenant: Tenant(id: id, name: id, slug: 's', plan: 'GROWTH', status: 'ACTIVE'));
         }),
+        profileRowReaderProvider.overrideWithValue((id) => answer(id, 15)),
+        saleProfileReaderProvider.overrideWithValue((id) => answer(id, 8)),
       ]);
       addTearDown(app.dispose);
+      app.listen(tenantProfileProvider, (_, next) => newSaleSaw.add(next.valueOrNull?['tax_mode'] as String?));
       await tester.pumpWidget(UncontrolledProviderScope(
         container: app,
         child: MaterialApp(
+          builder: (_, child) => GstNotice(child: child!),
           home: Consumer(builder: (context, ref, _) {
             ref.watch(tenantContextProvider);
             ref.watch(tenantProfileProvider);
@@ -340,6 +353,192 @@ void main() {
       expect(newSaleMode(), 'NONE');
     });
 
+    const line = 'The GST setting may have changed. Check it before making a bill.';
+    final notSure = find.textContaining('may or may not have saved');
+    BillSettingsStore dead() =>
+        BillSettingsStore(read: (_) => Completer<BillSettingsRow?>().future, write: (_, _) => Completer<bool>().future,
+            writeTaxMode: (_, mode) { server.taxMode = mode; return Completer<bool>().future; });
+
+    /// Seconds until Back works again.
+    Future<int> heldFor(WidgetTester tester) async {
+      for (var s = 0; s < 200; s++) {
+        final scopes = tester.widgetList(find.byWidgetPredicate((w) => w is PopScope)).cast<PopScope>();
+        if (scopes.every((p) => p.canPop)) return s;
+        await tester.pump(const Duration(seconds: 1));
+      }
+      return -1;
+    }
+
+    testWidgets('no answer and the re-read fails: Back never wipes the warning, and the line stays until a read works', (tester) async {
+      await open(tester, FakeRow(null), store: dead());
+      hang = true;
+      await tap(tester, 'GST included');
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(notSure, findsOneWidget);
+      expect(find.text(line), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Still saving. One moment.'), findsOneWidget);
+      expect(notSure, findsOneWidget);
+      await heldFor(tester);
+      await tester.pump(const Duration(seconds: 30));
+      expect((notSure.evaluate().length, find.text(line).evaluate().length), (1, 1));
+      // Left: the message went with its screen, the line did not.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(template, findsNothing);
+      expect(newSaleMode(), 'EXCLUSIVE');
+      expect(find.text(line), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text(line), findsOneWidget);
+      hang = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text(line), findsNothing);
+      expect((newSaleMode(), await savedMode()), ('INCLUSIVE', 'INCLUSIVE'));
+    });
+
+    testWidgets('one copy read again is not enough to take the line away', (tester) async {
+      await open(tester, FakeRow(null));
+      final memory = app.read(profileMemoryProvider);
+      final early = memory.startRead();
+      memory.unsure('t1');
+      memory.readOk('t1', ProfileCopy.sale, early); // began before the save ended
+      memory.readOk('t1', ProfileCopy.settings, memory.startRead());
+      await tester.pump();
+      expect(find.text(line), findsOneWidget);
+      memory.readOk('t1', ProfileCopy.sale, memory.startRead());
+      await tester.pump();
+      expect(find.text(line), findsNothing);
+    });
+
+    Future<void> beat(WidgetTester tester) async {
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    testWidgets('app closed while in doubt: the line is back if the read still fails', (tester) async {
+      await open(tester, FakeRow(null));
+      app.read(profileMemoryProvider).unsure('t1');
+      await beat(tester);
+      app.invalidate(profileMemoryProvider); // a new start knows nothing
+      await beat(tester);
+      expect(find.text(line), findsNothing);
+      offline = true;
+      app.invalidate(tenantProfileProvider);
+      await beat(tester);
+      expect(find.text(line), findsOneWidget);
+      offline = false;
+      await tester.tap(find.text('Retry'));
+      await beat(tester);
+      expect(find.text(line), findsNothing);
+      // Settled for good: the next failed read brings nothing back.
+      app.invalidate(profileMemoryProvider);
+      offline = true;
+      app.invalidate(tenantProfileProvider);
+      await beat(tester);
+      expect(find.text(line), findsNothing);
+    });
+
+    testWidgets('dropped mid-save gives the same warning and no raw error', (tester) async {
+      final w = Completer<bool>();
+      await open(tester, FakeRow(null), store: BillSettingsStore(
+          read: (_) async => null, write: (_, _) async => false, writeTaxMode: (_, _) => w.future));
+      await tap(tester, 'GST included');
+      offline = true;
+      w.completeError(Exception('Software caused connection abort'));
+      await tester.pumpAndSettle();
+      expect(notSure, findsOneWidget);
+      expect(find.text(line), findsOneWidget);
+      expect(find.textContaining('abort'), findsNothing);
+      await tester.tap(find.byTooltip('Close message'));
+      await tester.pumpAndSettle();
+      expect(notSure, findsNothing);
+      expect(find.text(line), findsOneWidget);
+    });
+
+    testWidgets('never left the phone: said as not saved, no doubt raised', (tester) async {
+      await open(tester, FakeRow(null), store: BillSettingsStore(
+          read: (_) async => null, write: (_, _) async => false,
+          writeTaxMode: (_, _) async => throw const SocketException('Failed host lookup')));
+      offline = true;
+      await tap(tester, 'GST included');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Not saved: the server could not be reached'), findsOneWidget);
+      expect(find.text(line), findsNothing);
+    });
+
+    const labels = ['Business GSTIN', 'Customer GSTIN', 'Tax breakdown', 'Address', 'Phone', 'Customer name', 'UPI QR', 'Discount line'];
+    testWidgets('eight switches and no answer: Back is held 30 seconds at most, the rest are not sent', (tester) async {
+      await open(tester, FakeRow(null), store: dead());
+      hang = true;
+      for (final l in labels) {
+        await tap(tester, l);
+      }
+      expect(await heldFor(tester), lessThanOrEqualTo(30));
+      expect(find.textContaining('Not sent: the change before it got no answer'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 30));
+      expect(find.text('8 of 8 on'), findsOneWidget);
+    });
+
+    testWidgets('eight slow saves that work: Back is held 30 seconds at most, and all are saved', (tester) async {
+      final r = FakeRow(null);
+      await open(tester, r, store: slow(r, 10000));
+      for (final l in labels) {
+        await tap(tester, l);
+      }
+      expect(await heldFor(tester), inInclusiveRange(29, 31));
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      expect((r.settings as Map).length, 8);
+    });
+
+    testWidgets('a first read that takes long is said, until it lands', (tester) async {
+      await open(tester, FakeRow(null));
+      hang = true;
+      app.read(shop.notifier).state = 't2';
+      await beat(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.textContaining('is not loaded'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect((newSaleMode(), find.textContaining('is not loaded').evaluate().length), (null, 1));
+      hang = false;
+      await tester.tap(find.text('Retry'));
+      await beat(tester);
+      expect((newSaleMode(), find.textContaining('is not loaded').evaluate().length), ('NONE', 0));
+      await tester.pump(const Duration(seconds: 20));
+    });
+
+    for (final to in ['t2', null]) {
+      testWidgets('the shop becomes $to while the template is open: nothing of the first stays', (tester) async {
+        final w = Completer<bool>();
+        await open(tester, FakeRow({'show_phone': false}), store: BillSettingsStore(
+            read: (_) async => null, write: (_, _) async => false, writeTaxMode: (_, _) => w.future));
+        await tap(tester, 'GST included');
+        app.read(shop.notifier).state = to;
+        await tester.pump(const Duration(milliseconds: 50));
+        w.complete(true);
+        await tester.pump(const Duration(seconds: 1));
+        expect(tester.takeException(), isNull);
+        expect(find.text('Saving…'), findsNothing);
+        expect(find.textContaining('already has GST in it'), findsNothing);
+        expect(newSaleMode(), to == null ? null : 'NONE');
+        expect((await OfflineContextCache.loadBusinessProfile('t2'))?['tax_mode'], to == null ? null : 'NONE');
+        if (to != null) expect(find.text('8 of 8 on'), findsOneWidget);
+        expect(await heldFor(tester), 0);
+        // The save belonged to the first shop, and its own copy has it.
+        expect(await savedMode(), 'INCLUSIVE');
+        app.read(shop.notifier).state = to;
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
     testWidgets('a login the server would refuse sees the switches off limits', (tester) async {
       await open(tester, FakeRow(<String, dynamic>{}), role: 'STAFF');
       expect(find.text('Only the owner can change these.'), findsNWidgets(2));
@@ -373,12 +572,80 @@ void main() {
     fail = true;
     c.invalidate(businessProfileProvider);
     expect((await c.read(businessProfileProvider.future))?.name, 'Shop t1');
-    expect(c.read(profileMemoryProvider).missed, isTrue);
+    final memory = c.read(profileMemoryProvider);
     // Another read that works does not hide that this one failed.
-    c.read(profileMemoryProvider).saleMissed = false;
-    expect(c.read(profileMemoryProvider).missed, isTrue);
+    memory.readOk('t1', ProfileCopy.sale, memory.startRead());
+    expect((memory.missed('t1'), memory.missed('t2')), (true, false));
     c.read(shop.notifier).state = 't2';
     await c.read(tenantContextProvider.future);
     expect(await c.read(businessProfileProvider.future), isNull);
   });
+
+  // Shop A charges INCLUSIVE; shop B's read fails. The providers are the real
+  // ones, only the two server reads are stood in for.
+  for (final saved in [false, true]) {
+    for (final watched in [true, false]) {
+      for (final signOut in [true, false]) {
+        testWidgets('shop A then B with a failed read (saved copy $saved, on screen $watched, signed out between $signOut)', (tester) async {
+          SharedPreferences.setMockInitialValues({});
+          if (saved) await OfflineContextCache.saveBusinessProfile('B', {'name': 'Shop B', 'tax_mode': 'NONE'});
+          final shop = StateProvider<String?>((_) => 'A');
+          Future<Map<String, dynamic>?> read(String? id) async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            if (id != 'A') throw Exception('Failed host lookup');
+            return {'tenant_id': id, 'name': 'Shop A', 'tax_mode': 'INCLUSIVE'};
+          }
+          final c = ProviderContainer(overrides: [
+            tenantContextProvider.overrideWith((ref) async {
+              final id = ref.watch(shop);
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              return id == null ? null : TenantContext(
+                  userProfile: UserProfile(id: 'u$id', email: '', name: 'A', roles: ['OWNER'], tenantId: id),
+                  tenant: Tenant(id: id, name: id, slug: 's', plan: 'GROWTH', status: 'ACTIVE'));
+            }),
+            profileRowReaderProvider.overrideWithValue(read),
+            saleProfileReaderProvider.overrideWithValue(read),
+          ]);
+          addTearDown(c.dispose);
+          // Every value anyone could be handed, noted as it is set.
+          final given = <String>[];
+          void look() {
+            if (c.read(tenantContextProvider).valueOrNull?.tenantId != 'B') return;
+            given.add('${c.read(tenantProfileProvider).valueOrNull?['tax_mode']}');
+            given.add('${c.read(businessProfileProvider).valueOrNull?.name}');
+          }
+          if (watched) {
+            c.listen(tenantProfileProvider, (_, _) {});
+            c.listen(businessProfileProvider, (_, _) {});
+          }
+          c.listen(tenantContextProvider, (_, _) {});
+          Future<void> settle() async {
+            for (var i = 0; i < 40; i++) {
+              await tester.pump(const Duration(milliseconds: 5));
+              look();
+            }
+          }
+          await tester.pump(const Duration(milliseconds: 50));
+          c.read(tenantProfileProvider);
+          c.read(businessProfileProvider);
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], 'INCLUSIVE');
+          expect(c.read(businessProfileProvider).valueOrNull?.name, 'Shop A');
+          if (signOut) {
+            c.read(shop.notifier).state = null;
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          c.read(shop.notifier).state = 'B';
+          await settle();
+          expect(given, isNotEmpty);
+          expect(given.toSet().difference({'null', 'NONE'}), isEmpty);
+          expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], saved ? 'NONE' : null);
+          expect(c.read(tenantProfileProvider).valueOrNull?['tenant_id'], saved ? 'B' : null);
+          // Nothing to go by: New sale adds GST on top, so it is said.
+          expect(c.read(profileMemoryProvider).notice('B'), saved ? isNull : contains('is not loaded'));
+          expect(c.read(profileMemoryProvider).notice('A'), isNull);
+        });
+      }
+    }
+  }
 }

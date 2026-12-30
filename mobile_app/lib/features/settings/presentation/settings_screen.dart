@@ -45,7 +45,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     // The last read failed: read again now that the screen is opened.
-    if (ref.read(profileMemoryProvider).settingsMissed) {
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (ref.read(profileMemoryProvider).missed(tenantId, ProfileCopy.settings)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) ref.invalidate(businessProfileProvider);
       });

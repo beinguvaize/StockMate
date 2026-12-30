@@ -1,8 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:mobile_app/core/database/sync_errors.dart' show FailureKind, classifyFailure, requestNeverLeft;
 import 'package:mobile_app/core/supabase/client.dart';
 
 typedef BillSettingsRow = ({Object? settings});
+
+/// The save went out and no answer came back: it may or may not have saved.
+class MayHaveSaved extends TimeoutException {
+  MayHaveSaved() : super('No answer came back, so it may or may not have saved. Check it before making a bill.');
+}
 
 /// Changes one receipt switch in business_profile.bill_settings, or the
 /// shop's GST mode.
@@ -48,13 +55,37 @@ class BillSettingsStore {
   }
 
   Future<void> _last = Future.value();
+  int _round = 0;
+
+  /// Runs [work] after the saves before it. Once one gets no answer, the ones
+  /// already waiting behind it are not sent: each would only wait as long.
+  Future<T> _queue<T>(Future<T> Function() work) {
+    final round = _round;
+    final job = _last.then((_) async {
+      if (round != _round) {
+        throw StateError('Not sent: the change before it got no answer. Try it again.');
+      }
+      try {
+        return await work();
+      } on TimeoutException {
+        _round++;
+        rethrow;
+      }
+    });
+    _last = job.then((_) {}, onError: (_) {}); // a failed save must not block the next
+    return job;
+  }
 
   /// Returns the settings as the server now holds them.
   Future<Map<String, dynamic>> setKey(String tenantId, String key, Object? value) {
-    final job = _last.then((_) async {
-      final row = await read(tenantId).timeout(limit,
-          onTimeout: () => throw TimeoutException(
-              'Not saved: the server did not answer in ${limit.inSeconds} seconds. Check your internet and try again.'));
+    return _queue(() async {
+      final BillSettingsRow? row;
+      try {
+        row = await read(tenantId).timeout(limit);
+      } catch (e) {
+        debugPrint('[settings] nothing sent, the read before it failed: $e');
+        throw TimeoutException('Not saved: the server could not be reached. Check your internet and try again.');
+      }
       if (row == null) throw StateError('Not saved: the shop profile could not be read.');
       final old = row.settings;
       // Anything but an object or nothing is not ours to replace.
@@ -63,23 +94,29 @@ class BillSettingsStore {
       await _confirmed(write(tenantId, next));
       return next;
     });
-    _last = job.then((_) {}, onError: (_) {}); // a failed save must not block the next
-    return job;
   }
 
   /// How the shop's prices carry GST: INCLUSIVE, EXCLUSIVE or NONE.
-  Future<void> setTaxMode(String tenantId, String mode) {
-    final job = _last.then((_) => _confirmed(writeTaxMode(tenantId, mode)));
-    _last = job.catchError((_) {});
-    return job;
-  }
+  Future<void> setTaxMode(String tenantId, String mode) =>
+      _queue(() => _confirmed(writeTaxMode(tenantId, mode)));
 
   /// A save counts only when the server says a row changed. A refused update
-  /// comes back as no rows and no error.
+  /// comes back as no rows and no error. The raw reason goes to the log.
   Future<void> _confirmed(Future<bool> save) async {
-    final saved = await save.timeout(limit,
-        onTimeout: () => throw TimeoutException(
-            'The server did not answer in ${limit.inSeconds} seconds, so it may or may not have saved. Open this screen again with internet and check it before making a bill.'));
+    final bool saved;
+    try {
+      saved = await save.timeout(limit);
+    } catch (e) {
+      debugPrint('[settings] save failed: $e');
+      if (requestNeverLeft(e)) {
+        throw TimeoutException('Not saved: the server could not be reached. Check your internet and try again.');
+      }
+      throw switch (classifyFailure(e)) {
+        FailureKind.transport => MayHaveSaved(),
+        FailureKind.auth => StateError('Not saved: your sign-in has ended. Sign in again and retry.'),
+        FailureKind.refused => StateError('Not saved: the server refused it.'),
+      };
+    }
     if (!saved) {
       throw StateError('Not saved: the server refused it. Only the owner can change this.');
     }

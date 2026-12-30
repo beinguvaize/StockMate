@@ -28,6 +28,8 @@ import 'package:mobile_app/features/inventory/presentation/add_product_screen.da
 import 'package:mobile_app/features/inventory/presentation/inventory_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
+import 'package:mobile_app/features/settings/presentation/widgets/gst_notice.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
@@ -136,7 +138,7 @@ void main() {
         ref.watch(tenantContextProvider);
         ref.watch(tenantProfileProvider);
         if (watchProducts) ref.watch(productsProvider);
-        return MaterialApp(home: screen);
+        return MaterialApp(builder: (_, child) => GstNotice(child: child!), home: screen);
       }),
     ));
     await pumps(t);
@@ -363,6 +365,25 @@ void main() {
     await t.tap(find.textContaining('Add to basket · ₹40'));
     await pumps(t);
     expect(find.bySemanticsLabel(RegExp('^Checkout, 1 item,')), findsOneWidget);
+  });
+
+  testWidgets('the GST line shows over New sale and its checkout, and the basket stays', (t) async {
+    await open(t, const AddSaleScreen(), shop);
+    await holdUnderCamera(t, '8901234567894');
+    await t.tap(find.textContaining('Add to basket · ₹40'));
+    await pumps(t);
+    final app = ProviderScope.containerOf(t.element(find.byType(AddSaleScreen)));
+    app.read(profileMemoryProvider).unsure(tenant);
+    await pumps(t);
+    const line = 'The GST setting may have changed. Check it before making a bill.';
+    expect(find.text(line), findsOneWidget);
+    await t.tap(find.bySemanticsLabel(RegExp('^Checkout, 1 item,')));
+    await pumps(t);
+    expect(find.byType(BottomSheet), findsOneWidget);
+    // Not under the sheet: it can still be tapped.
+    expect(find.text(line).hitTestable(), findsOneWidget);
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('a code held under the camera: a purchase takes it once', (t) async {

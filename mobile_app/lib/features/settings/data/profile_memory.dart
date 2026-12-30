@@ -1,20 +1,93 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// The last shop profile the server gave, for each shop.
+/// The two copies of the shop profile this app reads: Settings' own, and the
+/// one New sale and the slip use.
+enum ProfileCopy { settings, sale }
+
+/// What this phone knows about each shop's profile: the last row the server
+/// gave, whether the last read failed, and whether the GST mode is in doubt.
 ///
-/// A read that fails must not empty a screen that already had the answer, so
-/// businessProfileProvider falls back to this.
-class ProfileMemory {
+/// Everything is kept per shop, so one shop's answer never speaks for another.
+class ProfileMemory extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _rows = {};
+  final Set<(String, ProfileCopy)> _missed = {};
 
-  /// The last read of either copy failed (Settings' own, and the one New sale
-  /// and the slip use): a settings screen that opens reads both again.
-  bool settingsMissed = false, saleMissed = false;
-  bool get missed => settingsMissed || saleMissed;
+  /// Copies not read since a GST save that may or may not have been taken.
+  final Map<String, Set<ProfileCopy>> _unsure = {};
+  final Map<String, int> _unsureAt = {};
 
+  /// Shops whose New sale has no profile to go by: the read failed with
+  /// nothing saved on the phone, or is taking long.
+  final Set<String> _nothing = {};
+  int _clock = 0;
+
+  /// A read that fails must not empty a screen that already had the answer,
+  /// so businessProfileProvider falls back to this.
   Map<String, dynamic>? of(String? tenantId) => _rows[tenantId];
   void keep(String tenantId, Map<String, dynamic> row) => _rows[tenantId] = row;
+
+  /// The last read of [copy] (either one when null) failed: a settings screen
+  /// that opens reads again.
+  bool missed(String? tenantId, [ProfileCopy? copy]) =>
+      _missed.any((m) => m.$1 == (tenantId ?? '') && (copy == null || m.$2 == copy));
+
+  /// Taken before a read starts and handed back to [readOk]: only a read that
+  /// began after the doubt can settle it.
+  int startRead() => ++_clock;
+
+  void readOk(String? tenantId, ProfileCopy copy, int startedAt) {
+    final id = tenantId ?? '';
+    _missed.remove((id, copy));
+    if (copy == ProfileCopy.sale) _nothing.remove(id);
+    final unsure = _unsure[id];
+    if (unsure == null) {
+      // A doubt from before a restart: what New sale reads is right again.
+      if (copy == ProfileCopy.sale) _mark(id, false);
+    } else if (startedAt > _unsureAt[id]!) {
+      unsure.remove(copy);
+      if (unsure.isEmpty) {
+        _unsure.remove(id);
+        _mark(id, false);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// [nothing]: New sale is left with no profile for this shop.
+  Future<void> readFailed(String? tenantId, ProfileCopy copy, {bool nothing = false}) async {
+    final id = tenantId ?? '';
+    _missed.add((id, copy));
+    if (copy == ProfileCopy.sale) nothing ? _nothing.add(id) : _nothing.remove(id);
+    notifyListeners();
+    // The app may have been closed while the GST mode was in doubt.
+    if (_unsure[id] == null && await _marked(id) && _missed.contains((id, copy))) unsure(id);
+  }
+
+  /// The read is taking long and New sale has nothing to go by meanwhile.
+  void noProfile(String tenantId) {
+    if (_nothing.add(tenantId)) notifyListeners();
+  }
+
+  /// A GST save may or may not have been taken. Stands until both copies have
+  /// been read from the server again, also over a restart.
+  void unsure(String tenantId) {
+    _unsure[tenantId] = {...ProfileCopy.values};
+    _unsureAt[tenantId] = ++_clock;
+    _mark(tenantId, true);
+    notifyListeners();
+  }
+
+  bool get hasNotice => _unsure.isNotEmpty || _nothing.isNotEmpty;
+
+  /// The line to keep on screen for this shop, if any.
+  String? notice(String? tenantId) => _unsure.containsKey(tenantId)
+      ? 'The GST setting may have changed. Check it before making a bill.'
+      : _nothing.contains(tenantId)
+          ? 'This shop\'s GST setting is not loaded. New sale adds GST on top of prices until it is. Check before making a bill.'
+          : null;
 
   /// Puts columns the server has just confirmed into what this phone holds:
   /// here, and in the saved copy New sale falls back to with no internet.
@@ -26,6 +99,30 @@ class ProfileMemory {
       await OfflineContextCache.saveBusinessProfile(tenantId, {...saved, ...columns});
     }
   }
+
+  static String _key(String tenantId) => 'settings.gst_unsure.$tenantId';
+
+  static Future<bool> _marked(String tenantId) async {
+    try {
+      return (await SharedPreferences.getInstance()).containsKey(_key(tenantId));
+    } catch (e) {
+      debugPrint('[profileMemory] could not read the GST mark: $e');
+      return false;
+    }
+  }
+
+  static Future<void> _mark(String tenantId, bool on) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (on) {
+        await p.setBool(_key(tenantId), true);
+      } else if (p.containsKey(_key(tenantId))) {
+        await p.remove(_key(tenantId));
+      }
+    } catch (e) {
+      debugPrint('[profileMemory] could not keep the GST mark: $e');
+    }
+  }
 }
 
-final profileMemoryProvider = Provider((_) => ProfileMemory());
+final profileMemoryProvider = ChangeNotifierProvider((_) => ProfileMemory());
