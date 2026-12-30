@@ -29,6 +29,18 @@ import 'shop_sync_settings_test.dart' show FakeStore;
 import 'support/fake_sync_transport.dart';
 import 'sync_settings_ui_test.dart' show FakeBillSender, QuietSyncService;
 
+/// As in the app, where each opened sheet has a store, and so a queue, of its
+/// own: a save from a new sheet does not wait for the one before it.
+class SheetStores extends BillSettingsStore {
+  SheetStores({required super.writeProfile})
+      : super(read: (_) async => null, write: (_, _) async => false, writeTaxMode: (_, _) async => false);
+
+  @override
+  Future<Map<String, dynamic>> setProfile(String tenantId, Map<String, dynamic> columns) =>
+      BillSettingsStore(read: read, write: write, writeTaxMode: writeTaxMode, writeProfile: writeProfile)
+          .setProfile(tenantId, columns);
+}
+
 void main() {
   final shop = StateProvider((_) => 'A');
   late AppDatabase db;
@@ -39,6 +51,7 @@ void main() {
   late Future<Map<String, dynamic>?> Function(String id, Map<String, dynamic> columns) answer;
   late List<String> reads;
   late bool readsWork;
+  var saleReads = true;
   Completer<void>? hold; // reads begun while it is set wait for it, with the old row
   const wanted = {
     'gst_registration_type': 'COMPOSITION',
@@ -58,8 +71,17 @@ void main() {
     }
   }
 
-  Future<void> start(WidgetTester t) async {
+  Future<void> openSheet(WidgetTester t) async {
+    await t.tap(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Edit business profile'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+  }
+
+  /// [saved]: New sale has only the copy on this phone, its own read fails.
+  Future<void> start(WidgetTester t, {Map<String, dynamic>? saved}) async {
     SharedPreferences.setMockInitialValues({});
+    saleReads = saved == null;
+    if (saved != null) await OfflineContextCache.saveBusinessProfile('A', saved);
     t.view.physicalSize = const Size(900, 2400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -73,7 +95,7 @@ void main() {
     reads = [];
     Future<Map<String, dynamic>?> read(String? id, String what) async {
       reads.add(what);
-      if (!readsWork) throw const SocketException('Failed host lookup');
+      if (!readsWork || (what == 'sale' && !saleReads)) throw const SocketException('Failed host lookup');
       final row = {...server[id]!};
       await hold?.future;
       return row;
@@ -105,10 +127,7 @@ void main() {
         return {'gst_registration_type': server[id]!['gst_registration_type']};
       }),
     ]);
-    final store = BillSettingsStore(
-      read: (_) async => null,
-      write: (_, _) async => false,
-      writeTaxMode: (_, _) async => false,
+    final store = SheetStores(
       writeProfile: (id, columns) {
         sent.add((id, columns));
         return answer(id, columns);
@@ -123,9 +142,7 @@ void main() {
     app.listen(tenantProfileProvider, (_, _) {});
     await t.pump();
     await settle(t);
-    await t.tap(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Edit business profile'));
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 600));
+    await openSheet(t);
     reads.clear();
   }
 
@@ -456,6 +473,76 @@ void main() {
     expect(app.read(businessProfileProvider).valueOrNull?.name, 'Shop B');
     expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'Shop B');
     expect((await OfflineContextCache.loadBusinessProfile('B'))?['name'], 'Shop B');
+    await stop(t);
+  });
+
+  for (final settles in [true, false]) {
+    testWidgets('two saves, the first answered last${settles ? '' : ', and the settling read fails'}: the second one stays', (t) async {
+      await start(t);
+      slow(4);
+      await save(t, name: 'First');
+      Navigator.of(t.element(sheet.first)).pop();
+      await settle(t);
+      expect(sheet, findsNothing);
+      // The GST mode is changed on the web between the two.
+      server['A']!['tax_mode'] = 'INCLUSIVE';
+      await openSheet(t);
+      answer = (id, columns) async {
+        final row = await take(id, columns);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        return row;
+      };
+      await save(t, name: 'Second');
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      Future<void> second() async {
+        expect(await modes(), everyElement('INCLUSIVE'));
+        expect(app.read(businessProfileProvider).valueOrNull?.name, 'Second');
+        expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'Second');
+        expect((await OfflineContextCache.loadBusinessProfile('A'))?['name'], 'Second');
+      }
+
+      await second();
+      expect(reads, isEmpty); // the newest save's own row is enough
+      expect(find.text(done), findsOneWidget);
+      readsWork = settles;
+      await t.pump(const Duration(seconds: 2));
+      await settle(t);
+      expect(sent.map((x) => x.$2['name']), ['First', 'Second']);
+      await second();
+      if (settles) expect(reads, ['whole']);
+      await stop(t);
+    });
+  }
+
+  testWidgets('a row without the GST mode: New sale still says its GST setting may be old', (t) async {
+    await start(t, saved: {'name': 'Shop A', 'tax_mode': 'NONE'});
+    String? line() => app.read(profileMemoryProvider).notice('A', online: true);
+    expect(line(), 'GST setting may have changed. Check before billing.');
+    slow(0, cut: (row) => {'tenant_id': 'A', 'name': row['name']});
+    await save(t);
+    await settle(t);
+    expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'New name');
+    expect(line(), isNotNull);
+    // With the mode in the row there is nothing left to say.
+    slow(0);
+    await openSheet(t);
+    await save(t);
+    await settle(t);
+    expect(line(), isNull);
+    await stop(t);
+  });
+
+  testWidgets('a row without the GST mode does not settle a doubt about it for Settings either', (t) async {
+    await start(t);
+    final memory = app.read(profileMemoryProvider)..unsure('A');
+    memory.readOk('A', ProfileCopy.sale, memory.startRead('A'));
+    slow(0, cut: (row) => {'tenant_id': 'A', 'name': row['name']});
+    await save(t);
+    await settle(t);
+    expect(find.text(done), findsOneWidget);
+    expect(memory.notice('A'), isNotNull);
     await stop(t);
   });
 }

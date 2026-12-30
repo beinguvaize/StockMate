@@ -43,20 +43,20 @@ class ProfileMemory extends ChangeNotifier {
       missed(tenantId, ProfileCopy.sale) && !_served.contains(tenantId ?? '');
 
   /// Taken before a read starts and handed back to [readOk]: only a read that
-  /// began after the doubt can settle it. [ofShop]: the shop being read; left
-  /// out for a save, whose answer may stand in for a read.
+  /// began after the doubt can settle it. [ofShop]: the shop being read, or
+  /// whose profile is being saved and comes back with the answer.
   int startRead([String? ofShop]) {
     final at = ++_clock;
-    if (ofShop != null) _lastRead[ofShop] = at;
+    if (ofShop != null) _lastAsked[ofShop] = at;
     return at;
   }
 
-  /// When the last read of each shop's profile began.
-  final Map<String, int> _lastRead = {};
+  /// When each shop's profile was last asked for, by a read or a save.
+  final Map<String, int> _lastAsked = {};
 
-  /// A read of this shop began after [startedAt]: it knows better than a row
-  /// asked for then, whether it has landed yet or not.
-  bool readSince(String tenantId, int startedAt) => (_lastRead[tenantId] ?? 0) > startedAt;
+  /// A read or a save of this shop began after [startedAt]: it knows better
+  /// than a row asked for then, whether it has landed yet or not.
+  bool askedSince(String tenantId, int startedAt) => (_lastAsked[tenantId] ?? 0) > startedAt;
 
   void readOk(String? tenantId, ProfileCopy copy, int startedAt) {
     final id = tenantId ?? '';
@@ -134,27 +134,35 @@ class ProfileMemory extends ChangeNotifier {
           ? 'GST setting not loaded. Bills add GST. Check first.'
           : null;
 
-  /// Columns the server confirmed, each with when.
-  final Map<String, Map<String, (int, Object?)>> _confirmed = {};
+  /// Columns the server confirmed, each with when, and when it was sent.
+  final Map<String, Map<String, ({int at, int sentAt, Object? saved})>> _confirmed = {};
 
   /// [row] from a read begun at [startedAt], with every column saved since then:
   /// that read may have left the server before the save.
   Map<String, dynamic> withConfirmed(String tenantId, Map<String, dynamic> row, int startedAt) => {
         ...row,
-        for (final MapEntry(:key, value: (at, saved)) in (_confirmed[tenantId] ?? const {}).entries)
-          if (at > startedAt) key: saved,
+        for (final MapEntry(:key, :value) in (_confirmed[tenantId] ?? const {}).entries)
+          if (value.at > startedAt) key: value.saved,
       };
 
   /// Puts columns the server has just confirmed into what this phone holds:
   /// here, and in the saved copy New sale falls back to with no internet.
-  Future<void> confirm(String tenantId, Map<String, dynamic> columns) async {
-    final at = ++_clock;
-    (_confirmed[tenantId] ??= {}).addAll(columns.map((k, v) => MapEntry(k, (at, v))));
+  ///
+  /// [sentAt]: from [startRead], before the save was sent. A column a save sent
+  /// later has confirmed already keeps that one's value.
+  Future<void> confirm(String tenantId, Map<String, dynamic> saved, {int? sentAt}) async {
+    final at = ++_clock, sent = sentAt ?? at;
+    final confirmed = _confirmed[tenantId] ??= {};
+    final columns = {
+      for (final MapEntry(:key, :value) in saved.entries)
+        if ((confirmed[key]?.sentAt ?? 0) <= sent) key: value,
+    };
+    confirmed.addAll(columns.map((k, v) => MapEntry(k, (at: at, sentAt: sent, saved: v))));
     final row = _rows[tenantId];
     if (row != null) _rows[tenantId] = {...row, ...columns};
-    final saved = await OfflineContextCache.loadBusinessProfile(tenantId);
-    if (saved != null) {
-      await OfflineContextCache.saveBusinessProfile(tenantId, {...saved, ...columns});
+    final kept = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (kept != null) {
+      await OfflineContextCache.saveBusinessProfile(tenantId, {...kept, ...columns});
     }
   }
 

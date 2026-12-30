@@ -543,7 +543,8 @@ class _EditBusinessProfileSheetState
     // The shop these fields were filled from, which must still be the open one.
     final shop = widget.profile.id;
     bool stillOpen() => shop == container.read(tenantContextProvider).valueOrNull?.tenantId;
-    final started = container.read(profileMemoryProvider).startRead();
+    // Named, so that a save still out from a sheet closed earlier is the older.
+    final started = container.read(profileMemoryProvider).startRead(shop);
     final Map<String, dynamic> row;
     try {
       if (shop.isEmpty || !stillOpen()) {
@@ -578,7 +579,7 @@ class _EditBusinessProfileSheetState
           .read(profileMemoryProvider)
           .confirm(shop, {
             for (final MapEntry(:key, :value) in columns.entries) key: row.containsKey(key) ? row[key] : value,
-          })
+          }, sentAt: started)
           .timeout(const Duration(seconds: 3));
     } catch (e) {
       debugPrint('[settings] saved, but not in the copy on this phone: $e');

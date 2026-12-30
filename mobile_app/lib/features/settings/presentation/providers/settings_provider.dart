@@ -84,11 +84,11 @@ Future<void> refreshProfiles(ProviderContainer container, {bool both = false}) a
 
 /// Shows a [row] the server sent with a save, in Settings and in New sale,
 /// without reading anything. [startedAt]: ProfileMemory.startRead, before the
-/// save was sent. When a read began after that, the row is the older of the
-/// two, and one read settles it.
+/// save was sent. When a read or another save began after that, this row may be
+/// the older one, and one read settles it.
 Future<void> showProfileRow(ProviderContainer container, String tenantId, Map<String, dynamic> row, int startedAt) async {
   final memory = container.read(profileMemoryProvider);
-  if (!memory.readSince(tenantId, startedAt)) {
+  if (!memory.askedSince(tenantId, startedAt)) {
     return memory.handOut(tenantId, row, startedAt, () => refreshProfiles(container, both: true));
   }
   // It could not be read: what was saved is in this phone's copies, and both
@@ -105,7 +105,7 @@ Future<bool> refreshProfilesWithOneRead(ProviderContainer container, String tena
   try {
     final row = await container.read(profileRowReaderProvider)(tenantId);
     if (!stillOpen()) return true;
-    if (memory.readSince(tenantId, started)) {
+    if (memory.askedSince(tenantId, started)) {
       // Overtaken in its turn, perhaps by a read of one copy only.
       await refreshProfiles(container);
     } else if (row != null) {
