@@ -20,6 +20,7 @@ const REFUSED = [[20, 29], [40, 49], [50, 59], [200, 299], [977, 979], [980, 999
 export function lookupCode(raw) {
   const text = String(raw ?? '').replace(/\s/g, '');
   if (!/^(\d{8}|\d{12}|\d{13})$/.test(text)) return null;
+  if (/^0+$/.test(text)) return null;   // the check digit of all zeros is right
   if (checkDigit(text.slice(0, -1)) !== text.slice(-1)) return null;
   if (text.length === 8) return /^[02]/.test(text) ? null : text;
   const code = text.length === 12 ? `0${text}` : text;

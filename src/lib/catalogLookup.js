@@ -114,7 +114,8 @@ export function fillFrom(item, form, { categories = [], style = (s) => s } = {})
     patch,
     filled,
     name,
-    category: own || item.category_label || null,
+    // Ours in the shop's text style too, as saving would put it.
+    category: own || (item.category_label ? style(item.category_label) : null),
     kind: item.category_label || !empty(form.category) ? 'found' : 'part',
   };
 }

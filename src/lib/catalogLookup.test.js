@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let session;
 vi.mock('./supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session } }) } } }));
+const { applyTextStyle } = await import('./textCase');
 const { lookupCode } = await import('./gtin');
 const { lookupBarcode, lookupIsLive, barcodeTaken, shopCategory, fillFrom, undoPatch, LOOKUP_TIMEOUT_MS } = await import('./catalogLookup');
 
@@ -83,6 +84,11 @@ describe('what goes into the form', () => {
     expect(fillFrom(ITEM, { name: 'Milma Nei 200', category: 'Mine' }, { categories: own })).toMatchObject({ patch: {}, filled: {}, kind: 'found' });
     expect(fillFrom(ITEM, { name: '', category: '' })).toMatchObject({ patch: { name: 'Milma Ghee 200 ml' }, category: 'Dairy', kind: 'found' });
     expect(fillFrom({ ...ITEM, category_label: null }, { name: '', category: '' })).toMatchObject({ category: null, kind: 'part' });
+  });
+  it('in the shop\'s text style; its own category as it wrote it', () => {
+    const style = (s) => applyTextStyle(s, 'upper');
+    expect(fillFrom(ITEM, {}, { style })).toMatchObject({ patch: { name: 'MILMA GHEE 200 ML' }, category: 'DAIRY' });
+    expect(fillFrom(ITEM, {}, { style, categories: own }).patch.category).toBe('dairy');
   });
   it('never anything but name and category', () => {
     const { patch } = fillFrom({ ...ITEM, price: 5, hsn: '1', image_source_url: 'x' }, {}, { categories: own });
