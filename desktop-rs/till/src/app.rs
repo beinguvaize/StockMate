@@ -4371,6 +4371,20 @@ mod tests {
         assert_eq!(split_qty_prefix("x*sun"), (1000, "x*sun"));
     }
 
+    /// Words begun and run together, with a quantity before them. Text that fits nothing is still refused.
+    #[test]
+    fn words_run_together_add_the_item() {
+        let mut t = signed_in();
+        typ(&mut t, "2*sunoil5");
+        assert_eq!(t.drop.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Sunflower oil 5 L", "Sunflower oil premium 5 L"]);
+        press(&mut t, Key::Enter);
+        assert_eq!((t.bill.lines.len(), t.bill.lines[0].name.as_str(), t.bill.lines[0].qty), (1, "Sunflower oil 5 L", 2 * MILLI));
+        typ(&mut t, "sunoyl");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 1);
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoMatch, _))));
+    }
+
     fn pay_cash_exact(t: &mut Till) {
         press(t, Key::F(10));
         press(t, Key::Enter);
