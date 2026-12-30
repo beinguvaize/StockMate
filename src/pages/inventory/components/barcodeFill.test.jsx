@@ -19,8 +19,6 @@ vi.mock('../../../lib/catalogLookup', async (original) => ({
 }));
 vi.mock('../../../lib/supabase', () => ({ supabase: {}, uploadProductImage: async () => ({}), listTenantProductImages: async () => [] }));
 vi.mock('../../../context/TenantContext', () => ({ useTenant: () => ({ businessType: 'RETAIL', isModuleOn: () => false }) }));
-vi.mock('../../../hooks/useCoversPage', () => ({ useCoversPage: () => {} }));
-vi.mock('../../../hooks/useDialogClose', () => ({ useDialogClose: () => {} }));
 
 let dom; let root; let act; let saved; let seen;
 beforeEach(async () => {
@@ -52,7 +50,7 @@ const type = (id, value) => act(async () => { props(box(id)).onChange({ target: 
 const pause = (ms = 700) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const answer = (reply, i = asked.length - 1) => act(async () => { asked[i].reply(reply); });
 const enter = async (over = {}) => {
-  const e = { key: 'Enter', preventDefault: vi.fn(), target: { value: val('it-barcode') }, ...over };
+  const e = { key: 'Enter', preventDefault: vi.fn(), target: { value: val('it-barcode'), select: vi.fn() }, ...over };
   await act(async () => { props(box('it-barcode')).onKeyDown(e); });
   return e;
 };
@@ -91,6 +89,21 @@ describe('when it looks up', () => {
     await open({ editingProduct: { id: 'p1', name: 'Old', sku: 'S', category: 'X', barcode: A } });
     expect((await enter()).preventDefault).toHaveBeenCalled();
     expect(asked).toEqual([]);
+  });
+  it('Enter selects the box, so a second scan replaces the first: Add, Edit and an Assign code', async () => {
+    await open();
+    expect((await scan(A)).target.select).toHaveBeenCalledTimes(1);
+    await act(async () => { props(find((n) => n.nodeName === 'BUTTON' && n.getAttribute('title') === 'Auto-generate an EAN-13 barcode')).onClick(); });
+    const own = val('it-barcode');
+    expect((await enter()).target.select).toHaveBeenCalledTimes(1);
+    expect(val('it-barcode')).toBe(own);
+    expect(asked).toHaveLength(1);
+    expect((await enter({ ctrlKey: true })).target.select).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    await open({ editingProduct: { id: 'p1', name: 'Old', sku: 'S', category: 'X', barcode: A } });
+    expect((await enter()).target.select).toHaveBeenCalledTimes(1);
+    expect([val('it-barcode'), val('it-name')]).toEqual([A, 'Old']);
+    expect(asked).toHaveLength(1);
   });
   it('Ctrl Enter is left for the form\'s own save key', async () => {
     await open();
@@ -131,6 +144,25 @@ describe('when it looks up', () => {
     expect(asked).toEqual([]);
     await press('See it');
     expect(seen).toEqual([B]);
+  });
+  it('the question over the form: Keep typing has the focus, Ctrl Enter saves nothing, Esc goes back to See it', async () => {
+    const submit = vi.fn(); const closed = vi.fn();
+    const key = (over) => act(async () => { dom.document.dispatchEvent({ type: 'keydown', preventDefault() {}, stopPropagation() {}, ...over }); });
+    await open({ onClose: closed });
+    find((n) => n.nodeName === 'FORM').requestSubmit = submit;
+    await type('it-name', 'Mine');
+    await scan(B);
+    button('See it').focus();
+    await press('See it');
+    expect(dom.document.activeElement).toBe(button('Keep typing'));
+    for (const k of ['ctrlKey', 'metaKey']) await key({ key: 'Enter', [k]: true });
+    expect(submit).not.toHaveBeenCalled();
+    await key({ key: 'Escape' });
+    expect(button('Keep typing')).toBeUndefined();
+    expect(closed).not.toHaveBeenCalled();
+    expect(dom.document.activeElement).toBe(button('See it'));
+    await key({ key: 'Enter', ctrlKey: true });
+    expect(submit).toHaveBeenCalledTimes(1);
   });
   it('See it asks first when something was typed, and keeps it', async () => {
     await open();

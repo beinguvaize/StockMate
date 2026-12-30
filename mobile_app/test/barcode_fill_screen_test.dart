@@ -382,6 +382,16 @@ void main() {
       quiet();
     });
 
+    testWidgets('the same barcode twice while waiting: asked once, and it fills', (t) async {
+      await open(t, live: false);
+      await scan(t, a);
+      await scan(t, a);
+      await t.pump(const Duration(seconds: 1));
+      expect(asked, hasLength(1));
+      await answer(t, ghee);
+      expect(text(t, 'Product name'), 'Milma Ghee 200 ml');
+    });
+
     testWidgets('no internet says nothing', (t) async {
       await open(t, live: false, online: ConnectivityResult.none);
       await scan(t, a);

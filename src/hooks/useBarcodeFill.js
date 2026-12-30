@@ -89,6 +89,7 @@ export function useBarcodeFill({ enabled, form, set, existingBarcodes, categorie
       onKeyDown: (e) => {
         if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return;
         e.preventDefault();
+        e.target.select?.();   // the next scan replaces this one, not adds to it
         const again = asking.current.done !== e.target.value.trim() || ['fail', 'offline'].includes(look.kind);
         if (enabled && again && look.kind !== 'looking') check(e.target.value);
       },
