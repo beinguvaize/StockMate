@@ -327,6 +327,11 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
   return (taxable: sum(5), cgst: sum(7), sgst: sum(8), amount: sum(9));
 }
 
+/// The most the A4 calls "Round Off". A total rounded to the rupee is at most
+/// 0.50 away, and the lines' own paise come on top. More may be a small bill's
+/// GST.
+bool isRoundOff(double amount) => amount.abs() < 0.605;
+
 /// What stands between a sum on the A4 and the recorded total, named: null when
 /// they agree. Rounding apart, the phone does not know what it is (the bill's
 /// discount or fee could not be read, or the shop changed its GST mode since),
@@ -339,7 +344,12 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
   for (final r in known) {
     if ((double.parse(r[9]) - amount).abs() < 0.025) return (name: r[1], amount: amount);
   }
-  return (name: amount.abs() < 1 ? 'Round Off' : 'Discount / other charges', amount: amount);
+  final name = isRoundOff(amount)
+      ? 'Round Off'
+      : amount > 0
+          ? 'Other charges'
+          : 'Discount / other charges';
+  return (name: name, amount: amount);
 }
 
 /// The lines above GRAND TOTAL beside it. With the GST the invoice recorded,
@@ -352,7 +362,7 @@ List<({String name, double amount})> a4SideRows(List<List<String>> rows, List<Li
     {required double subtotal, required double cgst, required double sgst, required double igst, required double recordedTotal}) {
   if (cgst + sgst + igst <= 0) {
     final t = a4ColumnTotals(rows);
-    if ((recordedTotal - double.parse(t.amount)).abs() >= 1) return const [];
+    if (!isRoundOff(recordedTotal - double.parse(t.amount))) return const [];
     // The rows after the discount: a fee, rounding.
     final apart = billRows.where((r) => r[1] != 'Discount').fold(0.0, (s, r) => s + double.parse(r[9]));
     subtotal = roundPaisa(double.parse(t.taxable) - apart);
@@ -442,7 +452,7 @@ List<List<String>> a4BillRows(List<PdfLineItem> items, String? taxMode,
               ? 'Other charges'
               : delivery && rest > 0
                   ? 'Delivery fee'
-                  : rest.abs() < 1
+                  : isRoundOff(rest)
                       ? 'Round Off'
                       : 'Other charges',
           rest,

@@ -54,7 +54,9 @@ const _spelling = {
   '\u{1F198}': 'SOS',
   '\u{1F199}': 'UP',
   '\u{1F19A}': 'VS',
-  '\u{1F4AF}': '100',
+  // A gap here too: "5" before it must not read 5100.
+  '\u{1F4AF}': '${_gap}100$_gap',
+  '\u{1F51F}': '${_gap}10$_gap',
   '\uFB00': 'ff',
   '\uFB01': 'fi',
   '\uFB02': 'fl',
@@ -124,7 +126,6 @@ String? drawableLine(String line, bool Function(int rune) has) {
   final typed = line.replaceAll(_invisible, '').replaceAll(_oddSpace, ' ')
       // Digits on keys read as one number: "10 days".
       .replaceAllMapped(_keycapMark, (m) => '${m[1]}. ')
-      .replaceAll('\u{1F51F}', '10')
       .replaceAllMapped(_keycap, (m) => m[1]!);
   if (_struck.hasMatch(typed)) return null;
   if (typed.runes.every(draws)) return typed;
@@ -168,7 +169,7 @@ String? drawableLine(String line, bool Function(int rune) has) {
   }
   final plain = out
       .toString()
-      .replaceAll(RegExp('^[ $_gap]*$_gap[ $_gap]*|[ $_gap]*$_gap[ $_gap]*(?=[.,;:!?)]|\$)'), '')
+      .replaceAll(RegExp('(?:^|(?<=[(]))[ $_gap]*$_gap[ $_gap]*|[ $_gap]*$_gap[ $_gap]*(?=[.,;:!?)%]|\$)'), '')
       .replaceAll(RegExp('[ $_gap]*$_gap[ $_gap]*'), ' ');
   return _word.hasMatch(plain) ? plain.trimRight() : null;
 }
