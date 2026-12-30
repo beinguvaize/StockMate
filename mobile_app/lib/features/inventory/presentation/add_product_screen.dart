@@ -188,6 +188,9 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
   /// Goes up whenever an answer still on its way must be dropped.
   int _asked = 0;
 
+  /// The [_asked] whose answer has not come yet.
+  int? _waiting;
+
   bool _ours(TextEditingController c) =>
       _filled.containsKey(c) && c.text == _filled[c]!.value;
 
@@ -254,7 +257,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     // save runs: it would show as filled and not be in the saved row.
     if (_isEditMode || !mounted || _step != 0 || _isLoading || text.isEmpty) return;
     // The same barcode scanned again (another one has cleared this already).
-    if (_look == LookKind.looking || _look == LookKind.found || _look == LookKind.part) return;
+    if (_waiting == _asked || _look == LookKind.found || _look == LookKind.part) return;
     _pause?.cancel();
     final asked = ++_asked;
     bool stale() => !mounted || asked != _asked;
@@ -283,9 +286,11 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     }
     if (_live) setState(() => _show(LookKind.looking));
     final server = ref.read(catalogServerProvider.notifier);
+    _waiting = asked;
     final (kind, item) = await lookupBarcode(code, ref.read(catalogAskProvider),
         heard: server.heard);
     if (stale()) return;
+    _waiting = null;
     setState(() {
       _show(kind == LookKind.fail && !_live ? LookKind.nothing : kind);
       if (item == null) return;
