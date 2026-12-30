@@ -41,6 +41,7 @@ import { Label, Msg, money, rupees } from './parts';
  *   onSettled  that read shows nothing due on the line: the page closes this and says why
  *   bill     the bill the line belongs to (for its number and due date)
  *   onLateFailure  { amount, text }: a payment already sent failed after the page was left
+ *   waiting  what waits to be sent from this computer: for this line, or for the supplier (off `owed` already)
  *   owed     { label, amount } shown under the title (each screen's own figure)
  */
 const METHODS = [
@@ -53,7 +54,7 @@ const linePaid = (l) => Number(l?.paid_amount || 0);
 
 export default function PaySupplierDialog({
   open, onClose, supplierId, supplierName, target = null, bill = null, lineName, owed, prefill,
-  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null, follows = false, onSettled,
+  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, onLateFailure, hold = null, follows = false, onSettled, waiting = 0,
 }) {
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('CASH');
@@ -88,7 +89,7 @@ export default function PaySupplierDialog({
   const paidNow = target ? linePaid(target) : null;
   useEffect(() => {
     if (!open || !follows || busy || unconfirmed || paidNow === null || paidNow === filledFor.current) return;
-    const due = lineAmount(target) - paidNow;
+    const due = lineAmount(target) - paidNow - (waiting || 0);
     if (due <= 0.005) { onSettled?.(); return; }
     filledFor.current = paidNow;
     if (prefill && !typed) setAmount(String(Math.round(due)));
@@ -139,12 +140,12 @@ export default function PaySupplierDialog({
     onClose();
   };
 
-  const lineDue = target ? Math.max(0, lineAmount(target) - linePaid(target)) : 0;
+  const lineDue = target ? Math.max(0, lineAmount(target) - linePaid(target) - (waiting || 0)) : 0;
   const billRef = billNoShort(bill) || `#${short(bill?.id || target?.id)}`;
   const title = target ? `Pay Bill ${billRef}` : `Pay ${supplierName || 'Supplier'}`;
   const subtitle = target
     ? `${lineName ? `${lineName} line · ` : ''}line ${short(target.id)}${billNumbers(bill).length > 1 ? ` · ${target.bill_no ? `Bill no. ${target.bill_no}` : 'No bill no.'}` : ''}`
-    : owed ? `${owed.label} ${money(owed.amount, cur)}. Paid oldest bill first.` : 'Paid oldest bill first.';
+    : owed ? `${owed.label} ${money(owed.amount, cur)}${waiting > 0 ? `, after ${money(waiting, cur)} that waits to be sent` : ''}. Paid oldest bill first.` : 'Paid oldest bill first.';
 
   return (
     <Dialog open={open} onClose={close} width={target ? 440 : 600} title={title} subtitle={subtitle}>
@@ -152,6 +153,7 @@ export default function PaySupplierDialog({
         <div className="mb-3.5">
           <div className="flex justify-between py-1 text-[13px] text-body"><span>Line amount</span><span className="font-tight text-[13.5px] font-semibold tabular-nums text-ink">{money(lineAmount(target), cur)}</span></div>
           <div className="flex justify-between py-1 text-[13px] text-body"><span>Already paid</span><span className="font-tight text-[13.5px] font-semibold tabular-nums text-ink">{money(linePaid(target), cur)}</span></div>
+          {waiting > 0 && <div className="flex justify-between py-1 text-[13px] text-body"><span>Covered by a waiting payment</span><span className="font-tight text-[13.5px] font-semibold tabular-nums text-ink">{money(waiting, cur)}</span></div>}
           <div className="mt-1.5 flex justify-between border-t border-line pt-2 text-[13px] font-semibold text-ink">
             <span>Line due</span>
             <span className="text-right font-tight text-[13.5px] tabular-nums">{money(lineDue, cur)}

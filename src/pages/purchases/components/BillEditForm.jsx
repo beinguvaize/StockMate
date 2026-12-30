@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { formatCurrency } from '../../../lib/utils';
 import { priceCheck } from '../lib/priceCheck';
 import { billEditFigures, linesBeforePay } from '../lib/billEditPayment';
+import { asIfSent } from '../../../lib/waitingSupplierPayments';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { AlertTriangle, ArrowLeft, Plus, X, Wand2 } from 'lucide-react';
@@ -76,9 +77,12 @@ export function editStartState(billLines = [], _business = {}, serverReady = tru
   return { basis, roundOff: roundOff ? String(roundOff) : '', shown, savedNoGst: !anyGst };
 }
 
+// waitsOn: line id -> what a payment made on this computer covers already; refused: why nothing can be paid now
+// (lib/waitingSupplierPayments).
+const NO_WAITS = new Map();
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
-                       business = null, noProfile = false, savedCopy = false, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
+                       business = null, noProfile = false, savedCopy = false, onSaveSupplierGstin = null, waitsOn = NO_WAITS, refused = null, title = 'Edit bill', subtitle = '' }) => {
   // A shop known to be without GST when the bill is opened: its lines go out with their
   // saved totals and nothing about GST or round-off, so the server keeps what they have.
   // So does one read and found to have no profile row (noProfile). One that is not read
@@ -197,9 +201,11 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const delta = total - originalTotal;
 
   // The same lines and the same rule the page pays by.
-  const { paid: alreadyPaid, due: stillDue } = billEditFigures(
-    lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount })),
-    linesBeforePay(bill.lines, purchases, payType));
+  const linesNow = lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount }));
+  const linesPaid = linesBeforePay(bill.lines, purchases, payType);
+  const { paid: alreadyPaid, due: dueOnServer } = billEditFigures(linesNow, linesPaid);
+  const { due: stillDue } = billEditFigures(linesNow, asIfSent(linesPaid, waitsOn));
+  const covered = Math.round((dueOnServer - stillDue) * 100) / 100;
   const payNum = parseFloat(paidNow) || 0;
   const isCredit = ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(payType);
   const payTooMuch = payNum > stillDue + 0.005;
@@ -494,6 +500,12 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                 <span>Already paid</span>
                 <span className="font-tight text-[13.5px] font-semibold tabular-nums text-good-text">{formatCurrency(alreadyPaid)}</span>
               </div>
+              {covered > 0.005 && (
+                <div className="flex justify-between py-1 text-[13px] text-body">
+                  <span>Covered by a waiting payment</span>
+                  <span className="font-tight text-[13.5px] font-semibold tabular-nums text-amber-text">{formatCurrency(covered)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-1 text-[13px] text-body">
                 <span>Still due</span>
                 <span className={`font-tight text-[13.5px] font-semibold tabular-nums ${stillDue > 0.005 ? 'text-bad-text' : 'text-mute'}`}>{formatCurrency(stillDue)}</span>
@@ -503,9 +515,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                 <input type="number" step="0.01" min="0" value={paidNow}
                   onChange={e => { paidSeen.current = alreadyPaid; setPaidNow(e.target.value); }}
                   placeholder={stillDue > 0.005 ? `Up to ${formatCurrency(stillDue)}` : 'Nothing left to pay'}
-                  disabled={stillDue <= 0.005}
+                  disabled={stillDue <= 0.005 || !!refused}
                   className={`${field} text-right`} />
               </label>
+              {refused && <p className="mt-1.5 text-[12px] font-semibold text-bad-text">{refused}</p>}
               {payTooMuch ? (
                 <p className="mt-1.5 text-[12px] font-semibold text-bad-text">
                   That is more than the {formatCurrency(stillDue)} still owed. Anything beyond the
