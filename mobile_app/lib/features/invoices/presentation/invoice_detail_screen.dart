@@ -1357,6 +1357,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
       ...billRows,
     ];
     final totals = pos_pdf.a4ColumnTotals(rows);
+    final difference = pos_pdf.a4Difference(double.parse(totals.amount), grandTotal);
+    final side = pos_pdf.a4SideRows(rows, billRows,
+        subtotal: subtotal, cgst: cgst, sgst: sgst, igst: igst, recordedTotal: grandTotal);
     final terms = pos_pdf.a4Terms(
         biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.',
         theme.defaultTextStyle.font);
@@ -1568,8 +1571,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
             // ═══ Items table with GST columns ═════════════════════
             pos_pdf.A4ItemsTable(
-              // The last two items, the bill's own rows and TOTAL.
-              keep: math.min(items.length, 2) + billRows.length + 1,
+              // The last two items, the bill's own rows, TOTAL and what is
+              // between it and GRAND TOTAL.
+              keep: math.min(items.length, 2) + billRows.length + (difference == null ? 1 : 2),
               columnWidths: const {
                 0: pw.FixedColumnWidth(24),    // #
                 1: pw.FlexColumnWidth(2.4),    // Description
@@ -1634,6 +1638,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     _td(totals.amount, right: true, bold: true),
                   ],
                 ),
+                if (difference != null)
+                  pw.TableRow(
+                    children: [
+                      _td(''),
+                      _td(difference.name),
+                      for (var i = 0; i < 7; i++) _td(''),
+                      _td(difference.amount.toStringAsFixed(2), right: true, bold: true),
+                    ],
+                  ),
               ],
             ),
 
@@ -1701,41 +1714,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                         children: [
-                          pw.Row(
-                            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                            children: [
-                              pw.Text('Subtotal', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              pw.Text('Rs.${subtotal.toStringAsFixed(2)}',
-                                  style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: ink)),
-                            ],
-                          ),
-                          if (cgst > 0) ...[
-                            pw.SizedBox(height: 4),
+                          for (final (i, r) in side.indexed) ...[
+                            if (i > 0) pw.SizedBox(height: 4),
                             pw.Row(
                               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                               children: [
-                                pw.Text('CGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${cgst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              ],
-                            ),
-                          ],
-                          if (sgst > 0) ...[
-                            pw.SizedBox(height: 4),
-                            pw.Row(
-                              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                              children: [
-                                pw.Text('SGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${sgst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              ],
-                            ),
-                          ],
-                          if (igst > 0) ...[
-                            pw.SizedBox(height: 4),
-                            pw.Row(
-                              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                              children: [
-                                pw.Text('IGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${igst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
+                                pw.Text(r.name, style: pw.TextStyle(fontSize: 10, color: i == 0 ? ink : subtle)),
+                                pw.Text('Rs.${r.amount.toStringAsFixed(2)}',
+                                    style: pw.TextStyle(fontSize: 10, fontWeight: i == 0 ? pw.FontWeight.bold : null, color: ink)),
                               ],
                             ),
                           ],
