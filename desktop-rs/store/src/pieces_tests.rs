@@ -44,6 +44,27 @@ fn words_begun_and_run_together_find_the_item() {
     }
 }
 
+/// 100 typed is 100 first and 1000 after it, also when the name with 1000 is the shorter one.
+#[test]
+fn a_number_typed_whole_comes_before_one_only_begun() {
+    let s = MemoryStore::sample();
+    add(&s, &["Parry Sugar 1000g", "Parry White Sugar 100 g", "Parry Brown Sugar 100g pack", "Parry Sugar 5 kg 1000 pcs", "Zed 10 Tablets 250", "Zed Tablets 1000"]);
+    for (typed, want) in [
+        ("parsug100", &["Parry White Sugar 100 g", "Parry Brown Sugar 100g pack", "Parry Sugar 1000g", "Parry Sugar 5 kg 1000 pcs"][..]),
+        ("parsug1000", &["Parry Sugar 1000g", "Parry Sugar 5 kg 1000 pcs"]),
+        // every number typed has to be whole
+        ("parsug5100", &["Parry Sugar 5 kg 1000 pcs"]),
+        ("zed10", &["Zed 10 Tablets 250", "Zed Tablets 1000"]),
+        // no number typed: the shortest name first, as before
+        ("parsug", &["Parry Sugar 1000g", "Parry White Sugar 100 g", "Parry Sugar 5 kg 1000 pcs", "Parry Brown Sugar 100g pack"]),
+    ] {
+        assert_eq!(names(&s, typed), want, "{typed}");
+    }
+    // what is sold loose stays first when a weight was typed
+    s.conn().execute("UPDATE products SET loose = 1 WHERE name = 'Parry Sugar 1000g'", []).unwrap();
+    assert_eq!(s.search_near("parsug100", 1, true).0[0].name, "Parry Sugar 1000g");
+}
+
 #[test]
 fn what_is_not_words_begun_finds_nothing_as_before() {
     let s = shop();

@@ -38,22 +38,26 @@ impl Pieces {
         (!cuts.is_empty()).then(|| format!("name : ({})", cuts.join(" OR ")))
     }
 
-    /// True if all that is typed is made of two or more pieces, each the start of a word of `name`, in the
-    /// order of the name. Words may be left out.
-    pub(crate) fn fit(&self, name: &str) -> bool {
+    /// Some if all that is typed is made of two or more pieces, each the start of a word of `name`, in the
+    /// order of the name. Words may be left out. Some(true): and no number in it is only begun, as the 100
+    /// of 1000 is.
+    pub(crate) fn fit(&self, name: &str) -> Option<bool> {
         let t = &self.0;
-        // the places in `t` where the next piece may begin, after the words so far
-        let mut reached = vec![false; t.len() + 1];
-        reached[0] = true;
+        // the places in `t` where the next piece may begin, after the words so far, and the best way there
+        let mut reached = vec![None; t.len() + 1];
+        reached[0] = Some(true);
         let name: Vec<char> = low(name).collect();
         for word in name.split(|c| between_words(*c)) {
             // from the end, so that a word is one piece only
-            for from in (0..t.len()).rev().filter(|n| reached[*n]).collect::<Vec<_>>() {
+            for from in (0..t.len()).rev() {
+                let Some(so_far) = reached[from] else { continue };
                 let same = t[from..].iter().zip(word).take_while(|(a, b)| a == b).count();
                 for len in 1..=same {
-                    let whole = len == t.len();
-                    let enough = len >= LEAST || t[from].is_ascii_digit();
-                    reached[from + len] |= enough && !whole;
+                    let all_typed = len == t.len();
+                    if (len >= LEAST || t[from].is_ascii_digit()) && !all_typed {
+                        let begun = word[len - 1].is_ascii_digit() && word.get(len).is_some_and(char::is_ascii_digit);
+                        reached[from + len] = reached[from + len].max(Some(so_far && !begun));
+                    }
                 }
             }
         }
