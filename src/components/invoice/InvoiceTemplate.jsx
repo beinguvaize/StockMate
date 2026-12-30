@@ -20,7 +20,7 @@ import { formatDate, formatTime } from '../../lib/utils';
 import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
-import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
+import { resolveInvoiceTemplate, resolveOlderPrint, isInvoiceModel } from '../../lib/printSettings';
 import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
 import { WINDOW_CSS } from './invoiceWindowCss';
 import { clientPhone } from '../../lib/clientPhone';
@@ -115,17 +115,19 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const invTheme = themeOverride || resolveInvoiceTemplate(printPrefs, safeBusiness);
   const isModel = isInvoiceModel(invTheme);
 
-  // Customizable document texts (Settings -> Printing designer).
+  // Texts, options and accent for the older designs (the models read their
+  // own): saved for the document type on Customise, then the old flat keys.
+  const older = resolveOlderPrint(printPrefs, safeBusiness);
   const docTexts = textsOverride
     ? { ...DEFAULT_DOC_TEXTS, ...textsOverride }
-    : { ...DEFAULT_DOC_TEXTS, ...(printPrefs.docTexts || {}) };
+    : { ...DEFAULT_DOC_TEXTS, ...older.texts };
 
-  const invOpts = { ...DEFAULT_INV_OPTS, ...(printPrefs.invOpts || {}), ...(optsOverride || {}) };
+  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}) };
 
   // What the column registry needs to decide which columns exist: the bill
   // (interstate or not) and the print options (HSN on or off).
   const colCtx = { invoice, opts: invOpts };
-  const invAccent = accentOverride || printPrefs.invAccent || '#0f172a';
+  const invAccent = accentOverride || older.accent || '#0f172a';
   const customFields = customFieldsOverride || printPrefs.customFields || [];
 
   // Calculate row counts for filling up to 8 rows
