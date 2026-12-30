@@ -327,6 +327,47 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
   return (taxable: sum(5), cgst: sum(7), sgst: sum(8), amount: sum(9));
 }
 
+/// What stands between a sum on the A4 and the recorded total, named: null when
+/// they agree. Rounding apart, the phone does not know what it is (the bill's
+/// discount or fee could not be read, or the shop changed its GST mode since),
+/// so the name claims nothing. [known]: the bill's own rows; an amount that is
+/// one of them takes its name.
+({String name, double amount})? a4Difference(double sum, double recordedTotal,
+    {List<List<String>> known = const []}) {
+  final amount = roundPaisa(recordedTotal - sum);
+  if (amount.abs() < 0.005) return null;
+  for (final r in known) {
+    if ((double.parse(r[9]) - amount).abs() < 0.025) return (name: r[1], amount: amount);
+  }
+  return (name: amount.abs() < 1 ? 'Round Off' : 'Discount / other charges', amount: amount);
+}
+
+/// The lines above GRAND TOTAL beside it. With the GST the invoice recorded,
+/// that; else the rows' own, so the two never print different sums. Either way
+/// the lines add up to [recordedTotal], a delivery fee by its name.
+///
+/// Empty when the rows do not lead to the total: the table has said what is
+/// between them, and figures worked out from such rows are not repeated here.
+List<({String name, double amount})> a4SideRows(List<List<String>> rows, List<List<String>> billRows,
+    {required double subtotal, required double cgst, required double sgst, required double igst, required double recordedTotal}) {
+  if (cgst + sgst + igst <= 0) {
+    final t = a4ColumnTotals(rows);
+    if ((recordedTotal - double.parse(t.amount)).abs() >= 1) return const [];
+    // The rows after the discount: a fee, rounding.
+    final apart = billRows.where((r) => r[1] != 'Discount').fold(0.0, (s, r) => s + double.parse(r[9]));
+    subtotal = roundPaisa(double.parse(t.taxable) - apart);
+    cgst = double.parse(t.cgst);
+    sgst = double.parse(t.sgst);
+  }
+  return [
+    (name: 'Subtotal', amount: subtotal),
+    if (cgst > 0) (name: 'CGST', amount: cgst),
+    if (sgst > 0) (name: 'SGST', amount: sgst),
+    if (igst > 0) (name: 'IGST', amount: igst),
+    ?a4Difference(subtotal + cgst + sgst + igst, recordedTotal, known: billRows),
+  ];
+}
+
 /// The A4 items table. Its last [keep] rows stay on one page, so a page never
 /// opens with the column names and TOTAL alone.
 class A4ItemsTable extends pw.Table {
