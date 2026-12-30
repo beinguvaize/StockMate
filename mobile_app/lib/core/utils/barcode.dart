@@ -25,6 +25,26 @@ String ean13CheckDigit(String body12) {
 bool isValidEan13(String v) =>
     RegExp(r'^\d{13}$').hasMatch(v) && ean13CheckDigit(v.substring(0, 12)) == v[12];
 
+// First three digits of a 13-digit code: numbers a shop gives itself (ours
+// start 29, older ones 21) and scale labels, coupons, refund slips, magazines
+// and books.
+const _notProducts = [(20, 29), (40, 49), (50, 59), (200, 299), (977, 979), (980, 999)];
+
+/// The code worth looking up for [raw] (8 or 13 digits; 12 gets a leading 0),
+/// or null. The server decides (supabase/functions/catalog-lookup/gtin.ts);
+/// this only saves a pointless call. The web has the same rule
+/// (src/lib/gtin.js), and all of them run shared/fixtures/gtin_cases.json.
+String? lookupCode(String raw) {
+  final text = raw.replaceAll(RegExp(r'\s'), '');
+  if (!RegExp(r'^(\d{8}|\d{12}|\d{13})$').hasMatch(text)) return null;
+  // A shorter code is the same sum with zeros in front.
+  if (!isValidEan13(text.padLeft(13, '0'))) return null;
+  if (text.length == 8) return text.startsWith(RegExp('[02]')) ? null : text;
+  final code = text.padLeft(13, '0');
+  final prefix = int.parse(code.substring(0, 3));
+  return _notProducts.any((r) => prefix >= r.$1 && prefix <= r.$2) ? null : code;
+}
+
 /// Where new codes' digits come from; a test sets it.
 Random barcodeRandom = Random();
 
