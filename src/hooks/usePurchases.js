@@ -4,9 +4,13 @@ import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
-import { newSupplierPaymentId } from '../lib/bills';
+import { dueOf, newSupplierPaymentId } from '../lib/bills';
 import { waitingPurchaseRow, queuedPurchases } from '../lib/waitingPurchases';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
+import { useWaitingSupplierPayments } from './useWaitingSupplierPayments';
+import { moreThanLeft, waitingByLine, waitingForSupplier } from '../lib/waitingSupplierPayments';
+import { owedFromClosing, supplierLedgerFor } from '../lib/supplierOwed';
+import { sharedNames } from '../lib/supplierMatch';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
@@ -219,6 +223,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   }, [tenantId, withReturns, withPayments, withWaiting, owner, lateCopy, andWaiting, readWaiting, sayUnsent]);
 
   fetchRef.current = fetchPurchases;
+
+  const { waiting: waitingPayments, readNow: readWaitingPayments } = useWaitingSupplierPayments(tenantId, { purchases: data, supplierPayments, turns, refetch: fetchPurchases });
 
   // The header's count changes with the queue.
   const { pendingCount, failedCount } = useOffline();
@@ -596,12 +602,50 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return res;
   };
 
+  // Desktop: a payment here waits in this computer's queue, so the lists do not have it yet. What waits is read from the
+  // queue at this moment (another tab may have added one), and no more is paid than what is left without it.
+  // { stop }: nothing is sent. { id }: the id of a refused payment that this one stands in for: the server takes it once.
+  const meetWaiting = async ({ supplierId, purchaseId = null, amount }) => {
+    if (!isElectron()) return {};
+    let waits;
+    try {
+      waits = await readWaitingPayments();
+    } catch (err) {
+      console.error('[purchases] the payments that wait to be sent could not be read:', err);
+      return window.confirm(`What waits to be sent from this computer could not be read, so an earlier payment here may still be waiting. Pay ${formatCurrency(amount)} now all the same?`)
+        ? {} : { stop: notSent('you chose not to send it') };
+    }
+    const supplier = suppliers.find((s) => s.id === supplierId);
+    const to = supplier?.name || 'this supplier';
+    let why = null;
+    if (purchaseId) {
+      const row = data.find((r) => r.id === purchaseId);
+      if (row) why = moreThanLeft({ amount, due: dueOf(row), waits: waitingByLine(data, waits, supplierPayments).get(purchaseId), to });
+    } else if (supplier) {
+      const { closing } = supplierLedgerFor(supplier, { purchases: data, purchaseReturns, supplierPayments }, sharedNames(suppliers));
+      why = moreThanLeft({ amount, due: owedFromClosing(closing).owed, waits: waitingForSupplier(waits, supplierId), to });
+    }
+    if (why) return { stop: notSent(why) };
+    const refused = waits.filter((w) => w.state === 'refused' && w.supplierId === supplierId && (!purchaseId || w.whole || w.purchaseId === purchaseId));
+    if (!refused.length) return {};
+    const twin = !purchaseId && refused.find((w) => w.whole && Math.abs(w.amount - amount) < 0.005);
+    const earlier = twin || refused[0];
+    const said = `The server did not record an earlier payment of ${formatCurrency(earlier.amount)} to ${to}: ${earlier.reason}\n\nIt is still in this computer's queue and is tried again at each sync.`;
+    const ok = window.confirm(twin
+      ? `${said} This one counts as that same payment: only one of them is recorded. Go on?`
+      : `${said} If it goes through later, both are recorded. Pay ${formatCurrency(amount)} now all the same?`);
+    if (!ok) return { stop: notSent('you chose not to send it') };
+    return twin ? { id: twin.id } : {};
+  };
+
   const paySupplier = async ({ by, ...p }) => oneAtATime({ by, suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
   const sendSupplierPayment = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
-    const id = attemptId || newSupplierPaymentId();
+    const met = await meetWaiting({ supplierId, amount: Number(amount) });
+    if (met.stop) return met.stop;
+    const id = met.id || attemptId || newSupplierPaymentId();
     const params = {
       p_id:           id,
       p_tenant_id:    tenantId,
@@ -642,6 +686,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
+    const met = await meetWaiting({ supplierId, purchaseId, amount: Number(amount) });
+    if (met.stop) return met.stop;
     // Not SUPP-<time>-<n>: an id ending in -<digits> reads as a slice of
     // SUPP-<time>, and two bill payments in one millisecond (offline queue, a
     // multi-line pay loop) used to be deleted together.
@@ -737,6 +783,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     supplierPayments: current ? supplierPayments : EMPTY,
     suppliers: current ? suppliers : EMPTY,
     unsent,
+    waitingPayments: current ? waitingPayments : EMPTY,
     freshness,
     moneyHold: moneyGate,
     loading,

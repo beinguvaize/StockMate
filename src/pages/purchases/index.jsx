@@ -25,6 +25,8 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
+import { asIfSent, waitingByLine, withWaiting } from '../../lib/waitingSupplierPayments';
+import { WaitingPayments } from '../../components/suppliers/WaitingPayments';
 import { beingRead, noticeOf, supplierKey } from '../../lib/billPaymentNotes';
 import { useOpenedLines, useReadBeforePay } from '../../hooks/useOpenedLines';
 import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
@@ -47,6 +49,7 @@ import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 
 // The bill panel's buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
+const NONE_WAITING = [];
 const NOT_WHILE_PAYING = Object.fromEntries(['onPay', 'onPayments', 'onEdit', 'onHistory', 'onDuplicate', 'onReturn', 'onDelete'].map((k) => [k, () => {}]));
 
 const PurchasesPage = () => {
@@ -57,7 +60,7 @@ const PurchasesPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification, removeNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent } = usePurchases(currentTenantId, { withWaiting: true });
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent, waitingPayments = NONE_WAITING } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -168,14 +171,15 @@ const PurchasesPage = () => {
   const today = todayISOInAppTZ();
   const allBills = useMemo(() => groupPurchasesIntoBills(purchases || []), [purchases]);
   const deltas = useMemo(() => lineDeltas(purchases || []), [purchases]);
-  const registerBills = useMemo(() => markUnsent(decorateBills(allBills, {
+  const waitsOn = useMemo(() => waitingByLine(purchases || [], waitingPayments, supplierPayments), [purchases, waitingPayments, supplierPayments]);
+  const registerBills = useMemo(() => markUnsent(withWaiting(decorateBills(allBills, {
     suppliers: suppliers || [],
     payments: supplierPayments || [],
     deltas,
     productById,
     homeStateCode: String(businessProfile?.gst_no || '').slice(0, 2),
     today,
-  }), unsent), [allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today, unsent]);
+  }), waitsOn, waitingPayments), unsent), [waitsOn, waitingPayments, allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today, unsent]);
 
   // Professional, self-contained printable purchase voucher (own CSS — the
   // print window has none of the app's styles).
@@ -216,6 +220,7 @@ const PurchasesPage = () => {
     if (!list.length) return;
     const total = list.reduce((s2, b) => s2 + b.total, 0);
     const paid = list.reduce((s2, b) => s2 + b.paid, 0);
+    const waiting = list.reduce((s2, b) => s2 + (b.waitingPay || 0), 0);   // already paid from here, and not sent yet
     payNo.current += 1;
     setPaySubmitting(false); setPayLooking(false);
     setPayTarget({
@@ -227,8 +232,9 @@ const PurchasesPage = () => {
       supplier_name: list[0].supplier_name,
       total_amount: total,
       paid_amount: paid,
+      waiting,
     });
-    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2)); setPayTyped(false);
+    setPayAmount((Math.round((total - paid - waiting) * 100) / 100).toFixed(2)); setPayTyped(false);
     setPayMethod('CASH');
     setPayDate(todayISOInAppTZ());
   };
@@ -289,13 +295,13 @@ const PurchasesPage = () => {
     if (!payTarget || payHeld) return;
     const amt = Number(payAmount);
     if (!(amt > 0)) { addNotification('Enter a valid amount', 'error'); return; }
-    const due = dueOf(payTarget);
+    const due = dueOf(payTarget) - (payTarget.waiting || 0);
     if (amt > due + 0.005) { addNotification(`That is more than the ${formatCurrency(due)} due`, 'error'); return; }
     // Confirm before paying a supplier — blocks the thread so a double-tap can't
     // fire two payments.
     if (!window.confirm(`Pay ${formatCurrency(amt)} to ${payTarget.supplier_name || 'supplier'} (${payMethod})?`)) return;
     setPaySubmitting(true);
-    const slices = allocatePayment(payTarget.lines || [payTarget], amt);
+    const slices = allocatePayment(asIfSent(payTarget.lines || [payTarget], waitsOn), amt);
     const planned = Math.round(slices.reduce((s2, x) => s2 + x.amount, 0) * 100) / 100;
     if (Math.abs(planned - amt) > 0.005) {
       setPaySubmitting(false);
@@ -336,15 +342,17 @@ const PurchasesPage = () => {
       return;
     }
     let done = 0;
+    let queued = false;
     let failure = null;
     let failedAs = null;
     let failedLine = null;
     paySent.current = true;
     try {
       for (const sl of slices) {
-        const { error, sentAs } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        const { error, sentAs, queued: kept } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
         if (error) { failure = error; failedAs = sentAs; failedLine = sl.purchaseId; break; }
         done += sl.amount;
+        queued = queued || !!kept;
       }
     } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
     // The Cash/Bank posting is NOT done here any more.
@@ -370,7 +378,7 @@ const PurchasesPage = () => {
       checkPaid();
       return;
     }
-    addNotification(`Payment of ${formatCurrency(amt)} recorded`, 'success');
+    addNotification(queued ? `Payment of ${formatCurrency(amt)} saved on this computer; it will sync when you are online.` : `Payment of ${formatCurrency(amt)} recorded`, 'success');
     setPayTarget(null); setPayAmount('');
     checkPaid();   // one of them may have been found by looking it up
   };
@@ -1047,6 +1055,7 @@ const PurchasesPage = () => {
         />
       )}
 
+      {activeTab === 'purchases' && !reminder && <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={refetchPurchases} />}
       {activeTab === 'purchases' && !reminder && (
         <BillRegister
           bills={registerBills}
@@ -1187,7 +1196,7 @@ const PurchasesPage = () => {
       </Dialog>
       <PayBillsDialog
         target={payHeld ? null : payTarget}
-        due={payTarget ? dueOf(payTarget) : 0}
+        due={payTarget ? dueOf(payTarget) - (payTarget.waiting || 0) : 0}
         overdue={(payTarget?.bills || []).reduce((s2, b) => s2 + (b.overdue || 0), 0)}
         voucherNoOf={voucherNo}
         amount={payAmount} setAmount={(v) => { setPayTyped(true); setPayAmount(v); }}

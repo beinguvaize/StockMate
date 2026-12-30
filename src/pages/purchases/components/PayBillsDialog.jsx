@@ -59,6 +59,7 @@ export default function PayBillsDialog({
           )}
           <div className={kv}><span>{many ? 'Bills total' : 'Bill total'}</span><span className={kvv}>{formatCurrency(target.total_amount)}</span></div>
           <div className={kv}><span>Already paid</span><span className={kvv}>{formatCurrency(target.paid_amount || 0)}</span></div>
+          {target.waiting > 0 && <div className={kv}><span>Covered by a waiting payment</span><span className={kvv}>{formatCurrency(target.waiting)}</span></div>}
           <div className={`${kv} mt-1.5 border-t border-line pt-[9px] font-semibold text-ink`}>
             <span>Due</span>
             <span className={kvv}>

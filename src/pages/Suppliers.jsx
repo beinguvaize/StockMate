@@ -20,9 +20,12 @@ import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
+import { WaitingPayments } from '../components/suppliers/WaitingPayments';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { HoldConfirmDialog, DeleteSupplierWarning, UncheckedNote, rupees } from '../components/suppliers/parts';
+
+const NONE_WAITING = [];
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -39,7 +42,7 @@ export default function Suppliers() {
   const people = usePeople(currentTenantId);
   const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = people;
   const buys = usePurchases(currentTenantId);
-  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
+  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, waitingPayments = NONE_WAITING, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -49,10 +52,10 @@ export default function Suppliers() {
   const canEdit = !!hasPermission?.('suppliers', 'edit');
   const canDelete = !!hasPermission?.('suppliers', 'delete');
 
-  const decorated = useMemo(() => decoratedSupplierBills({ suppliers, purchases, payments: supplierPayments, today }),
-    [suppliers, purchases, supplierPayments, today]);
-  const rows = useMemo(() => supplierRows({ suppliers, purchases, supplierPayments, purchaseReturns, decorated }),
-    [suppliers, purchases, supplierPayments, purchaseReturns, decorated]);
+  const decorated = useMemo(() => decoratedSupplierBills({ suppliers, purchases, payments: supplierPayments, waitingPayments, today }),
+    [suppliers, purchases, supplierPayments, waitingPayments, today]);
+  const rows = useMemo(() => supplierRows({ suppliers, purchases, supplierPayments, purchaseReturns, decorated, waitingPayments }),
+    [suppliers, purchases, supplierPayments, purchaseReturns, decorated, waitingPayments]);
   const kpis = useMemo(() => supplierKpis({ rows, suppliers, purchases, supplierPayments }),
     [rows, suppliers, purchases, supplierPayments]);
 
@@ -96,6 +99,7 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
+      <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={readAgain} />
       <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} waiting={waiting} cur={cur}
         onReadAgain={answer === 'failed' ? readAgain : null}
         loading={peopleLoading || purLoading}
@@ -127,7 +131,8 @@ export default function Suppliers() {
         supplierId={paying?.id} supplierName={paying?.name}
         owed={payingRow && answer === 'answered' ? { label: 'You owe', amount: payingRow._payable } : null}
         cur={cur} paySupplier={payThem} onRecheck={() => recheck(paying.id)}
-        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name })}
+        waiting={payingRow?._waiting}
+        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name, waiting: payingRow?._waiting, left: payingRow?._payable })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${paying?.name}.`, 'success')} />
