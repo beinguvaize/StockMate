@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/amount_words.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -1351,6 +1352,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
             gstAfterDiscount: facts.gstAfter,
             delivery: facts.delivery,
             recordedTotal: grandTotal);
+    final rows = [
+      for (final (i, it) in items.indexed) pos_pdf.a4ItemCells(i + 1, it, biz?.taxMode),
+      ...billRows,
+    ];
+    final totals = pos_pdf.a4ColumnTotals(rows);
     final terms = pos_pdf.a4Terms(
         biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.',
         theme.defaultTextStyle.font);
@@ -1561,7 +1567,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
             ),
 
             // ═══ Items table with GST columns ═════════════════════
-            pw.Table(
+            pos_pdf.A4ItemsTable(
+              // The last two items, the bill's own rows and TOTAL.
+              keep: math.min(items.length, 2) + billRows.length + 1,
               columnWidths: const {
                 0: pw.FixedColumnWidth(24),    // #
                 1: pw.FlexColumnWidth(2.4),    // Description
@@ -1594,10 +1602,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
                 // Item rows
-                ...[
-                  for (final (i, it) in items.indexed) pos_pdf.a4ItemCells(i + 1, it, biz?.taxMode),
-                  ...billRows,
-                ].map((c) {
+                ...rows.map((c) {
                   return pw.TableRow(
                     children: [
                       _td(c[0], center: true),
@@ -1622,11 +1627,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     _td(''),
                     _td(''),
                     _td('TOTAL', right: true, bold: true),
-                    _td(subtotal.toStringAsFixed(2), right: true, bold: true),
+                    _td(totals.taxable, right: true, bold: true),
                     _td(''),
-                    _td(cgst.toStringAsFixed(2), right: true, bold: true),
-                    _td(sgst.toStringAsFixed(2), right: true, bold: true),
-                    _td(grandTotal.toStringAsFixed(2), right: true, bold: true),
+                    _td(totals.cgst, right: true, bold: true),
+                    _td(totals.sgst, right: true, bold: true),
+                    _td(totals.amount, right: true, bold: true),
                   ],
                 ),
               ],
@@ -1634,13 +1639,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
             // ═══ Amount in words + Totals box ═════════════════════
             pw.Container(
-              decoration: pw.BoxDecoration(
-                border: pw.Border(
-                  left: pw.BorderSide(color: ink),
-                  right: pw.BorderSide(color: ink),
-                  bottom: pw.BorderSide(color: ink),
-                ),
-              ),
+              // All four sides: this box may open a page.
+              decoration: pw.BoxDecoration(border: pw.Border.all(color: ink, width: 1)),
               child: pw.Row(
                 children: [
                   // Left: Words + HSN summary
@@ -1762,13 +1762,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
             // ═══ Bottom: Bank/UPI + Declaration + Signatory ══════
             pw.Container(
-              decoration: pw.BoxDecoration(
-                border: pw.Border(
-                  left: pw.BorderSide(color: ink),
-                  right: pw.BorderSide(color: ink),
-                  bottom: pw.BorderSide(color: ink),
-                ),
-              ),
+              // All four sides: this box may open a page.
+              decoration: pw.BoxDecoration(border: pw.Border.all(color: ink, width: 1)),
               child: pw.Row(
                 children: [
                   // Bank/UPI + Terms

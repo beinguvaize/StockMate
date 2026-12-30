@@ -4,6 +4,7 @@
 // pixel-perfect web render (WebPrintService) fails or times out. Shared so
 // checkout (add_sale_screen) and the invoice/sale detail screen produce an
 // identical fallback slip instead of each hand-rolling their own.
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:mobile_app/core/print/bill_settings.dart';
@@ -319,6 +320,37 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
   ];
 }
 
+/// The A4's TOTAL row for taxable, CGST, SGST and amount: what the [rows] above
+/// it print, added up.
+({String taxable, String cgst, String sgst, String amount}) a4ColumnTotals(List<List<String>> rows) {
+  String sum(int c) => fmtReceiptAmount(roundPaisa(rows.fold(0.0, (s, r) => s + double.parse(r[c]))));
+  return (taxable: sum(5), cgst: sum(7), sgst: sum(8), amount: sum(9));
+}
+
+/// The A4 items table. Its last [keep] rows stay on one page, so a page never
+/// opens with the column names and TOTAL alone.
+class A4ItemsTable extends pw.Table {
+  final int keep;
+  A4ItemsTable({required this.keep, super.children, super.border, super.columnWidths});
+
+  @override
+  void layout(pw.Context context, pw.BoxConstraints constraints, {bool parentUsesSize = false}) {
+    super.layout(context, constraints, parentUsesSize: parentUsesSize);
+    final at = saveContext() as pw.TableContext;
+    final from = children.length - keep;
+    // All of them fit here, or none is here, or there is nothing else to leave
+    // on this page (rows taller than a page split as they must).
+    if (at.lastLine == children.length || at.lastLine <= from || from <= math.max(at.firstLine, 1)) return;
+    var height = 0.0;
+    for (final (i, row) in children.indexed) {
+      if (i >= from) break;
+      if (i < at.firstLine && !row.repeat) continue;
+      height += row.children.fold(0.0, (h, c) => math.max(h, c.box!.height));
+    }
+    super.layout(context, constraints.copyWith(maxHeight: height + 0.01), parentUsesSize: parentUsesSize);
+  }
+}
+
 /// What the bill holds besides its lines, as rows of the A4 items table in
 /// [a4ItemCells]' columns, so the lines and these rows add up to TOTAL.
 ///
@@ -326,7 +358,8 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
 /// bill made by the GST-after-discount rule, none on an older one.
 /// The rest: a delivery's fee, which the bill keeps only inside its total, so
 /// it is the total less everything else, as on the web. On another discounted
-/// bill the rest prints as the web names it. An ordinary bill gets no row.
+/// bill the rest prints as the web names it. When the rest may be GST instead it
+/// is "Other charges", which claims nothing. An ordinary bill gets no row.
 /// Print only: [recordedTotal] is never changed.
 List<List<String>> a4BillRows(List<PdfLineItem> items, String? taxMode,
     {required double discount,
@@ -348,10 +381,31 @@ List<List<String>> a4BillRows(List<PdfLineItem> items, String? taxMode,
   // is one, else into the fee, so the sum is exact.
   final over = roundPaisa(t.total - column(9));
   final rest = !discounted ? over : (t.extra.abs() <= 0.011 ? 0.0 : t.extra);
+  // The rows go by the shop's tax mode of today; the bill does not keep its
+  // own. One made with GST on top, before the shop changed, leaves that GST in
+  // the remainder, so a remainder large enough to hold it is not called a fee.
+  // Nor is it when a bill with GST on top does not say which rule its GST
+  // followed.
+  final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
+  final onTop = gstAfterOrderDiscount([for (final it in items) it.lineTotal],
+      [for (final it in items) it.taxRate], discounted ? discount : 0);
+  final unsure = onTop > 0 &&
+      (mode == 'NONE' || mode == 'INCLUSIVE'
+          ? rest >= onTop - 0.05
+          : discounted && gstAfterDiscount == null);
   return [
     if (discounted) row('Discount', roundPaisa(over - rest), roundPaisa(t.tax - column(7) - column(8))),
     if (discounted ? rest != 0 : rest > 0.05)
-      row(delivery && rest > 0 ? 'Delivery fee' : rest.abs() < 1 ? 'Round Off' : 'Other charges', rest, 0),
+      row(
+          unsure
+              ? 'Other charges'
+              : delivery && rest > 0
+                  ? 'Delivery fee'
+                  : rest.abs() < 1
+                      ? 'Round Off'
+                      : 'Other charges',
+          rest,
+          0),
   ];
 }
 
