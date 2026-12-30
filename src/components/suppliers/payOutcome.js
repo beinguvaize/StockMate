@@ -42,11 +42,13 @@ export const STOPPED = {
  *   answer  hooks/useSupplierBillsAnswer: 'waiting' | 'answered' | 'failed'
  *   gone    what is off the list, or falsy
  *   waiting what waits to be sent from this computer for them, or for the line; left: what is due without it
+ *   refused words when a refused payment in the queue stands in the way (lib/waitingSupplierPayments refusedHold)
  */
-export function payHold({ moneyHold, answer, gone, waiting = 0, left = 0 }) {
+export function payHold({ moneyHold, answer, gone, waiting = 0, left = 0, refused = null }) {
   if (moneyHold?.held) return moneyHold;
   if (answer === 'waiting') return { held: true, reason: 'Reading their bills first, to say what is owed.' };
   if (answer === 'failed') return { held: true, reason: 'Paying waits until their bills can be read.' };
+  if (!gone && refused) return { held: true, reason: refused };
   if (!gone && waiting > 0.005 && left <= 0.005) {
     return { held: true, reason: `${formatCurrency(waiting)} is already covered by a payment waiting to be sent from this computer. Nothing more is due.` };
   }

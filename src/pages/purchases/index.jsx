@@ -25,7 +25,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
 import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
 import { usePayCheck } from '../../hooks/usePayCheck';
-import { asIfSent, waitingByLine, withWaiting } from '../../lib/waitingSupplierPayments';
+import { refusedHold, asIfSent, waitingByLine, withWaiting } from '../../lib/waitingSupplierPayments';
 import { WaitingPayments } from '../../components/suppliers/WaitingPayments';
 import { beingRead, noticeOf, supplierKey } from '../../lib/billPaymentNotes';
 import { useOpenedLines, useReadBeforePay } from '../../hooks/useOpenedLines';
@@ -60,7 +60,7 @@ const PurchasesPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification, removeNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent, waitingPayments = NONE_WAITING } = usePurchases(currentTenantId, { withWaiting: true });
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent, waitingPayments = NONE_WAITING, takeBackPayment } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -290,9 +290,12 @@ const PurchasesPage = () => {
     onShown: (ids) => { if (ids.includes(payTarget?.supplier_id)) cancelPay(); },
   });
   const payWaits = !!payTarget && onTheWay(payTarget.lines);
+  // A refused payment that is still in this computer's queue: nothing else is paid there until it is settled.
+  const refusedOn = (b) => (b ? refusedHold(waitingPayments, { supplierId: b.supplier_id, purchaseIds: (b.lines || [b]).map((l) => l.id) }, b.supplier_name || 'this supplier') : null);
+  const payRefused = refusedOn(payTarget);
 
   const submitPay = async () => {
-    if (!payTarget || payHeld) return;
+    if (!payTarget || payHeld || payRefused) return;
     const amt = Number(payAmount);
     if (!(amt > 0)) { addNotification('Enter a valid amount', 'error'); return; }
     const due = dueOf(payTarget) - (payTarget.waiting || 0);
@@ -780,6 +783,8 @@ const PurchasesPage = () => {
         products={products}
         productNameById={productNameById}
         purchases={purchases}
+        waitsOn={waitsOn}
+        refused={refusedOn(editBillTarget)}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
         taxEnabled={known.taxColumns === true}
@@ -824,7 +829,7 @@ const PurchasesPage = () => {
             const answer = held ? 'stop' : await askLost(linesNow, {
               amount: payload.paidNow,
               // a line added now may take a share of the money: which line gets what is not known yet
-              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, asIfSent(linesBeforePay(linesNow, purchases, payload.paymentType), waitsOn), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
             });
             if (answer !== 'go') paying.letGo();
             if (answer === 'gone') return { lines: [] };
@@ -931,7 +936,7 @@ const PurchasesPage = () => {
               stage = 'payment';
               // Against the SAVED lines (an added line has its id by now),
               // oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, linesBeforePay(linesNow, purchases, payload.paymentType), [], payload.paidNow);
+              const slices = billEditPaymentSlices(payload.lines, asIfSent(linesBeforePay(linesNow, purchases, payload.paymentType), waitsOn), [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
                 const { error: payErr, sentAs } = await payLine({
@@ -1055,7 +1060,7 @@ const PurchasesPage = () => {
         />
       )}
 
-      {activeTab === 'purchases' && !reminder && <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={refetchPurchases} />}
+      {activeTab === 'purchases' && !reminder && <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={refetchPurchases} onTakeBack={takeBackPayment} />}
       {activeTab === 'purchases' && !reminder && (
         <BillRegister
           bills={registerBills}
@@ -1203,6 +1208,7 @@ const PurchasesPage = () => {
         method={payMethod} setMethod={setPayMethod}
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}
+        refused={payRefused}
         onSubmit={submitPay}
         onClose={() => { if (!paySubmitting || payLooking) cancelPay(); }}
       />

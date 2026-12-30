@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
 import { supplierLedgerFor, owedWithoutWaiting } from '../lib/supplierOwed';
-import { waitingByLine, waitingForSupplier, withWaiting } from '../lib/waitingSupplierPayments';
+import { refusedHold, waitingByLine, waitingForSupplier, withWaiting } from '../lib/waitingSupplierPayments';
 import { WaitingPayments } from '../components/suppliers/WaitingPayments';
 import { sharedNames, unplacedRows } from '../lib/supplierMatch';
 import { dueOf } from '../lib/bills';
@@ -68,7 +68,7 @@ const SupplierLedger = () => {
   const people = usePeople(currentTenantId);
   const { suppliers, loading: peoLoading } = people;
   const buys = usePurchases(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, waitingPayments = NONE_WAITING, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
+  const { purchases, purchaseReturns, supplierPayments, waitingPayments = NONE_WAITING, takeBackPayment, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -403,7 +403,7 @@ const SupplierLedger = () => {
       )}
 
       {gone.length > 0 && <WarnBox className="no-print mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
-      <WaitingPayments waiting={waitingHere} suppliers={suppliers} onReadAgain={refetch} />
+      <WaitingPayments waiting={waitingHere} suppliers={suppliers} onReadAgain={refetch} onTakeBack={takeBackPayment} />
       {waiting.length > 0 && <WarnBox className="no-print mb-4"><WaitingNote waiting={waiting} figure="Amount due" cur={cur} /></WarnBox>}
       {supplier && answer === 'failed' && (
         <div className="no-print mb-4"><UncheckedNote what={`for unpaid bills of an earlier ${supplier.name}`} onReadAgain={() => { people.refetch?.(); refetch?.(); }} /></div>
@@ -770,7 +770,8 @@ const SupplierLedger = () => {
           ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
           : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
           : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line', waiting: payTarget ? waitsOn.get(payTarget.id) : waits,
-            left: payLine ? dueOf(payLine) - (waitsOn.get(payLine.id) || 0) : metrics.payable })}
+            left: payLine ? dueOf(payLine) - (waitsOn.get(payLine.id) || 0) : metrics.payable,
+            refused: refusedHold(waitingHere, { supplierId: supplier.id, purchaseIds: payTarget ? [payTarget.id] : null }, supplier.name) })}
         waiting={payTarget ? waitsOn.get(payTarget.id) : waits}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`

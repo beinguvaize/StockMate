@@ -20,6 +20,7 @@ import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
+import { refusedHold } from '../lib/waitingSupplierPayments';
 import { WaitingPayments } from '../components/suppliers/WaitingPayments';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { payHold, STOPPED } from '../components/suppliers/payOutcome';
@@ -42,7 +43,7 @@ export default function Suppliers() {
   const people = usePeople(currentTenantId);
   const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = people;
   const buys = usePurchases(currentTenantId);
-  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, waitingPayments = NONE_WAITING, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
+  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, waitingPayments = NONE_WAITING, takeBackPayment, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -99,7 +100,7 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={readAgain} />
+      <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={readAgain} onTakeBack={takeBackPayment} />
       <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} waiting={waiting} cur={cur}
         onReadAgain={answer === 'failed' ? readAgain : null}
         loading={peopleLoading || purLoading}
@@ -132,7 +133,8 @@ export default function Suppliers() {
         owed={payingRow && answer === 'answered' ? { label: 'You owe', amount: payingRow._payable } : null}
         cur={cur} paySupplier={payThem} onRecheck={() => recheck(paying.id)}
         waiting={payingRow?._waiting}
-        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name, waiting: payingRow?._waiting, left: payingRow?._payable })}
+        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name, waiting: payingRow?._waiting, left: payingRow?._payable,
+          refused: paying && refusedHold(waitingPayments, { supplierId: paying.id }, paying.name) })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${paying?.name}.`, 'success')} />
