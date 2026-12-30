@@ -78,7 +78,7 @@ void main() {
   }
 
   /// [saved]: New sale has only the copy on this phone, its own read fails.
-  Future<void> start(WidgetTester t, {Map<String, dynamic>? saved}) async {
+  Future<void> start(WidgetTester t, {Map<String, dynamic>? saved, Map<String, dynamic> more = const {}}) async {
     SharedPreferences.setMockInitialValues({});
     saleReads = saved == null;
     if (saved != null) await OfflineContextCache.saveBusinessProfile('A', saved);
@@ -87,7 +87,7 @@ void main() {
     addTearDown(t.view.reset);
     server = {
       for (final id in ['A', 'B'])
-        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE', 'logo_url': 'big', ...wanted},
+        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE', 'logo_url': 'big', ...wanted, ...more},
     };
     sent = [];
     readsWork = true;
@@ -173,7 +173,7 @@ void main() {
     expect(sheet, findsNothing);
     expect(find.text(done), findsOneWidget);
     expect(sent.single.$1, 'A');
-    expect(sent.single.$2, {'name': 'New name', 'gst_no': null, 'address': 'Old Street', 'phone': '222', 'email': null, 'currency': null});
+    expect(sent.single.$2, {'name': 'New name', 'phone': '222'});
     expect(app.read(businessProfileProvider).valueOrNull?.name, 'New name');
     expect(app.read(tenantProfileProvider).valueOrNull?['phone'], '222');
     // The row that came back fills them all: nothing is read again.
@@ -528,7 +528,7 @@ void main() {
     // With the mode in the row there is nothing left to say.
     slow(0);
     await openSheet(t);
-    await save(t);
+    await save(t, name: 'Newer name');
     await settle(t);
     expect(line(), isNull);
     await stop(t);
@@ -543,6 +543,113 @@ void main() {
     await settle(t);
     expect(find.text(done), findsOneWidget);
     expect(memory.notice('A'), isNotNull);
+    await stop(t);
+  });
+
+  Future<void> type(WidgetTester t, String label, String text) async {
+    await t.enterText(field(label), text);
+    await t.tap(find.text('Save changes'));
+    await t.pump();
+  }
+
+  const nothing = 'Nothing was changed, so there is nothing to save.';
+
+  testWidgets('reopened before the first save is answered, only the phone changed: the new name stays', (t) async {
+    await start(t);
+    answer = (id, columns) async {
+      final row = await take(id, columns);
+      await Future<void>.delayed(const Duration(seconds: 4));
+      return row;
+    };
+    await type(t, 'Business name', 'First');
+    Navigator.of(t.element(sheet.first)).pop();
+    await settle(t);
+    await openSheet(t);
+    expect(t.widget<EditableText>(field('Business name')).controller.text, 'Shop A'); // still the old one
+    answer = take;
+    await type(t, 'Phone', '222');
+    await settle(t);
+    await t.pump(const Duration(seconds: 3));
+    await settle(t);
+    expect([for (final (_, columns) in sent) columns], [{'name': 'First'}, {'phone': '222'}]);
+    expect((server['A']!['name'], server['A']!['phone']), ('First', '222'));
+    for (final copy in [app.read(tenantProfileProvider).valueOrNull!, (await OfflineContextCache.loadBusinessProfile('A'))!]) {
+      expect((copy['name'], copy['phone']), ('First', '222'));
+    }
+    final settings = app.read(businessProfileProvider).valueOrNull!;
+    expect((settings.name, settings.phone), ('First', '222'));
+    await stop(t);
+  });
+
+  const full = {'gst_no': '29ABCDE1234F1Z5', 'email': 'a@shop.in', 'currency': '\u20B9'};
+  for (final (label, column) in [
+    ('Business name', 'name'),
+    ('GSTIN', 'gst_no'),
+    ('Address', 'address'),
+    ('Phone', 'phone'),
+    ('Email', 'email'),
+    ('Currency symbol', 'currency'),
+  ]) {
+    testWidgets('$label alone: only that is sent, and so is emptying it', (t) async {
+      await start(t, more: full);
+      await type(t, label, 'New');
+      await settle(t);
+      expect(find.text(done), findsOneWidget);
+      expect(sent.single.$2, {column: 'New'});
+      await openSheet(t);
+      await type(t, label, ' ');
+      await settle(t);
+      if (column == 'name') {
+        expect(find.text('Business name is required.'), findsOneWidget);
+        expect(sent, hasLength(1));
+      } else {
+        expect(sent.last.$2, {column: null});
+        expect(server['A']![column], isNull);
+      }
+      await stop(t);
+    });
+  }
+
+  testWidgets('nothing changed, or changed back: no request, and it is said', (t) async {
+    await start(t, more: {...full, 'address': 'old street'});
+    // Leaving the address sets its capitals; that is not a change made here.
+    await t.tap(field('Address'));
+    await t.pump();
+    await t.tap(field('Phone'));
+    await t.pump();
+    expect(t.widget<EditableText>(field('Address')).controller.text, 'Old Street');
+    await t.tap(find.text('Save changes'));
+    await settle(t);
+    expect(find.text(nothing), findsOneWidget);
+    await t.enterText(field('Phone'), '222');
+    await type(t, 'Phone', '111 ');
+    await settle(t);
+    expect(find.text(nothing), findsOneWidget);
+    expect(sent, isEmpty);
+    expect(reads, isEmpty);
+    expect(sheet, findsWidgets);
+    // Typed on purpose, the capitals are a change.
+    await t.enterText(field('Address'), '');
+    await type(t, 'Address', 'Old Street');
+    await settle(t);
+    expect(sent.single.$2, {'address': 'Old Street'});
+    await stop(t);
+  });
+
+  testWidgets('no answer, then typed back: sent all the same, the server may hold the other', (t) async {
+    await start(t);
+    answer = (id, columns) {
+      server[id]!.addAll(columns);
+      return Completer<Map<String, dynamic>?>().future;
+    };
+    await type(t, 'Phone', '222');
+    await t.pump(const Duration(seconds: 16));
+    await settle(t);
+    answer = take;
+    await type(t, 'Phone', '111');
+    await settle(t);
+    expect(sent.last.$2, {'phone': '111'});
+    expect(server['A']!['phone'], '111');
     await stop(t);
   });
 }
