@@ -60,6 +60,7 @@ impl Shop {
             .conn()
             .execute_batch(
                 "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive; ALTER TABLE products DROP COLUMN unit;
+                 ALTER TABLE held_lines DROP COLUMN unit; ALTER TABLE bill_lines DROP COLUMN unit;
                  ALTER TABLE shop_sales DROP COLUMN gst_mode;
                  DELETE FROM schema_migrations WHERE version >= 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
             )
