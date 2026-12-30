@@ -6,7 +6,7 @@ import {
   Banknote, FileText, LineChart, Copy, RotateCcw, Pencil, Trash2, Check, Receipt,
 } from 'lucide-react';
 import {
-  TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, STATE_LABEL,
+  TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, stateText,
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
   MARKABLE_STATUSES, NOT_SENT, billNumbers, canBePaid,
 } from '../lib/register';
@@ -245,7 +245,7 @@ export default function BillRegister({
     if (!w) { setToast({ text: 'Allow pop-ups to save the PDF' }); return; }
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const t = totals(list);
-    const rows = list.map((b) => `<tr><td>${esc(billNoAll(b) || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(STATE_LABEL[b.state])}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
+    const rows = list.map((b) => `<tr><td>${esc(billNoAll(b) || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(stateText(b))}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
     w.document.write(`<!doctype html><title>Purchase bills</title><style>body{font:12px/1.4 Manrope,Arial,sans-serif;margin:24px;color:#111}h1{font-size:16px;margin:0 0 4px}p{color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid #ddd;text-align:left}th{background:#f6f5f3}.r{text-align:right;font-variant-numeric:tabular-nums}tfoot td{font-weight:700}</style>
       <h1>Purchase bills · ${esc(tabDef.label)}</h1><p>${isOpenTab ? 'Every open bill, any date' : `${esc(range.label)} · ${esc(fmtDate(range.from))} – ${esc(fmtDate(range.to))}`} · ${billsWord(list.length)}</p>
       <table><thead><tr><th>Bill no.</th><th>Date</th><th>Supplier</th><th>Status</th><th class=r>Amount</th><th class=r>Paid</th><th class=r>Due</th></tr></thead><tbody>${rows}</tbody>
@@ -590,6 +590,8 @@ function StatusCell({ b }) {
   } else if (b.state === 'paid') {
     cls = 'paid'; t = 'Paid';
     m = `${term === 'CREDIT' ? 'Credit · settled' : mode}${b.paidOn ? ` ${fmtDate(b.paidOn, { year: false })}` : ''}`;
+  } else if (b.state === 'waiting') {
+    cls = 'part'; t = 'Waiting to send'; m = 'Payment not on the server yet';
   } else if (b.state === 'over') {
     cls = 'over'; t = `Overdue ${-b.dleft}d`;
     m = part ? <>Part paid · {left}</> : `Was due ${fmtDate(b.dueOn, { year: false })}`;
@@ -603,7 +605,7 @@ function StatusCell({ b }) {
   const tip = term === 'CREDIT' ? `${b.credit} days credit · due ${fmtDate(b.dueOn)}` : `${mode} purchase`;
   return (
     <div className={`st ${cls}`} title={tip} data-state={b.state}>
-      <span className="t"><span className="pill">{t}</span>{b.notSent && <span className="pill unsent" title={NOT_SENT}>Not sent yet</span>}{part && <span className="dueamt">{money(b.due)} left</span>}</span>
+      <span className="t"><span className="pill">{t}</span>{b.notSent && <span className="pill unsent" title={NOT_SENT}>Not sent yet</span>}{b.waitingPay > 0 && b.state !== 'waiting' && <span className="pill unsent" title="Covered by a payment that waits to be sent from this computer. It is taken off what is due.">{money(b.waitingPay)} waiting</span>}{b.refusedPay?.length > 0 && <span className="pill unsent" title={b.refusedPay.map((w) => w.reason).join(' ')}>Payment refused</span>}{part && <span className="dueamt">{money(b.due)} left</span>}</span>
       <span className="m">{m}</span>
     </div>
   );
@@ -725,6 +727,8 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
               <span>Taxable <b>{money(b.total - b.tax)}</b></span>
               <span>{b.tax > 0.005 ? <>{b.interstate ? 'IGST' : 'CGST + SGST'} <b>{money(b.tax)}</b></> : sup.gstin ? 'No GST on these items' : 'No GST claimed · supplier has no GSTIN'}</span>
               <span>{b.paid > 0.005 ? <>Paid <b>{money(b.paid)}</b>{b.paidVia ? ` by ${b.paidVia}` : ''}{b.paidOn ? ` on ${fmtDate(b.paidOn, { year: false })}` : ''}</> : 'Nothing paid yet'}</span>
+              {b.waitingPay > 0 && <span><b>{money(b.waitingPay)}</b> covered by a waiting payment</span>}
+              {b.refusedPay?.map((w) => <span key={w.id}>Payment of <b>{money(w.amount)}</b> not recorded: {w.reason}</span>)}
               {b.due >= 0.5 && <span>Balance <b>{money(b.due)}</b> due {fmtDate(b.dueOn, { year: false })}</span>}
               <span>{pv}<CopyButton value={ref} label={`Copy ${ref}`} size={12} className="ml-1 align-middle" /></span>
             </div>

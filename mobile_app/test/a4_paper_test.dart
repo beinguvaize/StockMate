@@ -15,6 +15,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:pdf/pdf.dart' show TtfParser;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -142,19 +143,81 @@ void main() {
       expect(await drawn(tester, null), startsWith('1. Payment due within 30 days.'));
     });
 
+    // Offline after a restart the A4 has only the PDF's built-in font.
+    testWidgets('with the built-in font, typed signs get a plain spelling and the line prints', (tester) async {
+      expect(await drawn(tester, 'Goods once sold can\u2019t be returned.\nLate fee \u20B950 \u2013 per week.\n$ml'),
+          "1. Goods once sold can't be returned. Late fee Rs.50 - per week.");
+    });
+
+    test('the shop\'s own numbers stay and none is added', () {
+      String? terms(String t) => a4Terms(t, null);
+      expect(terms('1. No returns.\n2. $ml\n3. Keep bill.'), '1. No returns.\n3. Keep bill.');
+      expect(terms('1. $ml\n2. Keep bill.'), '2. Keep bill.');
+      expect(terms('Please note:\n1) No returns.'), 'Please note:\n1) No returns.');
+      expect(terms('(a) No returns.\n(b) Keep bill.'), '(a) No returns.\n(b) Keep bill.');
+      expect(terms('- No returns.\n- Keep bill.'), '- No returns.\n- Keep bill.');
+      // No numbers typed: "1." before the first line only, as always. A figure
+      // in the sentence is not a number of the shop's own.
+      expect(terms('No returns.\nKeep bill.'), '1. No returns.\nKeep bill.');
+      expect(terms('2.5% late fee.\n30 days to pay.'), '1. 2.5% late fee.\n30 days to pay.');
+    });
+
     testWidgets('nothing to print: no heading and no bare number', (tester) async {
       for (final none in ['', '  \n\t', ml, '$ml\n$hi']) {
         expect(await drawn(tester, none), isNull);
       }
     });
 
-    test('the font in use decides, never an Indian script', () {
+    group('a downloaded font', () {
       final file = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf');
-      final font = pw.Font.ttf(ByteData.sublistView(file.readAsBytesSync()));
-      expect(a4Terms('Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n$ml\n$hi\n\u4E2D\u6587\n1.\tKeep.', font),
-          'Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n1. Keep.');
-      // The built-in font has no rupee sign.
-      expect(a4Terms('Late fee \u20B950\nKeep.', null), 'Keep.');
+
+      test('a line it has prints as typed', () {
+        final font = pw.Font.ttf(ByteData.sublistView(file.readAsBytesSync()));
+        expect(a4Terms('Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n$ml\n$hi\n\u4E2D\u6587\nKeep\tit.', font),
+            '1. Late fee \u20B950 \u2013 no \u201Creturns\u201D.\nKeep it.');
+      });
+
+      test('a line in an Indian script is left out even when the font has the letters', () {
+        final font = withIndianLetters(file.readAsBytesSync());
+        final has = TtfParser(font.data).charToGlyphIndexMap;
+        expect('A$ml$hi'.replaceAll(' ', '').runes.every(has.containsKey), isTrue);
+        expect(a4Terms('No returns.\n$ml\n$hi\nKeep $hi it.\nKeep it.', font), '1. No returns.\nKeep it.');
+      });
     });
   });
+}
+
+/// The same font, with a letter table that also lists the Indian scripts.
+pw.TtfFont withIndianLetters(Uint8List ttf) {
+  final had = TtfParser(ByteData.sublistView(ttf)).charToGlyphIndexMap;
+  final all = {
+    for (final e in had.entries)
+      if (e.key > 0 && e.key < 0x0900) e.key: e.value,
+    for (var r = 0x0900; r <= 0x0DFF; r++) r: 5,
+  };
+  final keys = all.keys.toList()..sort();
+  // One table (Windows, full Unicode), format 12, one group a letter.
+  final cmap = ByteData(28 + keys.length * 12)
+    ..setUint16(2, 1)
+    ..setUint16(4, 3)
+    ..setUint16(6, 10)
+    ..setUint32(8, 12)
+    ..setUint16(12, 12)
+    ..setUint32(16, 16 + keys.length * 12)
+    ..setUint32(24, keys.length);
+  for (final (i, r) in keys.indexed) {
+    cmap
+      ..setUint32(28 + i * 12, r)
+      ..setUint32(32 + i * 12, r)
+      ..setUint32(36 + i * 12, all[r]!);
+  }
+  final out = Uint8List.fromList([...ttf, ...List.filled(-ttf.length % 4, 0), ...cmap.buffer.asUint8List()]);
+  final head = ByteData.sublistView(out);
+  for (var i = 12; i < 12 + head.getUint16(4) * 16; i += 16) {
+    if (String.fromCharCodes(out, i, i + 4) != 'cmap') continue;
+    head
+      ..setUint32(i + 8, out.length - cmap.lengthInBytes)
+      ..setUint32(i + 12, cmap.lengthInBytes);
+  }
+  return pw.TtfFont(head);
 }

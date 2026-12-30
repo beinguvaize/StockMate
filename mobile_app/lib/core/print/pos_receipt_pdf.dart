@@ -407,21 +407,32 @@ String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
   return kept.isEmpty ? null : '${kept.join('. ')}.';
 }
 
-/// The shop's terms as the A4 can print them, or null when nothing is left. A
-/// line [font] cannot draw is left out and the others still print. So is a
-/// line in an Indian script: some fonts have the letters, but the pdf package
-/// neither joins nor reorders them, so the words would come out wrong.
+/// A line the shop numbered or marked itself: "2.", "(3)", "a)", a bullet.
+final _ownMark = RegExp(r'^\s*(?:\(?(?:\d{1,2}|[A-Za-z])\)|\d{1,2}[.:](?!\d)|[-*\u2022\u00B7\u2013\u2014])');
+
+/// The shop's terms as the A4 prints them, or null when nothing is left.
+///
+/// Each line is judged alone. One [font] has every letter of prints as typed;
+/// else in the plain spelling the slip uses (Rs. for the rupee sign, straight
+/// quotes), which is how all of them print offline, with the PDF's built-in
+/// font. A line that still cannot be drawn is left out. So is a line in an
+/// Indian script: some fonts have the letters, but the pdf package neither
+/// joins nor reorders them, so the words would come out wrong.
+///
+/// "1." goes before the text, unless the shop marked its lines itself.
 String? a4Terms(String terms, pw.Font? font) {
   final glyphs = font is pw.TtfFont ? TtfParser(font.data).charToGlyphIndexMap : null;
-  bool draws(int r) => !(r >= 0x0900 && r <= 0x0DFF) && (glyphs == null ? r >= 0x20 && r <= 0xFF : glyphs.containsKey(r));
-  final kept = terms
+  bool asTyped(String l) =>
+      glyphs != null && l.runes.every((r) => !(r >= 0x0900 && r <= 0x0DFF) && glyphs.containsKey(r));
+  final lines = terms
       .replaceAll('\t', ' ')
       .replaceAll(RegExp('[\u200B-\u200D\uFE0F\uFEFF]'), '')
-      .split(lineBreak)
-      .where((l) => l.runes.every(draws))
-      .join('\n')
-      .trim();
-  return kept.isEmpty ? null : kept;
+      .split(lineBreak);
+  final kept = [
+    for (final l in lines) l.trim().isEmpty ? '' : (asTyped(l) ? l : printableText(l)),
+  ].nonNulls.join('\n').trim();
+  if (kept.isEmpty) return null;
+  return lines.any(_ownMark.hasMatch) ? kept : '1. $kept';
 }
 
 /// Bill amount, paid, and (only when something is really owed) still due.

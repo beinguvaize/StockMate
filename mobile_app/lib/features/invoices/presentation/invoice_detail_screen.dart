@@ -1793,7 +1793,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                 style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
                             pw.SizedBox(height: 4),
                             // This box cannot split, so it must fit one page.
-                            pw.Text('1. $terms',
+                            pw.Text(terms,
                                 maxLines: 45,
                                 style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
                           ],
