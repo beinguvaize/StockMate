@@ -28,12 +28,16 @@ pub mod sending;
 pub mod staff;
 pub mod store;
 mod turn;
+pub mod units;
 pub mod usb;
 
+mod pieces;
 mod sample;
 
 #[cfg(test)]
 mod entries_tests;
+#[cfg(test)]
+mod pieces_tests;
 #[cfg(test)]
 mod kept_tests;
 

@@ -26,7 +26,7 @@ const BILL_DEFAULTS = {
   show_address: true, show_phone: true, show_gstin: true, show_customer_name: true,
   show_customer_phone: true, show_customer_gstin: true, show_bill_no: true, show_date: true,
   show_tax_breakdown: true, show_upi: true, show_discount: true,
-  show_party_balance: true, show_payment_status: true, show_footer: true, show_terms: true,
+  show_party_balance: true, show_payment_status: true, show_barcode: true, show_footer: true, show_terms: true,
   paper_width: '80',
   labels: {},
 };
@@ -40,7 +40,7 @@ const SHOW = [
   ['show_gstin', 'Business GSTIN'], ['show_bill_no', 'Bill number'], ['show_date', 'Date'],
   ['show_customer_name', 'Customer name'], ['show_customer_phone', 'Customer phone'], ['show_customer_gstin', 'Customer GSTIN'],
   ['show_tax_breakdown', 'Tax breakdown'], ['show_discount', 'Discount line'], ['show_party_balance', 'Previous balance'],
-  ['show_payment_status', 'Payment status'], ['show_upi', 'UPI QR / ID'], ['show_footer', 'Footer message'],
+  ['show_payment_status', 'Payment status'], ['show_barcode', 'Barcode'], ['show_upi', 'UPI QR / ID'], ['show_footer', 'Footer message'],
   ['show_terms', 'Terms & conditions'],
 ];
 
@@ -78,6 +78,10 @@ export default function PrintPanel() {
   useEffect(() => {
     setBillSet({ ...BILL_DEFAULTS, ...(businessProfile?.bill_settings || {}) });
   }, [businessProfile?.bill_settings]);
+  // Terms under the bill: one text for the shop (business_profile.invoice_terms).
+  const savedTerms = businessProfile?.invoice_terms || '';
+  const [terms, setTerms] = useState(savedTerms);
+  useEffect(() => { setTerms(savedTerms); }, [savedTerms]);
 
   const key = `print_settings_${tenantId || 'default'}`;
   const [prefs, setPrefs] = useState(() => {
@@ -105,6 +109,7 @@ export default function PrintPanel() {
     try { localStorage.setItem(key, JSON.stringify(prefs)); } catch { /* same-browser cache only */ }
     // Tenant-level: every device and the mobile app print with these settings.
     const patch = { print_settings: prefs, bill_settings: { ...(businessProfile?.bill_settings || {}), ...billSet } };
+    if (terms !== savedTerms) patch.invoice_terms = terms.trim();
     lastSent.current = patch;
     (state === printerSave ? designSave : printerSave).clear();
     return state.run(() => updateBusinessProfile(patch), 'Saved. Every device prints with these.');
@@ -161,7 +166,7 @@ export default function PrintPanel() {
             <div className="grid place-items-center overflow-auto rounded-xl bg-tile p-[18px]">
               {/* The real receipt component, so what is toggled here is what prints (web and phone). */}
               <POSReceipt key={JSON.stringify(billSet)} bare invoice={SAMPLE_RECEIPT}
-                businessProfile={{ ...(businessProfile || {}), bill_settings: billSet }} client={{ name: 'Walk-in' }} />
+                businessProfile={{ ...(businessProfile || {}), bill_settings: billSet, invoice_terms: terms }} client={{ name: 'Walk-in' }} />
             </div>
             <div>
               <SubHead>Paper width</SubHead>
@@ -178,6 +183,10 @@ export default function PrintPanel() {
                     className={cn(fieldCls, 'h-8 px-2.5 text-[12.5px]')} />
                 ))}
               </div>
+              <SubHead>Terms &amp; conditions</SubHead>
+              <textarea rows={4} value={terms} aria-label="Terms and conditions" aria-describedby="terms-hint" onChange={(e) => setTerms(e.target.value)}
+                className={cn(fieldCls, 'h-auto w-full px-2.5 py-2 text-[12.5px]')} />
+              <p id="terms-hint" className="mt-1 text-[12px] text-mute">Prints on the thermal receipt (first two lines) and on A4 invoices of some designs (first four lines).</p>
             </div>
           </div>
         </SCard>

@@ -1537,24 +1537,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 ),
                 // Item rows
                 ...items.asMap().entries.map((e) {
-                  final idx = e.key + 1;
-                  final it = e.value;
-                  final taxable = it.lineTotal;
-                  final taxAmt = it.taxAmount;
-                  final cgstPer = taxAmt / 2;
-                  final sgstPer = taxAmt / 2;
+                  final c = pos_pdf.a4ItemCells(e.key + 1, e.value, biz?.taxMode);
                   return pw.TableRow(
                     children: [
-                      _td('$idx', center: true),
-                      _td(it.name),
-                      _td(it.sku.isEmpty ? '---' : it.sku, center: true),
-                      _td('${it.qty} ${it.unit}', center: true),
-                      _td(it.price.toStringAsFixed(2), right: true),
-                      _td(taxable.toStringAsFixed(2), right: true),
-                      _td('${it.taxRate.toStringAsFixed(0)}%', center: true),
-                      _td(cgstPer.toStringAsFixed(2), right: true),
-                      _td(sgstPer.toStringAsFixed(2), right: true),
-                      _td((taxable + taxAmt).toStringAsFixed(2), right: true, bold: true),
+                      _td(c[0], center: true),
+                      _td(c[1]),
+                      _td(c[2], center: true),
+                      _td(c[3], center: true),
+                      _td(c[4], right: true),
+                      _td(c[5], right: true),
+                      _td(c[6], center: true),
+                      _td(c[7], right: true),
+                      _td(c[8], right: true),
+                      _td(c[9], right: true, bold: true),
                     ],
                   );
                 }),
@@ -1622,13 +1617,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                     _th('SGST', center: true, small: true),
                                   ],
                                 ),
-                                pw.TableRow(children: [
-                                  _td('---', center: true, small: true),
-                                  _td(subtotal.toStringAsFixed(2), center: true, small: true),
-                                  _td(items.isNotEmpty ? '${items.first.taxRate.toStringAsFixed(0)}%' : '0%', center: true, small: true),
-                                  _td(cgst.toStringAsFixed(2), center: true, small: true),
-                                  _td(sgst.toStringAsFixed(2), center: true, small: true),
-                                ]),
+                                for (final r in pos_pdf.taxSummaryByRate(items,
+                                    taxable: subtotal, cgst: cgst, sgst: sgst, taxMode: biz?.taxMode))
+                                  pw.TableRow(children: [
+                                    _td('---', center: true, small: true),
+                                    _td(r.taxable.toStringAsFixed(2), center: true, small: true),
+                                    _td('${pos_pdf.fmtRate(r.rate)}%', center: true, small: true),
+                                    _td(r.cgst.toStringAsFixed(2), center: true, small: true),
+                                    _td(r.sgst.toStringAsFixed(2), center: true, small: true),
+                                  ]),
                               ],
                             ),
                           ],

@@ -8,7 +8,8 @@ export struct CashierRow { name: string, initial: string, owner: bool }
 export struct PersonRow { name: string, initial: string, owner: bool, has-pin: bool, least: int }
 export struct CountRow { label: string, value: string, amount: string, coins: bool }
 // below-zero: this line takes this till's stock figure below zero (marked, never blocked)
-export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
+// small: the weight under a quantity below 1 ("200 g"), or ""
+export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool, small: string }
 // stock-kind: 0 in stock (stock = count), 1 low (stock = count left), 2 out of stock
 export struct DropRow { pre: string, hit: string, post: string, code: string, stock: string, stock-kind: int, tax: string, price: string }
 export struct SplitRow { method: int, amount: string, taking: bool }
@@ -193,7 +194,8 @@ export global S {
     in property <[CartRow]> lines;
     in property <int> cart-cur;
     // inline quantity edit (Tab): the line, what is typed, selected (typing replaces),
-    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity
+    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity,
+    // 4 a weight that this item cannot have (the toast says why)
     in-out property <length> pay-ends;     // where "Take payment" ends, for the window test
     in property <bool> qe-active;
     in property <int> qe-line;
@@ -219,8 +221,9 @@ export global S {
     in property <bool> bill-empty: true;
     in property <bool> drop-open;
     in property <[DropRow]> drop;
-    in property <int> drop-cur;
+    in property <int> drop-cur;            // -1: near matches, and none is picked yet
     in property <int> drop-total;
+    in property <string> drop-adds;        // the typed weight ("100 g"), "" when none is typed
     in property <int> catalog-size;
 
     // ---- qty / rate dialog
@@ -645,6 +648,12 @@ export global Words {
         if (code == 104) { return @tr("This bill was voided in the web app or on another till, so nothing is paid back for it. If the customer did not get the money, ask the owner."); }
         if (code == 105) { return @tr("This bill was given a customer in the web app. Do not pay cash here: take the return in the web app, where the money goes to that customer's account."); }
         if (code == 107) { return @tr("The customer on this bill was changed or taken off in the web app. Nothing is returned here: take the return in the web app, so that the money goes to the right account."); }
+        if (code == 108) { return @tr("{} is sold by litre. Type ml or l.", arg); }
+        if (code == 109) { return @tr("{} is sold by kilo. Type g or kg.", arg); }
+        if (code == 110) { return @tr("The smallest weight is 1 g."); }
+        if (code == 111) { return @tr("The smallest amount is 1 ml."); }
+        if (code == 112) { return @tr("The till has no weight unit for {}. Type a number, like 0.5.", arg); }
+        if (code == 113) { return @tr("No exact match. ↓ to pick a near match."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }

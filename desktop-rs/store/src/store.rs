@@ -20,12 +20,14 @@
 //!
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
+use crate::units::Unit;
 use crate::kept::{Kept, Reading};
 use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
 use crate::bill::{Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
 use crate::receipt::{DocKind, DocLine, Receipt, Shop};
+use crate::pieces::Pieces;
 use crate::sample;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
@@ -44,6 +46,8 @@ pub struct Product {
     pub cost: i64,
     /// Loose / weighed item: sold in fractional quantities (0.5 kg).
     pub loose: bool,
+    /// What it is weighed or poured in. None: neither, or this till does not know the unit.
+    pub unit: Option<Unit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +428,12 @@ pub trait TillStore {
     /// Every typed word starts a word of the name or code; if nothing matches, the text
     /// anywhere in the name. Returns up to `limit` products and the total that match.
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
+    /// The same, with the loose items first: a weight was typed.
+    fn search_weighed(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
+    /// For what `search_products` finds nothing for: words begun and run together ("paroil" for "Parachute
+    /// Oil"). A near match only: nobody may take the first of them without looking.
+    /// `loose_first`: a weight was typed.
+    fn search_near(&self, q: &str, limit: usize, loose_first: bool) -> (Vec<Product>, usize);
     fn find_barcode(&self, barcode: &str) -> Option<Product>;
 
     fn customers(&self, q: &str) -> Vec<Customer>;
@@ -839,6 +849,16 @@ DELETE FROM sync_marks WHERE tbl = 'products';
 "#,
     ),
     (11, include_str!("shop_gst_mode.sql")),
+    (
+        12,
+        r#"
+-- The product's unit as the shop typed it, for "100g*onion". '' = not read since: all products are read
+-- once more. The sample shop's loose items are sold by the kilo.
+ALTER TABLE products ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+UPDATE products SET unit = 'KG' WHERE loose = 1 AND server_id IS NULL;
+DELETE FROM sync_marks WHERE tbl = 'products';
+"#,
+    ),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -1259,10 +1279,10 @@ impl SqlStore {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         {
             let mut ins = tx
-                .prepare("INSERT INTO products (id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")
+                .prepare("INSERT INTO products (id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")
                 .map_err(db_err)?;
             for p in sample::products() {
-                ins.execute(params![p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock, p.cost, p.loose]).map_err(db_err)?;
+                ins.execute(params![p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock, p.cost, p.loose, p.unit.map_or("", |_| "KG")]).map_err(db_err)?;
             }
             let mut ins = tx.prepare("INSERT INTO customers (id, uid, name, phone_last4, gstin, owes) VALUES (?1,?2,?3,?4,?5,?6)").map_err(db_err)?;
             for c in sample::customers() {
@@ -1379,10 +1399,46 @@ impl SqlStore {
             stock: r.get(6)?,
             cost: r.get(7)?,
             loose: r.get(8)?,
+            unit: Unit::of(&r.get::<_, String>(9)?),
         })
     }
 
-    const PRODUCT_COLS: &'static str = "p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock_milli, p.cost, p.loose";
+    const PRODUCT_COLS: &'static str = "p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock_milli, p.cost, p.loose, p.unit";
+
+    /// `first`: what the rows are ordered by before anything else.
+    fn search(&self, q: &str, limit: usize, first: &str) -> (Vec<Product>, usize) {
+        let words: Vec<&str> = q.split_whitespace().collect();
+        if words.is_empty() {
+            return (vec![], 0);
+        }
+        let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
+        // 1. every word starts a word of the name or code (Indic-safe tokenizer)
+        let prefix = words.iter().map(|w| format!("{}*", quote(w))).collect::<Vec<_>>().join(" ");
+        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0", [&prefix], |r| r.get(0)).unwrap_or(0);
+        if total > 0 {
+            let rows = self.products_by(&format!("JOIN products_fts f ON f.rowid = p.id WHERE products_fts MATCH ?1 AND p.deleted = 0 ORDER BY {first}f.rank, p.id LIMIT ?2"), &[&prefix, &(limit as i64)]);
+            return (rows, total as usize);
+        }
+        let needle = q.trim();
+        // 2. anywhere in the name (trigram index, 3+ code points)
+        if needle.chars().count() >= 3 {
+            let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_tri JOIN products p ON p.id = products_tri.rowid WHERE products_tri MATCH ?1 AND p.deleted = 0", [quote(needle)], |r| r.get(0)).unwrap_or(0);
+            if total > 0 {
+                let rows = self.products_by(&format!("JOIN products_tri t ON t.rowid = p.id WHERE products_tri MATCH ?1 AND p.deleted = 0 ORDER BY {first}p.id LIMIT ?2"), &[&quote(needle), &(limit as i64)]);
+                return (rows, total as usize);
+            }
+        }
+        // 3. short text: a scan of names, codes and the start of barcodes
+        let esc = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let any = format!("%{esc}%");
+        let start = format!("{esc}%");
+        let total: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM products WHERE deleted = 0 AND (name LIKE ?1 ESCAPE '\\' OR code LIKE ?1 ESCAPE '\\' OR barcode LIKE ?2 ESCAPE '\\')", params![any, start], |r| r.get(0))
+            .unwrap_or(0);
+        let rows = self.products_by(&format!("WHERE p.deleted = 0 AND (p.name LIKE ?1 ESCAPE '\\' OR p.code LIKE ?1 ESCAPE '\\' OR p.barcode LIKE ?2 ESCAPE '\\') ORDER BY {first}p.id LIMIT ?3"), &[&any, &start, &(limit as i64)]);
+        (rows, total as usize)
+    }
 
     fn products_by(&self, sql_tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Product> {
         let sql = format!("SELECT {} FROM products p {sql_tail}", Self::PRODUCT_COLS);
@@ -1640,37 +1696,31 @@ impl TillStore for SqlStore {
         (self.tax_mode(), ids.iter().map(|id| self.product(*id)).collect())
     }
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
-        let words: Vec<&str> = q.split_whitespace().collect();
-        if words.is_empty() {
+        self.search(q, limit, "")
+    }
+    fn search_weighed(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
+        self.search(q, limit, "p.loose DESC, ")
+    }
+    fn search_near(&self, q: &str, limit: usize, loose_first: bool) -> (Vec<Product>, usize) {
+        let Some((pieces, query)) = Pieces::of(q).and_then(|p| p.query().map(|q| (p, q))) else { return (vec![], 0) };
+        let mut found: Vec<(bool, usize, i64)> = vec![];
+        let mut read = || -> rusqlite::Result<()> {
+            let mut st = self.conn.prepare_cached("SELECT p.id, p.name, p.loose FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0")?;
+            let mut rows = st.query([&query])?;
+            while let Some(r) = rows.next()? {
+                let name = r.get_ref(1)?.as_str()?;
+                if pieces.fit(name) {
+                    found.push((loose_first && !r.get::<_, bool>(2)?, name.chars().count(), r.get(0)?));
+                }
+            }
+            Ok(())
+        };
+        if read().is_err() {
             return (vec![], 0);
         }
-        let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
-        // 1. every word starts a word of the name or code (Indic-safe tokenizer)
-        let prefix = words.iter().map(|w| format!("{}*", quote(w))).collect::<Vec<_>>().join(" ");
-        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0", [&prefix], |r| r.get(0)).unwrap_or(0);
-        if total > 0 {
-            let rows = self.products_by("JOIN products_fts f ON f.rowid = p.id WHERE products_fts MATCH ?1 AND p.deleted = 0 ORDER BY f.rank, p.id LIMIT ?2", &[&prefix, &(limit as i64)]);
-            return (rows, total as usize);
-        }
-        let needle = q.trim();
-        // 2. anywhere in the name (trigram index, 3+ code points)
-        if needle.chars().count() >= 3 {
-            let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_tri JOIN products p ON p.id = products_tri.rowid WHERE products_tri MATCH ?1 AND p.deleted = 0", [quote(needle)], |r| r.get(0)).unwrap_or(0);
-            if total > 0 {
-                let rows = self.products_by("JOIN products_tri t ON t.rowid = p.id WHERE products_tri MATCH ?1 AND p.deleted = 0 ORDER BY p.id LIMIT ?2", &[&quote(needle), &(limit as i64)]);
-                return (rows, total as usize);
-            }
-        }
-        // 3. short text: a scan of names, codes and the start of barcodes
-        let esc = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        let any = format!("%{esc}%");
-        let start = format!("{esc}%");
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM products WHERE deleted = 0 AND (name LIKE ?1 ESCAPE '\\' OR code LIKE ?1 ESCAPE '\\' OR barcode LIKE ?2 ESCAPE '\\')", params![any, start], |r| r.get(0))
-            .unwrap_or(0);
-        let rows = self.products_by("WHERE p.deleted = 0 AND (p.name LIKE ?1 ESCAPE '\\' OR p.code LIKE ?1 ESCAPE '\\' OR p.barcode LIKE ?2 ESCAPE '\\') ORDER BY p.id LIMIT ?3", &[&any, &start, &(limit as i64)]);
-        (rows, total as usize)
+        // the shortest name first: it has the least that was not typed
+        found.sort_unstable();
+        (found.iter().take(limit).filter_map(|(_, _, id)| self.product(*id as u32)).collect(), found.len())
     }
     fn find_barcode(&self, barcode: &str) -> Option<Product> {
         self.products_by("WHERE p.barcode = ?1 AND p.deleted = 0 ORDER BY p.id LIMIT 1", &[&barcode]).pop()
@@ -2801,6 +2851,23 @@ mod tests {
         }
     }
 
+    /// A till that has its products already reads them all once more, for their units. Until then it knows none.
+    #[test]
+    fn version_12_reads_all_products_again_for_their_units() {
+        let mut c = Connection::open_in_memory().unwrap();
+        prepare_to(&mut c, 11).unwrap();
+        c.execute_batch(
+            "INSERT INTO products (id, server_id, name, rate, tax_bp, loose) VALUES (7, 'p7', 'Rice', 10000, 0, 1), (8, NULL, 'Onion', 4000, 0, 1), (9, NULL, 'Soap', 4000, 0, 0);
+             INSERT INTO sync_marks (tbl, since) VALUES ('products', 'x'), ('clients', 'x')",
+        )
+        .unwrap();
+        prepare(&mut c).unwrap();
+        let s = SqlStore::from_connection(c);
+        assert_eq!([7, 8, 9].map(|id| s.product(id).map(|p| (p.loose, p.unit)).unwrap()), [(true, None), (true, Some(Unit::Kg)), (false, None)]);
+        let marks: Vec<String> = s.conn().prepare("SELECT tbl FROM sync_marks").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(marks, ["clients"]);
+    }
+
     /// The first version knew no other way than prices with GST in them, so that is what its bills are,
     /// not the way the shop has now. (It could not send: a file with such bills is not linked to a shop.)
     #[test]
@@ -2830,7 +2897,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d"],
             "make a new data version instead"
         );
     }

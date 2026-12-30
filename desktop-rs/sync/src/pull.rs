@@ -24,6 +24,7 @@
 
 use crate::api::{reason, Api, Reply};
 use crate::store::{SqlStore, TillStore};
+use crate::units::loose;
 use crate::wire::{iso, js, parse_ts, scaled};
 use crate::bill::TaxMode;
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -147,11 +148,6 @@ pub(crate) fn price_all(tx: &Transaction, mode: TaxMode) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// Sold by weight or volume (fractional quantities allowed).
-fn loose_unit(unit: &str) -> bool {
-    matches!(unit.trim().to_ascii_lowercase().as_str(), "kg" | "kgs" | "g" | "gm" | "gms" | "gram" | "grams" | "l" | "ltr" | "litre" | "liter" | "ml" | "m" | "mtr" | "meter" | "metre")
-}
-
 fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite::Result<()> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let deleted = !v.get("deleted_at").map(Value::is_null).unwrap_or(true);
@@ -164,13 +160,13 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             let cost = v.get("costPrice").and_then(|x| scaled(x, 2)).unwrap_or(0);
             let barcode = s("barcode");
             tx.execute(
-                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted, price, price_inclusive)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)
+                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted, price, price_inclusive, unit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (server_id) WHERE server_id IS NOT NULL DO UPDATE SET
                    name = excluded.name, code = excluded.code, barcode = excluded.barcode, rate = excluded.rate,
                    tax_bp = excluded.tax_bp, cost = excluded.cost, loose = excluded.loose, hsn = excluded.hsn, deleted = excluded.deleted,
-                   price = excluded.price, price_inclusive = excluded.price_inclusive",
-                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose_unit(&s("unit")), s("hsn_code"), deleted, price, incl],
+                   price = excluded.price, price_inclusive = excluded.price_inclusive, unit = excluded.unit",
+                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose(&s("unit")), s("hsn_code"), deleted, price, incl, s("unit").trim()],
             )?;
         }
         "clients" => {
@@ -467,6 +463,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The unit is kept as the shop typed it, and a product whose unit changes in the shop changes here.
+    #[test]
+    fn the_unit_of_a_product_comes_with_it() {
+        let mut s = crate::store::MemoryStore::sample();
+        let row = |id: &str, unit: Value| serde_json::json!({"id": id, "name": id, "sku": id, "unit": unit, "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"});
+        let rows = [row("a", "kg".into()), row("b", " LITRE ".into()), row("c", "Ps".into()), row("d", Value::Null)];
+        save_page(&mut s, "products", &rows, (EPOCH, None)).unwrap();
+        let units = |s: &crate::store::SqlStore| -> Vec<(String, bool)> {
+            let mut st = s.conn().prepare("SELECT unit, loose FROM products WHERE server_id IS NOT NULL ORDER BY server_id").unwrap();
+            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            r
+        };
+        assert_eq!(units(&s), [("kg".into(), true), ("LITRE".into(), true), ("Ps".into(), false), (String::new(), false)]);
+        save_page(&mut s, "products", &[row("a", "PCS".into())], (EPOCH, None)).unwrap();
+        assert_eq!(units(&s)[0], ("PCS".into(), false));
+    }
+
     #[test]
     fn prices_follow_the_shop_mode() {
         // ₹100 + 18% shown in an inclusive till as ₹118
@@ -476,7 +489,6 @@ mod tests {
         assert_eq!(billed_price(6_563, 500, true, TaxMode::Exclusive), 6_250);
         assert_eq!(billed_price(6_250, 500, false, TaxMode::Exclusive), 6_250);
         assert_eq!(billed_price(6_250, 0, false, TaxMode::Inclusive), 6_250);
-        assert!(loose_unit("KG") && loose_unit(" ltr ") && !loose_unit("pcs") && !loose_unit(""));
         assert_eq!(enc("2026-12-12T05:11:00+00:00"), "2026-12-12T05%3A11%3A00%2B00%3A00");
     }
 }
