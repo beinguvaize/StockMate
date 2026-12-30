@@ -1,5 +1,7 @@
 // The slip the phone draws itself (no network, or the web page failed) shows
 // what the shop chose in its receipt settings, and names each GST rate.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/print/bill_settings.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart';
@@ -134,4 +136,58 @@ void main() {
       }
     }
   });
+
+  group('what the paper says', () {
+    Invoice bill(List<Map<String, dynamic>> items) => Invoice(
+        id: 'SAL-1-abc', clientName: 'Test Buyer', invoiceDate: '2026-12-20',
+        grandTotal: 100, paidAmount: 0, paymentStatus: 'UNPAID', items: items);
+
+    test('a quantity prints as sold, whatever its unit', () async {
+      final want = {0.25: '0.25', 0.125: '0.125', 1.5: '1.5', 1000: '1000', 0.001: '0.001', 2.0: '2', 0.30000000000000004: '0.3'};
+      for (final unit in [null, 'PCS', 'PACK', 'KG']) {
+        for (final e in want.entries) {
+          final inv = bill([{'name': 'Loose', 'quantity': e.key, 'rate': 40, 'unit': ?unit}]);
+          final line = parsePdfItems(inv).single;
+          expect(line.qtyWithUnit, '${e.value} ${unit ?? 'PCS'}'); // the A4 cell
+          expect(printed(await buildPosReceiptPdf(inv, shop())), contains(e.value), reason: '$unit');
+        }
+      }
+    });
+
+    const malayalam = '\u0D28\u0D28\u0D4D\u0D26\u0D3F';
+    test('a text the slip font cannot draw prints the English one', () async {
+      final b = shop({
+        'bill_title': malayalam, 'footer_message': '$malayalam!',
+        'labels': {'billTo': malayalam, 'total': malayalam, 'subtotal': malayalam, 'phone': malayalam, 'gstin': malayalam, 'upi': malayalam},
+      }, {'invoice_terms': malayalam});
+      final inv = bill([{'name': 'Rice', 'quantity': 1, 'rate': 100}]);
+      expect(printed(await buildPosReceiptPdf(inv, b)), printed(await buildPosReceiptPdf(inv, shop())));
+      expect(b.billSettings.footerMessage, 'Thank You for Your Business!');
+      // What the shop typed is not touched.
+      expect(b.billSettings.raw['footer_message'], '$malayalam!');
+    });
+
+    test('typed quotes, dashes and the rupee sign keep the shop its text', () {
+      expect(printableText('It\u2019s \u201Cfree\u201D over \u20B9 500 \u2013 caf\u00E9'), 'It\'s "free" over Rs.500 - caf\u00E9');
+      expect(printableText('Thanks \u{1F64F}'), isNull);
+    });
+  });
+}
+
+/// The words drawn on the slip, read back from the PDF itself.
+List<String> printed(List<int> pdf) {
+  final raw = String.fromCharCodes(pdf);
+  final out = <String>[];
+  for (final m in RegExp(r'stream\r?\n').allMatches(raw)) {
+    if (raw.substring(m.start - 3, m.start) == 'end') continue;
+    final end = raw.indexOf('endstream', m.end);
+    String body;
+    try {
+      body = String.fromCharCodes(zlib.decode(pdf.sublist(m.end, end)));
+    } catch (_) {
+      continue; // not a drawing
+    }
+    out.addAll(RegExp(r'\(((?:\\.|[^\\)])*)\)').allMatches(body).map((t) => t[1]!));
+  }
+  return out;
 }
