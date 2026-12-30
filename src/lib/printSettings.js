@@ -79,6 +79,9 @@ export const DOC_TYPE_TABS = [
 export const docTypeKeyFor = (business = {}) => DOC_TYPE_KEYS[documentRules(business || {}).regType] || 'TAX_INVOICE';
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+// Saved texts are printed as they are, so anything that is not text (a row
+// edited by hand) is ignored: it must never stop an invoice from printing.
+const textsOf = (v) => Object.fromEntries(Object.entries(obj(v)).filter(([, t]) => typeof t === 'string'));
 
 /**
  * The design, accent, options and texts for one document type.
@@ -91,7 +94,7 @@ export function resolvePrintFor(prefs = {}, docKey = 'TAX_INVOICE') {
     template: per.invoiceTemplate || p.invoiceTemplate || LEGACY_INVOICE_TEMPLATE,
     accent: per.invAccent || p.invAccent || null,
     opts: { ...MODEL_OPT_DEFAULTS, ...obj(p.invOpts), ...obj(per.invOpts) },
-    texts: { ...MODEL_TEXT_DEFAULTS, ...obj(p.docTexts), ...obj(per.docTexts) },
+    texts: { ...MODEL_TEXT_DEFAULTS, ...textsOf(p.docTexts), ...textsOf(per.docTexts) },
     savedForType: !!per.invoiceTemplate,
   };
 }
@@ -115,7 +118,7 @@ export function resolveOlderPrint(prefs = {}, business = {}) {
   return {
     accent: per.invAccent || p.invAccent || null,
     opts: { ...obj(p.invOpts), ...obj(per.invOpts), ...(saved ? lockedOptsFor(docKey) : {}) },
-    texts: { ...obj(p.docTexts), ...obj(per.docTexts) },
+    texts: { ...textsOf(p.docTexts), ...textsOf(per.docTexts) },
   };
 }
 
