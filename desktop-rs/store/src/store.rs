@@ -1703,14 +1703,14 @@ impl TillStore for SqlStore {
     }
     fn search_near(&self, q: &str, limit: usize, loose_first: bool) -> (Vec<Product>, usize) {
         let Some((pieces, query)) = Pieces::of(q).and_then(|p| p.query().map(|q| (p, q))) else { return (vec![], 0) };
-        let mut found: Vec<(bool, usize, i64)> = vec![];
+        let mut found: Vec<(bool, bool, usize, i64)> = vec![];
         let mut read = || -> rusqlite::Result<()> {
             let mut st = self.conn.prepare_cached("SELECT p.id, p.name, p.loose FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0")?;
             let mut rows = st.query([&query])?;
             while let Some(r) = rows.next()? {
                 let name = r.get_ref(1)?.as_str()?;
-                if pieces.fit(name) {
-                    found.push((loose_first && !r.get::<_, bool>(2)?, name.chars().count(), r.get(0)?));
+                if let Some(whole_numbers) = pieces.fit(name) {
+                    found.push((loose_first && !r.get::<_, bool>(2)?, !whole_numbers, name.chars().count(), r.get(0)?));
                 }
             }
             Ok(())
@@ -1718,9 +1718,9 @@ impl TillStore for SqlStore {
         if read().is_err() {
             return (vec![], 0);
         }
-        // the shortest name first: it has the least that was not typed
+        // a number typed whole before one only begun, then the shortest name: it has the least that was not typed
         found.sort_unstable();
-        (found.iter().take(limit).filter_map(|(_, _, id)| self.product(*id as u32)).collect(), found.len())
+        (found.iter().take(limit).filter_map(|(.., id)| self.product(*id as u32)).collect(), found.len())
     }
     fn find_barcode(&self, barcode: &str) -> Option<Product> {
         self.products_by("WHERE p.barcode = ?1 AND p.deleted = 0 ORDER BY p.id LIMIT 1", &[&barcode]).pop()

@@ -27,7 +27,7 @@ import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
-    show tenantProfileProvider;
+    show tenantProfileProvider, wholeTenantProfile;
 import 'package:mobile_app/features/purchases/data/bill_read.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
@@ -1187,7 +1187,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
     Map<String, dynamic>? profile;
     try {
-      profile = await ref.read(tenantProfileProvider.future);
+      profile = await wholeTenantProfile(ref);
     } catch (e) {
       debugPrint('[purchases] shop profile not read, GST fields off: $e');
     }

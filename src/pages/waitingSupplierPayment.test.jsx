@@ -10,6 +10,7 @@ import { calm, emptyDevice, rest, tracked } from '../test/calm';
  * server has it. The real pages, dialogs, hooks, device copy, notes, queue and sending; the server is a stand-in that
  * takes a whole-supplier payment's id once, and refuses more than a bill line owes, as the two functions do.
  *   S.offline   nothing is answered          S.lists = false   payments go out, no list is read
+ *   S.payList = false   only the list of payments is not read
  *   S.lookups = false   a payment cannot be looked up by its id      S.lost   recorded, the answer is lost
  */
 globalThis.React = React;
@@ -26,6 +27,8 @@ vi.mock('../lib/supabase', () => {
         return { data: q.one ? rows[0] || null : rows, error: null };
       }
       if (!S.lists) return { data: null, error: { message: 'Failed to fetch' } };
+      if (table === 'supplier_payments' && !S.payList) return { data: null, error: { message: 'Failed to fetch' } };
+      if (table === 'purchases' && !q.ids) S.reads = (S.reads || 0) + 1;
       if (table === 'purchases') return { data: S.bills.filter((b) => !q.ids || q.ids.includes(b.id)).map((b) => ({ ...b })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Kerala Traders', balance: 0 }], error: null };
       if (table === 'supplier_payments' && !q.one) return { data: S.pays.filter((x) => !x.deleted_at).map((x) => ({ ...x })), error: null };
@@ -102,6 +105,8 @@ const show = async (page, path = '/x') => {
 };
 const leave = async () => { await act(async () => root.unmount()); await rest(); };
 const enqueue = (table, id, amount, more) => outbox.enqueue({ table, type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_amount: amount, p_method: 'CASH', p_date: '2026-12-29', ...more } });
+/** Without a connection: a sync that starts by itself cannot send it in the middle of the test. */
+const queueOffline = async (...a) => { connect(false); await act(async () => { await enqueue(...a); }); await wait(); };
 const payAll = async (amount = 350) => { await press(/^Pay$/); await type(amount); await press(/^Pay ₹/); };
 const kept = async () => (await journal.readNotes('t1')).filter((n) => !n.dropped).map((n) => n.amount);
 const move = async (page, path) => { await leave(); await show(page, path); };
@@ -115,7 +120,7 @@ const payBill = async () => { await tick(); await press(/^Record payment/); awai
 
 beforeEach(async () => {
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  Object.assign(S, { bills: [bill('B1', 350)], pays: [], sent: [], said: [], refuse: null, lost: false, offline: false, lists: true, lookups: true });
+  Object.assign(S, { bills: [bill('B1', 350)], pays: [], sent: [], said: [], refuse: null, lost: false, offline: false, lists: true, payList: true, lookups: true });
   online = true;
   Object.defineProperty(globalThis.navigator, 'onLine', { get: () => online, configurable: true });
   vi.stubGlobal('confirm', vi.fn(() => true)); window.confirm = globalThis.confirm;
@@ -189,6 +194,18 @@ describe('the whole supplier, paid offline on the desktop app', () => {
     expect(S.pays.map((p) => p.amount)).toEqual([350]);
   });
 
+  it('taken out with a double click: asked once, whether the answer is yes or no', async () => {
+    await show('suppliers'); connect(false); await payAll();
+    connect(true); S.refuse = 'The books are closed for this date'; await sync();
+    const twice = async (second) => { await act(async () => { const click = props(buttons(/^Take it out of the queue$/)[0]).onClick; const at = performance.now(); await Promise.all([click({ detail: 1, timeStamp: at }), click(second(at))]); }); await wait(); };
+    window.confirm = vi.fn(() => false);
+    await twice((at) => ({ detail: 2, timeStamp: at + 9999 })); expect(window.confirm).toHaveBeenCalledTimes(1);
+    await act(async () => { const at = performance.now(); await props(buttons(/^Take it out of the queue$/)[0]).onClick({ detail: 1, timeStamp: at }); await props(buttons(/^Take it out of the queue$/)[0]).onClick({ detail: 1, timeStamp: at }); });
+    expect(window.confirm).toHaveBeenCalledTimes(2); expect(await queue()).toHaveLength(1);
+    window.confirm = vi.fn(() => true);
+    await twice((at) => ({ detail: 1, timeStamp: at + 9999 })); expect(window.confirm).toHaveBeenCalledTimes(1); expect(await queue()).toEqual([]);
+  });
+
   it('refused, and the server cannot be asked, or has it after all: it is not taken out', async () => {
     await show('suppliers'); connect(false); await payAll();
     connect(true); S.refuse = 'The books are closed for this date'; await sync();
@@ -252,7 +269,32 @@ describe('sent, and the lists are not read again: taken off until a list from th
     await press(/^Make it due again$/); await wait(150);
     expect(notes()).toEqual([]); expect(buttons(/^Pay$/)).toHaveLength(1);
   });
-  it('the notes cannot be read or written: nothing is paid', async () => {
+  it('the lists on the screen have it, the device copy does not: the note stays, and it is held after a restart', async () => {
+    await show('suppliers'); connect(false); await payAll(); connect(true);
+    const real = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function put(v) { if (this.name === 'supplier_payments' || v?.table === 'supplier_payments' || this.name === 'purchases' || v?.table === 'purchases') throw new Error('disk'); return real.call(this, v); });
+    await sync(); await press(/^Read again$/);
+    expect(S.pays).toHaveLength(1); expect(notes()).toEqual([]); expect(await kept()).toEqual([350]);
+    spy.mockRestore(); S.lists = false; await restart('suppliers');
+    expect(notes()).toEqual([['sent', expect.any(String)]]); expect(buttons(/^Pay$/)).toHaveLength(0);
+  });
+  it('just sent, and only the bills were read after that: nothing more is paid until the list of payments was', async () => {
+    S.bills = [bill('B1', 900)];
+    await show('suppliers'); connect(false); await payAll(); connect(true); S.payList = false; await sync();
+    expect(S.pays).toHaveLength(1); expect(notes()).toHaveLength(1);
+    await payAll(100);
+    expect(await queue()).toEqual([]); expect(text()).toMatch(/was just sent, and this computer has not read it back/);
+    S.payList = true; await press(/^Cancel$/); await press(/^Read again$/); await payAll(100);
+    expect(await queue()).toEqual([['settle_supplier_payment', 100]]);
+  });
+  it('the notes cannot be read: nothing is paid', async () => {
+    await show('suppliers'); connect(false); await press(/^Pay$/); await type(350);
+    const real = IDBIndex.prototype.getAll;
+    vi.spyOn(IDBIndex.prototype, 'getAll').mockImplementation(function getAll(...a) { if (this.objectStore.name === 'payments') throw new Error('disk'); return real.apply(this, a); });
+    await press(/^Pay ₹/);
+    expect(await queue()).toEqual([]); expect(text()).toMatch(/already paid could not be read, so this could be paid twice/);
+  });
+  it('the notes cannot be written: nothing is paid', async () => {
     await show('suppliers'); connect(false); await press(/^Pay$/); await type(350);
     const real = IDBObjectStore.prototype.put;
     vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function put(v) { if (this.name === 'payments') throw new Error('disk'); return real.call(this, v); });
@@ -294,13 +336,27 @@ describe('a bill payment whose answer is lost, refused when it is sent again', (
     await tick(); await press(/^Record payment/); expect(text()).toMatch(/Paying waits: the payment of ₹350\.00/); await press(/^Record payment/);
     expect(await queue()).toHaveLength(1);
   });
-  it('refused, then the bill is paid from elsewhere: nothing is said any more, and it is not in the way', async () => {
+  it('refused because it was paid from elsewhere: the page that is open reads the bill again, once, and says it is settled', async () => {
+    await show('purchases'); connect(false); await payBill();
+    pay({ p_id: 'SUPP-ELSEWHERE' }, 350, 'B1'); Object.assign(S.bills[0], { paid_amount: 350, updated_at: S.pays[0].created_at });
+    connect(true); await sync(); await wait(150);
+    expect(notes()).toEqual([['refused', expect.stringMatching(/^This bill is settled, but a refused payment/)]]);
+    const reads = S.reads; await sync(); await sync(); expect(S.reads).toBe(reads);
+  });
+  it('refused, then the bill is paid from elsewhere: still said, with the button, not in the way; taken out, it is never sent', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 90)];
     await show('purchases'); connect(false); await payBill(); connect(true); S.refuse = 'Bill is locked'; await sync();
     expect(notes()).toHaveLength(1);
     pay({ p_id: 'SUPP-ELSEWHERE' }, 350, 'B1'); Object.assign(S.bills[0], { paid_amount: 350, updated_at: S.pays[0].created_at });
-    await move('purchases'); expect(notes()).toEqual([]); expect(text()).not.toMatch(/Payment refused/);
-    await move('suppliers'); await payAll(90); expect((await queue()).map((q) => q[1])).toEqual([350, 90]);
+    for (const page of ['purchases', 'suppliers']) {
+      await move(page); await sync();
+      expect(notes()).toEqual([['refused', expect.stringMatching(/^This bill is settled, but a refused payment of ₹350\.00.*Bill is locked.*Take it out\./)]]);
+      expect(buttons(/^Take it out of the queue$/)).toHaveLength(1); expect(text()).not.toMatch(/Payment refused/);
+    }
+    await payAll(90); expect((await queue()).map((q) => q[1])).toEqual([350, 90]);
+    await press(/^Take it out of the queue$/); expect((await queue()).map((q) => q[1])).toEqual([90]);
+    S.pays = []; Object.assign(S.bills[0], { paid_amount: 0, updated_at: new Date().toISOString() }); S.refuse = null;   // the other device takes its payment back
+    await sync(); expect(S.pays.map((p) => p.amount)).toEqual([90]);
   });
 });
 
@@ -334,8 +390,7 @@ describe('one bill', () => {
 
   it('Purchases: a payment to the whole supplier that waits is on its oldest bill', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 90)];
-    await enqueue('settle_supplier_payment', 'SUPP-W', 350); connect(true);
-    await show('purchases');
+    await show('purchases'); await queueOffline('settle_supplier_payment', 'SUPP-W', 350);
     const row = (id) => billRow(id).textContent;
     expect(row('B1')).toMatch(/Waiting to send/); expect(row('B2')).not.toMatch(/Waiting to send/); expect(row('B2')).toMatch(/90\.00/);
   });
@@ -343,14 +398,12 @@ describe('one bill', () => {
   it('money on account: the supplier is paid in full, and none of the bills is still to pay', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 350)];
     pay({ p_id: 'SUPP-ADV' }, 350, null);
-    await enqueue('settle_supplier_payment', 'SUPP-W', 350);
-    await show('purchases');
+    await show('purchases'); await queueOffline('settle_supplier_payment', 'SUPP-W', 350);
     for (const id of ['B1', 'B2']) expect(billRow(id).textContent).toMatch(/Waiting to send/);
   });
 
   it('the supplier ledger: the amount due is without it, the closing balance is the server\'s, no Pay on the bill', async () => {
-    await enqueue('settle_purchase_payment', 'SUPP-L', 350, { p_purchase_id: 'B1' });
-    await show('ledger', '/l/sup');
+    await show('ledger', '/l/sup'); await queueOffline('settle_purchase_payment', 'SUPP-L', 350, { p_purchase_id: 'B1' });
     await press(/^All$/);
     expect(notes()).toHaveLength(1); expect(text()).toMatch(/Amount due₹0\.00after ₹350\.00 waiting to send/); expect(text()).toMatch(/Closing balance₹350\.00/);
     expect(buttons(/^Pay$/)).toHaveLength(0);

@@ -19,6 +19,7 @@ import 'package:mobile_app/core/theme/typography.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/features/auth/presentation/login_screen.dart';
 import 'package:mobile_app/features/dashboard/presentation/dashboard_screen.dart';
+import 'package:mobile_app/features/settings/presentation/widgets/gst_notice.dart';
 import 'package:mobile_app/features/shell/desktop_shell.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
@@ -135,6 +136,7 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
       // The offline limit and shop-status screens wait for a moment with no
       // dialog or sheet open (lib/core/auth/offline_guard.dart).
       navigatorObservers: [SafeMomentObserver()],
+      builder: (_, child) => GstNotice(child: child!),
       theme: ThemeData(
         colorScheme: const ColorScheme(
           brightness: Brightness.light,

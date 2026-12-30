@@ -54,11 +54,23 @@ const HEADS = {
   stationery: 'pen pencil notebook eraser പേന പെൻസിൽ നോട്ട്ബുക്ക്',
 };
 
+// "Neem cake" is manure, "mineral mixture" cattle feed, "hair bun" and "floor
+// shampoo" are not food or hair care: these heads name the thing only alone or
+// after a word that is known to go with them.
+const CAKE = words('plum fruit sweet butter milk cream chocolate choco vanilla strawberry mango orange pineapple apple banana egg fresh special britannia');
+const MIXTURE = words('kerala special sweet salted roasted masala banana potato tapioca');
+const BUN = words('butter sweet fruit cream milk coconut chocolate masala egg fresh special');
+const SHAMPOO = words('hair baby herbal natural amla almond aloe neem');
+
 // Head words that need to stand alone or follow one of these.
 const EDIBLE_OIL = words('coconut sunflower mustard gingelly sesame groundnut palm olive cooking refined vegetable soya soyabean soybean edible');
 const PRODUCE = words('big small red green fresh organic country nadan ooty dry tender sambar');
 const FRUIT = words('fresh red green ripe organic country small big nendran poovan robusta kerala kashmiri shimla');
 const ONLY_AFTER = [
+  ['cake', CAKE, 'bakery'],
+  ['mixture', MIXTURE, 'snacks'],
+  ['bun', BUN, 'bakery'],
+  ['shampoo', SHAMPOO, 'care'],
   ['oil', EDIBLE_OIL, 'oil'],
   ['എണ്ണ', words('നല്ല കടുക് തേങ്ങ'), 'oil'],
   ['masala', words('garam sambar chicken meat fish rasam biriyani biryani chana bhaji egg kitchen'), 'spices'],
@@ -77,7 +89,6 @@ const NOT_AFTER = [
   ['salt', words('bath epsom'), 'sugar'],
   ['milk', words('coconut body cleansing'), 'dairy'],
   ['butter', words('body peanut shea cocoa'), 'dairy'],
-  ['cake', words('soap dhoop oil'), 'bakery'],
   ['soda', words('baking caustic washing cooking bicarb'), 'drinks'],
   ['സോഡ', words('കാരം അപ്പക്കാരം'), 'drinks'],
   ['beans', words('coffee cocoa vanilla'), 'veg'],

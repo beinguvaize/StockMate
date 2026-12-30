@@ -100,8 +100,9 @@ export function useWaitingSupplierPayments(tenantId, { purchases, supplierPaymen
         if (!is) continue;
         if (!inQueue) askedOn.current.set(w.id, onRead);
         await changeNote(w.id, { checked: { is, of: inQueue ? w.tried : 'left' } });
-        // Recorded, or changed since: the lists here do not have that yet.
-        if (inQueue && is !== 'absent') readLists();
+        // Recorded, or changed since: the lists here do not have that yet. Refused for the first time: another device
+        // may have paid. Not at each later try: that would read the lists at every sync.
+        if (inQueue && (is !== 'absent' || w.before !== 'absent')) readLists();
       } finally { asking.current.delete(w.id); }
     }
   }, [readAfter, readLists, turns]);

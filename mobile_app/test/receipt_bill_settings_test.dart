@@ -321,7 +321,64 @@ void main() {
     // Still only the first two typed lines, as on the web receipt.
     expect(terms('$ml\n$ml\nThird.'), isNull);
     expect(terms('One.\nTwo.\nThird.'), 'One.\nTwo.');
+    // A return on its own is a line break too.
+    expect(terms('One.\rTwo.\rThird.'), 'One.\nTwo.');
+    expect(terms('$ml\rNo returns.'), 'No returns.');
+    expect(printableText('Thank you\rCome again'), 'Thank you\nCome again');
     expect(printableText('Come\tagain'), 'Come again');
+    expect(terms('\u25CF Goods once sold not returned.\n\u2713 Goods checked'), '- Goods once sold not returned.\n- Goods checked');
+    expect(terms('\u{1F64F}\u{1F64F}\nNo returns \u{1F6D1}'), 'No returns');
+  });
+
+  group('a line in the built-in font', () {
+    String? line(String l) => drawableLine(l, inBuiltInFont);
+
+    test('bullets, ticks and arrows', () {
+      for (final b in bulletSigns.runes.map(String.fromCharCode)) {
+        for (final typed in ['${b}Goods', '$b Goods', ' $b  Goods', '$b\uFE0F Goods']) {
+          expect(line(typed)!.trim(), matches(RegExp('^[-*\u00B7] *Goods\$')), reason: typed);
+        }
+      }
+      expect(line('Office \u2192 shop'), 'Office -> shop');
+      expect(line('9 to 5 \u25CF Sunday closed'), '9 to 5 - Sunday closed');
+    });
+
+    test('plain spellings', () {
+      for (final (typed, want) in [
+        ('Brand\u2122 only', 'BrandTM only'), ('Late fee \u20AC5', 'Late fee EUR 5'), ('Late fee \u20B9 50', 'Late fee Rs.50'), ('Rs. 5  or \u20AC 5', 'Rs. 5  or EUR 5'),
+        ('Bills \u2265 500 or \u2264 5', 'Bills >= 500 or <= 5'), ('\u22125 C, 6\u2033 pipe', '-5 C, 6" pipe'),
+        ('Pay\u2009in\u2003cash\u3000only', 'Pay in cash only'), ('Bill \u2116 5', 'Bill No. 5'), ('Re\uFB01ll', 'Refill'),
+        ('\u2460 No returns', '1. No returns'), ('\u2469No returns', '10. No returns'), ('\u2474 No returns', '1. No returns'),
+        ('2\uFE0F\u20E3 No returns', '2. No returns'), ('\u278B No returns', '2. No returns'), ('See rule \u2461', 'See rule 2'),
+        ('\u{1D413}\u{1D421}\u{1D41A}\u{1D427}\u{1D424} \u{1D7CF}\u{1D7CE}', 'Thank 10'), ('\uFF2F\uFF2B', 'OK'),
+        ('cafe\u0301', 'cafe'), ('caf\u00E9 \u00BD \u00A35', 'caf\u00E9 \u00BD \u00A35'), ('No returns\u0964', 'No returns.'),
+      ]) {
+        expect(line(typed), want);
+      }
+    });
+
+    test('an unknown sign goes, its line stays', () {
+      for (final (typed, want) in [
+        ('Thank you \u{1F60A} visit again', 'Thank you visit again'), ('Thank you\u{1F60A}visit again', 'Thank you visit again'),
+        ('Thank you \u{1F60A}.', 'Thank you.'), ('\u260E 0000000000', '0000000000'), ('\u{1F468}\u200D\u{1F469}\u200D\u{1F467} Family shop', 'Family shop'),
+        ('\u{1F1EE}\u{1F1F3} Made here', 'Made here'), ('\u{1F514} \u25CF Goods', '- Goods'), ('\u26A0\uFE0F 1. Goods', '1. Goods'),
+      ]) {
+        expect(line(typed), want);
+      }
+    });
+
+    test('a cross keeps its "no"', () {
+      expect(line('\u274C Returns'), 'x Returns');
+      expect(line('\u{1F6AB} Exchange'), 'x Exchange');
+    });
+
+    test('a line goes whole with letters or figures it cannot draw, or with nothing left', () {
+      for (final l in ['Goods \u0D35\u0D3F\u0D31', 'Goods \u0628\u0636\u0627\u0639\u0629', 'Goods \u9000', 'Pay \u2153 now',
+        'Within \u096D days', 'Fee \u20BD50', '\u{1F60A} \u{1F60A}', '\u25CF', '\u2605\u2605\u2605 \u{1F60A}']) {
+        expect(line(l), isNull, reason: l);
+      }
+      expect(line('-----'), '-----'); // typed so, drawn so
+    });
   });
 
   test('the slip draws in every setting, width and state', () async {
@@ -375,7 +432,13 @@ void main() {
 
     test('typed quotes, dashes and the rupee sign keep the shop its text', () {
       expect(printableText('It\u2019s \u201Cfree\u201D over \u20B9 500 \u2013 caf\u00E9'), 'It\'s "free" over Rs.500 - caf\u00E9');
-      expect(printableText('Thanks \u{1F64F}'), isNull);
+      // A sign it cannot draw goes, its text stays: title, footer and prefixes too.
+      expect(printableText('Thanks \u{1F64F}'), 'Thanks');
+      expect(printableText('\u2764\uFE0F Thank you \u{1F60A} visit again \u{1F64F}\u{1F3FD}.'), 'Thank you visit again.');
+      expect(printableText('\u{1F64F}\u{1F64F}'), isNull);
+      expect(printableText('\u2605\u2605\u2605'), isNull);
+      expect(printableText('Thanks\n\u{1F64F}'), 'Thanks');
+      expect(const BillSettings({'footer_message': '\u{1F64F}'}).footerMessage, 'Thank You for Your Business!');
     });
   });
 }
