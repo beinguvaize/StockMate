@@ -37,7 +37,7 @@ const _spelling = {
   '\u0964': '.',
   // A cross, a stop or a "no" sign: leaving it out would turn the line round.
   '\u2717\u2718\u2715\u2716\u274C\u274E\u{1F6AB}\u26D4\u2612\u2613\u2573\u2A2F\u{1F5D9}\u2297\u2298\u{1F6D1}\u{1F44E}\u{1F645}'
-      '\u{1F6AD}\u{1F6AF}\u{1F6B1}\u{1F6B3}\u{1F6B7}\u{1F4F5}\u{1F18A}': 'x ',
+      '\u{1F6AD}\u{1F6AF}\u{1F6B1}\u{1F6B3}\u{1F6B7}\u{1F4F5}\u{1F18A}\u{1F51E}\u{1F232}': 'x ',
   // Words, so that "Price ↑ 5%" keeps which way.
   '\u2191\u2B06\u{1F53C}': '${_gap}up$_gap',
   '\u2193\u2B07\u{1F53D}': '${_gap}down$_gap',
@@ -125,9 +125,7 @@ String? drawableLine(String line, bool Function(int rune) has) {
       // Digits on keys read as one number: "10 days".
       .replaceAllMapped(_keycapMark, (m) => '${m[1]}. ')
       .replaceAll('\u{1F51F}', '10')
-      .replaceAllMapped(_keycap, (m) => m[1]!)
-      // The flag of Norway, typed for the word.
-      .replaceAll('\u{1F1F3}\u{1F1F4}', 'NO');
+      .replaceAllMapped(_keycap, (m) => m[1]!);
   if (_struck.hasMatch(typed)) return null;
   if (typed.runes.every(draws)) return typed;
 

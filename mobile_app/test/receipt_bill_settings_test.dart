@@ -362,7 +362,11 @@ void main() {
       for (final (typed, want) in [
         ('Thank you \u{1F60A} visit again', 'Thank you visit again'), ('Thank you\u{1F60A}visit again', 'Thank you visit again'),
         ('Thank you \u{1F60A}.', 'Thank you.'), ('\u260E 0000000000', '0000000000'), ('\u{1F468}\u200D\u{1F469}\u200D\u{1F467} Family shop', 'Family shop'),
-        ('\u{1F1EE}\u{1F1F3} Made here', 'Made here'), ('\u{1F514} \u25CF Goods', '- Goods'), ('\u26A0\uFE0F 1. Goods', '1. Goods'),
+        ('\u{1F1EE}\u{1F1F3} Made here', 'Made here'),
+        // India, Oman: I N O M. Flags side by side spell nothing.
+        ('\u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2} delivery', 'delivery'), ('Delivery to \u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2}', 'Delivery to'),
+        ('We ship \u{1F1E6}\u{1F1EA}\u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2}', 'We ship'), ('\u{1F1F3}\u{1F1F4} returns', 'returns'),
+        ('\u270B Returns', 'Returns'), ('\u{1F514} \u25CF Goods', '- Goods'), ('\u26A0\uFE0F 1. Goods', '1. Goods'),
       ]) {
         expect(line(typed), want);
       }
@@ -388,7 +392,7 @@ void main() {
       for (final (typed, want) in [
         ('\u{1F17D}\u{1F17E}\uFE0F returns', 'NO returns'), ('\u{1F13D}\u{1F13E} returns', 'NO returns'), ('\u{1F15D}\u{1F15E} returns', 'NO returns'),
         ('\u24C3\u24DE returns', 'No returns'), ('\u{1F193} delivery', 'FREE delivery'), ('\u{1F193}delivery', 'FREE delivery'),
-        ('Delivery \u{1F193}.', 'Delivery FREE.'), ('\u{1F1F3}\u{1F1F4} returns', 'NO returns'), ('\u{1F195} stock', 'NEW stock'),
+        ('Delivery \u{1F193}.', 'Delivery FREE.'), ('\u{1F195} stock', 'NEW stock'),
         ('\u{1F4AF}% cotton', '100% cotton'),
       ]) {
         expect(line(typed), want);
@@ -411,7 +415,7 @@ void main() {
     });
 
     test('a cross keeps its "no"', () {
-      for (final x in '\u2612\u2613\u2573\u2A2F\u{1F5D9}\u2297\u2298\u{1F6D1}\u{1F44E}\u{1F645}\u{1F6AD}\u{1F6B7}\u{1F4F5}\u274C\u2717'.runes.map(String.fromCharCode)) {
+      for (final x in '\u2612\u2613\u2573\u2A2F\u{1F5D9}\u2297\u2298\u{1F6D1}\u{1F44E}\u{1F645}\u{1F6AD}\u{1F6B7}\u{1F4F5}\u{1F51E}\u{1F232}\u274C\u2717'.runes.map(String.fromCharCode)) {
         expect(line('$x Returns'), 'x Returns', reason: x);
         expect(line('$x\uFE0FReturns'), 'x Returns', reason: x);
       }
