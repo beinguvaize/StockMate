@@ -53,6 +53,7 @@ describe('Printing: terms and conditions', () => {
   it('says where the text prints', async () => {
     await open('No returns.');
     expect(box.textContent).toContain('Prints on the thermal receipt (first two lines) and on A4 invoices of some designs (first four lines).');
+    expect(box.textContent).toContain("The phone's backup print leaves out terms lines in scripts it cannot draw, such as Malayalam. Write the terms in English to be sure they print.");
   });
 
   it('new terms from a profile refresh are shown; a refresh that brings the same ones keeps what is being typed', async () => {
