@@ -26,9 +26,14 @@ const SHAPES = {
 // The ground is the warm tile under every picture.
 const svg = (shapes) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -3 38 38" fill="none" stroke="#2E343B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${shapes}</svg>`;
 
+/** key -> the drawing as an image address. */
+export const CATEGORY_DRAWING_URI = Object.fromEntries(
+  Object.entries(SHAPES).map(([key, shapes]) => [key, `data:image/svg+xml,${encodeURIComponent(svg(shapes))}`]),
+);
+
 /** One rule per picture, so a long list carries a class per row and not the drawing itself. */
-export const CATEGORY_CSS = Object.entries(SHAPES)
-  .map(([key, shapes]) => `.bl-pic-${key}{background-image:url("data:image/svg+xml,${encodeURIComponent(svg(shapes))}")}`)
+export const CATEGORY_CSS = Object.entries(CATEGORY_DRAWING_URI)
+  .map(([key, uri]) => `.bl-pic-${key}{background-image:url("${uri}")}`)
   .join('\n');
 
 if (typeof document !== 'undefined' && document.head) {

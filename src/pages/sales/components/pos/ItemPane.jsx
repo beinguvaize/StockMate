@@ -3,8 +3,12 @@ import { Search, ScanBarcode, Plus } from 'lucide-react';
 import { Badge } from '../../../../components/ui/badge';
 import { formatCurrency, formatShortDateTime, cn } from '../../../../lib/utils';
 import Kbd from './Kbd';
-import { ProductAvatar } from '../../../inventory/components/parts';
+import { itemSquare } from './itemSquare';
 import { openReportIssue } from '../../../../lib/reportLauncher';
+
+// Only the first rows of the list carry a picture: one more box on every row made
+// a long list measurably slower to draw and to search.
+export const PICTURE_ROWS = 60;
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 
@@ -94,7 +98,7 @@ export default function ItemPane({
                     <b className="block font-tight text-[13px] font-semibold text-ink truncate">{p.name}</b>
                     <span className="font-tight text-[12.5px] font-medium text-body tabular-nums">{formatCurrency(p.sellingPrice)}</span>
                   </span>
-                  <ProductAvatar product={p} size="card" pictures />
+                  {itemSquare(p, 'card')}
                 </span>
               </button>
             ))}
@@ -134,20 +138,22 @@ export default function ItemPane({
                   className={cn('group', out ? 'cursor-not-allowed' : 'cursor-pointer',
                     isCur ? 'bg-amber-soft' : inCart ? 'bg-[#FFFAF2]' : 'hover:bg-tile')}>
                   <td className={cn('px-2.5 h-11 border-b border-sep', isCur && 'shadow-[inset_3px_0_0_var(--color-amber)]')}>
-                    {/* Same rule as the top sellers: a name that needs the room takes the
-                        square's, so the price is pushed no sooner than without it. */}
-                    <div data-testid="pos-row-fit" className="flex h-7 flex-row-reverse flex-wrap content-start gap-x-2 gap-y-3 overflow-hidden">
-                    <div className="flex min-h-7 min-w-0 flex-[1_1_auto] items-center gap-2">
-                      {inCart > 0 && (
-                        <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-pill bg-amber text-white text-[11.5px] font-semibold grid place-items-center tabular-nums">{qtyText(p, inCart)}</span>
-                      )}
-                      <b className={cn('font-tight text-[13.5px] font-semibold truncate', out ? 'text-faint' : 'text-ink')}>{p.name}</b>
-                      {p.sku && <small className="text-[12px] text-mute shrink-0 hidden xl:inline">{p.sku}</small>}
-                      {flags.expired && <Badge tone="bad">Expired {formatShortDateTime(flags.expired)}</Badge>}
-                      {!flags.expired && flags.nearExpiry && <Badge tone="warn">Expires {formatShortDateTime(flags.nearExpiry)}</Badge>}
-                      {!out && flags.isLoss && <Badge tone="bad">Below cost</Badge>}
-                    </div>
-                    <ProductAvatar product={p} size="row" pictures className={out ? 'opacity-45' : undefined} />
+                    {/* The square sits after the name in the markup and wraps out of the
+                        fixed height when the two do not fit, so the price is pushed no
+                        sooner than without it. Everything that reads as the name (count,
+                        SKU, warnings) is inside the <b>, so only the square can give way. */}
+                    <div data-testid="pos-row-fit" className="flex h-7 flex-row-reverse flex-wrap content-start items-center gap-x-2 gap-y-3 overflow-hidden min-w-0">
+                      <b className={cn('min-w-0 flex-[1_1_auto] font-tight text-[13.5px] font-semibold leading-7 truncate', out ? 'text-faint' : 'text-ink')}>
+                        {inCart > 0 && (
+                          <span className="mr-2 min-w-[20px] h-5 px-1.5 rounded-pill bg-amber text-white text-[11.5px] font-semibold inline-grid place-items-center align-middle tabular-nums">{qtyText(p, inCart)}</span>
+                        )}
+                        {p.name}
+                        {p.sku && <small className="ml-2 text-[12px] font-normal text-mute hidden xl:inline">{p.sku}</small>}
+                        {flags.expired && <Badge tone="bad" className="ml-2 align-middle">Expired {formatShortDateTime(flags.expired)}</Badge>}
+                        {!flags.expired && flags.nearExpiry && <Badge tone="warn" className="ml-2 align-middle">Expires {formatShortDateTime(flags.nearExpiry)}</Badge>}
+                        {!out && flags.isLoss && <Badge tone="bad" className="ml-2 align-middle">Below cost</Badge>}
+                      </b>
+                      {i < PICTURE_ROWS && itemSquare(p, 'row', out)}
                     </div>
                   </td>
                   <td className="px-2.5 border-b border-sep text-right tabular-nums">
