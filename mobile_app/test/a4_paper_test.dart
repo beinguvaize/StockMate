@@ -2,12 +2,15 @@
 // is read from the server, the facts reach the paper, and a long bill loses
 // nothing.
 import 'dart:convert';
+import 'dart:io' show File, Platform;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mobile_app/core/print/pos_receipt_pdf.dart' show a4Terms;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -116,5 +119,42 @@ void main() {
     final biz = BusinessProfile.fromJson({'tenant_id': 't', 'name': 'S', 'invoice_terms': List.filled(200, 'No returns.').join('\n')});
     final w = printed((await tester.runAsync(() => InvoiceDetailScreen(invoice: invoice(two, 100)).buildA4Pdf(biz, null, theme: theme)))!);
     expect(w, containsAll(['GRAND', 'Signatory']));
+  });
+
+  group('terms', () {
+    const ml = '\u0D35\u0D3F\u0D31\u0D4D\u0D31 \u0D38\u0D3E\u0D27\u0D28\u0D02';
+    const hi = '\u092C\u093F\u0915\u093E';
+
+    /// The words between the heading and the declaration; null: no heading.
+    Future<String?> drawn(WidgetTester tester, String? terms) async {
+      final biz = BusinessProfile.fromJson({'tenant_id': 't', 'name': 'S', 'invoice_terms': terms});
+      final w = printed((await tester.runAsync(() => InvoiceDetailScreen(invoice: invoice(two, 100)).buildA4Pdf(biz, null, theme: theme)))!);
+      expect(w, containsAll(['GRAND', 'Signatory']));
+      final i = w.indexOf('TERMS');
+      if (i >= 0) return w.sublist(i + 3, w.indexOf('DECLARATION')).join(' ');
+      expect(w, isNot(contains('1.')));
+      return null;
+    }
+
+    testWidgets('only a line that cannot be drawn is left out', (tester) async {
+      expect(await drawn(tester, 'No returns.\n$ml\nKeep the bill.'), '1. No returns. Keep the bill.');
+      expect(await drawn(tester, '$ml\rNo returns.\r\n$hi'), '1. No returns.');
+      expect(await drawn(tester, null), startsWith('1. Payment due within 30 days.'));
+    });
+
+    testWidgets('nothing to print: no heading and no bare number', (tester) async {
+      for (final none in ['', '  \n\t', ml, '$ml\n$hi']) {
+        expect(await drawn(tester, none), isNull);
+      }
+    });
+
+    test('the font in use decides, never an Indian script', () {
+      final file = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf');
+      final font = pw.Font.ttf(ByteData.sublistView(file.readAsBytesSync()));
+      expect(a4Terms('Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n$ml\n$hi\n\u4E2D\u6587\n1.\tKeep.', font),
+          'Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n1. Keep.');
+      // The built-in font has no rupee sign.
+      expect(a4Terms('Late fee \u20B950\nKeep.', null), 'Keep.');
+    });
   });
 }

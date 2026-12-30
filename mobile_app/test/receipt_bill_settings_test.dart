@@ -270,6 +270,10 @@ void main() {
     // Still only the first two typed lines, as on the web receipt.
     expect(terms('$ml\n$ml\nThird.'), isNull);
     expect(terms('One.\nTwo.\nThird.'), 'One.\nTwo.');
+    // A return on its own is a line break too.
+    expect(terms('One.\rTwo.\rThird.'), 'One.\nTwo.');
+    expect(terms('$ml\rNo returns.'), 'No returns.');
+    expect(printableText('Thank you\rCome again'), 'Thank you\nCome again');
     expect(printableText('Come\tagain'), 'Come again');
   });
 

@@ -399,12 +399,29 @@ List<List<String>> receiptCustomerLines(Invoice invoice, BillSettings s) {
 /// font cannot draw is left out and the other one still prints.
 String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
   if (biz == null || !biz.billSettings.on('show_terms')) return null;
-  final raw = (biz.invoiceTerms ?? '').split('\n').take(2).map(printableText).nonNulls.join('\n');
+  final raw = (biz.invoiceTerms ?? '').split(lineBreak).take(2).map(printableText).nonNulls.join('\n');
   if (raw.isEmpty) return null;
   if (!owesNothing) return raw;
   final kept = raw.split('.').map((x) => x.trim()).where((x) =>
       x.isNotEmpty && !RegExp(r'payment\s+due', caseSensitive: false).hasMatch(x));
   return kept.isEmpty ? null : '${kept.join('. ')}.';
+}
+
+/// The shop's terms as the A4 can print them, or null when nothing is left. A
+/// line [font] cannot draw is left out and the others still print. So is a
+/// line in an Indian script: some fonts have the letters, but the pdf package
+/// neither joins nor reorders them, so the words would come out wrong.
+String? a4Terms(String terms, pw.Font? font) {
+  final glyphs = font is pw.TtfFont ? TtfParser(font.data).charToGlyphIndexMap : null;
+  bool draws(int r) => !(r >= 0x0900 && r <= 0x0DFF) && (glyphs == null ? r >= 0x20 && r <= 0xFF : glyphs.containsKey(r));
+  final kept = terms
+      .replaceAll('\t', ' ')
+      .replaceAll(RegExp('[\u200B-\u200D\uFE0F\uFEFF]'), '')
+      .split(lineBreak)
+      .where((l) => l.runes.every(draws))
+      .join('\n')
+      .trim();
+  return kept.isEmpty ? null : kept;
 }
 
 /// Bill amount, paid, and (only when something is really owed) still due.

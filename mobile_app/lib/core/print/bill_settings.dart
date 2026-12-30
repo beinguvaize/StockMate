@@ -1,3 +1,6 @@
+/// Where a typed text starts a new line, whichever way it was typed.
+final lineBreak = RegExp('\r\n?|\n');
+
 /// [v] as the slip can print it, or null when it cannot.
 ///
 /// The slip is drawn with the PDF's built-in font, which has Latin letters
@@ -10,7 +13,7 @@
 String? printableText(dynamic v) {
   if (v is! String || v.trim().isEmpty) return null;
   final plain = v
-      .replaceAll('\r', '')
+      .replaceAll(lineBreak, '\n')
       .replaceAll('\t', ' ')
       .replaceAll(RegExp('[\u2018\u2019]'), "'")
       .replaceAll(RegExp('[\u201C\u201D]'), '"')
