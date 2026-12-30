@@ -397,17 +397,18 @@ final billFulfillmentProvider =
         (await ref.watch(billFactsProvider(saleId).future))?.fulfillment);
 
 /// What a bill holds that its invoice row does not: whether it was dispatched,
-/// and the discount with the rule its GST was worked out by. One read of one
+/// the discount with the rule its GST was worked out by, and whether its total
+/// holds a delivery fee. One read of one
 /// row when the invoice is opened, shared by the return button and the A4 the
 /// phone draws. Null when it cannot be read; the reason is logged.
-typedef BillFacts = ({String? fulfillment, double discount, bool gstAfterDiscount});
+typedef BillFacts = ({String? fulfillment, double discount, bool gstAfterDiscount, bool delivery});
 
 final billFactsProvider =
     FutureProvider.autoDispose.family<BillFacts?, String>((ref, saleId) async {
   try {
     final row = await supabase
         .from('sales')
-        .select('fulfillment_status, discount, gst_after_discount')
+        .select('fulfillment_status, discount, gst_after_discount, delivery_method')
         .eq('id', saleId)
         .maybeSingle();
     if (row == null) return null;
@@ -415,6 +416,7 @@ final billFactsProvider =
       fulfillment: row['fulfillment_status'] as String?,
       discount: double.tryParse('${row['discount']}') ?? 0,
       gstAfterDiscount: row['gst_after_discount'] == true,
+      delivery: isDeliveryBill(row['delivery_method']),
     );
   } catch (e) {
     debugPrint('[billFactsProvider] $saleId: could not read the bill: $e');

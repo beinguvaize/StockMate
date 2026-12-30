@@ -1,12 +1,15 @@
 // The slip the phone draws itself (no network, or the web page failed) shows
 // what the shop chose in its receipt settings, and names each GST rate.
-import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/print/bill_settings.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart';
+import 'package:mobile_app/core/utils/order_discount.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+
+import 'support/pdf_words.dart';
 
 BusinessProfile shop([Map<String, dynamic>? bill, Map<String, dynamic> more = const {}]) =>
     BusinessProfile.fromJson({
@@ -92,8 +95,11 @@ void main() {
 
   group('the A4 discount row', () {
     double at(List<String> c, int i) => double.parse(c[i]);
+    List<List<String>> rows(List<PdfLineItem> items, String mode, double total,
+            {double off = 10, bool? after = false, bool delivery = false}) =>
+        a4BillRows(items, mode, discount: off, gstAfterDiscount: after, delivery: delivery, recordedTotal: total);
     List<String>? row(List<PdfLineItem> items, String mode, double total, {double off = 10, bool after = false}) =>
-        a4DiscountCells(items, mode, discount: off, gstAfterDiscount: after, recordedTotal: total);
+        rows(items, mode, total, off: off, after: after).firstOrNull;
     final soap = [PdfLineItem(name: 'Soap', qty: 1, price: 100, taxRate: 18)];
     final sold118 = [PdfLineItem(name: 'Soap', qty: 1, price: 118, taxRate: 18)];
 
@@ -113,8 +119,69 @@ void main() {
       expect(row(const [], 'EXCLUSIVE', 118), isNull);
     });
 
-    test('a delivery fee in the total stays out of it', () {
-      expect(row(soap, 'NONE', 130)!.last, '-10.00');
+    test('what else the total holds has its own row, named as the web names it', () {
+      List<List<String>> named(double total, {double off = 10, bool delivery = false}) =>
+          [for (final r in rows(soap, 'NONE', total, off: off, delivery: delivery)) [r[1], ...r.sublist(5)]];
+      const off = ['Discount', '-10.00', '', '0.00', '0.00', '-10.00'];
+      expect(named(130, delivery: true), [off, ['Delivery fee', '40.00', '', '0.00', '0.00', '40.00']]);
+      expect(named(130), [off, ['Other charges', '40.00', '', '0.00', '0.00', '40.00']]);
+      expect(named(90.4), [off, ['Round Off', '0.40', '', '0.00', '0.00', '0.40']]);
+      expect(named(140, off: 0, delivery: true), [['Delivery fee', '40.00', '', '0.00', '0.00', '40.00']]);
+      expect(named(100, off: 0, delivery: true), isEmpty);
+      expect(named(140, off: 0), isEmpty); // an ordinary bill prints as it did
+    });
+
+    // 6 x 547.30 at 18% and 634.42 at 28%, 626.92 off: one paisa of rounding
+    // used to be enough to lose the bill's own rule.
+    final paisa = [
+      PdfLineItem(name: 'A', qty: 6, price: 547.30, taxRate: 18),
+      PdfLineItem(name: 'B', qty: 1, price: 634.42, taxRate: 28),
+    ];
+    test('the bill\'s own rule is used, not guessed from its total', () {
+      expect(row(paisa, 'EXCLUSIVE', 3937.03, off: 626.92, after: true)!.last, '-749.91');
+      final slip = ReceiptTotals.compute(paisa,
+          taxMode: 'EXCLUSIVE', recordedTotal: 3937.03, discount: 626.92, gstAfterDiscount: true);
+      expect((slip.tax, slip.adjustment, slip.total), (645.72, 0.0, 3937.03));
+      // With a fee in the total too: only the fee is left over.
+      final fee = ReceiptTotals.compute(paisa,
+          taxMode: 'EXCLUSIVE', recordedTotal: 3977.03, discount: 626.92, gstAfterDiscount: true);
+      expect((fee.tax, fee.total), (645.72, 3977.03));
+      expect(fee.adjustment, closeTo(40, 0.011));
+      // A bill that says it is older is never read as a new one.
+      final old = ReceiptTotals.compute(soap, taxMode: 'EXCLUSIVE', recordedTotal: 106.2, discount: 10, gstAfterDiscount: false);
+      expect(old.tax, 18);
+    });
+
+    test('random bills: the rows add up to TOTAL, and the fee is the fee', () {
+      final r = Random(903);
+      for (var n = 0; n < 6000; n++) {
+        final mode = ['EXCLUSIVE', 'INCLUSIVE', 'NONE'][n % 3];
+        final weighed = r.nextBool(), after = mode != 'NONE' && r.nextBool();
+        final items = [
+          for (var i = 0; i <= r.nextInt(6); i++)
+            PdfLineItem(
+                name: 'P$i',
+                qty: weighed ? (1 + r.nextInt(9999)) / 1000 : 1.0 + r.nextInt(20),
+                price: (100 + r.nextInt(99900)) / 100,
+                taxRate: [0.0, 5.0, 12.0, 18.0, 28.0][r.nextInt(5)]),
+        ];
+        final lines = items.fold(0.0, (s, it) => s + it.lineTotal);
+        final off = roundPaisa(lines * r.nextInt(60) / 100), fee = [0.0, 40.0, 25.5][r.nextInt(3)];
+        final gst = mode != 'EXCLUSIVE'
+            ? 0.0
+            : after && off > 0
+                ? gstAfterOrderDiscount([for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], off)
+                : items.fold(0.0, (s, it) => s + it.taxAmount);
+        final total = roundPaisa(lines + gst - off + fee);
+        if (total <= 0 || off + fee == 0) continue;
+        final extra = rows(items, mode, total, off: off, after: after, delivery: fee > 0);
+        final sum = items.fold(0.0, (s, it) => s + at(a4ItemCells(1, it, mode), 9)) + extra.fold(0.0, (s, c) => s + at(c, 9));
+        expect(sum, closeTo(total, 0.0001), reason: '$n $mode off $off fee $fee after $after');
+        final charged = extra.where((c) => c[1] == 'Delivery fee');
+        expect(charged.length, fee > 0 ? 1 : 0, reason: '$n');
+        if (fee > 0) expect(at(charged.single, 9), closeTo(fee, off > 0 ? 0.011 : 0.06), reason: '$n $mode off $off');
+        expect(extra.length, (off > 0 ? 1 : 0) + (fee > 0 ? 1 : 0), reason: '$n $mode off $off fee $fee');
+      }
     });
 
     test('lines + discount = TOTAL to the paisa, in every mode and rule', () {
@@ -260,22 +327,4 @@ void main() {
       expect(printableText('Thanks \u{1F64F}'), isNull);
     });
   });
-}
-
-/// The words drawn on the slip, read back from the PDF itself.
-List<String> printed(List<int> pdf) {
-  final raw = String.fromCharCodes(pdf);
-  final out = <String>[];
-  for (final m in RegExp(r'stream\r?\n').allMatches(raw)) {
-    if (raw.substring(m.start - 3, m.start) == 'end') continue;
-    final end = raw.indexOf('endstream', m.end);
-    String body;
-    try {
-      body = String.fromCharCodes(zlib.decode(pdf.sublist(m.end, end)));
-    } catch (_) {
-      continue; // not a drawing
-    }
-    out.addAll(RegExp(r'\(((?:\\.|[^\\)])*)\)').allMatches(body).map((t) => t[1]!));
-  }
-  return out;
 }
