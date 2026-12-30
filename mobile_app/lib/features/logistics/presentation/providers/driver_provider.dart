@@ -7,7 +7,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
-import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show kRegistrationPending;
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show ProfileSource, kRegistrationPending, registrationKnown;
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
@@ -35,6 +35,8 @@ final saleProfileReaderProvider =
 /// another shop's: a provider keeps its previous value while it loads and after
 /// it fails, and New sale takes the GST mode from that value.
 final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
+  var live = true;
+  ref.onDispose(() => live = false);
   void dropOther(String? tenantId) {
     final held = ref.state.valueOrNull;
     if (held == null || held['tenant_id'] == tenantId) return;
@@ -57,59 +59,71 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   dropOther(tenantId);
   if (tenantId == null) return null;
 
+  // A read goes on after the shop changed or a newer read began. From then on
+  // it writes nothing: its shop, or its GST mode, is no longer the right one.
+  // Asked again after every wait.
+  bool current() =>
+      live && ref.container.read(tenantContextProvider).valueOrNull?.tenantId == ctx?.tenantId;
+
   Map<String, dynamic> named(Map<String, dynamic> row) =>
       // Mirror `name` into `businessName` so existing call sites that read
       // either key keep working — the source-of-truth column on the table
       // is `name`; older code still reads `businessName`.
       {...row, 'tenant_id': tenantId, 'businessName': row['name']};
-  // Gives New sale [row] now, with the read still marked as running.
-  void handOver(Map<String, dynamic> row) {
-    ref.state = AsyncData(named(row));
+  // Gives New sale [row] now, with the read still marked as running and the
+  // registration type as not yet read.
+  void handOver(Map<String, dynamic> row, ProfileSource from) {
+    ref.state = AsyncData({...named(row), kRegistrationPending: from});
     ref.state = const AsyncLoading();
   }
 
   final memory = ref.read(profileMemoryProvider);
+  final started = memory.startRead();
   // New sale never waits for the server when this phone has a copy: the read
   // runs behind it, and what the server says takes its place.
-  var known = ref.state.valueOrNull;
-  if (known == null) {
-    known = await OfflineContextCache.loadBusinessProfile(tenantId);
-    if (known != null) handOver(known);
+  final earlier = ref.state.valueOrNull;
+  if (earlier == null) {
+    final saved = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (!current()) return null;
+    if (saved != null) handOver({...saved}..remove('gst_registration_type'), ProfileSource.phone);
   }
-  final started = memory.startRead();
   // With no copy a slow read is not left unsaid.
   final slow = Timer(const Duration(seconds: 3), () {
-    if (ref.state.valueOrNull == null) memory.noProfile(tenantId);
+    if (current() && ref.state.valueOrNull == null) memory.noProfile(tenantId);
   });
   ref.onDispose(slow.cancel);
-  Map<String, dynamic>? res;
   try {
-    res = await ref.read(saleProfileReaderProvider)(tenantId);
-    if (res != null) {
-      // The GST mode is here: New sale has it before the second read below.
-      handOver({
-        ...res,
-        if (known == null)
-          kRegistrationPending: true
-        else
-          'gst_registration_type': ?known['gst_registration_type'],
-      });
-    }
+    final read = await ref.read(saleProfileReaderProvider)(tenantId);
     slow.cancel();
+    if (!current()) return null;
+    final row = read == null ? null : memory.withConfirmed(tenantId, read, started);
+    // The GST mode is here: New sale has it before the second read below. A
+    // registration type this app already read stays on show until then.
+    if (row != null) {
+      handOver({
+        ...row,
+        if (earlier != null && registrationKnown(earlier))
+          'gst_registration_type': earlier['gst_registration_type'],
+      }, ProfileSource.server);
+    }
     memory.readOk(tenantId, ProfileCopy.sale, started);
-    if (res == null) {
+    if (row == null) {
       // The server has no profile for this shop: New sale has no mode either.
       memory.noProfile(tenantId);
       return null;
     }
-    res = {...res, ...await ref.read(registrationTypeReaderProvider)(tenantId)};
-    await OfflineContextCache.saveBusinessProfile(tenantId, res);
-    return named(res);
+    final type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    if (!current()) return null;
+    // Again: a save may have been confirmed during that wait.
+    final whole = memory.withConfirmed(tenantId, {...row, ...type}, started);
+    await OfflineContextCache.saveBusinessProfile(tenantId, whole);
+    return named(whole);
   } catch (e) {
     slow.cancel();
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
     // an INCLUSIVE shop's offline checkout added tax on top of the price.
     final cached = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (!current()) return null;
     unawaited(memory.readFailed(tenantId, ProfileCopy.sale,
         nothing: cached == null && ref.state.valueOrNull == null));
     if (cached == null) rethrow;
@@ -119,10 +133,12 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
 });
 
 /// The whole profile, for a caller that needs the registration type too:
-/// waits past the row New sale is given early.
+/// waits past what New sale is given early.
 Future<Map<String, dynamic>?> wholeTenantProfile(WidgetRef ref) async {
   var p = await ref.read(tenantProfileProvider.future);
-  if (p?[kRegistrationPending] == true) p = await ref.read(tenantProfileProvider.future);
+  while (p?[kRegistrationPending] != null) {
+    p = await ref.read(tenantProfileProvider.future);
+  }
   return p;
 }
 

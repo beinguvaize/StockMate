@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart' show tenantProfileProvider;
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 
@@ -33,6 +34,10 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
 
   @override
   Widget build(BuildContext context) {
+    // The profile is read as soon as the shop is known, and kept fresh from
+    // here. Nothing else reads it before the first checkout of a walk-in, and
+    // that sheet does not redraw when the GST mode lands after it opened.
+    ref.listen(tenantProfileProvider, (_, _) {}, onError: (_, _) {});
     final memory = ref.watch(profileMemoryProvider);
     // The shop is asked for only when there is something to say.
     final text = memory.hasNotice

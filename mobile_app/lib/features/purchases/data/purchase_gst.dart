@@ -47,8 +47,16 @@ enum GstRegistration { regular, composition, unregistered }
 
 double r2(num n) => (n * 100).round() / 100;
 
-/// Set on a shop profile whose gst_registration_type is still being read.
+/// Set, to where the row came from, on a shop profile whose
+/// gst_registration_type is still being read.
 const kRegistrationPending = '_registration_pending';
+
+enum ProfileSource { phone, server }
+
+/// Whether [p] can say how the shop is registered. While the type is being read
+/// it can only when it carries the one read before.
+bool registrationKnown(Map<String, dynamic> p) =>
+    p[kRegistrationPending] == null || p.containsKey('gst_registration_type');
 
 /// What the shop's profile says about GST on its purchases.
 class PurchaseGstShop {
@@ -70,7 +78,7 @@ class PurchaseGstShop {
   factory PurchaseGstShop.fromProfile(Map<String, dynamic>? p) {
     // Until its registration type is read a shop is asked for no GST, as with
     // no profile at all.
-    final b = p == null || p[kRegistrationPending] == true
+    final b = p == null || !registrationKnown(p)
         ? const <String, dynamic>{}
         : p;
     final mode = (b['tax_mode'] ?? 'EXCLUSIVE').toString().trim().toUpperCase();

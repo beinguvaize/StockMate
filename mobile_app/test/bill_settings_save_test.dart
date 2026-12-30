@@ -652,6 +652,106 @@ void main() {
     }
   }
 
+  // Shop A's read is still on its way when the phone goes to shop B.
+  for (final savedB in [false, true]) {
+    for (final signOut in [false, true]) {
+      for (final (how, seconds, fails) in [('quick', 0, false), ('slow', 6, false), ('failing', 1, true)]) {
+        testWidgets('a slow read of shop A never reaches shop B (saved copy $savedB, signed out between $signOut, B $how)', (tester) async {
+          SharedPreferences.setMockInitialValues({});
+          if (savedB) await OfflineContextCache.saveBusinessProfile('B', {'name': 'Shop B', 'tax_mode': 'NONE', 'upi_id': 'b@upi'});
+          final shop = StateProvider<String?>((_) => 'A');
+          Future<Map<String, dynamic>?> read(String? id) async {
+            await Future<void>.delayed(id == 'A' ? const Duration(seconds: 4) : Duration(seconds: seconds));
+            if (id == 'A') return {'tenant_id': 'A', 'name': 'Shop A', 'tax_mode': 'INCLUSIVE', 'upi_id': 'a@upi'};
+            if (fails) throw Exception('Failed host lookup');
+            return {'tenant_id': 'B', 'name': 'Shop B', 'tax_mode': 'NONE', 'upi_id': 'b@upi'};
+          }
+          final c = ProviderContainer(overrides: [
+            tenantContextProvider.overrideWith((ref) async {
+              final id = ref.watch(shop);
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              return id == null ? null : TenantContext(
+                  userProfile: UserProfile(id: 'u$id', email: '', name: 'A', roles: ['OWNER'], tenantId: id),
+                  tenant: Tenant(id: id, name: id, slug: 's', plan: 'GROWTH', status: 'ACTIVE'));
+            }),
+            profileRowReaderProvider.overrideWithValue(read),
+            saleProfileReaderProvider.overrideWithValue(read),
+            registrationTypeReaderProvider.overrideWithValue((_) async {
+              await Future<void>.delayed(const Duration(seconds: 2));
+              return const {};
+            }),
+          ]);
+          addTearDown(c.dispose);
+          final given = <String>{};
+          void look() {
+            if (c.read(tenantContextProvider).valueOrNull?.tenantId != 'B') return;
+            final p = c.read(tenantProfileProvider).valueOrNull;
+            given.addAll(['${p?['tax_mode']}', '${p?['upi_id']}', '${c.read(businessProfileProvider).valueOrNull?.name}']);
+          }
+          c.listen(tenantProfileProvider, (_, _) => look());
+          c.listen(businessProfileProvider, (_, _) => look());
+          await tester.pump(const Duration(milliseconds: 500));
+          if (signOut) {
+            c.read(shop.notifier).state = null;
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          c.read(shop.notifier).state = 'B';
+          for (var i = 0; i < 240; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+            look();
+          }
+          expect(given.difference({'null', 'NONE', 'b@upi', 'Shop B'}), isEmpty);
+          final known = savedB || !fails;
+          expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], known ? 'NONE' : null);
+          expect(c.read(profileMemoryProvider).notice('B'), known ? isNull : contains('not loaded'));
+        });
+      }
+    }
+  }
+
+  // A read sent before a save lands after it, with the row from before.
+  for (final reread in ['works', 'fails', 'is not asked for yet']) {
+    testWidgets('an old read lands after a GST save (the new read $reread): the saved mode stays', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await OfflineContextCache.saveBusinessProfile('t1', {'name': 'S', 'tax_mode': 'EXCLUSIVE'});
+      var reads = 0;
+      Future<Map<String, dynamic>?> read(String? _) async {
+        if (++reads <= 2) {
+          await Future<void>.delayed(const Duration(seconds: 4));
+          return {'tenant_id': 't1', 'name': 'S', 'tax_mode': 'EXCLUSIVE'};
+        }
+        if (reread == 'fails') throw Exception('Failed host lookup');
+        return {'tenant_id': 't1', 'name': 'S', 'tax_mode': 'INCLUSIVE'};
+      }
+      final c = ProviderContainer(overrides: [
+        tenantContextProvider.overrideWith((ref) async => TenantContext(
+            userProfile: UserProfile(id: 'u', email: '', name: 'A', roles: ['OWNER'], tenantId: 't1'),
+            tenant: const Tenant(id: 't1', name: 'S', slug: 's', plan: 'GROWTH', status: 'ACTIVE'))),
+        profileRowReaderProvider.overrideWithValue(read),
+        saleProfileReaderProvider.overrideWithValue(read),
+        registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
+      ]);
+      addTearDown(c.dispose);
+      c.listen(tenantProfileProvider, (_, _) {});
+      await c.read(tenantContextProvider.future);
+      c.listen(businessProfileProvider, (_, _) {});
+      await tester.pump(const Duration(seconds: 1));
+      expect(reads, 2);
+      await c.read(profileMemoryProvider).confirm('t1', {'tax_mode': 'INCLUSIVE'});
+      if (reread != 'is not asked for yet') {
+        unawaited(refreshProfiles(c));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], 'INCLUSIVE');
+      }
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(seconds: 1));
+      expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], 'INCLUSIVE');
+      if (reread != 'fails') expect(c.read(businessProfileProvider).valueOrNull?.taxMode, 'INCLUSIVE');
+      expect(c.read(profileMemoryProvider).of('t1')?['tax_mode'], reread == 'fails' ? null : 'INCLUSIVE');
+      expect((await OfflineContextCache.loadBusinessProfile('t1'))?['tax_mode'], 'INCLUSIVE');
+    });
+  }
+
   // The real provider on an INCLUSIVE shop, second by second.
   group('New sale has the mode as early as this phone can know it', () {
     late ProviderContainer app;
@@ -670,7 +770,7 @@ void main() {
         saleProfileReaderProvider.overrideWithValue((_) async {
           if (rowAt == null) return Completer<Map<String, dynamic>?>().future.timeout(const Duration(seconds: 8));
           await Future<void>.delayed(Duration(seconds: rowAt));
-          return row == null ? {'name': 'S', 'tax_mode': 'INCLUSIVE'} : row();
+          return row == null ? {'name': 'S', 'tax_mode': 'INCLUSIVE', 'gst_no': '29AAAAA0000A1Z5'} : row();
         }),
         registrationTypeReaderProvider.overrideWithValue((_) async {
           await Future<void>.delayed(const Duration(seconds: 8));
@@ -727,6 +827,7 @@ void main() {
     testWidgets('a purchase waits for the registration type, and asks no GST before it', (tester) async {
       await watch(tester, rowAt: 1, seconds: 3);
       expect(PurchaseGstShop.fromProfile(app.read(tenantProfileProvider).valueOrNull).registration, GstRegistration.unregistered);
+      // Read once, the type stays on show while the profile is read again.
       late WidgetRef ref;
       await tester.pumpWidget(UncontrolledProviderScope(container: app, child: Consumer(builder: (_, r, _) { ref = r; return const SizedBox(); })));
       Map<String, dynamic>? whole;
@@ -735,6 +836,14 @@ void main() {
       expect(whole, isNull);
       await tester.pump(const Duration(seconds: 8));
       expect(whole?['gst_registration_type'], 'COMPOSITION');
+      app.invalidate(tenantProfileProvider);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      final again = app.read(tenantProfileProvider).valueOrNull;
+      expect((again?[kRegistrationPending], PurchaseGstShop.fromProfile(again).registration),
+          (ProfileSource.server, GstRegistration.composition));
+      await tester.pump(const Duration(seconds: 8));
     });
   });
 }
