@@ -1537,24 +1537,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 ),
                 // Item rows
                 ...items.asMap().entries.map((e) {
-                  final idx = e.key + 1;
-                  final it = e.value;
-                  final taxable = it.lineTotal;
-                  final taxAmt = it.taxAmount;
-                  final cgstPer = taxAmt / 2;
-                  final sgstPer = taxAmt / 2;
+                  final c = pos_pdf.a4ItemCells(e.key + 1, e.value, biz?.taxMode);
                   return pw.TableRow(
                     children: [
-                      _td('$idx', center: true),
-                      _td(it.name),
-                      _td(it.sku.isEmpty ? '---' : it.sku, center: true),
-                      _td(it.qtyWithUnit, center: true),
-                      _td(it.price.toStringAsFixed(2), right: true),
-                      _td(taxable.toStringAsFixed(2), right: true),
-                      _td('${pos_pdf.fmtRate(it.taxRate)}%', center: true),
-                      _td(cgstPer.toStringAsFixed(2), right: true),
-                      _td(sgstPer.toStringAsFixed(2), right: true),
-                      _td((taxable + taxAmt).toStringAsFixed(2), right: true, bold: true),
+                      _td(c[0], center: true),
+                      _td(c[1]),
+                      _td(c[2], center: true),
+                      _td(c[3], center: true),
+                      _td(c[4], right: true),
+                      _td(c[5], right: true),
+                      _td(c[6], center: true),
+                      _td(c[7], right: true),
+                      _td(c[8], right: true),
+                      _td(c[9], right: true, bold: true),
                     ],
                   );
                 }),
