@@ -19,6 +19,7 @@ const METHOD = { CASH: 'Cash', BANK: 'Bank', UPI: 'UPI', CHEQUE: 'Cheque', CARD:
 function statePills(b) {
   if (b.state === 'cancelled') return [['neutral', 'Cancelled']];
   if (b.state === 'paid') return [['good', 'Paid']];
+  if (b.state === 'waiting') return [['warn', 'Payment waiting to send']];
   if (b.state === 'over') return [['bad', `Overdue ${-b.dleft}d`], ...(b.paid > 0.005 ? [['warn', 'Part paid']] : [])];
   if (b.state === 'part') return [['warn', 'Part paid']];
   return [[b.dleft === 0 ? 'warn' : 'neutral', b.dleft === 0 ? 'Due today' : `Due in ${b.dleft}d`]];
@@ -45,6 +46,7 @@ export default function BillDetailPanel({
     ? `Credit ${b.credit}d · due ${fmtDate(b.dueOn, { year: false })}`
     : TERMS[term] || term;
   const canPay = canBePaid(b);
+  const left = b.waitingPay ? b.due : m.due;   // the printed voucher keeps the server's figure
   const tile = 'rounded-[10px] bg-tile px-3 py-[9px]';
   const val = 'mt-px block font-tight text-[13.5px] font-semibold';
   const tr = 'flex justify-between py-[3px] text-[13px] text-body';
@@ -148,8 +150,14 @@ export default function BillDetailPanel({
               <span className="font-tight tabular-nums font-medium text-good-text">{formatCurrency(m.paid)}</span>
             </div>
           )}
-          {m.due > 0.005 && (
-            <div className={`${tr} font-semibold text-bad-text`}><span>Balance due</span><span className="font-tight tabular-nums">{formatCurrency(m.due)}</span></div>
+          {b.waitingPay > 0 && (
+            <div className={tr}><span>Covered by a waiting payment</span><span className={tv}>{formatCurrency(b.waitingPay)}</span></div>
+          )}
+          {b.refusedPay?.map((w) => (
+            <p key={w.id} className="py-[3px] text-[12.5px] text-bad-text">Payment of {formatCurrency(w.amount)} not recorded: {w.reason}</p>
+          ))}
+          {left > 0.005 && (
+            <div className={`${tr} font-semibold text-bad-text`}><span>Balance due</span><span className="font-tight tabular-nums">{formatCurrency(left)}</span></div>
           )}
         </div>
         <p className="mt-2 text-[12px] text-mute">{m.words}</p>
