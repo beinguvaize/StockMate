@@ -1,0 +1,220 @@
+{
+ "_about": "Which barcodes are looked up on Open Food Facts. 'code' is what is asked for, null = not looked up. supabase/functions/catalog-lookup/gtin.ts (server), src/lib/gtin.js (web) and mobile_app/lib/core/utils/barcode.dart (phone) must all pass every case. Made-up numbers.",
+ "cases": [
+  {
+   "input": "8900000000012",
+   "code": "8900000000012",
+   "why": "13 digits, India"
+  },
+  {
+   "input": "012345678905",
+   "code": "0012345678905",
+   "why": "12 digits: a leading 0 is added"
+  },
+  {
+   "input": "0012345678905",
+   "code": "0012345678905",
+   "why": "the same code as a phone camera reads it"
+  },
+  {
+   "input": "89000014",
+   "code": "89000014",
+   "why": "8 digits"
+  },
+  {
+   "input": " 8900000 000012 ",
+   "code": "8900000000012",
+   "why": "spaces are not part of the code"
+  },
+  {
+   "input": "8900000000013",
+   "code": null,
+   "why": "13 digits, wrong check digit"
+  },
+  {
+   "input": "012345678906",
+   "code": null,
+   "why": "12 digits, wrong check digit"
+  },
+  {
+   "input": "89000015",
+   "code": null,
+   "why": "8 digits, wrong check digit"
+  },
+  {
+   "input": "2901234567896",
+   "code": null,
+   "why": "our own code, starts 29"
+  },
+  {
+   "input": "2101234567890",
+   "code": null,
+   "why": "our older code, starts 21"
+  },
+  {
+   "input": "2000000000015",
+   "code": null,
+   "why": "200, first of the in-store range"
+  },
+  {
+   "input": "2999999999991",
+   "code": null,
+   "why": "299, last of the in-store range"
+  },
+  {
+   "input": "0200000000011",
+   "code": null,
+   "why": "020, in-store"
+  },
+  {
+   "input": "0299999999994",
+   "code": null,
+   "why": "029, in-store"
+  },
+  {
+   "input": "0400000000015",
+   "code": null,
+   "why": "040, in-store"
+  },
+  {
+   "input": "0499999999998",
+   "code": null,
+   "why": "049, in-store"
+  },
+  {
+   "input": "0500000000012",
+   "code": null,
+   "why": "050, coupon"
+  },
+  {
+   "input": "0599999999995",
+   "code": null,
+   "why": "059, coupon"
+  },
+  {
+   "input": "9770000000010",
+   "code": null,
+   "why": "977, magazine"
+  },
+  {
+   "input": "9780000000019",
+   "code": null,
+   "why": "978, book"
+  },
+  {
+   "input": "9790000000018",
+   "code": null,
+   "why": "979, book"
+  },
+  {
+   "input": "9800000000014",
+   "code": null,
+   "why": "980, refund slip"
+  },
+  {
+   "input": "9900000000011",
+   "code": null,
+   "why": "990, coupon"
+  },
+  {
+   "input": "9999999999994",
+   "code": null,
+   "why": "999, coupon"
+  },
+  {
+   "input": "0199999999997",
+   "code": "0199999999997",
+   "why": "019, just before the in-store range"
+  },
+  {
+   "input": "0300000000018",
+   "code": "0300000000018",
+   "why": "030, medicines, an ordinary code"
+  },
+  {
+   "input": "0399999999991",
+   "code": "0399999999991",
+   "why": "039, just before the in-store range"
+  },
+  {
+   "input": "0600000000019",
+   "code": "0600000000019",
+   "why": "060, just after coupons"
+  },
+  {
+   "input": "1999999999992",
+   "code": "1999999999992",
+   "why": "199, just before the in-store range"
+  },
+  {
+   "input": "3000000000014",
+   "code": "3000000000014",
+   "why": "300, just after it"
+  },
+  {
+   "input": "9769999999993",
+   "code": "9769999999993",
+   "why": "976, just before magazines"
+  },
+  {
+   "input": "290000000005",
+   "code": null,
+   "why": "12 digits starting 2: 029 once the 0 is added, a scale label"
+  },
+  {
+   "input": "800000000006",
+   "code": "0800000000006",
+   "why": "12 digits starting 8: 080 once the 0 is added"
+  },
+  {
+   "input": "00000017",
+   "code": null,
+   "why": "8 digits starting 0"
+  },
+  {
+   "input": "20000011",
+   "code": null,
+   "why": "8 digits starting 2, in-store"
+  },
+  {
+   "input": "90000010",
+   "code": "90000010",
+   "why": "8 digits starting 9: the 13-digit ranges do not apply"
+  },
+  {
+   "input": "",
+   "code": null,
+   "why": "empty"
+  },
+  {
+   "input": "890",
+   "code": null,
+   "why": "still being typed"
+  },
+  {
+   "input": "890000000",
+   "code": null,
+   "why": "9 digits"
+  },
+  {
+   "input": "89000000000120",
+   "code": null,
+   "why": "14 digits"
+  },
+  {
+   "input": "890000000001A",
+   "code": null,
+   "why": "a letter"
+  },
+  {
+   "input": "SKU-0001",
+   "code": null,
+   "why": "the shop's own text"
+  },
+  {
+   "input": "890000-0000012",
+   "code": null,
+   "why": "a dash is not a digit"
+  }
+ ]
+}
