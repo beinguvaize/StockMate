@@ -67,6 +67,27 @@ void main() {
       expect(rows.map((r) => (r.rate, r.taxable, r.cgst, r.sgst)),
           [(0.0, 50.0, 0.0, 0.0), (5.0, 1000.0, 25.0, 25.0), (18.0, 100.0, 9.0, 9.0)]);
     });
+
+    test('an A4 line finds its GST the shop\'s way', () {
+      List<String> money(String? mode) =>
+          a4ItemCells(1, PdfLineItem(name: 'Soap', qty: 1, price: 118, taxRate: 18), mode).sublist(5);
+      expect(money('INCLUSIVE'), ['100.00', '18%', '9.00', '9.00', '118.00']);
+      expect(money('EXCLUSIVE'), ['118.00', '18%', '10.62', '10.62', '139.24']);
+      expect(money(null), money('EXCLUSIVE'));
+      expect(money('NONE'), ['118.00', '---', '0.00', '0.00', '118.00']);
+    });
+
+    test('every A4 line adds up to its own amount', () {
+      for (final mode in ['EXCLUSIVE', 'INCLUSIVE', 'NONE']) {
+        for (final rate in [0.0, 0.25, 5.0, 12.0, 18.0, 28.0]) {
+          for (final (qty, price) in [(3.0, 33.33), (0.125, 77.77), (7.0, 9.99), (1.0, 0.01)]) {
+            final c = a4ItemCells(1, PdfLineItem(name: 'A', qty: qty, price: price, taxRate: rate), mode);
+            final sum = double.parse(c[5]) + double.parse(c[7]) + double.parse(c[8]);
+            expect(sum, closeTo(double.parse(c[9]), 0.0001), reason: '$mode $rate% $qty x $price');
+          }
+        }
+      }
+    });
   });
 
   group('bill_settings', () {
