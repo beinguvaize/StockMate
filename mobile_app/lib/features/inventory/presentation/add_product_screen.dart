@@ -198,12 +198,17 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     _filled.clear();
   }
 
+  /// The function has answered on this phone before. Until it has, the form
+  /// promises nothing and says nothing about a lookup.
+  bool get _live => ref.read(catalogServerProvider) == CatalogServer.live;
+
+  /// Never forgets what we filled: whatever is still ours goes back first.
   void _show(LookKind kind) {
+    _takeBack();
     _look = kind;
     _item = null;
     _foundName = _foundCategory = null;
     _twin = null;
-    _filled.clear();
   }
 
   void _stopLookup() {
@@ -236,7 +241,6 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     // Another barcode is another product: what we filled for the last one goes.
     setState(() {
       _stopLookup();
-      _takeBack();
       _show(LookKind.nothing);
       _ownCode = ownCode;
       _checked = ownCode ? text.trim() : null;
@@ -249,6 +253,8 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     // Once past this step nothing is filled in: it would go unseen. Nor while a
     // save runs: it would show as filled and not be in the saved row.
     if (_isEditMode || !mounted || _step != 0 || _isLoading || text.isEmpty) return;
+    // The same barcode scanned again (another one has cleared this already).
+    if (_look == LookKind.looking || _look == LookKind.found || _look == LookKind.part) return;
     _pause?.cancel();
     final asked = ++_asked;
     bool stale() => !mounted || asked != _asked;
@@ -270,18 +276,18 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       return;
     }
     final code = lookupCode(text);
-    if (code == null || ref.read(catalogMissingProvider)) return;
+    if (code == null || ref.read(catalogServerProvider) == CatalogServer.missing) return;
     if (ref.read(connectivityProvider).valueOrNull == ConnectivityResult.none) {
-      setState(() => _show(LookKind.offline));
+      if (_live) setState(() => _show(LookKind.offline));
       return;
     }
-    setState(() => _show(LookKind.looking));
-    final missing = ref.read(catalogMissingProvider.notifier);
+    if (_live) setState(() => _show(LookKind.looking));
+    final server = ref.read(catalogServerProvider.notifier);
     final (kind, item) = await lookupBarcode(code, ref.read(catalogAskProvider),
-        onMissing: () => missing.state = true);
+        heard: server.heard);
     if (stale()) return;
     setState(() {
-      _show(kind);
+      _show(kind == LookKind.fail && !_live ? LookKind.nothing : kind);
       if (item == null) return;
       final own = shopCategory(item.category, {
         for (final p in products)
@@ -324,17 +330,16 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         name: _foundName!,
         item: item,
         category: _foundCategory,
-        onUndo: () => setState(() {
-          _takeBack();
-          _show(LookKind.nothing);
-        }),
+        onUndo: () => setState(() => _show(LookKind.nothing)),
       );
     }
     if (_look != LookKind.nothing) {
       final twin = _twin;
       return LookStatus(_look, onSee: twin == null ? null : () => _seeTwin(twin));
     }
-    final hint = _ownCode
+    final hint = ref.watch(catalogServerProvider) != CatalogServer.live
+        ? null
+        : _ownCode
         ? 'Your own code. Print it as a label.'
         : _barcodeController.text.isEmpty
         ? 'Scan first. The name and category fill if we find them.'

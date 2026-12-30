@@ -88,7 +88,8 @@ void main() {
 
   late StreamController<ConnectivityResult> net;
 
-  Future<void> open(WidgetTester t, {ConnectivityResult online = ConnectivityResult.wifi, bool edit = false}) async {
+  Future<void> open(WidgetTester t, {bool live = true, ConnectivityResult online = ConnectivityResult.wifi, bool edit = false}) async {
+    SharedPreferences.setMockInitialValues({if (live) CatalogServerNotifier.key: true});
     t.view.physicalSize = const Size(430, 1400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -311,6 +312,109 @@ void main() {
       expect(find.text('Other'), findsOneWidget);
     });
   }
+
+  testWidgets('the same barcode twice: still ours, asked once, and Undo clears it', (t) async {
+    await open(t);
+    await scan(t, a);
+    await scan(t, a); // while still waiting
+    expect(asked, hasLength(1));
+    await answer(t, ghee);
+    await scan(t, a);
+    await t.pump(const Duration(seconds: 1));
+    expect(asked, hasLength(1));
+    expect(find.text('Filled for you'), findsNWidgets(2));
+    await t.tap(find.text('Undo'));
+    await settle(t);
+    expect(text(t, 'Product name'), '');
+    expect(find.text('Other'), findsOneWidget);
+  });
+
+  for (final (what, body) in [
+    ('not found', {'status': 'not_found'}),
+    ('could not look up', {'status': 'try_later'}),
+  ]) {
+    testWidgets('the same barcode twice, then another that is $what: nothing of the first stays', (t) async {
+      await open(t);
+      await scan(t, a);
+      await answer(t, ghee);
+      await scan(t, a);
+      await scan(t, b);
+      expect(text(t, 'Product name'), '');
+      await answer(t, body);
+      expect(text(t, 'Barcode'), b);
+      expect(text(t, 'Product name'), '');
+      expect(find.text('Other'), findsOneWidget);
+      expect(find.text('Filled for you'), findsNothing);
+    });
+  }
+
+  testWidgets('could not look up, scanned again: asked again, and fills', (t) async {
+    await open(t);
+    await scan(t, a);
+    await answer(t, {'status': 'try_later'});
+    await scan(t, a);
+    expect(asked, hasLength(2));
+    await answer(t, ghee);
+    expect(find.text('Filled for you'), findsNWidgets(2));
+  });
+
+  group('before the function has answered on this phone', () {
+    const words = [
+      'Scan first. The name and category fill if we find them.', 'Your own code. Print it as a label.',
+      'Looking up…', 'Could not look this up now. Type the details.', 'No internet. Type the details.',
+    ];
+    void quiet() {
+      for (final w in words) {
+        expect(find.text(w), findsNothing, reason: w);
+      }
+    }
+
+    testWidgets('no promise, no waiting, and a failure says nothing', (t) async {
+      await open(t, live: false);
+      quiet();
+      await scan(t, a);
+      quiet();
+      expect(asked, hasLength(1));
+      await answer(t, {'error': 'x'}, status: 500);
+      quiet();
+      await t.tap(find.text('Make one'));
+      await settle(t);
+      quiet();
+    });
+
+    testWidgets('no internet says nothing', (t) async {
+      await open(t, live: false, online: ConnectivityResult.none);
+      await scan(t, a);
+      quiet();
+      expect(asked, isEmpty);
+    });
+
+    testWidgets('its first answer turns the words on, and the phone remembers', (t) async {
+      await open(t, live: false);
+      await scan(t, a);
+      await answer(t, ghee);
+      expect(find.text('Filled for you'), findsNWidgets(2));
+      expect((await SharedPreferences.getInstance()).getBool(CatalogServerNotifier.key), isTrue);
+      await type(t, 'Barcode', '');
+      expect(find.text(words.first), findsOneWidget);
+      await t.tap(find.text('Make one'));
+      await settle(t);
+      expect(find.text(words[1]), findsOneWidget);
+      await scan(t, b);
+      expect(find.text('Looking up…'), findsOneWidget);
+      await answer(t, {'status': 'not_found'});
+    });
+
+    testWidgets('taken away again: the words go', (t) async {
+      await open(t);
+      expect(find.text(words.first), findsOneWidget);
+      await scan(t, a);
+      await answer(t, {'status': 'off'});
+      await type(t, 'Barcode', '');
+      quiet();
+      expect((await SharedPreferences.getInstance()).getBool(CatalogServerNotifier.key), isFalse);
+    });
+  });
 
   testWidgets('function missing: asked once until the app starts again', (t) async {
     await open(t);

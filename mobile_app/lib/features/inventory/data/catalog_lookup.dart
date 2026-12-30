@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
 import 'package:mobile_app/core/supabase/client.dart';
@@ -61,9 +62,40 @@ class CatalogItem {
 /// Sends one barcode and gives back what the function replied.
 typedef CatalogAsk = Future<Object?> Function(String code);
 
-/// True once the function was not there (404). It is not asked again until the
-/// app is next started, so nothing is called for nothing before it goes live.
-final catalogMissingProvider = StateProvider<bool>((_) => false);
+/// What this phone knows of the function. [live]: it has answered, so the form
+/// may promise a fill and say when one fails; kept on the phone. [missing]: it
+/// was not there (404), and is not asked again until the app is next started.
+enum CatalogServer { unknown, live, off, missing }
+
+final catalogServerProvider =
+    StateNotifierProvider<CatalogServerNotifier, CatalogServer>((_) => CatalogServerNotifier());
+
+class CatalogServerNotifier extends StateNotifier<CatalogServer> {
+  CatalogServerNotifier() : super(CatalogServer.unknown) {
+    _load();
+  }
+
+  static const key = 'catalog_lookup_live';
+
+  Future<void> _load() async {
+    try {
+      final live = (await SharedPreferences.getInstance()).getBool(key) ?? false;
+      if (mounted && live && state == CatalogServer.unknown) state = CatalogServer.live;
+    } catch (e) {
+      debugPrint('[catalogLookup] not read: $e');
+    }
+  }
+
+  Future<void> heard(CatalogServer now) async {
+    if (!mounted || now == state) return;
+    state = now;
+    try {
+      await (await SharedPreferences.getInstance()).setBool(key, now == CatalogServer.live);
+    } catch (e) {
+      debugPrint('[catalogLookup] not kept: $e');
+    }
+  }
+}
 
 /// The real one; a test puts its own here.
 final catalogAskProvider = Provider<CatalogAsk>((_) =>
@@ -72,25 +104,33 @@ final catalogAskProvider = Provider<CatalogAsk>((_) =>
 /// [LookKind.found] with an item, or none / fail / nothing. Never throws.
 /// "nothing": the function is not there (404), is switched off, or the code is
 /// not one it looks up; the form then says nothing at all.
-Future<(LookKind, CatalogItem?)> lookupBarcode(String code, CatalogAsk ask, {void Function()? onMissing}) async {
+Future<(LookKind, CatalogItem?)> lookupBarcode(String code, CatalogAsk ask, {void Function(CatalogServer)? heard}) async {
   try {
     final data = await ask(code).timeout(lookupTimeout);
     final status = data is Map ? data['status'] : null;
     switch (status) {
-      case 'off' || 'not_eligible':
+      case 'off':
+        heard?.call(CatalogServer.off);
+        return (LookKind.nothing, null);
+      case 'not_eligible':
         return (LookKind.nothing, null);
       case 'not_found':
+        heard?.call(CatalogServer.live);
         return (LookKind.none, null);
       case 'try_later' || 'limit':
+        heard?.call(CatalogServer.live);
         return (LookKind.fail, null);
       case 'found':
         final item = CatalogItem.fromJson((data as Map)['item']);
-        if (item != null) return (LookKind.found, item);
+        if (item != null) {
+          heard?.call(CatalogServer.live);
+          return (LookKind.found, item);
+        }
     }
     debugPrint('[catalogLookup] not understood: $status');
   } on FunctionException catch (e) {
     if (e.status == 404) {
-      onMissing?.call();
+      heard?.call(CatalogServer.missing);
       return (LookKind.nothing, null);
     }
     debugPrint('[catalogLookup] HTTP ${e.status}');
