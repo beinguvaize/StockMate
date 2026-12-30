@@ -30,7 +30,7 @@ BEGIN
   -- 2 one claim; found; the kept answer is free
   r := public.catalog_lookup_begin('8900000000012', b);
   IF r->>'status' <> 'busy' THEN RAISE EXCEPTION 'FAIL 2: second shop got %', r; END IF;
-  IF NOT public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL) THEN RAISE EXCEPTION 'FAIL 2: not recorded'; END IF;
+  IF public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL) <> 'kept' THEN RAISE EXCEPTION 'FAIL 2: not recorded'; END IF;
   r := public.catalog_lookup_begin('8900000000012', b);
   IF r->>'status' <> 'hit' OR r->'item'->>'name' <> 'Test Ghee' OR r->'item'->>'source_categories' <> '["en:ghee"]' THEN RAISE EXCEPTION 'FAIL 2: %', r; END IF;
   SELECT count(*) INTO n FROM public.catalog_lookup_usage WHERE tenant_id = b;
@@ -38,7 +38,7 @@ BEGIN
   SELECT next_try_at - tried_at INTO v FROM public.catalog_fetches WHERE code = '8900000000012';
   IF v::interval NOT BETWEEN '180 days' AND '180 days 1 minute' THEN RAISE EXCEPTION 'FAIL 2: refresh after %', v; END IF;
   -- a late answer to a closed claim changes nothing
-  IF public.catalog_lookup_finish('8900000000012', 'ERROR', NULL, 'late') THEN RAISE EXCEPTION 'FAIL 2: a late answer was taken'; END IF;
+  IF public.catalog_lookup_finish('8900000000012', 'ERROR', NULL, 'late') <> 'closed' THEN RAISE EXCEPTION 'FAIL 2: a late answer was taken'; END IF;
   ok := ok || '2 one claim, hit free'::text;
 
   -- 3 over 180 days: asked again; the old answer stays through a failure and an unknown
@@ -48,11 +48,21 @@ BEGIN
   IF public.catalog_lookup_begin('8900000000012', b)->>'status' <> 'hit' THEN RAISE EXCEPTION 'FAIL 3: old answer not served while refreshing'; END IF;
   PERFORM public.catalog_lookup_finish('8900000000012', 'ERROR', NULL, 'timeout');
   IF public.catalog_lookup_begin('8900000000012', b)->>'status' <> 'hit' THEN RAISE EXCEPTION 'FAIL 3: old answer lost after a failure'; END IF;
-  -- hidden by hand: unknown to the shops, and a new fetch does not bring it back
+  -- hidden by hand while it was being asked for: finish says so, and the shops never see it
   UPDATE public.catalog_items SET status = 'HIDDEN';
   UPDATE public.catalog_fetches SET state = 'FETCHING';
-  PERFORM public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL);
+  IF public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL) <> 'hidden' THEN RAISE EXCEPTION 'FAIL 3: finish did not say hidden'; END IF;
+  IF public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL) <> 'hidden' THEN RAISE EXCEPTION 'FAIL 3: a late finish did not say hidden'; END IF;
   IF public.catalog_lookup_begin('8900000000012', b)->>'status' <> 'miss' THEN RAISE EXCEPTION 'FAIL 3: a hidden item came back'; END IF;
+  -- when the refresh is due it is not asked for either
+  UPDATE public.catalog_fetches SET next_try_at = now() - interval '1 day', tried_at = now() - interval '181 days';
+  IF public.catalog_lookup_begin('8900000000012', b)->>'status' <> 'miss' THEN RAISE EXCEPTION 'FAIL 3: a hidden item was asked for again'; END IF;
+  -- another site's answer is still served and refreshed, the hidden one stays hidden
+  INSERT INTO public.catalog_items (code, source, name, source_url, licence) VALUES ('8900000000012', 'OFF_BEAUTY', 'Test Balm', 'https://example.test/b', 'ODbL');
+  r := public.catalog_lookup_begin('8900000000012', a);
+  IF r->>'status' <> 'fetch' OR r->'item'->>'name' <> 'Test Balm' THEN RAISE EXCEPTION 'FAIL 3: beside a hidden item: %', r; END IF;
+  IF public.catalog_lookup_finish('8900000000012', 'FOUND', milk, NULL) <> 'hidden' THEN RAISE EXCEPTION 'FAIL 3: finish un-hid it'; END IF;
+  IF public.catalog_lookup_begin('8900000000012', b)->'item'->>'name' <> 'Test Balm' THEN RAISE EXCEPTION 'FAIL 3: the hidden item is shown'; END IF;
   ok := ok || '3 refresh, hidden'::text;
 
   -- 4 unknown for 30 days, then asked again

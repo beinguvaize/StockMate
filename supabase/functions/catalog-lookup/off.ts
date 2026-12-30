@@ -11,7 +11,7 @@
 //     product_type=all lets one site answer for all of them. Not used: it also
 //     covers pet food, and one site down would then hide the other two.
 // Three sites for each of our 5 new barcodes a minute is their 15.
-import { clean, tidySize } from "./naming.ts";
+import { clean, cut, tidySize } from "./naming.ts";
 import { categoryKey } from "./categories.ts";
 
 export const SITES = [
@@ -71,7 +71,7 @@ async function readCapped(res: Response): Promise<string> {
 /** brands is "A, B" or, since v3.2, may be a list. The first one is the maker. */
 const firstBrand = (v: unknown): string | null => {
   const text = Array.isArray(v) ? v[0] : typeof v === "string" ? v.split(",")[0] : "";
-  return clean(text).slice(0, 120) || null;
+  return cut(clean(text), 120) || null;
 };
 
 function toItem(site: Site, code: string, p: Record<string, unknown>): CatalogItem | null {
@@ -79,14 +79,14 @@ function toItem(site: Site, code: string, p: Record<string, unknown>): CatalogIt
   const name = [clean(p.product_name_en), clean(p.product_name)].find((n) => /\p{L}/u.test(n));
   if (!name) return null;
   const tags = Array.isArray(p.categories_tags)
-    ? p.categories_tags.filter((t): t is string => typeof t === "string" && t.length <= 100).slice(0, 60)
+    ? p.categories_tags.filter((t): t is string => typeof t === "string" && t.length <= 100 && t !== "" && clean(t) === t).slice(0, 60)
     : [];
-  const image = typeof p.image_front_url === "string" && /^https:\/\//.test(p.image_front_url) && p.image_front_url.length <= 500
+  const image = typeof p.image_front_url === "string" && /^https:\/\/[\x21-\x7e]+$/.test(p.image_front_url) && p.image_front_url.length <= 500
     ? p.image_front_url : null;
   const changed = Number(p.last_modified_t);
   return {
     source: site.source,
-    name: name.slice(0, 300),
+    name: cut(name, 300),
     brand: firstBrand(p.brands),
     pack_size: tidySize(p.quantity) || null,
     category_key: categoryKey(tags),
@@ -98,6 +98,16 @@ function toItem(site: Site, code: string, p: Record<string, unknown>): CatalogIt
   };
 }
 
+/** Is their answer about the code we asked for? Leading zeros aside: they pad. */
+const sameCode = (asked: string, body: Record<string, any>): boolean => {
+  const bare = (c: unknown) => String(c).replace(/^0+/, "");
+  const said = [body?.code, body?.product?.code].filter((c) => c !== undefined && c !== null && c !== "");
+  return said.length > 0 && said.every((c) => bare(c) === bare(asked));
+};
+
+// Why a site gave no answer: "<source>: <reason>", the reason one of timeout,
+// refused, redirected, bad_status_NNN, bad_body, wrong_code. Never the text of
+// a caught error: that can quote our own headers, and the contact is in one.
 type Net = { fetch: typeof fetch; contact: string; siteMs?: number; totalMs?: number };
 
 async function askSite(site: Site, code: string, net: Net, signal: AbortSignal): Promise<Asked> {
@@ -115,7 +125,7 @@ async function askSite(site: Site, code: string, net: Net, signal: AbortSignal):
       const to = URL.canParse(location, url) ? new URL(location, url) : null;
       const next = SITES.find((s) => s.host === to?.host);
       if (!to || !next || to.protocol !== "https:" || !to.pathname.startsWith("/api/")) {
-        return { outcome: "ERROR", error: `${site.source}: sent elsewhere` };
+        return { outcome: "ERROR", error: `${site.source}: redirected` };
       }
       at = next;
       url = to.href;
@@ -123,24 +133,27 @@ async function askSite(site: Site, code: string, net: Net, signal: AbortSignal):
     }
     if (res.status !== 200 && res.status !== 404) {
       await res.body?.cancel();
-      return { outcome: "ERROR", error: `${at.source}: HTTP ${res.status}` };
+      return { outcome: "ERROR", error: `${at.source}: bad_status_${res.status}` };
     }
     let body: Record<string, any>;
     try {
       body = JSON.parse(await readCapped(res));
     } catch (e) {
       if (signal.aborted) throw e;
-      return { outcome: "ERROR", error: `${at.source}: ${e instanceof SyntaxError ? "reply is not JSON" : (e as Error).message}` };
+      return { outcome: "ERROR", error: `${at.source}: bad_body` };
     }
     // Their own words for unknown. Any other 404 (a proxy, a moved address) is a fault.
-    if (body?.result?.id === "product_not_found") return { outcome: "MISS" };
+    if (body?.result?.id === "product_not_found") {
+      return body.code && !sameCode(code, body) ? { outcome: "ERROR", error: `${at.source}: wrong_code` } : { outcome: "MISS" };
+    }
     if (res.status === 200 && body?.product && typeof body.product === "object") {
+      if (!sameCode(code, body)) return { outcome: "ERROR", error: `${at.source}: wrong_code` };
       const item = toItem(at, code, body.product);
       return item ? { outcome: "FOUND", item } : { outcome: "MISS" };
     }
-    return { outcome: "ERROR", error: `${at.source}: reply not understood (HTTP ${res.status})` };
+    return { outcome: "ERROR", error: `${at.source}: ${res.status === 200 ? "bad_body" : `bad_status_${res.status}`}` };
   }
-  return { outcome: "ERROR", error: `${site.source}: sent round in circles` };
+  return { outcome: "ERROR", error: `${site.source}: redirected` };
 }
 
 /** Food, then Beauty, then Products; the first that knows it. MISS only when
@@ -159,8 +172,8 @@ export async function askOff(code: string, net: Net): Promise<Asked> {
       let asked: Asked;
       try {
         asked = await askSite(site, code, net, own.signal);
-      } catch (e) {
-        asked = { outcome: "ERROR", error: `${site.source}: ${own.signal.aborted ? "no answer in time" : (e as Error).message}` };
+      } catch {
+        asked = { outcome: "ERROR", error: `${site.source}: ${own.signal.aborted ? "timeout" : "refused"}` };
       } finally {
         clearTimeout(timer);
         total.signal.removeEventListener("abort", stop);
@@ -170,7 +183,7 @@ export async function askOff(code: string, net: Net): Promise<Asked> {
       else {
         errors.push(asked.error);
         // Over their limit: the sister sites are the same servers. Leave them alone.
-        if (/HTTP (429|503)$/.test(asked.error)) break;
+        if (/bad_status_(429|503)$/.test(asked.error)) break;
       }
       if (total.signal.aborted) break;
     }
@@ -178,5 +191,5 @@ export async function askOff(code: string, net: Net): Promise<Asked> {
     clearTimeout(totalTimer);
   }
   if (unknown === SITES.length) return { outcome: "MISS" };
-  return { outcome: "ERROR", error: errors.join("; ") || "out of time" };
+  return { outcome: "ERROR", error: errors.join("; ") || "timeout" };
 }

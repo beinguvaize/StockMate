@@ -3,7 +3,11 @@
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/** Plain one-line text: no HTML, no control or direction characters. */
+/** Cut to a length without leaving half an emoji: Postgres refuses the half. */
+export const cut = (text: string, max: number): string => text.slice(0, max).replace(/\p{Cs}/gu, "").trim();
+
+/** Plain one-line text the database can store: no HTML, no control or
+ *  direction characters, no half of a two-part character ("&#55357;"). */
 export function clean(value: unknown): string {
   if (typeof value !== "string") return "";
   return value.slice(0, 2000)
@@ -12,7 +16,7 @@ export function clean(value: unknown): string {
     .replace(/<[^<>]*>/g, " ")
     .replace(/[<>]/g, " ")
     // Not the joiners (200C, 200D): Malayalam needs them.
-    .replace(/[\p{Cc}\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u212E]/gu, " ")
+    .replace(/[\p{Cc}\p{Cs}\uFFFD\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u212E]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -33,7 +37,7 @@ const amounts = (text: string): string[] =>
 
 /** "200ML" -> "200 ml". Text without an amount we know stays as it is. */
 export const tidySize = (value: unknown): string =>
-  clean(value).replace(AMOUNT, (_, n, u) => `${n} ${u.toLowerCase()}`).slice(0, 60).trim();
+  cut(clean(value).replace(AMOUNT, (_, n, u) => `${n} ${u.toLowerCase()}`), 60);
 
 const words = (text: string): string[] =>
   text.normalize("NFKD").replace(/[\u0300-\u036f'’]/g, "").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
@@ -84,9 +88,8 @@ export function displayName(item: { name: string; brand?: string | null; pack_si
   const tail = !size || hasSize(name, size) ? "" : ` ${size}`;
   const room = NAME_MAX - tail.length;
   if (name.length > room) {
-    const cut = name.slice(0, room + 1);
-    const at = cut.lastIndexOf(" ");
-    name = cut.slice(0, at > room / 2 ? at : room).trim();
+    const at = name.slice(0, room + 1).lastIndexOf(" ");
+    name = cut(name, at > room / 2 ? at : room);
   }
   return name + tail;
 }

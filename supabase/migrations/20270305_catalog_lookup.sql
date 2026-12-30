@@ -40,7 +40,7 @@ CREATE TABLE public.catalog_items (
   licence            text NOT NULL,
   source_modified_at timestamptz,
   fetched_at         timestamptz NOT NULL DEFAULT now(),
-  -- HIDDEN: we took it down by hand; a later fetch does not bring it back.
+  -- HIDDEN: we took it down by hand. It is never shown or asked for again.
   status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'HIDDEN')),
   PRIMARY KEY (code, source)
 );
@@ -72,7 +72,8 @@ GRANT ALL ON public.catalog_items, public.catalog_fetches, public.catalog_lookup
 -- ── may this barcode be asked for now? ─────────────────────────────────────
 -- {status, item, reason}:
 --   hit    item is the kept answer
---   miss   all three sites said they do not know it, less than 30 days ago
+--   miss   all three sites said they do not know it, less than 30 days ago, or
+--          we hid it and no other site's answer is kept
 --   busy   another shop is asking right now, it failed a short while ago, or
 --          the sites are failing and we have stopped asking for 15 minutes
 --   limit  5 new barcodes a minute or 500 a day for everyone, 100 a day a shop
@@ -115,6 +116,10 @@ BEGIN
      WHERE i.code = p_code AND i.status = 'ACTIVE'
      ORDER BY array_position(ARRAY['OFF_FOOD', 'OFF_BEAUTY', 'OFF_PRODUCTS'], i.source) LIMIT 1;
 
+    IF v_item IS NULL AND EXISTS (SELECT 1 FROM public.catalog_items i WHERE i.code = p_code AND i.status = 'HIDDEN') THEN
+      RETURN jsonb_build_object('status', 'miss');
+    END IF;
+
     v_settled := CASE v_row.state
       WHEN 'FETCHING' THEN v_row.tried_at > v_now - interval '30 seconds'   -- older: whoever held it is gone
       ELSE v_row.next_try_at > v_now END;
@@ -126,7 +131,7 @@ BEGIN
       ELSIF v_row.state = 'ERROR' THEN
         RETURN jsonb_build_object('status', 'busy', 'reason', 'failed_lately');
       END IF;
-      RETURN jsonb_build_object('status', 'miss');             -- MISS, or found and hidden by us
+      RETURN jsonb_build_object('status', 'miss');
     END IF;
   END LOOP;
 
@@ -162,16 +167,20 @@ $fn$;
 -- ── what the sites answered ────────────────────────────────────────────────
 -- p_outcome FOUND (p_item is the row to keep), MISS (all three said unknown) or
 -- ERROR (p_error says why). An old answer stays when a refresh fails or finds
--- nothing. False = nothing was written: the claim was no longer open.
+-- nothing. Answers what became of it:
+--   kept    written down
+--   hidden  the item found is one we hid: do not show it
+--   closed  nothing was written, the claim was no longer open
 CREATE FUNCTION public.catalog_lookup_finish(p_code text, p_outcome text, p_item jsonb, p_error text)
-RETURNS boolean
+RETURNS text
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $fn$
 DECLARE
-  v_state text;
-  v_now   timestamptz := clock_timestamp();
+  v_state  text;
+  v_hidden boolean;
+  v_now    timestamptz := clock_timestamp();
 BEGIN
   IF p_outcome IS NULL OR p_outcome NOT IN ('FOUND', 'MISS', 'ERROR') THEN
     RAISE EXCEPTION 'catalog_lookup_finish: unknown outcome %', p_outcome;
@@ -180,8 +189,11 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'catalog_lookup_finish: % was never claimed', p_code;
   END IF;
+  v_hidden := p_outcome = 'FOUND' AND EXISTS (
+    SELECT 1 FROM public.catalog_items i
+     WHERE i.code = p_code AND i.source = p_item->>'source' AND i.status = 'HIDDEN');
   IF v_state <> 'FETCHING' THEN
-    RETURN false;
+    RETURN CASE WHEN v_hidden THEN 'hidden' ELSE 'closed' END;
   END IF;
 
   IF p_outcome = 'FOUND' THEN
@@ -210,7 +222,7 @@ BEGIN
       WHEN f.attempts = 1      THEN interval '1 hour'
       ELSE interval '6 hours' END
   WHERE f.code = p_code;
-  RETURN true;
+  RETURN CASE WHEN v_hidden THEN 'hidden' ELSE 'kept' END;
 END
 $fn$;
 
