@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { validateItemPricing, stockFieldsFor, editFieldsFor, isServiceForm, defaultProductType } from '../../../lib/itemForm';
 import { CheckCircle2, Images, Upload, X, Loader2, Wand2, ChevronLeft } from 'lucide-react';
 import { genInternalBarcode } from '../../../lib/labelPrint';
+import ConfirmDialog from '../../../components/payroll/ConfirmDialog';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
@@ -112,6 +113,8 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   const [uploading, setUploading]     = useState(false);
   const [saveError, setSaveError]     = useState(null);   // a check on the form, in words
   const [writeError, setWriteError]   = useState(null);   // what the save itself hit
+  const [leaving, setLeaving]         = useState(false);  // "See it" would drop what was typed
+  const blankRef = useRef(null);
   const formRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -155,7 +158,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       });
       setImagePreview(editingProduct.image || null);
     } else {
-      setFormData({
+      const blank = {
         name: '', sku: '', category: '', unit: UNITS[0],
         costPrice: '', sellingPrice: '', wholesale_price: '', distributor_price: '', price_inclusive: false, tax_status: 'TAXABLE', stock: '', taxRate: 0, cess_rate: 0, hsn_code: '', taxSlab: 'Exempt', tags: '', image: '',
         lowStockThreshold: 10, min_margin: 0, barcode: '',
@@ -167,7 +170,9 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         duration_min: '',
         track_serial: false,
         attributes: {},
-      });
+      };
+      blankRef.current = blank;
+      setFormData(blank);
       setImagePreview(null);
     }
     setImageFile(null);
@@ -226,6 +231,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         return;
       }
 
+      fill.hold();
       let imageUrl = formData.image || '';
       if (imageFile) {
         // Stored as a small thumbnail, never the camera original.
@@ -298,9 +304,15 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       // so WriteFailure says it could not be confirmed and offers a re-read.
       setWriteError(err || new Error('Unexpected error — please try again'));
     } finally {
+      fill.release();
       setUploading(false);
     }
   };
+
+  // "See it": the form closes, so ask first when more than the barcode is in it.
+  const typed = () => !!imageFile || Object.entries(blankRef.current || {})
+    .some(([k, v]) => k !== 'barcode' && formData[k] !== v);
+  const seeIt = () => { if (typed()) setLeaving(true); else onSeeBarcode(formData.barcode); };
 
   // ── Modifier-group editor helpers (restaurant) ───────────────
   const mgroups = formData.modifier_groups || [];
@@ -347,6 +359,10 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
 
   return (
     <div className="flex flex-col pb-16">
+      <ConfirmDialog open={leaving} onClose={() => setLeaving(false)} tone="warn"
+        title="Leave this product?" text="What you typed here is not saved and will be lost."
+        cancelLabel="Keep typing" confirmLabel="See the other product"
+        onConfirm={() => onSeeBarcode(formData.barcode)} />
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5">
         <button type="button" onClick={onClose}
           className="m-press inline-flex items-center gap-1.5 font-tight text-[13px] font-semibold text-body hover:text-ink">
@@ -380,7 +396,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
                       : 'Scan or type first. The name and category fill if we find them'}
                 </Hint>
               </div>
-              <LookStatus kind={look.kind} onSee={onSeeBarcode && (() => onSeeBarcode(formData.barcode))} />
+              <LookStatus kind={look.kind} onSee={onSeeBarcode && seeIt} />
               <LookCard look={look} onUndo={fill.undo} />
               <div className="md:col-span-2">
                 <div className="flex items-center justify-between"><Label htmlFor="it-name">Name</Label>{stillOurs(look.filled, formData, 'name') && <FilledTag />}</div>
@@ -419,7 +435,10 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
               </div>
               <div>
                 <Label htmlFor="it-type">Product type</Label>
-                <Select id="it-type" value={formData.product_type || 'STANDARD'} onChange={e => set({ product_type: e.target.value })}>
+                <Select id="it-type" value={formData.product_type || 'STANDARD'} onChange={e => {
+                  const product_type = e.target.value;
+                  set({ ...(lookup && isServiceForm({ businessType, product_type }) ? fill.takeBack() : {}), product_type });
+                }}>
                   <option value="STANDARD">Standard, bought and sold</option>
                   <option value="SERVICE">Service, labour or repair (no stock)</option>
                   <option value="RAW">Raw material, used up and not sold</option>

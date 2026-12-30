@@ -32,6 +32,18 @@ const setLive = (on) => {
   try { if (on) localStorage.setItem(LIVE_KEY, '1'); else localStorage.removeItem(LIVE_KEY); } catch { /* private mode: the words stay hidden */ }
 };
 
+// Not there yet: asked once, then left alone until the next session, so the
+// browser's own red error lines do not come back with every product added.
+const MISSING_KEY = 'bl_catalog_lookup_missing';
+const isMissing = () => {
+  try { return sessionStorage.getItem(MISSING_KEY) === '1'; } catch { return false; }
+};
+const missing = () => {
+  setLive(false);
+  try { sessionStorage.setItem(MISSING_KEY, '1'); } catch { /* private mode: it is asked again */ }
+  return { kind: 'silent' };
+};
+
 /**
  * { kind: 'found', item } | { kind: 'none' | 'fail' | 'silent' }.
  * Never throws. 'silent': the function is not there, is switched off, or the
@@ -40,28 +52,54 @@ const setLive = (on) => {
  * under Electron's file:// (see askClient.js).
  */
 export async function lookupBarcode(barcode, { signal } = {}) {
+  if (isMissing()) return { kind: 'silent' };
   const ctl = new AbortController();
-  const stop = () => ctl.abort();
+  let timer;
+  let stop;
+  // One limit over all of it: reading the login can hang too, and does not
+  // listen to an abort.
+  const late = new Promise((resolve) => {
+    stop = () => { ctl.abort(); resolve(noAnswer(signal?.aborted ? null : 'too slow')); };
+    timer = setTimeout(stop, LOOKUP_TIMEOUT_MS);
+  });
   signal?.addEventListener('abort', stop);
-  const timer = setTimeout(stop, LOOKUP_TIMEOUT_MS);
-  const noAnswer = (why) => {
-    if (!signal?.aborted) console.warn('[catalogLookup] no answer:', why);
-    return { kind: lookupIsLive() ? 'fail' : 'silent' };
-  };
+  try {
+    return await Promise.race([ask(barcode, ctl.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
+const noAnswer = (why) => {
+  if (why) console.warn('[catalogLookup] no answer:', why);
+  return { kind: lookupIsLive() ? 'fail' : 'silent' };
+};
+
+async function ask(barcode, signal) {
   try {
     const { data: { session } = {} } = await supabase.auth.getSession();
     if (!session?.access_token) return noAnswer('not signed in');
-    const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/catalog-lookup`, {
-      method: 'POST',
-      signal: ctl.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-        apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-      },
-      body: JSON.stringify({ barcode }),
-    });
-    if (res.status === 404) { setLive(false); return { kind: 'silent' }; }
+    if (signal.aborted) return noAnswer(null);
+    let res;
+    try {
+      res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/catalog-lookup`, {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({ barcode }),
+      });
+    } catch (e) {
+      // Never answered on this device and the call did not even get through:
+      // the way a browser shows a function that is not there.
+      if (!signal.aborted && !lookupIsLive()) return missing();
+      throw e;
+    }
+    if (res.status === 404) return missing();
     if (!res.ok) return noAnswer(`HTTP ${res.status}`);
     const body = await res.json();
     if (body?.status === 'off') { setLive(false); return { kind: 'silent' }; }
@@ -71,10 +109,7 @@ export async function lookupBarcode(barcode, { signal } = {}) {
     if (body?.status === 'try_later' || body?.status === 'limit') { setLive(true); return { kind: 'fail' }; }
     return noAnswer(`not understood: ${body?.status}`);
   } catch (e) {
-    return noAnswer(e?.message || e);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', stop);
+    return noAnswer(signal.aborted ? null : e?.message || e);
   }
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { lookupCode } from '../lib/gtin';
 import { barcodeTaken, fillFrom, lookupBarcode, lookupIsLive, undoPatch } from '../lib/catalogLookup';
 import { caseName } from '../lib/shopTextStyle';
@@ -14,6 +15,7 @@ const NOTHING = { kind: null, answer: null, filled: {} };
  */
 export function useBarcodeFill({ enabled, form, set, existingBarcodes, categories }) {
   const [look, setLook] = useState(NOTHING);
+  const held = useRef(false);   // a save is running
   // What a late reply must see: the form as it is then, not when it was asked.
   const now = useRef({ form, set, look, existingBarcodes, categories });
   useEffect(() => { now.current = { form, set, look, existingBarcodes, categories }; });
@@ -31,6 +33,7 @@ export function useBarcodeFill({ enabled, form, set, existingBarcodes, categorie
 
   const check = useCallback(async (raw) => {
     const text = String(raw || '').trim();
+    if (held.current) return;
     stop();
     asking.current.done = text;
     if (!text) return;
@@ -53,8 +56,11 @@ export function useBarcodeFill({ enabled, form, set, existingBarcodes, categorie
     asking.current.ctl = null;
     if (reply.kind !== 'found') { setLook({ ...NOTHING, kind: reply.kind === 'silent' ? null : reply.kind }); return; }
     const { patch, filled, ...answer } = fillFrom(reply.item, now.current.form, { categories: now.current.categories, style: caseName });
-    setLook({ kind: answer.kind, answer: { ...answer, item: reply.item }, filled });
-    if (Object.keys(patch).length) now.current.set(patch);
+    // At once, not when React gets to it: a Save pressed next must send what shows.
+    flushSync(() => {
+      setLook({ kind: answer.kind, answer: { ...answer, item: reply.item }, filled });
+      if (Object.keys(patch).length) now.current.set(patch);
+    });
   }, [stop]);
 
   /** The box changed. `own`: Assign made the code, so it is never looked up. */
@@ -89,6 +95,12 @@ export function useBarcodeFill({ enabled, form, set, existingBarcodes, categorie
       onBlur: (e) => { if (enabled && asking.current.done !== e.target.value.trim()) check(e.target.value); },
     },
     assign: (code) => change(code, { own: true }),
+    /** A save starts: a reply from now on is dropped, or the form would show
+     *  something that is not in the saved row. `release` when it is over. */
+    hold: () => { held.current = true; if (asking.current.ctl) clear(); else stop(); },
+    release: () => { held.current = false; },
+    /** Becoming a service: the patch that takes back what we filled. */
+    takeBack: () => { clear(); return undoPatch(look.filled, form); },
     undo: () => { set(undoPatch(look.filled, form)); setLook(NOTHING); },
     /** Puts our suggestion in place of what he typed; Undo gives his back. */
     use: (key, value) => {

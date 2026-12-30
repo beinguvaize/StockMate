@@ -19,6 +19,7 @@ vi.mock('../../../lib/catalogLookup', async (original) => ({
 }));
 vi.mock('../../../lib/supabase', () => ({ supabase: {}, uploadProductImage: async () => ({}), listTenantProductImages: async () => [] }));
 vi.mock('../../../context/TenantContext', () => ({ useTenant: () => ({ businessType: 'RETAIL', isModuleOn: () => false }) }));
+vi.mock('../../../hooks/useCoversPage', () => ({ useCoversPage: () => {} }));
 vi.mock('../../../hooks/useDialogClose', () => ({ useDialogClose: () => {} }));
 
 let dom; let root; let act; let saved; let seen;
@@ -131,6 +132,19 @@ describe('when it looks up', () => {
     await press('See it');
     expect(seen).toEqual([B]);
   });
+  it('See it asks first when something was typed, and keeps it', async () => {
+    await open();
+    await type('it-sell', '40');
+    await scan(B);
+    await press('See it');
+    expect(seen).toEqual([]);
+    expect(text()).toContain('What you typed here is not saved and will be lost.');
+    await press('Keep typing');
+    expect(text()).not.toContain('will be lost');
+    expect([val('it-sell'), val('it-barcode')]).toEqual(['40', B]);
+    await press('See it'); await press('See the other product');
+    expect(seen).toEqual([B]);
+  });
   it('no internet: said at once, no call; Enter tries again', async () => {
     await open();
     Object.defineProperty(globalThis.navigator, 'onLine', { value: false, configurable: true });
@@ -175,6 +189,47 @@ describe('what it fills', () => {
     expect(status()).toBe('');
     await blur();
     expect(asked).toHaveLength(1);
+  });
+  it('a category typed before, or while waiting, stays; Undo leaves it too', async () => {
+    await open();
+    await type('it-cat', 'Grocery');
+    await scan(A); await answer({ kind: 'found', item: GHEE });
+    expect([val('it-name'), val('it-cat')]).toEqual(['Milma Ghee 200 ml', 'Grocery']);
+    await press('Undo');
+    expect([val('it-name'), val('it-cat')]).toEqual(['', 'Grocery']);
+    await scan(B); await type('it-cat', 'Oils'); await answer({ kind: 'found', item: GHEE });
+    expect(val('it-cat')).toBe('Oils');
+  });
+  it('Enter twice on the same barcode: still ours, asked once, and Undo clears it', async () => {
+    await open();
+    await scan(A); await answer({ kind: 'found', item: GHEE });
+    await scan(A); await enter(); await blur(); await pause();
+    expect(asked).toHaveLength(1);
+    expect(text().split('Filled for you')).toHaveLength(3);
+    await press('Undo');
+    expect([val('it-name'), val('it-cat')]).toEqual(['', '']);
+  });
+  it.each(['none', 'fail'])('Enter twice, then another barcode (%s): nothing of the first stays', async (kind) => {
+    await open();
+    await scan(A); await answer({ kind: 'found', item: GHEE });
+    await enter();
+    await scan(B);
+    expect([val('it-name'), val('it-cat')]).toEqual(['', '']);
+    await answer({ kind });
+    expect([val('it-barcode'), val('it-name'), val('it-cat')]).toEqual([B, '', '']);
+    expect(text()).not.toContain('Filled for you');
+  });
+  it('in the shop\'s text style; its own category as it wrote it', async () => {
+    const { setShopTextStyleLocal } = await import('../../../lib/shopTextStyle');
+    setShopTextStyleLocal('upper');
+    try {
+      await open({ existingBarcodes: new Set() });
+      await scan(A); await answer({ kind: 'found', item: GHEE });
+      expect([val('it-name'), val('it-cat')]).toEqual(['MILMA GHEE 200 ML', 'dairy']);
+      await scan(B); await answer({ kind: 'found', item: SOAP });
+      expect(val('it-name')).toBe('TEST SOAP 75 G');
+      expect(text()).toContain('We found: SOAP & CLEANING');
+    } finally { setShopTextStyleLocal('proper'); }
   });
   it('Undo leaves a field he changed since', async () => {
     await open();
@@ -234,6 +289,18 @@ describe('late replies and another barcode', () => {
     expect(val('it-name')).toBe('Milma Ghee 200 ml');
     expect(text().match(/Filled for you/g)).toHaveLength(2);
   });
+  it('turned into a service after a fill: what we filled goes, what he typed stays', async () => {
+    await open();
+    await scan(A); await answer({ kind: 'found', item: GHEE });
+    await type('it-cat', 'Grocery');
+    await act(async () => { props(box('it-type')).onChange({ target: { value: 'SERVICE' } }); });
+    expect([val('it-name'), val('it-cat')]).toEqual(['', 'Grocery']);
+    expect(text()).not.toContain('Filled for you');
+    await act(async () => { props(box('it-type')).onChange({ target: { value: 'STANDARD' } }); });
+    expect([val('it-name'), status()]).toEqual(['', '']);
+    await enter();
+    expect(asked).toHaveLength(2);
+  });
   it('closed, or turned into a service, while waiting: dropped', async () => {
     const { again } = await open();
     await scan(A);
@@ -247,6 +314,39 @@ describe('late replies and another barcode', () => {
     expect(asked).toHaveLength(2);
     await again({ isOpen: false });
     expect(asked[1].signal.aborted).toBe(true);
+  });
+});
+
+describe('a save is running', () => {
+  const submit = () => act(async () => { props(find((n) => n.nodeName === 'FORM')).onSubmit({ preventDefault() {} }); });
+  it('a late reply is dropped: nothing shows as filled that is not in the saved row', async () => {
+    let done;
+    await open({ onSave: (row) => { saved.push(row); return new Promise((ok) => { done = ok; }); } });
+    await type('it-name', 'Mine'); await type('it-cost', '10'); await type('it-sell', '12');
+    await scan(A);
+    expect(status()).toBe('Looking up…');
+    await submit();
+    expect(saved).toHaveLength(1);
+    expect(asked[0].signal.aborted).toBe(true);
+    await answer({ kind: 'found', item: GHEE });
+    expect(val('it-cat')).toBe(saved[0].category);
+    expect(val('it-cat')).toBe('');
+    expect(text()).not.toContain('Filled for you');
+    expect(status()).toBe('');
+    // nor does a pause in typing or leaving the box ask while it runs
+    await blur(); await pause();
+    expect(asked).toHaveLength(1);
+    // refused: a scan looks up again
+    await act(async () => { done({ error: { message: 'no' } }); });
+    await enter();
+    expect(asked).toHaveLength(2);
+  });
+  it('a reply just before Save is in the saved row', async () => {
+    await open();
+    await type('it-cost', '10'); await type('it-sell', '12');
+    await scan(A); await answer({ kind: 'found', item: GHEE });
+    await submit();
+    expect(saved[0]).toMatchObject({ name: 'Milma Ghee 200 ml', category: 'dairy', barcode: A });
   });
 });
 

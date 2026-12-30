@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let session;
-vi.mock('./supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session } }) } } }));
+vi.mock('./supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: await session } }) } } }));
 const { applyTextStyle } = await import('./textCase');
 const { lookupCode } = await import('./gtin');
 const { lookupBarcode, lookupIsLive, barcodeTaken, shopCategory, fillFrom, undoPatch, LOOKUP_TIMEOUT_MS } = await import('./catalogLookup');
@@ -21,9 +21,11 @@ describe('what the server says', () => {
   const store = new Map();
   let calls;
   const answer = (body, status = 200) => vi.stubGlobal('fetch', async (...a) => { calls.push(a); return new Response(JSON.stringify(body), { status }); });
+  const memory = (m) => ({ getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) });
+  const newSession = () => vi.stubGlobal('sessionStorage', memory(new Map()));
   beforeEach(() => {
     session = { access_token: 'jwt' }; calls = []; store.clear();
-    vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) });
+    vi.stubGlobal('localStorage', memory(store)); newSession();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -47,7 +49,6 @@ describe('what the server says', () => {
     expect(lookupIsLive()).toBe(false);
   });
   it.each([
-    ['the browser hides the 404', () => vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); })],
     ['HTTP 500', () => answer({ error: 'x' }, 500)],
     ['another shape', () => answer({ hello: 1 })],
     ['found without a name', () => answer({ status: 'found', item: {} })],
@@ -58,6 +59,40 @@ describe('what the server says', () => {
     store.set('bl_catalog_lookup_live', '1');
     expect(await lookupBarcode('8900000000012')).toEqual({ kind: 'fail' });
     expect(console.warn).toHaveBeenCalled();
+  });
+  it.each([
+    ['a 404', () => answer({ code: 'NOT_FOUND' }, 404)],
+    ['a 404 the browser hides', () => vi.stubGlobal('fetch', async (...a) => { calls.push(a); throw new TypeError('Failed to fetch'); })],
+  ])('%s, never answered before: asked once a session, without a word in the console', async (_, make) => {
+    make();
+    for (let i = 0; i < 3; i += 1) expect(await lookupBarcode('8900000000012')).toEqual({ kind: 'silent' });
+    expect(calls).toHaveLength(1);
+    newSession();
+    answer({ status: 'not_found' });
+    expect(await lookupBarcode('8900000000012')).toEqual({ kind: 'none' });
+    expect(await lookupBarcode('8900000000012')).toEqual({ kind: 'none' });
+    expect(calls).toHaveLength(3);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+  it('a lost connection once it has answered: "could not", and asked again', async () => {
+    store.set('bl_catalog_lookup_live', '1');
+    vi.stubGlobal('fetch', async (...a) => { calls.push(a); throw new TypeError('Failed to fetch'); });
+    for (let i = 0; i < 2; i += 1) expect(await lookupBarcode('8900000000012')).toEqual({ kind: 'fail' });
+    expect(calls).toHaveLength(2);
+    expect(console.warn).toHaveBeenCalled();
+  });
+  it('reading the login hangs: the same 10 seconds, and nothing is sent when it comes back', async () => {
+    vi.useFakeTimers();
+    store.set('bl_catalog_lookup_live', '1');
+    let back;
+    session = new Promise((ok) => { back = ok; });
+    answer({ status: 'not_found' });
+    const p = lookupBarcode('8900000000012');
+    await vi.advanceTimersByTimeAsync(LOOKUP_TIMEOUT_MS);
+    expect(await p).toEqual({ kind: 'fail' });
+    back({ access_token: 'jwt' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toEqual([]);
   });
   it('gives up after 10 seconds', async () => {
     vi.useFakeTimers();
