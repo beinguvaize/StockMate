@@ -21,6 +21,7 @@
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
 use crate::units::Unit;
+use std::collections::HashMap;
 use crate::kept::{Kept, Reading};
 use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
@@ -46,7 +47,7 @@ pub struct Product {
     pub cost: i64,
     /// Loose / weighed item: sold in fractional quantities (0.5 kg).
     pub loose: bool,
-    /// What it is weighed or poured in. None: neither, or this till does not know the unit.
+    /// What it is weighed, poured or measured in. None: none of them, or this till does not know the unit.
     pub unit: Option<Unit>,
 }
 
@@ -466,7 +467,14 @@ pub trait TillStore {
     fn delete_held(&mut self, id: u64) -> Result<bool, StoreError>;
     /// The bill in progress, kept after every change so a power cut keeps the cart.
     fn save_cart(&mut self, at: Stamp, bill: &Bill) -> Result<(), StoreError>;
-    fn load_cart(&self) -> Option<Bill>;
+    fn load_cart(&mut self) -> Option<Bill>;
+    /// The product goes on the bill in progress in this unit. `first`: nothing of it is on the bill yet.
+    fn note_unit(&mut self, product_id: u32, unit: Option<Unit>, first: bool);
+    /// Is `now` still the unit in which the product is on the bill in progress? Yes too if that was not
+    /// written down.
+    fn unit_still(&self, product_id: u32, now: Option<Unit>) -> bool;
+    /// The units in which the lines of a saved bill were sold, in line order. None: not known.
+    fn sold_units(&self, bill_id: &str) -> Vec<Option<Unit>>;
 
     fn waiting(&self) -> Waiting;
     fn offline_clock(&self) -> OfflineClock;
@@ -859,6 +867,15 @@ UPDATE products SET unit = 'KG' WHERE loose = 1 AND server_id IS NULL;
 DELETE FROM sync_marks WHERE tbl = 'products';
 "#,
     ),
+    (
+        13,
+        r#"
+-- The unit that a line is sold in, for "100g" typed on it: the shop can give the product another one later.
+-- '' = not a weight, or not written down (a line from before).
+ALTER TABLE held_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE bill_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+"#,
+    ),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -1070,6 +1087,8 @@ pub struct SqlStore {
     fold_at: i64,
     /// The server link's connection: lets the cashier's write first (`turn`).
     bills_first: bool,
+    /// Product -> the unit it is on the bill in progress in; None: in two. (`Line` has no place for it.)
+    on_bill: HashMap<u32, Option<Unit>>,
     cashiers: Vec<(Cashier, String)>,
     /// See [`TillStore::set_biller`].
     biller: Option<u32>,
@@ -1147,7 +1166,7 @@ impl SqlStore {
     pub fn from_connection(mut conn: Connection) -> SqlStore {
         // cannot fail: it only registers two functions
         let _ = crate::turn::set(&mut conn, false);
-        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), biller: None, figures: Kept::default(), takings: Kept::default(), waits: Kept::default(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
+        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, on_bill: HashMap::new(), cashiers: sample::cashiers(), biller: None, figures: Kept::default(), takings: Kept::default(), waits: Kept::default(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -1522,16 +1541,16 @@ impl SqlStore {
         .unwrap_or_default()
     }
 
-    fn insert_held(tx: &rusqlite::Transaction, kind: &str, at: &Stamp, bill: &Bill) -> rusqlite::Result<i64> {
+    fn insert_held(tx: &rusqlite::Transaction, kind: &str, at: &Stamp, bill: &Bill, units: &HashMap<u32, Option<Unit>>) -> rusqlite::Result<i64> {
         tx.execute(
             "INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count, tax_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![kind, at.unix, offset_of(at), bill.customer_id, bill.discount, bill.lines.len() as i64, bill.mode.code()],
         )?;
         let id = tx.last_insert_rowid();
-        let mut st = tx.prepare_cached("INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
+        let mut st = tx.prepare_cached("INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
         for (i, l) in bill.lines.iter().enumerate() {
             chaos_pause();
-            st.execute(params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost])?;
+            st.execute(params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, unit_word(units, l.product_id)])?;
         }
         Ok(id)
     }
@@ -1548,6 +1567,12 @@ impl SqlStore {
                 bill: Bill { lines: self.read_lines("held_lines", "held_id", &id), discount, customer_id: opt_u32(cust), mode: TaxMode::parse(&mode) },
             })
             .collect()
+    }
+
+    /// `on_bill`, as it was written with a held bill or the one in progress.
+    fn held_units(&self, id: i64) -> HashMap<u32, Option<Unit>> {
+        let Ok(mut st) = self.conn.prepare_cached("SELECT product_id, unit FROM held_lines WHERE held_id = ?1 AND unit <> ''") else { return HashMap::new() };
+        st.query_map([id], |r| Ok((r.get::<_, i64>(0)? as u32, Unit::of(&r.get::<_, String>(1)?)))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
     }
 
     fn returns_where(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<SavedReturn> {
@@ -1617,6 +1642,11 @@ fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<(
         [unix.to_string()],
     )?;
     Ok(())
+}
+
+/// As a line keeps it. '?': the product is on the bill in two units, so nobody can tell this line's.
+fn unit_word(units: &HashMap<u32, Option<Unit>>, product_id: u32) -> &'static str {
+    units.get(&product_id).map_or("", |u| u.map_or("?", Unit::word))
 }
 
 impl TillStore for SqlStore {
@@ -1951,9 +1981,9 @@ impl TillStore for SqlStore {
                 .map_err(db_err)?;
             let sid: Option<String> = tx.query_row("SELECT server_id FROM products WHERE id = ?1", [l.product_id], |r| r.get(0)).optional().map_err(db_err)?.flatten();
             tx.execute(
-                "INSERT INTO bill_lines (bill_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, amount, disc_share, stock_after_milli, product_sid)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-                params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, l.amount(), share, after, sid],
+                "INSERT INTO bill_lines (bill_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, amount, disc_share, stock_after_milli, product_sid, unit)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, l.amount(), share, after, sid, unit_word(&self.on_bill, l.product_id)],
             )
             .map_err(db_err)?;
             lines_json.push(format!(
@@ -2003,7 +2033,7 @@ impl TillStore for SqlStore {
 
     fn hold(&mut self, at: Stamp, bill: Bill) -> Result<u64, StoreError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
-        let id = Self::insert_held(&tx, "held", &at, &bill).map_err(db_err)?;
+        let id = Self::insert_held(&tx, "held", &at, &bill, &self.on_bill).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(id as u64)
@@ -2013,11 +2043,13 @@ impl TillStore for SqlStore {
     }
     fn take_held(&mut self, id: u64) -> Result<Option<HeldBill>, StoreError> {
         let Some(h) = self.read_held("held").into_iter().find(|h| h.id == id) else { return Ok(None) };
+        let units = self.held_units(id as i64);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
-        Self::insert_held(&tx, "cart", &h.held_at, &h.bill).map_err(db_err)?;
+        Self::insert_held(&tx, "cart", &h.held_at, &h.bill, &units).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE id = ?1 AND kind = 'held'", [id as i64]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.on_bill = units;
         Ok(Some(h))
     }
     fn delete_held(&mut self, id: u64) -> Result<bool, StoreError> {
@@ -2028,13 +2060,32 @@ impl TillStore for SqlStore {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
         if !bill.is_empty() || bill.customer_id.is_some() {
-            Self::insert_held(&tx, "cart", &at, bill).map_err(db_err)?;
+            Self::insert_held(&tx, "cart", &at, bill, &self.on_bill).map_err(db_err)?;
         }
         tx.commit().map_err(db_err)?;
         Ok(())
     }
-    fn load_cart(&self) -> Option<Bill> {
-        self.read_held("cart").pop().map(|h| h.bill)
+    fn load_cart(&mut self) -> Option<Bill> {
+        let h = self.read_held("cart").pop()?;
+        self.on_bill = self.held_units(h.id as i64);
+        Some(h.bill)
+    }
+    fn note_unit(&mut self, product_id: u32, unit: Option<Unit>, first: bool) {
+        if first {
+            self.on_bill.remove(&product_id);
+            if unit.is_some() {
+                self.on_bill.insert(product_id, unit);
+            }
+        } else if let Some(u) = self.on_bill.get_mut(&product_id).filter(|u| **u != unit) {
+            *u = None;
+        }
+    }
+    fn unit_still(&self, product_id: u32, now: Option<Unit>) -> bool {
+        self.on_bill.get(&product_id).is_none_or(|u| u.is_some() && *u == now)
+    }
+    fn sold_units(&self, bill_id: &str) -> Vec<Option<Unit>> {
+        let Ok(mut st) = self.conn.prepare_cached("SELECT unit FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no") else { return vec![] };
+        st.query_map([bill_id], |r| Ok(Unit::of(&r.get::<_, String>(0)?))).map(|it| it.map(|u| u.unwrap_or(None)).collect()).unwrap_or_default()
     }
 
     fn waiting(&self) -> Waiting {
@@ -2897,7 +2948,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4"],
             "make a new data version instead"
         );
     }

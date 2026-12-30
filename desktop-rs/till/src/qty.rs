@@ -2,11 +2,33 @@
 //! item's own unit (0.1 of a kilo), and from there on it is the same as if that had been typed.
 use crate::app::Msg;
 use crate::bill::{accepts_qty_typing, format_qty, parse_qty, MILLI};
-use crate::store::Product;
 use crate::units::Unit;
 
-/// The words that may stand after the number: (word, by volume, a thousandth of the big unit).
-const WORDS: [(&str, bool, bool); 5] = [("g", false, true), ("gm", false, true), ("kg", false, false), ("ml", true, true), ("l", true, false)];
+/// What a word after the number means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    Weight { volume: bool, small: bool },
+    /// So many thousandths of a metre.
+    Metre(i64),
+    /// "5 pcs" is 5 of what is sold whole. There are no pieces of a kilo item.
+    Pieces,
+}
+
+/// The only words that may stand after the number, in any capitals. The first of a line is the one shown.
+const WORDS: [(&[&str], Word); 8] = [
+    (&["g", "gm", "gms", "gram", "grams"], Word::Weight { volume: false, small: true }),
+    (&["kg", "kgs", "kilo", "kilos"], Word::Weight { volume: false, small: false }),
+    (&["ml"], Word::Weight { volume: true, small: true }),
+    (&["l", "ltr", "ltrs", "liter", "liters", "litre", "litres"], Word::Weight { volume: true, small: false }),
+    (&["m", "mtr", "mtrs", "meter", "meters", "metre", "metres"], Word::Metre(1_000)),
+    (&["cm"], Word::Metre(10)),
+    (&["mm"], Word::Metre(1)),
+    (&["pc", "pc.", "pcs", "pcs.", "no", "no.", "nos", "nos."], Word::Pieces),
+];
+
+fn word(typed: &str) -> Option<Word> {
+    WORDS.iter().find(|(all, _)| all.iter().any(|w| w.eq_ignore_ascii_case(typed))).map(|(_, w)| *w)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Weight {
@@ -26,25 +48,25 @@ fn parts(s: &str) -> (&str, &str) {
 impl Weight {
     /// None: not a number with one of the words, in any capitals.
     pub fn parse(s: &str) -> Option<Weight> {
-        let (n, word) = parts(s);
-        let (_, volume, small) = *WORDS.iter().find(|(w, ..)| w.eq_ignore_ascii_case(word))?;
+        let (n, w) = parts(s);
+        let Some(Word::Weight { volume, small }) = word(w) else { return None };
         if !accepts_qty_typing(n, true) || !n.contains(|c: char| c.is_ascii_digit()) {
             return None;
         }
         Some(Weight { n: parse_qty(n, true).unwrap_or(0), volume, small })
     }
 
-    /// The quantity of `p` in thousandths, or why there is none.
-    pub fn of(self, p: &Product) -> Result<i64, Msg> {
-        if !p.loose {
+    /// The quantity in thousandths of what is sold in `unit`, or why there is none.
+    pub fn of(self, loose: bool, unit: Option<Unit>) -> Result<i64, Msg> {
+        if !loose {
             return Err(Msg::WholeOnly);
         }
-        let (volume, small) = match p.unit {
+        let (volume, small) = match unit {
             Some(Unit::Kg) => (false, false),
             Some(Unit::Gram) => (false, true),
             Some(Unit::Litre) => (true, false),
             Some(Unit::Ml) => (true, true),
-            None => return Err(Msg::NoWeightUnit),
+            Some(Unit::Metre) | None => return Err(Msg::NoWeightUnit),
         };
         match (volume, self.volume) {
             (true, false) => return Err(Msg::ByLitre),
@@ -62,15 +84,63 @@ impl Weight {
 
     /// "100 g", as the hint under the list says it.
     pub fn label(self) -> String {
-        let word = WORDS.iter().find(|w| (w.1, w.2) == (self.volume, self.small)).map_or("", |w| w.0);
+        let is = Word::Weight { volume: self.volume, small: self.small };
+        let word = WORDS.iter().find(|(_, w)| *w == is).map_or("", |(all, _)| all[0]);
         format!("{} {word}", format_qty(self.n))
     }
 }
 
-/// True if `typed` can still grow into a quantity or a weight (to refuse a key press).
-pub fn accepts_typing(typed: &str, loose: bool) -> bool {
-    let (n, word) = parts(typed);
-    accepts_qty_typing(n, loose) && (n.len() == typed.len() || (!n.is_empty() && WORDS.iter().any(|(w, ..)| w.starts_with(&word.to_ascii_lowercase()))))
+/// What stands in a quantity box: a number, or a number and a word that this item can have. No letter is passed
+/// over: with any other word there is no quantity, and that is Err(None).
+pub fn quantity(typed: &str, loose: bool, unit: Option<Unit>) -> Result<i64, Option<Msg>> {
+    // a key more was not taken (`grown`), so what is left is not what was typed
+    if typed.chars().count() > LONGEST {
+        return Err(None);
+    }
+    let (n, w) = parts(typed);
+    match word(w) {
+        None if w.is_empty() => parse_qty(n, loose),
+        Some(Word::Weight { .. }) => return Weight::parse(typed).ok_or(None)?.of(loose, unit).map_err(Some),
+        Some(Word::Metre(by)) if unit == Some(Unit::Metre) => metres(n, by).and_then(|m| parse_qty(&format_qty(m), loose)),
+        Some(Word::Pieces) if !loose && !n.contains('.') => parse_qty(n, loose),
+        _ => None,
+    }
+    .ok_or(None)
+}
+
+/// `n` of a unit that is `by` thousandths of a metre, if that is whole millimetres.
+fn metres(n: &str, by: i64) -> Option<i64> {
+    let q = parse_qty(n, true)? * by;
+    (q % MILLI == 0).then_some(q / MILLI)
+}
+
+/// True if a letter was typed: the unit of the item matters.
+pub fn has_word(typed: &str) -> bool {
+    typed.contains(|c: char| c.is_alphabetic())
+}
+
+/// True if the number has a point, which "5 pcs." has not.
+pub fn has_point(typed: &str) -> bool {
+    parts(typed).0.contains('.')
+}
+
+/// No quantity is longer: "123456.789 metres".
+const LONGEST: usize = 17;
+
+/// The text of a quantity box after one more key. What cannot become a quantity is put in too, to be seen and
+/// refused: any key that is left out makes another quantity of the rest. None: the text is longer than a
+/// quantity can be, and is refused as it stands (`quantity`).
+pub fn grown(text: &str, key: &str) -> Option<String> {
+    (text.chars().count() <= LONGEST).then(|| format!("{text}{key}"))
+}
+
+/// True if `typed` can still grow into a quantity of some item.
+pub fn accepts_typing(typed: &str) -> bool {
+    let (n, w) = parts(typed);
+    let w = w.to_ascii_lowercase();
+    typed.chars().count() <= LONGEST
+        && accepts_qty_typing(n, true)
+        && (n.len() == typed.len() || (!n.is_empty() && WORDS.iter().any(|(all, _)| all.iter().any(|x| x.starts_with(&w)))))
 }
 
 /// "100g*onion" -> (100 g, "onion").
