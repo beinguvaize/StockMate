@@ -12,49 +12,10 @@ import { invoiceBillDiscount } from '../../lib/invoiceBillDiscount';
 import { roundPaisa } from '../../lib/orderDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
 import { noNegZero } from '../../lib/utils';
+import { resolveBillSettings, billLabel } from '../../lib/billSettings';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
-
-/** Merge tenant bill_settings with safe defaults so all keys are always defined. */
-const resolveSettings = (raw) => { raw = raw ?? {}; return ({
-  show_business_name:  raw.show_business_name  ?? true,
-  show_address:        raw.show_address        ?? true,
-  show_phone:          raw.show_phone          ?? true,
-  show_gstin:          raw.show_gstin          ?? true,
-  show_customer_name:  raw.show_customer_name  ?? true,
-  show_customer_gstin: raw.show_customer_gstin ?? true,
-  show_tax_breakdown:  raw.show_tax_breakdown  ?? true,
-  show_upi:            raw.show_upi            ?? true,
-  // Separate toggle so business can put a QR on the GST invoice but not
-  // on every thermal POS slip (or vice versa).
-  show_upi_invoice:    raw.show_upi_invoice    ?? true,
-  show_discount:       raw.show_discount       ?? true,
-  show_party_balance:  raw.show_party_balance  ?? true,
-  // Every field is independently toggleable.
-  show_bill_no:        raw.show_bill_no        ?? true,
-  show_date:           raw.show_date           ?? true,
-  show_customer_phone: raw.show_customer_phone ?? true,
-  show_payment_status: raw.show_payment_status ?? true,
-  show_footer:         raw.show_footer         ?? true,
-  // The bill's own number as a scannable code. On by default: the counter
-  // already has a scanner, and finding a returned bill by reading digits
-  // off paper is the slow half of a return.
-  show_barcode:        raw.show_barcode        ?? true,
-  show_terms:          raw.show_terms          ?? true,
-  // Thermal paper width: '80' (302px) or '58' (219px). Drives the print @page.
-  paper_width:         raw.paper_width         || '80',
-  bill_title:          raw.bill_title          || 'TAX INVOICE',
-  footer_message:      raw.footer_message      || 'Thank You for Your Business!',
-  // Editable prefix labels (fall back to defaults when blank).
-  labels:              raw.labels              || {},
-}); };
-
-// Prefix-label resolver — tenant override or the default text.
-const lbl = (labels, key, def) => {
-  const v = labels?.[key];
-  return (typeof v === 'string' && v.trim() !== '') ? v : def;
-};
 
 // tendered: optional transient value (number) — when set + > grand total,
 // receipt renders "Tendered / Change" rows. Lost after print since cash
@@ -67,8 +28,8 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   useDialogClose(onClose, { enabled: !bare }); // bare renders inline, not as an overlay
   const biz = businessProfile || {};
   const cli = client || { name: invoice?.client_name || 'Walk-in' };
-  const s   = resolveSettings(biz.bill_settings);
-  const L   = (k, def) => lbl(s.labels, k, def);
+  const s   = resolveBillSettings(biz.bill_settings);
+  const L   = (k, def) => billLabel(s.labels, k, def);
   // Thermal paper geometry — 58mm or 80mm, no distortion.
   const pwMM = s.paper_width === '58' ? 58 : 80;
   const pwPx = s.paper_width === '58' ? 219 : 302;

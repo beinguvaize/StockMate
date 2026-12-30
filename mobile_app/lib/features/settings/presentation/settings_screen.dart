@@ -85,6 +85,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           {required String icon,
           required String title,
           String? sub,
+          int subLines = 2,
           Widget? trailing,
           VoidCallback? onTap,
           String? badge,
@@ -139,7 +140,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 if (sub != null) ...[
                   const SizedBox(height: 1),
                   Text(sub,
-                      maxLines: 2,
+                      maxLines: subLines,
                       overflow: TextOverflow.ellipsis,
                       style: Bl.inter(12, c: _grey)),
                 ],
@@ -390,6 +391,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                     ]),
+                  _group('Credits', [
+                    _row(
+                      icon:
+                          '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
+                      title: 'Product names',
+                      // TODO(lawyer): confirm this wording. The same line is on
+                      // the web (SupportPanel.jsx).
+                      sub:
+                          'Some product names come from Open Food Facts (openfoodfacts.org), under the Open Database Licence.',
+                      // Room for large text: a credit must never be cut off.
+                      subLines: 8,
+                      last: true,
+                    ),
+                  ]),
                   // GitHub APK only: in the Play build, Play updates the app.
                   if (AutoUpdater.instance.enabled)
                   Padding(

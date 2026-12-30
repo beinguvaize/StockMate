@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,13 +9,17 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'dart:io' show File;
 
 import 'package:image_picker/image_picker.dart' show XFile;
+import 'package:mobile_app/features/inventory/data/catalog_lookup.dart';
+import 'package:mobile_app/features/inventory/presentation/inventory_screen.dart' show showProductSheet;
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/inventory/presentation/widgets/barcode_fill_card.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 
@@ -138,14 +145,211 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     );
   }
 
-  // An in-store code no product on this phone carries already. Read from the
-  // phone's own table: the screen may open before anything has loaded the list.
-  Future<void> _assignBarcode() async {
+  // Read from the phone's own table: the screen may open before anything has
+  // loaded the list.
+  Future<List<Product>> _shopProducts() {
     final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
-    final products = await ref.read(productRepositoryProvider).getCachedProducts(tenantId: tenantId);
+    return ref.read(productRepositoryProvider).getCachedProducts(tenantId: tenantId);
+  }
+
+  // An in-store code no product on this phone carries already.
+  Future<void> _assignBarcode() async {
+    final products = await _shopProducts();
     if (!mounted) return;
     final taken = {for (final p in products) if ((p.barcode ?? '').isNotEmpty) p.barcode!};
-    setState(() => _barcodeController.text = makeInStoreBarcode(taken));
+    _barcodeController.text = makeInStoreBarcode(taken);
+    _barcodeChanged(ownCode: true);
+  }
+
+  // ── Barcode fill (approved barcode-fill board). Add only, never on Edit. ──
+  //
+  // Name and category go into empty fields only; nothing here ever saves.
+
+  LookKind _look = LookKind.nothing;
+  CatalogItem? _item;
+
+  /// What we found, as this shop writes it.
+  String? _foundName;
+  String? _foundCategory;
+
+  /// What we put into a field and what was there before. The field is ours for
+  /// as long as it still holds exactly that.
+  final _filled = <TextEditingController, ({String value, String before})>{};
+
+  /// The product already carrying this barcode.
+  Product? _twin;
+  bool _ownCode = false;
+  String _barcodeBefore = '';
+
+  /// The text last checked, so leaving the box does not ask again.
+  String? _checked;
+  Timer? _pause;
+
+  /// Goes up whenever an answer still on its way must be dropped.
+  int _asked = 0;
+
+  bool _ours(TextEditingController c) =>
+      _filled.containsKey(c) && c.text == _filled[c]!.value;
+
+  void _takeBack() {
+    for (final c in [..._filled.keys]) {
+      if (_ours(c)) c.text = _filled[c]!.before;
+    }
+    _filled.clear();
+  }
+
+  /// The function has answered on this phone before. Until it has, the form
+  /// promises nothing and says nothing about a lookup.
+  bool get _live => ref.read(catalogServerProvider) == CatalogServer.live;
+
+  /// Never forgets what we filled: whatever is still ours goes back first.
+  void _show(LookKind kind) {
+    _takeBack();
+    _look = kind;
+    _item = null;
+    _foundName = _foundCategory = null;
+    _twin = null;
+  }
+
+  void _stopLookup() {
+    _pause?.cancel();
+    _asked++;
+    if (_look == LookKind.looking) {
+      _look = LookKind.nothing;
+      _checked = null; // never answered: may be asked again
+    }
+  }
+
+  /// The box holds something else now. [ownCode]: "Make one" made it, so it is
+  /// never looked up.
+  void _barcodeChanged({bool ownCode = false}) {
+    final text = _barcodeController.text;
+    final before = _barcodeBefore;
+    _barcodeBefore = text;
+    if (_isEditMode) {
+      setState(() {});
+      return;
+    }
+    if (text == before) return;
+    final code = lookupCode(text);
+    if (!ownCode && code != null && code == lookupCode(before)) {
+      // The same code written another way (a space, a leading 0).
+      if (_checked != null) _checked = text.trim();
+      setState(() {});
+      return;
+    }
+    // Another barcode is another product: what we filled for the last one goes.
+    setState(() {
+      _stopLookup();
+      _show(LookKind.nothing);
+      _ownCode = ownCode;
+      _checked = ownCode ? text.trim() : null;
+    });
+    if (!ownCode && text.trim().isNotEmpty) _pause = Timer(lookupTypingPause, _check);
+  }
+
+  Future<void> _check() async {
+    final text = _barcodeController.text.trim();
+    // Once past this step nothing is filled in: it would go unseen. Nor while a
+    // save runs: it would show as filled and not be in the saved row.
+    if (_isEditMode || !mounted || _step != 0 || _isLoading || text.isEmpty) return;
+    // The same barcode scanned again (another one has cleared this already).
+    if (_look == LookKind.looking || _look == LookKind.found || _look == LookKind.part) return;
+    _pause?.cancel();
+    final asked = ++_asked;
+    bool stale() => !mounted || asked != _asked;
+    _checked = text;
+
+    List<Product> products = const [];
+    try {
+      products = await _shopProducts();
+    } catch (e) {
+      debugPrint('[inventory] product list not read for the barcode check: $e');
+    }
+    if (stale()) return;
+    final twin = products.where((p) => sameBarcode(text, p.barcode)).firstOrNull;
+    if (twin != null) {
+      setState(() {
+        _show(LookKind.dup);
+        _twin = twin;
+      });
+      return;
+    }
+    final code = lookupCode(text);
+    if (code == null || ref.read(catalogServerProvider) == CatalogServer.missing) return;
+    if (ref.read(connectivityProvider).valueOrNull == ConnectivityResult.none) {
+      if (_live) setState(() => _show(LookKind.offline));
+      return;
+    }
+    if (_live) setState(() => _show(LookKind.looking));
+    final server = ref.read(catalogServerProvider.notifier);
+    final (kind, item) = await lookupBarcode(code, ref.read(catalogAskProvider),
+        heard: server.heard);
+    if (stale()) return;
+    setState(() {
+      _show(kind == LookKind.fail && !_live ? LookKind.nothing : kind);
+      if (item == null) return;
+      final own = shopCategory(item.category, {
+        for (final p in products)
+          if ((p.category ?? '').trim().isNotEmpty) p.category!.trim(),
+      });
+      _item = item;
+      _foundName = caseName(item.name);
+      _foundCategory = own ?? (item.category == null ? null : caseName(item.category!));
+      if (_nameController.text.trim().isEmpty) _fill(_nameController, _foundName!);
+      // An untouched category shows "Other" but holds nothing yet.
+      final noCategory = _categoryController.text.trim().isEmpty;
+      if (noCategory && own != null) _fill(_categoryController, own);
+      if (noCategory && item.category == null) _look = LookKind.part;
+    });
+  }
+
+  void _fill(TextEditingController c, String value) {
+    _filled[c] = (value: value, before: c.text);
+    c.text = value;
+  }
+
+  /// Ours in place of what was typed; Undo gives it back.
+  Widget _suggestion(TextEditingController c, String? found) {
+    if (_look != LookKind.found && _look != LookKind.part) return const SizedBox.shrink();
+    if (found == null || c.text.trim() == found || _ours(c)) return const SizedBox.shrink();
+    return FillSuggestion(found, onUse: () => setState(() => _fill(c, found)));
+  }
+
+  Future<void> _seeTwin(Product product) async {
+    FocusScope.of(context).unfocus();
+    await showProductSheet(context, product);
+    if (mounted) ref.invalidate(productsProvider);
+  }
+
+  /// What sits under the barcode box: a hint, the status line, or the card.
+  Widget _underBarcode() {
+    final item = _item;
+    if (_look == LookKind.found && item != null) {
+      return BarcodeFillCard(
+        name: _foundName!,
+        item: item,
+        category: _foundCategory,
+        onUndo: () => setState(() => _show(LookKind.nothing)),
+      );
+    }
+    if (_look != LookKind.nothing) {
+      final twin = _twin;
+      return LookStatus(_look, onSee: twin == null ? null : () => _seeTwin(twin));
+    }
+    final hint = ref.watch(catalogServerProvider) != CatalogServer.live
+        ? null
+        : _ownCode
+        ? 'Your own code. Print it as a label.'
+        : _barcodeController.text.isEmpty
+        ? 'Scan first. The name and category fill if we find them.'
+        : null;
+    return hint == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(hint, style: Bl.inter(12.5, c: const Color(0xFF7A8088))),
+          );
   }
 
   Future<void> _scanBarcodeIntoField() async {
@@ -156,7 +360,9 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       ),
     );
     if (code != null && code.isNotEmpty && mounted) {
-      setState(() => _barcodeController.text = code);
+      _barcodeController.text = code;
+      _barcodeChanged();
+      await _check();
     }
   }
 
@@ -188,6 +394,10 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
   @override
   void initState() {
     super.initState();
+    // The tag and the suggestion under the name follow what is typed.
+    _nameController.addListener(() {
+      if (mounted && _item != null) setState(() {});
+    });
     final p = widget.product;
     if (p != null) {
       _nameController.text = p.name;
@@ -224,6 +434,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
 
   @override
   void dispose() {
+    _pause?.cancel();
     _nameController.dispose();
     _skuController.dispose();
     _costController.dispose();
@@ -250,7 +461,10 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     final tenantCtx = ref.read(tenantContextProvider).valueOrNull;
     final repo = ref.read(productRepositoryProvider);
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _stopLookup();
+      _isLoading = true;
+    });
     // The picture goes up first so its address can be saved with the product.
     // A failed upload does not stop the product being saved: it is saved with
     // the picture it had, and the reason is shown.
@@ -385,7 +599,10 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     }
     if (_step < 2) {
       FocusScope.of(context).unfocus();
-      setState(() => _step++);
+      setState(() {
+        _stopLookup();
+        _step++;
+      });
     } else {
       _submit();
     }
@@ -489,16 +706,24 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
   ];
 
+  Widget _nameField() => BlField(
+    cased: true,
+    label: 'Product name',
+    hint: 'e.g. Premium Basmati Rice',
+    controller: _nameController,
+    capitalization: TextCapitalization.words,
+    tag: _ours(_nameController) ? const FilledTag() : null,
+  );
+
   List<Widget> _detailsStep() => [
-    const SizedBox(height: 2),
+    _barcodeField(),
+    // One place in the list each, filled or not: a field that moves up or down
+    // the list is built again and loses what is being typed.
+    _isEditMode ? const SizedBox.shrink() : _underBarcode(),
+    const SizedBox(height: 12),
     _photoTile(),
-    BlField(
-      cased: true,
-      label: 'Product name',
-      hint: 'e.g. Premium Basmati Rice',
-      controller: _nameController,
-      capitalization: TextCapitalization.words,
-    ),
+    _nameField(),
+    _suggestion(_nameController, _foundName),
     BlField(
       label: 'SKU',
       hint: 'e.g. RICE-5KG-001',
@@ -506,10 +731,31 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       capitalization: TextCapitalization.characters,
     ),
     BlField(
+      label: 'Category',
+      value: _categoryController.text.trim().isEmpty
+          ? 'Other'
+          : _categoryController.text.trim(),
+      onTap: _pickCategory,
+      tag: _ours(_categoryController) ? const FilledTag() : null,
+    ),
+    _suggestion(_categoryController, _foundCategory),
+  ];
+
+  // Leaving the box checks at once. A scanner's Enter leaves the box too; it
+  // saves nothing.
+  Widget _barcodeField() => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (inside) {
+      if (inside) return;
+      if (_checked != _barcodeController.text.trim() || _look == LookKind.offline) _check();
+    },
+    child: BlField(
       label: 'Barcode',
       hint: 'Scan or type',
       controller: _barcodeController,
       keyboardType: TextInputType.number,
+      onChanged: (_) => _barcodeChanged(),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -549,14 +795,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         ],
       ),
     ),
-    BlField(
-      label: 'Category',
-      value: _categoryController.text.trim().isEmpty
-          ? 'Other'
-          : _categoryController.text.trim(),
-      onTap: _pickCategory,
-    ),
-  ];
+  );
 
   List<Widget> _pricingStep() {
     final cost = double.tryParse(_costController.text) ?? 0;
@@ -676,6 +915,8 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Kept alive, so a barcode check knows at once whether there is internet.
+    if (!_isEditMode) ref.watch(connectivityProvider);
     const questions = [
       'What are you adding?',
       'Set the price',
