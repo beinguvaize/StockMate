@@ -1548,7 +1548,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       _td('$idx', center: true),
                       _td(it.name),
                       _td(it.sku.isEmpty ? '---' : it.sku, center: true),
-                      _td('${it.qty} ${it.unit}', center: true),
+                      _td(it.qtyWithUnit, center: true),
                       _td(it.price.toStringAsFixed(2), right: true),
                       _td(taxable.toStringAsFixed(2), right: true),
                       _td('${pos_pdf.fmtRate(it.taxRate)}%', center: true),

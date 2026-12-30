@@ -31,6 +31,10 @@ class PdfLineItem {
   });
   double get lineTotal => qty * price;
   double get taxAmount => lineTotal * taxRate / 100;
+
+  /// The quantity as it prints on the slip, and with its unit on the A4.
+  String get qtyText => formatPrintQty(qty);
+  String get qtyWithUnit => '$qtyText $unit'.trim();
 }
 
 List<PdfLineItem> parsePdfItems(Invoice invoice) {
@@ -313,7 +317,7 @@ List<List<String>> receiptCustomerLines(Invoice invoice, BillSettings s) {
 /// The first two lines of the shop's terms, as the web receipt prints them:
 /// "payment due" sentences are dropped once nothing is owed.
 String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
-  final terms = biz?.invoiceTerms ?? '';
+  final terms = printableText(biz?.invoiceTerms) ?? '';
   if (terms.trim().isEmpty || !biz!.billSettings.on('show_terms')) return null;
   final raw = terms.split('\n').take(2).join('\n');
   if (!owesNothing) return raw;
@@ -497,9 +501,11 @@ Future<Uint8List> buildPosReceiptPdf(
                         if (it.unit.isNotEmpty && it.unit.toUpperCase() != 'PCS') 'per ${it.unit}',
                       ].join(' · '),
                       style: pw.TextStyle(fontSize: 7, color: subtle))),
-                  pw.SizedBox(width: 22, child: pw.Text(formatQty(it.qty, it.unit),
-                      textAlign: pw.TextAlign.right,
-                      style: pw.TextStyle(fontSize: 8, color: ink))),
+                  // A long quantity shrinks to its column, never wraps.
+                  pw.SizedBox(width: 22, height: 10, child: pw.FittedBox(
+                      fit: pw.BoxFit.scaleDown,
+                      alignment: pw.Alignment.centerRight,
+                      child: pw.Text(it.qtyText, style: pw.TextStyle(fontSize: 8, color: ink)))),
                   pw.SizedBox(width: 40, child: pw.Text(fmtReceiptAmount(it.price),
                       textAlign: pw.TextAlign.right,
                       style: pw.TextStyle(fontSize: 8, color: subtle))),
