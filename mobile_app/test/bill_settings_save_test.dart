@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
@@ -153,6 +154,7 @@ void main() {
         }),
         profileRowReaderProvider.overrideWithValue((id) => answer(id, 15)),
         saleProfileReaderProvider.overrideWithValue((id) => answer(id, 8)),
+        registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
       ]);
       addTearDown(app.dispose);
       app.listen(tenantProfileProvider, (_, next) => newSaleSaw.add(next.valueOrNull?['tax_mode'] as String?));
@@ -353,7 +355,7 @@ void main() {
       expect(newSaleMode(), 'NONE');
     });
 
-    const line = 'The GST setting may have changed. Check it before making a bill.';
+    const line = 'GST setting may have changed. Check before billing.';
     final notSure = find.textContaining('may or may not have saved');
     BillSettingsStore dead() =>
         BillSettingsStore(read: (_) => Completer<BillSettingsRow?>().future, write: (_, _) => Completer<bool>().future,
@@ -504,14 +506,14 @@ void main() {
       await beat(tester);
       await tester.pump(const Duration(seconds: 2));
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.textContaining('is not loaded'), findsNothing);
+      expect(find.textContaining('not loaded'), findsNothing);
       await tester.pump(const Duration(seconds: 2));
       await tester.pump(const Duration(milliseconds: 50));
-      expect((newSaleMode(), find.textContaining('is not loaded').evaluate().length), (null, 1));
+      expect((newSaleMode(), find.textContaining('not loaded').evaluate().length), (null, 1));
       hang = false;
       await tester.tap(find.text('Retry'));
       await beat(tester);
-      expect((newSaleMode(), find.textContaining('is not loaded').evaluate().length), ('NONE', 0));
+      expect((newSaleMode(), find.textContaining('not loaded').evaluate().length), ('NONE', 0));
       await tester.pump(const Duration(seconds: 20));
     });
 
@@ -605,6 +607,7 @@ void main() {
             }),
             profileRowReaderProvider.overrideWithValue(read),
             saleProfileReaderProvider.overrideWithValue(read),
+            registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
           ]);
           addTearDown(c.dispose);
           // Every value anyone could be handed, noted as it is set.
@@ -642,10 +645,96 @@ void main() {
           expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], saved ? 'NONE' : null);
           expect(c.read(tenantProfileProvider).valueOrNull?['tenant_id'], saved ? 'B' : null);
           // Nothing to go by: New sale adds GST on top, so it is said.
-          expect(c.read(profileMemoryProvider).notice('B'), saved ? isNull : contains('is not loaded'));
+          expect(c.read(profileMemoryProvider).notice('B'), saved ? isNull : contains('not loaded'));
           expect(c.read(profileMemoryProvider).notice('A'), isNull);
         });
       }
     }
   }
+
+  // The real provider on an INCLUSIVE shop, second by second.
+  group('New sale has the mode as early as this phone can know it', () {
+    late ProviderContainer app;
+
+    /// Opens with the main row after [rowAt] seconds (never: null) and the
+    /// registration read never answering before its own 8 seconds. Returns
+    /// what New sale held and whether the line showed, at each second.
+    Future<List<(String?, bool)>> watch(WidgetTester tester,
+        {String? saved, required int? rowAt, Map<String, dynamic>? Function()? row, int seconds = 14}) async {
+      SharedPreferences.setMockInitialValues({});
+      if (saved != null) await OfflineContextCache.saveBusinessProfile('t1', {'name': 'S', 'tax_mode': saved, 'gst_registration_type': 'REGULAR'});
+      final c = ProviderContainer(overrides: [
+        tenantContextProvider.overrideWith((ref) async => TenantContext(
+            userProfile: UserProfile(id: 'u', email: '', name: 'A', roles: ['OWNER'], tenantId: 't1'),
+            tenant: const Tenant(id: 't1', name: 'S', slug: 's', plan: 'GROWTH', status: 'ACTIVE'))),
+        saleProfileReaderProvider.overrideWithValue((_) async {
+          if (rowAt == null) return Completer<Map<String, dynamic>?>().future.timeout(const Duration(seconds: 8));
+          await Future<void>.delayed(Duration(seconds: rowAt));
+          return row == null ? {'name': 'S', 'tax_mode': 'INCLUSIVE'} : row();
+        }),
+        registrationTypeReaderProvider.overrideWithValue((_) async {
+          await Future<void>.delayed(const Duration(seconds: 8));
+          return const {'gst_registration_type': 'COMPOSITION'};
+        }),
+      ]);
+      addTearDown(c.dispose);
+      c.listen(tenantProfileProvider, (_, _) {});
+      final out = <(String?, bool)>[];
+      await tester.pump(const Duration(milliseconds: 100));
+      for (var s = 0; s <= seconds; s++) {
+        out.add((c.read(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, c.read(profileMemoryProvider).notice('t1') != null));
+        // Never neither, once three seconds have gone.
+        if (s > 3) expect(out.last.$1 != null || out.last.$2, isTrue, reason: 'second $s');
+        await tester.pump(const Duration(seconds: 1));
+      }
+      app = c;
+      return out;
+    }
+
+    testWidgets('a saved copy and a slow read: the saved mode at once, no line', (tester) async {
+      final seen = await watch(tester, saved: 'INCLUSIVE', rowAt: 6);
+      expect(seen.toSet(), {('INCLUSIVE', false)});
+      expect(app.read(tenantProfileProvider).value?['gst_registration_type'], 'COMPOSITION');
+    });
+
+    testWidgets('a saved copy that is out of date gives way to the server\'s mode when the row lands', (tester) async {
+      final seen = await watch(tester, saved: 'NONE', rowAt: 2);
+      expect((seen[0].$1, seen[1].$1, seen[2].$1, seen[14].$1), ('NONE', 'NONE', 'INCLUSIVE', 'INCLUSIVE'));
+    });
+
+    testWidgets('no saved copy, the row at 1 s, the second read hanging: the mode at 1 s', (tester) async {
+      final seen = await watch(tester, rowAt: 1);
+      expect(seen[0], (null, false));
+      expect(seen.skip(1).toSet(), {('INCLUSIVE', false)});
+    });
+
+    testWidgets('no saved copy, the row at 4 s: the line at 3 s, the mode at 4 s', (tester) async {
+      final seen = await watch(tester, rowAt: 4);
+      expect(seen[3], (null, true));
+      expect(seen.skip(4).toSet(), {('INCLUSIVE', false)});
+    });
+
+    testWidgets('no saved copy and no answer: the line stays', (tester) async {
+      final seen = await watch(tester, rowAt: null);
+      expect(seen.skip(3).toSet(), {(null, true)});
+    });
+
+    testWidgets('the server has no profile for the shop: the line shows', (tester) async {
+      final seen = await watch(tester, rowAt: 1, row: () => null);
+      expect(seen.skip(1).toSet(), {(null, true)});
+    });
+
+    testWidgets('a purchase waits for the registration type, and asks no GST before it', (tester) async {
+      await watch(tester, rowAt: 1, seconds: 3);
+      expect(PurchaseGstShop.fromProfile(app.read(tenantProfileProvider).valueOrNull).registration, GstRegistration.unregistered);
+      late WidgetRef ref;
+      await tester.pumpWidget(UncontrolledProviderScope(container: app, child: Consumer(builder: (_, r, _) { ref = r; return const SizedBox(); })));
+      Map<String, dynamic>? whole;
+      unawaited(wholeTenantProfile(ref).then((p) => whole = p));
+      await tester.pump(const Duration(seconds: 1));
+      expect(whole, isNull);
+      await tester.pump(const Duration(seconds: 8));
+      expect(whole?['gst_registration_type'], 'COMPOSITION');
+    });
+  });
 }

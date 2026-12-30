@@ -7,6 +7,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show kRegistrationPending;
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
@@ -56,10 +57,27 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   dropOther(tenantId);
   if (tenantId == null) return null;
 
+  Map<String, dynamic> named(Map<String, dynamic> row) =>
+      // Mirror `name` into `businessName` so existing call sites that read
+      // either key keep working — the source-of-truth column on the table
+      // is `name`; older code still reads `businessName`.
+      {...row, 'tenant_id': tenantId, 'businessName': row['name']};
+  // Gives New sale [row] now, with the read still marked as running.
+  void handOver(Map<String, dynamic> row) {
+    ref.state = AsyncData(named(row));
+    ref.state = const AsyncLoading();
+  }
+
   final memory = ref.read(profileMemoryProvider);
+  // New sale never waits for the server when this phone has a copy: the read
+  // runs behind it, and what the server says takes its place.
+  var known = ref.state.valueOrNull;
+  if (known == null) {
+    known = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (known != null) handOver(known);
+  }
   final started = memory.startRead();
-  // A slow read is not left unsaid either: until it lands New sale has no
-  // profile to go by.
+  // With no copy a slow read is not left unsaid.
   final slow = Timer(const Duration(seconds: 3), () {
     if (ref.state.valueOrNull == null) memory.noProfile(tenantId);
   });
@@ -67,12 +85,26 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   Map<String, dynamic>? res;
   try {
     res = await ref.read(saleProfileReaderProvider)(tenantId);
+    if (res != null) {
+      // The GST mode is here: New sale has it before the second read below.
+      handOver({
+        ...res,
+        if (known == null)
+          kRegistrationPending: true
+        else
+          'gst_registration_type': ?known['gst_registration_type'],
+      });
+    }
     slow.cancel();
     memory.readOk(tenantId, ProfileCopy.sale, started);
-    if (res != null) {
-      res = {...res, ...await _registrationType(tenantId)};
-      await OfflineContextCache.saveBusinessProfile(tenantId, res);
+    if (res == null) {
+      // The server has no profile for this shop: New sale has no mode either.
+      memory.noProfile(tenantId);
+      return null;
     }
+    res = {...res, ...await ref.read(registrationTypeReaderProvider)(tenantId)};
+    await OfflineContextCache.saveBusinessProfile(tenantId, res);
+    return named(res);
   } catch (e) {
     slow.cancel();
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
@@ -82,18 +114,21 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
         nothing: cached == null && ref.state.valueOrNull == null));
     if (cached == null) rethrow;
     debugPrint('[tenantProfileProvider] offline, using cached profile: $e');
-    return {...cached, 'tenant_id': tenantId, 'businessName': cached['name']};
+    return named(cached);
   }
-  if (res == null) return null;
-  // Mirror `name` into `businessName` so existing call sites that read
-  // either key keep working — the source-of-truth column on the table
-  // is `name`; older code still reads `businessName`.
-  return {
-    ...res,
-    'tenant_id': tenantId,
-    'businessName': res['name'],
-  };
 });
+
+/// The whole profile, for a caller that needs the registration type too:
+/// waits past the row New sale is given early.
+Future<Map<String, dynamic>?> wholeTenantProfile(WidgetRef ref) async {
+  var p = await ref.read(tenantProfileProvider.future);
+  if (p?[kRegistrationPending] == true) p = await ref.read(tenantProfileProvider.future);
+  return p;
+}
+
+/// Reads the registration type; its own provider so a test can stand in.
+final registrationTypeReaderProvider =
+    Provider<Future<Map<String, dynamic>> Function(String tenantId)>((_) => _registrationType);
 
 /// business_profile.gst_registration_type (REGULAR / COMPOSITION /
 /// UNREGISTERED), read on its own: the column arrives with 20270162 and is

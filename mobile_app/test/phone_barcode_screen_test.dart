@@ -7,11 +7,14 @@
 //  - The scan on a purchase finds it by the same rules.
 
 import 'dart:convert';
+import 'dart:io' show File, Platform;
 import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -375,7 +378,7 @@ void main() {
     final app = ProviderScope.containerOf(t.element(find.byType(AddSaleScreen)));
     app.read(profileMemoryProvider).unsure(tenant);
     await pumps(t);
-    const line = 'The GST setting may have changed. Check it before making a bill.';
+    const line = 'GST setting may have changed. Check before billing.';
     expect(find.text(line), findsOneWidget);
     await t.tap(find.bySemanticsLabel(RegExp('^Checkout, 1 item,')));
     await pumps(t);
@@ -502,6 +505,93 @@ void main() {
     expect(find.text('Soap 40'), findsOneWidget);
     expect(find.text('Soap 55'), findsOneWidget);
     expect(find.text('Rice'), findsNothing);
+  });
+
+  // Last in this file: the letter shapes below stay loaded.
+  group('the GST line on a 320 x 568 phone', () {
+    setUpAll(() async {
+      final root = Platform.environment['FLUTTER_ROOT'];
+      final f = File('$root/bin/cache/artifacts/material_fonts/Roboto-Medium.ttf');
+      for (final w in ['regular', '500', '600', '700']) {
+        for (final family in ['Inter', 'InterTight']) {
+          final l = FontLoader('${family}_$w')..addFont(Future.value(ByteData.sublistView(f.readAsBytesSync())));
+          await l.load();
+        }
+      }
+    });
+
+    /// What New sale loses to its own layout, and what can be reached.
+    Future<({Set<String> overflow, bool checkout, bool slide})> look(WidgetTester t,
+        {required double scale, required double keyboard, required void Function(ProfileMemory)? line}) async {
+      await open(t, const AddSaleScreen(), shop);
+      await holdUnderCamera(t, '8901234567894');
+      await t.tap(find.textContaining('Add to basket · ₹40'));
+      await pumps(t);
+      final overflow = <String>{};
+      final report = FlutterError.onError;
+      FlutterError.onError = (d) => overflow.add(d.exceptionAsString().split('\n').first);
+      try {
+        t.view.physicalSize = const Size(320, 568);
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        final memory = ProviderScope.containerOf(t.element(find.byType(AddSaleScreen))).read(profileMemoryProvider);
+        line?.call(memory);
+        await pumps(t);
+        if (line != null && keyboard == 0) {
+          final text = find.text(memory.notice(tenant)!);
+          expect(text.hitTestable(), findsOneWidget);
+          final drawn = t.renderObject<RenderParagraph>(find.descendant(of: text, matching: find.byType(RichText)));
+          expect(drawn.didExceedMaxLines, isFalse, reason: 'cut off at $scale');
+          expect(find.text('Retry').hitTestable(), findsOneWidget);
+          expect(t.getTopLeft(find.byType(AddSaleScreen)).dy, lessThanOrEqualTo(52));
+        }
+        final bar = find.bySemanticsLabel(RegExp('^Checkout, 1 item,')).hitTestable();
+        final checkout = bar.evaluate().isNotEmpty;
+        var slide = false;
+        if (checkout) {
+          await t.tap(bar);
+          await pumps(t);
+          slide = find.textContaining('Slide to').hitTestable().evaluate().isNotEmpty;
+        }
+        return (overflow: overflow, checkout: checkout, slide: slide);
+      } finally {
+        FlutterError.onError = report;
+        t.platformDispatcher.clearTextScaleFactorTestValue();
+        t.view.resetViewInsets();
+      }
+    }
+
+    for (final scale in [1.0, 1.3, 2.0]) {
+      for (final keyboard in [0.0, 260.0]) {
+        for (final (name, line) in [
+          ('changed', (ProfileMemory m) => m.unsure(tenant)),
+          ('not loaded', (ProfileMemory m) => m.noProfile(tenant)),
+        ]) {
+          testWidgets('"$name", text $scale, keyboard $keyboard: nothing is lost to the line', (t) async {
+            final without = await look(t, scale: scale, keyboard: keyboard, line: null);
+            await t.pumpWidget(const SizedBox());
+            final with_ = await look(t, scale: scale, keyboard: keyboard, line: line);
+            expect(with_.overflow, without.overflow);
+            expect((with_.checkout, with_.slide), (without.checkout, without.slide));
+            if (keyboard == 0) expect(with_.checkout, isTrue);
+            if (keyboard == 0 && scale < 2) expect((with_.slide, with_.overflow.length), (true, 0));
+          });
+        }
+      }
+    }
+
+    testWidgets('the line is back when the keyboard closes', (t) async {
+      await open(t, const AddSaleScreen(), shop);
+      t.view.physicalSize = const Size(320, 568);
+      ProviderScope.containerOf(t.element(find.byType(AddSaleScreen))).read(profileMemoryProvider).noProfile(tenant);
+      t.view.viewInsets = const FakeViewPadding(bottom: 260);
+      addTearDown(t.view.resetViewInsets);
+      await pumps(t);
+      expect(find.text('Retry'), findsNothing);
+      t.view.resetViewInsets();
+      await pumps(t);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+    });
   });
 }
 

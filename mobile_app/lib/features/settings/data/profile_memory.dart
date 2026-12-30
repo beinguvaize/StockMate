@@ -82,11 +82,12 @@ class ProfileMemory extends ChangeNotifier {
 
   bool get hasNotice => _unsure.isNotEmpty || _nothing.isNotEmpty;
 
-  /// The line to keep on screen for this shop, if any.
+  /// The line to keep on screen for this shop, if any. Short: it must fit two
+  /// lines on the smallest phone.
   String? notice(String? tenantId) => _unsure.containsKey(tenantId)
-      ? 'The GST setting may have changed. Check it before making a bill.'
+      ? 'GST setting may have changed. Check before billing.'
       : _nothing.contains(tenantId)
-          ? 'This shop\'s GST setting is not loaded. New sale adds GST on top of prices until it is. Check before making a bill.'
+          ? 'GST setting not loaded. Bills add GST. Check first.'
           : null;
 
   /// Puts columns the server has just confirmed into what this phone holds:

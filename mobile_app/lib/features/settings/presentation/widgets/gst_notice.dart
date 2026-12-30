@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -20,6 +22,7 @@ class GstNotice extends ConsumerStatefulWidget {
 }
 
 class _GstNoticeState extends ConsumerState<GstNotice> {
+  static const _roomNeeded = 480.0;
   bool _reading = false;
 
   Future<void> _retry() async {
@@ -35,29 +38,43 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
     final text = memory.hasNotice
         ? memory.notice(ref.watch(tenantContextProvider).valueOrNull?.tenantId)
         : null;
+    // Two lines of text at most, and never larger than 1.3 times: New sale and
+    // its Checkout button keep their room on a small phone with large text.
+    final mq = MediaQuery.of(context);
+    final scaler = mq.textScaler.clamp(maxScaleFactor: 1.3);
+    final height = text == null ? 0.0 : math.max(48.0, scaler.scale(12.5) * 1.3 * 2 + 8);
+    // With the keyboard open on a small phone there is no room to give: the
+    // line steps aside and is back when the keyboard closes.
+    final hidden = text == null ||
+        (mq.viewInsets.bottom > 0 && mq.size.height - mq.viewInsets.bottom - mq.padding.top < _roomNeeded);
     return Column(
       children: [
-        if (text == null)
+        if (hidden)
           const SizedBox.shrink()
         else
           Material(
             color: const Color(0xFFFFF1C9),
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+            child: Container(
+              height: height + mq.padding.top,
+              padding: EdgeInsets.fromLTRB(16 + mq.padding.left, mq.padding.top, 4 + mq.padding.right, 0),
+              child: MediaQuery(
+                data: mq.copyWith(textScaler: scaler),
                 child: Row(
                   children: [
                     Expanded(
                       child: Semantics(
                         liveRegion: true,
-                        child: Text(text, style: Bl.inter(13, w: FontWeight.w600, c: Bl.ink, h: 1.35)),
+                        child: Text(text,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Bl.inter(12.5, w: FontWeight.w600, c: Bl.ink, h: 1.3)),
                       ),
                     ),
                     TextButton(
                       onPressed: _reading ? null : _retry,
                       child: Text(_reading ? 'Checking…' : 'Retry',
-                          style: Bl.inter(13, w: FontWeight.w700, c: Bl.ink)),
+                          maxLines: 1,
+                          style: Bl.inter(12.5, w: FontWeight.w700, c: Bl.ink)),
                     ),
                   ],
                 ),
@@ -65,9 +82,10 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
             ),
           ),
         Expanded(
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: text != null,
+          child: MediaQuery(
+            data: hidden
+                ? mq
+                : mq.removePadding(removeTop: true).removeViewPadding(removeTop: true),
             child: widget.child,
           ),
         ),
