@@ -293,6 +293,8 @@ pub enum Msg {
     MinMl = 111,
     /// Grams or millilitres typed, and this till has no such unit for the item.
     NoWeightUnit = 112,
+    /// Enter, and the list has near matches only: one of them has to be picked first.
+    NearOnly = 113,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -631,6 +633,8 @@ pub struct Till {
     pub drop: Vec<Product>,
     pub drop_total: usize,
     pub drop_cur: usize,
+    /// The list has near matches only (`search_near`), and none was picked yet.
+    drop_near: bool,
     /// Tab: the highlighted line's quantity edited in place (None = not editing).
     pub qty_edit: Option<QtyEdit>,
 
@@ -858,6 +862,7 @@ impl Till {
             drop: vec![],
             drop_total: 0,
             drop_cur: 0,
+            drop_near: false,
             qty_edit: None,
             q_qty: String::new(),
             q_rate: String::new(),
@@ -1732,12 +1737,17 @@ impl Till {
     fn refresh_drop(&mut self) {
         let (weight, (_, q)) = (weight_prefix(&self.search), split_qty_prefix(&self.search));
         let q = q.trim();
+        self.drop_near = false;
         // A pure number is probably a barcode being scanned: no list.
         if q.is_empty() || (q.len() >= 8 && q.chars().all(|c| c.is_ascii_digit())) {
             self.drop.clear();
             self.drop_total = 0;
         } else {
-            let (rows, total) = if weight.is_some() { self.store.search_weighed(q, DROP_ROWS) } else { self.store.search_products(q, DROP_ROWS) };
+            let (mut rows, mut total) = if weight.is_some() { self.store.search_weighed(q, DROP_ROWS) } else { self.store.search_products(q, DROP_ROWS) };
+            if total == 0 {
+                (rows, total) = self.store.search_near(q, DROP_ROWS, weight.is_some());
+                self.drop_near = total > 0;
+            }
             self.drop = rows;
             self.drop_total = total;
         }
@@ -1749,6 +1759,11 @@ impl Till {
         let q = q.trim();
         // No list while a barcode is being scanned (a run of 8+ digits).
         self.search_focused() && !q.is_empty() && !(q.len() >= 8 && q.chars().all(|c| c.is_ascii_digit()))
+    }
+
+    /// The highlighted row of the list: what Enter adds.
+    pub fn drop_row(&self) -> Option<usize> {
+        (!self.drop_near && self.drop_cur < self.drop.len()).then_some(self.drop_cur)
     }
 
     fn set_search(&mut self, s: &str) {
@@ -1838,7 +1853,9 @@ impl Till {
             }
             Key::Down => {
                 if self.drop_open() {
-                    if self.drop_cur + 1 < self.drop.len() {
+                    if self.drop_near {
+                        self.drop_near = false;
+                    } else if self.drop_cur + 1 < self.drop.len() {
                         self.drop_cur += 1;
                     }
                 } else if self.cart_cur + 1 < self.bill.lines.len() {
@@ -1891,8 +1908,12 @@ impl Till {
                     None
                 }
             }
-        } else if let Some(p) = self.drop.get(self.drop_cur).cloned() {
-            Some(p)
+        } else if let Some(i) = self.drop_row() {
+            Some(self.drop[i].clone())
+        } else if self.drop_near {
+            // a scanner sends Enter by itself: what only comes near goes on no bill unseen
+            self.show_toast(Toast::Msg(Msg::NearOnly, String::new()));
+            None
         } else {
             self.show_toast(Toast::Msg(Msg::NoMatch, q.clone()));
             None
@@ -1986,7 +2007,7 @@ impl Till {
     /// Mouse: click a dropdown row.
     pub fn pick_drop(&mut self, i: usize) {
         if i < self.drop.len() {
-            self.drop_cur = i;
+            (self.drop_cur, self.drop_near) = (i, false);
             self.add_from_search();
         }
     }
@@ -4423,6 +4444,74 @@ mod tests {
         assert_eq!(split_qty_prefix("1.250*rice"), (1250, "rice"));
         assert_eq!(split_qty_prefix("sun"), (1000, "sun"));
         assert_eq!(split_qty_prefix("x*sun"), (1000, "x*sun"));
+    }
+
+    fn on_bill(t: &Till) -> Vec<(String, i64)> {
+        t.bill.lines.iter().map(|l| (l.name.clone(), l.qty)).collect()
+    }
+
+    /// "sunoil": a near match goes on the bill only when somebody picked it. A scanner sends Enter by itself.
+    #[test]
+    fn enter_adds_no_near_match_that_was_not_picked() {
+        let five = |qty| vec![("Sunflower oil 5 L".to_string(), qty)];
+        for (typed, qty) in [("sunoil5", MILLI), ("2*sunoil5", 2 * MILLI), ("SUNOIL5", MILLI)] {
+            let mut t = signed_in();
+            typ(&mut t, typed);
+            assert_eq!((t.drop[0].name.as_str(), t.drop_total, t.drop_row()), ("Sunflower oil 5 L", 1, None));
+            for _ in 0..3 {
+                press(&mut t, Key::Enter);
+                assert_eq!((on_bill(&t), t.search.as_str()), (vec![], typed));
+                assert_eq!(t.toast, Some(Toast::Msg(Msg::NearOnly, String::new())));
+            }
+            press(&mut t, Key::Up);
+            press(&mut t, Key::Enter);
+            assert_eq!((on_bill(&t), t.drop_row()), (vec![], None), "Up picks none");
+            press(&mut t, Key::Down);
+            assert_eq!(t.drop_row(), Some(0));
+            press(&mut t, Key::Enter);
+            assert_eq!((on_bill(&t), t.search.as_str()), (five(qty), ""), "{typed}");
+        }
+        let mut t = signed_in();
+        // the second row, then more is typed: nothing is picked any more
+        typ(&mut t, "sunoil");
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Down);
+        assert_eq!(t.drop_row(), Some(1));
+        typ(&mut t, "5");
+        assert_eq!(t.drop_row(), None);
+        press(&mut t, Key::Enter);
+        assert!(t.bill.is_empty());
+        // a click is a pick
+        t.pick_drop(0);
+        assert_eq!(on_bill(&t), five(MILLI));
+        // what fits nothing
+        typ(&mut t, "sunoyl");
+        press(&mut t, Key::Enter);
+        assert_eq!((on_bill(&t).len(), &t.toast), (1, &Some(Toast::Msg(Msg::NoMatch, "sunoyl".into()))));
+    }
+
+    /// What was found before: the first row is highlighted and Enter adds it, as it always was.
+    #[test]
+    fn enter_adds_the_first_of_every_other_search() {
+        let mut t = signed_in();
+        let all: Vec<_> = (1..=t.store.product_count() as u32).filter_map(|id| t.store.product(id)).collect();
+        let mut typed: Vec<String> = all.iter().map(|p| p.code.clone()).collect();
+        typed.extend(all.iter().flat_map(|p| p.name.split_whitespace()).flat_map(|w| {
+            let w: Vec<char> = w.chars().collect();
+            [w[..w.len().min(3)].iter().collect::<String>(), w[w.len() / 2..].iter().collect()]
+        }));
+        typed.sort();
+        typed.dedup();
+        assert!(typed.len() > 300, "{}", typed.len());
+        for q in typed {
+            let (first, total) = t.store.search_products(&q, 1);
+            assert!(total > 0, "{q}");
+            t.search_edited(&q);
+            assert_eq!((t.drop_row(), t.drop[0].id), (Some(0), first[0].id), "{q}");
+            press(&mut t, Key::Enter);
+            assert_eq!((on_bill(&t), t.search.as_str()), (vec![(first[0].name.clone(), MILLI)], ""), "{q}");
+            press(&mut t, Key::Delete);
+        }
     }
 
     fn pay_cash_exact(t: &mut Till) {

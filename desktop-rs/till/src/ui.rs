@@ -536,7 +536,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             })
             .collect(),
     ));
-    s.set_drop_cur(t.drop_cur as i32);
+    s.set_drop_cur(t.drop_row().map_or(-1, |i| i as i32));
     s.set_drop_total(t.drop_total as i32);
     s.set_drop_adds(crate::qty::weight_prefix(&t.search).map(|(w, _)| w.label()).unwrap_or_default().into());
     s.set_catalog_size(t.store.product_count() as i32);
