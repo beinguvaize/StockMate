@@ -275,6 +275,35 @@ List<({double rate, double taxable, double cgst, double sgst})> taxSummaryByRate
   ];
 }
 
+/// One row of the A4 items table: #, description, HSN, qty, rate, taxable,
+/// GST%, CGST, SGST, amount. The GST is found the shop's way, as the web
+/// invoice does: added to the line (EXCLUSIVE), taken out of it (INCLUSIVE),
+/// or none at all (NONE). Taxable + CGST + SGST = amount, to the paisa.
+List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
+  final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
+  final line = roundPaisa(it.lineTotal);
+  final tax = switch (mode) {
+    'NONE' => 0.0,
+    'INCLUSIVE' => roundPaisa(it.lineTotal - it.lineTotal / (1 + it.taxRate / 100)),
+    _ => roundPaisa(it.taxAmount),
+  };
+  final taxable = mode == 'INCLUSIVE' ? line - tax : line;
+  // SGST is the remainder, so the two halves always add to the tax.
+  final cgst = (tax * 50).round() / 100;
+  return [
+    '$number',
+    it.name,
+    it.sku.isEmpty ? '---' : it.sku,
+    it.qtyWithUnit,
+    fmtReceiptAmount(it.price),
+    fmtReceiptAmount(taxable),
+    mode == 'NONE' ? '---' : '${fmtRate(it.taxRate)}%',
+    fmtReceiptAmount(cgst),
+    fmtReceiptAmount(tax - cgst),
+    fmtReceiptAmount(taxable + tax),
+  ];
+}
+
 /// The number on the slip and in its barcode: the invoice number, or the last
 /// part of a sale's id, as the web receipt prints it.
 String receiptNumber(Invoice invoice) {
