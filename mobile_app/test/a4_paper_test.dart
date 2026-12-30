@@ -149,6 +149,14 @@ void main() {
           "1. Goods once sold can't be returned. Late fee Rs.50 - per week.");
     });
 
+    testWidgets('pasted signs and emojis never take a line with them', (tester) async {
+      expect(await drawn(tester, '\u25CF Goods once sold not returned.\n\u25CF Late payment 18% interest.\nThank you \u{1F60A} visit again'),
+          '- Goods once sold not returned. - Late payment 18% interest. Thank you visit again');
+      expect(await drawn(tester, '\u2713 Goods checked before sale\nNo returns'), '- Goods checked before sale No returns');
+      expect(await drawn(tester, '\u2460 No returns \u2265 7 days\n\u2461 Brand\u2122 \u22125\u2009C'), '1. No returns >= 7 days 2. BrandTM -5 C');
+      expect(await drawn(tester, 'No returns \u{1F64F}\n\u{1F64F}\n$ml'), '1. No returns');
+    });
+
     test('the shop\'s own numbers stay and none is added', () {
       String? terms(String t) => a4Terms(t, null);
       expect(terms('1. No returns.\n2. $ml\n3. Keep bill.'), '1. No returns.\n3. Keep bill.');
@@ -175,6 +183,18 @@ void main() {
         final font = pw.Font.ttf(ByteData.sublistView(file.readAsBytesSync()));
         expect(a4Terms('Late fee \u20B950 \u2013 no \u201Creturns\u201D.\n$ml\n$hi\n\u4E2D\u6587\nKeep\tit.', font),
             '1. Late fee \u20B950 \u2013 no \u201Creturns\u201D.\nKeep it.');
+      });
+
+      testWidgets('it prints pasted signs and emojis the same way', (tester) async {
+        final font = pw.Font.ttf(ByteData.sublistView(file.readAsBytesSync()));
+        final has = TtfParser(ByteData.sublistView(file.readAsBytesSync())).charToGlyphIndexMap;
+        String? terms(String t) => a4Terms(t, font);
+        expect([0x2122, 0x20AC, 0x2265, 0x2212].every(has.containsKey), isTrue);
+        expect(terms('Brand\u2122 \u2265 \u20AC5 \u22125'), '1. Brand\u2122 \u2265 \u20AC5 \u22125');
+        expect([0x25CF, 0x2713, 0x2460, 0x1F60A].any(has.containsKey), isFalse);
+        expect(terms('\u25CF Goods\n\u2713 Checked\nThank you \u{1F60A} visit again'), '- Goods\n- Checked\nThank you visit again');
+        expect(terms('\u2460 Goods\n\u2461 \u0160koda'), '1. Goods\n2. \u0160koda');
+        expect(terms('\u{1F60A}\n$ml'), isNull);
       });
 
       test('a line in an Indian script is left out even when the font has the letters', () {

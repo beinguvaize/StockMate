@@ -408,31 +408,25 @@ String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
 }
 
 /// A line the shop numbered or marked itself: "2.", "(3)", "a)", a bullet.
-final _ownMark = RegExp(r'^\s*(?:\(?(?:\d{1,2}|[A-Za-z])\)|\d{1,2}[.:](?!\d)|[-*\u2022\u00B7\u2013\u2014])');
+final _ownMark = RegExp('^\\s*(?:\\(?(?:\\d{1,2}|[A-Za-z])\\)|\\d{1,2}[.:](?!\\d)|[-*\u2013\u2014$bulletSigns\u2460-\u249B\u2776-\u2793])', unicode: true);
 
 /// The shop's terms as the A4 prints them, or null when nothing is left.
 ///
-/// Each line is judged alone. One [font] has every letter of prints as typed;
-/// else in the plain spelling the slip uses (Rs. for the rupee sign, straight
-/// quotes), which is how all of them print offline, with the PDF's built-in
-/// font. A line that still cannot be drawn is left out. So is a line in an
-/// Indian script: some fonts have the letters, but the pdf package neither
-/// joins nor reorders them, so the words would come out wrong.
+/// Each line is judged alone, by the letters [font] has: offline that is the
+/// PDF's built-in font. See [drawableLine] for the signs it lacks. A line in
+/// an Indian script is left out also when the font has the letters: the pdf
+/// package neither joins nor reorders them, so the words would come out wrong.
 ///
 /// "1." goes before the text, unless the shop marked its lines itself.
 String? a4Terms(String terms, pw.Font? font) {
   final glyphs = font is pw.TtfFont ? TtfParser(font.data).charToGlyphIndexMap : null;
-  bool asTyped(String l) =>
-      glyphs != null && l.runes.every((r) => !(r >= 0x0900 && r <= 0x0DFF) && glyphs.containsKey(r));
-  final lines = terms
-      .replaceAll('\t', ' ')
-      .replaceAll(RegExp('[\u200B-\u200D\uFE0F\uFEFF]'), '')
-      .split(lineBreak);
+  final lines = terms.split(lineBreak);
   final kept = [
-    for (final l in lines) l.trim().isEmpty ? '' : (asTyped(l) ? l : printableText(l)),
-  ].nonNulls.join('\n').trim();
-  if (kept.isEmpty) return null;
-  return lines.any(_ownMark.hasMatch) ? kept : '1. $kept';
+    for (final l in lines) l.trim().isEmpty ? '' : drawableLine(l, glyphs?.containsKey ?? inBuiltInFont),
+  ].nonNulls.toList();
+  final text = kept.join('\n').trim();
+  if (text.isEmpty) return null;
+  return lines.any(_ownMark.hasMatch) || kept.any(_ownMark.hasMatch) ? text : '1. $text';
 }
 
 /// Bill amount, paid, and (only when something is really owed) still due.
