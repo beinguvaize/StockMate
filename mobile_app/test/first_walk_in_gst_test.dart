@@ -72,12 +72,12 @@ void main() {
   /// internet), and the registration type as long again.
   Future<void> start(WidgetTester t, Widget screen,
       {required Map<String, dynamic>? saved, required Map<String, dynamic> server, required int? seconds,
-      Future<void> Function()? net, bool online = false}) async {
+      Future<void> Function()? net, bool online = false, double top = 30}) async {
     SharedPreferences.setMockInitialValues({});
     if (saved != null) await OfflineContextCache.saveBusinessProfile('T1', saved);
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
-    t.view.padding = const FakeViewPadding(top: 30); // the clock's bar
+    t.view.padding = FakeViewPadding(top: top); // the clock's bar
     asked = 0;
     connection = StreamController();
     connection.add(online ? ConnectivityResult.wifi : ConnectivityResult.none);
@@ -272,6 +272,57 @@ void main() {
       await openCheckout(t);
       await t.pump(const Duration(hours: 1));
       expect((asked, find.text(line).evaluate().length), (2, 0));
+      await stop(t);
+    });
+  });
+
+  // Nothing else on screen changes when the mode lands: no top inset, so the
+  // line cannot redraw the sheet by going away, or no line at all.
+  group('the mode lands under an open checkout that nobody touches', () {
+    for (final (name, from, to, online) in [
+      ('saved copy out of date, line shown', 'EXCLUSIVE', 'INCLUSIVE', true),
+      ('saved copy out of date, no line', 'EXCLUSIVE', 'INCLUSIVE', false),
+      ('the other way', 'NONE', 'EXCLUSIVE', false),
+      ('no saved copy', null, 'INCLUSIVE', false),
+    ]) {
+      testWidgets(name, (t) async {
+        var down = online;
+        await start(t, const AddSaleScreen(),
+            saved: from == null ? null : {'name': 'Shop', 'tax_mode': from}, server: {'name': 'Shop', 'tax_mode': to},
+            seconds: 2, online: online, top: 0,
+            net: () async => down ? throw Exception('Failed host lookup') : null);
+        await beat(t);
+        await addSoap(t);
+        if (online) await beat(t, 40);
+        down = false;
+        await openCheckout(t);
+        expect(total(t), from == 'NONE' ? '100.00' : '118.00');
+        // Watched frame by frame: from the moment New sale has the mode, the
+        // sheet shows it (its figures take a moment to roll).
+        final shop = ProviderScope.containerOf(t.element(find.byType(AddSaleScreen)), listen: false);
+        var frames = 0;
+        while (shop.read(tenantProfileProvider).valueOrNull?['tax_mode'] != to) {
+          await t.pump(const Duration(milliseconds: 20));
+          expect(++frames, lessThan(400));
+        }
+        await beat(t, 10);
+        final shown = total(t), want = to == 'EXCLUSIVE' ? 118 : 100;
+        expect((shown, await save(t)), ('$want.00', want));
+        await stop(t);
+      });
+    }
+
+    testWidgets('what was typed on the sheet stays', (t) async {
+      await start(t, const AddSaleScreen(), saved: {'name': 'Shop', 'tax_mode': 'EXCLUSIVE'},
+          server: {'name': 'Shop', 'tax_mode': 'INCLUSIVE'}, seconds: 4, top: 0);
+      await beat(t);
+      await addSoap(t);
+      await openCheckout(t);
+      final box = find.descendant(of: find.byType(BottomSheet), matching: find.byType(TextField)).first;
+      await t.enterText(box, '10');
+      await beat(t, 100);
+      expect(t.widget<TextField>(box).controller!.text, '10');
+      expect(total(t), isNot(contains('118')));
       await stop(t);
     });
   });

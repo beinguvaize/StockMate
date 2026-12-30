@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/offline_guard.dart' show SafeMomentObserver, billingScreensOpen;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -75,6 +76,34 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
     }
   }
 
+  Object? _mode;
+
+  /// The checkout reads the GST mode when it draws and is not told when it
+  /// changes, while the bill is saved with the mode of that moment. So a mode
+  /// that changes under an open New sale draws everything below again: what is
+  /// shown is what is saved. It happens once for each change.
+  void _followMode(Object? mode) {
+    if (mode == _mode) return;
+    _mode = mode;
+    if (billingScreensOpen.value == 0) return;
+    void redraw(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(redraw);
+    }
+
+    void all([_]) {
+      if (mounted) context.visitChildElements(redraw);
+    }
+
+    // Not while a frame is being built.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback(all);
+      SchedulerBinding.instance.ensureVisualUpdate();
+    } else {
+      all();
+    }
+  }
+
   Future<void> _retry() async {
     setState(() => _reading = true);
     await refreshProfiles(ProviderScope.containerOf(context, listen: false), both: true);
@@ -84,9 +113,9 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
   @override
   Widget build(BuildContext context) {
     // The profile is read as soon as the shop is known, and kept fresh from
-    // here. Nothing else reads it before the first checkout of a walk-in, and
-    // that sheet does not redraw when the GST mode lands after it opened.
+    // here. Nothing else reads it before the first checkout of a walk-in.
     ref.listen(tenantProfileProvider, (_, next) {
+      _followMode(next.valueOrNull?['tax_mode']);
       if (!next.isLoading) _readIfFailed();
     });
     ref.listen(connectivityProvider, (_, next) {
