@@ -10,6 +10,9 @@ const bulletSigns = '\u2022\u00B7\u25CF\u25CB\u25E6\u25C9\u25CE\u26AB\u26AA\u25A
 
 const _stars = '\u2605\u2606\u2B50', _arrows = '\u2192\u21D2\u279C\u2794\u27A1';
 
+/// Where something was left out: one space, or none at an end.
+const _gap = '\u0000';
+
 /// A plain spelling for a sign a font may not have.
 const _spelling = {
   '\u2018\u2019\u201A\u201B\u2032\u2035\u02BC\u02B9': "'",
@@ -32,8 +35,26 @@ const _spelling = {
   '\u2795': '+',
   '\u203C': '!!',
   '\u0964': '.',
-  // A cross says no: leaving it out would turn the line round.
-  '\u2717\u2718\u2715\u2716\u274C\u274E\u{1F6AB}\u26D4': 'x ',
+  // A cross, a stop or a "no" sign: leaving it out would turn the line round.
+  '\u2717\u2718\u2715\u2716\u274C\u274E\u{1F6AB}\u26D4\u2612\u2613\u2573\u2A2F\u{1F5D9}\u2297\u2298\u{1F6D1}\u{1F44E}\u{1F645}'
+      '\u{1F6AD}\u{1F6AF}\u{1F6B1}\u{1F6B3}\u{1F6B7}\u{1F4F5}\u{1F18A}\u{1F51E}\u{1F232}': 'x ',
+  // Words, so that "Price ↑ 5%" keeps which way.
+  '\u2191\u2B06\u{1F53C}': '${_gap}up$_gap',
+  '\u2193\u2B07\u{1F53D}': '${_gap}down$_gap',
+  '\u2190\u2B05': '<-',
+  '\u2194': '<->',
+  '\u{1F18E}': 'AB',
+  '\u{1F191}': 'CL',
+  '\u{1F192}': 'COOL',
+  '\u{1F193}': '${_gap}FREE$_gap',
+  '\u{1F194}': 'ID',
+  '\u{1F195}': '${_gap}NEW$_gap',
+  '\u{1F196}': 'NG',
+  '\u{1F197}': 'OK',
+  '\u{1F198}': 'SOS',
+  '\u{1F199}': 'UP',
+  '\u{1F19A}': 'VS',
+  '\u{1F4AF}': '100',
   '\uFB00': 'ff',
   '\uFB01': 'fi',
   '\uFB02': 'fl',
@@ -56,8 +77,14 @@ int? _ringed(int r) => switch (r) {
       _ => null,
     };
 
-/// Letters and digits typed in another style (wide, bold, italic).
+/// Letters and digits typed in another style (wide, bold, italic, in a circle
+/// or a box).
 int _unstyled(int r) => switch (r) {
+      >= 0x24B6 && <= 0x24CF => r - 0x24B6 + 0x41,
+      >= 0x24D0 && <= 0x24E9 => r - 0x24D0 + 0x61,
+      >= 0x1F130 && <= 0x1F149 => r - 0x1F130 + 0x41,
+      >= 0x1F150 && <= 0x1F169 => r - 0x1F150 + 0x41,
+      >= 0x1F170 && <= 0x1F189 => r - 0x1F170 + 0x41,
       >= 0xFF01 && <= 0xFF5E => r - 0xFEE0,
       >= 0x1D400 && <= 0x1D6A3 => (r - 0x1D400) % 52 + ((r - 0x1D400) % 52 < 26 ? 0x41 : 0x47),
       >= 0x1D7CE && <= 0x1D7FF => (r - 0x1D7CE) % 10 + 0x30,
@@ -71,7 +98,15 @@ bool _unshaped(int r) =>
 
 final _invisible = RegExp('[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]');
 final _oddSpace = RegExp('[\t\u1680\u2000-\u200A\u202F\u205F\u3000]');
-final _keycap = RegExp('([1-9])\u20E3');
+final _keycap = RegExp('([0-9#*])\u20E3');
+
+/// A line that begins with a number on keys and then a capital: a list number.
+final _keycapMark = RegExp('^(\\s*(?:\u{1F51F}|[1-9]\u20E3(?:[0-9]\u20E3)?))\\s*(?=\\p{Lu})', unicode: true);
+
+/// Text struck through ("=" with a stroke is typed the same way), and signs
+/// that say "not" and have no plain spelling. The line must not print as valid.
+final _struck = RegExp('[\u0334-\u0338\u20D2\u20D3\u20E0\u20E5\u20EA\u20EB]');
+const _nots = '\u226E\u226F\u2270\u2271\u2262\u2209';
 final _word = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
 /// What cannot be left out without changing what the line says.
@@ -82,15 +117,18 @@ final _needed = RegExp(r'[\p{L}\p{N}\p{M}\p{Sc}]', unicode: true);
 /// A sign the font lacks gets its plain spelling: "-" for a bullet, Rs. for
 /// the rupee sign, "1." for a 1 in a circle. A sign with none, such as an
 /// emoji, is left out and its line stays. The line goes only when it holds a
-/// letter or a figure that cannot be drawn, or when signs were all it had.
+/// letter or a figure that cannot be drawn, when any of it is struck through,
+/// or when signs were all it had.
 String? drawableLine(String line, bool Function(int rune) has) {
   bool draws(int r) => !_unshaped(r) && has(r);
   final typed = line.replaceAll(_invisible, '').replaceAll(_oddSpace, ' ')
-      // A 1 on a key is a 1 in a circle.
-      .replaceAllMapped(_keycap, (m) => String.fromCharCode(0x245F + int.parse(m[1]!)));
+      // Digits on keys read as one number: "10 days".
+      .replaceAllMapped(_keycapMark, (m) => '${m[1]}. ')
+      .replaceAll('\u{1F51F}', '10')
+      .replaceAllMapped(_keycap, (m) => m[1]!);
+  if (_struck.hasMatch(typed)) return null;
   if (typed.runes.every(draws)) return typed;
 
-  const gap = '\u0000';
   final out = StringBuffer();
   var first = true; // nothing but spaces so far
   var spaced = false; // the spelling just written brings its own space
@@ -120,18 +158,18 @@ String? drawableLine(String line, bool Function(int rune) has) {
       spaced = spelled.endsWith(' ') || spelled == 'Rs.';
     } else if (r >= 0x0300 && r <= 0x036F) {
       // An accent typed on its own: the letter stays.
-    } else if (_needed.hasMatch(c)) {
+    } else if (_needed.hasMatch(c) || _nots.contains(c)) {
       return null;
     } else {
-      out.write(gap);
+      out.write(_gap);
       continue; // still at the start
     }
     if (c.trim().isNotEmpty) first = false;
   }
   final plain = out
       .toString()
-      .replaceAll(RegExp('^[ $gap]*$gap[ $gap]*|[ $gap]*$gap[ $gap]*(?=[.,;:!?)]|\$)'), '')
-      .replaceAll(RegExp('[ $gap]*$gap[ $gap]*'), ' ');
+      .replaceAll(RegExp('^[ $_gap]*$_gap[ $_gap]*|[ $_gap]*$_gap[ $_gap]*(?=[.,;:!?)]|\$)'), '')
+      .replaceAll(RegExp('[ $_gap]*$_gap[ $_gap]*'), ' ');
   return _word.hasMatch(plain) ? plain.trimRight() : null;
 }
 

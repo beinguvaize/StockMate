@@ -327,7 +327,8 @@ void main() {
     expect(printableText('Thank you\rCome again'), 'Thank you\nCome again');
     expect(printableText('Come\tagain'), 'Come again');
     expect(terms('\u25CF Goods once sold not returned.\n\u2713 Goods checked'), '- Goods once sold not returned.\n- Goods checked');
-    expect(terms('\u{1F64F}\u{1F64F}\nNo returns \u{1F6D1}'), 'No returns');
+    expect(terms('\u{1F64F}\u{1F64F}\nNo returns \u{1F514}'), 'No returns');
+    expect(terms('S\u0336a\u0336l\u0336e\u0336 bills\nNo returns'), 'No returns');
   });
 
   group('a line in the built-in font', () {
@@ -361,13 +362,65 @@ void main() {
       for (final (typed, want) in [
         ('Thank you \u{1F60A} visit again', 'Thank you visit again'), ('Thank you\u{1F60A}visit again', 'Thank you visit again'),
         ('Thank you \u{1F60A}.', 'Thank you.'), ('\u260E 0000000000', '0000000000'), ('\u{1F468}\u200D\u{1F469}\u200D\u{1F467} Family shop', 'Family shop'),
-        ('\u{1F1EE}\u{1F1F3} Made here', 'Made here'), ('\u{1F514} \u25CF Goods', '- Goods'), ('\u26A0\uFE0F 1. Goods', '1. Goods'),
+        ('\u{1F1EE}\u{1F1F3} Made here', 'Made here'),
+        // India, Oman: I N O M. Flags side by side spell nothing.
+        ('\u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2} delivery', 'delivery'), ('Delivery to \u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2}', 'Delivery to'),
+        ('We ship \u{1F1E6}\u{1F1EA}\u{1F1EE}\u{1F1F3}\u{1F1F4}\u{1F1F2}', 'We ship'), ('\u{1F1F3}\u{1F1F4} returns', 'returns'),
+        ('\u270B Returns', 'Returns'), ('\u{1F514} \u25CF Goods', '- Goods'), ('\u26A0\uFE0F 1. Goods', '1. Goods'),
       ]) {
         expect(line(typed), want);
       }
     });
 
+    test('digits on keys are one number', () {
+      for (final (typed, want) in [
+        ('1\uFE0F\u20E30\uFE0F\u20E3 days', '10 days'), ('7\uFE0F\u20E3 days return', '7 days return'), ('\u{1F51F} days', '10 days'),
+        ('Within 1\uFE0F\u20E35\uFE0F\u20E3 days', 'Within 15 days'), ('Dial #\uFE0F\u20E31\uFE0F\u20E3', 'Dial #1'), ('*\uFE0F\u20E3 Goods', '* Goods'),
+        ('0\uFE0F\u20E3 Returns', '0 Returns'),
+        // A list: a number, then a capital.
+        ('3\uFE0F\u20E3 No returns', '3. No returns'), ('3\uFE0F\u20E3No returns', '3. No returns'),
+        ('1\uFE0F\u20E32\uFE0F\u20E3 No returns', '12. No returns'), ('\u{1F51F} No returns', '10. No returns'),
+      ]) {
+        expect(line(typed), want);
+      }
+      for (var d = 0; d <= 9; d++) {
+        expect(line('$d\u20E3 days'), '$d days');
+      }
+    });
+
+    test('letters in boxes and circles, and boxed words', () {
+      for (final (typed, want) in [
+        ('\u{1F17D}\u{1F17E}\uFE0F returns', 'NO returns'), ('\u{1F13D}\u{1F13E} returns', 'NO returns'), ('\u{1F15D}\u{1F15E} returns', 'NO returns'),
+        ('\u24C3\u24DE returns', 'No returns'), ('\u{1F193} delivery', 'FREE delivery'), ('\u{1F193}delivery', 'FREE delivery'),
+        ('Delivery \u{1F193}.', 'Delivery FREE.'), ('\u{1F195} stock', 'NEW stock'),
+        ('\u{1F4AF}% cotton', '100% cotton'),
+      ]) {
+        expect(line(typed), want);
+      }
+    });
+
+    test('up and down stay', () {
+      expect(line('Price \u2191 5%'), 'Price up 5%');
+      expect(line('Price\u2193'), 'Price down');
+      expect(line('\u2B06\uFE0F This side'), 'up This side');
+    });
+
+    test('a struck line, or a "not" with no spelling, goes whole', () {
+      for (final l in ['N\u0336o\u0336 returns', 'Old r\u0335ule', 'Old r\u0337ule', 'Price =\u0338 MRP', 'Price \u226E MRP', 'Price \u226F MRP']) {
+        expect(line(l), isNull, reason: l);
+        // Also when the font has the stroke.
+        if (!l.contains(RegExp('[\u226E\u226F]'))) expect(drawableLine(l, (_) => true), isNull, reason: l);
+      }
+      expect(line('Price \u2260 MRP'), 'Price != MRP');
+    });
+
     test('a cross keeps its "no"', () {
+      for (final x in '\u2612\u2613\u2573\u2A2F\u{1F5D9}\u2297\u2298\u{1F6D1}\u{1F44E}\u{1F645}\u{1F6AD}\u{1F6B7}\u{1F4F5}\u{1F51E}\u{1F232}\u274C\u2717'.runes.map(String.fromCharCode)) {
+        expect(line('$x Returns'), 'x Returns', reason: x);
+        expect(line('$x\uFE0FReturns'), 'x Returns', reason: x);
+      }
+      expect(line('\u{1F645}\u{1F3FD}\u200D\u2642\uFE0F Returns'), 'x Returns');
+      expect(line('Returns \u2612'), 'Returns x');
       expect(line('\u274C Returns'), 'x Returns');
       expect(line('\u{1F6AB} Exchange'), 'x Exchange');
     });

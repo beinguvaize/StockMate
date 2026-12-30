@@ -462,7 +462,7 @@ String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
 }
 
 /// A line the shop numbered or marked itself: "2.", "(3)", "a)", a bullet.
-final _ownMark = RegExp('^\\s*(?:\\(?(?:\\d{1,2}|[A-Za-z])\\)|\\d{1,2}[.:](?!\\d)|[-*\u2013\u2014$bulletSigns\u2460-\u249B\u2776-\u2793])', unicode: true);
+final _ownMark = RegExp('^\\s*(?:\\(?(?:\\d{1,2}|[A-Za-z])\\)|\\d{1,2}[.:](?!\\d)|\\d\uFE0F?\u20E3|\u{1F51F}|[-*\u2013\u2014$bulletSigns\u2460-\u249B\u2776-\u2793])', unicode: true);
 
 /// The shop's terms as the A4 prints them, or null when nothing is left.
 ///
