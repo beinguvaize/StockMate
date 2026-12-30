@@ -275,6 +275,181 @@ fn a_line_that_was_added_whole_stays_whole() {
     }
 }
 
+/// What the box shows and what it said, after `q` and Enter: (quantity on the line, box still open, words).
+fn typed_in(d: &Driver, f4: bool, q: &str) -> (i64, bool, String) {
+    d.h.till.borrow_mut().toast = None;
+    d.key(if f4 { SK::F4 } else { SK::Tab });
+    d.typ(q);
+    d.key(SK::Return);
+    let t = d.h.till.borrow();
+    let said = match &t.toast {
+        Some(Toast::Msg(m, a)) if !f4 => words(d, *m, a),
+        _ if f4 && t.msg.0 != Msg::None => words(d, t.msg.0, &t.msg.1),
+        _ => String::new(),
+    };
+    let got = (t.bill.lines[0].qty, t.qty_edit.is_some() || t.dialog == Dialog::Qty, said);
+    drop(t);
+    d.key(SK::Escape);
+    got
+}
+
+/// What is no quantity stays in the box as it was typed and is refused: no key is left out of it in silence.
+#[test]
+fn a_quantity_box_reads_nothing_else_into_what_was_typed() {
+    for f4 in [false, true] {
+        let d = billing();
+        d.add("onion loose");
+        for q in ["1 000g", "1 000", "1kg500g", "1kg 500", "1,5kg", "1,5", "1234567", "1234567g", "0.1234", "1.2.3", "10-2", "1.5m"] {
+            let (qty, open, _) = typed_in(&d, f4, q);
+            assert_eq!((qty, open), (1_000, true), "{q} f4={f4}");
+            d.key(if f4 { SK::F4 } else { SK::Tab });
+            d.typ(q);
+            let t = d.h.till.borrow();
+            assert_eq!(t.qty_edit.as_ref().map_or(&t.q_qty, |e| &e.text), q, "shown as typed, f4={f4}");
+            drop(t);
+            d.key(SK::Escape);
+        }
+        for (q, qty) in [("123456", 123_456_000), ("1.234", 1_234), ("250gram", 250), ("5 kgs", 5_000), ("1", 1_000)] {
+            assert_eq!(typed_in(&d, f4, q), (qty, false, String::new()), "{q} f4={f4}");
+        }
+        d.key(SK::Delete);
+        d.add("sugar 1");
+        assert_eq!((typed_in(&d, f4, "2.5").0, typed_in(&d, f4, "2.5").1), (1_000, true), "f4={f4}");
+        assert_eq!(typed_in(&d, f4, "5 pcs"), (5_000, false, String::new()), "f4={f4}");
+        d.key(SK::Delete);
+        d.add("curtain");
+        for (q, qty) in [("1.5m", 1_500), ("2 M", 2_000), ("2.5mtr", 2_500), ("3", 3_000)] {
+            assert_eq!(typed_in(&d, f4, q), (qty, false, String::new()), "{q} f4={f4}");
+        }
+        assert_eq!(typed_in(&d, f4, "100g"), (3_000, true, "The till has no weight unit for Curtain cloth. Type a number, like 0.5.".into()), "f4={f4}");
+    }
+}
+
+const CHANGED: &str = "The shop changed the unit of Onion loose (kg). Take it off the bill (Del) and add it again.";
+
+/// The shop sells an item by the gram from now on, while a kilo of it is on the bill.
+#[test]
+fn a_weight_is_refused_for_a_line_in_the_unit_of_before() {
+    let d = billing();
+    let unit = |u: &str| d.h.till.borrow().store.file().unwrap().conn().execute("UPDATE products SET unit = ?1 WHERE name LIKE 'Onion loose%'", [u]).unwrap();
+    let search = |q: &str| {
+        d.h.till.borrow_mut().toast = None;
+        d.add(q);
+        let said = match &d.h.till.borrow().toast {
+            Some(Toast::Msg(m, a)) => words(&d, *m, a),
+            _ => String::new(),
+        };
+        d.key(SK::Escape);
+        said
+    };
+    d.add("onion loose");
+    unit("GM");
+    let refused = || {
+        for f4 in [false, true] {
+            assert_eq!(typed_in(&d, f4, "100g"), (1_000, true, CHANGED.into()), "f4={f4}");
+        }
+        assert_eq!((search("100g*onion loose").as_str(), lines(&d).len(), lines(&d)[0].1), (CHANGED, 1, 1_000));
+    };
+    refused();
+    // held and taken back, and after a power cut
+    d.key(SK::F8);
+    assert!(lines(&d).is_empty());
+    d.key(SK::F7);
+    d.key(SK::Return);
+    refused();
+    assert_eq!(d.h.till.borrow_mut().store.load_cart().map(|b| b.lines.len()), Some(1));
+    refused();
+    // the same unit in other words is the same unit
+    unit("Kgs");
+    assert_eq!(typed_in(&d, false, "100g"), (100, false, String::new()));
+    // off the bill and on it again: it is sold by the gram now
+    unit("GM");
+    d.key(SK::Delete);
+    search("100g*onion loose");
+    assert_eq!(lines(&d), [("VEG-ONION".to_string(), 100_000)]);
+    assert_eq!(typed_in(&d, true, "0.5kg"), (500_000, false, String::new()));
+    // a packet that is weighed from now on takes no part of a unit on its old line
+    d.key(SK::Delete);
+    d.add("sugar 1");
+    d.h.till.borrow().store.file().unwrap().conn().execute("UPDATE products SET loose = 1, unit = 'KG' WHERE code = 'SUG-1'", []).unwrap();
+    for q in ["500g*sugar 1", "0.5*sugar 1"] {
+        assert_eq!((search(q), lines(&d)), (CHANGED.replace("Onion loose (kg)", "Sugar 1 kg"), vec![("SUG-1".to_string(), 1_000)]), "{q}");
+    }
+}
+
+/// "1g" of 5 kg that came back was paid as 1 kg.
+#[test]
+fn a_weight_in_the_returns_box() {
+    let d = billing();
+    let file = |sql: &str| d.h.till.borrow().store.file().unwrap().conn().execute(sql, []).unwrap();
+    for q in ["5*onion loose", "2*curtain", "3*sugar 1"] {
+        d.add(q);
+    }
+    d.key(SK::F10);
+    d.key(SK::Return);
+    assert!(lines(&d).is_empty());
+    // what the shop sells it by now is not what it was sold by
+    file("UPDATE products SET unit = 'GM' WHERE name LIKE 'Onion loose%'");
+    let open = || {
+        d.key(SK::F9);
+        d.key(SK::Return);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::Return);
+    };
+    let values = || d.h.till.borrow().r_values();
+    let clear = || (0..20).for_each(|_| d.key(SK::Backspace));
+    open();
+    for (q, qty) in [("1g", 1), ("100g", 100), ("250 GM", 250), ("1.5kg", 1_500), ("0.5", 500), ("5", 5_000)] {
+        d.typ(q);
+        assert_eq!(values(), [qty, 0, 0], "{q}");
+        clear();
+    }
+    let refused = |q: &str, want: &str| {
+        d.typ(q);
+        d.key(SK::Return);
+        let t = d.h.till.borrow();
+        assert_eq!((t.dialog, t.r_values()[t.r_cur], words(&d, t.msg.0, &t.msg.1).as_str()), (Dialog::Return, 0, want), "{q}");
+        drop(t);
+        clear();
+    };
+    const NONE: &str = "Type a quantity above zero (whole numbers for packed items).";
+    for q in ["1 000g", "1kg500g", "1,5kg", "1234567g", "1k", "0"] {
+        refused(q, NONE);
+    }
+    refused("100ml", "Onion loose (kg) is sold by kilo. Type g or kg.");
+    refused("0.5g", "The smallest weight is 1 g.");
+    d.key(SK::DownArrow);
+    d.typ("1.5m");
+    assert_eq!(values(), [0, 1_500, 0]);
+    clear();
+    refused("100g", "The till has no weight unit for Curtain cloth. Type a number, like 0.5.");
+    d.key(SK::DownArrow);
+    refused("500g", "Sugar 1 kg is sold in whole units.");
+    refused("1.5", NONE);
+    // more than was sold is red, in grams too
+    d.key(SK::UpArrow);
+    d.key(SK::UpArrow);
+    d.typ("6000g");
+    assert_eq!((d.s().get_r_bad(), d.s().get_r_can_pay()), (0, false));
+    clear();
+    // one more, and paid: a kilo of onion costs what 100 g of it do ten times
+    d.typ("1kg");
+    let kilo = d.h.till.borrow().r_total();
+    clear();
+    d.typ("100g");
+    assert_eq!(d.h.till.borrow().r_total() * 10, kilo);
+    d.key(SK::Return);
+    d.key(SK::Return);
+    let back: i64 = d.h.till.borrow().store.file().unwrap().conn().query_row("SELECT qty_milli FROM return_lines", [], |r| r.get(0)).unwrap();
+    assert_eq!(back, 100);
+    // sold before the till kept the unit
+    d.key(SK::Return);
+    file("UPDATE bill_lines SET unit = ''");
+    open();
+    refused("100g", "The till has no weight unit for Onion loose (kg). Type a number, like 0.5.");
+    d.typ("0.1");
+    assert_eq!(values()[0], 100);
+}
+
 /// A till that was linked before the unit was kept: it knows none until it has read the products once more, and
 /// asks for a plain number until then.
 #[test]

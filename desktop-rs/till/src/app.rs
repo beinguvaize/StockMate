@@ -8,8 +8,9 @@
 use crate::autobackup::Plan;
 use crate::backup::BackupFail;
 use crate::backups::BackupView;
-use crate::qty::{accepts_typing, weight_prefix, Weight};
-use crate::bill::{accepts_qty_typing, format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
+use crate::qty::{accepts_typing, grown, has_word, quantity, weight_prefix};
+use crate::units::Unit;
+use crate::bill::{format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
 use crate::secure::OpenFail;
@@ -295,6 +296,8 @@ pub enum Msg {
     NoWeightUnit = 112,
     /// Enter, and the list has near matches only: one of them has to be picked first.
     NearOnly = 113,
+    /// A weight for a line that is on the bill in the unit that the item had before.
+    UnitChanged = 114,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
@@ -684,6 +687,8 @@ pub struct Till {
     pub r_before: Vec<i64>,
     /// typed return quantity per line
     pub r_qty: Vec<String>,
+    /// The unit each line was sold in: a weight is read in it, whatever the shop sells the item by now.
+    r_units: Vec<Option<Unit>>,
     pub r_cur: usize,
     pub r_fresh: bool,
     pub r_method: Method,
@@ -893,6 +898,7 @@ impl Till {
             r_bill: None,
             r_before: vec![],
             r_qty: vec![],
+            r_units: vec![],
             r_cur: 0,
             r_fresh: true,
             r_method: Method::Cash,
@@ -1924,7 +1930,7 @@ impl Till {
                 None => (p, qty),
                 Some(w) => {
                     let p = self.store.product(p.id).unwrap_or(p);
-                    match w.of(&p) {
+                    match w.of(p.loose, p.unit) {
                         Ok(qty) => (p, qty),
                         Err(why) => {
                             self.show_toast(Toast::Msg(why, p.name));
@@ -1935,6 +1941,12 @@ impl Till {
             };
             if !p.loose && qty % MILLI != 0 {
                 self.show_toast(Toast::Msg(Msg::WholeOnly, p.name.clone()));
+                return;
+            }
+            // A part of a unit for a line that is in the unit of before would be another weight.
+            let old = self.bill.lines.iter().find(|l| l.product_id == p.id);
+            if old.is_some_and(|l| (weight.is_some() && !self.store.unit_still(p.id, p.unit)) || (l.loose != p.loose && qty % MILLI != 0)) {
+                self.show_toast(Toast::Msg(Msg::UnitChanged, p.name));
                 return;
             }
             // Never blocked: the goods are in the customer's hand (decision 3).
@@ -1969,6 +1981,7 @@ impl Till {
             self.bill.mode = mode;
         }
         let p = now.first().and_then(Option::as_ref).unwrap_or(p);
+        self.store.note_unit(p.id, p.unit, self.bill.lines.iter().all(|l| l.product_id != p.id));
         let i = self.bill.add(Line {
             product_id: p.id,
             name: p.name.clone(),
@@ -2060,29 +2073,29 @@ impl Till {
     /// Takes the typed quantity onto the line. False (and the reason shown) if it is
     /// not a quantity this item can have; the edit then stays open.
     fn commit_qty_edit(&mut self) -> bool {
-        let weight = self.qty_edit.as_ref().and_then(|e| self.typed_weight(&e.text, e.line));
+        let typed = self.qty_edit.as_ref().map_or(Err(None), |e| self.typed_qty(&e.text, e.line));
         let Some(e) = self.qty_edit.as_mut() else { return true };
         let Some(l) = self.bill.lines.get_mut(e.line) else {
             self.qty_edit = None;
             return true;
         };
-        if let Some(Err(why)) = weight {
+        if let Err(Some(why)) = typed {
             (e.msg, e.fresh) = (QtyEditMsg::Weight, false);
             let name = l.name.clone();
             self.show_toast(Toast::Msg(why, name));
             return false;
         }
-        match weight.map_or_else(|| parse_qty(&e.text, l.loose), Result::ok) {
-            Some(q) => {
+        match typed {
+            Ok(q) => {
                 l.qty = q;
                 e.msg = QtyEditMsg::None;
                 true
             }
-            None => {
+            Err(_) => {
                 let zero = !e.text.is_empty() && e.text.chars().all(|c| c == '0' || c == '.') && e.text.chars().any(|c| c == '0');
                 e.msg = if zero {
                     QtyEditMsg::Zero
-                } else if !l.loose && e.text.contains('.') {
+                } else if !l.loose && parse_qty(&e.text, true).is_some() {
                     QtyEditMsg::WholeOnly
                 } else {
                     QtyEditMsg::Bad
@@ -2093,12 +2106,15 @@ impl Till {
         }
     }
 
-    /// `text` as a weight, for the item on line `line`. None: it is not one.
-    fn typed_weight(&self, text: &str, line: usize) -> Option<Result<i64, Msg>> {
-        let w = Weight::parse(text)?;
-        let l = self.bill.lines.get(line)?;
+    /// `text` as the quantity of line `line`. Err(None): it is no quantity.
+    fn typed_qty(&self, text: &str, line: usize) -> Result<i64, Option<Msg>> {
+        let l = self.bill.lines.get(line).ok_or(None)?;
         // the line keeps what the item was when it was added, as for a typed decimal
-        Some(if l.loose { self.store.product(l.product_id).map_or(Err(Msg::NoWeightUnit), |p| w.of(&p)) } else { Err(Msg::WholeOnly) })
+        let unit = if l.loose && has_word(text) { self.store.product(l.product_id).and_then(|p| p.unit) } else { None };
+        if l.loose && has_word(text) && !self.store.unit_still(l.product_id, unit) {
+            return Err(Some(Msg::UnitChanged));
+        }
+        quantity(text, l.loose, unit)
     }
 
     fn key_qty_edit(&mut self, k: Key, m: Mods) {
@@ -2135,22 +2151,19 @@ impl Till {
                         e.text.pop();
                     }
                     e.fresh = false;
-                    e.msg = if !loose && e.text.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                    e.msg = if !accepts_typing(&e.text, true) { QtyEditMsg::Bad } else if !loose && e.text.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
                 }
             }
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 let loose = self.bill.lines[line].loose;
                 if let Some(e) = self.qty_edit.as_mut() {
                     let base = if e.fresh { String::new() } else { e.text.clone() };
-                    let next = format!("{base}{c}");
                     // A packet item's decimal point is typed and SHOWN refused (never a
                     // silently dropped key: "2.5" must not become 25); Enter keeps the edit.
-                    if accepts_typing(&next, true) {
-                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                    if let Some(next) = grown(&base, c) {
+                        e.msg = if !accepts_typing(&next, true) { QtyEditMsg::Bad } else if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
                         e.text = next;
                         e.fresh = false;
-                    } else if c.chars().all(|x| x.is_ascii_digit() || x == '.') {
-                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::Bad };
                     }
                 }
             }
@@ -2178,8 +2191,7 @@ impl Till {
     /// Quantity (thousandths, 0 if not valid) and rate as currently typed.
     pub fn q_values(&self) -> (i64, i64) {
         let l = &self.bill.lines[self.cart_cur];
-        let qty = self.typed_weight(&self.q_qty, self.cart_cur).map_or_else(|| parse_qty(&self.q_qty, l.loose), Result::ok);
-        (qty.unwrap_or(0), self.cur.parse(&self.q_rate).unwrap_or(l.rate))
+        (self.typed_qty(&self.q_qty, self.cart_cur).unwrap_or(0), self.cur.parse(&self.q_rate).unwrap_or(l.rate))
     }
 
     fn key_qty(&mut self, k: Key, m: Mods) {
@@ -2204,7 +2216,7 @@ impl Till {
             }
             Key::Enter => {
                 let (qty, rate) = self.q_values();
-                if let Some(Err(why)) = self.typed_weight(&self.q_qty, self.cart_cur) {
+                if let Err(Some(why)) = self.typed_qty(&self.q_qty, self.cart_cur) {
                     let name = self.bill.lines[self.cart_cur].name.clone();
                     self.set_msg(why, &name);
                     return;
@@ -2231,10 +2243,8 @@ impl Till {
             }
             Key::Char(ref c) if !m.ctrl && !m.alt => {
                 let base = if self.q_fresh { String::new() } else if self.q_field == 0 { self.q_qty.clone() } else { self.q_rate.clone() };
-                let next = format!("{base}{c}");
-                let loose = self.bill.lines[self.cart_cur].loose;
-                let ok = if self.q_field == 0 { accepts_typing(&next, loose) } else { self.cur.accepts_typing(&next) };
-                if ok {
+                let next = if self.q_field == 0 { grown(&base, c) } else { Some(format!("{base}{c}")).filter(|n| self.cur.accepts_typing(n)) };
+                if let Some(next) = next {
                     if self.q_field == 0 {
                         self.q_qty = next
                     } else {
@@ -3258,6 +3268,7 @@ impl Till {
         }
         self.r_before = before;
         self.r_qty = vec![String::new(); n];
+        self.r_units = self.store.sold_units(&b.id);
         self.r_cur = left.iter().position(|l| *l > 0).unwrap_or(0);
         self.r_fresh = true;
         self.r_method = first_refund(b.bill.customer_id.is_some());
@@ -3367,7 +3378,12 @@ impl Till {
     /// Typed return quantity per line (thousandths; 0 where blank or not valid).
     pub fn r_values(&self) -> Vec<i64> {
         let Some(b) = &self.r_bill else { return vec![] };
-        b.bill.lines.iter().zip(&self.r_qty).map(|(l, s)| parse_qty(s, l.loose).unwrap_or(0)).collect()
+        (0..b.bill.lines.len()).map(|i| self.r_typed(b, i).unwrap_or(0)).collect()
+    }
+
+    /// What is typed on a line, as its quantity. Err(None): it is no quantity.
+    fn r_typed(&self, b: &SavedBill, i: usize) -> Result<i64, Option<Msg>> {
+        quantity(self.r_qty.get(i).map_or("", String::as_str), b.bill.lines[i].loose, self.r_units.get(i).copied().flatten())
     }
 
     fn r_sold(&self) -> Vec<i64> {
@@ -3469,12 +3485,14 @@ impl Till {
     fn r_step(&mut self, dir: i64) {
         let Some(b) = &self.r_bill else { return };
         let i = self.r_cur;
-        let Some(l) = b.bill.lines.get(i) else { return };
+        if i >= b.bill.lines.len() {
+            return;
+        }
         let left = self.r_left()[i];
         if left <= 0 {
             return;
         }
-        let now = parse_qty(&self.r_qty[i], l.loose).unwrap_or(0);
+        let now = self.r_typed(b, i).unwrap_or(0);
         let next = (now + dir * MILLI).clamp(0, left);
         self.r_qty[i] = if next > 0 { format_qty(next) } else { String::new() };
         self.r_fresh = true;
@@ -3534,8 +3552,7 @@ impl Till {
                     return;
                 }
                 let base = if self.r_fresh { String::new() } else { self.r_qty[self.r_cur].clone() };
-                let next = format!("{base}{c}");
-                if accepts_qty_typing(&next, b.bill.lines[self.r_cur].loose) {
+                if let Some(next) = grown(&base, c) {
                     self.r_qty[self.r_cur] = next;
                     self.r_fresh = false;
                     self.clear_msg();
@@ -3548,10 +3565,10 @@ impl Till {
     /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
     fn ask_pay_out(&mut self) {
         let Some(b) = self.r_bill.clone() else { return };
-        for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
-            if !s.is_empty() && parse_qty(s, l.loose).is_none() {
+        for (i, l) in b.bill.lines.iter().enumerate().filter(|(i, _)| !self.r_qty[*i].is_empty()) {
+            if let Err(why) = self.r_typed(&b, i) {
                 self.r_cur = i;
-                self.set_msg(Msg::QtyMin, "");
+                self.set_msg(why.unwrap_or(Msg::QtyMin), &l.name);
                 return;
             }
         }

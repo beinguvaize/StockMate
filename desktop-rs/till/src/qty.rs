@@ -2,7 +2,6 @@
 //! item's own unit (0.1 of a kilo), and from there on it is the same as if that had been typed.
 use crate::app::Msg;
 use crate::bill::{accepts_qty_typing, format_qty, parse_qty, MILLI};
-use crate::store::Product;
 use crate::units::Unit;
 
 /// The words that may stand after the number: (word, by volume, a thousandth of the big unit).
@@ -34,17 +33,17 @@ impl Weight {
         Some(Weight { n: parse_qty(n, true).unwrap_or(0), volume, small })
     }
 
-    /// The quantity of `p` in thousandths, or why there is none.
-    pub fn of(self, p: &Product) -> Result<i64, Msg> {
-        if !p.loose {
+    /// The quantity in thousandths of what is sold in `unit`, or why there is none.
+    pub fn of(self, loose: bool, unit: Option<Unit>) -> Result<i64, Msg> {
+        if !loose {
             return Err(Msg::WholeOnly);
         }
-        let (volume, small) = match p.unit {
+        let (volume, small) = match unit {
             Some(Unit::Kg) => (false, false),
             Some(Unit::Gram) => (false, true),
             Some(Unit::Litre) => (true, false),
             Some(Unit::Ml) => (true, true),
-            None => return Err(Msg::NoWeightUnit),
+            Some(Unit::Metre) | None => return Err(Msg::NoWeightUnit),
         };
         match (volume, self.volume) {
             (true, false) => return Err(Msg::ByLitre),
@@ -67,7 +66,37 @@ impl Weight {
     }
 }
 
-/// True if `typed` can still grow into a quantity or a weight (to refuse a key press).
+/// What stands in a quantity box: a number, a weight, or metres ("1.5m") of what is sold by the metre.
+/// Err(None): it is no quantity.
+pub fn quantity(typed: &str, loose: bool, unit: Option<Unit>) -> Result<i64, Option<Msg>> {
+    if let Some(w) = Weight::parse(typed) {
+        return w.of(loose, unit).map_err(Some);
+    }
+    let number = match parts(typed) {
+        (n, "m" | "M") if unit == Some(Unit::Metre) => n,
+        _ => typed,
+    };
+    parse_qty(number, loose).ok_or(None)
+}
+
+/// True if a letter was typed: the unit of the item matters.
+pub fn has_word(typed: &str) -> bool {
+    typed.contains(|c: char| c.is_alphabetic())
+}
+
+/// No quantity is longer: "123456.789 kg".
+const LONGEST: usize = 13;
+
+/// The text of a quantity box after one more key. What cannot become a quantity is put in too, to be seen and
+/// refused: a figure, a point, a comma or a space that is left out makes another quantity of the rest. Only
+/// a letter that starts no word is left out after a quantity ("5 pcs"). None: nothing changes.
+pub fn grown(text: &str, key: &str) -> Option<String> {
+    let next = format!("{text}{key}");
+    // one more than the longest is no quantity whatever follows
+    (text.chars().count() <= LONGEST && (accepts_typing(&next, true) || !has_word(key) || !accepts_typing(text, true))).then_some(next)
+}
+
+/// True if `typed` can still grow into a quantity or a weight.
 pub fn accepts_typing(typed: &str, loose: bool) -> bool {
     let (n, word) = parts(typed);
     accepts_qty_typing(n, loose) && (n.len() == typed.len() || (!n.is_empty() && WORDS.iter().any(|(w, ..)| w.starts_with(&word.to_ascii_lowercase()))))
