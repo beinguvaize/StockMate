@@ -91,5 +91,7 @@ export function billPaymentFailure(error, { done = 0, amount = 0 } = {}) {
       text: `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded; the rest ` : 'The payment '}could not be confirmed (${f.detail}). It may have been recorded: the bill is being read again now, wait for that before paying again.`,
     };
   }
+  // Held on this computer before it was sent (lib/paymentOnTheWay notSent): the server was not asked.
+  if (error?.code === 'PAYMENT_NOT_SENT') return { maySaved: false, text: `${head} Nothing was sent: ${f.detail}` };
   return { maySaved: false, text: `${head} The server refused it: ${f.detail}` };
 }

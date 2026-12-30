@@ -315,7 +315,7 @@ const Dashboard = () => {
 
   // Desktop: returns and supplier payments are read for "You owe": it is the
   // supplier ledger's closing balance (lib/supplierOwed), which needs both.
-  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading, freshness: deskPurFresh } = usePurchases(deskTenant);
+  const { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading, freshness: deskPurFresh } = usePurchases(deskTenant);
   // Desktop: only the two lists this page reads.
   const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
   const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
@@ -568,8 +568,8 @@ const Dashboard = () => {
  // Desktop works it out from its cached lists; the web reads the same
  // figure from get_supplier_owed. null on the web until it answers.
  const deskOwed = useMemo(
-   () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments }) : null),
-   [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments]);
+   () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments }) : null),
+   [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments, waitingPayments]);
  const owed = desk ? deskOwed : (serverBalances.owed || savedOwed?.value || null);
  const owedError = desk ? deskPurError : serverBalances.owedError;
  const owing = owed ? owed.owing : [];
@@ -813,7 +813,7 @@ const Dashboard = () => {
    { key: 'you-owe', label: 'You owe', to: '/suppliers',
      value: owedError || !owed ? null : owed.total, failed: !!owedError,
      reason: desk ? null : serverBalances.owedError, tag: tagFor(savedOwed),
-     sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
+     sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}${owed.waiting > 0 ? `, after ${fmtMoney(owed.waiting)} waiting to send` : ''}` : owed.waiting > 0 ? `after ${fmtMoney(owed.waiting)} waiting to send` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
    { key: 'salary', label: 'Salary pending', to: '/payroll',
      value: staffDue.error ? null : salariesPending, failed: !!staffDue.error,
      sub: (employees || []).length ? `for ${thisMonthName}` : noStaffYet ? null : 'no staff added' },

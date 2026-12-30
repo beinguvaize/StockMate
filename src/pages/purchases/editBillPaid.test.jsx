@@ -26,7 +26,7 @@ vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: PR
 const NONE = []; const SUPPLIERS = [{ id: 'sup', name: 'Supplier' }];
 const isCredit = (t) => ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(t);
 vi.mock('../../hooks/usePurchases', () => ({ usePurchases: () => { [, S.redraw] = React.useReducer((x) => x + 1, 0); return ({
-  purchases: S.list, purchaseReturns: NONE, supplierPayments: S.payments, suppliers: SUPPLIERS,
+  waitingPayments: S.waits, purchases: S.list, purchaseReturns: NONE, supplierPayments: S.payments, suppliers: SUPPLIERS,
   loading: false, taxColumns: false, billGst: false, refetch() {}, setSupplierGstin: async () => ({}),
   add: async (p) => { S.rows.set(p.id, { ...p, paid_amount: 0 }); return { success: true }; },
   editPurchaseBill: async ({ lines, paymentType }) => {
@@ -83,7 +83,7 @@ const payAll = async (due) => {
   expect(S.said.filter((t) => /^Only |refused|could not/i.test(t))).toEqual([]);
   expect([...S.rows.values()].every((r) => r.paid_amount === r.total_amount)).toBe(true);
 };
-beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false, down: false, list: NONE }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
+beforeEach(() => { Object.assign(S, { said: [], sent: [], noJoin: false, down: false, list: NONE, waits: NONE }); dom = installMiniDom(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.restoreAllMocks(); });
 
 describe('Edit bill: what is paid and what is due', () => {
@@ -103,6 +103,23 @@ describe('Edit bill: what is paid and what is due', () => {
     await open([line('P1', 300, 300), line('P2', 200, 50)], [later('P1', 100), later('P2', 50)]);
     expect(figures()).toEqual(['₹350.00', '₹150.00']);
     await payAll('150.00');
+  });
+
+  const waits = (state, amount) => [{ id: 'W', state, whole: false, supplierId: 'sup', purchaseId: 'P1', amount, method: 'CASH', date: '2026-12-05', reason: 'Bill is locked' }];
+  it('a payment from this computer that waits to be sent is off what is due, and off what is paid now', async () => {
+    S.waits = waits('waiting', 300); S.list = [line('P1', 300, 0), line('P2', 200, 0)];
+    await open(S.list);
+    expect(figures()).toEqual(['₹0.00', '₹200.00']); expect(figure('Covered by a waiting payment')).toBe('₹300.00');
+    expect(props(payBox()).placeholder).toBe('Up to ₹200.00');
+    await act(async () => props(payBox()).onChange({ target: { value: '200.00' } })); await save();
+    expect(S.sent).toEqual([200]); expect(S.rows.get('P1').paid_amount).toBe(0); expect(S.rows.get('P2').paid_amount).toBe(200);
+  });
+
+  it('a refused payment in the queue: said, and nothing can be paid now', async () => {
+    S.waits = waits('refused', 300); S.list = [line('P1', 300, 0)];
+    await open(S.list);
+    expect(figures()).toEqual(['₹0.00', '₹300.00']); expect(props(payBox()).disabled).toBe(true);
+    expect(document.body.textContent).toMatch(/Paying waits: the payment of ₹300\.00 to .*Bill is locked/);
   });
 
   it('paid in full at entry: nothing left to pay', async () => {
