@@ -101,6 +101,25 @@ export const resolveInvoiceTemplate = (prefs = {}, business = {}) =>
   resolvePrintFor(prefs, docTypeKeyFor(business)).template;
 
 /**
+ * What the older designs (LEGACY_TEMPLATE_IDS) print with: the values saved
+ * for the shop's document type on Customise, then the old flat keys. Only
+ * what is stored; the designs add their own defaults. A shop that has not
+ * saved Customise gets its flat keys exactly as before. One that has gets
+ * what the page's preview showed, locked GST fields included.
+ */
+export function resolveOlderPrint(prefs = {}, business = {}) {
+  const p = obj(prefs);
+  const docKey = docTypeKeyFor(business);
+  const per = obj(obj(p.docTypes)[docKey]);
+  const saved = Object.keys(per).length > 0;
+  return {
+    accent: per.invAccent || p.invAccent || null,
+    opts: { ...obj(p.invOpts), ...obj(per.invOpts), ...(saved ? lockedOptsFor(docKey) : {}) },
+    texts: { ...obj(p.docTexts), ...obj(per.docTexts) },
+  };
+}
+
+/**
  * GST fields a document type may not hide (shown locked on the Customise
  * page, forced on when printing). From the shop's document rules, never
  * from the mockup: a regular shop's tax invoice locks them; a bill of supply
