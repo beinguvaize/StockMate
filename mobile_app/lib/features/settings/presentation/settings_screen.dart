@@ -487,6 +487,14 @@ class _EditBusinessProfileSheetState
   bool _isSaving = false;
   String? _error;
 
+  /// The address field sets its own capitals when it is left; only typing
+  /// counts as a change.
+  bool _addressTyped = false;
+
+  /// Columns of a save the server may have taken: what this sheet opened with
+  /// may no longer be what it holds.
+  final Set<String> _maybeSaved = {};
+
   @override
   void dispose() {
     for (final c in [
@@ -509,6 +517,28 @@ class _EditBusinessProfileSheetState
       setState(() => _error = 'Business name is required.');
       return;
     }
+
+    // Only what was changed in this sheet. The other fields may be older than
+    // what the server has by now, and sending them would put that back.
+    final opened = widget.profile;
+    String? orNull(String? s) => s == null || s.trim().isEmpty ? null : s.trim();
+    final address = orNull(_addressCtrl.text);
+    final columns = <String, dynamic>{
+      for (final (column, now, before) in [
+        ('name', _nameCtrl.text, opened.name),
+        ('gst_no', _gstinCtrl.text, opened.gstNo),
+        ('phone', _phoneCtrl.text, opened.phone),
+        ('email', _emailCtrl.text, opened.email),
+        ('currency', _currencyCtrl.text, opened.currency),
+      ])
+        if (orNull(now) != orNull(before) || _maybeSaved.contains(column)) column: orNull(now),
+      if ((_addressTyped && address != orNull(opened.address)) || _maybeSaved.contains('address'))
+        'address': address == null ? null : caseName(address),
+    };
+    if (columns.isEmpty) {
+      setState(() => _error = 'Nothing was changed, so there is nothing to save.');
+      return;
+    }
     setState(() {
       _isSaving = true;
       _error = null;
@@ -529,17 +559,6 @@ class _EditBusinessProfileSheetState
       ));
     }
 
-    String? orNull(TextEditingController c) => c.text.trim().isEmpty ? null : c.text.trim();
-    final address = orNull(_addressCtrl);
-    final columns = <String, dynamic>{
-      'name': _nameCtrl.text.trim(),
-      'gst_no': orNull(_gstinCtrl),
-      'address': address == null ? null : caseName(address),
-      'phone': orNull(_phoneCtrl),
-      'email': orNull(_emailCtrl),
-      'currency': orNull(_currencyCtrl),
-    };
-
     // The shop these fields were filled from, which must still be the open one.
     final shop = widget.profile.id;
     bool stillOpen() => shop == container.read(tenantContextProvider).valueOrNull?.tenantId;
@@ -559,6 +578,7 @@ class _EditBusinessProfileSheetState
         TimeoutException(:final message?) => message,
         _ => 'It may or may not have saved. Check the profile before trying again.',
       };
+      if (e is MayHaveSaved || (e is! StateError && e is! TimeoutException)) _maybeSaved.addAll(columns.keys);
       if (mounted && route?.isActive != false) {
         setState(() {
           _error = said;
@@ -618,6 +638,7 @@ class _EditBusinessProfileSheetState
           label: 'Address',
           hint: 'Street, City, State',
           controller: _addressCtrl,
+          onChanged: (text) => _addressTyped |= text != caseName(widget.profile.address ?? ''),
           capitalization: TextCapitalization.words,
         ),
         Row(
