@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -71,7 +74,13 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
       setState(() => _local.remove(column));
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
-            'May not have saved. Check the switch before trying again. ($e)'),
+            // The store's own words say what happened; anything else may have
+            // reached the server before it failed.
+            switch (e) {
+              StateError(:final message) => message,
+              TimeoutException(:final message?) => message,
+              _ => 'May not have saved. Check the switch before trying again. ($e)',
+            }),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 8),
       ));
@@ -235,6 +244,9 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                           (p.taxMode ?? 'EXCLUSIVE').toUpperCase();
                       final mode = (_local['tax_mode'] as String?) ??
                           (_modes.contains(saved) ? saved : 'EXCLUSIVE');
+                      // The server lets only the owner change the shop profile.
+                      final canEdit = hasRole('OWNER',
+                          ref.watch(tenantContextProvider).valueOrNull?.userProfile.roles ?? const []);
                       final count =
                           _toggles.where((t) => on(t.key)).length;
                       return ListView(
@@ -243,6 +255,12 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                           _preview(p, on, mode),
                           BlGroupHeader('Show on the bill',
                               trailing: '$count of ${_toggles.length} on'),
+                          if (!canEdit)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                              child: Text('Only the owner can change these.',
+                                  style: Bl.inter(12.5, c: _grey, h: 1.45)),
+                            ),
                           Container(
                             margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                             padding:
@@ -270,11 +288,15 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                                               style: Bl.tight(14.5,
                                                   w: FontWeight.w600)),
                                         ),
-                                        BlToggle(
-                                          value: on(_toggles[i].key),
-                                          label: _toggles[i].label,
-                                          onChanged: (v) =>
-                                              _set(_toggles[i].key, v),
+                                        Opacity(
+                                          opacity: canEdit ? 1 : 0.45,
+                                          child: BlToggle(
+                                            value: on(_toggles[i].key),
+                                            label: _toggles[i].label,
+                                            onChanged: canEdit
+                                                ? (v) => _set(_toggles[i].key, v)
+                                                : null,
+                                          ),
                                         ),
                                       ],
                                     ),

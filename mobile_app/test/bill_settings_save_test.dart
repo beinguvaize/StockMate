@@ -1,5 +1,7 @@
 // The phone's "Invoice Template" switches save where the bill is drawn from:
 // business_profile.bill_settings, one key at a time.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,15 +70,40 @@ void main() {
     expect((gone.writes, odd.writes, odd.settings), (0, 0, 'text'));
   });
 
+  group('a connection that never answers', () {
+    const short = Duration(milliseconds: 20);
+    Future<T> never<T>() => Completer<T>().future;
+
+    test('the read gives up, says nothing was saved, and the next tap runs', () async {
+      var hang = true;
+      Object? saved;
+      final store = BillSettingsStore(limit: short,
+          read: (_) => hang ? never() : Future.value((settings: null)),
+          write: (_, next) async { saved = next; return true; });
+      await expectLater(store.setKey('t1', 'show_phone', false),
+          throwsA(isA<TimeoutException>().having((e) => e.message, 'message', startsWith('Not saved'))));
+      expect(saved, isNull);
+      hang = false;
+      await store.setKey('t1', 'show_address', false);
+      expect(saved, {'show_address': false});
+    });
+
+    test('the write gives up and does not claim either way', () async {
+      final store = BillSettingsStore(limit: short, read: (_) async => (settings: null), write: (_, _) => never());
+      await expectLater(store.setKey('t1', 'show_phone', false),
+          throwsA(isA<TimeoutException>().having((e) => e.message, 'message', contains('may or may not have saved'))));
+    });
+  });
+
   group('the screen', () {
-    Future<void> open(WidgetTester tester, FakeRow row) async {
+    Future<void> open(WidgetTester tester, FakeRow row, {String role = 'OWNER'}) async {
       tester.view.physicalSize = const Size(1200, 3200);
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(ProviderScope(
         overrides: [
           tenantContextProvider.overrideWith((ref) async => TenantContext(
-                userProfile: UserProfile(id: 'u1', email: '', name: 'A', roles: ['OWNER'], tenantId: 't1'),
+                userProfile: UserProfile(id: 'u1', email: '', name: 'A', roles: [role], tenantId: 't1'),
                 tenant: const Tenant(id: 't1', name: 'Sample Traders', slug: 's', plan: 'GROWTH', status: 'ACTIVE'),
               )),
           businessProfileProvider.overrideWith((ref) async =>
@@ -109,9 +136,23 @@ void main() {
       await tester.tap(find.bySemanticsLabel('UPI QR'));
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.textContaining('May not have saved'), findsOneWidget);
+      expect(find.text('Not saved: the server refused it. Only the owner can change this.'), findsOneWidget);
       await tester.pumpAndSettle();
       expect(find.text('8 of 8 on'), findsOneWidget);
+    });
+
+    testWidgets('a login the server would refuse sees the switches off limits', (tester) async {
+      final row = FakeRow(<String, dynamic>{});
+      await open(tester, row, role: 'STAFF');
+      expect(find.text('Only the owner can change these.'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('UPI QR'));
+      await tester.pumpAndSettle();
+      expect((row.writes, find.text('8 of 8 on').evaluate().length), (0, 1));
+    });
+
+    testWidgets('the owner sees no such line', (tester) async {
+      await open(tester, FakeRow(null));
+      expect(find.text('Only the owner can change these.'), findsNothing);
     });
   });
 }

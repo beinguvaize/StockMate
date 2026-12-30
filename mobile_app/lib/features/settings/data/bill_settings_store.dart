@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:mobile_app/core/supabase/client.dart';
 
 typedef BillSettingsRow = ({Object? settings});
@@ -14,7 +16,10 @@ class BillSettingsStore {
   /// Returns whether a row was really changed.
   final Future<bool> Function(String tenantId, Map<String, dynamic> settings) write;
 
-  BillSettingsStore({required this.read, required this.write});
+  /// How long the server has to answer each step.
+  final Duration limit;
+
+  BillSettingsStore({required this.read, required this.write, this.limit = const Duration(seconds: 15)});
 
   factory BillSettingsStore.server() => BillSettingsStore(
         read: (tenantId) async {
@@ -39,14 +44,19 @@ class BillSettingsStore {
 
   Future<void> setKey(String tenantId, String key, Object? value) {
     final job = _last.then((_) async {
-      final row = await read(tenantId);
-      if (row == null) throw StateError('The shop profile could not be read.');
+      final row = await read(tenantId).timeout(limit,
+          onTimeout: () => throw TimeoutException(
+              'Not saved: the server did not answer in ${limit.inSeconds} seconds. Check your internet and try again.'));
+      if (row == null) throw StateError('Not saved: the shop profile could not be read.');
       final old = row.settings;
       // Anything but an object or nothing is not ours to replace.
-      if (old != null && old is! Map) throw StateError('The saved receipt settings could not be read.');
+      if (old != null && old is! Map) throw StateError('Not saved: the saved receipt settings could not be read.');
       final next = <String, dynamic>{...?(old as Map?)?.cast<String, dynamic>(), key: value};
-      if (!await write(tenantId, next)) {
-        throw StateError('The server did not save it. You may not have permission.');
+      final saved = await write(tenantId, next).timeout(limit,
+          onTimeout: () => throw TimeoutException(
+              'The server did not answer in ${limit.inSeconds} seconds, so it may or may not have saved. Check the switch before trying again.'));
+      if (!saved) {
+        throw StateError('Not saved: the server refused it. Only the owner can change this.');
       }
     });
     _last = job.catchError((_) {}); // a failed save must not block the next
