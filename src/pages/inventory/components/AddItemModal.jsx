@@ -3,6 +3,7 @@ import { validateItemPricing, stockFieldsFor, editFieldsFor, isServiceForm, defa
 import { CheckCircle2, Images, Upload, X, Loader2, Wand2, ChevronLeft } from 'lucide-react';
 import { genInternalBarcode } from '../../../lib/labelPrint';
 import ConfirmDialog from '../../../components/payroll/ConfirmDialog';
+import { pageCovered } from '../../../hooks/useCoversPage';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
@@ -330,6 +331,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
+      if (pageCovered()) return;   // a dialog is over the form
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         formRef.current?.requestSubmit?.();
@@ -361,7 +363,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
     <div className="flex flex-col pb-16">
       <ConfirmDialog open={leaving} onClose={() => setLeaving(false)} tone="warn"
         title="Leave this product?" text="What you typed here is not saved and will be lost."
-        cancelLabel="Keep typing" confirmLabel="See the other product"
+        cancelLabel="Keep typing" focusCancel confirmLabel="See the other product"
         onConfirm={() => onSeeBarcode(formData.barcode)} />
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5">
         <button type="button" onClick={onClose}
