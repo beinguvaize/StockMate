@@ -3,6 +3,7 @@ import { useDialogClose } from '../../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { formatDate, refTail, noNegZero } from '../../../lib/utils';
+import { formatPrintQty } from '../../../lib/units';
 import { Editable, DEFAULT_DOC_TEXTS } from '../../../components/invoice/invoiceLayouts';
 import { useTenant } from '../../../context/TenantContext';
 import { slipRows, slipLine, slipWords } from '../lib/slipSnapshot';
@@ -45,7 +46,7 @@ const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', p
   const items = Array.isArray(sale?.items) ? sale.items : [];
   const rows = slipRows(sale);
   const words = slipWords(sale);
-  const qty = items.reduce((s, i) => s + slipLine(i).qty, 0);
+  const qty = formatPrintQty(items.reduce((s, i) => s + slipLine(i).qty, 0));
   // Last part of the sale id, same rule for old and new ids (lib/utils refTail).
   const billNo = sale?.id ? refTail(sale.id) : '—';
   const date = formatDate(sale?.date);
