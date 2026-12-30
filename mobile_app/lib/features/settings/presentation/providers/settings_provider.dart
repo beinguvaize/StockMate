@@ -1,21 +1,48 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
+
+/// Reads the shop's profile row; its own provider so a test can stand in.
+final profileRowReaderProvider =
+    Provider<Future<Map<String, dynamic>?> Function(String? tenantId)>((_) => (tenantId) {
+          final query = supabase.from('business_profile').select();
+          return (tenantId != null
+                  ? query.eq('tenant_id', tenantId).maybeSingle()
+                  : query.limit(1).maybeSingle())
+              .timeout(const Duration(seconds: 15));
+        });
 
 final businessProfileProvider = FutureProvider<BusinessProfile?>((ref) async {
-  final tenantCtx = ref.watch(tenantContextProvider).valueOrNull;
-  final tenantId = tenantCtx?.tenantId;
+  final tenantId = ref.watch(tenantContextProvider).valueOrNull?.tenantId;
+  final memory = ref.read(profileMemoryProvider);
 
+  Map<String, dynamic>? row;
   try {
-    final query = supabase.from('business_profile').select();
-    final response = tenantId != null
-        ? await query.eq('tenant_id', tenantId).maybeSingle()
-        : await query.limit(1).maybeSingle();
-
-    if (response == null) return null;
-    return BusinessProfile.fromJson(response);
+    row = await ref.read(profileRowReaderProvider)(tenantId);
+    memory.settingsMissed = false;
+    if (row != null && tenantId != null) memory.keep(tenantId, row);
   } catch (e) {
-    return null;
+    // Keep what the screens already had; they read again when opened.
+    debugPrint('[businessProfile] could not be read: $e');
+    memory.settingsMissed = true;
+    row = memory.of(tenantId);
   }
+  return row == null ? null : BusinessProfile.fromJson(row);
 });
+
+/// Reads both copies of the shop profile again: the one Settings shows and
+/// the one New sale and the slip use. Returns once New sale's has settled.
+/// Takes the container, not a ref, because the screen that asked may be gone.
+Future<void> refreshProfiles(ProviderContainer container) async {
+  container.invalidate(businessProfileProvider);
+  container.invalidate(tenantProfileProvider);
+  try {
+    await container.read(tenantProfileProvider.future);
+  } catch (e) {
+    debugPrint('[tenantProfile] could not be read again: $e');
+  }
+}

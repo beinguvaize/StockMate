@@ -7,6 +7,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
@@ -39,6 +40,17 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _pushNotificationsEnabled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // The last read failed: read again now that the screen is opened.
+    if (ref.read(profileMemoryProvider).settingsMissed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(businessProfileProvider);
+      });
+    }
+  }
 
   void _openEditProfile(BusinessProfile profile) {
     showBlSheet<void>(

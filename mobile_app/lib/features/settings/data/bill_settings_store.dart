@@ -49,7 +49,8 @@ class BillSettingsStore {
 
   Future<void> _last = Future.value();
 
-  Future<void> setKey(String tenantId, String key, Object? value) {
+  /// Returns the settings as the server now holds them.
+  Future<Map<String, dynamic>> setKey(String tenantId, String key, Object? value) {
     final job = _last.then((_) async {
       final row = await read(tenantId).timeout(limit,
           onTimeout: () => throw TimeoutException(
@@ -60,8 +61,9 @@ class BillSettingsStore {
       if (old != null && old is! Map) throw StateError('Not saved: the saved receipt settings could not be read.');
       final next = <String, dynamic>{...?(old as Map?)?.cast<String, dynamic>(), key: value};
       await _confirmed(write(tenantId, next));
+      return next;
     });
-    _last = job.catchError((_) {}); // a failed save must not block the next
+    _last = job.then((_) {}, onError: (_) {}); // a failed save must not block the next
     return job;
   }
 
@@ -77,7 +79,7 @@ class BillSettingsStore {
   Future<void> _confirmed(Future<bool> save) async {
     final saved = await save.timeout(limit,
         onTimeout: () => throw TimeoutException(
-            'The server did not answer in ${limit.inSeconds} seconds, so it may or may not have saved. Check the setting before trying again.'));
+            'The server did not answer in ${limit.inSeconds} seconds, so it may or may not have saved. Open this screen again with internet and check it before making a bill.'));
     if (!saved) {
       throw StateError('Not saved: the server refused it. Only the owner can change this.');
     }

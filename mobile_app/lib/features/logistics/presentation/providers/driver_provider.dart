@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
@@ -36,6 +37,7 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
       .eq('tenant_id', tenantId)
       .maybeSingle()
       .timeout(const Duration(seconds: 8));
+    ref.read(profileMemoryProvider).saleMissed = false;
     if (res != null) {
       res = {...res, ...await _registrationType(tenantId)};
       await OfflineContextCache.saveBusinessProfile(tenantId, res);
@@ -44,6 +46,7 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
     // an INCLUSIVE shop's offline checkout added tax on top of the price.
     final cached = await OfflineContextCache.loadBusinessProfile(tenantId);
+    ref.read(profileMemoryProvider).saleMissed = true;
     if (cached == null) rethrow;
     debugPrint('[tenantProfileProvider] offline, using cached profile: $e');
     return {...cached, 'businessName': cached['name']};
