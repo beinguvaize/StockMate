@@ -13,6 +13,7 @@ import 'package:mobile_app/features/settings/presentation/providers/settings_pro
 
 class FakeRow {
   Object? settings;
+  String taxMode = 'EXCLUSIVE';
   bool exists = true, refuse = false;
   int writes = 0;
   FakeRow(this.settings);
@@ -28,6 +29,13 @@ class FakeRow {
           if (refuse) return false;
           writes++;
           settings = next;
+          return true;
+        },
+        writeTaxMode: (_, mode) async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          if (refuse) return false;
+          writes++;
+          taxMode = mode;
           return true;
         },
       );
@@ -79,7 +87,7 @@ void main() {
       Object? saved;
       final store = BillSettingsStore(limit: short,
           read: (_) => hang ? never() : Future.value((settings: null)),
-          write: (_, next) async { saved = next; return true; });
+          write: (_, next) async { saved = next; return true; }, writeTaxMode: (_, _) => never());
       await expectLater(store.setKey('t1', 'show_phone', false),
           throwsA(isA<TimeoutException>().having((e) => e.message, 'message', startsWith('Not saved'))));
       expect(saved, isNull);
@@ -89,8 +97,10 @@ void main() {
     });
 
     test('the write gives up and does not claim either way', () async {
-      final store = BillSettingsStore(limit: short, read: (_) async => (settings: null), write: (_, _) => never());
+      final store = BillSettingsStore(limit: short, read: (_) async => (settings: null), write: (_, _) => never(), writeTaxMode: (_, _) => never());
       await expectLater(store.setKey('t1', 'show_phone', false),
+          throwsA(isA<TimeoutException>().having((e) => e.message, 'message', contains('may or may not have saved'))));
+      await expectLater(store.setTaxMode('t1', 'NONE'),
           throwsA(isA<TimeoutException>().having((e) => e.message, 'message', contains('may or may not have saved'))));
     });
   });
@@ -107,7 +117,7 @@ void main() {
                 tenant: const Tenant(id: 't1', name: 'Sample Traders', slug: 's', plan: 'GROWTH', status: 'ACTIVE'),
               )),
           businessProfileProvider.overrideWith((ref) async =>
-              BusinessProfile.fromJson({'tenant_id': 't1', 'name': 'Sample Traders', 'phone': '0000000000', 'bill_settings': row.settings})),
+              BusinessProfile.fromJson({'tenant_id': 't1', 'name': 'Sample Traders', 'phone': '0000000000', 'bill_settings': row.settings, 'tax_mode': row.taxMode})),
         ],
         child: MaterialApp(
           home: Consumer(builder: (context, ref, _) {
@@ -141,10 +151,37 @@ void main() {
       expect(find.text('8 of 8 on'), findsOneWidget);
     });
 
+    testWidgets('the GST mode is kept once the server has it', (tester) async {
+      final row = FakeRow(null);
+      await open(tester, row);
+      await tester.tap(find.bySemanticsLabel('GST included'));
+      await tester.pumpAndSettle();
+      expect(row.taxMode, 'INCLUSIVE');
+      expect(find.textContaining('already has GST in it'), findsOneWidget);
+    });
+
+    testWidgets('a refused GST mode is never shown as chosen', (tester) async {
+      final row = FakeRow(null)..refuse = true;
+      await open(tester, row);
+      await tester.tap(find.bySemanticsLabel('No GST'));
+      await tester.pump(const Duration(milliseconds: 1));
+      // On its way: said so, and the old mode still shows.
+      expect(find.text('Saving…'), findsOneWidget);
+      expect(find.textContaining('GST is added on top'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Not saved: the server refused it. Only the owner can change this.'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(row.taxMode, 'EXCLUSIVE');
+      expect(find.text('Saving…'), findsNothing);
+      expect(find.textContaining('GST is added on top'), findsOneWidget);
+    });
+
     testWidgets('a login the server would refuse sees the switches off limits', (tester) async {
       final row = FakeRow(<String, dynamic>{});
       await open(tester, row, role: 'STAFF');
-      expect(find.text('Only the owner can change these.'), findsOneWidget);
+      expect(find.text('Only the owner can change these.'), findsNWidgets(2));
+      await tester.tap(find.bySemanticsLabel('No GST'), warnIfMissed: false);
       await tester.tap(find.bySemanticsLabel('UPI QR'));
       await tester.pumpAndSettle();
       expect((row.writes, find.text('8 of 8 on').evaluate().length), (0, 1));

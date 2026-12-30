@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
@@ -48,24 +47,28 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
   // Cleared for a setting when its save fails, so the screen falls back to
   // what the server holds.
   final Map<String, dynamic> _local = {};
+
+  // The GST mode changes what every bill charges, so it is not shown as chosen
+  // until the server has it.
+  bool _savingMode = false;
   late final _store = widget.store ?? BillSettingsStore.server();
 
   Future<void> _set(String column, dynamic value) async {
     final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
     if (tenantId == null) return;
-    setState(() => _local[column] = value);
+    final isMode = column == 'tax_mode';
+    setState(() => isMode ? _savingMode = true : _local[column] = value);
     try {
-      if (column == 'tax_mode') {
-        await supabase
-            .from('business_profile')
-            .update({column: value}).eq('tenant_id', tenantId);
+      if (isMode) {
+        await _store.setTaxMode(tenantId, value as String);
+        if (mounted) setState(() => _local[column] = value);
       } else {
         // The switches live in bill_settings, where the web and the slip
         // read them.
         await _store.setKey(tenantId, column, value);
-        // The copy the offline slip prints from.
-        ref.invalidate(tenantProfileProvider);
       }
+      // The copy the New sale screen and the offline slip read.
+      ref.invalidate(tenantProfileProvider);
       ref.invalidate(businessProfileProvider);
     } catch (e) {
       debugPrint('[settings] template save failed: $e');
@@ -84,6 +87,8 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 8),
       ));
+    } finally {
+      if (isMode && mounted) setState(() => _savingMode = false);
     }
   }
 
@@ -249,18 +254,18 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                           ref.watch(tenantContextProvider).valueOrNull?.userProfile.roles ?? const []);
                       final count =
                           _toggles.where((t) => on(t.key)).length;
+                      final ownerOnly = Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                        child: Text('Only the owner can change these.',
+                            style: Bl.inter(12.5, c: _grey, h: 1.45)),
+                      );
                       return ListView(
                         padding: const EdgeInsets.only(bottom: 24),
                         children: [
                           _preview(p, on, mode),
                           BlGroupHeader('Show on the bill',
                               trailing: '$count of ${_toggles.length} on'),
-                          if (!canEdit)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
-                              child: Text('Only the owner can change these.',
-                                  style: Bl.inter(12.5, c: _grey, h: 1.45)),
-                            ),
+                          if (!canEdit) ownerOnly,
                           Container(
                             margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                             padding:
@@ -304,13 +309,21 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                               ],
                             ),
                           ),
-                          const BlGroupHeader('Prices and GST'),
+                          BlGroupHeader('Prices and GST',
+                              trailing: _savingMode ? 'Saving…' : null),
+                          if (!canEdit) ownerOnly,
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                            child: BlSegmented(
-                              labels: _modeLabels,
-                              index: _modes.indexOf(mode),
-                              onChanged: (i) => _set('tax_mode', _modes[i]),
+                            child: Opacity(
+                              opacity: canEdit ? 1 : 0.45,
+                              child: IgnorePointer(
+                                ignoring: !canEdit || _savingMode,
+                                child: BlSegmented(
+                                  labels: _modeLabels,
+                                  index: _modes.indexOf(mode),
+                                  onChanged: (i) => _set('tax_mode', _modes[i]),
+                                ),
+                              ),
                             ),
                           ),
                           Padding(
