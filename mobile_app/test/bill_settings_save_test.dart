@@ -713,21 +713,23 @@ void main() {
     }
   }
 
-  // Each check on its own: a newer read of the same shop, and a shop that
-  // changed with nothing on screen to start a new read.
-  for (final same in [true, false]) {
-    testWidgets(same ? 'an old read never undoes a newer one' : 'a late read of a shop left behind writes nothing', (tester) async {
+  // Each check on its own: a newer read of the same shop, and a read landing in
+  // the very moment the shop changes, before a new read has started. New sale and
+  // Settings apart: asking which shop it is, one would stop the other's read.
+  for (final (same, sale) in [(true, true), (true, false), (false, true), (false, false)]) {
+    testWidgets('${sale ? 'New sale' : 'Settings'}: ${same ? 'an old read never undoes a newer one' : 'a late read of a shop left behind writes nothing'}', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final shop = StateProvider((_) => 'A');
       final asked = <String>[];
+      final landing = Completer<void>();
       Future<Map<String, dynamic>?> read(String? id) async {
         asked.add('$id');
-        final first = asked.length <= 2;
-        await Future<void>.delayed(Duration(seconds: first ? 4 : 0));
+        final first = asked.length == 1;
+        if (first) await landing.future;
         return {'tenant_id': id, 'name': 'Shop $id', 'tax_mode': first ? 'EXCLUSIVE' : 'INCLUSIVE'};
       }
       final c = ProviderContainer(overrides: [
-        tenantContextProvider.overrideWith((ref) async {
+        tenantContextProvider.overrideWith((ref) {
           final id = ref.watch(shop);
           return TenantContext(
               userProfile: UserProfile(id: 'u', email: '', name: 'A', roles: ['OWNER'], tenantId: id),
@@ -738,29 +740,36 @@ void main() {
         registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
       ]);
       addTearDown(c.dispose);
-      c.listen(tenantContextProvider, (_, _) {});
       await c.read(tenantContextProvider.future);
-      if (same) {
-        c.listen(tenantProfileProvider, (_, _) {});
-        c.listen(businessProfileProvider, (_, _) {});
+      final given = <String?>[];
+      if (sale) {
+        c.listen(tenantProfileProvider, (_, next) => given.add(next.valueOrNull?['tenant_id'] as String?));
       } else {
-        c.read(tenantProfileProvider);
-        c.read(businessProfileProvider);
+        c.listen(businessProfileProvider, (_, _) {});
       }
       await tester.pump(const Duration(seconds: 1));
-      expect(asked, ['A', 'A']);
+      expect(asked, ['A']);
       if (same) {
-        unawaited(refreshProfiles(c));
+        c.invalidate(sale ? tenantProfileProvider : businessProfileProvider);
       } else {
         c.read(shop.notifier).state = 'B';
+        landing.complete();
       }
       await tester.pump(const Duration(milliseconds: 500));
+      if (same) landing.complete();
       await tester.pump(const Duration(seconds: 5));
       await tester.pump(const Duration(seconds: 1));
-      final want = same ? 'INCLUSIVE' : null;
-      expect(c.read(profileMemoryProvider).of('A')?['tax_mode'], want);
-      expect((await OfflineContextCache.loadBusinessProfile('A'))?['tax_mode'], want);
-      if (same) expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], want);
+      final onPhone = (await OfflineContextCache.loadBusinessProfile('A'))?['tax_mode'];
+      if (same) {
+        final forSale = sale ? c.read(tenantProfileProvider).valueOrNull : null;
+        final now = sale ? forSale!['tax_mode'] : c.read(businessProfileProvider).valueOrNull?.taxMode;
+        // New sale keeps its copy on the phone, Settings in memory.
+        final kept = sale ? onPhone : c.read(profileMemoryProvider).of('A')?['tax_mode'];
+        expect((now, kept), ('INCLUSIVE', 'INCLUSIVE'));
+      } else {
+        expect((c.read(profileMemoryProvider).of('A'), onPhone), (null, null));
+        expect(given, isNot(contains('A')));
+      }
     });
   }
 
