@@ -26,7 +26,7 @@ const BILL_DEFAULTS = {
   show_address: true, show_phone: true, show_gstin: true, show_customer_name: true,
   show_customer_phone: true, show_customer_gstin: true, show_bill_no: true, show_date: true,
   show_tax_breakdown: true, show_upi: true, show_discount: true,
-  show_party_balance: true, show_payment_status: true, show_footer: true, show_terms: true,
+  show_party_balance: true, show_payment_status: true, show_barcode: true, show_footer: true, show_terms: true,
   paper_width: '80',
   labels: {},
 };
@@ -40,7 +40,7 @@ const SHOW = [
   ['show_gstin', 'Business GSTIN'], ['show_bill_no', 'Bill number'], ['show_date', 'Date'],
   ['show_customer_name', 'Customer name'], ['show_customer_phone', 'Customer phone'], ['show_customer_gstin', 'Customer GSTIN'],
   ['show_tax_breakdown', 'Tax breakdown'], ['show_discount', 'Discount line'], ['show_party_balance', 'Previous balance'],
-  ['show_payment_status', 'Payment status'], ['show_upi', 'UPI QR / ID'], ['show_footer', 'Footer message'],
+  ['show_payment_status', 'Payment status'], ['show_barcode', 'Barcode'], ['show_upi', 'UPI QR / ID'], ['show_footer', 'Footer message'],
   ['show_terms', 'Terms & conditions'],
 ];
 

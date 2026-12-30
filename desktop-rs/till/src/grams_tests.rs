@@ -246,6 +246,20 @@ fn the_screen_shows_the_weight_below_one() {
     }
 }
 
+/// "100g*cocoil": the weighed one is first of the near matches too, and none is added before it is picked.
+#[test]
+fn a_weight_before_words_run_together() {
+    let d = billing();
+    d.typ("100ml*cocoil");
+    assert_eq!((d.h.till.borrow().drop[0].code.as_str(), d.s().get_drop_cur()), ("OIL", -1));
+    assert!(d.h.till.borrow().drop_total > 1);
+    d.key(SK::Return);
+    assert_eq!((lines(&d).len(), d.h.till.borrow().search.as_str()), (0, "100ml*cocoil"));
+    d.key(SK::DownArrow);
+    d.key(SK::Return);
+    assert_eq!(lines(&d), [("OIL".to_string(), 100)]);
+}
+
 /// The shop makes a packet a loose item while it is on a bill: the line stays a packet.
 #[test]
 fn a_line_that_was_added_whole_stays_whole() {

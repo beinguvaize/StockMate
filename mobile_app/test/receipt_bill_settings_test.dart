@@ -191,6 +191,21 @@ void main() {
     });
   });
 
+  test('terms: only a line the font cannot draw is left out, a tab is a space', () {
+    String? terms(String t, {bool settled = false}) => receiptTerms(shop(null, {'invoice_terms': t}), owesNothing: settled);
+    const ml = '\u0D35\u0D3F\u0D31\u0D4D\u0D31 \u0D38\u0D3E\u0D27\u0D28\u0D02';
+    for (final settled in [false, true]) {
+      expect(terms('$ml\nNo returns.', settled: settled), 'No returns.');
+      expect(terms('No returns.\n$ml', settled: settled), 'No returns.');
+      expect(terms('$ml\n$ml', settled: settled), isNull);
+    }
+    expect(terms('1.\tNo returns.\r\n2.\tKeep the bill.'), '1. No returns.\n2. Keep the bill.');
+    // Still only the first two typed lines, as on the web receipt.
+    expect(terms('$ml\n$ml\nThird.'), isNull);
+    expect(terms('One.\nTwo.\nThird.'), 'One.\nTwo.');
+    expect(printableText('Come\tagain'), 'Come again');
+  });
+
   test('the slip draws in every setting, width and state', () async {
     final all = {
       for (final k in ['show_business_name', 'show_address', 'show_phone', 'show_gstin', 'show_customer_name',

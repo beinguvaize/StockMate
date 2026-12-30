@@ -5,10 +5,13 @@
 /// font would not cure it: the pdf package places letters one by one and does
 /// not join or reorder them, so the words would come out wrong. The caller
 /// prints its English default instead. Typed quotes, dashes and the rupee
-/// sign have a plain spelling, so they do not lose the shop its text.
+/// sign have a plain spelling, and a tab is a space, so they do not lose the
+/// shop its text.
 String? printableText(dynamic v) {
   if (v is! String || v.trim().isEmpty) return null;
   final plain = v
+      .replaceAll('\r', '')
+      .replaceAll('\t', ' ')
       .replaceAll(RegExp('[\u2018\u2019]'), "'")
       .replaceAll(RegExp('[\u201C\u201D]'), '"')
       .replaceAll(RegExp('[\u2010-\u2015]'), '-')

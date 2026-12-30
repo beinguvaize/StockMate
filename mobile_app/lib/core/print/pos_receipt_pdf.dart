@@ -365,11 +365,12 @@ List<List<String>> receiptCustomerLines(Invoice invoice, BillSettings s) {
 }
 
 /// The first two lines of the shop's terms, as the web receipt prints them:
-/// "payment due" sentences are dropped once nothing is owed.
+/// "payment due" sentences are dropped once nothing is owed. A line the slip's
+/// font cannot draw is left out and the other one still prints.
 String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
-  final terms = printableText(biz?.invoiceTerms) ?? '';
-  if (terms.trim().isEmpty || !biz!.billSettings.on('show_terms')) return null;
-  final raw = terms.split('\n').take(2).join('\n');
+  if (biz == null || !biz.billSettings.on('show_terms')) return null;
+  final raw = (biz.invoiceTerms ?? '').split('\n').take(2).map(printableText).nonNulls.join('\n');
+  if (raw.isEmpty) return null;
   if (!owesNothing) return raw;
   final kept = raw.split('.').map((x) => x.trim()).where((x) =>
       x.isNotEmpty && !RegExp(r'payment\s+due', caseSensitive: false).hasMatch(x));
