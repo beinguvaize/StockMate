@@ -474,3 +474,52 @@ fn an_old_file_takes_grams_once_the_products_are_read_again() {
     }
     assert_eq!(add(&mut t, "250g*loose dal").0, 350);
 }
+
+/// The first start on a file of data version 12, which kept no unit on a line: nothing of it is lost.
+#[test]
+fn a_file_of_before_keeps_its_open_its_held_and_its_saved_bill() {
+    let shop = Shop::with("grams-version-12", |s| s.add_product("p2", "Loose dal", "100.00", "0", None, "kg", "10"));
+    let add = |t: &mut Till, typed: &str| {
+        t.search_edited(typed);
+        press(t, Key::Enter);
+    };
+    let mut t = shop.till();
+    add(&mut t, "3*loose dal");
+    press(&mut t, Key::F(10));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.bill.is_empty(), t.store.recent_bills(1).len()), (true, 1), "{:?}", t.msg);
+    t.dialog = Dialog::None;
+    add(&mut t, "2*loose dal");
+    press(&mut t, Key::F(8));
+    add(&mut t, "loose dal");
+    let (open, held, saved) = (t.bill.clone(), t.store.held(), t.store.recent_bills(1));
+    assert_eq!((open.lines.len(), held.len()), (1, 1));
+    drop(t);
+    shop.file().conn().execute_batch("ALTER TABLE held_lines DROP COLUMN unit; ALTER TABLE bill_lines DROP COLUMN unit; DELETE FROM schema_migrations WHERE version = 13").unwrap();
+
+    let mut t = shop.till();
+    assert_eq!((&t.bill, t.store.held(), t.store.recent_bills(1)), (&open, held, saved));
+    // a weight on the open and on the held bill, in the unit of the product
+    let weigh = |t: &mut Till, q: &str| {
+        press(t, Key::Tab);
+        q.chars().for_each(|c| press(t, Key::Char(c.to_string())));
+        press(t, Key::Enter);
+        assert!(t.qty_edit.is_none(), "{:?}", t.toast);
+        t.bill.lines[0].qty
+    };
+    assert_eq!(weigh(&mut t, "100g"), 100);
+    press(&mut t, Key::F(7));
+    press(&mut t, Key::Enter);
+    assert_eq!(t.bill.lines[0].qty, 2_000);
+    assert_eq!(weigh(&mut t, "250g"), 250);
+    // the saved bill: nobody wrote down what it was sold in, so only a number
+    press(&mut t, Key::F(9));
+    press(&mut t, Key::Enter);
+    assert_eq!(t.dialog, Dialog::Return);
+    "100g".chars().for_each(|c| press(&mut t, Key::Char(c.to_string())));
+    press(&mut t, Key::Enter);
+    assert_eq!((t.dialog, t.msg.0, t.r_values()), (Dialog::Return, Msg::NoWeightUnit, vec![0]));
+    (0..4).for_each(|_| press(&mut t, Key::Backspace));
+    "0.1".chars().for_each(|c| press(&mut t, Key::Char(c.to_string())));
+    assert_eq!(t.r_values(), [100]);
+}
