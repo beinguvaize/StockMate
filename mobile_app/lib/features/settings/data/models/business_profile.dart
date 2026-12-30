@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/print/bill_settings.dart';
+
 class BusinessProfile {
   final String id; // maps to tenant_id (PK)
   final String? name;
@@ -22,6 +24,9 @@ class BusinessProfile {
   final String? billTitle;
   final String? taxMode;
 
+  /// What the receipt shows (business_profile.bill_settings).
+  final BillSettings billSettings;
+
   BusinessProfile({
     required this.id,
     this.name,
@@ -45,6 +50,7 @@ class BusinessProfile {
     this.showDiscount,
     this.billTitle,
     this.taxMode,
+    this.billSettings = const BillSettings(),
   });
 
   factory BusinessProfile.fromJson(Map<String, dynamic> json) {
@@ -71,6 +77,7 @@ class BusinessProfile {
       showDiscount: json['show_discount'] as bool?,
       billTitle: json['bill_title'] as String?,
       taxMode: json['tax_mode'] as String?,
+      billSettings: BillSettings.fromJson(json['bill_settings']),
     );
   }
 }
