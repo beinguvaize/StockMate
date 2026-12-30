@@ -17,6 +17,7 @@ import 'package:mobile_app/core/database/database.dart' hide Tenant, Client;
 import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/features/inventory/data/catalog_lookup.dart';
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
@@ -256,6 +257,20 @@ void main() {
     await settle(t);
     expect(find.text('Soap & Cleaning'), findsOneWidget);
     expect(find.text('Other'), findsNothing);
+  });
+
+  testWidgets('the shop\'s text style: name and our category in capitals, its own category as it wrote it', (t) async {
+    ShopTextStyle.current = 'upper';
+    addTearDown(() => ShopTextStyle.current = 'proper');
+    await open(t);
+    await scan(t, a);
+    await answer(t, ghee);
+    expect(text(t, 'Product name'), 'MILMA GHEE 200 ML');
+    expect(find.text('dairy'), findsOneWidget);
+    await scan(t, b);
+    await answer(t, soap);
+    expect(text(t, 'Product name'), 'TEST SOAP 75 G');
+    expect(find.text('We found: SOAP & CLEANING', findRichText: true), findsOneWidget);
   });
 
   testWidgets('no category known: says so', (t) async {

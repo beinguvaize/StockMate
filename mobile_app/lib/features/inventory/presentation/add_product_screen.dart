@@ -286,7 +286,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       });
       _item = item;
       _foundName = caseName(item.name);
-      _foundCategory = own ?? item.category;
+      _foundCategory = own ?? (item.category == null ? null : caseName(item.category!));
       if (_nameController.text.trim().isEmpty) _fill(_nameController, _foundName!);
       // An untouched category shows "Other" but holds nothing yet.
       final noCategory = _categoryController.text.trim().isEmpty;

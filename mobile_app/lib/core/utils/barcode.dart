@@ -37,6 +37,7 @@ const _notProducts = [(20, 29), (40, 49), (50, 59), (200, 299), (977, 979), (980
 String? lookupCode(String raw) {
   final text = raw.replaceAll(RegExp(r'\s'), '');
   if (!RegExp(r'^(\d{8}|\d{12}|\d{13})$').hasMatch(text)) return null;
+  if (RegExp(r'^0+$').hasMatch(text)) return null; // its check digit is right
   // A shorter code is the same sum with zeros in front.
   if (!isValidEan13(text.padLeft(13, '0'))) return null;
   if (text.length == 8) return text.startsWith(RegExp('[02]')) ? null : text;

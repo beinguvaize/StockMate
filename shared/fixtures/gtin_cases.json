@@ -215,6 +215,21 @@
    "input": "890000-0000012",
    "code": null,
    "why": "a dash is not a digit"
+  },
+  {
+   "input": "0000000000000",
+   "code": null,
+   "why": "13 zeros: the check digit is right, but it is no product"
+  },
+  {
+   "input": "000000000000",
+   "code": null,
+   "why": "12 zeros"
+  },
+  {
+   "input": "00000000",
+   "code": null,
+   "why": "8 zeros"
   }
  ]
 }
