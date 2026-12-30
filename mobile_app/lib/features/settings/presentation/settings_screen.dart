@@ -576,7 +576,9 @@ class _EditBusinessProfileSheetState
     try {
       await container
           .read(profileMemoryProvider)
-          .confirm(shop, {for (final c in columns.keys) c: row[c]})
+          .confirm(shop, {
+            for (final MapEntry(:key, :value) in columns.entries) key: row.containsKey(key) ? row[key] : value,
+          })
           .timeout(const Duration(seconds: 3));
     } catch (e) {
       debugPrint('[settings] saved, but not in the copy on this phone: $e');

@@ -43,8 +43,20 @@ class ProfileMemory extends ChangeNotifier {
       missed(tenantId, ProfileCopy.sale) && !_served.contains(tenantId ?? '');
 
   /// Taken before a read starts and handed back to [readOk]: only a read that
-  /// began after the doubt can settle it.
-  int startRead() => ++_clock;
+  /// began after the doubt can settle it. [ofShop]: the shop being read; left
+  /// out for a save, whose answer may stand in for a read.
+  int startRead([String? ofShop]) {
+    final at = ++_clock;
+    if (ofShop != null) _lastRead[ofShop] = at;
+    return at;
+  }
+
+  /// When the last read of each shop's profile began.
+  final Map<String, int> _lastRead = {};
+
+  /// A read of this shop began after [startedAt]: it knows better than a row
+  /// asked for then, whether it has landed yet or not.
+  bool readSince(String tenantId, int startedAt) => (_lastRead[tenantId] ?? 0) > startedAt;
 
   void readOk(String? tenantId, ProfileCopy copy, int startedAt) {
     final id = tenantId ?? '';
@@ -67,14 +79,18 @@ class ProfileMemory extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// A whole row the server has just sent, for both copies to take in place of
-  /// a read of their own. Only while [handOut] runs.
-  final Map<String, ({Map<String, dynamic> row, int startedAt})> _given = {};
-  ({Map<String, dynamic> row, int startedAt})? given(String? tenantId) => _given[tenantId];
+  /// A row the server has just sent, for both copies to take in place of a read
+  /// of their own. Only while [handOut] runs, and once each: a copy asked for
+  /// again meanwhile is read. The row may lack columns.
+  final Map<String, ({Map<String, dynamic> row, int startedAt, Set<ProfileCopy> left})> _given = {};
+  ({Map<String, dynamic> row, int startedAt})? takeGiven(String? tenantId, ProfileCopy copy) {
+    final given = _given[tenantId];
+    return given != null && given.left.remove(copy) ? (row: given.row, startedAt: given.startedAt) : null;
+  }
 
   /// [startedAt]: from [startRead], before the row was asked for.
   Future<void> handOut(String tenantId, Map<String, dynamic> row, int startedAt, Future<void> Function() take) async {
-    final mine = _given[tenantId] = (row: row, startedAt: startedAt);
+    final mine = _given[tenantId] = (row: row, startedAt: startedAt, left: {...ProfileCopy.values});
     try {
       await take().timeout(const Duration(seconds: 5), onTimeout: () {});
     } finally {

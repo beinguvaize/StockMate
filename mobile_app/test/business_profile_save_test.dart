@@ -18,6 +18,7 @@ import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_control.dart' show refusedBillCountProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/settings_screen.dart';
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
@@ -38,6 +39,13 @@ void main() {
   late Future<Map<String, dynamic>?> Function(String id, Map<String, dynamic> columns) answer;
   late List<String> reads;
   late bool readsWork;
+  Completer<void>? hold; // reads begun while it is set wait for it, with the old row
+  const wanted = {
+    'gst_registration_type': 'COMPOSITION',
+    'upi_id': 'shop@upi',
+    'account_no': '000',
+    'bill_settings': {'showUpi': true},
+  };
 
   Future<Map<String, dynamic>?> take(String id, Map<String, dynamic> columns) async {
     server[id]!.addAll(columns);
@@ -57,7 +65,7 @@ void main() {
     addTearDown(t.view.reset);
     server = {
       for (final id in ['A', 'B'])
-        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE', 'gst_registration_type': 'COMPOSITION', 'logo_url': 'big'},
+        id: {'tenant_id': id, 'name': 'Shop $id', 'phone': '111', 'address': 'Old Street', 'tax_mode': 'NONE', 'logo_url': 'big', ...wanted},
     };
     sent = [];
     readsWork = true;
@@ -66,7 +74,9 @@ void main() {
     Future<Map<String, dynamic>?> read(String? id, String what) async {
       reads.add(what);
       if (!readsWork) throw const SocketException('Failed host lookup');
-      return {...server[id]!};
+      final row = {...server[id]!};
+      await hold?.future;
+      return row;
     }
 
     db = AppDatabase.connect(NativeDatabase.memory());
@@ -314,6 +324,138 @@ void main() {
     expect(sent, isEmpty);
     expect(find.textContaining('Not saved: this is not the shop open now.'), findsOneWidget);
     expect(server['B']!['name'], 'Shop B');
+    await stop(t);
+  });
+
+  // A save whose answer takes [seconds], sent now and taken by the server at once.
+  void slow(int seconds, {Map<String, dynamic> Function(Map<String, dynamic> row)? cut}) {
+    answer = (id, columns) async {
+      final row = (await take(id, columns))!;
+      await Future<void>.delayed(Duration(seconds: seconds));
+      return cut == null ? row : cut(row);
+    };
+  }
+
+  Future<List<Object?>> modes() async => [
+        app.read(businessProfileProvider).valueOrNull?.taxMode,
+        app.read(tenantProfileProvider).valueOrNull?['tax_mode'],
+        (await OfflineContextCache.loadBusinessProfile('A'))?['tax_mode'],
+      ];
+
+  for (final (name, landed) in [('has landed', true), ('is still running', false)]) {
+    testWidgets('the GST mode changed on the web while a slow save was out, and a newer read $name: the older answer does not undo it', (t) async {
+      await start(t);
+      slow(3);
+      await save(t);
+      server['A']!['tax_mode'] = 'INCLUSIVE';
+      if (landed) {
+        unawaited(refreshProfiles(app));
+        await settle(t);
+        expect(await modes(), everyElement('INCLUSIVE'));
+        expect(app.read(businessProfileProvider).valueOrNull?.name, 'New name');
+        reads.clear();
+        await t.pump(const Duration(seconds: 2));
+      } else {
+        await t.pump(const Duration(milliseconds: 2900));
+        hold = Completer<void>();
+        unawaited(refreshProfiles(app));
+        await t.pump(const Duration(milliseconds: 50));
+        final held = hold!;
+        hold = null;
+        reads.clear();
+        await t.pump(const Duration(milliseconds: 100));
+        await settle(t);
+        held.complete();
+      }
+      await settle(t);
+      expect(find.text(done), findsOneWidget);
+      expect(await modes(), everyElement('INCLUSIVE'));
+      expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'New name');
+      expect(reads, ['whole']); // one read settles it
+      await stop(t);
+    });
+  }
+
+  testWidgets('only New sale was read again meanwhile: the older answer does not undo that either', (t) async {
+    await start(t);
+    slow(3);
+    await save(t);
+    server['A']!['tax_mode'] = 'INCLUSIVE';
+    app.invalidate(tenantProfileProvider);
+    await settle(t);
+    expect(app.read(tenantProfileProvider).valueOrNull?['tax_mode'], 'INCLUSIVE');
+    reads.clear();
+    await t.pump(const Duration(seconds: 2));
+    await settle(t);
+    expect(await modes(), everyElement('INCLUSIVE'));
+    expect(reads, ['whole']);
+    await stop(t);
+  });
+
+  test('a copy asked for again while a row is handed out is read, not given that row twice', () async {
+    final memory = ProfileMemory();
+    await memory.handOut('A', {'name': 'x'}, 1, () async {
+      expect(memory.takeGiven('B', ProfileCopy.sale), isNull);
+      expect(memory.takeGiven('A', ProfileCopy.sale)?.row, {'name': 'x'});
+      expect(memory.takeGiven('A', ProfileCopy.sale), isNull);
+      expect(memory.takeGiven('A', ProfileCopy.settings)?.startedAt, 1);
+    });
+    expect(memory.takeGiven('A', ProfileCopy.settings), isNull);
+  });
+
+  testWidgets('a newer read landed and the settling read fails: the newer GST mode and the saved name both stay', (t) async {
+    await start(t);
+    answer = (id, columns) async {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      return take(id, columns); // the newer read still had the old name
+    };
+    await save(t);
+    server['A']!['tax_mode'] = 'INCLUSIVE';
+    unawaited(refreshProfiles(app));
+    await settle(t);
+    expect(app.read(businessProfileProvider).valueOrNull?.name, 'Shop A');
+    readsWork = false;
+    await t.pump(const Duration(seconds: 2));
+    await settle(t);
+    expect(await modes(), everyElement('INCLUSIVE'));
+    expect(app.read(businessProfileProvider).valueOrNull?.name, 'New name');
+    expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'New name');
+    await stop(t);
+  });
+
+  testWidgets('the row that came back lacks columns: nothing this phone has is blanked', (t) async {
+    await start(t);
+    slow(0, cut: (row) => {'tenant_id': 'A', 'name': row['name']});
+    await save(t);
+    await settle(t);
+    expect(find.text(done), findsOneWidget);
+    expect(await modes(), everyElement('NONE'));
+    final settings = app.read(businessProfileProvider).valueOrNull!;
+    expect((settings.name, settings.phone, settings.address), ('New name', '222', 'Old Street'));
+    for (final copy in [app.read(tenantProfileProvider).valueOrNull!, (await OfflineContextCache.loadBusinessProfile('A'))!]) {
+      expect({for (final k in wanted.keys) k: copy[k]}, wanted);
+      expect(copy['name'], 'New name');
+      expect(copy['phone'], '222');
+    }
+    expect((await OfflineContextCache.loadBusinessProfile('A'))!.keys, isNot(contains('_registration_pending')));
+    expect(reads, isEmpty);
+    await stop(t);
+  });
+
+  testWidgets('another shop opened while the save is out: its profile is neither filled nor read again', (t) async {
+    await start(t);
+    slow(3);
+    await save(t);
+    app.read(shop.notifier).state = 'B';
+    await settle(t);
+    reads.clear();
+    await t.pump(const Duration(seconds: 2));
+    await settle(t);
+    expect(find.text(done), findsOneWidget);
+    expect(reads, isEmpty);
+    expect(app.read(businessProfileProvider).valueOrNull?.name, 'Shop B');
+    expect(app.read(tenantProfileProvider).valueOrNull?['name'], 'Shop B');
+    expect((await OfflineContextCache.loadBusinessProfile('B'))?['name'], 'Shop B');
     await stop(t);
   });
 }

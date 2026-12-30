@@ -82,16 +82,21 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   }
 
   final memory = ref.read(profileMemoryProvider);
-  final given = memory.given(tenantId);
-  final started = given?.startedAt ?? memory.startRead();
   // New sale never waits for the server when this phone has a copy: the read
   // runs behind it, and what the server says takes its place.
   final earlier = ref.state.valueOrNull;
+  Map<String, dynamic>? saved;
   if (earlier == null) {
-    final saved = await OfflineContextCache.loadBusinessProfile(tenantId);
+    saved = await OfflineContextCache.loadBusinessProfile(tenantId);
     if (!current()) return null;
     if (saved != null) handOver({...saved}..remove('gst_registration_type'), ProfileSource.phone);
   }
+  // A row the server sent with a save goes on top of what this phone has. With
+  // no GST mode in either, New sale's row is read.
+  final held = earlier ?? saved;
+  var given = memory.takeGiven(tenantId, ProfileCopy.sale);
+  if (held == null && given?.row.containsKey('tax_mode') == false) given = null;
+  final started = given?.startedAt ?? memory.startRead(tenantId);
   // With no copy a slow read is not left unsaid.
   final slow = Timer(const Duration(seconds: 3), () {
     if (current() && ref.state.valueOrNull == null) memory.noProfile(tenantId);
@@ -101,7 +106,10 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
     final read = given == null
         ? await ref.read(saleProfileReaderProvider)(tenantId)
         // Only what New sale keeps: this copy is saved on the phone.
-        : {for (final c in _saleColumns.split(', ')) c: given.row[c]};
+        : {
+            for (final c in _saleColumns.split(', '))
+              if (given.row.containsKey(c)) c: given.row[c] else if (held?.containsKey(c) ?? false) c: held![c],
+          };
     slow.cancel();
     if (!current()) return null;
     final row = read == null ? null : memory.withConfirmed(tenantId, read, started);
@@ -114,15 +122,22 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
           'gst_registration_type': earlier['gst_registration_type'],
       }, ProfileSource.server);
     }
-    memory.readOk(tenantId, ProfileCopy.sale, started);
+    // A row without the GST mode says nothing about it.
+    if (given?.row.containsKey('tax_mode') ?? true) memory.readOk(tenantId, ProfileCopy.sale, started);
     if (row == null) {
       // The server has no profile for this shop: New sale has no mode either.
       memory.noProfile(tenantId);
       return null;
     }
-    final type = given == null
-        ? await ref.read(registrationTypeReaderProvider)(tenantId)
-        : {'gst_registration_type': ?given.row['gst_registration_type']};
+    const typeColumn = 'gst_registration_type';
+    final Map<String, dynamic> type;
+    if (given != null && given.row.containsKey(typeColumn)) {
+      type = {typeColumn: ?given.row[typeColumn]};
+    } else if (given != null && earlier?[typeColumn] != null) {
+      type = {typeColumn: earlier![typeColumn]};
+    } else {
+      type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    }
     if (!current()) return null;
     // Again: a save may have been confirmed during that wait.
     final whole = memory.withConfirmed(tenantId, {...row, ...type}, started);
