@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { validateItemPricing, stockFieldsFor, editFieldsFor, isServiceForm, defaultProductType } from '../../../lib/itemForm';
 import { CheckCircle2, Images, Upload, X, Loader2, Wand2, ChevronLeft } from 'lucide-react';
 import { genInternalBarcode } from '../../../lib/labelPrint';
+import ConfirmDialog from '../../../components/payroll/ConfirmDialog';
+import { pageCovered } from '../../../hooks/useCoversPage';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
@@ -14,6 +16,9 @@ import { uploadProductImage, listTenantProductImages } from '../../../lib/supaba
 import { shrinkImageFile } from '../../../lib/imageShrink';
 import { useTenant } from '../../../context/TenantContext';
 import { PACK_KEYS, fieldsFor, cleanAttributes, validateAttributes } from '../../../lib/sectorFields';
+import { LookStatus, LookCard, FilledTag, Suggestion } from './BarcodeFill';
+import { useBarcodeFill } from '../../../hooks/useBarcodeFill';
+import { lookupIsLive, stillOurs } from '../../../lib/catalogLookup';
 import { marginOnPrice, packSizeForMargin } from '../../../lib/margin';
 
 const DEFAULT_CATEGORIES = [
@@ -34,7 +39,7 @@ const DEFAULT_CATEGORIES = [
  * apply. A refused save shows the server's words; a save that timed out or
  * lost its connection says it could not be confirmed, never "Not saved".
  */
-const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategories, tenantId, existingBarcodes, onReread }) => {
+const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategories, tenantId, existingBarcodes, onReread, onSeeBarcode }) => {
   const { businessType, isModuleOn } = useTenant();
   const isResto = businessType === 'RESTAURANT';
 
@@ -95,11 +100,22 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   // form hides and the fields the save demands can never disagree again.
   const isService = isServiceForm({ businessType, product_type: formData.product_type });
 
+  // Barcode fill: Add Product only, and never for a service.
+  const set = (patch) => setFormData(f => ({ ...f, ...patch }));
+  const lookup = !!isOpen && !editingProduct && !isService;
+  const fill = useBarcodeFill({
+    enabled: lookup, form: formData, set, existingBarcodes,
+    categories: productCategories.map(pc => pc.name),
+  });
+  const { look } = fill;
+
   const [imageFile, setImageFile]     = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
   const [uploading, setUploading]     = useState(false);
   const [saveError, setSaveError]     = useState(null);   // a check on the form, in words
   const [writeError, setWriteError]   = useState(null);   // what the save itself hit
+  const [leaving, setLeaving]         = useState(false);  // "See it" would drop what was typed
+  const blankRef = useRef(null);
   const formRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -143,7 +159,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       });
       setImagePreview(editingProduct.image || null);
     } else {
-      setFormData({
+      const blank = {
         name: '', sku: '', category: '', unit: UNITS[0],
         costPrice: '', sellingPrice: '', wholesale_price: '', distributor_price: '', price_inclusive: false, tax_status: 'TAXABLE', stock: '', taxRate: 0, cess_rate: 0, hsn_code: '', taxSlab: 'Exempt', tags: '', image: '',
         lowStockThreshold: 10, min_margin: 0, barcode: '',
@@ -155,7 +171,9 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         duration_min: '',
         track_serial: false,
         attributes: {},
-      });
+      };
+      blankRef.current = blank;
+      setFormData(blank);
       setImagePreview(null);
     }
     setImageFile(null);
@@ -214,6 +232,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         return;
       }
 
+      fill.hold();
       let imageUrl = formData.image || '';
       if (imageFile) {
         // Stored as a small thumbnail, never the camera original.
@@ -286,9 +305,15 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       // so WriteFailure says it could not be confirmed and offers a re-read.
       setWriteError(err || new Error('Unexpected error — please try again'));
     } finally {
+      fill.release();
       setUploading(false);
     }
   };
+
+  // "See it": the form closes, so ask first when more than the barcode is in it.
+  const typed = () => !!imageFile || Object.entries(blankRef.current || {})
+    .some(([k, v]) => k !== 'barcode' && formData[k] !== v);
+  const seeIt = () => { if (typed()) setLeaving(true); else onSeeBarcode(formData.barcode); };
 
   // ── Modifier-group editor helpers (restaurant) ───────────────
   const mgroups = formData.modifier_groups || [];
@@ -306,6 +331,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
+      if (pageCovered()) return;   // a dialog is over the form
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         formRef.current?.requestSubmit?.();
@@ -331,11 +357,14 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   const taxStatus = formData.tax_status || 'TAXABLE';
   const slabIdx = TAX_SLABS_WITH_CESS.findIndex(
     sl => sl.value === Number(formData.taxRate) && sl.cess === Number(formData.cess_rate || 0));
-  const set = (patch) => setFormData(f => ({ ...f, ...patch }));
   const jump = (id) => document.getElementById(`item-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   return (
     <div className="flex flex-col pb-16">
+      <ConfirmDialog open={leaving} onClose={() => setLeaving(false)} tone="warn"
+        title="Leave this product?" text="What you typed here is not saved and will be lost."
+        cancelLabel="Keep typing" focusCancel confirmLabel="See the other product"
+        onConfirm={() => onSeeBarcode(formData.barcode)} />
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5">
         <button type="button" onClick={onClose}
           className="m-press inline-flex items-center gap-1.5 font-tight text-[13px] font-semibold text-body hover:text-ink">
@@ -350,10 +379,35 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
           {/* 1 · Details */}
           <Sec id="f1" n={1} title="Details" hint="Name, codes and type">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <Label htmlFor="it-barcode">Barcode, EAN-13, UPC or your own</Label>
+                <div className="flex gap-1.5">
+                  {/* On Add the cursor waits here, so a scan goes straight in. */}
+                  <Input id="it-barcode" type="text" placeholder="Scan or type barcode…" className="flex-1" autoFocus={lookup}
+                    value={formData.barcode || ''} {...fill.inputProps} />
+                  {/* genInternalBarcode retries against the codes already in
+                      use: a duplicate barcode at the counter rings up the
+                      wrong item, which is the one failure a barcode exists to
+                      prevent. */}
+                  <AssignBtn title="Auto-generate an EAN-13 barcode"
+                    onClick={() => fill.assign(genInternalBarcode(existingBarcodes || new Set()))} />
+                </div>
+                <Hint>
+                  {!lookup || !lookupIsLive() ? 'Scan or type. Assign never repeats a code already in use'
+                    : formData.barcode ? 'Assign makes your own code. It is not looked up'
+                      : 'Scan or type first. The name and category fill if we find them'}
+                </Hint>
+              </div>
+              <LookStatus kind={look.kind} onSee={onSeeBarcode && seeIt} />
+              <LookCard look={look} onUndo={fill.undo} />
               <div className="md:col-span-2">
-                <Label htmlFor="it-name">Name</Label>
+                <div className="flex items-center justify-between"><Label htmlFor="it-name">Name</Label>{stillOurs(look.filled, formData, 'name') && <FilledTag />}</div>
                 <Input cased id="it-name" required type="text" placeholder="Product name"
                   value={formData.name} onChange={e => set({ name: e.target.value })} />
+                {look.answer && formData.name !== look.answer.name && (
+                  <Suggestion lead={formData.name.trim() ? 'You typed this, so we kept it. We found:' : 'We found:'}
+                    value={look.answer.name} onUse={() => fill.use('name', look.answer.name)} />
+                )}
               </div>
               <div>
                 <Label htmlFor="it-sku">SKU</Label>
@@ -369,32 +423,24 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
                 </div>
               </div>
               <div>
-                <Label htmlFor="it-cat">Category</Label>
+                <div className="flex items-center justify-between"><Label htmlFor="it-cat">Category</Label>{stillOurs(look.filled, formData, 'category') && <FilledTag />}</div>
                 <Input cased id="it-cat" list="category-suggestions" placeholder="Type or select category…"
                   value={formData.category} onChange={e => set({ category: e.target.value })} />
                 <datalist id="category-suggestions">
                   {(productCategories.length > 0 ? productCategories.map(pc => pc.name) : DEFAULT_CATEGORIES)
                     .map(name => <option key={name} value={name} />)}
                 </datalist>
+                {look.answer?.category && !formData.category.trim() && (
+                  <Suggestion lead="We found:" value={look.answer.category} onUse={() => fill.use('category', look.answer.category)} />
+                )}
                 <Hint>Type a new one or pick from your categories</Hint>
               </div>
               <div>
-                <Label htmlFor="it-barcode">Barcode, EAN-13, UPC or your own</Label>
-                <div className="flex gap-1.5">
-                  <Input id="it-barcode" type="text" placeholder="Scan or type barcode…" className="flex-1"
-                    value={formData.barcode || ''} onChange={e => set({ barcode: e.target.value })} />
-                  {/* genInternalBarcode retries against the codes already in
-                      use: a duplicate barcode at the counter rings up the
-                      wrong item, which is the one failure a barcode exists to
-                      prevent. */}
-                  <AssignBtn title="Auto-generate an EAN-13 barcode"
-                    onClick={() => set({ barcode: genInternalBarcode(existingBarcodes || new Set()) })} />
-                </div>
-                <Hint>Scan or type. Assign never repeats a code already in use</Hint>
-              </div>
-              <div>
                 <Label htmlFor="it-type">Product type</Label>
-                <Select id="it-type" value={formData.product_type || 'STANDARD'} onChange={e => set({ product_type: e.target.value })}>
+                <Select id="it-type" value={formData.product_type || 'STANDARD'} onChange={e => {
+                  const product_type = e.target.value;
+                  set({ ...(lookup && isServiceForm({ businessType, product_type }) ? fill.takeBack() : {}), product_type });
+                }}>
                   <option value="STANDARD">Standard, bought and sold</option>
                   <option value="SERVICE">Service, labour or repair (no stock)</option>
                   <option value="RAW">Raw material, used up and not sold</option>

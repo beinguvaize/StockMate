@@ -40,6 +40,13 @@ enum _Sort { top, nameAz, nameZa, stockLow, stockHigh, priceLow, priceHigh }
 
 const _kPictureView = 'inventory.pictureView';
 
+/// The product's own sheet, over whatever screen asks for it.
+Future<void> showProductSheet(BuildContext context, Product product) =>
+    showBlSheet(
+      context: context,
+      builder: (_) => _ProductDetailSheet(product: product),
+    );
+
 class _InventoryScreenState extends ConsumerState<InventoryScreen> {
   final _searchController = TextEditingController();
   int _filterIndex = 0; // 0=All, 1=Low Stock, 2=Out of Stock
@@ -86,10 +93,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
   }
 
   void _showProductSheet(BuildContext context, Product product) {
-    showBlSheet(
-      context: context,
-      builder: (_) => _ProductDetailSheet(product: product),
-    ).then((_) {
+    showProductSheet(context, product).then((_) {
       ref.invalidate(productsProvider);
     });
   }

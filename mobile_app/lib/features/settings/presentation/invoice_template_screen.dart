@@ -1,26 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 
 const _grey = Color(0xFF7A8088);
 
-/// One switch on the template: the column it saves to and what it is called.
-typedef _Toggle = ({String column, String label, bool Function(BusinessProfile) read});
+/// One switch on the template: its key in bill_settings and what it is called.
+typedef _Toggle = ({String key, String label});
 
 final _toggles = <_Toggle>[
-  (column: 'show_gstin', label: 'Business GSTIN', read: (p) => p.showGstin ?? true),
-  (column: 'show_customer_gstin', label: 'Customer GSTIN', read: (p) => p.showCustomerGstin ?? true),
-  (column: 'show_tax_breakdown', label: 'Tax breakdown', read: (p) => p.showTaxBreakdown ?? true),
-  (column: 'show_address', label: 'Address', read: (p) => p.showAddress ?? true),
-  (column: 'show_phone', label: 'Phone', read: (p) => p.showPhone ?? true),
-  (column: 'show_customer_name', label: 'Customer name', read: (p) => p.showCustomerName ?? true),
-  (column: 'show_upi', label: 'UPI QR', read: (p) => p.showUpi ?? true),
-  (column: 'show_discount', label: 'Discount line', read: (p) => p.showDiscount ?? true),
+  (key: 'show_gstin', label: 'Business GSTIN'),
+  (key: 'show_customer_gstin', label: 'Customer GSTIN'),
+  (key: 'show_tax_breakdown', label: 'Tax breakdown'),
+  (key: 'show_address', label: 'Address'),
+  (key: 'show_phone', label: 'Phone'),
+  (key: 'show_customer_name', label: 'Customer name'),
+  (key: 'show_upi', label: 'UPI QR'),
+  (key: 'show_discount', label: 'Discount line'),
 ];
 
 const _modes = ['INCLUSIVE', 'EXCLUSIVE', 'NONE'];
@@ -29,7 +34,9 @@ const _modeLabels = ['GST included', 'GST added', 'No GST'];
 /// "Invoice Template" (canvas): a sample bill that changes as the switches
 /// below it are flipped, and how prices carry GST.
 class InvoiceTemplateScreen extends ConsumerStatefulWidget {
-  const InvoiceTemplateScreen({super.key});
+  /// Where the switches save; the server unless a test says otherwise.
+  final BillSettingsStore? store;
+  const InvoiceTemplateScreen({super.key, this.store});
 
   @override
   ConsumerState<InvoiceTemplateScreen> createState() =>
@@ -38,18 +45,27 @@ class InvoiceTemplateScreen extends ConsumerStatefulWidget {
 
 class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
   // What the owner just tapped, shown at once while the save is on its way.
-  // Cleared for a column when its save fails, so the screen falls back to
+  // Cleared for a setting when its save fails, so the screen falls back to
   // what the server holds.
   final Map<String, dynamic> _local = {};
+  late final _store = widget.store ?? BillSettingsStore.server();
 
   Future<void> _set(String column, dynamic value) async {
     final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
     if (tenantId == null) return;
     setState(() => _local[column] = value);
     try {
-      await supabase
-          .from('business_profile')
-          .update({column: value}).eq('tenant_id', tenantId);
+      if (column == 'tax_mode') {
+        await supabase
+            .from('business_profile')
+            .update({column: value}).eq('tenant_id', tenantId);
+      } else {
+        // The switches live in bill_settings, where the web and the slip
+        // read them.
+        await _store.setKey(tenantId, column, value);
+        // The copy the offline slip prints from.
+        ref.invalidate(tenantProfileProvider);
+      }
       ref.invalidate(businessProfileProvider);
     } catch (e) {
       debugPrint('[settings] template save failed: $e');
@@ -58,7 +74,13 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
       setState(() => _local.remove(column));
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
-            'May not have saved. Check the switch before trying again. ($e)'),
+            // The store's own words say what happened; anything else may have
+            // reached the server before it failed.
+            switch (e) {
+              StateError(:final message) => message,
+              TimeoutException(:final message?) => message,
+              _ => 'May not have saved. Check the switch before trying again. ($e)',
+            }),
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 8),
       ));
@@ -217,21 +239,28 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                   : Builder(builder: (context) {
                       bool on(String column) =>
                           (_local[column] as bool?) ??
-                          _toggles
-                              .firstWhere((t) => t.column == column)
-                              .read(p);
+                          p.billSettings.on(column);
                       final saved =
                           (p.taxMode ?? 'EXCLUSIVE').toUpperCase();
                       final mode = (_local['tax_mode'] as String?) ??
                           (_modes.contains(saved) ? saved : 'EXCLUSIVE');
+                      // The server lets only the owner change the shop profile.
+                      final canEdit = hasRole('OWNER',
+                          ref.watch(tenantContextProvider).valueOrNull?.userProfile.roles ?? const []);
                       final count =
-                          _toggles.where((t) => on(t.column)).length;
+                          _toggles.where((t) => on(t.key)).length;
                       return ListView(
                         padding: const EdgeInsets.only(bottom: 24),
                         children: [
                           _preview(p, on, mode),
                           BlGroupHeader('Show on the bill',
                               trailing: '$count of ${_toggles.length} on'),
+                          if (!canEdit)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                              child: Text('Only the owner can change these.',
+                                  style: Bl.inter(12.5, c: _grey, h: 1.45)),
+                            ),
                           Container(
                             margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                             padding:
@@ -259,11 +288,15 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                                               style: Bl.tight(14.5,
                                                   w: FontWeight.w600)),
                                         ),
-                                        BlToggle(
-                                          value: on(_toggles[i].column),
-                                          label: _toggles[i].label,
-                                          onChanged: (v) =>
-                                              _set(_toggles[i].column, v),
+                                        Opacity(
+                                          opacity: canEdit ? 1 : 0.45,
+                                          child: BlToggle(
+                                            value: on(_toggles[i].key),
+                                            label: _toggles[i].label,
+                                            onChanged: canEdit
+                                                ? (v) => _set(_toggles[i].key, v)
+                                                : null,
+                                          ),
                                         ),
                                       ],
                                     ),
