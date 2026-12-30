@@ -8,7 +8,7 @@
 use crate::autobackup::Plan;
 use crate::backup::BackupFail;
 use crate::backups::BackupView;
-use crate::qty::{accepts_typing, grown, has_word, quantity, weight_prefix};
+use crate::qty::{accepts_typing, grown, has_point, has_word, quantity, weight_prefix};
 use crate::units::Unit;
 use crate::bill::{format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
 use crate::clock::{Clock, Stamp};
@@ -298,10 +298,43 @@ pub enum Msg {
     NearOnly = 113,
     /// A weight for a line that is on the bill in the unit that the item had before.
     UnitChanged = 114,
+    /// What stands in a quantity box is no quantity: "2x5", "1 dozen".
+    NotQty = 115,
     /// One refused entry goes to the server again.
     RetryOne = 91,
     /// The server has taken this PC out of the shop. arg = entries that it does not have.
     TakenOut = 96,
+}
+
+/// Why `text` is no quantity of an item, `loose` or whole. The same in every quantity box.
+fn no_quantity(text: &str, loose: bool) -> QtyEditMsg {
+    if text.contains('0') && text.chars().all(|c| c == '0' || c == '.') {
+        QtyEditMsg::Zero
+    } else if !loose && parse_qty(text, true).is_some() {
+        QtyEditMsg::WholeOnly
+    } else {
+        QtyEditMsg::Bad
+    }
+}
+
+/// `no_quantity` as a sentence, for a box that has no room beside it.
+fn no_quantity_msg(text: &str, loose: bool) -> Msg {
+    match no_quantity(text, loose) {
+        QtyEditMsg::Zero => Msg::QtyMin,
+        QtyEditMsg::WholeOnly => Msg::WholeOnly,
+        _ => Msg::NotQty,
+    }
+}
+
+/// What the line says while a quantity is being typed.
+fn typing_note(text: &str, loose: bool) -> QtyEditMsg {
+    if !accepts_typing(text) {
+        QtyEditMsg::Bad
+    } else if !loose && has_point(text) {
+        QtyEditMsg::WholeOnly
+    } else {
+        QtyEditMsg::None
+    }
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -2092,15 +2125,7 @@ impl Till {
                 true
             }
             Err(_) => {
-                let zero = !e.text.is_empty() && e.text.chars().all(|c| c == '0' || c == '.') && e.text.chars().any(|c| c == '0');
-                e.msg = if zero {
-                    QtyEditMsg::Zero
-                } else if !l.loose && parse_qty(&e.text, true).is_some() {
-                    QtyEditMsg::WholeOnly
-                } else {
-                    QtyEditMsg::Bad
-                };
-                e.fresh = false;
+                (e.msg, e.fresh) = (no_quantity(&e.text, l.loose), false);
                 false
             }
         }
@@ -2151,7 +2176,7 @@ impl Till {
                         e.text.pop();
                     }
                     e.fresh = false;
-                    e.msg = if !accepts_typing(&e.text, true) { QtyEditMsg::Bad } else if !loose && e.text.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                    e.msg = typing_note(&e.text, loose);
                 }
             }
             Key::Char(ref c) if !m.ctrl && !m.alt => {
@@ -2161,7 +2186,7 @@ impl Till {
                     // A packet item's decimal point is typed and SHOWN refused (never a
                     // silently dropped key: "2.5" must not become 25); Enter keeps the edit.
                     if let Some(next) = grown(&base, c) {
-                        e.msg = if !accepts_typing(&next, true) { QtyEditMsg::Bad } else if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                        e.msg = typing_note(&next, loose);
                         e.text = next;
                         e.fresh = false;
                     }
@@ -2216,13 +2241,10 @@ impl Till {
             }
             Key::Enter => {
                 let (qty, rate) = self.q_values();
-                if let Err(Some(why)) = self.typed_qty(&self.q_qty, self.cart_cur) {
-                    let name = self.bill.lines[self.cart_cur].name.clone();
+                if let Err(why) = self.typed_qty(&self.q_qty, self.cart_cur) {
+                    let l = &self.bill.lines[self.cart_cur];
+                    let (why, name) = (why.unwrap_or(no_quantity_msg(&self.q_qty, l.loose)), l.name.clone());
                     self.set_msg(why, &name);
-                    return;
-                }
-                if qty <= 0 {
-                    self.set_msg(Msg::QtyMin, "");
                     return;
                 }
                 if self.cur.parse(&self.q_rate).is_none() || rate <= 0 {
@@ -3568,7 +3590,7 @@ impl Till {
         for (i, l) in b.bill.lines.iter().enumerate().filter(|(i, _)| !self.r_qty[*i].is_empty()) {
             if let Err(why) = self.r_typed(&b, i) {
                 self.r_cur = i;
-                self.set_msg(why.unwrap_or(Msg::QtyMin), &l.name);
+                self.set_msg(why.unwrap_or(no_quantity_msg(&self.r_qty[i], l.loose)), &l.name);
                 return;
             }
         }

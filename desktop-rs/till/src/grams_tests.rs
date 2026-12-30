@@ -183,12 +183,13 @@ fn a_weight_in_the_quantity_box_and_in_f4() {
             assert_eq!((lines(&d)[0].1, open(), why()), (750, true, want.to_string()), "{q} f4={f4}");
             d.key(SK::Escape);
         }
-        // half a word is no quantity, and a letter that starts none is not typed
+        // half a word is no quantity, and neither is a letter that starts none
         type_in("100k");
         assert_eq!((lines(&d)[0].1, open()), (750, true));
         d.key(SK::Escape);
         type_in("2x");
-        assert_eq!((lines(&d)[0].1, open()), (2_000, false));
+        assert_eq!((lines(&d)[0].1, open()), (750, true));
+        d.key(SK::Escape);
         d.key(SK::Delete);
         d.add("sugar 1");
         type_in("500g");
@@ -239,7 +240,7 @@ fn the_screen_shows_the_weight_below_one() {
     let want = [("0.2", "200 g"), ("1.5", ""), ("2", ""), ("0.2", "200 ml"), ("0.5", ""), ("0.5", ""), ("1", "")];
     assert_eq!(small, want.map(|(a, b)| (a.to_string(), b.to_string())));
     // the hint under the list says what Enter adds
-    for (typed, adds) in [("onion", ""), ("3*onion", ""), ("100g*onion", "100 g"), ("250 GM*onion", "250 g"), ("1.50kg*onion", "1.5 kg"), ("200ML*coconut", "200 ml"), ("1l*coconut", "1 l")] {
+    for (typed, adds) in [("onion", ""), ("3*onion", ""), ("100g*onion", "100 g"), ("250 GM*onion", "250 g"), ("250gms*onion", "250 g"), ("2 LTRS*coconut", "2 l"), ("1.50kg*onion", "1.5 kg"), ("200ML*coconut", "200 ml"), ("1l*coconut", "1 l")] {
         d.typ(typed);
         assert_eq!(d.s().get_drop_adds(), adds, "{typed}");
         d.key(SK::Escape);
@@ -285,7 +286,12 @@ fn typed_in(d: &Driver, f4: bool, q: &str) -> (i64, bool, String) {
     let said = match &t.toast {
         Some(Toast::Msg(m, a)) if !f4 => words(d, *m, a),
         _ if f4 && t.msg.0 != Msg::None => words(d, t.msg.0, &t.msg.1),
-        _ => String::new(),
+        // the red words on the line itself
+        _ => match t.qty_edit.as_ref().map(|e| e.msg) {
+            Some(QtyEditMsg::Bad) => NOT_ONE.into(),
+            Some(QtyEditMsg::WholeOnly) => "Whole numbers only".into(),
+            _ => String::new(),
+        },
     };
     let got = (t.bill.lines[0].qty, t.qty_edit.is_some() || t.dialog == Dialog::Qty, said);
     drop(t);
@@ -322,6 +328,135 @@ fn a_quantity_box_reads_nothing_else_into_what_was_typed() {
             assert_eq!(typed_in(&d, f4, q), (qty, false, String::new()), "{q} f4={f4}");
         }
         assert_eq!(typed_in(&d, f4, "100g"), (3_000, true, "The till has no weight unit for Curtain cloth. Type a number, like 0.5.".into()), "f4={f4}");
+    }
+}
+
+const NOT_ONE: &str = "Not a quantity";
+
+/// (item, typed, the quantity in thousandths or why there is none). What stands after the number is a word that
+/// the item can have, or the whole is refused: "50cm" was 50 metres, "2x5" was 25, "1O0" was 10.
+const TYPED: [(&str, &[(&str, Result<i64, &str>)]); 4] = [
+    (
+        "curtain",
+        &[
+            ("50cm", Ok(500)),
+            ("150 cm", Ok(1_500)),
+            ("0.5 CM", Ok(5)),
+            ("5mm", Ok(5)),
+            ("2.5 mtrs", Ok(2_500)),
+            ("3 metres", Ok(3_000)),
+            ("1 meter", Ok(1_000)),
+            ("1.5m", Ok(1_500)),
+            ("0.05cm", Err(NOT_ONE)),
+            ("0.5mm", Err(NOT_ONE)),
+            ("50c", Err(NOT_ONE)),
+            ("50 inch", Err(NOT_ONE)),
+            ("5 pcs", Err(NOT_ONE)),
+            ("5 nos", Err(NOT_ONE)),
+            ("2x5", Err(NOT_ONE)),
+        ],
+    ),
+    (
+        "onion loose",
+        &[
+            ("5 kgs", Ok(5_000)),
+            ("2 kilo", Ok(2_000)),
+            ("2.5 KILOS", Ok(2_500)),
+            ("250gms", Ok(250)),
+            ("250 grams", Ok(250)),
+            ("123456.789 kilos", Ok(123_456_789)),
+            // there are no pieces of what is weighed
+            ("5 pcs", Err(NOT_ONE)),
+            ("5 nos", Err(NOT_ONE)),
+            ("1pc.", Err(NOT_ONE)),
+            ("4 no", Err(NOT_ONE)),
+            ("50cm", Err(NOT_ONE)),
+            ("1m", Err(NOT_ONE)),
+            ("2x5", Err(NOT_ONE)),
+            ("2*5", Err(NOT_ONE)),
+            ("1O0", Err(NOT_ONE)),
+            ("1 dozen", Err(NOT_ONE)),
+            ("1l00", Err(NOT_ONE)),
+            ("2.5 pcs", Err(NOT_ONE)),
+            ("1 kgx", Err(NOT_ONE)),
+            // the keys after the longest quantity are not taken: what is left of it is none either
+            ("123456.789  kilosx", Err(NOT_ONE)),
+            ("1                       5", Err(NOT_ONE)),
+        ],
+    ),
+    ("coconut oil loose", &[("2 ltr", Ok(2_000)), ("2 ltrs", Ok(2_000)), ("1.5 litres", Ok(1_500)), ("1 LITRE", Ok(1_000)), ("200ml", Ok(200)), ("2 lx", Err(NOT_ONE)), ("5 pcs", Err(NOT_ONE)), ("5 nos", Err(NOT_ONE))]),
+    (
+        "sugar 1",
+        &[
+            ("5 pcs", Ok(5_000)),
+            ("5 PCS.", Ok(5_000)),
+            ("1pc", Ok(1_000)),
+            ("1 pc.", Ok(1_000)),
+            ("3 nos", Ok(3_000)),
+            ("3 Nos.", Ok(3_000)),
+            ("4 no.", Ok(4_000)),
+            ("4no", Ok(4_000)),
+            ("2x5", Err(NOT_ONE)),
+            ("2*5", Err(NOT_ONE)),
+            ("1 dozen", Err(NOT_ONE)),
+            ("1O0", Err(NOT_ONE)),
+            ("50cm", Err(NOT_ONE)),
+            ("150 cm", Err(NOT_ONE)),
+            ("2 pkt", Err(NOT_ONE)),
+            ("5 pcs2", Err(NOT_ONE)),
+            ("0 pcs", Err(NOT_ONE)),
+            ("pcs", Err(NOT_ONE)),
+            ("5 kgs", Err("Sugar 1 kg is sold in whole units.")),
+        ],
+    ),
+];
+
+#[test]
+fn no_letter_is_left_out_of_a_quantity() {
+    let d = billing();
+    for (item, all) in TYPED {
+        d.add(item);
+        for f4 in [false, true] {
+            for (q, want) in all {
+                d.h.till.borrow_mut().bill.lines[0].qty = 7_000;
+                let want = match want {
+                    Ok(qty) => (*qty, false, String::new()),
+                    Err(why) => (7_000, true, why.to_string()),
+                };
+                assert_eq!(typed_in(&d, f4, q), want, "{item} {q:?} f4={f4}");
+            }
+        }
+        d.key(SK::Delete);
+        assert!(lines(&d).is_empty());
+    }
+}
+
+/// The same table in the returns box: what is refused pays nothing back.
+#[test]
+fn no_letter_is_left_out_of_a_returned_quantity() {
+    let d = billing();
+    for (item, all) in TYPED {
+        d.add(&format!("200000*{item}"));
+        d.key(SK::F10);
+        d.key(SK::Return);
+        assert!(lines(&d).is_empty(), "{item}");
+        d.key(SK::F9);
+        d.key(SK::Return);
+        assert_eq!(d.h.till.borrow().dialog, Dialog::Return, "{item}");
+        for (q, want) in all {
+            d.typ(q);
+            let value = d.h.till.borrow().r_values()[0];
+            assert_eq!(value, want.unwrap_or(0), "{item} {q:?}");
+            if let Err(why) = want {
+                d.key(SK::Return);
+                let t = d.h.till.borrow();
+                assert_eq!((t.dialog, words(&d, t.msg.0, &t.msg.1).as_str(), t.r_total()), (Dialog::Return, *why, 0), "{item} {q:?}");
+            }
+            (0..30).for_each(|_| d.key(SK::Backspace));
+        }
+        d.key(SK::Escape);
+        d.key(SK::Escape);
+        d.h.till.borrow_mut().dialog = Dialog::None;
     }
 }
 
@@ -412,9 +547,10 @@ fn a_weight_in_the_returns_box() {
         clear();
     };
     const NONE: &str = "Type a quantity above zero (whole numbers for packed items).";
-    for q in ["1 000g", "1kg500g", "1,5kg", "1234567g", "1k", "0"] {
-        refused(q, NONE);
+    for q in ["1 000g", "1kg500g", "1,5kg", "1234567g", "1k"] {
+        refused(q, NOT_ONE);
     }
+    refused("0", NONE);
     refused("100ml", "Onion loose (kg) is sold by kilo. Type g or kg.");
     refused("0.5g", "The smallest weight is 1 g.");
     d.key(SK::DownArrow);
@@ -424,7 +560,7 @@ fn a_weight_in_the_returns_box() {
     refused("100g", "The till has no weight unit for Curtain cloth. Type a number, like 0.5.");
     d.key(SK::DownArrow);
     refused("500g", "Sugar 1 kg is sold in whole units.");
-    refused("1.5", NONE);
+    refused("1.5", "Sugar 1 kg is sold in whole units.");
     // more than was sold is red, in grams too
     d.key(SK::UpArrow);
     d.key(SK::UpArrow);
