@@ -39,12 +39,31 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const paise = (n) => Math.round(num(n) * 100);
 
 /**
+ * What a bill's total holds beyond its lines, as rows. `charges` are the ones
+ * the caller knows by name (the slip printed right after a sale: delivery,
+ * service charge); a saved sales row keeps neither, so a reprint names the
+ * whole of it by what kind of bill it was.
+ */
+export function chargeRows(rest, { delivery = false, charges = [] } = {}) {
+  const known = (charges || []).filter((c) => paise(c.amount) !== 0);
+  const rows = known.map((c, i) => ({ key: `charge${i}`, label: c.label, amount: paise(c.amount) / 100, sign: '+' }));
+  const leftP = paise(rest) - known.reduce((acc, c) => acc + paise(c.amount), 0);
+  if (leftP !== 0) {
+    const left = leftP / 100;
+    const label = delivery && !known.length ? 'Delivery fee' : Math.abs(left) < 1 ? 'Round Off' : 'Other charges';
+    rows.push({ key: 'other', label, amount: left, sign: '+' });
+  }
+  return rows;
+}
+
+/**
  * @param o.items              [{qty, rate, taxRate}] as the receipt prints them
  * @param o.taxMode            'EXCLUSIVE' | 'INCLUSIVE' | 'NONE'
  * @param o.discount           the sale's bill discount (sales.discount)
  * @param o.gstAfterDiscount   sales.gst_after_discount
  * @param o.grandTotal         the stored bill total (sales.totalAmount)
  * @param o.delivery           the sale was a delivery (its fee is in the total)
+ * @param o.charges            [{label, amount}] the charges in that total, when known
  * @param o.showDiscount       bill setting: print the Discount row
  * @param o.showTaxBreakdown   bill setting: print CGST / SGST
  * @param o.interstate         an other-state bill (A4 invoices): one IGST row
@@ -58,7 +77,7 @@ const paise = (n) => Math.round(num(n) * 100);
  */
 export function receiptDiscountRows({
   items, taxMode = 'EXCLUSIVE', discount = 0, gstAfterDiscount = false, grandTotal = 0,
-  delivery = false, showDiscount = true, showTaxBreakdown = true, interstate = false,
+  delivery = false, charges = [], showDiscount = true, showTaxBreakdown = true, interstate = false,
 }) {
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   const lines = Array.isArray(items) ? items : [];
@@ -128,12 +147,7 @@ export function receiptDiscountRows({
 
   // Whatever the stored total holds that the rows do not.
   const sumP = rows.reduce((acc, r) => acc + (r.sign === '+' ? paise(r.amount) : r.sign === '-' ? -paise(r.amount) : 0), 0);
-  const restP = paise(grandTotal) - sumP;
-  if (restP !== 0) {
-    const rest = restP / 100;
-    const label = delivery ? 'Delivery fee' : Math.abs(rest) < 1 ? 'Round Off' : 'Other charges';
-    rows.push({ key: 'other', label, amount: rest, sign: '+' });
-  }
+  rows.push(...chargeRows((paise(grandTotal) - sumP) / 100, { delivery, charges }));
   return {
     rows, discount: d, gst,
     cgst: interstate ? 0 : cgst, sgst: interstate ? 0 : sgst, igst: interstate ? gst : 0,

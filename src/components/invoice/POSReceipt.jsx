@@ -7,7 +7,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
-import { receiptDiscountRows } from './receiptTotals';
+import { receiptDiscountRows, chargeRows } from './receiptTotals';
 import { invoiceBillDiscount } from '../../lib/invoiceBillDiscount';
 import { roundPaisa } from '../../lib/orderDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
@@ -17,6 +17,20 @@ import { resolveBillSettings, billLabel } from '../../lib/billSettings';
 const LINE  = '--------------------------------';
 const DLINE = '================================';
 
+/**
+ * How a line sold by the packet prints: the packets and the packet price the
+ * customer bought, not the base units it is stored in. Only when the packet
+ * figures are whole and come to the same money as the line; else null.
+ */
+const packView = (i) => {
+  const unit = String(i.sellUnitName || '').trim();
+  const qty = Number(i.sellQty);
+  const rate = Number(i.sellUnitPrice);
+  if (!unit || !(qty > 0) || !(rate > 0)) return null;
+  const line = parseFloat(i.qty || i.quantity || 1) * parseFloat(i.rate || i.price || 0);
+  return Math.abs(qty * rate - line) < 0.05 ? { unit, qty, rate } : null;
+};
+
 // tendered: optional transient value (number) — when set + > grand total,
 // receipt renders "Tendered / Change" rows. Lost after print since cash
 // tendered isn't stored on the sale row.
@@ -24,7 +38,13 @@ const DLINE = '================================';
 // print a saved sale (SalePrintDispatcher, /embed/receipt). Only the Rust core
 // shadow reads it (lib/rustcore, off unless the demo shop and the browser
 // flag); nothing on the receipt comes from it.
-const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false, shadowSale = null }) => {
+// slip: set only by the slip printed right after a sale (CashBillPrint), built
+// by slipReceipt() from the bill as it was saved: { title, notice, pay, items,
+// qty, named, charges }. That slip keeps its own title and its "Not a tax
+// invoice" line, never prints the customer's account (their balance is not
+// known at that moment), and leaves the shop's terms to the reprint: every shop
+// row starts with a standard terms text, and this slip has never carried one. A reprint (no slip) prints as always.
+const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false, shadowSale = null, slip = null, currencySymbol = '₹' }) => {
   useDialogClose(onClose, { enabled: !bare }); // bare renders inline, not as an overlay
   const biz = businessProfile || {};
   const cli = client || { name: invoice?.client_name || 'Walk-in' };
@@ -83,6 +103,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
     rate:    parseFloat(i.rate || i.price || 0),
     taxRate: parseFloat(i.taxRate ?? 0),
     imeis:   Array.isArray(i.imeis) ? i.imeis.filter(Boolean) : [],
+    pack:    packView(i),
   }));
 
   const taxable = items.reduce((s, i) => {
@@ -137,6 +158,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
       gstAfterDiscount: billDisc.gstAfterDiscount,
       grandTotal,
       delivery: billDisc.delivery,
+      charges: slip?.charges,
       showDiscount: s.show_discount,
       showTaxBreakdown: s.show_tax_breakdown,
     })
@@ -151,6 +173,17 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   const { cgst: cgstPrinted, sgst: sgstPrinted } = splitGst(gstPrinted);
   const itemsTotal = items.reduce((acc, i) => acc + i.qty * i.rate, 0);
   const taxablePrinted = inclusive ? roundPaisa(roundPaisa(itemsTotal) - gstPrinted) : taxable;
+
+  // No bill discount: what the stored total holds beyond the lines (delivery,
+  // service charge) prints as its own row, so the slip adds up. On a reprint
+  // only money on top is named; an old bill saved below its lines prints as
+  // it always has.
+  const showTaxRows = s.show_tax_breakdown && totalTax > 0;
+  const subtotalPrinted = showTaxRows ? taxablePrinted : taxable + totalTax;
+  const rest = grandTotal - roundPaisa(subtotalPrinted) - (showTaxRows ? cgstPrinted + sgstPrinted : 0);
+  const extraRows = !saleTotals && (slip || (invoice.from_sale === true && rest > 0.004))
+    ? chargeRows(roundPaisa(rest), { delivery: invoice.is_delivery === true, charges: slip?.charges })
+    : [];
 
   // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
   const fmt  = (n) => noNegZero(n).toFixed(2);
@@ -178,7 +211,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         </div>
 
         <div className="text-center text-[10px] my-1">{DLINE}</div>
-        <div className="text-center text-[11px] font-bold uppercase tracking-widest">{s.bill_title}</div>
+        <div className="text-center text-[11px] font-bold uppercase tracking-widest">{slip ? slip.title : s.bill_title}</div>
         <div className="text-center text-[10px]">{LINE}</div>
 
         {/* ── Invoice Meta ─────────────────────────────────── */}
@@ -202,6 +235,8 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         {s.show_customer_phone && cli.phone && <div className="text-[10px]">{L('phone', 'Ph:')} {cli.phone}</div>}
         {s.show_customer_gstin && (cli.gstin || cli.gst_no) && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin || cli.gst_no}</div>}
 
+        {slip?.pay && <div className="text-[10px]">Pay: {slip.pay}</div>}
+
         <div className="text-[10px] my-1">{LINE}</div>
 
         {/* ── Column Headers ───────────────────────────────── */}
@@ -218,7 +253,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
           const amt = item.qty * item.rate;
           return (
             <div key={idx} className="text-[10px]">
-              <div className="font-semibold truncate">{item.name}</div>
+              <div className="font-semibold truncate">{item.name}{item.pack ? ` · ${formatPrintQty(item.pack.qty)} ${item.pack.unit}` : ''}</div>
               <div className="flex">
                 {/* No per-line GST label when the business isn't charging or
                     filing GST (tax mode NONE) — the totals already show no
@@ -226,8 +261,8 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
                 <span className="flex-1 text-[9px] text-gray-500">
                   {!noGst && item.taxRate > 0 ? `GST ${item.taxRate}%` : ''}
                 </span>
-                <span className="w-8 text-right">{formatPrintQty(item.qty)}</span>
-                <span className="w-14 text-right">{fmt(item.rate)}</span>
+                <span className="w-8 text-right">{formatPrintQty(item.pack ? item.pack.qty : item.qty)}</span>
+                <span className="w-14 text-right">{fmt(item.pack ? item.pack.rate : item.rate)}</span>
                 <span className="w-14 text-right font-semibold">{fmt(amt)}</span>
               </div>
               {item.imeis.length > 0 && (
@@ -240,6 +275,10 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         })}
 
         <div className="text-[10px] mt-1">{LINE}</div>
+
+        {slip && (
+          <div className="text-[10px] flex justify-between"><span>Items / Qty</span><span>{slip.items} / {formatPrintQty(slip.qty)}</span></div>
+        )}
 
         {/* ── Totals ───────────────────────────────────────── */}
         {/* Subtotal must tie with TOTAL on the slip. When the CGST/SGST
@@ -260,7 +299,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         <div className="text-[10px] space-y-0.5">
           <div className="flex justify-between">
             <span>{L('subtotal', 'Subtotal')}</span>
-            <span>{fmt(s.show_tax_breakdown && totalTax > 0 ? taxablePrinted : taxable + totalTax)}</span>
+            <span>{fmt(subtotalPrinted)}</span>
           </div>
           {s.show_discount && discount > 0 && (
             <div className="flex justify-between">
@@ -268,7 +307,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
               <span>- {fmt(discount)}</span>
             </div>
           )}
-          {s.show_tax_breakdown && totalTax > 0 && (
+          {showTaxRows && (
             <>
               <div className="flex justify-between">
                 <span>CGST</span>
@@ -280,6 +319,12 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
               </div>
             </>
           )}
+          {extraRows.map((r) => (
+            <div key={r.key} className="flex justify-between">
+              <span>{r.label}</span>
+              <span>{fmt(r.amount)}</span>
+            </div>
+          ))}
           {invoice.round_off !== 0 && invoice.round_off && (
             <div className="flex justify-between">
               <span>Round Off</span>
@@ -292,7 +337,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         <div className="text-[10px] my-1">{DLINE}</div>
         <div className="flex justify-between text-[13px] font-black">
           <span>{L('total', 'TOTAL')}</span>
-          <span>&#8377;{fmt(grandTotal)}</span>
+          <span>{currencySymbol}{fmt(grandTotal)}</span>
         </div>
 
         {/* ── Money summary ────────────────────────────────────
@@ -310,7 +355,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
           // as proof. Keying this off a non-zero balance hid the summary at
           // exactly that moment and mislabelled the extra as change.
           const isRegistered = !!(cli?.id || invoice?.client_id);
-          const showAccount  = s.show_party_balance && isRegistered;
+          const showAccount  = !slip && s.show_party_balance && isRegistered;
           return (
             <>
               <div className="text-[10px] my-0.5">{LINE}</div>
@@ -353,7 +398,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
                             balance speak — same wording as the invoice screen
                             (surplusLabel in checkoutMoney.js). A walk-in has no
                             account, so for them the surplus IS change. */}
-                        <span>{showAccount ? 'Paid over this bill' : 'Change returned'}</span>
+                        <span>{showAccount || slip?.named ? 'Paid over this bill' : 'Change returned'}</span>
                         <span>{fmt(excess)}</span>
                       </div>
                     )}
@@ -408,6 +453,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         <div className="text-[10px] my-1">{LINE}</div>
         <div className="text-center text-[10px] space-y-0.5">
           {s.show_footer && s.footer_message && <div className="font-bold">{s.footer_message}</div>}
+          {slip?.notice && <div>{slip.notice}</div>}
           {s.show_upi && biz.upi_id && (() => {
             // Only render a "Scan to pay" QR when something is actually
             // owed — paid sales hide the QR entirely (avoids confused
@@ -441,7 +487,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
               </>
             );
           })()}
-          {s.show_terms && biz.invoice_terms && (() => {
+          {!slip && s.show_terms && biz.invoice_terms && (() => {
             // Drop the "payment due within N days" sentence when there is
             // nothing left to pay — it read oddly under *** PAID ***. The
             // rest of the terms (return policy, jurisdiction) still print.
