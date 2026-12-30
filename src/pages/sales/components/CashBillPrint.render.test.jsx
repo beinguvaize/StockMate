@@ -137,13 +137,58 @@ describe('after-sale slip: the money', () => {
     expect(t).toContain('Masala 0.5 120.00 60.00');
   });
 
-  it('a reprint with no discount names the delivery fee in its total', () => {
+  it('a reprint with no discount names what its total holds beyond the lines', () => {
     const again = (sale) => text(renderToStaticMarkup(<SalePrint bare businessProfile={SHOP} invoice={saleToInvoice({ id: 'SAL-1', items: [line], paidAmount: 0, ...sale })} />));
-    expect(again({ totalAmount: 158, delivery_method: 'DELIVERY' })).toContain('Delivery fee 40.00');
+    // Only the sum is saved: it may be a delivery fee and a service charge.
+    expect(again({ totalAmount: 158, delivery_method: 'DELIVERY' })).toContain('Delivery / other charges 40.00');
     expect(again({ totalAmount: 128 })).toContain('Other charges 10.00');
-    expect(again({ totalAmount: 118 })).not.toMatch(/Delivery fee|Other charges|Round Off/);
+    expect(again({ totalAmount: 118 })).not.toMatch(/Delivery|Other charges|Round Off/);
     // An old bill saved below its lines prints as it always has.
     expect(again({ totalAmount: 100 })).not.toMatch(/Other charges/);
+  });
+
+  it('GST a bill was saved with is never reprinted as a charge after the shop changes its GST mode', () => {
+    const again = (tax_mode, totalAmount, extra = {}, bill_settings) => text(renderToStaticMarkup(<SalePrint bare businessProfile={{ ...SHOP, tax_mode, bill_settings }}
+      invoice={saleToInvoice({ id: 'SAL-1', items: [line], paidAmount: 0, totalAmount, ...extra })} />));
+    for (const mode of ['NONE', 'INCLUSIVE']) {
+      for (const extra of [{}, { delivery_method: 'DELIVERY' }]) {
+        for (const settings of [undefined, { show_tax_breakdown: false }]) {
+          // Saved GST-exclusive: 100 + 18 (and with a fee on top). The row keeps
+          // no mode, so the gap has no name, as before.
+          for (const total of [118, 158]) {
+            const t = again(mode, total, extra, settings);
+            expect(t).not.toMatch(/Other charges|Delivery|other charges|Round Off/);
+            expect(t).toContain(`TOTAL ₹${total}.00`);
+          }
+          // Less than that GST can only be a charge.
+          expect(again(mode, 110, extra, settings)).toMatch(/ther charges 10\.00/);
+        }
+      }
+    }
+    // Saved exclusive, shop still exclusive: its GST rows, no charge.
+    expect(again('EXCLUSIVE', 118)).toMatch(/CGST 9\.00 SGST 9\.00 =/);
+    // Lines that carry no GST: the gap cannot be GST.
+    expect(again('NONE', 118, { items: [{ ...line, taxRate: 0 }] })).toContain('Other charges 18.00');
+  });
+
+  it('paid and unpaid slips say so, and only an unpaid one asks for the rest by QR', () => {
+    const shop = { ...SHOP, upi_id: 'shop@bank', bill_settings: { show_barcode: false } };
+    const paid = html(rung([line]), shop);
+    expect(text(paid)).toContain('*** PAID ***');
+    expect(text(paid)).not.toMatch(/PAYMENT DUE|Scan to pay|Still due/);
+    expect(paid).not.toContain('<svg');
+    const part = html(rung([line], { client: 'Client A', paid: 50 }), shop);
+    expect(text(part)).toContain('*** PAYMENT DUE ***');
+    expect(text(part)).toContain('Scan to pay ₹68.00');
+    expect(part).toContain('<svg');
+  });
+
+  it('long words break, and lakh amounts keep a gap from the rate', () => {
+    const h = html(rung([{ ...line, name: 'X'.repeat(60), price: 250000, quantity: 4 }]), { ...SHOP, upi_id: `${'u'.repeat(50)}@bank` });
+    for (const word of ['X{60}', 'UPI:[^<]*u{50}@bank']) expect(h).toMatch(new RegExp(`overflow-wrap:anywhere"[^]*${word}`));
+    expect(h).not.toContain('truncate');
+    expect(html(rung([line]))).not.toContain('overflow-wrap');
+    expect(h).toMatch(/pl-1 text-right">250000\.00<\/span><span class="[^"]*pl-1[^"]*">1000000\.00/);
   });
 
   it('adds fractions without float noise', () => {
@@ -171,8 +216,14 @@ describe('after-sale slip: the shop\'s settings', () => {
     // Settings writes both at once: this slip's own width stays the one used.
     expect(width({ print_settings: { paper: '58' }, bill_settings: { paper_width: '80' } })).toBe('219');
     expect(width({ print_settings: { paper: '80' }, bill_settings: { paper_width: '58' } })).toBe('302');
-    // None saved for this slip: the receipt's.
-    expect(width({ bill_settings: { paper_width: '58' } })).toBe('219');
+    // None saved for this slip: the receipt design's, on purpose. A number
+    // means the same as the text, here and on the reprint.
+    for (const paper_width of ['58', 58]) {
+      expect(width({ bill_settings: { paper_width } })).toBe('219');
+      expect(width({ print_settings: {}, bill_settings: { paper_width } })).toBe('219');
+      expect(renderToStaticMarkup(<SalePrint bare businessProfile={{ ...SHOP, bill_settings: { paper_width } }} invoice={saleToInvoice({ id: 'SAL-1', items: [line], totalAmount: 118 })} />)).toContain('width:219px');
+    }
+    expect(width({ print_settings: { paper: 58 }, bill_settings: { paper_width: '80' } })).toBe('219');
   });
 
   it('a saved text that is not text never stops a slip', () => {

@@ -34,7 +34,8 @@ export const resolveBillSettings = (raw) => { raw = raw ?? {}; return ({
   show_barcode:        raw.show_barcode        ?? true,
   show_terms:          raw.show_terms          ?? true,
   // Thermal paper width: '80' (302px) or '58' (219px). Drives the print @page.
-  paper_width:         raw.paper_width         || '80',
+  // Saved as a number it means the same.
+  paper_width:         String(raw.paper_width || '80'),
   bill_title:          text(raw.bill_title)    || 'TAX INVOICE',
   footer_message:      text(raw.footer_message) || 'Thank You for Your Business!',
   // Editable prefix labels (fall back to defaults when blank).

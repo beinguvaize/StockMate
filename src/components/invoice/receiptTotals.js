@@ -42,15 +42,16 @@ const paise = (n) => Math.round(num(n) * 100);
  * What a bill's total holds beyond its lines, as rows. `charges` are the ones
  * the caller knows by name (the slip printed right after a sale: delivery,
  * service charge); a saved sales row keeps neither, so a reprint names the
- * whole of it by what kind of bill it was.
+ * whole of it by what kind of bill it was (`deliveryLabel`: a delivery's one
+ * row may hold a service charge too, and only the sum is saved).
  */
-export function chargeRows(rest, { delivery = false, charges = [] } = {}) {
+export function chargeRows(rest, { delivery = false, charges = [], deliveryLabel = 'Delivery fee' } = {}) {
   const known = (charges || []).filter((c) => paise(c.amount) !== 0);
   const rows = known.map((c, i) => ({ key: `charge${i}`, label: c.label, amount: paise(c.amount) / 100, sign: '+' }));
   const leftP = paise(rest) - known.reduce((acc, c) => acc + paise(c.amount), 0);
   if (leftP !== 0) {
     const left = leftP / 100;
-    const label = delivery && !known.length ? 'Delivery fee' : Math.abs(left) < 1 ? 'Round Off' : 'Other charges';
+    const label = delivery && !known.length ? deliveryLabel : Math.abs(left) < 1 ? 'Round Off' : 'Other charges';
     rows.push({ key: 'other', label, amount: left, sign: '+' });
   }
   return rows;

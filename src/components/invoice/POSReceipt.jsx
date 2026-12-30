@@ -16,6 +16,10 @@ import { resolveBillSettings, billLabel } from '../../lib/billSettings';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
+// A word too long for 58 mm paper (a UPI ID, a name typed without spaces) goes
+// on to the next line instead of off the paper. Any other text prints with the
+// very markup it always had, and a figure never breaks.
+const breakLong = (...texts) => (texts.some((t) => /\S{20,}/.test(String(t ?? ''))) ? { overflowWrap: 'anywhere' } : undefined);
 
 /**
  * How a line sold by the packet prints: the packets and the packet price the
@@ -177,12 +181,16 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   // No bill discount: what the stored total holds beyond the lines (delivery,
   // service charge) prints as its own row, so the slip adds up. On a reprint
   // only money on top is named; an old bill saved below its lines prints as
-  // it always has.
+  // it always has. A saved bill does not keep the GST mode it was made in, so
+  // on a shop that does not add GST today, a gap as big as the GST its lines
+  // would add may BE that GST: it is left without a row, never misnamed.
   const showTaxRows = s.show_tax_breakdown && totalTax > 0;
   const subtotalPrinted = showTaxRows ? taxablePrinted : taxable + totalTax;
   const rest = grandTotal - roundPaisa(subtotalPrinted) - (showTaxRows ? cgstPrinted + sgstPrinted : 0);
-  const extraRows = !saleTotals && (slip || (invoice.from_sale === true && rest > 0.004))
-    ? chargeRows(roundPaisa(rest), { delivery: invoice.is_delivery === true, charges: slip?.charges })
+  const gstOnTop = roundPaisa(items.reduce((acc, i) => acc + i.qty * i.rate * i.taxRate / 100, 0));
+  const mayBeGst = (inclusive || noGst) && gstOnTop > 0 && rest > gstOnTop - 0.02;
+  const extraRows = !saleTotals && (slip || (invoice.from_sale === true && rest > 0.004 && !mayBeGst))
+    ? chargeRows(roundPaisa(rest), { delivery: invoice.is_delivery === true, charges: slip?.charges, deliveryLabel: 'Delivery / other charges' })
     : [];
 
   // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
@@ -203,7 +211,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable: taxablePrinted, totalTax, cgst: cgstPrinted, sgst: sgstPrinted, grandTotal, discount, rows: saleTotals?.rows })} />
         )}
         {/* ── Business Header ─────────────────────────────── */}
-        <div className="text-center mb-1">
+        <div className="text-center mb-1" style={breakLong(biz.name, biz.address, biz.phone, biz.gst_no)}>
           {s.show_business_name && <div className="text-[14px] font-black uppercase tracking-wide">{biz.name || 'BUSINESS NAME'}</div>}
           {s.show_address  && biz.address && <div className="text-[10px] mt-0.5 whitespace-pre-wrap">{biz.address}</div>}
           {s.show_phone    && biz.phone   && <div className="text-[10px]">{L('phone', 'Ph:')} {biz.phone}</div>}
@@ -211,7 +219,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         </div>
 
         <div className="text-center text-[10px] my-1">{DLINE}</div>
-        <div className="text-center text-[11px] font-bold uppercase tracking-widest">{slip ? slip.title : s.bill_title}</div>
+        <div className="text-center text-[11px] font-bold uppercase tracking-widest" style={breakLong(slip ? slip.title : s.bill_title)}>{slip ? slip.title : s.bill_title}</div>
         <div className="text-center text-[10px]">{LINE}</div>
 
         {/* ── Invoice Meta ─────────────────────────────────── */}
@@ -230,7 +238,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
 
         {/* ── Customer ─────────────────────────────────────── */}
         {s.show_customer_name && cli.name && cli.name !== 'Walk-in' && (
-          <div className="text-[10px] mt-0.5">{L('billTo', 'Bill To:')} <span className="font-bold">{cli.name}</span></div>
+          <div className="text-[10px] mt-0.5" style={breakLong(cli.name)}>{L('billTo', 'Bill To:')} <span className="font-bold">{cli.name}</span></div>
         )}
         {s.show_customer_phone && cli.phone && <div className="text-[10px]">{L('phone', 'Ph:')} {cli.phone}</div>}
         {s.show_customer_gstin && (cli.gstin || cli.gst_no) && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin || cli.gst_no}</div>}
@@ -251,9 +259,12 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         {/* ── Items ────────────────────────────────────────── */}
         {items.map((item, idx) => {
           const amt = item.qty * item.rate;
+          const rate = fmt(item.pack ? item.pack.rate : item.rate);
+          // Rs 1 lakh and more fills its column: the columns grow, with a gap.
+          const col = Math.max(rate.length, fmt(amt).length) > 8 ? 'min-w-14 shrink-0 pl-1' : 'w-14';
           return (
             <div key={idx} className="text-[10px]">
-              <div className="font-semibold truncate">{item.name}{item.pack ? ` · ${formatPrintQty(item.pack.qty)} ${item.pack.unit}` : ''}</div>
+              <div className={breakLong(item.name) ? 'font-semibold' : 'font-semibold truncate'} style={breakLong(item.name)}>{item.name}{item.pack ? ` · ${formatPrintQty(item.pack.qty)} ${item.pack.unit}` : ''}</div>
               <div className="flex">
                 {/* No per-line GST label when the business isn't charging or
                     filing GST (tax mode NONE) — the totals already show no
@@ -262,8 +273,8 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
                   {!noGst && item.taxRate > 0 ? `GST ${item.taxRate}%` : ''}
                 </span>
                 <span className="w-8 text-right">{formatPrintQty(item.pack ? item.pack.qty : item.qty)}</span>
-                <span className="w-14 text-right">{fmt(item.pack ? item.pack.rate : item.rate)}</span>
-                <span className="w-14 text-right font-semibold">{fmt(amt)}</span>
+                <span className={`${col} text-right`}>{rate}</span>
+                <span className={`${col} text-right font-semibold`}>{fmt(amt)}</span>
               </div>
               {item.imeis.length > 0 && (
                 <div className="text-[8px] text-gray-500 leading-tight">
@@ -451,7 +462,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
 
         {/* ── Footer ───────────────────────────────────────── */}
         <div className="text-[10px] my-1">{LINE}</div>
-        <div className="text-center text-[10px] space-y-0.5">
+        <div className="text-center text-[10px] space-y-0.5" style={breakLong(s.footer_message, biz.upi_id, biz.invoice_terms)}>
           {s.show_footer && s.footer_message && <div className="font-bold">{s.footer_message}</div>}
           {slip?.notice && <div>{slip.notice}</div>}
           {s.show_upi && biz.upi_id && (() => {
