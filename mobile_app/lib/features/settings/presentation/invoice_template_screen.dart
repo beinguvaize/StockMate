@@ -5,11 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
-import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 
 const _grey = Color(0xFF7A8088);
@@ -48,44 +47,174 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
   // Cleared for a setting when its save fails, so the screen falls back to
   // what the server holds.
   final Map<String, dynamic> _local = {};
+
+  // The GST mode changes what every bill charges, so it is not shown as chosen
+  // until the server has it.
+  String? _modeBusy;
+
+  // Saves and re-reads on their way. The screen cannot be left before they
+  // settle: the re-read may bring another GST mode, and it must not arrive
+  // while a checkout is open, which would show one total and save another.
+  // Never held longer than [_holdLimit] in all, however many are waiting.
+  int _waiting = 0;
+  static const _holdLimit = Duration(seconds: 30);
+  Timer? _hold;
+  bool _heldLongEnough = false;
+
+  // How the saves ended, when not well. Kept on the screen until the owner
+  // closes it, so no later message can take its place.
+  final Set<String> _notes = {};
+  bool _sayingWait = false;
+
+  late String? _shop = ref.read(tenantContextProvider).valueOrNull?.tenantId;
   late final _store = widget.store ?? BillSettingsStore.server();
 
+  void _begin() {
+    if (_waiting++ > 0) return;
+    _heldLongEnough = false;
+    _hold = Timer(_holdLimit, () {
+      if (mounted) setState(() => _heldLongEnough = true);
+    });
+  }
+
+  void _end() {
+    if (--_waiting == 0) _hold?.cancel();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // The last read failed: read again now that the screen is opened.
+    if (ref.read(profileMemoryProvider).missed(_shop)) {
+      _modeBusy = 'Checking…';
+      _begin();
+      final shop = _shop;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await refreshProfiles(ProviderScope.containerOf(context, listen: false));
+        if (!mounted || shop != _shop) return;
+        setState(() {
+          _end();
+          _modeBusy = null;
+        });
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
+
+  /// Another shop signed in under this open screen: nothing of the last one
+  /// may stay on it.
+  void _shopChanged(String? tenantId) {
+    if (tenantId == _shop) return;
+    _hold?.cancel();
+    setState(() {
+      _shop = tenantId;
+      _local.clear();
+      _notes.clear();
+      _modeBusy = null;
+      _waiting = 0;
+    });
+  }
+
   Future<void> _set(String column, dynamic value) async {
-    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    final tenantId = _shop;
     if (tenantId == null) return;
-    setState(() => _local[column] = value);
+    final isMode = column == 'tax_mode';
+    // Taken before the first wait: the answer may come after this screen is
+    // gone, and what New sale reads must be refreshed all the same.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    bool here() => mounted && _shop == tenantId;
+    setState(() {
+      _begin();
+      isMode ? _modeBusy = 'Saving…' : _local[column] = value;
+    });
     try {
-      if (column == 'tax_mode') {
-        await supabase
-            .from('business_profile')
-            .update({column: value}).eq('tenant_id', tenantId);
+      final Map<String, dynamic> confirmed;
+      if (isMode) {
+        await _store.setTaxMode(tenantId, value as String);
+        confirmed = {column: value};
       } else {
         // The switches live in bill_settings, where the web and the slip
         // read them.
-        await _store.setKey(tenantId, column, value);
-        // The copy the offline slip prints from.
-        ref.invalidate(tenantProfileProvider);
+        confirmed = {'bill_settings': await _store.setKey(tenantId, column, value)};
       }
-      ref.invalidate(businessProfileProvider);
+      // Phone storage only; if it ever stalls, the re-read below still runs.
+      await container
+          .read(profileMemoryProvider)
+          .confirm(tenantId, confirmed)
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      if (isMode && here()) setState(() => _local[column] = value);
     } catch (e) {
       debugPrint('[settings] template save failed: $e');
-      ref.invalidate(businessProfileProvider);
-      if (!mounted) return;
-      setState(() => _local.remove(column));
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(
-            // The store's own words say what happened; anything else may have
-            // reached the server before it failed.
-            switch (e) {
-              StateError(:final message) => message,
-              TimeoutException(:final message?) => message,
-              _ => 'May not have saved. Check the switch before trying again. ($e)',
-            }),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 8),
-      ));
+      if (isMode && e is MayHaveSaved) container.read(profileMemoryProvider).unsure(tenantId);
+      final said = switch (e) {
+        StateError(:final message) => message,
+        TimeoutException(:final message?) => message,
+        _ => MayHaveSaved().message!,
+      };
+      if (here()) {
+        setState(() {
+          _local.remove(column);
+          _notes.add(said);
+        });
+      } else if (!mounted && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(
+          content: Text(said),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 8),
+        ));
+      }
     }
+    await refreshProfiles(container);
+    if (!here()) return;
+    setState(() {
+      _end();
+      if (isMode) _modeBusy = null;
+    });
   }
+
+  void _sayWait() {
+    if (_sayingWait) return;
+    _sayingWait = true;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(
+          content: Text('Still saving. One moment.'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ))
+        .closed
+        .then((_) => _sayingWait = false);
+  }
+
+  Widget _notesBox() => Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.fromLTRB(14, 4, 2, 4),
+        decoration: BoxDecoration(
+            color: const Color(0xFFFFF1C9),
+            borderRadius: BorderRadius.circular(14)),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Text(_notes.join('\n'),
+                    style: Bl.inter(13, w: FontWeight.w500, c: Bl.ink, h: 1.4)),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Close message',
+              icon: const Icon(Icons.close, size: 18, color: Bl.ink),
+              onPressed: () => setState(_notes.clear),
+            ),
+          ],
+        ),
+      );
 
   Widget _line(String label, String value,
           {bool bold = false, Color? color}) =>
@@ -215,12 +344,21 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
     final profileAsync = ref.watch(businessProfileProvider);
     final p = profileAsync.valueOrNull;
 
-    return Scaffold(
+    ref.listen(tenantContextProvider,
+        (_, next) => _shopChanged(next.valueOrNull?.tenantId));
+
+    return PopScope(
+      canPop: _waiting == 0 || _heldLongEnough,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _sayWait();
+      },
+      child: Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(
         child: Column(
           children: [
             const BlBackHeader(title: 'Invoice Template'),
+            if (_notes.isNotEmpty) _notesBox(),
             Expanded(
               child: p == null
                   ? Center(
@@ -249,18 +387,18 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                           ref.watch(tenantContextProvider).valueOrNull?.userProfile.roles ?? const []);
                       final count =
                           _toggles.where((t) => on(t.key)).length;
+                      final ownerOnly = Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                        child: Text('Only the owner can change these.',
+                            style: Bl.inter(12.5, c: _grey, h: 1.45)),
+                      );
                       return ListView(
                         padding: const EdgeInsets.only(bottom: 24),
                         children: [
                           _preview(p, on, mode),
                           BlGroupHeader('Show on the bill',
                               trailing: '$count of ${_toggles.length} on'),
-                          if (!canEdit)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
-                              child: Text('Only the owner can change these.',
-                                  style: Bl.inter(12.5, c: _grey, h: 1.45)),
-                            ),
+                          if (!canEdit) ownerOnly,
                           Container(
                             margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
                             padding:
@@ -304,13 +442,21 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
                               ],
                             ),
                           ),
-                          const BlGroupHeader('Prices and GST'),
+                          BlGroupHeader('Prices and GST',
+                              trailing: _modeBusy),
+                          if (!canEdit) ownerOnly,
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                            child: BlSegmented(
-                              labels: _modeLabels,
-                              index: _modes.indexOf(mode),
-                              onChanged: (i) => _set('tax_mode', _modes[i]),
+                            child: Opacity(
+                              opacity: canEdit ? 1 : 0.45,
+                              child: IgnorePointer(
+                                ignoring: !canEdit || _modeBusy != null,
+                                child: BlSegmented(
+                                  labels: _modeLabels,
+                                  index: _modes.indexOf(mode),
+                                  onChanged: (i) => _set('tax_mode', _modes[i]),
+                                ),
+                              ),
                             ),
                           ),
                           Padding(
@@ -332,6 +478,7 @@ class _InvoiceTemplateScreenState extends ConsumerState<InvoiceTemplateScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

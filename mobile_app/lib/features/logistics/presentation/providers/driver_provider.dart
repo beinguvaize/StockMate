@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show ProfileSource, kRegistrationPending, registrationKnown;
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
@@ -11,7 +15,39 @@ import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
+/// Reads the row New sale and the slip use; its own provider so a test can
+/// stand in.
+final saleProfileReaderProvider =
+    Provider<Future<Map<String, dynamic>?> Function(String tenantId)>((_) => (tenantId) => supabase
+        .from('business_profile')
+        // tax_mode + bill_settings are required by the checkout sheet so it
+        // can back tax out of the price on INCLUSIVE tenants. They were
+        // missing from this select, so _taxMode always fell back to
+        // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
+        // a price that already contained it.
+        // address + phone: the slip printed offline is built from this copy.
+        .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 8)));
+
+/// The current shop's profile. The value carries its `tenant_id` and is never
+/// another shop's: a provider keeps its previous value while it loads and after
+/// it fails, and New sale takes the GST mode from that value.
 final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
+  var live = true;
+  ref.onDispose(() => live = false);
+  void dropOther(String? tenantId) {
+    final held = ref.state.valueOrNull;
+    if (held == null || held['tenant_id'] == tenantId) return;
+    ref.state = const AsyncData(null);
+    ref.state = const AsyncLoading();
+  }
+
+  // Before anything can read it, when the shop is already known.
+  final now = ref.read(tenantContextProvider);
+  if (!now.isLoading) dropOther(now.valueOrNull?.tenantId);
+
   // The shop comes from the verified tenant context (public.users). It used
   // to be read from user_metadata only, which most accounts do not carry: for
   // them the profile came back null, so checkout lost the shop's tax mode
@@ -20,43 +56,95 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   final ctx = await ref.watch(tenantContextProvider.future);
   final tenantId = ctx?.tenantId ??
       (supabase.auth.currentSession?.user.userMetadata?['tenant_id'] as String?);
+  dropOther(tenantId);
   if (tenantId == null) return null;
 
-  Map<String, dynamic>? res;
+  // A read goes on after the shop changed or a newer read began. From then on
+  // it writes nothing: its shop, or its GST mode, is no longer the right one.
+  // Asked again after every wait.
+  bool current() =>
+      live && ref.container.read(tenantContextProvider).valueOrNull?.tenantId == ctx?.tenantId;
+
+  Map<String, dynamic> named(Map<String, dynamic> row) =>
+      // Mirror `name` into `businessName` so existing call sites that read
+      // either key keep working — the source-of-truth column on the table
+      // is `name`; older code still reads `businessName`.
+      {...row, 'tenant_id': tenantId, 'businessName': row['name']};
+  // Gives New sale [row] now, with the read still marked as running and the
+  // registration type as not yet read.
+  void handOver(Map<String, dynamic> row, ProfileSource from) {
+    ref.state = AsyncData({...named(row), kRegistrationPending: from});
+    ref.state = const AsyncLoading();
+  }
+
+  final memory = ref.read(profileMemoryProvider);
+  final started = memory.startRead();
+  // New sale never waits for the server when this phone has a copy: the read
+  // runs behind it, and what the server says takes its place.
+  final earlier = ref.state.valueOrNull;
+  if (earlier == null) {
+    final saved = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (!current()) return null;
+    if (saved != null) handOver({...saved}..remove('gst_registration_type'), ProfileSource.phone);
+  }
+  // With no copy a slow read is not left unsaid.
+  final slow = Timer(const Duration(seconds: 3), () {
+    if (current() && ref.state.valueOrNull == null) memory.noProfile(tenantId);
+  });
+  ref.onDispose(slow.cancel);
   try {
-    res = await supabase
-      .from('business_profile')
-      // tax_mode + bill_settings are required by the checkout sheet so it
-      // can back tax out of the price on INCLUSIVE tenants. They were
-      // missing from this select, so _taxMode always fell back to
-      // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
-      // a price that already contained it.
-      // address + phone: the slip printed offline is built from this copy.
-      .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
-      .eq('tenant_id', tenantId)
-      .maybeSingle()
-      .timeout(const Duration(seconds: 8));
-    if (res != null) {
-      res = {...res, ...await _registrationType(tenantId)};
-      await OfflineContextCache.saveBusinessProfile(tenantId, res);
+    final read = await ref.read(saleProfileReaderProvider)(tenantId);
+    slow.cancel();
+    if (!current()) return null;
+    final row = read == null ? null : memory.withConfirmed(tenantId, read, started);
+    // The GST mode is here: New sale has it before the second read below. A
+    // registration type this app already read stays on show until then.
+    if (row != null) {
+      handOver({
+        ...row,
+        if (earlier != null && registrationKnown(earlier))
+          'gst_registration_type': earlier['gst_registration_type'],
+      }, ProfileSource.server);
     }
+    memory.readOk(tenantId, ProfileCopy.sale, started);
+    if (row == null) {
+      // The server has no profile for this shop: New sale has no mode either.
+      memory.noProfile(tenantId);
+      return null;
+    }
+    final type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    if (!current()) return null;
+    // Again: a save may have been confirmed during that wait.
+    final whole = memory.withConfirmed(tenantId, {...row, ...type}, started);
+    await OfflineContextCache.saveBusinessProfile(tenantId, whole);
+    return named(whole);
   } catch (e) {
+    slow.cancel();
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
     // an INCLUSIVE shop's offline checkout added tax on top of the price.
     final cached = await OfflineContextCache.loadBusinessProfile(tenantId);
+    if (!current()) return null;
+    unawaited(memory.readFailed(tenantId, ProfileCopy.sale,
+        nothing: cached == null && ref.state.valueOrNull == null));
     if (cached == null) rethrow;
     debugPrint('[tenantProfileProvider] offline, using cached profile: $e');
-    return {...cached, 'businessName': cached['name']};
+    return named(cached);
   }
-  if (res == null) return null;
-  // Mirror `name` into `businessName` so existing call sites that read
-  // either key keep working — the source-of-truth column on the table
-  // is `name`; older code still reads `businessName`.
-  return {
-    ...res,
-    'businessName': res['name'],
-  };
 });
+
+/// The whole profile, for a caller that needs the registration type too:
+/// waits past what New sale is given early.
+Future<Map<String, dynamic>?> wholeTenantProfile(WidgetRef ref) async {
+  var p = await ref.read(tenantProfileProvider.future);
+  while (p?[kRegistrationPending] != null) {
+    p = await ref.read(tenantProfileProvider.future);
+  }
+  return p;
+}
+
+/// Reads the registration type; its own provider so a test can stand in.
+final registrationTypeReaderProvider =
+    Provider<Future<Map<String, dynamic>> Function(String tenantId)>((_) => _registrationType);
 
 /// business_profile.gst_registration_type (REGULAR / COMPOSITION /
 /// UNREGISTERED), read on its own: the column arrives with 20270162 and is
