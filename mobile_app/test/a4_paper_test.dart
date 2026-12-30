@@ -11,7 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:mobile_app/core/print/pos_receipt_pdf.dart' show a4Terms;
+import 'package:mobile_app/core/print/pos_receipt_pdf.dart' show a4Difference, a4Terms;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -154,7 +154,7 @@ void main() {
     testWidgets('the shop changed its GST mode since', (tester) async {
       bill = known;
       var s = sums(await paper(tester, invoice(soap, 118), 'NONE'));
-      expect((s.total, s.name, s.diff), (100, 'Discount / other charges', 18));
+      expect((s.total, s.name, s.diff), (100, 'Other charges', 18));
       s = sums(await paper(tester, invoice(soap, 100), 'EXCLUSIVE'));
       expect((s.total, s.name, s.diff), (118, 'Discount / other charges', -18));
     });
@@ -164,6 +164,22 @@ void main() {
       final s = sums(await paper(tester, invoice([{'name': 'Rice', 'quantity': 1, 'rate': 99.70, 'taxRate': 0}], 100), 'EXCLUSIVE'));
       expect((s.total, s.name, s.diff), (99.70, 'Round Off', 0.30));
       expect(s.side, [('Subtotal', 99.70), ('Round Off', 0.30)]);
+    });
+
+    testWidgets('a small bill\'s GST is not called rounding', (tester) async {
+      bill = known;
+      final pen = [{'name': 'Pen', 'quantity': 1, 'rate': 5, 'taxRate': 18}];
+      var s = sums(await paper(tester, invoice(pen, 5.90), 'NONE'));
+      expect((s.total, s.name, s.diff, s.side.length), (5, 'Other charges', 0.90, 0));
+      s = sums(await paper(tester, invoice(pen, 5), 'EXCLUSIVE'));
+      expect((s.total, s.name, s.diff, s.side.length), (5.90, 'Discount / other charges', -0.90, 0));
+    });
+
+    test('Round Off goes to 0.60, both ways', () {
+      expect([for (final d in [0.01, 0.50, 0.60, 0.61, 0.99, 18.0]) a4Difference(100, 100 + d)!.name],
+          ['Round Off', 'Round Off', 'Round Off', 'Other charges', 'Other charges', 'Other charges']);
+      expect([for (final d in [0.60, 0.61, 18.0]) a4Difference(100, 100 - d)!.name],
+          ['Round Off', 'Discount / other charges', 'Discount / other charges']);
     });
 
     testWidgets('a bill that agrees gets no row', (tester) async {

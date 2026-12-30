@@ -127,6 +127,8 @@ void main() {
       expect(named(130, delivery: true), [off, ['Delivery fee', '40.00', '', '0.00', '0.00', '40.00']]);
       expect(named(130), [off, ['Other charges', '40.00', '', '0.00', '0.00', '40.00']]);
       expect(named(90.4), [off, ['Round Off', '0.40', '', '0.00', '0.00', '0.40']]);
+      expect(named(90.6).last.first, 'Round Off');
+      expect(named(90.61).last.first, 'Other charges');
       expect(named(140, off: 0, delivery: true), [['Delivery fee', '40.00', '', '0.00', '0.00', '40.00']]);
       expect(named(100, off: 0, delivery: true), isEmpty);
       expect(named(140, off: 0), isEmpty); // an ordinary bill prints as it did
@@ -393,7 +395,9 @@ void main() {
         ('\u{1F17D}\u{1F17E}\uFE0F returns', 'NO returns'), ('\u{1F13D}\u{1F13E} returns', 'NO returns'), ('\u{1F15D}\u{1F15E} returns', 'NO returns'),
         ('\u24C3\u24DE returns', 'No returns'), ('\u{1F193} delivery', 'FREE delivery'), ('\u{1F193}delivery', 'FREE delivery'),
         ('Delivery \u{1F193}.', 'Delivery FREE.'), ('\u{1F195} stock', 'NEW stock'),
-        ('\u{1F4AF}% cotton', '100% cotton'),
+        ('\u{1F4AF}% cotton', '100% cotton'), ('5\u{1F4AF}', '5 100'), ('\u{1F4AF}5', '100 5'), ('1\u{1F51F}', '1 10'),
+        ('\u{1F51F}\u{1F51F}', '10 10'), ('Get \u{1F51F}% off', 'Get 10% off'), ('Pay \u{1F4AF}.', 'Pay 100.'),
+        ('(\u{1F51F} days)', '(10 days)'), ('(\u{1F193} delivery)', '(FREE delivery)'),
       ]) {
         expect(line(typed), want);
       }
