@@ -3,11 +3,13 @@
 import 'dart:async';
 import 'dart:io' show SocketException;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
@@ -155,6 +157,8 @@ void main() {
         profileRowReaderProvider.overrideWithValue((id) => answer(id, 15)),
         saleProfileReaderProvider.overrideWithValue((id) => answer(id, 8)),
         registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
+        // The phone knows it has no internet: a saved copy alone says nothing.
+        connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.none)),
       ]);
       addTearDown(app.dispose);
       app.listen(tenantProfileProvider, (_, next) => newSaleSaw.add(next.valueOrNull?['tax_mode'] as String?));
@@ -709,6 +713,57 @@ void main() {
     }
   }
 
+  // Each check on its own: a newer read of the same shop, and a shop that
+  // changed with nothing on screen to start a new read.
+  for (final same in [true, false]) {
+    testWidgets(same ? 'an old read never undoes a newer one' : 'a late read of a shop left behind writes nothing', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final shop = StateProvider((_) => 'A');
+      final asked = <String>[];
+      Future<Map<String, dynamic>?> read(String? id) async {
+        asked.add('$id');
+        final first = asked.length <= 2;
+        await Future<void>.delayed(Duration(seconds: first ? 4 : 0));
+        return {'tenant_id': id, 'name': 'Shop $id', 'tax_mode': first ? 'EXCLUSIVE' : 'INCLUSIVE'};
+      }
+      final c = ProviderContainer(overrides: [
+        tenantContextProvider.overrideWith((ref) async {
+          final id = ref.watch(shop);
+          return TenantContext(
+              userProfile: UserProfile(id: 'u', email: '', name: 'A', roles: ['OWNER'], tenantId: id),
+              tenant: Tenant(id: id, name: id, slug: 's', plan: 'GROWTH', status: 'ACTIVE'));
+        }),
+        profileRowReaderProvider.overrideWithValue(read),
+        saleProfileReaderProvider.overrideWithValue(read),
+        registrationTypeReaderProvider.overrideWithValue((_) async => const {}),
+      ]);
+      addTearDown(c.dispose);
+      c.listen(tenantContextProvider, (_, _) {});
+      await c.read(tenantContextProvider.future);
+      if (same) {
+        c.listen(tenantProfileProvider, (_, _) {});
+        c.listen(businessProfileProvider, (_, _) {});
+      } else {
+        c.read(tenantProfileProvider);
+        c.read(businessProfileProvider);
+      }
+      await tester.pump(const Duration(seconds: 1));
+      expect(asked, ['A', 'A']);
+      if (same) {
+        unawaited(refreshProfiles(c));
+      } else {
+        c.read(shop.notifier).state = 'B';
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 1));
+      final want = same ? 'INCLUSIVE' : null;
+      expect(c.read(profileMemoryProvider).of('A')?['tax_mode'], want);
+      expect((await OfflineContextCache.loadBusinessProfile('A'))?['tax_mode'], want);
+      if (same) expect(c.read(tenantProfileProvider).valueOrNull?['tax_mode'], want);
+    });
+  }
+
   // A read sent before a save lands after it, with the row from before.
   for (final reread in ['works', 'fails', 'is not asked for yet']) {
     testWidgets('an old read lands after a GST save (the new read $reread): the saved mode stays', (tester) async {
@@ -762,7 +817,7 @@ void main() {
     Future<List<(String?, bool)>> watch(WidgetTester tester,
         {String? saved, required int? rowAt, Map<String, dynamic>? Function()? row, int seconds = 14}) async {
       SharedPreferences.setMockInitialValues({});
-      if (saved != null) await OfflineContextCache.saveBusinessProfile('t1', {'name': 'S', 'tax_mode': saved, 'gst_registration_type': 'REGULAR'});
+      if (saved != null) await OfflineContextCache.saveBusinessProfile('t1', {'name': 'S', 'tax_mode': saved, 'gst_no': '29AAAAA0000A1Z5', 'gst_registration_type': 'REGULAR'});
       final c = ProviderContainer(overrides: [
         tenantContextProvider.overrideWith((ref) async => TenantContext(
             userProfile: UserProfile(id: 'u', email: '', name: 'A', roles: ['OWNER'], tenantId: 't1'),
@@ -795,6 +850,15 @@ void main() {
       final seen = await watch(tester, saved: 'INCLUSIVE', rowAt: 6);
       expect(seen.toSet(), {('INCLUSIVE', false)});
       expect(app.read(tenantProfileProvider).value?['gst_registration_type'], 'COMPOSITION');
+    });
+
+    testWidgets('the saved registration type is not shown before the server\'s: purchases never went by it', (tester) async {
+      await watch(tester, saved: 'EXCLUSIVE', rowAt: 6, seconds: 3);
+      final early = app.read(tenantProfileProvider).valueOrNull;
+      expect((early?['tax_mode'], PurchaseGstShop.fromProfile(early).registration), ('EXCLUSIVE', GstRegistration.unregistered));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 10));
+      expect(PurchaseGstShop.fromProfile(app.read(tenantProfileProvider).valueOrNull).registration, GstRegistration.composition);
     });
 
     testWidgets('a saved copy that is out of date gives way to the server\'s mode when the row lands', (tester) async {

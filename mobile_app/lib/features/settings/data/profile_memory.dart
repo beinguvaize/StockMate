@@ -19,6 +19,9 @@ class ProfileMemory extends ChangeNotifier {
   final Map<String, Set<ProfileCopy>> _unsure = {};
   final Map<String, int> _unsureAt = {};
 
+  /// Shops whose profile the server has given New sale since the app started.
+  final Set<String> _served = {};
+
   /// Shops whose New sale has no profile to go by: the read failed with
   /// nothing saved on the phone, or is taking long.
   final Set<String> _nothing = {};
@@ -34,6 +37,11 @@ class ProfileMemory extends ChangeNotifier {
   bool missed(String? tenantId, [ProfileCopy? copy]) =>
       _missed.any((m) => m.$1 == (tenantId ?? '') && (copy == null || m.$2 == copy));
 
+  /// New sale goes by the copy saved on this phone, and the last read for a
+  /// newer one failed.
+  bool onlySavedCopy(String? tenantId) =>
+      missed(tenantId, ProfileCopy.sale) && !_served.contains(tenantId ?? '');
+
   /// Taken before a read starts and handed back to [readOk]: only a read that
   /// began after the doubt can settle it.
   int startRead() => ++_clock;
@@ -41,7 +49,10 @@ class ProfileMemory extends ChangeNotifier {
   void readOk(String? tenantId, ProfileCopy copy, int startedAt) {
     final id = tenantId ?? '';
     _missed.remove((id, copy));
-    if (copy == ProfileCopy.sale) _nothing.remove(id);
+    if (copy == ProfileCopy.sale) {
+      _nothing.remove(id);
+      _served.add(id);
+    }
     final unsure = _unsure[id];
     if (unsure == null) {
       // A doubt from before a restart: what New sale reads is right again.
@@ -80,11 +91,13 @@ class ProfileMemory extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool get hasNotice => _unsure.isNotEmpty || _nothing.isNotEmpty;
-
   /// The line to keep on screen for this shop, if any. Short: it must fit two
   /// lines on the smallest phone.
-  String? notice(String? tenantId) => _unsure.containsKey(tenantId)
+  ///
+  /// [online]: with no internet a saved copy is all there can be, so nothing is
+  /// said about it. With internet it is said until a read works.
+  String? notice(String? tenantId, {bool online = false}) =>
+      _unsure.containsKey(tenantId) || (online && !_nothing.contains(tenantId) && onlySavedCopy(tenantId))
       ? 'GST setting may have changed. Check before billing.'
       : _nothing.contains(tenantId)
           ? 'GST setting not loaded. Bills add GST. Check first.'

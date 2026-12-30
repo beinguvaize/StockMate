@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart' show SafeMomentObserver, billingScreensOpen;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart' show tenantProfileProvider;
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
@@ -26,6 +30,51 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
   static const _roomNeeded = 480.0;
   bool _reading = false;
 
+  /// Something happened that makes another read worth trying.
+  bool _again = false;
+  int _screens = billingScreensOpen.value, _popups = SafeMomentObserver.popupsOpen.value;
+
+  @override
+  void initState() {
+    super.initState();
+    billingScreensOpen.addListener(_opened);
+    SafeMomentObserver.popupsOpen.addListener(_opened);
+  }
+
+  @override
+  void dispose() {
+    billingScreensOpen.removeListener(_opened);
+    SafeMomentObserver.popupsOpen.removeListener(_opened);
+    super.dispose();
+  }
+
+  /// New sale opened, or a sheet over it (the checkout is one).
+  void _opened() {
+    final screens = billingScreensOpen.value, popups = SafeMomentObserver.popupsOpen.value;
+    final more = screens > _screens || (screens > 0 && popups > _popups);
+    _screens = screens;
+    _popups = popups;
+    if (more) _tryAgain();
+  }
+
+  /// Reads New sale's profile once more if the last read failed. One that is
+  /// still running is waited for. Nothing is read after a read that worked, and
+  /// nothing on a timer.
+  void _tryAgain() {
+    _again = true;
+    // Opening is told while the tree is being built.
+    scheduleMicrotask(_readIfFailed);
+  }
+
+  void _readIfFailed() {
+    if (!mounted || !_again || ref.read(tenantProfileProvider).isLoading) return;
+    _again = false;
+    final shop = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (shop != null && ref.read(profileMemoryProvider).missed(shop, ProfileCopy.sale)) {
+      ref.invalidate(tenantProfileProvider);
+    }
+  }
+
   Future<void> _retry() async {
     setState(() => _reading = true);
     await refreshProfiles(ProviderScope.containerOf(context, listen: false), both: true);
@@ -37,12 +86,15 @@ class _GstNoticeState extends ConsumerState<GstNotice> {
     // The profile is read as soon as the shop is known, and kept fresh from
     // here. Nothing else reads it before the first checkout of a walk-in, and
     // that sheet does not redraw when the GST mode lands after it opened.
-    ref.listen(tenantProfileProvider, (_, _) {}, onError: (_, _) {});
+    ref.listen(tenantProfileProvider, (_, next) {
+      if (!next.isLoading) _readIfFailed();
+    });
+    ref.listen(connectivityProvider, (_, next) {
+      if (next.hasValue && next.value != ConnectivityResult.none) _tryAgain();
+    });
     final memory = ref.watch(profileMemoryProvider);
-    // The shop is asked for only when there is something to say.
-    final text = memory.hasNotice
-        ? memory.notice(ref.watch(tenantContextProvider).valueOrNull?.tenantId)
-        : null;
+    final text = memory.notice(ref.watch(tenantContextProvider).valueOrNull?.tenantId,
+        online: ref.watch(connectivityProvider).valueOrNull != ConnectivityResult.none);
     // Two lines of text at most, and never larger than 1.3 times: New sale and
     // its Checkout button keep their room on a small phone with large text.
     final mq = MediaQuery.of(context);
