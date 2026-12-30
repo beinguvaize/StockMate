@@ -29,12 +29,12 @@ let locks;   // held: the lock is ours now. busy: another tab has it
 beforeEach(async () => {
   S.syncing = false; absent.mockClear();
   locks = { held: false, busy: false, names: [], request: async (name, _how, fn) => { locks.names.push(name); if (locks.busy) return fn(null); locks.held = true; try { return await fn({ name }); } finally { locks.held = false; } } };
-  Object.defineProperty(globalThis.navigator, 'locks', { value: locks, configurable: true });
+  vi.stubGlobal('navigator', { locks, onLine: true, userAgent: 'test' });   // Node 20 has none
   vi.spyOn(console, 'error').mockImplementation(() => {});
   outbox.setActiveOwner('t1'); await outbox.clearOps();
   for (const n of await readNotes('t1')) await forgetNote(n.id);
 });
-afterEach(() => { delete globalThis.navigator.locks; outbox.setActiveOwner(null); vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); outbox.setActiveOwner(null); vi.restoreAllMocks(); });
 
 describe('taking a refused supplier payment out of the queue', () => {
   it('only that one goes: the other supplier payments, refused or waiting, and everything else stay', async () => {
