@@ -14,6 +14,10 @@ import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
+/// What New sale and the slip need of the profile.
+const _saleColumns =
+    'currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code';
+
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
 /// Reads the row New sale and the slip use; its own provider so a test can
 /// stand in.
@@ -26,7 +30,7 @@ final saleProfileReaderProvider =
         // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
         // a price that already contained it.
         // address + phone: the slip printed offline is built from this copy.
-        .select('currencySymbol, name, address, phone, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
+        .select(_saleColumns)
         .eq('tenant_id', tenantId)
         .maybeSingle()
         .timeout(const Duration(seconds: 8)));
@@ -78,22 +82,34 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
   }
 
   final memory = ref.read(profileMemoryProvider);
-  final started = memory.startRead();
   // New sale never waits for the server when this phone has a copy: the read
   // runs behind it, and what the server says takes its place.
   final earlier = ref.state.valueOrNull;
+  Map<String, dynamic>? saved;
   if (earlier == null) {
-    final saved = await OfflineContextCache.loadBusinessProfile(tenantId);
+    saved = await OfflineContextCache.loadBusinessProfile(tenantId);
     if (!current()) return null;
     if (saved != null) handOver({...saved}..remove('gst_registration_type'), ProfileSource.phone);
   }
+  // A row the server sent with a save goes on top of what this phone has. With
+  // no GST mode in either, New sale's row is read.
+  final held = earlier ?? saved;
+  var given = memory.takeGiven(tenantId, ProfileCopy.sale);
+  if (held == null && given?.row.containsKey('tax_mode') == false) given = null;
+  final started = given?.startedAt ?? memory.startRead(tenantId);
   // With no copy a slow read is not left unsaid.
   final slow = Timer(const Duration(seconds: 3), () {
     if (current() && ref.state.valueOrNull == null) memory.noProfile(tenantId);
   });
   ref.onDispose(slow.cancel);
   try {
-    final read = await ref.read(saleProfileReaderProvider)(tenantId);
+    final read = given == null
+        ? await ref.read(saleProfileReaderProvider)(tenantId)
+        // Only what New sale keeps: this copy is saved on the phone.
+        : {
+            for (final c in _saleColumns.split(', '))
+              if (given.row.containsKey(c)) c: given.row[c] else if (held?.containsKey(c) ?? false) c: held![c],
+          };
     slow.cancel();
     if (!current()) return null;
     final row = read == null ? null : memory.withConfirmed(tenantId, read, started);
@@ -106,13 +122,22 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
           'gst_registration_type': earlier['gst_registration_type'],
       }, ProfileSource.server);
     }
-    memory.readOk(tenantId, ProfileCopy.sale, started);
+    // A row without the GST mode says nothing about it.
+    if (given?.row.containsKey('tax_mode') ?? true) memory.readOk(tenantId, ProfileCopy.sale, started);
     if (row == null) {
       // The server has no profile for this shop: New sale has no mode either.
       memory.noProfile(tenantId);
       return null;
     }
-    final type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    const typeColumn = 'gst_registration_type';
+    final Map<String, dynamic> type;
+    if (given != null && given.row.containsKey(typeColumn)) {
+      type = {typeColumn: ?given.row[typeColumn]};
+    } else if (given != null && earlier?[typeColumn] != null) {
+      type = {typeColumn: earlier![typeColumn]};
+    } else {
+      type = await ref.read(registrationTypeReaderProvider)(tenantId);
+    }
     if (!current()) return null;
     // Again: a save may have been confirmed during that wait.
     final whole = memory.withConfirmed(tenantId, {...row, ...type}, started);

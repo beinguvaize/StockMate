@@ -327,6 +327,75 @@ void main() {
     });
   });
 
+  // The wrapper alone, with the mode in the test's hand.
+  group('drawing again when the mode changes', () {
+    final row = StateProvider<Map<String, dynamic>>((_) => {'name': 'Shop', 'tax_mode': 'EXCLUSIVE'});
+    late ProviderContainer c;
+    late int draws;
+
+    Future<void> show(WidgetTester t, {required int saleScreens, bool beside = false}) async {
+      SharedPreferences.setMockInitialValues({});
+      draws = 0;
+      billingScreensOpen.value = saleScreens;
+      addTearDown(() => billingScreensOpen.value = 0);
+      c = ProviderContainer(overrides: [
+        tenantContextProvider.overrideWith((ref) async => null),
+        connectivityProvider.overrideWith((ref) => Stream.value(ConnectivityResult.wifi)),
+        tenantProfileProvider.overrideWith((ref) => ref.watch(row)),
+      ]);
+      addTearDown(c.dispose);
+      final app = UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+          builder: (_, child) => GstNotice(child: child!),
+          home: Builder(builder: (_) {
+            draws++;
+            return Text('${c.read(row)['tax_mode']}');
+          }),
+        ),
+      );
+      await t.pumpWidget(!beside
+          ? app
+          // The one higher up is built first, and passes the news on.
+          : Stack(textDirection: TextDirection.ltr, children: [
+              UncontrolledProviderScope(container: c, child: const SizedBox()),
+              SizedBox(child: app),
+            ]));
+      await beat(t);
+      // The first mode it is told.
+      c.read(row.notifier).state = {'name': 'Shop', 'tax_mode': 'NONE'};
+      await beat(t);
+      draws = 0;
+    }
+
+    testWidgets('once for each change while New sale is open, and not for the same mode', (t) async {
+      await show(t, saleScreens: 1);
+      c.read(row.notifier).state = {'name': 'Shop', 'tax_mode': 'INCLUSIVE'};
+      await beat(t);
+      expect((draws, find.text('INCLUSIVE').evaluate().length), (1, 1));
+      c.read(row.notifier).state = {'name': 'New name', 'tax_mode': 'INCLUSIVE'};
+      await beat(t);
+      expect(draws, 1);
+    });
+
+    testWidgets('not while New sale is closed', (t) async {
+      await show(t, saleScreens: 0);
+      c.read(row.notifier).state = {'name': 'Shop', 'tax_mode': 'INCLUSIVE'};
+      await beat(t);
+      expect(draws, 0);
+    });
+
+    // Marking the screens below for drawing is refused then, and the old mode
+    // would stay on show.
+    testWidgets('a mode told while another part of the screen is being built is drawn too', (t) async {
+      await show(t, saleScreens: 1, beside: true);
+      c.read(row.notifier).state = {'name': 'Shop', 'tax_mode': 'INCLUSIVE'};
+      await beat(t);
+      expect(t.takeException(), isNull);
+      expect((draws, find.text('INCLUSIVE').evaluate().length), (1, 1));
+    });
+  });
+
   // The form is as it was before New sale was given the profile early: it
   // waits for the server's registration type, whatever the phone has saved.
   group('the purchase form', () {

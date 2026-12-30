@@ -503,6 +503,8 @@ class _EditBusinessProfileSheetState
   }
 
   Future<void> _save() async {
+    // A second tap can come before the button has been drawn as busy.
+    if (_isSaving) return;
     if (_nameCtrl.text.trim().isEmpty) {
       setState(() => _error = 'Business name is required.');
       return;
@@ -516,6 +518,8 @@ class _EditBusinessProfileSheetState
     // how the save ended is said all the same.
     final container = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
     void say(String text) {
       if (!messenger.mounted) return;
       messenger.showSnackBar(SnackBar(
@@ -538,18 +542,15 @@ class _EditBusinessProfileSheetState
 
     // The shop these fields were filled from, which must still be the open one.
     final shop = widget.profile.id;
+    bool stillOpen() => shop == container.read(tenantContextProvider).valueOrNull?.tenantId;
+    // Named, so that a save still out from a sheet closed earlier is the older.
+    final started = container.read(profileMemoryProvider).startRead(shop);
+    final Map<String, dynamic> row;
     try {
-      if (shop.isEmpty || shop != container.read(tenantContextProvider).valueOrNull?.tenantId) {
+      if (shop.isEmpty || !stillOpen()) {
         throw StateError('Not saved: this is not the shop open now. Close this and open it again.');
       }
-      await _store.setProfile(shop, columns);
-      // Phone storage only: a stall there must not hold a finished save.
-      await container
-          .read(profileMemoryProvider)
-          .confirm(shop, columns)
-          .timeout(const Duration(seconds: 3), onTimeout: () {});
-      if (mounted) Navigator.of(context).pop();
-      say('Business profile updated.');
+      row = await _store.setProfile(shop, columns);
     } catch (e) {
       debugPrint('[settings] profile save failed: $e');
       final said = switch (e) {
@@ -558,7 +559,7 @@ class _EditBusinessProfileSheetState
         TimeoutException(:final message?) => message,
         _ => 'It may or may not have saved. Check the profile before trying again.',
       };
-      if (mounted) {
+      if (mounted && route?.isActive != false) {
         setState(() {
           _error = said;
           _isSaving = false;
@@ -566,9 +567,31 @@ class _EditBusinessProfileSheetState
       } else {
         say(said);
       }
+      // Only here is it unknown what the server has.
+      if (e is MayHaveSaved && stillOpen()) await refreshProfilesWithOneRead(container, shop);
+      return;
     }
-    // However it ended: Settings and the slip show what the server has.
-    await refreshProfiles(container);
+
+    // Phone storage only: a fault there must not hold a finished save, or call
+    // it unsaved.
+    try {
+      await container
+          .read(profileMemoryProvider)
+          .confirm(shop, {
+            for (final MapEntry(:key, :value) in columns.entries) key: row.containsKey(key) ? row[key] : value,
+          }, sentAt: started)
+          .timeout(const Duration(seconds: 3));
+    } catch (e) {
+      debugPrint('[settings] saved, but not in the copy on this phone: $e');
+    }
+    // This sheet only: one swiped away is still here while it slides out, and
+    // a pop would then close Settings.
+    if (route != null && route.isActive) {
+      route.isCurrent ? navigator.pop() : navigator.removeRoute(route);
+    }
+    say('Business profile updated.');
+    // Settings and the slip show the row that came back.
+    if (stillOpen()) await showProfileRow(container, shop, row, started);
   }
 
   @override

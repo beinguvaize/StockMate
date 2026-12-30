@@ -27,13 +27,14 @@ class BillSettingsStore {
   /// The same for business_profile.tax_mode.
   final Future<bool> Function(String tenantId, String mode) writeTaxMode;
 
-  /// The same for the columns "Edit business profile" shows.
-  final Future<bool> Function(String tenantId, Map<String, dynamic> columns) writeProfile;
+  /// The same for the columns "Edit business profile" shows, but returns the
+  /// whole changed row, or null when none was.
+  final Future<Map<String, dynamic>?> Function(String tenantId, Map<String, dynamic> columns) writeProfile;
 
   /// How long the server has to answer each step.
   final Duration limit;
 
-  BillSettingsStore({required this.read, required this.write, required this.writeTaxMode, this.writeProfile = _update, this.limit = const Duration(seconds: 15)});
+  BillSettingsStore({required this.read, required this.write, required this.writeTaxMode, this.writeProfile = _updateRow, this.limit = const Duration(seconds: 15)});
 
   factory BillSettingsStore.server() => BillSettingsStore(
         read: (tenantId) async {
@@ -55,6 +56,11 @@ class BillSettingsStore {
         .eq('tenant_id', tenantId)
         .select('tenant_id');
     return rows.isNotEmpty;
+  }
+
+  static Future<Map<String, dynamic>?> _updateRow(String tenantId, Map<String, dynamic> columns) async {
+    final rows = await supabase.from('business_profile').update(columns).eq('tenant_id', tenantId).select();
+    return rows.firstOrNull;
   }
 
   Future<void> _last = Future.value();
@@ -103,9 +109,13 @@ class BillSettingsStore {
   Future<void> setTaxMode(String tenantId, String mode) =>
       _queue(() => _confirmed(writeTaxMode(tenantId, mode)));
 
-  /// The shop's name, GSTIN, address, phone, email and currency.
-  Future<void> setProfile(String tenantId, Map<String, dynamic> columns) =>
-      _queue(() => _confirmed(writeProfile(tenantId, columns)));
+  /// The shop's name, GSTIN, address, phone, email and currency. Returns the
+  /// profile as the server now holds it.
+  Future<Map<String, dynamic>> setProfile(String tenantId, Map<String, dynamic> columns) => _queue(() async {
+        Map<String, dynamic>? row;
+        await _confirmed(writeProfile(tenantId, columns).then((r) => (row = r) != null));
+        return row!;
+      });
 
   /// A save counts only when the server says a row changed. A refused update
   /// comes back as no rows and no error. The raw reason goes to the log.
