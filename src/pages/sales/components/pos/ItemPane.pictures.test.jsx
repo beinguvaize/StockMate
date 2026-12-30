@@ -39,32 +39,34 @@ describe('the square on an item', () => {
   });
 
   // No layout engine here: these pin the rule that lets the square give way.
-  it.each(['pos-row-fit', 'pos-top-fit'])('%s wraps the square out of a fixed height when the name needs the room', (testid) => {
+  it.each(['pos-row-fit', 'pos-top-fit'])('%s wraps the square away when the name needs the room', (testid) => {
     const html = pane([item({})]);
     expect(classesOf(html, testid)).toEqual(expect.arrayContaining(['flex', 'flex-wrap', 'flex-row-reverse', 'content-start', 'overflow-hidden']));
-    expect(classesOf(html, testid).some((c) => /^h-/.test(c))).toBe(true);
     // The name comes first in the markup, so it is the square that wraps.
     const block = html.slice(html.indexOf(`data-testid="${testid}"`));
     expect(block.indexOf('Matta rice')).toBeLessThan(block.indexOf('data-picture'));
   });
 
-  it('adds one element to a row, beside the name, and keeps count and warnings inside the name', () => {
-    const html = pane([item({ name: 'Matta rice', sku: 'MR1' })], {
-      showTopSellers: false, cartQtyOf: () => 3, flagsOf: () => ({ nearExpiry: '2027-01-05', isLoss: true }),
+  it('gives a wrapped square no height, so the row is as tall as without it', () => {
+    expect(square({})).toMatch(/class="h-7 w-7 -mb-7 /);
+  });
+
+  // Count, name, code and badges are flex items of one box, as they were before
+  // there were pictures: a screen reader puts a space between them, the code keeps
+  // the cell's own font and may break at a hyphen, and the count keeps its line height.
+  it('leaves the name box as it was: count, name, code and badges side by side', () => {
+    const html = pane([item({ name: 'Matta rice', sku: 'SKU-1001' })], {
+      showTopSellers: false, cartQtyOf: () => 3, flagsOf: () => ({ isLoss: true }),
     });
     const row = html.slice(html.indexOf('data-testid="pos-row-fit"'));
-    const inside = row.slice(row.indexOf('>') + 1, row.indexOf('</td>'));
-    // The row box holds the name and the square, nothing else.
-    const [name, after] = [inside.slice(0, inside.indexOf('</b>')), inside.slice(inside.indexOf('</b>') + 4)];
-    expect(name.startsWith('<b ')).toBe(true);
-    ['>3</span>', 'Matta rice', 'MR1', 'Expires', 'Below cost'].forEach((t) => expect(name).toContain(t));
-    expect(after).toMatch(/^<span aria-hidden="true" data-picture="rice" class="[^"]*"><\/span><\/div>$/);
+    expect(row).toMatch(/^[^>]*><div class="flex items-center gap-2 min-w-0 min-h-7 flex-\[1_1_auto\]"><span class="shrink-0 [^"]*">3<\/span><b class="font-tight text-\[13\.5px\] font-semibold truncate text-ink">Matta rice<\/b><small class="text-\[12px\] text-mute shrink-0 hidden xl:inline">SKU-1001<\/small><span[^>]*>Below cost<\/span><\/div><span aria-hidden="true" data-picture="rice"/);
   });
 
   it('draws squares on the first rows only, so a long list costs no more', () => {
     const items = Array.from({ length: PICTURE_ROWS + 15 }, (_, i) => item({ id: `p${i}`, name: `Matta rice ${i}` }));
     const html = pane(items, { showTopSellers: false });
-    expect(html.match(/data-testid="pos-row-fit"/g)).toHaveLength(PICTURE_ROWS + 15);
+    expect(html.match(/data-testid="pos-row-fit"/g)).toHaveLength(PICTURE_ROWS);
+    expect(html.match(/<div class="flex items-center gap-2 min-w-0"><b /g)).toHaveLength(15);
     expect(html.match(/data-picture="rice"/g)).toHaveLength(PICTURE_ROWS);
   });
 

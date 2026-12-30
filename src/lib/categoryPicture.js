@@ -6,6 +6,8 @@
  *  - the item name is read only when the category is empty, general or mixed,
  *    and only its HEAD word (the last one that is not a size) can match:
  *    "Water bottle" is a bottle, "Maggi masala noodles" are noodles;
+ *  - and every word before it must be one we know: "cough mixture",
+ *    "dog biscuit" and "Dell notebook" are not what their last word says;
  *  - words that also name other things ("oil", "masala", "apple", "water")
  *    need to stand alone or follow a word from their own list;
  *  - whole words only, in Malayalam too.
@@ -95,6 +97,29 @@ const PAIRS = {
   veg: 'green chilli',
 };
 
+// Words that may stand before a head word without changing what the thing is.
+// Anything not here (and not a size) means letters.
+const QUALIFIERS = words(
+  // what kind, how it comes
+  'fresh pure premium special quality organic natural herbal original new classic regular instant loose nadan country kerala kashmiri shimla ooty ' +
+  'big small long short whole broken raw boiled parboiled double single triple sortex dry tender ripe sweet salted roasted crystal powdered iodised rock ' +
+  'red green yellow white black brown ' +
+  // rice, pulses, flours
+  'matta basmati jaya kuruva ponni jeera jeerakasala kaima biryani biriyani sona masoori puttu appam idli dosa rice wheat ragi corn ' +
+  'toor urad moong masoor chana bengal horse ' +
+  // oils and spices
+  'coconut sunflower mustard gingelly sesame groundnut palm olive refined vegetable soya soyabean soybean edible cooking virgin cold pressed ' +
+  'garam sambar chicken meat fish rasam bhaji egg kitchen oil ' +
+  // food and drink flavours
+  'milk cream butter ghee chocolate choco vanilla strawberry mango orange lemon apple pine grape grapes mixed fruit banana tapioca potato ginger ' +
+  'masala tea coffee cardamom marie glucose plum cow toned skimmed full mineral drinking packaged soft dust leaf filter ' +
+  // soap and care
+  'bath baby neem rose sandal aloe almond amla hair washing laundry floor dish liquid ' +
+  // grocery brands
+  'tata lux parachute amul milma aashirvaad nirapara eastern brahmins lifebuoy dettol britannia parle sunfeast ' +
+  'നാടൻ നല്ല കടുക് തേങ്ങ മീൻ ഇറച്ചി ചിക്കൻ സാമ്പാർ ഗരം ഉഴുന്ന് തുവര മസൂർ ചെറുപയർ കടല മട്ട ചുവന്ന വെള്ള ചെറിയ വലിയ',
+);
+
 // A category that says nothing about the item.
 const GENERAL = words('grocery groceries general misc miscellaneous other others provision provisions kirana food foods item items goods loose fmcg all uncategorized uncategorised പലചരക്ക്');
 
@@ -139,6 +164,9 @@ export function matchName(name) {
   const before = t[t.length - 2];
   if (!head) return null;
   const pair = PAIR.get(`${before} ${head}`);
+  const known = t.slice(0, pair ? -2 : -1)
+    .every((w) => QUALIFIERS.has(w) || SIZE.test(w) || PACKING.has(w));
+  if (!known) return null;
   if (pair) return pair;
   const only = AFTER.get(head);
   if (only) return !before || only.list.has(before) ? only.kind : null;

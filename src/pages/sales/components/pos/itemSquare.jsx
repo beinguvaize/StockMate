@@ -18,7 +18,7 @@ const TONE_CLASS = [
   'bg-[#F3E6E6] text-[#8A3B3B]', 'bg-[#EFEAF4] text-[#5E4A80]', 'bg-[#F1EFE7] text-[#6B6447]',
 ];
 const SIZES = {
-  row: 'h-7 w-7 shrink-0 rounded-[7px] text-[10.5px]',
+  row: 'h-7 w-7 -mb-7 shrink-0 rounded-[7px] text-[10.5px]',
   card: 'h-8 w-8 shrink-0 rounded-lg text-[11.5px]',
 };
 
