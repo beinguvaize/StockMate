@@ -221,7 +221,7 @@ export global S {
     in property <bool> bill-empty: true;
     in property <bool> drop-open;
     in property <[DropRow]> drop;
-    in property <int> drop-cur;
+    in property <int> drop-cur;            // -1: near matches, and none is picked yet
     in property <int> drop-total;
     in property <string> drop-adds;        // the typed weight ("100 g"), "" when none is typed
     in property <int> catalog-size;
@@ -653,6 +653,7 @@ export global Words {
         if (code == 110) { return @tr("The smallest weight is 1 g."); }
         if (code == 111) { return @tr("The smallest amount is 1 ml."); }
         if (code == 112) { return @tr("The till has no weight unit for {}. Type a number, like 0.5.", arg); }
+        if (code == 113) { return @tr("No exact match. ↓ to pick a near match."); }
         if (code == 101) { return @tr("Press Del again to cancel this bill."); }
         if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
