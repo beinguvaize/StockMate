@@ -698,7 +698,7 @@ export component BillingScreen inherits Rectangle {
                                         UiText { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
                                         if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
                                         if l.below-zero: Rectangle { horizontal-stretch: 1; }
-                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0: VerticalLayout {
+                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0 && S.qe-msg != 4: VerticalLayout {
                                             alignment: center;
                                             Pill {
                                                 kind: 2;
@@ -710,12 +710,13 @@ export component BillingScreen inherits Rectangle {
                                     Rectangle {
                                         width: Col.qty;
                                         property <bool> editing: S.qe-active && S.qe-line == i;
-                                        if !editing: NumText { x: 0; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing && l.small != "": UiNumText { x: 0; y: parent.height / 2 + 2px; width: parent.width; height: 14px; text: l.small; font-size: 11px; color: Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing: NumText { x: 0; y: l.small != "" ? -7px : 0px; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                         if !editing: TouchArea { enabled: !root.locked; clicked => { S.pick("line-qty", i); } mouse-cursor: root.locked ? default : text; }
                                         if editing: Rectangle {
-                                            x: 8px;
+                                            x: parent.width - self.width; // "1.250 kg" needs more than the column
                                             y: (parent.height - 30px) / 2;
-                                            width: parent.width - 8px;
+                                            width: max(parent.width - 8px, typed.preferred-width + 20px);
                                             height: 30px;
                                             border-radius: Tok.r-input;
                                             background: Tok.surface;
@@ -735,7 +736,7 @@ export component BillingScreen inherits Rectangle {
                                                         height: 20px;
                                                         background: S.qe-fresh ? Tok.amber-select : transparent;
                                                         border-radius: 3px;
-                                                        HorizontalLayout { NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
+                                                        HorizontalLayout { typed := NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
                                                     }
                                                 }
                                                 if !S.qe-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
@@ -867,7 +868,7 @@ export component BillingScreen inherits Rectangle {
                         padding-right: 10px;
                         spacing: 16px;
                         Hint { key: "↑ ↓"; label: @tr("move"); }
-                        Hint { key: @tr("Enter"); label: @tr("add 1"); }
+                        Hint { key: @tr("Enter"); label: S.drop-adds == "" ? @tr("add 1") : @tr("add {}", S.drop-adds); }
                         Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
                         Hint { key: @tr("Esc"); label: @tr("close"); }
                         Rectangle { horizontal-stretch: 1; }

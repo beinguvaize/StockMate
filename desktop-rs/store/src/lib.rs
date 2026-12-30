@@ -28,6 +28,7 @@ pub mod sending;
 pub mod staff;
 pub mod store;
 mod turn;
+pub mod units;
 pub mod usb;
 
 mod sample;

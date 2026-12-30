@@ -55,11 +55,11 @@ impl Shop {
         crate::sync::start(test_spec(&self.dir, &self.m.url, crate::sync::Knobs { shop_copy: false, timeout: Duration::from_secs(10), ..fast_knobs() }).unwrap()).unwrap()
     }
     /// The file as data version 9 left it: no GST way on a held bill, no price as the shop typed it.
-    fn as_version_9(&self) {
+    pub(super) fn as_version_9(&self) {
         self.file()
             .conn()
             .execute_batch(
-                "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive;
+                "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive; ALTER TABLE products DROP COLUMN unit;
                  ALTER TABLE shop_sales DROP COLUMN gst_mode;
                  DELETE FROM schema_migrations WHERE version >= 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
             )
