@@ -399,12 +399,34 @@ List<List<String>> receiptCustomerLines(Invoice invoice, BillSettings s) {
 /// font cannot draw is left out and the other one still prints.
 String? receiptTerms(BusinessProfile? biz, {required bool owesNothing}) {
   if (biz == null || !biz.billSettings.on('show_terms')) return null;
-  final raw = (biz.invoiceTerms ?? '').split('\n').take(2).map(printableText).nonNulls.join('\n');
+  final raw = (biz.invoiceTerms ?? '').split(lineBreak).take(2).map(printableText).nonNulls.join('\n');
   if (raw.isEmpty) return null;
   if (!owesNothing) return raw;
   final kept = raw.split('.').map((x) => x.trim()).where((x) =>
       x.isNotEmpty && !RegExp(r'payment\s+due', caseSensitive: false).hasMatch(x));
   return kept.isEmpty ? null : '${kept.join('. ')}.';
+}
+
+/// A line the shop numbered or marked itself: "2.", "(3)", "a)", a bullet.
+final _ownMark = RegExp('^\\s*(?:\\(?(?:\\d{1,2}|[A-Za-z])\\)|\\d{1,2}[.:](?!\\d)|[-*\u2013\u2014$bulletSigns\u2460-\u249B\u2776-\u2793])', unicode: true);
+
+/// The shop's terms as the A4 prints them, or null when nothing is left.
+///
+/// Each line is judged alone, by the letters [font] has: offline that is the
+/// PDF's built-in font. See [drawableLine] for the signs it lacks. A line in
+/// an Indian script is left out also when the font has the letters: the pdf
+/// package neither joins nor reorders them, so the words would come out wrong.
+///
+/// "1." goes before the text, unless the shop marked its lines itself.
+String? a4Terms(String terms, pw.Font? font) {
+  final glyphs = font is pw.TtfFont ? TtfParser(font.data).charToGlyphIndexMap : null;
+  final lines = terms.split(lineBreak);
+  final kept = [
+    for (final l in lines) l.trim().isEmpty ? '' : drawableLine(l, glyphs?.containsKey ?? inBuiltInFont),
+  ].nonNulls.toList();
+  final text = kept.join('\n').trim();
+  if (text.isEmpty) return null;
+  return lines.any(_ownMark.hasMatch) || kept.any(_ownMark.hasMatch) ? text : '1. $text';
 }
 
 /// Bill amount, paid, and (only when something is really owed) still due.

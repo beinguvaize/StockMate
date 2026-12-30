@@ -1351,7 +1351,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
             gstAfterDiscount: facts.gstAfter,
             delivery: facts.delivery,
             recordedTotal: grandTotal);
-    final terms = biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.';
+    final terms = pos_pdf.a4Terms(
+        biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.',
+        theme.defaultTextStyle.font);
 
     // Monochrome palette (matches web)
     const ink = PdfColor.fromInt(0xFF0F172A);
@@ -1785,14 +1787,16 @@ class InvoiceDetailScreen extends ConsumerWidget {
                           _bankRow('Bank', 'N/A', subtle, ink),
                           _bankRow('A/C', 'N/A', subtle, ink),
                           _bankRow('IFSC', 'N/A', subtle, ink),
-                          pw.SizedBox(height: 14),
-                          pw.Text('TERMS & CONDITIONS',
-                              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
-                          pw.SizedBox(height: 4),
-                          // This box cannot split, so it must fit one page.
-                          pw.Text('1. $terms',
-                              maxLines: 45,
-                              style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
+                          if (terms != null) ...[
+                            pw.SizedBox(height: 14),
+                            pw.Text('TERMS & CONDITIONS',
+                                style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
+                            pw.SizedBox(height: 4),
+                            // This box cannot split, so it must fit one page.
+                            pw.Text(terms,
+                                maxLines: 45,
+                                style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
+                          ],
                         ],
                       ),
                     ),
