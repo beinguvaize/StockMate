@@ -55,12 +55,17 @@ describe('what a queued payment is', () => {
     expect(half).toMatchObject([{ listed: true, stale: [{ id: 'P', amount: 350 }] }]);
     expect([waitingByLine([old], half).get('P'), waitingForSupplier(half, 's1')]).toEqual([350, 0]);
   });
-  it('a refused one is not said once its bill line is settled; one to the whole supplier is', () => {
+  it('a refused one goes on being said when its bill line is settled, is not in the way then, and not on the bill', () => {
     const settled = [{ id: 'P', supplier_id: 's1', total_amount: 60, paid_amount: 60 }];
     const no = { lastError: 'no', lastCode: 'DB-04', lastAttemptAt: 'T1' };
     const list = supplierPaymentsIn([line('L', 'P', 60, no), op('A', no)], [absent('L'), absent('A')]);
-    expect(againstLists(list, { purchases: settled }).map((w) => w.id)).toEqual(['A']);
-    expect(againstLists(list, { purchases: [{ ...settled[0], paid_amount: 0 }] })).toHaveLength(2);
+    const now = againstLists(list, { purchases: settled });
+    expect(now.map((w) => [w.id, !!w.settled])).toEqual([['L', true], ['A', false]]);
+    expect(waitingWords(now[0], 'One')).toMatch(/^This bill is settled, but a refused payment of ₹60\.00 to One.*would be recorded if the bill becomes due again\. Take it out\.$/);
+    expect(refusedInTheWay([now[0]], { supplierId: 's1' })).toBeNull();
+    const bill = { lines: settled, due: 0, state: 'paid' };
+    expect(withWaiting([bill], new Map(), [now[0]])).toEqual([bill]);
+    expect(againstLists(list, { purchases: [{ ...settled[0], paid_amount: 0 }] }).map((w) => !!w.settled)).toEqual([false, false]);
   });
   it('a refused one is in the way of its own bill and of the whole supplier; to the whole supplier, of everything there', () => {
     const no = { lastError: 'no', lastCode: 'DB-04', lastAttemptAt: 'T1' };

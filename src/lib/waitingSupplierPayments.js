@@ -21,6 +21,8 @@
  *   check    the server has to be asked for it before more can be said. tried: which try that is about
  *   and, against the lists (againstLists):
  *   listed   the list of payments has it. stale: the bill lines that do not have it yet, [{ id, amount }]
+ *   settled  refused, and its bill line owes nothing now. It is still in the queue, and would be recorded if the line
+ *            became due again: so it is said, but it is not in the way of another payment
  *   inBills  the bills were read after it was sent; the list of payments was not
  */
 import { isCreditType, dueOf, paidOf, paymentRoot } from './bills';
@@ -108,8 +110,8 @@ export function onLists(w, { purchases = [], supplierPayments = [] }) {
 }
 
 /**
- * The payments as they stand against the lists that are shown. Gone: one the lists have in full, and a refused one
- * whose bill line is settled. readAfter(id): which lists the server answered after the payment was sent.
+ * The payments as they stand against the lists that are shown. Gone: only one the lists have in full. A
+ * refused one stays for as long as it is in the queue. readAfter(id): which lists the server answered after the payment was sent.
  */
 export function againstLists(payments = [], { purchases = [], supplierPayments = [] }, readAfter = () => ({})) {
   return payments.flatMap((w) => {
@@ -117,7 +119,7 @@ export function againstLists(payments = [], { purchases = [], supplierPayments =
     if (stale) return stale.length ? [{ ...w, state: 'sent', reason: null, listed: true, stale }] : [];
     if (w.state === 'refused' && w.purchaseId) {
       const line = purchases.find((p) => p.id === w.purchaseId);
-      if (line && dueOf(line) <= 0.005) return [];
+      if (line && dueOf(line) <= 0.005) return [{ ...w, settled: true }];
     }
     return [w.state === 'sent' && readAfter(w.id).purchases ? { ...w, inBills: true } : w];
   });
@@ -172,7 +174,7 @@ export const asIfSent = (lines = [], byLine = new Map()) => lines
 
 /** A bill's due without what waits on its lines. A bill of which nothing is left to pay is 'waiting', not 'paid'. */
 export function withWaiting(bills = [], byLine = new Map(), waiting = []) {
-  const refused = waiting.filter((w) => w.state === 'refused' && w.purchaseId);
+  const refused = waiting.filter((w) => w.state === 'refused' && w.purchaseId && !w.settled);
   if (!byLine.size && !refused.length) return bills;
   return bills.map((b) => {
     const sum = r2(b.lines.reduce((t, l) => t + (byLine.get(l.id) || 0), 0));
@@ -194,7 +196,7 @@ export function moreThanLeft({ amount, due, waits, to }) {
 
 /** A refused payment that is still in the queue and may go through later: nothing else is paid there until it is settled. */
 export const refusedInTheWay = (waiting = [], { supplierId, purchaseIds = null }) => waiting
-  .find((w) => w.state === 'refused' && w.supplierId === supplierId && (!purchaseIds || w.whole || purchaseIds.includes(w.purchaseId))) || null;
+  .find((w) => w.state === 'refused' && !w.settled && w.supplierId === supplierId && (!purchaseIds || w.whole || purchaseIds.includes(w.purchaseId))) || null;
 /** One that was sent, on a bill list read after that; the list of payments was not, so it is not proven yet. */
 export const notReadBack = (waiting = [], { supplierId, purchaseId = null }) => waiting
   .find((w) => w.inBills && w.supplierId === supplierId && (!purchaseId || w.whole || w.purchaseId === purchaseId)) || null;
@@ -212,6 +214,7 @@ export function refusedHold(waiting, where, name) {
 /** The words for one payment, on every page. */
 export function waitingWords(w, name) {
   const what = named(w, name);
+  if (w.settled) return `This bill is settled, but a refused ${what} is still in this computer's queue (the server said: ${stop(w.reason).slice(0, -1)}). It is tried again at each sync, and would be recorded if the bill becomes due again. Take it out.`;
   if (w.state === 'refused') return `The server did not record the ${what}: ${stop(w.reason)} It is not taken off what is due. It stays in this computer's queue and is tried again at each sync, so nothing else can be paid ${w.whole ? `to ${name}` : 'on that bill'} until it goes through or is taken out.`;
   if (w.state === 'missing') return `The ${what} has left this computer's queue, and the server does not have it. It is still taken off what is due here. Look at the supplier's payments: if it is not there, make it due again.`;
   if (w.state === 'unsure') return `The ${what} is waiting to send. ${w.reason ? `The server refused the last try (${stop(w.reason).slice(0, -1)}), but it may already be recorded.` : 'The last try had no clear answer, so it may already be recorded.'} It is taken off what is due here: do not pay it again.`;
