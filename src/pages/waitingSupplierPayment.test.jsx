@@ -28,6 +28,7 @@ vi.mock('../lib/supabase', () => {
       }
       if (!S.lists) return { data: null, error: { message: 'Failed to fetch' } };
       if (table === 'supplier_payments' && !S.payList) return { data: null, error: { message: 'Failed to fetch' } };
+      if (table === 'purchases' && !q.ids) S.reads = (S.reads || 0) + 1;
       if (table === 'purchases') return { data: S.bills.filter((b) => !q.ids || q.ids.includes(b.id)).map((b) => ({ ...b })), error: null };
       if (table === 'suppliers') return { data: [{ id: 'sup', tenant_id: 't1', name: 'Kerala Traders', balance: 0 }], error: null };
       if (table === 'supplier_payments' && !q.one) return { data: S.pays.filter((x) => !x.deleted_at).map((x) => ({ ...x })), error: null };
@@ -104,6 +105,8 @@ const show = async (page, path = '/x') => {
 };
 const leave = async () => { await act(async () => root.unmount()); await rest(); };
 const enqueue = (table, id, amount, more) => outbox.enqueue({ table, type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_supplier_id: 'sup', p_amount: amount, p_method: 'CASH', p_date: '2026-12-29', ...more } });
+/** Without a connection: a sync that starts by itself cannot send it in the middle of the test. */
+const queueOffline = async (...a) => { connect(false); await act(async () => { await enqueue(...a); }); await wait(); };
 const payAll = async (amount = 350) => { await press(/^Pay$/); await type(amount); await press(/^Pay ₹/); };
 const kept = async () => (await journal.readNotes('t1')).filter((n) => !n.dropped).map((n) => n.amount);
 const move = async (page, path) => { await leave(); await show(page, path); };
@@ -333,6 +336,13 @@ describe('a bill payment whose answer is lost, refused when it is sent again', (
     await tick(); await press(/^Record payment/); expect(text()).toMatch(/Paying waits: the payment of ₹350\.00/); await press(/^Record payment/);
     expect(await queue()).toHaveLength(1);
   });
+  it('refused because it was paid from elsewhere: the page that is open reads the bill again, once, and says it is settled', async () => {
+    await show('purchases'); connect(false); await payBill();
+    pay({ p_id: 'SUPP-ELSEWHERE' }, 350, 'B1'); Object.assign(S.bills[0], { paid_amount: 350, updated_at: S.pays[0].created_at });
+    connect(true); await sync(); await wait(150);
+    expect(notes()).toEqual([['refused', expect.stringMatching(/^This bill is settled, but a refused payment/)]]);
+    const reads = S.reads; await sync(); await sync(); expect(S.reads).toBe(reads);
+  });
   it('refused, then the bill is paid from elsewhere: still said, with the button, not in the way; taken out, it is never sent', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 90)];
     await show('purchases'); connect(false); await payBill(); connect(true); S.refuse = 'Bill is locked'; await sync();
@@ -380,8 +390,7 @@ describe('one bill', () => {
 
   it('Purchases: a payment to the whole supplier that waits is on its oldest bill', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 90)];
-    await enqueue('settle_supplier_payment', 'SUPP-W', 350); connect(true);
-    await show('purchases');
+    await show('purchases'); await queueOffline('settle_supplier_payment', 'SUPP-W', 350);
     const row = (id) => billRow(id).textContent;
     expect(row('B1')).toMatch(/Waiting to send/); expect(row('B2')).not.toMatch(/Waiting to send/); expect(row('B2')).toMatch(/90\.00/);
   });
@@ -389,14 +398,12 @@ describe('one bill', () => {
   it('money on account: the supplier is paid in full, and none of the bills is still to pay', async () => {
     S.bills = [bill('B1', 350, '2026-12-01'), bill('B2', 350)];
     pay({ p_id: 'SUPP-ADV' }, 350, null);
-    await enqueue('settle_supplier_payment', 'SUPP-W', 350);
-    await show('purchases');
+    await show('purchases'); await queueOffline('settle_supplier_payment', 'SUPP-W', 350);
     for (const id of ['B1', 'B2']) expect(billRow(id).textContent).toMatch(/Waiting to send/);
   });
 
   it('the supplier ledger: the amount due is without it, the closing balance is the server\'s, no Pay on the bill', async () => {
-    await enqueue('settle_purchase_payment', 'SUPP-L', 350, { p_purchase_id: 'B1' });
-    await show('ledger', '/l/sup');
+    await show('ledger', '/l/sup'); await queueOffline('settle_purchase_payment', 'SUPP-L', 350, { p_purchase_id: 'B1' });
     await press(/^All$/);
     expect(notes()).toHaveLength(1); expect(text()).toMatch(/Amount due₹0\.00after ₹350\.00 waiting to send/); expect(text()).toMatch(/Closing balance₹350\.00/);
     expect(buttons(/^Pay$/)).toHaveLength(0);

@@ -18,7 +18,8 @@
  *                       It stays in the queue, and is tried again at each sync
  *            Every one but 'refused' is held back from being paid again.
  *   reason   the server's words of the last refusal, also while 'unsure'
- *   check    the server has to be asked for it before more can be said. tried: which try that is about
+ *   check    the server has to be asked for it before more can be said. tried: which try that is about;
+ *            before: what it said the last time
  *   and, against the lists (againstLists):
  *   listed   the list of payments has it. stale: the bill lines that do not have it yet, [{ id, amount }]
  *   settled  refused, and its bill line owes nothing now. It is still in the queue, and would be recorded if the line
@@ -54,7 +55,7 @@ function ofOp(op, note) {
   if (!saidNo(op)) return { ...row, state: 'unsure', tried };
   // A refusal is not taken on its word: a try before it may have been recorded without an answer.
   const asked = note?.checked?.of === tried;   // each try anew: one that was there may have been deleted since
-  return { ...row, state: asked && note.checked.is === 'absent' ? 'refused' : 'unsure', reason: op.lastError, tried, check: !asked };
+  return { ...row, state: asked && note.checked.is === 'absent' ? 'refused' : 'unsure', reason: op.lastError, tried, check: !asked, before: note?.checked?.is };
 }
 
 /**
