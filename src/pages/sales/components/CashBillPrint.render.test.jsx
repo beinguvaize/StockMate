@@ -44,3 +44,18 @@ describe('POS slip renders', () => {
     expect(t).toContain('Not a tax invoice.');
   });
 });
+
+describe('POS slip: the Items / Qty line', () => {
+  const sum = (...quantities) => render(slipSnapshot({
+    saleData: { id: 'SAL-3', clientId: 'WALKIN', items: quantities.map((quantity) => ({ ...line, quantity })), totalAmount: 10, paidAmount: 10 },
+    taxMode: 'NONE',
+  })).match(/Items \/ Qty (\d+) \/ (\S+)/).slice(1);
+
+  it('adds fractions without float noise', () => {
+    expect(sum(0.1, 0.2)).toEqual(['2', '0.3']);
+  });
+
+  it('leaves whole numbers as they were', () => {
+    expect(sum(2, 3)).toEqual(['2', '5']);
+  });
+});

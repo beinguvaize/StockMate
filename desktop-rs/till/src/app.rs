@@ -8,6 +8,7 @@
 use crate::autobackup::Plan;
 use crate::backup::BackupFail;
 use crate::backups::BackupView;
+use crate::qty::{accepts_typing, weight_prefix, Weight};
 use crate::bill::{accepts_qty_typing, format_qty, parse_qty, Bill, Line, MILLI, TaxMode};
 use crate::clock::{Clock, Stamp};
 use crate::money::{Currency, TaxConfig};
@@ -86,6 +87,8 @@ pub enum QtyEditMsg {
     Zero = 2,
     /// Not a quantity (empty, or more than 3 decimals on a weighed item).
     Bad = 3,
+    /// A weight that this item cannot have. The toast says why: the words are too long for the line.
+    Weight = 4,
 }
 
 /// The inline quantity edit on the billing screen (Tab, or a click on a quantity).
@@ -282,6 +285,14 @@ pub enum Msg {
     ItemsUnreadable = 106,
     /// The customer of a bill was changed or taken off on the web: the credit would go to another account.
     CustomerChanged = 107,
+    /// Grams typed for what is sold by the litre.
+    ByLitre = 108,
+    /// Millilitres typed for what is sold by weight.
+    ByKilo = 109,
+    MinGram = 110,
+    MinMl = 111,
+    /// Grams or millilitres typed, and this till has no such unit for the item.
+    NoWeightUnit = 112,
     /// Enter, and the list has near matches only: one of them has to be picked first.
     NearOnly = 113,
     /// One refused entry goes to the server again.
@@ -1724,7 +1735,7 @@ impl Till {
     }
 
     fn refresh_drop(&mut self) {
-        let (_, q) = split_qty_prefix(&self.search);
+        let (weight, (_, q)) = (weight_prefix(&self.search), split_qty_prefix(&self.search));
         let q = q.trim();
         self.drop_near = false;
         // A pure number is probably a barcode being scanned: no list.
@@ -1732,9 +1743,9 @@ impl Till {
             self.drop.clear();
             self.drop_total = 0;
         } else {
-            let (mut rows, mut total) = self.store.search_products(q, DROP_ROWS);
+            let (mut rows, mut total) = if weight.is_some() { self.store.search_weighed(q, DROP_ROWS) } else { self.store.search_products(q, DROP_ROWS) };
             if total == 0 {
-                (rows, total) = self.store.search_near(q, DROP_ROWS);
+                (rows, total) = self.store.search_near(q, DROP_ROWS, weight.is_some());
                 self.drop_near = total > 0;
             }
             self.drop = rows;
@@ -1887,6 +1898,7 @@ impl Till {
 
     fn add_from_search(&mut self) {
         let (qty, q) = split_qty_prefix(&self.search);
+        let weight = weight_prefix(&self.search).map(|(w, _)| w);
         let q = q.trim().to_string();
         let product = if q.chars().all(|c| c.is_ascii_digit()) && q.len() >= 8 {
             match self.store.find_barcode(&q) {
@@ -1907,6 +1919,20 @@ impl Till {
             None
         };
         if let Some(p) = product {
+            // The item as it is now: a quantity in a unit it had before is another weight.
+            let (p, qty) = match weight {
+                None => (p, qty),
+                Some(w) => {
+                    let p = self.store.product(p.id).unwrap_or(p);
+                    match w.of(&p) {
+                        Ok(qty) => (p, qty),
+                        Err(why) => {
+                            self.show_toast(Toast::Msg(why, p.name));
+                            return;
+                        }
+                    }
+                }
+            };
             if !p.loose && qty % MILLI != 0 {
                 self.show_toast(Toast::Msg(Msg::WholeOnly, p.name.clone()));
                 return;
@@ -2034,12 +2060,19 @@ impl Till {
     /// Takes the typed quantity onto the line. False (and the reason shown) if it is
     /// not a quantity this item can have; the edit then stays open.
     fn commit_qty_edit(&mut self) -> bool {
+        let weight = self.qty_edit.as_ref().and_then(|e| self.typed_weight(&e.text, e.line));
         let Some(e) = self.qty_edit.as_mut() else { return true };
         let Some(l) = self.bill.lines.get_mut(e.line) else {
             self.qty_edit = None;
             return true;
         };
-        match parse_qty(&e.text, l.loose) {
+        if let Some(Err(why)) = weight {
+            (e.msg, e.fresh) = (QtyEditMsg::Weight, false);
+            let name = l.name.clone();
+            self.show_toast(Toast::Msg(why, name));
+            return false;
+        }
+        match weight.map_or_else(|| parse_qty(&e.text, l.loose), Result::ok) {
             Some(q) => {
                 l.qty = q;
                 e.msg = QtyEditMsg::None;
@@ -2058,6 +2091,14 @@ impl Till {
                 false
             }
         }
+    }
+
+    /// `text` as a weight, for the item on line `line`. None: it is not one.
+    fn typed_weight(&self, text: &str, line: usize) -> Option<Result<i64, Msg>> {
+        let w = Weight::parse(text)?;
+        let l = self.bill.lines.get(line)?;
+        // the line keeps what the item was when it was added, as for a typed decimal
+        Some(if l.loose { self.store.product(l.product_id).map_or(Err(Msg::NoWeightUnit), |p| w.of(&p)) } else { Err(Msg::WholeOnly) })
     }
 
     fn key_qty_edit(&mut self, k: Key, m: Mods) {
@@ -2104,7 +2145,7 @@ impl Till {
                     let next = format!("{base}{c}");
                     // A packet item's decimal point is typed and SHOWN refused (never a
                     // silently dropped key: "2.5" must not become 25); Enter keeps the edit.
-                    if accepts_qty_typing(&next, true) {
+                    if accepts_typing(&next, true) {
                         e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
                         e.text = next;
                         e.fresh = false;
@@ -2137,7 +2178,8 @@ impl Till {
     /// Quantity (thousandths, 0 if not valid) and rate as currently typed.
     pub fn q_values(&self) -> (i64, i64) {
         let l = &self.bill.lines[self.cart_cur];
-        (parse_qty(&self.q_qty, l.loose).unwrap_or(0), self.cur.parse(&self.q_rate).unwrap_or(l.rate))
+        let qty = self.typed_weight(&self.q_qty, self.cart_cur).map_or_else(|| parse_qty(&self.q_qty, l.loose), Result::ok);
+        (qty.unwrap_or(0), self.cur.parse(&self.q_rate).unwrap_or(l.rate))
     }
 
     fn key_qty(&mut self, k: Key, m: Mods) {
@@ -2162,6 +2204,11 @@ impl Till {
             }
             Key::Enter => {
                 let (qty, rate) = self.q_values();
+                if let Some(Err(why)) = self.typed_weight(&self.q_qty, self.cart_cur) {
+                    let name = self.bill.lines[self.cart_cur].name.clone();
+                    self.set_msg(why, &name);
+                    return;
+                }
                 if qty <= 0 {
                     self.set_msg(Msg::QtyMin, "");
                     return;
@@ -2186,7 +2233,7 @@ impl Till {
                 let base = if self.q_fresh { String::new() } else if self.q_field == 0 { self.q_qty.clone() } else { self.q_rate.clone() };
                 let next = format!("{base}{c}");
                 let loose = self.bill.lines[self.cart_cur].loose;
-                let ok = if self.q_field == 0 { accepts_qty_typing(&next, loose) } else { self.cur.accepts_typing(&next) };
+                let ok = if self.q_field == 0 { accepts_typing(&next, loose) } else { self.cur.accepts_typing(&next) };
                 if ok {
                     if self.q_field == 0 {
                         self.q_qty = next
@@ -3952,8 +3999,12 @@ fn digit(s: &str) -> Option<u32> {
 
 /// "3*sun" -> (3000, "sun"); "0.5*onion" -> (500, "onion"); "sun" -> (1000, "sun").
 /// The web's "*" quantity prefix, in thousandths. Whether the item may take a part
-/// quantity is checked when it is added.
+/// quantity is checked when it is added. "100g*onion" -> (1000, "onion"): what a weight comes to depends on the
+/// item (`qty::Weight`).
 pub fn split_qty_prefix(s: &str) -> (i64, &str) {
+    if let Some((_, rest)) = weight_prefix(s) {
+        return (MILLI, rest);
+    }
     if let Some((n, rest)) = s.split_once('*') {
         if let Some(q) = parse_qty(n, true) {
             return (q, rest);
@@ -3994,6 +4045,9 @@ mod gst_tests;
 #[cfg(test)]
 #[path = "held_tests.rs"]
 mod held_tests;
+#[cfg(test)]
+#[path = "grams_tests.rs"]
+mod grams_tests;
 #[cfg(test)]
 #[path = "return_tests.rs"]
 mod return_tests;

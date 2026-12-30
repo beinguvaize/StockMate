@@ -10,7 +10,7 @@ fn add(s: &SqlStore, names: &[&str]) {
 
 fn names(s: &SqlStore, q: &str) -> Vec<String> {
     assert_eq!(s.search_products(q, 8), (vec![], 0), "{q}: found without it");
-    s.search_near(q, 8).0.into_iter().map(|p| p.name).collect()
+    s.search_near(q, 8, false).0.into_iter().map(|p| p.name).collect()
 }
 
 fn shop() -> SqlStore {
@@ -39,8 +39,8 @@ fn words_begun_and_run_together_find_the_item() {
     ] {
         let got = names(&s, typed);
         assert_eq!(got.iter().filter(|n| !n.contains("premium")).collect::<Vec<_>>(), want.iter().collect::<Vec<_>>(), "{typed}");
-        assert_eq!(s.search_near(typed, 1).0.len(), 1);
-        assert_eq!(s.search_near(typed, 1).1, s.search_near(typed, 50).0.len(), "{typed}: the total is of all of them");
+        assert_eq!(s.search_near(typed, 1, false).0.len(), 1);
+        assert_eq!(s.search_near(typed, 1, false).1, s.search_near(typed, 50, false).0.len(), "{typed}: the total is of all of them");
     }
 }
 
@@ -115,8 +115,8 @@ fn the_time_of_a_key_with_twenty_thousand_products() {
     }
     s.conn().execute_batch("COMMIT").unwrap();
     for q in ["p", "pa", "par", "paro", "paroi", "paroil", "paroil19", "sunoil", "sunsoappar", "zzzzzz", "paxxxx", "par oil"] {
-        let mut t: Vec<_> = (0..41).map(|_| { let t = std::time::Instant::now(); let (_, n) = std::hint::black_box(s.search_products(q, 8)); if n == 0 { std::hint::black_box(s.search_near(q, 8)); } t.elapsed() }).collect();
+        let mut t: Vec<_> = (0..41).map(|_| { let t = std::time::Instant::now(); let (_, n) = std::hint::black_box(s.search_products(q, 8)); if n == 0 { std::hint::black_box(s.search_near(q, 8, false)); } t.elapsed() }).collect();
         t.sort();
-        println!("{q:<12} {:>6} found, {:>4} near, median {:?}, longest {:?}", s.search_products(q, 8).1, s.search_near(q, 8).1, t[20], t[40]);
+        println!("{q:<12} {:>6} found, {:>4} near, median {:?}, longest {:?}", s.search_products(q, 8).1, s.search_near(q, 8, false).1, t[20], t[40]);
     }
 }
