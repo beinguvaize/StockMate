@@ -132,19 +132,26 @@ class ReceiptTotals {
   final double adjustment;
   final double total;
 
+  /// What the recorded total holds beyond the lines, their GST and the
+  /// discount, worked out before any rounding: a delivery fee comes out to the
+  /// paisa. [adjustment] is the same gap between the rounded rows.
+  final double extra;
+
   /// [tax] by GST rate, lowest rate first; the parts add up to [tax].
   final List<({double rate, double tax})> byRate;
   const ReceiptTotals(this.subtotal, this.tax, this.discount, this.adjustment, this.total,
-      {this.byRate = const []});
+      {this.extra = 0, this.byRate = const []});
 
   static double _r2(double v) => (v * 100).round() / 100;
 
+  /// [gstAfterDiscount] is the bill's own sales.gst_after_discount; null when
+  /// the row at hand does not say.
   factory ReceiptTotals.compute(
     List<PdfLineItem> items, {
     String? taxMode,
     double recordedTotal = 0,
     double discount = 0,
-    bool gstAfterDiscount = false,
+    bool? gstAfterDiscount,
   }) {
     final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
     double sub = 0, tax = 0;
@@ -167,22 +174,29 @@ class ReceiptTotals {
         addTax(it.taxRate, line * it.taxRate / 100);
       }
     }
+    final disc = _r2(discount < 0 ? 0 : discount);
+    var exact = sub + tax - disc;
     sub = _r2(sub);
     tax = _r2(tax);
-    final disc = _r2(discount < 0 ? 0 : discount);
     // EXCLUSIVE bills made since 20270170 work GST out after the order
-    // discount. The receipt does not carry that flag, so it reads the
-    // recorded total: when it is the after-discount figure, that is the GST
-    // shown (older bills keep their own figure and print as before).
-    if (mode != 'NONE' && mode != 'INCLUSIVE' && disc > 0 && recordedTotal > 0) {
-      final after = _r2(gstAfterOrderDiscount(
-          [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc));
-      if ((_r2(recordedTotal) - _r2(sub + after - disc)).abs() <= 0.01) tax = after;
+    // discount, and the bill says so. Only a row that does not say is judged
+    // by its recorded total: when that is the after-discount figure, that is
+    // the GST shown. A total also holds fees and rounding, so it is never
+    // asked when the bill's own word is there.
+    if (mode != 'NONE' && mode != 'INCLUSIVE' && disc > 0 && gstAfterDiscount != false) {
+      final raw = gstAfterOrderDiscount(
+          [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc);
+      final after = _r2(raw);
+      if (gstAfterDiscount == true ||
+          (recordedTotal > 0 && (_r2(recordedTotal) - _r2(sub + after - disc)).abs() <= 0.011)) {
+        exact += raw - items.fold(0.0, (s, it) => s + it.taxAmount);
+        tax = after;
+      }
     }
     // INCLUSIVE bills made by the rule (20270171): GST is taken out of each
     // line less its share of the discount. Only when the bill says so; an
     // older INCLUSIVE bill prints the GST it was booked with.
-    if (mode == 'INCLUSIVE' && gstAfterDiscount && disc > 0) {
+    if (mode == 'INCLUSIVE' && gstAfterDiscount == true && disc > 0) {
       final lines = items.fold(0.0, (s, it) => s + it.lineTotal);
       final inside = _r2(gstInsideAfterOrderDiscount(
           [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc));
@@ -196,7 +210,8 @@ class ReceiptTotals {
     if (recordedTotal <= 0) return ReceiptTotals(sub, tax, disc, 0, expected, byRate: byRate);
     final total = _r2(recordedTotal);
     final gap = _r2(total - expected);
-    return ReceiptTotals(sub, tax, disc, gap.abs() <= 0.01 ? 0 : gap, total, byRate: byRate);
+    return ReceiptTotals(sub, tax, disc, gap.abs() <= 0.01 ? 0 : gap, total,
+        extra: roundPaisa(total - exact), byRate: byRate);
   }
 }
 
@@ -301,6 +316,42 @@ List<String> a4ItemCells(int number, PdfLineItem it, String? taxMode) {
     fmtReceiptAmount(cgst),
     fmtReceiptAmount(tax - cgst),
     fmtReceiptAmount(taxable + tax),
+  ];
+}
+
+/// What the bill holds besides its lines, as rows of the A4 items table in
+/// [a4ItemCells]' columns, so the lines and these rows add up to TOTAL.
+///
+/// Discount: its GST is what the discount took off the lines' GST: a share on a
+/// bill made by the GST-after-discount rule, none on an older one.
+/// The rest: a delivery's fee, which the bill keeps only inside its total, so
+/// it is the total less everything else, as on the web. On another discounted
+/// bill the rest prints as the web names it. An ordinary bill gets no row.
+/// Print only: [recordedTotal] is never changed.
+List<List<String>> a4BillRows(List<PdfLineItem> items, String? taxMode,
+    {required double discount,
+    required bool? gstAfterDiscount,
+    required bool delivery,
+    required double recordedTotal}) {
+  final discounted = discount >= 0.005;
+  if (items.isEmpty || !(discounted || delivery)) return const [];
+  final t = ReceiptTotals.compute(items,
+      taxMode: taxMode, recordedTotal: recordedTotal, discount: discount, gstAfterDiscount: gstAfterDiscount);
+  double column(int c) => items.fold(0.0, (s, it) => s + double.parse(a4ItemCells(1, it, taxMode)[c]));
+  String cell(double v) => fmtReceiptAmount(v.abs() < 0.005 ? 0 : v);
+  List<String> row(String name, double amount, double tax) {
+    final cgst = (tax * 50).round() / 100;
+    return ['', name, '', '', '', cell(amount - tax), '', cell(cgst), cell(tax - cgst), cell(amount)];
+  }
+
+  // The lines' own rounding (a paisa or two) goes into the discount when there
+  // is one, else into the fee, so the sum is exact.
+  final over = roundPaisa(t.total - column(9));
+  final rest = !discounted ? over : (t.extra.abs() <= 0.011 ? 0.0 : t.extra);
+  return [
+    if (discounted) row('Discount', roundPaisa(over - rest), roundPaisa(t.tax - column(7) - column(8))),
+    if (discounted ? rest != 0 : rest > 0.05)
+      row(delivery && rest > 0 ? 'Delivery fee' : rest.abs() < 1 ? 'Round Off' : 'Other charges', rest, 0),
   ];
 }
 
