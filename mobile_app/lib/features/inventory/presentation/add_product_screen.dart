@@ -246,8 +246,9 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
 
   Future<void> _check() async {
     final text = _barcodeController.text.trim();
-    // Once past this step nothing is filled in: it would go unseen.
-    if (_isEditMode || !mounted || _step != 0 || text.isEmpty) return;
+    // Once past this step nothing is filled in: it would go unseen. Nor while a
+    // save runs: it would show as filled and not be in the saved row.
+    if (_isEditMode || !mounted || _step != 0 || _isLoading || text.isEmpty) return;
     _pause?.cancel();
     final asked = ++_asked;
     bool stale() => !mounted || asked != _asked;
@@ -269,13 +270,15 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       return;
     }
     final code = lookupCode(text);
-    if (code == null) return;
+    if (code == null || ref.read(catalogMissingProvider)) return;
     if (ref.read(connectivityProvider).valueOrNull == ConnectivityResult.none) {
       setState(() => _show(LookKind.offline));
       return;
     }
     setState(() => _show(LookKind.looking));
-    final (kind, item) = await lookupBarcode(code, ref.read(catalogAskProvider));
+    final missing = ref.read(catalogMissingProvider.notifier);
+    final (kind, item) = await lookupBarcode(code, ref.read(catalogAskProvider),
+        onMissing: () => missing.state = true);
     if (stale()) return;
     setState(() {
       _show(kind);
@@ -453,7 +456,10 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     final tenantCtx = ref.read(tenantContextProvider).valueOrNull;
     final repo = ref.read(productRepositoryProvider);
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _stopLookup();
+      _isLoading = true;
+    });
     // The picture goes up first so its address can be saved with the product.
     // A failed upload does not stop the product being saved: it is saved with
     // the picture it had, and the reason is shown.

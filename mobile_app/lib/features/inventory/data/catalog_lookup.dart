@@ -61,6 +61,10 @@ class CatalogItem {
 /// Sends one barcode and gives back what the function replied.
 typedef CatalogAsk = Future<Object?> Function(String code);
 
+/// True once the function was not there (404). It is not asked again until the
+/// app is next started, so nothing is called for nothing before it goes live.
+final catalogMissingProvider = StateProvider<bool>((_) => false);
+
 /// The real one; a test puts its own here.
 final catalogAskProvider = Provider<CatalogAsk>((_) =>
     (code) async => (await supabase.functions.invoke('catalog-lookup', body: {'barcode': code})).data);
@@ -68,7 +72,7 @@ final catalogAskProvider = Provider<CatalogAsk>((_) =>
 /// [LookKind.found] with an item, or none / fail / nothing. Never throws.
 /// "nothing": the function is not there (404), is switched off, or the code is
 /// not one it looks up; the form then says nothing at all.
-Future<(LookKind, CatalogItem?)> lookupBarcode(String code, CatalogAsk ask) async {
+Future<(LookKind, CatalogItem?)> lookupBarcode(String code, CatalogAsk ask, {void Function()? onMissing}) async {
   try {
     final data = await ask(code).timeout(lookupTimeout);
     final status = data is Map ? data['status'] : null;
@@ -85,7 +89,10 @@ Future<(LookKind, CatalogItem?)> lookupBarcode(String code, CatalogAsk ask) asyn
     }
     debugPrint('[catalogLookup] not understood: $status');
   } on FunctionException catch (e) {
-    if (e.status == 404) return (LookKind.nothing, null);
+    if (e.status == 404) {
+      onMissing?.call();
+      return (LookKind.nothing, null);
+    }
     debugPrint('[catalogLookup] HTTP ${e.status}');
   } catch (e) {
     debugPrint('[catalogLookup] no answer: $e');

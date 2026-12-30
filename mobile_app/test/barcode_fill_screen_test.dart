@@ -51,6 +51,9 @@ final asked = <({String code, Completer<Object?> reply})>[];
 /// Every other write the screen sent.
 final writes = <http.Request>[];
 
+/// Products being saved: the test says when the answer comes.
+final saves = <Completer<http.Response>>[];
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,6 +64,10 @@ void main() {
       anonKey: 'anon',
       httpClient: MockClient((r) {
         if (r.method != 'GET') writes.add(r);
+        if (r.method == 'POST' && r.url.path.endsWith('/products')) {
+          saves.add(Completer<http.Response>());
+          return saves.last.future.then((s) => http.Response(s.body, s.statusCode, request: r, headers: s.headers));
+        }
         return Future.value(http.Response('{"message":"down"}', 500, request: r, headers: {'content-type': 'application/json'}));
       }),
       authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
@@ -70,6 +77,7 @@ void main() {
   setUp(() {
     asked.clear();
     writes.clear();
+    saves.clear();
   });
 
   Future<void> settle(WidgetTester t) async {
@@ -303,6 +311,66 @@ void main() {
       expect(find.text('Other'), findsOneWidget);
     });
   }
+
+  testWidgets('function missing: asked once until the app starts again', (t) async {
+    await open(t);
+    await scan(t, a);
+    await answer(t, {'code': 'NOT_FOUND'}, status: 404);
+    await scan(t, b);
+    await scan(t, a);
+    expect(asked, hasLength(1));
+    expect(find.text('Looking up…'), findsNothing);
+    // the check on this phone's own products still runs
+    await scan(t, taken);
+    expect(find.text('You already have a product with this barcode'), findsOneWidget);
+  });
+
+  testWidgets('a category already picked stays; ours waits with Use', (t) async {
+    await open(t);
+    await t.tap(find.text('Other'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('Grocery').last);
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await scan(t, a);
+    await answer(t, ghee);
+    expect(find.text('Grocery'), findsOneWidget);
+    expect(find.text('We found: dairy', findRichText: true), findsOneWidget);
+    expect(text(t, 'Product name'), 'Milma Ghee 200 ml');
+  });
+
+  testWidgets('while a save runs nothing is looked up or filled', (t) async {
+    await open(t);
+    await scan(t, a);
+    await type(t, 'Product name', 'Mine');
+    await type(t, 'SKU', 'M-1');
+    for (final next in ['Next: pricing', 'Next: stock', 'Add to inventory']) {
+      await t.tap(find.text(next));
+      await t.pump();
+      if (next != 'Add to inventory') await t.pump(const Duration(seconds: 1));
+    }
+    expect(saves, hasLength(1));
+    for (var i = 0; i < 2; i++) {
+      await t.binding.handlePopRoute();
+      await t.pump();
+    }
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    await answer(t, ghee);
+    await scan(t, b);
+    await t.pump(const Duration(seconds: 1)); // past the typing pause as well
+    expect(asked, hasLength(1));
+    expect(find.text('Other'), findsOneWidget);
+    expect(find.text('Filled for you'), findsNothing);
+    saves.single.complete(http.Response('{"message":"no"}', 400, headers: {'content-type': 'application/json'}));
+    await settle(t);
+    await scan(t, a);
+    expect(asked, hasLength(2));
+    await answer(t, ghee);
+    expect(find.text('dairy'), findsOneWidget);
+  });
 
   testWidgets('gives up after 10 seconds, and a later answer changes nothing', (t) async {
     await open(t);
