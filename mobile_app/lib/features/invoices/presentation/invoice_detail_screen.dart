@@ -98,6 +98,35 @@ BillPaymentRoute billPaymentRoute(Map<String, dynamic>? saleRow) {
       : BillPaymentRoute.server;
 }
 
+/// What the A4 the phone draws needs from the bill; the invoices table keeps
+/// neither the discount nor that it was a delivery.
+typedef A4BillFacts = ({double discount, bool? gstAfter, bool delivery});
+
+/// From what this screen already has: this row, the bill read when the
+/// screen opened, else the sales list in memory. Never a read of its own.
+/// Unknown: null, and the A4 prints as it did.
+Future<A4BillFacts?> a4FactsOf(WidgetRef ref, Invoice invoice) async {
+  if (invoice.discount > 0) {
+    return (discount: invoice.discount, gstAfter: invoice.gstAfterDiscount, delivery: false);
+  }
+  final saleId = invoice.saleId;
+  if (saleId == null) return null;
+  final listed = !ref.exists(recentSalesProvider)
+      ? null
+      : ref.read(recentSalesProvider).valueOrNull?.where((s) => s.id == saleId && s.discount != null).firstOrNull;
+  if (ref.exists(billFactsProvider(saleId))) {
+    try {
+      final f = await ref.read(billFactsProvider(saleId).future).timeout(const Duration(seconds: 8));
+      if (f != null) return (discount: f.discount, gstAfter: f.gstAfterDiscount, delivery: f.delivery);
+    } catch (e) {
+      debugPrint('[print] the bill discount is not known: $e');
+    }
+  }
+  return listed == null
+      ? null
+      : (discount: listed.discount!, gstAfter: listed.gstAfterDiscount, delivery: listed.isDelivery);
+}
+
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
   const InvoiceDetailScreen({super.key, required this.invoice});
@@ -301,14 +330,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _share(context, profile)
+                                ? _share(context, profile, a4FactsOf(ref, invoice))
                                 : _sharePosReceipt(context, profile)),
                     BlRoundButton(_printIcon,
                         label: isInv ? 'Print invoice' : 'Print receipt',
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _print(context, profile)
+                                ? _print(context, profile, a4FactsOf(ref, invoice))
                                 : _printPosReceipt(context, profile)),
                     // Edit bill / Delete bill, for staff who can edit sales.
                     if (billTarget != null)
@@ -668,7 +697,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _share(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _share(BuildContext context, BusinessProfile? profile,
+      Future<A4BillFacts?> facts) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -694,7 +724,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await buildA4Pdf(profile, await facts);
       await Printing.sharePdf(
           bytes: bytes,
           filename: 'invoice-${invoice.id.substring(0, 8)}.pdf');
@@ -706,7 +736,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _print(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _print(BuildContext context, BusinessProfile? profile,
+      Future<A4BillFacts?> facts) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -730,7 +761,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await buildA4Pdf(profile, await facts);
       // GST invoice = A4. Without an explicit format the system dialog
       // defaults to Letter, which crops the right edge of an A4 sheet.
       await Printing.layoutPdf(
@@ -1291,11 +1322,12 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<Uint8List> _buildPdf(BusinessProfile? biz) async {
+  /// [theme] is for tests: the fonts are otherwise fetched.
+  @visibleForTesting
+  Future<Uint8List> buildA4Pdf(BusinessProfile? biz, A4BillFacts? facts, {pw.ThemeData? theme}) async {
     // NotoSans for ₹ rupee glyph + general Unicode coverage
-    final baseFont = await PdfGoogleFonts.notoSansRegular();
-    final boldFont = await PdfGoogleFonts.notoSansBold();
-    final theme = pw.ThemeData.withFont(base: baseFont, bold: boldFont);
+    theme ??= pw.ThemeData.withFont(
+        base: await PdfGoogleFonts.notoSansRegular(), bold: await PdfGoogleFonts.notoSansBold());
 
     final pdf = pw.Document(theme: theme);
     final items = _parseItems(invoice);
@@ -1312,6 +1344,13 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final double igst = invoice.igstAmount ?? 0.0;
     final double grandTotal = invoice.grandTotal > 0 ? invoice.grandTotal : subtotal;
     final isIntraState = igst == 0;
+    final billRows = facts == null
+        ? const <List<String>>[]
+        : pos_pdf.a4BillRows(items, biz?.taxMode,
+            discount: facts.discount,
+            gstAfterDiscount: facts.gstAfter,
+            delivery: facts.delivery,
+            recordedTotal: grandTotal);
     final terms = biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.';
 
     // Monochrome palette (matches web)
@@ -1322,12 +1361,28 @@ class InvoiceDetailScreen extends ConsumerWidget {
     const lightBg = PdfColor.fromInt(0xFFF8FAFC);
 
     pdf.addPage(
-      pw.Page(
+      // The items run on to as many pages as they need, the column names on
+      // each. The boxes under them never split: one that does not fit moves to
+      // the next page whole.
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 28),
-        build: (ctx) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
+        maxPages: 20 + items.length,
+        // The last line sits in the bottom margin, so it takes no room from
+        // the bill.
+        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 14),
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        footer: (ctx) => pw.SizedBox(
+          height: 14,
+          child: pw.Align(
+            alignment: pw.Alignment.bottomCenter,
+            child: pw.Text(
+                ctx.pagesCount > 1
+                    ? 'Document generated by bookledger  |  Invoice $invoiceNo  |  Page ${ctx.pageNumber} of ${ctx.pagesCount}'
+                    : 'Document generated by bookledger',
+                style: const pw.TextStyle(fontSize: 7, color: muted)),
+          ),
+        ),
+        build: (ctx) => [
             // ═══ TAX INVOICE header bar ═══════════════════════════
             pw.Container(
               width: double.infinity,
@@ -1521,6 +1576,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
               children: [
                 // Header row
                 pw.TableRow(
+                  repeat: true,
                   decoration: const pw.BoxDecoration(color: lightBg),
                   children: [
                     _th('#', center: true),
@@ -1536,8 +1592,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
                 // Item rows
-                ...items.asMap().entries.map((e) {
-                  final c = pos_pdf.a4ItemCells(e.key + 1, e.value, biz?.taxMode);
+                ...[
+                  for (final (i, it) in items.indexed) pos_pdf.a4ItemCells(i + 1, it, biz?.taxMode),
+                  ...billRows,
+                ].map((c) {
                   return pw.TableRow(
                     children: [
                       _td(c[0], center: true),
@@ -1731,7 +1789,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
                           pw.Text('TERMS & CONDITIONS',
                               style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
                           pw.SizedBox(height: 4),
+                          // This box cannot split, so it must fit one page.
                           pw.Text('1. $terms',
+                              maxLines: 45,
                               style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
                         ],
                       ),
@@ -1775,14 +1835,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-            pw.SizedBox(height: 14),
-            pw.Center(
-              child: pw.Text('Document generated by bookledger',
-                  style: const pw.TextStyle(fontSize: 7, color: muted)),
-            ),
           ],
-        ),
       ),
     );
 

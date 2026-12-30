@@ -132,6 +132,7 @@ export function messageOf(err) {
 export function mayHaveCommitted(err) {
   if (!err) return false;
   const code = String((typeof err === 'object' && err.code) || '').toUpperCase();
+  if (code === 'PAYMENT_NOT_SENT') return false;   // held on this device before it was sent (lib/paymentOnTheWay)
   const status = Number(typeof err === 'object' ? err.status : NaN);
   if (NOT_RUN_CODES.has(code) || status === 429) return false;
   if (BROKE_DURING(code)) return true;
@@ -171,6 +172,8 @@ export const NOT_RUN_TEXT = 'The server was too busy to save it. Nothing was cha
  */
 export function classifyWrite(error, { noun = 'change' } = {}) {
   const detail = messageOf(error);
+  // Held before it was sent (lib/paymentOnTheWay notSent): certain, also with no connection.
+  if (error?.code === 'PAYMENT_NOT_SENT') return { kind: 'REJECTED', maySaved: false, title: 'Not saved', detail };
   if (mayHaveCommitted(error)) {
     return {
       kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${noun}`,

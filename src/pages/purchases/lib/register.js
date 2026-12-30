@@ -263,6 +263,7 @@ function bandOf(b, group, today) {
     if (b.state === 'cancelled') return { key: '4cancelled', label: 'Cancelled' };
     if (b.state === 'paid') return { key: '3paid', label: 'Paid' };
     if (b.state === 'over') return { key: '0over', label: 'Overdue', over: true };
+    if (b.state === 'waiting') return { key: '2waiting', label: 'Payment waiting to send' };
     if (b.dleft <= 7) return { key: '1week', label: 'Due in 7 days' };
     return { key: '2later', label: 'Due later' };
   }
@@ -333,7 +334,9 @@ export function allocatePayment(lines, amount) {
 
 // ── export ──────────────────────────────────────────────────────────────────
 
-export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', due: 'Due', cancelled: 'Cancelled' };
+export const STATE_LABEL = { paid: 'Paid', over: 'Overdue', part: 'Part paid', due: 'Due', waiting: 'Payment waiting to send', cancelled: 'Cancelled' };
+/** For an export or a print: says so too when only a part of what is due waits to be sent (lib/waitingSupplierPayments). */
+export const stateText = (b) => `${STATE_LABEL[b.state]}${b.waitingPay && b.state !== 'waiting' ? `, ${b.waitingPay.toFixed(2)} covered by a waiting payment` : ''}`;
 
 /** The bills shown, one row each, with the GST split an accountant needs. */
 export function registerCsv(bills, { productNameOf = () => '', voucherNoOf = () => '' } = {}) {
@@ -342,7 +345,7 @@ export function registerCsv(bills, { productNameOf = () => '', voucherNoOf = () 
   const rows = bills.map((b) => [...[
     billNoAll(b, '; '), voucherNoOf(b), iso(b.date), b.supplier_name || '', b.supplier?.gstin || '',
     b.lines.map((l) => `${productNameOf(l.linked_product_id)} x ${Number(l.quantity)}`).join('; '),
-    TERMS[termOf(b)] || termOf(b), b.state === 'paid' ? '' : b.dueOn, STATE_LABEL[b.state],
+    TERMS[termOf(b)] || termOf(b), b.state === 'paid' ? '' : b.dueOn, stateText(b),
   ].map(csvText), r2(b.total - b.tax).toFixed(2), b.tax.toFixed(2), b.total.toFixed(2), b.paid.toFixed(2), b.due.toFixed(2)]);
   return [head.map(csvCell), ...rows].map((r) => r.join(',')).join('\n');
 }

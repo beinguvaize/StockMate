@@ -83,7 +83,7 @@ export default function SupplierWorkspace({
       unpaid += r._due?.unpaidCount || 0;
       (r._due?.open || []).forEach((b) => { if (b.state === 'over') overdue += b.due; });
     });
-    return { owed, unpaid, overdue, settled: rows.filter((r) => r._payable <= 0.01).length };
+    return { owed, unpaid, overdue, settled: rows.filter((r) => r._payable <= 0.01 && !(r._waiting > 0.01)).length };
   }, [shown, rows]);
 
   // ── keys ──
@@ -208,7 +208,8 @@ export default function SupplierWorkspace({
                       </td>
                       <td className={cn(td, 'text-right font-tight tabular-nums')}>{r._f.billCount || 0}</td>
                       <td className={cn(td, 'text-right font-tight text-[14px] font-semibold tabular-nums')}>
-                        {owing ? num2(r._payable) : <span className="font-sans text-[13px] font-semibold text-good-text">Settled</span>}
+                        {r._waiting > 0.01 && <small className="block font-sans text-[12px] font-medium text-amber-text">{money(r._waiting, cur)} waiting to send</small>}
+                        {owing ? num2(r._payable) : r._waiting > 0.01 ? num2(0) : <span className="font-sans text-[13px] font-semibold text-good-text">Settled</span>}
                       </td>
                       <td className={cn(td, 'w-[1%] text-right')} onClick={(e) => e.stopPropagation()}>
                         {payable ? (

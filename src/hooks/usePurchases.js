@@ -4,9 +4,14 @@ import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
-import { newSupplierPaymentId } from '../lib/bills';
+import { dueOf, newSupplierPaymentId } from '../lib/bills';
 import { waitingPurchaseRow, queuedPurchases } from '../lib/waitingPurchases';
 import { lookUpFailedPayment } from '../lib/supplierPaymentLookup';
+import { useWaitingSupplierPayments } from './useWaitingSupplierPayments';
+import { changeNote, forgetNote, noteOf, writeNote } from '../lib/supplierPaymentJournal';
+import { inTheWayWords, moreThanLeft, notReadBack, refusedInTheWay, waitingByLine, waitingForSupplier } from '../lib/waitingSupplierPayments';
+import { owedFromClosing, supplierLedgerFor } from '../lib/supplierOwed';
+import { sharedNames } from '../lib/supplierMatch';
 import { holdForPayment, metOnTheWay, notSent, onPaymentOnTheWay } from '../lib/paymentOnTheWay';
 import { differs, paidOnServer, sumPaid } from '../lib/paidOnServer';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
@@ -219,6 +224,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   }, [tenantId, withReturns, withPayments, withWaiting, owner, lateCopy, andWaiting, readWaiting, sayUnsent]);
 
   fetchRef.current = fetchPurchases;
+
+  const { waiting: waitingPayments, readNow: readWaitingPayments, takeBack: takeBackPayment } = useWaitingSupplierPayments(tenantId, { purchases: data, supplierPayments, turns, refetch: fetchPurchases });
 
   // The header's count changes with the queue.
   const { pendingCount, failedCount } = useOffline();
@@ -596,11 +603,60 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return res;
   };
 
+  // Desktop: a payment made here is not on the lists until it was sent and read back. What there is of them is read from
+  // the device at this moment (another tab may have added one), and no more is paid than what is left without them.
+  // An answer: nothing is sent.
+  const meetWaiting = async ({ supplierId, purchaseId = null, amount }) => {
+    if (!isElectron()) return null;
+    let waits;
+    try {
+      waits = await readWaitingPayments();
+    } catch (err) {
+      console.error('[purchases] the payments that wait to be sent could not be read:', err);
+      return notSent('what this computer has already paid could not be read, so this could be paid twice. Restart the app and try again');
+    }
+    const supplier = suppliers.find((s) => s.id === supplierId);
+    const to = supplier?.name || 'this supplier';
+    const refused = refusedInTheWay(waits, { supplierId, purchaseIds: purchaseId ? [purchaseId] : null });
+    if (refused) return notSent(inTheWayWords(refused, to));
+    const unseen = notReadBack(waits, { supplierId, purchaseId });
+    if (unseen) {
+      fetchPurchases().catch((err) => console.error('[purchases] the list could not be read again:', err));
+      return notSent(`the payment of ${formatCurrency(unseen.amount)} to ${to} was just sent, and this computer has not read it back from the server yet. The list is being read again: look at what is due, then pay`);
+    }
+    let why = null;
+    if (purchaseId) {
+      const row = data.find((r) => r.id === purchaseId);
+      if (row) why = moreThanLeft({ amount, due: dueOf(row), waits: waitingByLine(data, waits, supplierPayments).get(purchaseId), to });
+    } else if (supplier) {
+      const { closing } = supplierLedgerFor(supplier, { purchases: data, purchaseReturns, supplierPayments }, sharedNames(suppliers));
+      why = moreThanLeft({ amount, due: owedFromClosing(closing).owed, waits: waitingForSupplier(waits, supplierId), to });
+    }
+    return why ? notSent(why) : null;
+  };
+
+  // Desktop: noted on the device, then queued. The note stays until the server is seen to have the payment.
+  const queueNoted = async (table, payload, label) => {
+    try {
+      await writeNote(noteOf(table, payload));
+    } catch (err) {
+      console.error('[purchases] a supplier payment could not be noted on this computer:', err);
+      return { stop: notSent('this computer could not store the payment. Free some space or restart the app, then try again') };
+    }
+    const q = await queueFirst({ table, type: 'rpc', payload }, label);
+    // Queued already, or not at all: a note that fails now is put right when the queue is read next.
+    await (q.queued ? changeNote(payload.p_id, { queued: true }) : forgetNote(payload.p_id))
+      .catch((err) => console.error('[purchases] the note of a supplier payment could not be changed:', err));
+    return q;
+  };
+
   const paySupplier = async ({ by, ...p }) => oneAtATime({ by, suppliers: [p.supplierId] }, () => sendSupplierPayment(p));
   const sendSupplierPayment = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
+    const met = await meetWaiting({ supplierId, amount: Number(amount) });
+    if (met) return met;
     const id = attemptId || newSupplierPaymentId();
     const params = {
       p_id:           id,
@@ -614,7 +670,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // Desktop offline-first: queue the RPC.
     if (isElectron()) {
-      const q = await queueFirst({ table: 'settle_supplier_payment', type: 'rpc', payload: params }, 'paySupplier');
+      const q = await queueNoted('settle_supplier_payment', params, 'paySupplier');
       if (q.stop) return { ...q.stop, id };
       if (q.queued) {
         fetchPurchases();
@@ -642,6 +698,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
+    const met = await meetWaiting({ supplierId, purchaseId, amount: Number(amount) });
+    if (met) return met;
     // Not SUPP-<time>-<n>: an id ending in -<digits> reads as a slice of
     // SUPP-<time>, and two bill payments in one millisecond (offline queue, a
     // multi-line pay loop) used to be deleted together.
@@ -654,7 +712,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // Desktop offline-first: queue the RPC.
     if (isElectron()) {
-      const q = await queueFirst({ table: 'settle_purchase_payment', type: 'rpc', payload: params }, 'payPurchase');
+      const q = await queueNoted('settle_purchase_payment', params, 'payPurchase');
       if (q.stop) return { ...q.stop, id };
       if (q.queued) {
         fetchPurchases();
@@ -737,6 +795,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     supplierPayments: current ? supplierPayments : EMPTY,
     suppliers: current ? suppliers : EMPTY,
     unsent,
+    waitingPayments: current ? waitingPayments : EMPTY,
+    takeBackPayment,
     freshness,
     moneyHold: moneyGate,
     loading,

@@ -17,10 +17,11 @@ const whole = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 /**
  * Record payment (mockup purchases-05). Presentational: the page owns the
  * amount, method and date, and its submitPay is the only thing that pays.
+ * refused: why nothing can be paid here now (lib/waitingSupplierPayments).
  */
 export default function PayBillsDialog({
   target, due, overdue, voucherNoOf, amount, setAmount, method, setMethod, date, setDate,
-  submitting, onSubmit, onClose,
+  submitting, onSubmit, onClose, refused = null,
 }) {
   const open = !!target;
   const bills = target?.bills || [];
@@ -38,7 +39,7 @@ export default function PayBillsDialog({
       footer={target && (
         <>
           <Button variant="secondary" className="!flex-none px-[18px]" onClick={onClose} disabled={submitting}>Cancel</Button>
-          <Button onClick={onSubmit} disabled={submitting || !(amt > 0)}>
+          <Button onClick={onSubmit} disabled={submitting || !!refused || !(amt > 0)}>
             {submitting ? 'Recording…' : `Record payment${amt > 0 ? ` · ${whole(amt)}` : ''}`}
           </Button>
         </>
@@ -59,6 +60,7 @@ export default function PayBillsDialog({
           )}
           <div className={kv}><span>{many ? 'Bills total' : 'Bill total'}</span><span className={kvv}>{formatCurrency(target.total_amount)}</span></div>
           <div className={kv}><span>Already paid</span><span className={kvv}>{formatCurrency(target.paid_amount || 0)}</span></div>
+          {target.waiting > 0 && <div className={kv}><span>Covered by a waiting payment</span><span className={kvv}>{formatCurrency(target.waiting)}</span></div>}
           <div className={`${kv} mt-1.5 border-t border-line pt-[9px] font-semibold text-ink`}>
             <span>Due</span>
             <span className={kvv}>
@@ -66,6 +68,8 @@ export default function PayBillsDialog({
               {overdue > 0.005 && <small className="block font-tight text-[12px] font-semibold text-bad-text">{Math.abs(overdue - due) < 0.005 ? 'all overdue' : `${formatCurrency(overdue)} overdue`}</small>}
             </span>
           </div>
+
+          {refused && <p role="alert" className="mt-2 text-[12.5px] font-semibold text-bad-text">{refused}</p>}
 
           <label className={lbl} htmlFor="pay-amount">Amount</label>
           <Input id="pay-amount" type="number" min="0" step="0.01" value={amount} autoFocus
