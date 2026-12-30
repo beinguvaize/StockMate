@@ -154,6 +154,9 @@ void main() {
           '- Goods once sold not returned. - Late payment 18% interest. Thank you visit again');
       expect(await drawn(tester, '\u2713 Goods checked before sale\nNo returns'), '- Goods checked before sale No returns');
       expect(await drawn(tester, '\u2460 No returns \u2265 7 days\n\u2461 Brand\u2122 \u22125\u2009C'), '1. No returns >= 7 days 2. BrandTM -5 C');
+      expect(await drawn(tester, '\u2612 Returns\n1\uFE0F\u20E30\uFE0F\u20E3 days to pay\nO\u0336l\u0336d\u0336 rule\n\u{1F17D}\u{1F17E} credit'),
+          'x Returns 10 days to pay NO credit');
+      expect(await drawn(tester, '1\uFE0F\u20E3 No returns\n2\uFE0F\u20E3 No credit'), '1. No returns 2. No credit');
       expect(await drawn(tester, 'No returns \u{1F64F}\n\u{1F64F}\n$ml'), '1. No returns');
     });
 
