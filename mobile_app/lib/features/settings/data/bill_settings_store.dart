@@ -11,8 +11,8 @@ class MayHaveSaved extends TimeoutException {
   MayHaveSaved() : super('No answer came back, so it may or may not have saved. Check it before making a bill.');
 }
 
-/// Changes one receipt switch in business_profile.bill_settings, or the
-/// shop's GST mode.
+/// Changes one receipt switch in business_profile.bill_settings, the shop's
+/// GST mode, or its name and contact details.
 ///
 /// The settings are one object the web's Printing page also writes, so the
 /// newest copy is read first and only this key is changed: every other
@@ -27,10 +27,13 @@ class BillSettingsStore {
   /// The same for business_profile.tax_mode.
   final Future<bool> Function(String tenantId, String mode) writeTaxMode;
 
+  /// The same for the columns "Edit business profile" shows.
+  final Future<bool> Function(String tenantId, Map<String, dynamic> columns) writeProfile;
+
   /// How long the server has to answer each step.
   final Duration limit;
 
-  BillSettingsStore({required this.read, required this.write, required this.writeTaxMode, this.limit = const Duration(seconds: 15)});
+  BillSettingsStore({required this.read, required this.write, required this.writeTaxMode, this.writeProfile = _update, this.limit = const Duration(seconds: 15)});
 
   factory BillSettingsStore.server() => BillSettingsStore(
         read: (tenantId) async {
@@ -99,6 +102,10 @@ class BillSettingsStore {
   /// How the shop's prices carry GST: INCLUSIVE, EXCLUSIVE or NONE.
   Future<void> setTaxMode(String tenantId, String mode) =>
       _queue(() => _confirmed(writeTaxMode(tenantId, mode)));
+
+  /// The shop's name, GSTIN, address, phone, email and currency.
+  Future<void> setProfile(String tenantId, Map<String, dynamic> columns) =>
+      _queue(() => _confirmed(writeProfile(tenantId, columns)));
 
   /// A save counts only when the server says a row changed. A refused update
   /// comes back as no rows and no error. The raw reason goes to the log.

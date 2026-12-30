@@ -1,11 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show pendingSyncCountProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
+import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
@@ -32,7 +34,9 @@ final _failedSyncCountProvider = StreamProvider<int>(
 /// "Settings" (canvas): the shop's profile, app switches and what a bill
 /// shows.
 class SettingsScreen extends ConsumerStatefulWidget {
-  const SettingsScreen({super.key});
+  /// Where the business profile is saved; the server unless a test stands in.
+  final BillSettingsStore? store;
+  const SettingsScreen({super.key, this.store});
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -58,15 +62,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       context: context,
       builder: (_) => _EditBusinessProfileSheet(
         profile: profile,
-        onSaved: () {
-          ref.invalidate(businessProfileProvider);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Business profile updated.'),
-              behavior: SnackBarBehavior.floating,
-            ));
-          }
-        },
+        store: widget.store,
       ),
     );
   }
@@ -465,9 +461,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 // ── Edit business profile ────────────────────────────────────────────────────
 class _EditBusinessProfileSheet extends ConsumerStatefulWidget {
   final BusinessProfile profile;
-  final VoidCallback onSaved;
-  const _EditBusinessProfileSheet(
-      {required this.profile, required this.onSaved});
+  final BillSettingsStore? store;
+  const _EditBusinessProfileSheet({required this.profile, this.store});
 
   @override
   ConsumerState<_EditBusinessProfileSheet> createState() =>
@@ -488,6 +483,7 @@ class _EditBusinessProfileSheetState
   late final _currencyCtrl =
       TextEditingController(text: widget.profile.currency ?? '');
 
+  late final _store = widget.store ?? BillSettingsStore.server();
   bool _isSaving = false;
   String? _error;
 
@@ -516,45 +512,63 @@ class _EditBusinessProfileSheetState
       _error = null;
     });
 
+    // Taken before the wait: the sheet can be swiped away while it saves, and
+    // how the save ended is said all the same.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) {
+      if (!messenger.mounted) return;
+      messenger.showSnackBar(SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 6),
+      ));
+    }
+
+    String? orNull(TextEditingController c) => c.text.trim().isEmpty ? null : c.text.trim();
+    final address = orNull(_addressCtrl);
+    final columns = <String, dynamic>{
+      'name': _nameCtrl.text.trim(),
+      'gst_no': orNull(_gstinCtrl),
+      'address': address == null ? null : caseName(address),
+      'phone': orNull(_phoneCtrl),
+      'email': orNull(_emailCtrl),
+      'currency': orNull(_currencyCtrl),
+    };
+
+    // The shop these fields were filled from, which must still be the open one.
+    final shop = widget.profile.id;
     try {
-      final tenantCtx = ref.read(tenantContextProvider).valueOrNull;
-      final tenantId = tenantCtx?.tenantId;
-
-      final updates = <String, dynamic>{
-        'name': _nameCtrl.text.trim(),
-        'gst_no': _gstinCtrl.text.trim().isEmpty ? null : _gstinCtrl.text.trim(),
-        'address': _addressCtrl.text.trim().isEmpty ? null : caseName(_addressCtrl.text.trim()),
-        'phone': _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
-        'email': _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-        'currency': _currencyCtrl.text.trim().isEmpty ? null : _currencyCtrl.text.trim(),
-      };
-
-      if (tenantId != null && tenantId.isNotEmpty) {
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('tenant_id', tenantId);
-      } else {
-        // Fallback: update by record id
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('id', widget.profile.id);
+      if (shop.isEmpty || shop != container.read(tenantContextProvider).valueOrNull?.tenantId) {
+        throw StateError('Not saved: this is not the shop open now. Close this and open it again.');
       }
-
-      if (mounted) {
-        Navigator.of(context).pop();
-        widget.onSaved();
-      }
+      await _store.setProfile(shop, columns);
+      // Phone storage only: a stall there must not hold a finished save.
+      await container
+          .read(profileMemoryProvider)
+          .confirm(shop, columns)
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      if (mounted) Navigator.of(context).pop();
+      say('Business profile updated.');
     } catch (e) {
       debugPrint('[settings] profile save failed: $e');
+      final said = switch (e) {
+        MayHaveSaved() => 'No answer came back, so it may or may not have saved. Check the profile before trying again.',
+        StateError(:final message) => message,
+        TimeoutException(:final message?) => message,
+        _ => 'It may or may not have saved. Check the profile before trying again.',
+      };
       if (mounted) {
-        setState(() => _error =
-            'May not have saved. Check the profile before trying again. ($e)');
+        setState(() {
+          _error = said;
+          _isSaving = false;
+        });
+      } else {
+        say(said);
       }
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
     }
+    // However it ended: Settings and the slip show what the server has.
+    await refreshProfiles(container);
   }
 
   @override
