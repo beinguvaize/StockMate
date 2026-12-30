@@ -3,6 +3,7 @@ import { Search, ScanBarcode, Plus } from 'lucide-react';
 import { Badge } from '../../../../components/ui/badge';
 import { formatCurrency, formatShortDateTime, cn } from '../../../../lib/utils';
 import Kbd from './Kbd';
+import { ProductAvatar } from '../../../inventory/components/parts';
 import { openReportIssue } from '../../../../lib/reportLauncher';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
@@ -84,9 +85,12 @@ export default function ItemPane({
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
             {topSellers.map((p) => (
               <button key={p.id} type="button" data-card onClick={() => onAdd(p)}
-                className="m-press rounded-xl border border-line px-3 py-2 text-left hover:bg-tile min-w-0">
-                <b className="block font-tight text-[13px] font-semibold text-ink truncate">{p.name}</b>
-                <span className="font-tight text-[12.5px] font-medium text-body tabular-nums">{formatCurrency(p.sellingPrice)}</span>
+                className="m-press flex items-center gap-2.5 rounded-xl border border-line px-3 py-2 text-left hover:bg-tile min-w-0">
+                <ProductAvatar product={p} size="card" pictures />
+                <span className="min-w-0 flex-1">
+                  <b className="block font-tight text-[13px] font-semibold text-ink truncate">{p.name}</b>
+                  <span className="font-tight text-[12.5px] font-medium text-body tabular-nums">{formatCurrency(p.sellingPrice)}</span>
+                </span>
               </button>
             ))}
           </div>
@@ -99,7 +103,7 @@ export default function ItemPane({
         </span>
       </div>
 
-      <div ref={listRef} className="flex-1 min-h-[160px] overflow-y-auto -mx-1 px-1" role="listbox" aria-label="Items list">
+      <div ref={listRef} className="@container flex-1 min-h-[160px] overflow-y-auto -mx-1 px-1" role="listbox" aria-label="Items list">
         <table className="w-full border-collapse text-[13.5px]">
           <thead className="sticky top-0 bg-surface z-[1]">
             <tr className="font-tight text-[11.5px] font-semibold text-mute">
@@ -126,6 +130,9 @@ export default function ItemPane({
                     isCur ? 'bg-amber-soft' : inCart ? 'bg-[#FFFAF2]' : 'hover:bg-tile')}>
                   <td className={cn('px-2.5 h-11 border-b border-sep', isCur && 'shadow-[inset_3px_0_0_var(--color-amber)]')}>
                     <div className="flex items-center gap-2 min-w-0">
+                      {/* Not on a list too narrow for its own columns (menu held open on a
+                          small screen): the square would push the price further off. */}
+                      <ProductAvatar product={p} size="row" pictures className={cn('@max-[420px]:hidden', out && 'opacity-45')} />
                       {inCart > 0 && (
                         <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-pill bg-amber text-white text-[11.5px] font-semibold grid place-items-center tabular-nums">{qtyText(p, inCart)}</span>
                       )}

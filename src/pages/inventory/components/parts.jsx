@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Check, Minus, ChevronDown } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { initials, avatarTone } from '../../../lib/inventoryView';
+import { categoryPicture } from '../../../lib/categoryPicture';
+import '../../../lib/categoryDrawings';
 
 /**
  * Small pieces the Inventory screens share (approved inventory-01…16).
@@ -18,24 +20,41 @@ const TONES = {
 };
 
 const SIZES = {
+  row: 'h-7 w-7 rounded-[7px] text-[10.5px]',
+  card: 'h-8 w-8 rounded-lg text-[11.5px]',
   sm: 'h-[34px] w-[34px] rounded-[9px] text-[11.5px]',
   md: 'h-11 w-11 rounded-xl text-[13px]',
   lg: 'h-[72px] w-[72px] rounded-[14px] text-[18px]',
 };
 
-/** The product's photo when it has one and it loads, otherwise its initials on a tint keyed by category. */
-export function ProductAvatar({ product, name, size = 'sm', className }) {
+/**
+ * The product's photo when it has one and it loads, otherwise its initials on a
+ * tint keyed by category. With `pictures` (the POS item list) a category drawing
+ * comes before the initials, sits under the photo while it loads, and the tint
+ * follows the name. The square never changes size.
+ */
+export function ProductAvatar({ product, name, size = 'sm', pictures = false, className }) {
   const label = name ?? product?.name ?? '';
   const img = product?.image;
-  // The photo that did not load (offline, deleted file): initials instead of a broken picture.
+  // The photo that did not load (offline, deleted file): the fallback instead of a broken picture.
   const [failed, setFailed] = useState(null);
-  if (img && failed !== img) {
-    return <img src={img} alt="" aria-hidden="true" onError={() => setFailed(img)} className={cn('shrink-0 object-cover', SIZES[size], className)} />;
+  const photo = img && failed !== img ? img : null;
+  if (photo && !pictures) {
+    return <img src={photo} alt="" aria-hidden="true" onError={() => setFailed(img)} className={cn('shrink-0 object-cover', SIZES[size], className)} />;
   }
+  const kind = pictures ? categoryPicture(product?.category, label) : null;
+  const box = cn('grid shrink-0 place-items-center font-tight font-semibold tracking-[0.02em]', SIZES[size],
+    kind ? `bg-[#F4F2EE] bg-cover bl-pic-${kind}` : TONES[avatarTone(pictures ? label : product?.category || label)],
+    pictures && 'relative overflow-hidden', className);
   return (
-    <span aria-hidden="true"
-      className={cn('grid shrink-0 place-items-center font-tight font-semibold tracking-[0.02em]', SIZES[size], TONES[avatarTone(product?.category || label)], className)}>
-      {initials(label)}
+    <span aria-hidden="true" className={box} data-picture={kind || undefined}>
+      {!kind && initials(label)}
+      {/* Once loaded it gets a white ground, so a see-through photo does not show the drawing behind it. */}
+      {photo && (
+        <img src={photo} alt="" loading="lazy" decoding="async" onError={() => setFailed(img)}
+          onLoad={(e) => { e.currentTarget.style.background = '#fff'; }}
+          className="absolute inset-0 h-full w-full object-cover" />
+      )}
     </span>
   );
 }
