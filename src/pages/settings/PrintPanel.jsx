@@ -186,7 +186,7 @@ export default function PrintPanel() {
               <SubHead>Terms &amp; conditions</SubHead>
               <textarea rows={4} value={terms} aria-label="Terms and conditions" aria-describedby="terms-hint" onChange={(e) => setTerms(e.target.value)}
                 className={cn(fieldCls, 'h-auto w-full px-2.5 py-2 text-[12.5px]')} />
-              <p id="terms-hint" className="mt-1 text-[12px] text-mute">Receipts print the first two lines, A4 invoices the first four. Terms typed on Customise invoice are used on A4 instead. Left empty, A4 prints its standard lines.</p>
+              <p id="terms-hint" className="mt-1 text-[12px] text-mute">Prints on the thermal receipt (first two lines) and on A4 invoices of some designs (first four lines).</p>
             </div>
           </div>
         </SCard>

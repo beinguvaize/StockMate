@@ -50,6 +50,24 @@ describe('Printing: terms and conditions', () => {
     });
   }
 
+  it('says where the text prints', async () => {
+    await open('No returns.');
+    expect(box.textContent).toContain('Prints on the thermal receipt (first two lines) and on A4 invoices of some designs (first four lines).');
+  });
+
+  it('new terms from a profile refresh are shown; a refresh that brings the same ones keeps what is being typed', async () => {
+    await open('No returns.');
+    await type('Half typed');
+    profile = { ...profile, bill_settings: { paper_width: '80' } };
+    await act(async () => { root.render(<PrintPanel />); });
+    expect(props(area()).value).toBe('Half typed');
+    profile = { ...profile, invoice_terms: 'Changed on another device.' };
+    await act(async () => { root.render(<PrintPanel />); });
+    expect(props(area()).value).toBe('Changed on another device.');
+    await press('Save design and text');
+    expect(save.mock.calls[0][0]).not.toHaveProperty('invoice_terms');
+  });
+
   it('terms can be emptied', async () => {
     await open('No returns.');
     await type('');
