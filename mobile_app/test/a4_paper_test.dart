@@ -49,7 +49,7 @@ void main() {
       grandTotal: total, items: items);
 
   /// Opens the invoice's bill as the screen does, then draws the A4.
-  Future<List<String>> paper(WidgetTester tester, Invoice inv, String mode) async {
+  Future<List<int>> drawnPdf(WidgetTester tester, Invoice inv, String mode) async {
     late WidgetRef ref;
     await tester.pumpWidget(ProviderScope(
       key: UniqueKey(),
@@ -61,9 +61,12 @@ void main() {
     ));
     return (await tester.runAsync(() async {
       final facts = await a4FactsOf(ref, inv);
-      return printed(await InvoiceDetailScreen(invoice: inv).buildA4Pdf(shop(mode), facts, theme: theme));
+      return InvoiceDetailScreen(invoice: inv).buildA4Pdf(shop(mode), facts, theme: theme);
     }))!;
   }
+
+  Future<List<String>> paper(WidgetTester tester, Invoice inv, String mode) async =>
+      printed(await drawnPdf(tester, inv, mode));
 
   /// The [n] words after [label].
   List<String> after(List<String> words, String label, int n) {
@@ -82,6 +85,8 @@ void main() {
     expect(after(w, 'Discount', 4), ['-626.91', '-61.50', '-61.50', '-749.91']);
     expect(w, isNot(contains('Delivery')));
     expect(w, contains('Rs.3937.03'));
+    // This invoice holds no taxable or GST of its own: TOTAL is the rows.
+    expect(after(w, 'TOTAL', 4), ['3291.31', '322.86', '322.86', '3937.03']);
   });
 
   testWidgets('an older bill keeps its own GST, and a delivery fee has its row', (tester) async {
@@ -114,6 +119,46 @@ void main() {
       if (n >= 30) expect(pages, greaterThan(1));
     });
   }
+
+  // With and without the discount and fee rows.
+  for (final extra in [true, false]) {
+    testWidgets('1 to 62 items${extra ? ', discount and fee' : ''}: every page with column names has items, TOTAL has two', (tester) async {
+      bill = extra
+          ? {'fulfillment_status': 'DISPATCHED', 'discount': 10, 'gst_after_discount': false, 'delivery_method': 'DELIVERY'}
+          : {'fulfillment_status': 'FULFILLED', 'discount': 0, 'gst_after_discount': false, 'delivery_method': 'PICKUP'};
+      final counts = <int>{};
+      for (var n = 1; n <= 62; n++) {
+        final items = [for (var i = 1; i <= n; i++) {'name': 'Item$i', 'quantity': 1, 'rate': 100, 'taxRate': 0}];
+        final pages = printedPages(await drawnPdf(tester, invoice(items, n * 100 + (extra ? 30 : 0)), 'EXCLUSIVE'));
+        counts.add(pages.length);
+        final seen = <String>[];
+        for (final (p, w) in pages.indexed) {
+          final here = [for (final x in w) if (RegExp(r'^Item\d+$').hasMatch(x)) x];
+          seen.addAll(here);
+          final names = w.where((x) => x == 'Description').length;
+          expect(names, here.isEmpty ? 0 : 1, reason: '$n items, page ${p + 1}');
+          // The table's TOTAL is followed by its figures, GRAND TOTAL by Rs.
+          final i = w.indexOf('TOTAL');
+          if (i >= 0 && w[i - 1] != 'GRAND') {
+            expect(here.length, greaterThanOrEqualTo(n < 2 ? n : 2), reason: '$n items, page ${p + 1}');
+          }
+          expect(w.join(' '), pages.length == 1 ? isNot(contains('Page')) : contains('Page ${p + 1} of ${pages.length}'));
+        }
+        expect(seen, [for (var i = 1; i <= n; i++) 'Item$i']);
+      }
+      expect(counts, {1, 2, 3});
+    });
+  }
+
+  testWidgets('items with names of many lines still print, each once', (tester) async {
+    bill = {'fulfillment_status': 'FULFILLED', 'discount': 0, 'gst_after_discount': false, 'delivery_method': 'PICKUP'};
+    final items = [for (var i = 1; i <= 9; i++) {'name': 'Item$i ${'word ' * 150}', 'quantity': 1, 'rate': 100, 'taxRate': 0}];
+    final w = await paper(tester, invoice(items, 900), 'EXCLUSIVE');
+    for (var i = 1; i <= 9; i++) {
+      expect(w.where((x) => x == 'Item$i'), hasLength(1));
+    }
+    expect(w, containsAll(['GRAND', 'Signatory']));
+  });
 
   testWidgets('very long terms do not stop the print', (tester) async {
     bill = {'fulfillment_status': 'FULFILLED', 'discount': 0, 'gst_after_discount': false, 'delivery_method': 'PICKUP'};

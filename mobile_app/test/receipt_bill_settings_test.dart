@@ -119,9 +119,10 @@ void main() {
       expect(row(const [], 'EXCLUSIVE', 118), isNull);
     });
 
+    final plain = [PdfLineItem(name: 'Rice', qty: 1, price: 100, taxRate: 0)];
     test('what else the total holds has its own row, named as the web names it', () {
       List<List<String>> named(double total, {double off = 10, bool delivery = false}) =>
-          [for (final r in rows(soap, 'NONE', total, off: off, delivery: delivery)) [r[1], ...r.sublist(5)]];
+          [for (final r in rows(plain, 'NONE', total, off: off, delivery: delivery)) [r[1], ...r.sublist(5)]];
       const off = ['Discount', '-10.00', '', '0.00', '0.00', '-10.00'];
       expect(named(130, delivery: true), [off, ['Delivery fee', '40.00', '', '0.00', '0.00', '40.00']]);
       expect(named(130), [off, ['Other charges', '40.00', '', '0.00', '0.00', '40.00']]);
@@ -131,12 +132,42 @@ void main() {
       expect(named(140, off: 0), isEmpty); // an ordinary bill prints as it did
     });
 
-    // 6 x 547.30 at 18% and 634.42 at 28%, 626.92 off: one paisa of rounding
-    // used to be enough to lose the bill's own rule.
+    test('a rest that may be GST from before the shop changed is never called a fee', () {
+      String? rest(List<PdfLineItem> items, String mode, double total, {double off = 0, bool? after = false}) => [
+            for (final r in rows(items, mode, total, off: off, after: after, delivery: true))
+              if (r[1] != 'Discount') '${r[1]} ${r[9]}',
+          ].join();
+      for (final mode in ['NONE', 'INCLUSIVE']) {
+        // Sold at 100 + 18 GST, with and without a fee of 40.
+        expect(rest(soap, mode, 118), 'Other charges 18.00');
+        expect(rest(soap, mode, 158), 'Other charges 58.00');
+        // 10 off, GST on 90 or on 100.
+        expect(rest(soap, mode, 106.2, off: 10, after: true), 'Other charges 16.20');
+        expect(rest(soap, mode, 108, off: 10), 'Other charges 18.00');
+        // Too small to hold the GST of these goods, or goods with no GST: a fee.
+        expect(rest(soap, mode, 110), 'Delivery fee 10.00');
+        expect(rest(plain, mode, 140), 'Delivery fee 40.00');
+      }
+      // GST on top is in the lines already, so the rest is the fee...
+      expect(rest(soap, 'EXCLUSIVE', 158), 'Delivery fee 40.00');
+      expect(rest(soap, 'EXCLUSIVE', 146.2, off: 10, after: true), 'Delivery fee 40.00');
+      // ...unless the bill does not say which rule its GST followed.
+      expect(rest(soap, 'EXCLUSIVE', 146.2, off: 10, after: null), startsWith('Other charges'));
+    });
+
     final paisa = [
       PdfLineItem(name: 'A', qty: 6, price: 547.30, taxRate: 18),
       PdfLineItem(name: 'B', qty: 1, price: 634.42, taxRate: 28),
     ];
+
+    test('TOTAL adds up the rows as printed', () {
+      final cells = [a4ItemCells(1, paisa[0], 'EXCLUSIVE'), a4ItemCells(2, paisa[1], 'EXCLUSIVE'),
+        ...rows(paisa, 'EXCLUSIVE', 3937.03, off: 626.92, after: true)];
+      expect(a4ColumnTotals(cells), (taxable: '3291.31', cgst: '322.86', sgst: '322.86', amount: '3937.03'));
+    });
+
+    // 6 x 547.30 at 18% and 634.42 at 28%, 626.92 off: one paisa of rounding
+    // used to be enough to lose the bill's own rule.
     test('the bill\'s own rule is used, not guessed from its total', () {
       expect(row(paisa, 'EXCLUSIVE', 3937.03, off: 626.92, after: true)!.last, '-749.91');
       final slip = ReceiptTotals.compute(paisa,
@@ -150,6 +181,25 @@ void main() {
       // A bill that says it is older is never read as a new one.
       final old = ReceiptTotals.compute(soap, taxMode: 'EXCLUSIVE', recordedTotal: 106.2, discount: 10, gstAfterDiscount: false);
       expect(old.tax, 18);
+    });
+
+    test('random bills made with GST on top, printed after the shop changed: no fee is claimed', () {
+      final r = Random(907);
+      for (var n = 0; n < 6000; n++) {
+        final items = [
+          for (var i = 0; i <= r.nextInt(6); i++)
+            PdfLineItem(name: 'P$i', qty: (1 + r.nextInt(9999)) / 1000, price: (100 + r.nextInt(99900)) / 100,
+                taxRate: [5.0, 12.0, 18.0, 28.0][r.nextInt(4)]),
+        ];
+        final price = [for (final it in items) it.lineTotal], rate = [for (final it in items) it.taxRate];
+        final lines = price.fold(0.0, (a, b) => a + b);
+        final off = roundPaisa(lines * r.nextInt(60) / 100), after = r.nextBool();
+        final gst = gstAfterOrderDiscount(price, rate, after ? off : 0);
+        if (gst < 0.1) continue;
+        final total = roundPaisa(lines - off + gst + [0.0, 40.0][r.nextInt(2)]);
+        final got = rows(items, ['NONE', 'INCLUSIVE'][n % 2], total, off: off, after: after, delivery: true);
+        expect([for (final c in got) c[1]], isNot(anyOf(contains('Delivery fee'), contains('Round Off'))), reason: '$n off $off');
+      }
     });
 
     test('random bills: the rows add up to TOTAL, and the fee is the fee', () {
@@ -177,7 +227,8 @@ void main() {
         final extra = rows(items, mode, total, off: off, after: after, delivery: fee > 0);
         final sum = items.fold(0.0, (s, it) => s + at(a4ItemCells(1, it, mode), 9)) + extra.fold(0.0, (s, c) => s + at(c, 9));
         expect(sum, closeTo(total, 0.0001), reason: '$n $mode off $off fee $fee after $after');
-        final charged = extra.where((c) => c[1] == 'Delivery fee');
+        // A shop with no GST on top may have had it before: see above.
+        final charged = extra.where((c) => c[1] == 'Delivery fee' || (mode != 'EXCLUSIVE' && c[1] == 'Other charges'));
         expect(charged.length, fee > 0 ? 1 : 0, reason: '$n');
         if (fee > 0) expect(at(charged.single, 9), closeTo(fee, off > 0 ? 0.011 : 0.06), reason: '$n $mode off $off');
         expect(extra.length, (off > 0 ? 1 : 0) + (fee > 0 ? 1 : 0), reason: '$n $mode off $off fee $fee');
