@@ -423,9 +423,11 @@ pub trait TillStore {
     /// that the shop has deleted is there too.
     fn priced(&self, ids: &[u32]) -> (TaxMode, Vec<Option<Product>>);
     /// Every typed word starts a word of the name or code; if nothing matches, the text
-    /// anywhere in the name; if still nothing, words begun and run together ("paroil"). Returns up to
-    /// `limit` products and the total that match.
+    /// anywhere in the name. Returns up to `limit` products and the total that match.
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
+    /// For what `search_products` finds nothing for: words begun and run together ("paroil" for "Parachute
+    /// Oil"). A near match only: nobody may take the first of them without looking.
+    fn search_near(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
     fn find_barcode(&self, barcode: &str) -> Option<Product>;
 
     fn customers(&self, q: &str) -> Vec<Customer>;
@@ -1386,28 +1388,6 @@ impl SqlStore {
 
     const PRODUCT_COLS: &'static str = "p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock_milli, p.cost, p.loose";
 
-    /// "paroil" -> "Parachute Oil". The shortest name first: it has the least that was not typed.
-    fn search_pieces(&self, typed: &str, limit: usize) -> (Vec<Product>, usize) {
-        let Some((pieces, query)) = Pieces::of(typed).and_then(|p| p.query().map(|q| (p, q))) else { return (vec![], 0) };
-        let mut found: Vec<(usize, i64)> = vec![];
-        let mut read = || -> rusqlite::Result<()> {
-            let mut st = self.conn.prepare_cached("SELECT p.id, p.name FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0")?;
-            let mut rows = st.query([&query])?;
-            while let Some(r) = rows.next()? {
-                let name = r.get_ref(1)?.as_str()?;
-                if pieces.fit(name) {
-                    found.push((name.chars().count(), r.get(0)?));
-                }
-            }
-            Ok(())
-        };
-        if read().is_err() {
-            return (vec![], 0);
-        }
-        found.sort_unstable();
-        (found.iter().take(limit).filter_map(|(_, id)| self.product(*id as u32)).collect(), found.len())
-    }
-
     fn products_by(&self, sql_tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Product> {
         let sql = format!("SELECT {} FROM products p {sql_tail}", Self::PRODUCT_COLS);
         let Ok(mut st) = self.conn.prepare_cached(&sql) else { return vec![] };
@@ -1694,10 +1674,28 @@ impl TillStore for SqlStore {
             .query_row("SELECT COUNT(*) FROM products WHERE deleted = 0 AND (name LIKE ?1 ESCAPE '\\' OR code LIKE ?1 ESCAPE '\\' OR barcode LIKE ?2 ESCAPE '\\')", params![any, start], |r| r.get(0))
             .unwrap_or(0);
         let rows = self.products_by("WHERE p.deleted = 0 AND (p.name LIKE ?1 ESCAPE '\\' OR p.code LIKE ?1 ESCAPE '\\' OR p.barcode LIKE ?2 ESCAPE '\\') ORDER BY p.id LIMIT ?3", &[&any, &start, &(limit as i64)]);
-        if total == 0 {
-            return self.search_pieces(needle, limit);
-        }
         (rows, total as usize)
+    }
+    fn search_near(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
+        let Some((pieces, query)) = Pieces::of(q).and_then(|p| p.query().map(|q| (p, q))) else { return (vec![], 0) };
+        let mut found: Vec<(usize, i64)> = vec![];
+        let mut read = || -> rusqlite::Result<()> {
+            let mut st = self.conn.prepare_cached("SELECT p.id, p.name FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0")?;
+            let mut rows = st.query([&query])?;
+            while let Some(r) = rows.next()? {
+                let name = r.get_ref(1)?.as_str()?;
+                if pieces.fit(name) {
+                    found.push((name.chars().count(), r.get(0)?));
+                }
+            }
+            Ok(())
+        };
+        if read().is_err() {
+            return (vec![], 0);
+        }
+        // the shortest name first: it has the least that was not typed
+        found.sort_unstable();
+        (found.iter().take(limit).filter_map(|(_, id)| self.product(*id as u32)).collect(), found.len())
     }
     fn find_barcode(&self, barcode: &str) -> Option<Product> {
         self.products_by("WHERE p.barcode = ?1 AND p.deleted = 0 ORDER BY p.id LIMIT 1", &[&barcode]).pop()

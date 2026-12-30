@@ -1,4 +1,4 @@
-//! Words begun and run together: "paroil" for "Parachute Oil". Asked only when nothing else was found.
+//! Words begun and run together: "paroil" for "Parachute Oil". Only for what no other search finds.
 
 /// What is typed, ready to be compared. None: it is not looked for in this way.
 pub(crate) struct Pieces(Vec<char>);
