@@ -6,13 +6,14 @@ import { installMiniDom } from '../../test/miniDom';
  * Kind of business in Settings. The real TenantProvider and the real panels;
  * only the server is a stand-in, which answers as 20270312 does.
  */
-const srv = vi.hoisted(() => ({ tenant: null, calls: [], next: null, written: [] }));
+const srv = vi.hoisted(() => ({ tenant: null, calls: [], next: null, written: [], read: null, fresh: 0 }));
 vi.mock('../../lib/supabase', () => {
   const row = () => ({ data: srv.tenant && { ...srv.tenant }, error: null });
   const table = (name) => {
     const q = {
       select: () => q, eq: () => q, limit: () => q,
-      maybeSingle: async () => (name === 'tenants' ? row() : { data: null, error: null }),
+      setHeader: () => { srv.fresh += 1; return q; },
+      maybeSingle: async () => (name === 'tenants' ? (srv.read ? srv.read(row) : row()) : { data: null, error: null }),
       // An owner may read the row and not write it: no error, no row.
       update: (patch) => { srv.written.push(patch); const done = { data: null, error: null }; const u = { eq: () => u, select: () => Promise.resolve({ data: [], error: null }), then: (ok) => Promise.resolve(done).then(ok) }; return u; },
     };
@@ -64,7 +65,7 @@ const answer = (over) => ({ applied: false, type: 'WHOLESALE', sells: null, show
 
 beforeEach(() => {
   dom = installMiniDom();
-  Object.assign(srv, { calls: [], next: null, written: [] });
+  Object.assign(srv, { calls: [], next: null, written: [], read: null, fresh: 0 });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(async () => { await act(async () => { root?.unmount(); }); root = null; dom.cleanup(); vi.restoreAllMocks(); });
@@ -138,6 +139,113 @@ describe('Settings: kind of business', () => {
     await press(all().filter((n) => n.nodeName === 'BUTTON').map((n) => n.textContent.trim()).find((t) => /check/i.test(t)));
     expect(shop.businessType).toBe('WHOLESALE');
     expect(text()).toContain('Checked with the server');
+  });
+
+  const LOST = { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 };
+  const flipSwitch = async (name) => {
+    const el = all().find((n) => n.getAttribute?.('aria-label') === name);
+    const p = el[Object.keys(el).find((k) => k.startsWith('__reactProps'))];
+    if (p.disabled) throw new Error(`"${name}" is disabled`);
+    await act(async () => { p.onClick({ preventDefault() {}, stopPropagation() {} }); });
+    await settle();
+  };
+  const picked = () => all().filter((n) => n.getAttribute?.('role') === 'radio' && n.getAttribute('aria-checked') === 'true').map((n) => n.textContent);
+  const lostChange = async () => {
+    srv.next = (_fn, a) => {
+      if (!a.p_apply) return { data: answer(), error: null };
+      srv.tenant.business_type = 'WHOLESALE';   // written, and the answer is lost
+      return LOST;
+    };
+    await press('Van / wholesale distribution');
+    await press('Change', buttons('Change').length - 1);
+  };
+
+  it.each(['Close', 'the X'])('no answer to Change, then %s: the shop is read again, and the warning stays until it is', async (how) => {
+    await open(await load());
+    await lostChange();
+    expect(text()).not.toContain('is a Shop now');
+    let arrive; srv.read = (row) => new Promise((r) => { arrive = () => r(row()); });
+    if (how === 'Close') await press('Close', buttons('Close').findIndex((b) => b.textContent.trim() === 'Close'));
+    else await press('Close', buttons('Close').findIndex((b) => b.textContent.trim() !== 'Close'));
+    expect(srv.fresh).toBe(1);
+    expect(text()).toContain("Couldn't confirm this change");
+    expect(text()).not.toContain('Nothing has changed');
+    expect(picked()).toEqual([]);
+    await expect(flipSwitch('Vehicles & routes')).rejects.toThrow('is disabled');
+    await act(async () => { arrive(); });
+    await settle();
+    expect(shop.businessType).toBe('WHOLESALE');
+    expect(picked()[0]).toContain('Van / wholesale');
+    expect(text()).toContain('Checked with the server');
+    expect(text()).not.toContain("Couldn't confirm");
+  });
+
+  it('the read fails too: the warning stays, also after leaving the page and coming back', async () => {
+    const Panel = await load();
+    const ctl = {};
+    const Page = () => { const [on, set] = React.useState(true); Object.assign(ctl, { show: set }); return on ? <Panel /> : null; };
+    await open(Page);
+    await lostChange();
+    srv.read = () => ({ data: null, error: { code: '42501', message: 'read refused' } });
+    await press('Close');
+    expect(text()).toContain("Couldn't confirm this change");
+    expect(text()).not.toContain('read refused');
+    await act(async () => { ctl.show(false); });
+    await act(async () => { ctl.show(true); });
+    expect(text()).toContain("Couldn't confirm this change");
+    expect(text()).not.toContain('Nothing has changed');
+    srv.read = null;
+    await press('Check again');
+    expect(shop.businessType).toBe('WHOLESALE');
+    expect(text()).not.toContain("Couldn't confirm");
+  });
+
+  it('no answer to a switch: read again at once, and said as the server has it', async () => {
+    await open(await load());
+    srv.next = () => { srv.tenant.modules = { vehicles: false }; return LOST; };
+    await flipSwitch('Vehicles & routes');
+    expect(shop.isModuleOn('vehicles')).toBe(false);
+    expect(text()).toContain('Checked with the server');
+    srv.next = () => LOST;   // this one never arrived
+    await flipSwitch('Vehicles & routes');
+    expect(shop.isModuleOn('vehicles')).toBe(false);
+    expect(text()).toContain('The server does not hold this change. The switches show what the server has.');
+    expect(text()).not.toContain('Your edits');
+  });
+
+  it('"Nothing has changed" only when it is true', async () => {
+    await open(await load(), { modules: { vehicles: false } });
+    expect(text()).toContain('You have not chosen what you sell.');
+    expect(text()).not.toContain('Nothing has changed');
+  });
+
+  it('"Nothing has changed" is not said after Van and back', async () => {
+    await open(await load());
+    srv.next = (_fn, a) => ({ data: answer({ type: a.p_type, applied: a.p_apply, modules: {} }), error: null });
+    for (const to of ['Van / wholesale distribution', 'Shop']) {
+      await press(to);
+      expect(picked()[0]).toContain(to);   // outlined behind the question
+      await press('Change', buttons('Change').length - 1);
+    }
+    expect(shop.businessType).toBe('RETAIL');
+    expect(text()).not.toContain('Nothing has changed');
+  });
+
+  it('a question without an answer never says it may have been saved', async () => {
+    await open(await load());
+    srv.next = () => LOST;
+    await press('Van / wholesale distribution');
+    expect(text()).toContain('The server did not answer. Nothing was changed. Try again.');
+    expect(text()).not.toContain('may have been saved');
+  });
+
+  it('a server without the two functions: plain words', async () => {
+    await open(await load());
+    srv.next = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.change_business_type in the schema cache' }, status: 404 });
+    await press('Van / wholesale distribution');
+    await flipSwitch('Vehicles & routes');
+    expect(text().match(/This is not available yet. Nothing was changed./g)).toHaveLength(2);
+    expect(text()).not.toContain('Could not find');
   });
 
   it('a Services shop is told it cannot come back, before and in the question', async () => {
