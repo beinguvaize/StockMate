@@ -21,7 +21,7 @@ vi.mock('../../lib/saleReceipts', () => ({ readSaleReceipts: async (_c, _t, ids)
   asked.receipts.push(ids);
   if (asked.slow === 'cash book') await new Promise(() => {});
   if (asked.fail === 'cash book') throw new Error('no answer');
-  return accounts.account_transactions.filter((a) => ids.includes(a.ref_id));
+  return (asked.of?.account_transactions || accounts.account_transactions).filter((a) => ids.includes(a.ref_id));
 } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1' }) }));
 vi.mock('../../lib/rustcore/statementShadow', () => ({ shadowCustomerStatement: (...a) => { asked.shadow.push(a); } }));
@@ -115,6 +115,23 @@ describe('returns and money paid back', () => {
     expect(lines.slice(1).map((l) => [l[1], l[3], l[4], l[5]])).toEqual([
       ['Invoice', '1000.00', '', '1000.00'], ['Payment', '', '1000.00', '0.00'], ['Return', '', '300.00', '-300.00'], ['Paid back', '100.00', '', '-200.00'],
     ]);
+  });
+
+  it('a later collection taken back is a minus under Credit, and the columns add up to the closing balance', async () => {
+    const row = (id, date, direction, amount, note) => ({ id, ref_type: 'SALE', ref_id: 'S-r', date, direction, amount, note });
+    asked.of = {
+      sales: [{ id: 'S-r', shopId: 'C06', date: '2026-12-01', created_at: '2026-12-01T10:00:00Z', totalAmount: 1000, paidAmount: 460, paymentMethod: 'CASH', paymentStatus: 'PARTIAL', status: 'COMPLETED' }],
+      invoices: [], sales_returns: [], client_refunds: [], client_payments: [],
+      account_transactions: [row('A1', '2026-12-01', 'IN', 400, 'POS sale'), row('A2', '2026-12-12', 'IN', 600, 'Collection on sale'), row('A3', '2026-12-17', 'OUT', 540, 'Collection reversed')],
+    };
+    try {
+      const { rows, closing } = await open('C06', DEC);
+      expect(rows.map((r) => [r[0], r[3], r[4], r[5]])).toEqual([
+        ['2026-12-01', '₹1,000.00', '—', '₹1,000.00 Dr'], ['2026-12-01', '—', '₹400.00', '₹600.00 Dr'],
+        ['2026-12-12', '—', '₹600.00', '₹0.00'], ['2026-12-17', '—', '-₹540.00', '₹540.00 Dr'],
+      ]);
+      expect(closing).toBe('₹540.00 Dr');
+    } finally { asked.of = null; }
   });
 
   it('every amount in the CSV has two places, however the numbers add up', async () => {

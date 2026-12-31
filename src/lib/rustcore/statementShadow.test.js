@@ -144,6 +144,20 @@ const suppliers = (seed, count) => { const r = rng(seed); return Array.from({ le
   return { c: compareSupplier(core, mapped, ledger.rows, win), mapped, reply: mapped.input && JSON.parse(core.supplier_statement(JSON.stringify(mapped.input))), web: ledger.rows, win, want: judge(x.happened, days, x.from), days };
 }); };
 
+describe('a later collection taken back (reverse_sale_collection, 20270230)', () => {
+  it('is money out in the core too: the same rows and the same balance', () => {
+    const row = (id, date, direction, amount, note) => ({ id, ref_type: 'SALE', ref_id: 'S1', date, direction, amount, note });
+    const data = {
+      client: { id: 'C1' }, invoices: [], paymentHistory: [], salesReturns: [], refunds: [],
+      sales: [{ id: 'S1', shopId: 'C1', date: '2026-12-01', created_at: '2026-12-01T04:00:00Z', totalAmount: 1000, paidAmount: 460, paymentMethod: 'CASH', paymentStatus: 'PARTIAL' }],
+      saleReceipts: [row('A1', '2026-12-01', 'IN', 400, 'POS sale'), row('A2', '2026-12-12', 'IN', 600, 'Collection on sale'), row('A3', '2026-12-17', 'OUT', 540, 'Collection reversed')],
+    };
+    const rows = buildClientStatement({ ...data, includeSettled: true });
+    expect(rows.at(-1).balance).toBe(540);
+    expect(compareCustomer(core, toCoreCustomer(data), rows, ledgerWindow(rows)).status).toBe('same');
+  });
+});
+
 describe('statements: the Rust core against the pages', () => {
   it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 20000, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
   it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2152, 'statement-day-order': 847, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);

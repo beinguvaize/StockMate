@@ -97,14 +97,22 @@ BEGIN
   -- d. void, then unvoid
   PERFORM public.void_sale(k || 'A', 'test', u);
   PERFORM pg_temp.inv('d voided', 'INV-' || k || 'A', 100, 'PAID', 'CANCELLED');
-  PERFORM public.unvoid_sale(k || 'A', 60, u);
-  PERFORM pg_temp.inv('d unvoided', 'INV-' || k || 'A', 60, 'PAID', 'DRAFT');
-  ok := ok || 'd: void -> CANCELLED kept; unvoid with 60 -> DRAFT, paid 60 as the bill'::text;
+  -- Since 20270228 unvoid cannot set paid below money collected later on the
+  -- bill (case a's direct update posted a 100 collection): 60 is refused.
+  BEGIN
+    PERFORM public.unvoid_sale(k || 'A', 60, u);
+    RAISE EXCEPTION 'FAIL d: unvoid below the 100 collected was allowed';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'PAID_BELOW_COLLECTED%' THEN RAISE; END IF;
+  END;
+  PERFORM public.unvoid_sale(k || 'A', 100, u);
+  PERFORM pg_temp.inv('d unvoided', 'INV-' || k || 'A', 100, 'PAID', 'DRAFT');
+  ok := ok || 'd: void -> CANCELLED kept; unvoid below collected refused; unvoid with 100 -> DRAFT, paid 100 as the bill'::text;
 
   -- e. restore guard
   PERFORM set_config('app.restoring', 'on', true);
   UPDATE public.sales SET "paidAmount" = 10, "paymentStatus" = 'PARTIAL' WHERE id = k || 'A';
-  PERFORM pg_temp.inv('e restoring', 'INV-' || k || 'A', 60, 'PAID', 'DRAFT');
+  PERFORM pg_temp.inv('e restoring', 'INV-' || k || 'A', 100, 'PAID', 'DRAFT');
   PERFORM set_config('app.restoring', '', true);
   ok := ok || 'e: app.restoring on -> invoice untouched'::text;
 

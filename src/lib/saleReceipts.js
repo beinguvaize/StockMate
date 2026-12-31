@@ -39,7 +39,7 @@ export async function readSaleReceipts(client, tenantId, saleIds) {
     while (next < groups.length) {
       const n = next++;
       const { data, error, complete } = await fetchAllPages(() => inPageOrder(client.from('account_transactions')
-        .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
+        .select('id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note')
         .eq('tenant_id', tenantId).eq('ref_type', 'SALE').in('ref_id', groups[n]), 'account_transactions'), { label: 'sale receipts' });
       if (error) { next = groups.length; throw error; } // no group is asked for after a failure
       if (!complete) { next = groups.length; throw new Error('too many receipts to read'); }

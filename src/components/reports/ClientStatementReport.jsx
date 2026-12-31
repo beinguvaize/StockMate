@@ -290,8 +290,8 @@ const ClientStatementReport = () => {
                       <span className={`text-xs print:text-[10.5px] font-semibold tabular-nums ${row.debit > 0 ? 'text-bad-text' : 'text-body'}`}>
                         {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                       </span>
-                      <span className={`text-xs print:text-[10.5px] font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : 'text-body'}`}>
-                        {row.credit > 0 ? formatCurrency(row.credit) : '—'}
+                      <span className={`text-xs print:text-[10.5px] font-semibold tabular-nums ${row.credit > 0 ? 'text-good-text' : row.credit < 0 ? 'text-bad-text' : 'text-body'}`}>
+                        {row.credit ? `${row.credit < 0 ? '-' : ''}${formatCurrency(Math.abs(row.credit))}` : '—'}
                       </span>
                       <span className={`text-xs print:text-[10.5px] print:whitespace-nowrap font-semibold tabular-nums ${{ ' Dr': 'text-bad-text', ' Cr': 'text-good-text' }[side(row.balance)] || 'text-body'}`}>
                         {formatCurrency(Math.abs(row.balance))}{side(row.balance)}

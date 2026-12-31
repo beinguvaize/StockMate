@@ -136,7 +136,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
                   <td className={`${td} whitespace-nowrap`}>{formatDate(r.date)}</td>
                   <td className={td}>{r.description}</td>
                   <td className={`${td} text-right`}>{r.debit > 0 ? n2(r.debit) : ''}</td>
-                  <td className={`${td} text-right`}>{r.credit > 0 ? n2(r.credit) : ''}</td>
+                  <td className={`${td} text-right`}>{r.credit !== 0 ? n2(r.credit) : ''}</td>
                   {showBack && <td className={`${td} text-right`}>{r.paidBack > 0 ? n2(r.paidBack) : ''}</td>}
                   <td className={`${td} text-right font-medium`}>{bal(r.balance, n2)}</td>
                 </tr>

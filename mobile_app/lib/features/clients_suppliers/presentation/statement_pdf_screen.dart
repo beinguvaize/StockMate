@@ -223,7 +223,8 @@ Future<({Uint8List bytes, int pages})> buildStatementPdf(
                 cell(l.date),
                 cell(l.details),
                 cell(l.billed > 0 ? _num(l.billed) : '', right: true),
-                cell(l.received > 0 ? _num(l.received) : '', right: true),
+                // A reversed collection is a negative received amount.
+                cell(l.received != 0 ? _num(l.received) : '', right: true),
                 cell(_num(l.balance), right: true),
               ]),
             pw.TableRow(children: [
