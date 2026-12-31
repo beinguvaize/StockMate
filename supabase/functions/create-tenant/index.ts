@@ -35,6 +35,8 @@ serve(async (req) => {
       // the bottom of the current ladder.
       plan = "FREE",
       businessType = "RETAIL",
+      // What a shop sells (20270312). An older setup screen does not send it.
+      sells = null,
       phone = "",
       address = "",
       // The five parts setup asked for (line1, area, landmark, city, pin).
@@ -86,11 +88,19 @@ serve(async (req) => {
       : null;
     const hasParts = !!parts && Object.values(parts).some(Boolean);
 
-    // Vertical identity (Stage A). Guard to the allowed set; default RETAIL.
-    const VALID_TYPES = ["RETAIL", "RESTAURANT", "SERVICES"];
-    const business_type = VALID_TYPES.includes(String(businessType).toUpperCase())
-      ? String(businessType).toUpperCase()
-      : "RETAIL";
+    // Kind of business (20270312). Restaurant and Services are not open to new
+    // shops yet: refused here, before anything is written. A missing or
+    // unknown type is a shop, as before.
+    const askedType = String(businessType ?? "").trim().toUpperCase();
+    if (askedType === "RESTAURANT" || askedType === "SERVICES") {
+      const name = askedType === "RESTAURANT" ? "Restaurant" : "Services";
+      throw new Error(`${name} is coming soon. Choose Shop or Van / wholesale for now.`);
+    }
+    const business_type = askedType === "WHOLESALE" ? "WHOLESALE" : "RETAIL";
+    // What a shop sells. Not sent or not known: not chosen.
+    const SELLS = ["grocery", "hardware", "stationery", "bakery", "vegetables_fish", "mobile", "parts", "other"];
+    const askedSells = String(sells ?? "").trim().toLowerCase();
+    const shopSells = business_type === "RETAIL" && SELLS.includes(askedSells) ? askedSells : null;
 
     // 1. Generate Slug
     let slug = businessName
@@ -119,6 +129,8 @@ serve(async (req) => {
         slug: slug,
         plan: plan,
         business_type: business_type,
+        // Named only when chosen, so a database without the column still works.
+        ...(shopSells ? { sells: shopSells } : {}),
         status: 'TRIAL',
         // Must stay equal to TRIAL_DAYS in src/lib/tenancy.js: this line is
         // what actually grants the trial, and the constant only describes it
