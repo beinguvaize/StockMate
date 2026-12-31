@@ -172,16 +172,16 @@ pub fn installed_printers() -> Result<Vec<String>, Fault> {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::{Fault, FaultKind};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Graphics::Printing::*;
 
-    fn wide(s: &str) -> Vec<u16> {
+    pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn last(step: &str, name: &str) -> Fault {
+    pub fn last(step: &str, name: &str) -> Fault {
         let code = unsafe { GetLastError() };
         let e = std::io::Error::from_raw_os_error(code as i32);
         // 1801 ERROR_INVALID_PRINTER_NAME

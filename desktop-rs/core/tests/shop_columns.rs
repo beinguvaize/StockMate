@@ -38,6 +38,13 @@ const NOT_KEPT: &[(&str, &str)] = &[
     ("sales", "vehicleid"),
 ];
 
+/// Columns that are kept before the server has them: the till asks for them when they are there
+/// (`AWAITED` in sync/src/shop.rs, which must name them too).
+const KEPT_AHEAD: &[(&str, &str)] = &[
+    // the GST way a bill was sold in: 20270295
+    ("sales", "gst_mode"),
+];
+
 /// Tables whose definition is not in the reference: what migrations say is all there is.
 const NOT_SAVED: &[&str] = &["price_lists", "estimates", "orders"];
 
@@ -243,7 +250,7 @@ fn every_column_of_the_server_is_kept() {
                 Some(_) => {}
             }
         }
-        for c in kept[t].keys().filter(|c| *c != "gen" && !columns.contains_key(*c)) {
+        for c in kept[t].keys().filter(|c| *c != "gen" && !columns.contains_key(*c) && !KEPT_AHEAD.contains(&(t, c))) {
             wrong.push(format!("{t}.{c} is kept, and the server does not have it"));
         }
     }

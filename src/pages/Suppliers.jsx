@@ -6,6 +6,11 @@ import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import { usePayCheck } from '../hooks/usePayCheck';
+import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
+import { supplierKey } from '../lib/billPaymentNotes';
+import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
+import { useWaitingPurchases } from '../hooks/useWaitingPurchases';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -15,9 +20,13 @@ import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
+import { refusedHold } from '../lib/waitingSupplierPayments';
+import { WaitingPayments } from '../components/suppliers/WaitingPayments';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
-import { payHold } from '../components/suppliers/payOutcome';
+import { payHold, STOPPED } from '../components/suppliers/payOutcome';
 import { HoldConfirmDialog, DeleteSupplierWarning, UncheckedNote, rupees } from '../components/suppliers/parts';
+
+const NONE_WAITING = [];
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -30,11 +39,11 @@ export default function Suppliers() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
-  const { addNotification } = useNotifications();
+  const { addNotification, removeNotification } = useNotifications();
   const people = usePeople(currentTenantId);
   const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = people;
   const buys = usePurchases(currentTenantId);
-  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
+  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, waitingPayments = NONE_WAITING, takeBackPayment, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -44,10 +53,10 @@ export default function Suppliers() {
   const canEdit = !!hasPermission?.('suppliers', 'edit');
   const canDelete = !!hasPermission?.('suppliers', 'delete');
 
-  const decorated = useMemo(() => decoratedSupplierBills({ suppliers, purchases, payments: supplierPayments, today }),
-    [suppliers, purchases, supplierPayments, today]);
-  const rows = useMemo(() => supplierRows({ suppliers, purchases, supplierPayments, purchaseReturns, decorated }),
-    [suppliers, purchases, supplierPayments, purchaseReturns, decorated]);
+  const decorated = useMemo(() => decoratedSupplierBills({ suppliers, purchases, payments: supplierPayments, waitingPayments, today }),
+    [suppliers, purchases, supplierPayments, waitingPayments, today]);
+  const rows = useMemo(() => supplierRows({ suppliers, purchases, supplierPayments, purchaseReturns, decorated, waitingPayments }),
+    [suppliers, purchases, supplierPayments, purchaseReturns, decorated, waitingPayments]);
   const kpis = useMemo(() => supplierKpis({ rows, suppliers, purchases, supplierPayments }),
     [rows, suppliers, purchases, supplierPayments]);
 
@@ -57,6 +66,7 @@ export default function Suppliers() {
   const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
   const gone = useMemo(() => (answer === 'answered' ? goneSupplierBills(decorated, suppliers) : []),
     [answer, decorated, suppliers]);
+  const waiting = useWaitingPurchases(currentTenantId, { purchases, suppliers, refetch });   // said, never counted or paid
   const readAgain = () => { people.refetch?.(); refetch?.(); };
 
   const [panelId, setPanelId] = useState(null);
@@ -67,6 +77,22 @@ export default function Suppliers() {
   const deletingRow = deleting ? rows.find((r) => r.id === deleting.id) : null;
   const payingRow = paying ? rows.find((r) => r.id === paying.id) : null;
 
+  // An earlier payment without a plain yes, to the supplier or on one of their bills, is looked up first.
+  const { askLost } = usePayCheck({
+    tenantId: currentTenantId, purchases, bills: decorated, payPurchase: null, refetch, notify: addNotification, unnotify: removeNotification,
+    onRead: () => {}, payName: null,
+  });
+  const { pay, recheck } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
+    nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => setPaying((p) => (ids.includes(p?.id) ? null : p)),
+  });
+  useReadBeforePay({ tenantId: currentTenantId, opened: paying?.id, supplier: paying?.id, readAgain: refetch });   // "You owe" there is the list's own figure
+  useOpenedLines({ tenantId: currentTenantId, opened: panelId, about: [supplierKey(panelId)], purchases, supplierPayments, readAgain: refetch, supplier: panelId });
+  const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost(purchases.filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
+  // A Pay behind the open dialog is within reach of Tab: it does not change whose payment this is.
+  const openPay = (r) => setPaying((now) => now || r);
+
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
   const newBill = () => navigate('/purchases');
@@ -74,12 +100,13 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} cur={cur}
+      <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={readAgain} onTakeBack={takeBackPayment} />
+      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} gone={gone} waiting={waiting} cur={cur}
         onReadAgain={answer === 'failed' ? readAgain : null}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
-        onPay={(r) => setPaying(r)}
+        onPay={openPay}
         onLedger={ledger}
         onNewBill={newBill}
         onEdit={(r) => setForm({ supplier: r })}
@@ -89,7 +116,7 @@ export default function Suppliers() {
 
       <SupplierPanel row={panelRow} cur={cur} onClose={() => setPanelId(null)}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
-        onPay={() => setPaying(panelRow)}
+        onPay={() => openPay(panelRow)}
         onLedger={() => ledger(panelRow)}
         onNewBill={newBill}
         onEdit={() => { setPanelId(null); setForm({ supplier: panelRow }); }}
@@ -104,8 +131,10 @@ export default function Suppliers() {
       <PaySupplierDialog open={!!paying} onClose={() => setPaying(null)}
         supplierId={paying?.id} supplierName={paying?.name}
         owed={payingRow && answer === 'answered' ? { label: 'You owe', amount: payingRow._payable } : null}
-        cur={cur} paySupplier={paySupplier} onRecheck={refetch}
-        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name })}
+        cur={cur} paySupplier={payThem} onRecheck={() => recheck(paying.id)}
+        waiting={payingRow?._waiting}
+        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name, waiting: payingRow?._waiting, left: payingRow?._payable,
+          refused: paying && refusedHold(waitingPayments, { supplierId: paying.id }, paying.name) })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${paying?.name}.`, 'success')} />

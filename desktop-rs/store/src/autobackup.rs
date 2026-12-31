@@ -107,7 +107,7 @@ pub fn due(now: &Stamp, at: u32, done: Option<i64>) -> bool {
 // ------------------------------------------------------------------------------ the state
 
 pub const STATE_FILE: &str = "backup-state";
-const NEW_STATE: &str = "backup-state.new";
+pub(crate) const NEW_STATE: &str = "backup-state.new";
 const HEADER: &str = "bookledger-backup-state 1";
 
 /// The last time a place held an up-to-date good copy, and that copy's file name.
@@ -268,6 +268,8 @@ pub struct Status {
     pub good: Option<Good>,
     /// How the last try of this run of the till ended.
     pub last: Option<Result<Outcome, BackupFail>>,
+    /// When that try began.
+    pub tried: Option<i64>,
 }
 
 struct Inner {
@@ -280,7 +282,7 @@ struct Inner {
     pauses: Pauses,
     /// As the last try that got that far found it.
     good: BTreeMap<String, Option<Good>>,
-    last: BTreeMap<String, Result<Outcome, BackupFail>>,
+    last: BTreeMap<String, (i64, Result<Outcome, BackupFail>)>,
     ended: bool,
 }
 
@@ -341,7 +343,8 @@ impl AutoBackup {
             let name = p.name();
             let done = i.done.get(&name).cloned();
             let good = i.good.get(&name).cloned().unwrap_or_else(|| Good::new(&done.as_ref()?.file, None));
-            Status { place: p.clone(), running: i.running.as_ref() == Some(p), ended: i.runs, done, good, last: i.last.get(&name).cloned() }
+            let (tried, last) = i.last.get(&name).cloned().unzip();
+            Status { place: p.clone(), running: i.running.as_ref() == Some(p), ended: i.runs, done, good, last, tried }
         };
         i.plan.places.iter().map(of).collect()
     }
@@ -442,13 +445,15 @@ fn work(host: &Host, shared: &Shared) {
                 let file = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 i.done.insert(name.clone(), Done { unix: now.unix, file, unchanged });
             }
-            Err(e) => {
+            // one asked for before the daily time does not hold the daily one back
+            Err(e) if due(&now, i.plan.at, i.done.get(&name).map(|d| d.unix)) => {
                 wait.insert(name.clone(), Instant::now() + pause_after(e));
             }
+            Err(_) => {}
         }
         let state = r.is_ok().then(|| (i.done.clone(), i.pauses.clone()));
         i.end();
-        i.last.insert(name, r);
+        i.last.insert(name, (now.unix, r));
         drop(i);
         if let Some((done, pauses)) = state {
             // not kept: the next start looks once more

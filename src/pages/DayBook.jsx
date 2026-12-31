@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Calendar, Save, ChevronLeft, ChevronRight, ChevronDown, Check,
   RefreshCcw, FileText, Lock, Banknote, Receipt, History,
@@ -6,7 +6,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useDayBookData } from '../hooks/useDayBookData';
-import { useAccounts, accountForMethod } from '../hooks/useAccounts';
 import { useNotifications } from '../context/NotificationContext';
 import { useInventory } from '../hooks/useInventory';
 import { SkeletonCards, SkeletonRows } from '../components/ui/States';
@@ -29,18 +28,15 @@ import {
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp } from '../lib/dayBook';
 import { todayISOInAppTZ, cn } from '../lib/utils';
-import { closeKey, readSent, writeSent, clearSent, sameClose, differenceId } from '../lib/dayCloseSent';
 
 
 /**
  * Day Book (web redesign, approved mockups daybook-01 to 12).
  *
  * The ledger is lib/dayBookView.buildDayLedger, moved out of this page
- * unchanged. Every write below is the one the page made before: day_book
- * through useDayBookData.updateDayBook, and on closing with a variance one
- * DAY_CLOSE_VARIANCE row through useAccounts.addTxn. Failures that used to
- * be dropped are now shown (WriteFailure); the writes themselves are as
- * they were.
+ * unchanged. The opening, the count and the close go through
+ * useDayBookData.saveDayBook: the server refuses a closed day and posts the
+ * cash difference with the close.
  */
 const DayBook = () => {
   const { hasPermission, currentUser } = useAuth();
@@ -50,7 +46,7 @@ const DayBook = () => {
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
-    loading: dbLoading, unread, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
+    loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
@@ -59,7 +55,6 @@ const DayBook = () => {
 
   const cy = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
-  const { accounts, addTxn } = useAccounts(currentTenantId);
 
   const [openingInput,   setOpeningInput]  = useState('');
   const [physicalCash,   setPhysicalCash]  = useState('');
@@ -67,9 +62,8 @@ const DayBook = () => {
   const [isClosing,      setIsClosing]     = useState(false);
   const [showReport,     setShowReport]    = useState(false);
   const [showHistory,    setShowHistory]   = useState(false);
-  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [closeModal,     setCloseModal]    = useState(null); // { count } the saved count shown when it was opened
   const [failure,        setFailure]       = useState(null); // { error, noun }
-  const [countNotUsed,   setCountNotUsed]  = useState(null); // said after an earlier close stood
 
   const record = getDayBookForDate(selectedDate, storeFilter);
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
@@ -96,12 +90,44 @@ const DayBook = () => {
   // A day that could not be read is read-only: closing it would save zeros.
   const canEdit    = hasPermission('daybook', 'edit') && !unread && !dbLoading;
 
-  // Load saved physical cash when date changes
+  // The field shows the saved count, also one saved on another device, until
+  // someone types in it. `shownCount` is the saved count it was last given.
+  const savedCount = ledger.savedPhysicalCash != null ? String(ledger.savedPhysicalCash) : '';
+  const shownCount = React.useRef('');
+  const countDay = React.useRef(null);
   React.useEffect(() => {
-    setPhysicalCash(ledger.savedPhysicalCash != null ? String(ledger.savedPhysicalCash) : '');
-    setFailure(null);
-    setCountNotUsed(null);
-  }, [selectedDate, storeFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+    const day = `${selectedDate}|${storeFilter}`;
+    const other = countDay.current !== day;
+    if (other) setFailure(null);
+    countDay.current = day;
+    if (!other && physicalCash !== shownCount.current && parseFloat(physicalCash) !== parseFloat(savedCount)) return;
+    shownCount.current = savedCount;
+    setPhysicalCash(savedCount);
+  }, [selectedDate, storeFilter, savedCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Days with an opening or count save still out. Closing one waits: until the
+  // day is read again the page holds what it saw before its own save, and the
+  // server would refuse the close as changed.
+  const [savingDays, setSavingDays] = useState([]);
+  const dayOnScreen = `${selectedDate}|${storeFilter}`;
+  // A later read of this day than the save's own frees it too.
+  const closeHeld = savingDays.includes(dayOnScreen) && !readSinceSave;
+  // A hold that lasts is explained under the button.
+  const [longHold, setLongHold] = useState(false);
+  React.useEffect(() => {
+    if (!closeHeld) return undefined;
+    const timer = setTimeout(() => setLongHold(true), 3000);
+    return () => { clearTimeout(timer); setLongHold(false); };
+  }, [closeHeld, dayOnScreen]);
+  const save = async (action, record) => {
+    const day = dayOnScreen;
+    setSavingDays(days => [...days, day]);
+    try {
+      return await saveDayBook(action, record);
+    } finally {
+      setSavingDays(days => days.filter((_, i) => i !== days.indexOf(day)));
+    }
+  };
 
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
 
@@ -110,11 +136,7 @@ const DayBook = () => {
     if (!canEdit || isSaving || !openingInput) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await updateDayBook({
-      date: selectedDate,
-      location_id: storeFilter,
-      opening_balance: parseFloat(openingInput),
-    });
+    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: parseFloat(openingInput) });
     setIsSaving(false);
     if (error) {
       fail('opening balance', error);
@@ -131,11 +153,7 @@ const DayBook = () => {
     if (!canEdit || !ledger.prevClosing) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await updateDayBook({
-      date: selectedDate,
-      location_id: storeFilter,
-      opening_balance: ledger.prevClosing,
-    });
+    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.prevClosing });
     if (error) fail('opening balance', error);
     setIsSaving(false);
   };
@@ -144,89 +162,42 @@ const DayBook = () => {
     const pc = parseFloat(physicalCash);
     if (!canEdit || isNaN(pc)) return;
     setFailure(null);
-    const v = Math.round((pc - ledger.closingBal) * 100) / 100;
-    const res = await updateDayBook({
-      date:            selectedDate,
-      location_id:     storeFilter,
-      physical_cash:   pc,
-      variance:        v,
-    }, { opening: ledger.openingBal });
+    const res = await save('COUNT', { date: selectedDate, locationId: storeFilter, opening: ledger.openingBal, closing: ledger.closingBal, physical: pc });
     if (res?.error) fail('cash count', res.error);
   };
 
-  // The one cash row for a close's difference. Its id comes from the close, so
-  // a second post is refused by the server and counts as done.
-  const posting = useRef(new Set());
-  const postDifference = async (key, sent, variance) => {
-    if (Math.abs(variance) < 0.01) { clearSent(key); return; }
-    const cashAccId = accountForMethod(accounts, 'CASH');
-    const id = differenceId(key, sent.closed_at);
-    if (!cashAccId || posting.current.has(id)) return;
-    posting.current.add(id);
-    const date = key.split('|')[1];
-    let res;
-    try {
-      res = await addTxn({
-        id,
-        account_id: cashAccId,
-        date,
-        direction:  variance > 0 ? 'IN' : 'OUT',
-        amount:     Math.abs(variance),
-        mode:       'CASH',
-        ref_type:   'DAY_CLOSE_VARIANCE',
-        note:       sent.note ? `Day close variance · ${sent.note}` : `Day close variance ${date}`,
-      });
-    } catch (err) { res = { error: err }; }
-    posting.current.delete(id);
-    // The day is closed either way; a failed adjustment is said, and kept to be
-    // posted when the day is next read.
-    if (res?.error && res.error.code !== '23505') fail('cash variance entry', res.error);
-    else clearSent(key);
-  };
-
-  // A day read back closed by the close this tab sent ("Check again" after a
-  // lost answer): its difference has not been posted yet.
-  React.useEffect(() => {
-    if (!record?.is_closed) return;
-    const key = closeKey(currentTenantId, record.date, record.location_id);
-    const sent = readSent(key);
-    if (sent && sameClose(sent.closed_at, record.closed_at)) postDifference(key, sent, Number(record.variance) || 0);
-  }, [record, accounts]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleCloseDay = async (physicalCount, note) => {
-    if (!canEdit || isClosing) return;
+  // `physicalCount` null: no count in the dialog. `cleared`: there was one, and it was taken out.
+  const handleCloseDay = async (physicalCount, note, cleared) => {
+    if (!canEdit || isClosing || closeHeld) return;
+    const typed = physicalCash !== '' && parseFloat(physicalCash) !== parseFloat(shownCount.current);
     setIsClosing(true);
     setFailure(null);
-    const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
-    const v   = isNaN(pc) ? null : Math.round((pc - ledger.closingBal) * 100) / 100;
-    // The same closed_at as an unanswered press before this one, so whichever
-    // of the two the server holds is known as ours.
-    const key = closeKey(currentTenantId, selectedDate, storeFilter);
-    const before = readSent(key);
-    const sent = { closed_at: before?.closed_at || new Date().toISOString(), note: note || before?.note || '' };
-    writeSent(key, sent);
-    const { error, closed } = await updateDayBook({
-      date:             selectedDate,
-      location_id:      storeFilter,
-      opening_balance:  ledger.openingBal,
-      closing_balance:  ledger.closingBal,
-      total_sales:      addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
-      total_expenses:   addUp(ledger.totalExpenses, ledger.totalPurchPaid),
-      is_closed:        true,
-      closed_at:        sent.closed_at,
-      closed_by:        currentUserId,
-      ...(v != null ? { physical_cash: pc, variance: v } : {}),
+    const res = await saveDayBook('CLOSE', {
+      date:          selectedDate,
+      locationId:    storeFilter,
+      opening:       ledger.openingBal,
+      closing:       ledger.closingBal,
+      physical:      physicalCount,
+      countCleared:  cleared,
+      totalSales:    addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
+      totalExpenses: addUp(ledger.totalExpenses, ledger.totalPurchPaid),
+      note,
     });
-    // `closed` is the close as the server already had it: its difference stands.
-    if (!error) await postDifference(key, sent, closed ? Number(closed.variance) || 0 : v || 0);
-    // The earlier close stands with its own count: a different one typed now is said.
-    if (closed?.physical_cash != null && !isNaN(pc) && Math.abs(pc - Number(closed.physical_cash)) >= 0.01) {
-      setCountNotUsed(`Your earlier press had already closed this day with a count of ${money(Number(closed.physical_cash), cy)}. The count of ${money(pc, cy)} was not used.`);
+    let { error } = res;
+    if (res.closed && physicalCount !== null && Number(res.closed.physical_cash ?? NaN) !== physicalCount) {
+      const kept = res.closed.physical_cash == null ? 'without a count' : `with a count of ${money(Number(res.closed.physical_cash), cy)}`;
+      error = { ...error, message: `This day is already closed, ${kept}. The count you entered, ${money(physicalCount, cy)}, was not used.` };
+    }
+    // Another device saved a count while this page holds an unsaved one: name theirs.
+    const theirs = res.stands?.physical_cash == null ? null : Number(res.stands.physical_cash);
+    if (error?.hint === 'DAY_CHANGED' && typed && theirs !== null && theirs !== ledger.savedPhysicalCash) {
+      error = { ...error, message: `Another device saved a count of ${money(theirs, cy)}, so the day was not closed. Check the figures and press Close again.` };
     }
     if (error) {
-      if (!before && !mayHaveCommitted(error)) clearSent(key);
       fail('day close', error);
-      addNotification?.(`Close failed: ${error.message || 'error'}`, 'error');
+      addNotification?.(mayHaveCommitted(error)
+        ? `Couldn't confirm the close: ${error.message || 'no answer'}. Close it again to check: it is closed only once.`
+        : `Close failed: ${error.message || 'error'}`, 'error');
     } else {
       addNotification?.('Day closed & locked', 'success');
     }
@@ -407,7 +378,6 @@ const DayBook = () => {
 
           {/* ── Rail ────────────────────────────────────────────────────────── */}
           <div className="m-rise grid gap-3" style={{ '--i': 4 }}>
-            {countNotUsed && <Banner tone="amber">{countNotUsed}</Banner>}
             {failure && (
               <WriteFailure error={failure.error} noun={failure.noun}
                 onReread={() => { setFailure(null); refetch?.(); }} />
@@ -501,9 +471,12 @@ const DayBook = () => {
             </Box>
 
             {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && (
-              <Button size="lg" className="w-full" onClick={() => setShowCloseModal(true)} disabled={isClosing}>
-                {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
+              <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing || closeHeld}>
+                {isClosing || closeHeld ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
               </Button>
+            )}
+            {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && closeHeld && longHold && (
+              <p role="status" className="text-center text-[12px] text-mute">Reading the day again. You can close it when this finishes.</p>
             )}
             {ledger.isLocked && (
               <Banner tone="good" className="text-center"><b className="font-semibold">Day Closed</b></Banner>
@@ -522,15 +495,15 @@ const DayBook = () => {
           canEdit={canEdit}
         />
 
-        {showCloseModal && (
+        {closeModal && (
           <CloseDayDialog open
             date={selectedDate}
             closingBal={ledger.closingBal}
             cy={cy}
             initialPhysical={physicalCash}
-            isClosing={isClosing}
-            onCancel={() => setShowCloseModal(false)}
-            onConfirm={(pc, note) => { setShowCloseModal(false); handleCloseDay(pc, note); }}
+            isClosing={isClosing || closeHeld}
+            onCancel={() => setCloseModal(null)}
+            onConfirm={(pc, note) => { setCloseModal(null); handleCloseDay(pc, note, pc === null && closeModal.count !== ''); }}
           />
         )}
 

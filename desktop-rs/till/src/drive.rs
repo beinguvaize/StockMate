@@ -61,7 +61,12 @@ impl Driver {
         let e = if down { WindowEvent::KeyPressed { text } } else { WindowEvent::KeyReleased { text } };
         self.win.dispatch_event(e);
     }
+    /// A key as a cashier presses it: Enter on the question before a pay-out only after reading it.
     pub fn key(&self, k: SK) {
+        if matches!(k, SK::Return) {
+            let wait = self.h.till.borrow().r_reading();
+            std::thread::sleep(wait);
+        }
         self.ev(k.into(), true);
         self.ev(k.into(), false);
     }
@@ -154,6 +159,7 @@ pub fn selftest() -> i32 {
         Err(e) => c.check("OS credential store: write, read back, delete", false, e),
     }
     let _ = std::fs::remove_dir_all(selftest_dir());
+    crate::logfile::install();
     let clock = sample_clock();
     let store = match open_selftest_store(&clock) {
         Ok(st) => st,
@@ -162,6 +168,7 @@ pub fn selftest() -> i32 {
             return 1;
         }
     };
+    crate::logfile::open(&selftest_dir(), 330);
     let d = start(Box::new(store), clock);
     d.h.till.borrow_mut().demo_keys = false;
     let s = d.s();
@@ -574,7 +581,13 @@ pub fn selftest() -> i32 {
     backup_flow(&mut c);
     people_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::setupcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::topbarcheck::run(&mut |name, ok, detail| c.check(name, ok, detail));
+    crate::synclook::looks(None, &mut |name, ok, detail| c.check(name, ok, detail));
     crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::fitcheck::clock_words(&mut |name, ok, detail| c.check(name, ok, detail));
+    crate::noticecheck::run(&mut |name, ok, detail| c.check(name, ok, detail));
+
+    log_checks(&mut c);
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -672,13 +685,19 @@ fn backup_flow(c: &mut Checks) {
     let (dir, usb, away) = (base.join("till"), base.join("SHOP BACKUP"), base.join("away"));
     std::fs::create_dir_all(&usb).expect("folder");
     let key = || KeySource::TestFile(dir.join("test.key"));
-    // the scheduler goes by the PC's clock
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+    // One time for the screens and the scheduler, and never the PC's: with that one, this check
+    // was red when it ran shortly before 21:30: the copy was from before, the screen from after.
+    let noon = Stamp::civil(2026, 12, 24, 12, 0, 330);
+    let unix = noon.unix;
+    let clock = Rc::new(FixedClock::at(noon));
     let store = open_till_store(&dir, &key(), unix).expect("open");
     let root = usb.clone();
     let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
-    let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
+    let mut host = crate::autobackup::Host::new(dir.clone(), key(), 330);
+    let time = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(unix));
+    let of_host = time.clone();
+    host.clock = Box::new(move || Stamp::from_unix(of_host.load(std::sync::atomic::Ordering::SeqCst), 330));
+    let backups = Rc::new(Backups::with_host(host, Plan::load(&store), 330, drives));
     let d = start_with(Box::new(store), clock, None, Some(backups.clone()));
     let s = d.s();
     let until = |ok: &dyn Fn() -> bool| {
@@ -699,8 +718,6 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::Return);
     c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
     d.key(SK::F10);
-    // the copy is made after the clock of this test stood still
-    d.clock.set(Stamp::from_unix(unix + 120, 330));
     let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
     c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
     let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
@@ -709,9 +726,21 @@ fn backup_flow(c: &mut Checks) {
     d.key(SK::F5);
     let told = until(&|| s.get_bk_state() == 4);
     c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
+    // in the evening a copy is due. The scheduler's clock still stands at noon: it cannot try yet
+    let evening = Stamp::civil(2026, 12, 24, 21, 30, 330);
+    d.clock.set(evening);
+    d.h.poll_backup();
+    c.check("21:30, and the evening's copy was not tried yet: what failed at noon is no alarm", s.get_bk_state() == 4 && !s.get_bk_alarm(), now());
+    // that try fails, too
+    time.store(evening.unix, std::sync::atomic::Ordering::SeqCst);
+    let ended = || backups.view(&evening).ended;
+    let tries = ended();
+    d.key(SK::F5);
+    let told = until(&|| ended() > tries && s.get_bk_state() == 4 && s.get_bk_alarm());
+    c.check("still without it at 21:30, when a copy is due: that try fails, too, and it is an alarm", told, now());
     std::fs::rename(&away, &usb).expect("plug in");
     d.key(SK::F5);
-    c.check("plugged in again, F5 works", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1), now());
+    c.check("plugged in again, F5 works, and the alarm is over", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1) && !s.get_bk_alarm(), now());
     d.key(SK::Escape);
     c.check("Esc goes back to where it was opened", s.get_screen() == 0, now());
     c.check("the backup thread ends with the till", backups.stop(std::time::Duration::from_secs(20)), "");
@@ -812,6 +841,66 @@ fn settle_print(d: &Driver) -> bool {
     let idle = d.h.till.borrow().spool.wait_idle(20_000);
     d.h.poll_print();
     idle
+}
+
+/// What the whole self-test left in `till.log`: the faults it made, and nobody's secrets.
+fn log_checks(c: &mut Checks) {
+    crate::logfile::close();
+    let said: String = [crate::logfile::OLD, crate::logfile::FILE].iter().map(|f| std::fs::read_to_string(selftest_dir().join(f)).unwrap_or_default()).collect();
+    c.check("log: the printer that was off is in the file", said.contains(" did not print: "), format!("{} lines", said.lines().count()));
+    c.check("log: a refused sign-in is in the file, without the server's words", said.contains("network: sign-in refused: HTTP 400 (other)\n") && !said.contains("Invalid login"), "");
+    let found = log_secrets(&said);
+    c.check("log: no PIN, password, key, customer, phone number or amount in it", found.is_empty(), format!("{found:?}"));
+}
+
+/// What must not stand in the log: the secrets and people of the self-test, and anything that looks
+/// like an amount or a phone number: a number that stands alone is one, unless the words beside it say
+/// what it counts. A new line with a number in it may need its word here.
+pub(crate) fn log_secrets(said: &str) -> Vec<String> {
+    use crate::mock;
+    let people = MemoryStore::sample().customers("");
+    let names = people.iter().flat_map(|p| [p.name.as_str(), p.gstin.as_str()]).filter(|n| !n.is_empty());
+    let fixed = [mock::EMAIL, mock::OTHER_EMAIL, mock::PASSWORD, mock::ANON, "wrong-password", "\u{20b9}", "[4, 0, 7, 1]"];
+    let mut found: Vec<String> = names.chain(fixed).filter(|w| said.contains(w)).map(String::from).collect();
+    let pins = ["1111", "2222", "9999", "4071", "5820", "482913"];
+    let secret = |w: &str| pins.contains(&w) || people.iter().any(|p| p.phone_last4 == w) || w.starts_with("at-") || w.starts_with("rt-");
+    found.extend(said.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| secret(w)).map(String::from));
+    // each line begins with its day and time
+    let split = |c: char| c.is_whitespace() || "(){}[]<>\"'".contains(c);
+    let words: Vec<&str> = said.lines().flat_map(|l| l.split_once("  ").map_or(l, |(_, text)| text).split(split)).filter(|w| w.contains(char::is_alphanumeric)).collect();
+    for (i, w) in words.iter().enumerate() {
+        // numbers that have a place in the log, by the word before or after them ("ms/frame": "ms")
+        let word = |i: Option<usize>| i.and_then(|i| words.get(i)).and_then(|w| w.split(|c: char| !c.is_alphanumeric()).find(|p| !p.is_empty())).unwrap_or_default();
+        let one = ["ms", "s", "second", "minute", "hour", "day", "time", "bill", "entry", "row", "table", "copy", "byte"];
+        let many = ["seconds", "minutes", "hours", "days", "more", "times", "bills", "entries", "rows", "tables", "copies", "bytes", "KB", "MB", "GB"];
+        let counts = |w: &str| one.contains(&w) || many.contains(&w);
+        // `3 bills`, `2 of 3 tables`; `500 days` is no number of days that the till counts to
+        let next = word(Some(i + 1));
+        let days = ["day", "days"].contains(&next) && w.parse().is_ok_and(|n: u32| n > 366);
+        let counted = counts(next) && !days || next == "of" && word(Some(i + 2)).parse::<u32>().is_ok() && counts(word(Some(i + 3)));
+        let id = ["error", "build"].contains(&word(i.checked_sub(1)));
+        let known = ["HTTP", "code", "version", "port", "attempt"].contains(&word(i.checked_sub(1))) || counted || w.ends_with('%');
+        let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let n = w.trim_matches(|c: char| !c.is_ascii_digit());
+        let digits = n.bytes().filter(u8::is_ascii_digit).count();
+        let only = |more: &[u8]| n.bytes().all(|b| b.is_ascii_digit() || more.contains(&b));
+        let parts = |at: char| n.split(at).map(str::len).collect::<Vec<_>>();
+        let amount = only(b",.") && (n.contains(',') || n.rsplit_once('.').is_some_and(|(whole, part)| part.len() == 2 && !whole.contains('.')));
+        let day = [vec![4, 2, 2], vec![2, 2, 4]].contains(&parts('-'));
+        let address = parts('.').len() == 4 && n.split('.').all(|p| p.parse::<u8>().is_ok());
+        // `phone:98470/12345`
+        let value = w.split_once([':', '=']).filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')).map_or("", |(_, v)| v.trim_matches(|c: char| !c.is_alphanumeric()));
+        // a phone number; a bill number (`C1/26-27/123456`) begins with a letter
+        let phone = digits >= 5 && only(b"-") && !day || digits >= 10 && (core == n || value == n) && only(b"-._/") && !address;
+        // `500`, `45.5`, `(500)`, `-500`, `500/-`, `total:500`, `paid=500`, `Rs.500`, `500rs`; not `app.rs:31` or `14:03`
+        let (named, last) = (w.split([':', '=']).next().unwrap_or_default(), core.rsplit([':', '=']).next().unwrap_or_default().to_ascii_lowercase());
+        let coin = ["rs", "inr", "rupees", "rupee"].iter().any(|c| last.strip_prefix(c).or(last.strip_suffix(c)).is_some_and(|r| r.trim_matches('.') == n));
+        let bare = digits > 0 && only(b".") && n.matches('.').count() < 2 && (coin || last == n && (core == n || named.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')));
+        if !id && (amount || phone || bare && !known) {
+            found.push(w.to_string());
+        }
+    }
+    found
 }
 
 fn print_flow(d: &Driver, c: &mut Checks) {
@@ -1146,7 +1235,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shot(&dir, "25-shop-sign-in");
     {
         let mut t = d.h.till.borrow_mut();
-        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), sign_in_no: crate::sync::SignInNo::Wrong, ..Default::default() });
     }
     d.h.after();
     d.shot(&dir, "26-shop-sign-in-refused");
@@ -1216,6 +1305,11 @@ pub fn shots(dir: PathBuf) -> i32 {
     pay_shots(&dir);
     backup_shots(&dir);
     return_refused_shots(&dir);
+    new_gst_shots(&dir);
+    many_waiting_shots(&dir);
+    receipt_shots(&dir);
+    clock_shots(&dir);
+    question_shots(&dir);
     people_flow(Some(&dir), &mut |name, ok, detail| {
         if !ok {
             println!("FAIL {name}  {detail}");
@@ -1223,6 +1317,12 @@ pub fn shots(dir: PathBuf) -> i32 {
         }
     });
     crate::setupcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
+    crate::synclook::looks(Some(&dir), &mut |name, ok, why| {
         if !ok {
             println!("FAIL {name}  {why}");
             bad = 1;
@@ -1429,12 +1529,349 @@ fn return_shots(d: &Driver, dir: &std::path::Path) {
     d.text("+");
     d.shot(dir, "19f-return-second");
     d.alt("2");
+    d.shot(dir, "19k-return-named-customer-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.key(SK::Return);
     d.key(SK::F9);
     d.shot(dir, "19g-bill-list-marks");
+    // the server has another customer on it: by name, nobody, and one whose name is not on this PC
+    use crate::{app::NetView, returned::Returned, store::Elsewhere};
+    for (name, holder) in [("19t-return-customer-changed", Some("Meena S.")), ("19u-return-customer-taken-off", None), ("19v-return-customer-changed-no-name", Some(""))] {
+        d.typ("1");
+        d.key(SK::Return);
+        let was = {
+            let mut t = d.h.till.borrow_mut();
+            let was = t.net.clone();
+            let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+            t.ask_again();
+            let others = Some(Elsewhere { other_customer: true, holder: holder.map(str::to_string), checked: true, ..Default::default() });
+            t.set_net(NetView { phase: crate::sync::Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others, ended: true }), ..Default::default() });
+            was
+        };
+        d.h.after();
+        assert_eq!((d.s().get_dialog(), d.s().get_r_can_pay()), (9, false));
+        d.shot(dir, name);
+        d.h.till.borrow_mut().net = was;
+        d.key(SK::Escape);
+        // out of the list too: its search starts empty
+        d.key(SK::Escape);
+        d.key(SK::F9);
+    }
+    // no internet: nobody can say whether it is still this customer's bill; then the answer comes
+    d.typ("1");
+    d.key(SK::Return);
+    let was = {
+        let mut t = d.h.till.borrow_mut();
+        let was = t.net.clone();
+        t.set_net(NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+        // no sender runs here: the bill is taken as sent
+        t.r_bill.as_mut().expect("bill").send = crate::store::SendState::Sent;
+        was
+    };
+    d.ctrl("a");
+    d.key(SK::Return);
+    assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked()), (12, true));
+    d.shot(dir, "19z-return-confirm-customer-not-checked");
+    {
+        let mut t = d.h.till.borrow_mut();
+        let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+        t.ask_again();
+        t.set_net(NetView { phase: crate::sync::Phase::Linked, online: true, ready: true, linked: true, returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..Default::default() });
+    }
+    d.h.after();
+    assert_eq!((d.s().get_dialog(), d.s().get_r_checked()), (12, true));
+    d.shot(dir, "19z2-return-confirm-customer-checked");
+    d.h.till.borrow_mut().net = was;
+    for _ in 0..3 {
+        d.key(SK::Escape);
+    }
+}
+
+/// The receipt of a saved bill, looked at from the list (F9, Space): paid in cash, GST on top
+/// for a customer, a long one at its start and end, part returned, voided, and on 58 mm paper.
+fn receipt_shots(dir: &std::path::Path) {
+    let mut s = MemoryStore::sample();
+    let shop = crate::receipt::sample_shop();
+    for (k, v) in [("shop_address", &shop.address), ("shop_phone", &shop.phone), ("shop_upi_id", &shop.upi_id)] {
+        s.set_setting(k, v).expect("setting");
+    }
+    let mut d = start(Box::new(s), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    let look = |d: &Driver, name: &str| {
+        d.key(SK::F9);
+        d.text(" ");
+        d.shot(dir, name);
+    };
+    let back = |d: &Driver| {
+        d.key(SK::Escape);
+        d.key(SK::Escape);
+    };
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F10);
+    d.typ("500");
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.shot(dir, "22-bill-list-see-receipt");
     d.key(SK::Escape);
+    look(&d, "22a-receipt-cash");
+    back(&d);
+    // two of the three come back
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.typ("2");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::Return);
+    look(&d, "22b-receipt-part-returned");
+    back(&d);
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Delete);
+    d.typ("9999");
+    d.typ("Rang up twice");
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    look(&d, "22c-receipt-voided");
+    back(&d);
+    for q in ["wheat atta 5", "sona masoori rice 5", "toor dal 1", "2*sugar 1", "groundnut oil 1", "tea powder 250", "4*glucose biscuits 100", "matchbox 1", "2*coriander powder 100", "rice premium 5", "milk 1", "bread 400", "eggs 12", "2*iodised", "2*വെളിച്ചെ", "बासमती", "detergent powder 1 kg"] {
+        d.add(q);
+    }
+    d.key(SK::F10);
+    d.key(SK::Return);
+    look(&d, "22d-receipt-long");
+    for _ in 0..40 {
+        d.key(SK::DownArrow);
+    }
+    d.shot(dir, "22e-receipt-long-end");
+    d.size(1280, 720);
+    d.shot(dir, "22f-receipt-long-1280x720");
+    d.size(1366, 768);
+    back(&d);
+    d.h.till.borrow_mut().store.save_local_setting("tax_mode", "EXCLUSIVE").expect("setting");
+    d.add("wheat atta 5");
+    d.add("tea powder 250");
+    d.add("detergent powder 1 kg");
+    d.key(SK::F3);
+    d.typ("ram");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.alt("2");
+    d.key(SK::Return);
+    look(&d, "22g-receipt-gst-on-top");
+    back(&d);
+    let small = crate::printer::Settings { paper: crate::receipt::Paper::Mm58, ..Default::default() };
+    d.h.till.borrow_mut().spool.set_settings(small);
+    look(&d, "22h-receipt-58mm");
+}
+
+/// The shop's GST setting changes under an open bill with a discount: the question, and Del once.
+fn new_gst_shots(dir: &std::path::Path) {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F6);
+    d.typ("10");
+    d.key(SK::Return);
+    d.h.till.borrow_mut().store.save_local_setting("tax_mode", "EXCLUSIVE").expect("setting");
+    d.key(SK::F10);
+    d.shot(dir, "20-gst-setting-changed");
+    d.key(SK::Delete);
+    d.shot(dir, "20b-gst-setting-changed-cancel");
+    d.key(SK::Delete);
+    d.add("3*sugar 1");
+    d.h.till.borrow_mut().store.save_local_setting("gst_waits", "1").expect("setting");
+    d.add("tea powder 250");
+    d.shot(dir, "20c-gst-prices-not-read");
+}
+
+/// The question before the pay-out of one bill that the server has: checked there, no internet, and no answer
+/// in time. Leaves the till as it was, without internet.
+fn not_checked_shots(d: &Driver, dir: &std::path::Path) {
+    use crate::{app::NetView, returned::Returned, store::Elsewhere};
+    let off = NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() };
+    let on = NetView { online: true, ..off.clone() };
+    for (name, net, checked) in [("19m-return-confirm-checked", &on, true), ("19n-return-confirm-not-checked-offline", &off, false), ("19o-return-confirm-not-checked-no-answer", &on, false)] {
+        d.h.till.borrow_mut().set_net(net.clone());
+        d.key(SK::F9);
+        d.key(SK::Return);
+        {
+            let mut t = d.h.till.borrow_mut();
+            // no sender runs here: the bill is taken as sent, and the question as handed on
+            t.to_ask = None;
+            let b = t.r_bill.as_mut().expect("bill");
+            b.send = crate::store::SendState::Sent;
+            let bill_id = b.id.clone();
+            if checked {
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+        }
+        d.ctrl("a");
+        if net.online && !checked {
+            std::thread::sleep(crate::returned::WAIT);
+        }
+        // an Enter that comes too soon comes before the next picture: drawing one can take longer than "too soon"
+        let enter = || {
+            d.ev(SK::Return.into(), true);
+            d.ev(SK::Return.into(), false);
+        };
+        d.key(SK::Return);
+        if checked {
+            enter();
+            d.shot(dir, "19p-return-confirm-enter-too-soon");
+            assert!(d.s().get_r_early());
+            d.key(SK::Escape);
+            d.key(SK::Return);
+        }
+        d.shot(dir, name);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_early()), (12, !checked, false), "{name}");
+        if checked {
+            // the server says what the web gave for a part of the goods
+            let half = d.h.till.borrow().r_total() / 2;
+            let says = |given: i64| {
+                {
+                    let mut t = d.h.till.borrow_mut();
+                    let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                    t.ask_again();
+                    t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked, given, ..Default::default() }), ended: true }), ..net.clone() });
+                }
+                d.h.after();
+            };
+            says(half);
+            d.shot(dir, "19q-return-confirm-amount-changed");
+            // the amount changes once more, back and again, and the Enter comes at once
+            says(0);
+            says(half);
+            enter();
+            d.shot(dir, "19r-return-confirm-amount-changed-enter-too-soon");
+            assert_eq!((d.s().get_dialog(), d.s().get_r_early(), d.s().get_r_was().is_empty()), (12, true, false));
+        } else if net.online {
+            // the answer comes after all: nothing changed there
+            {
+                let mut t = d.h.till.borrow_mut();
+                let bill_id = t.r_bill.as_ref().expect("bill").id.clone();
+                t.ask_again();
+                t.set_net(NetView { returned: Some(Returned { bill_id, others: Some(Elsewhere { checked: true, ..Default::default() }), ended: true }), ..net.clone() });
+            }
+            d.h.after();
+            assert_eq!((d.s().get_dialog(), d.s().get_r_not_checked(), d.s().get_r_checked()), (12, false, true));
+            d.shot(dir, "19s-return-confirm-answer-came");
+        }
+        for _ in 0..3 {
+            d.key(SK::Escape);
+        }
+    }
+    d.h.till.borrow_mut().set_net(off);
+}
+
+/// 2,000 bills waiting for the internet: on the first day, and two days later.
+fn many_waiting_shots(dir: &std::path::Path) {
+    let clock = sample_clock();
+    let mut d = start(Box::new(MemoryStore::sample()), clock.clone());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let p = t.store.search_products("sugar 1", 1).0.remove(0);
+        for _ in 0..crate::app::MANY_WAITING {
+            let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: 1_000, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: 0 };
+            let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+            let (at, total) = (t.clock.now(), b.totals().total);
+            t.store.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).expect("bill");
+        }
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+    }
+    d.add("2*sugar 1");
+    d.size(1280, 720);
+    for (name, later) in [("24b-many-waiting-1280x720", 0), ("24c-many-waiting-two-days-1280x720", 2 * 1_440)] {
+        clock.advance_minutes(later);
+        d.h.after();
+        assert_eq!((d.s().get_banner(), d.s().get_sync_waiting()), (14, 2_000), "{name}");
+        d.shot(dir, name);
+    }
+}
+
+/// The last contact told the server's time: this PC's clock is ahead of it, or behind.
+fn clock_shots(dir: &std::path::Path) {
+    let now = sample_clock().now().unix;
+    for (name, offset) in [("23b-clock-days-ahead", -20 * 86_400), ("23c-clock-minutes-behind", 7_199)] {
+        // 119 minutes behind: the longest these words get
+        let mut s = MemoryStore::sample();
+        for (k, v) in [("last_sync_unix", now + offset), ("server_offset_secs", offset), ("clock_high_water_unix", now)] {
+            s.set_setting(k, &v.to_string()).expect("setting");
+        }
+        let mut d = start(Box::new(s), sample_clock());
+        d.text("1");
+        d.typ("1111");
+        d.key(SK::Return);
+        d.key(SK::Escape); // skip the count: billing
+        d.add("2*sugar 1");
+        assert_eq!(d.s().get_banner(), 13, "{name}");
+        d.shot(dir, name);
+        d.size(1280, 720);
+        d.shot(dir, &format!("{name}-1280x720"));
+    }
+}
+
+/// The smallest window, and a bill of `n` different items of a customer with this name.
+pub(crate) fn sold_many(who: &str, n: usize, item: &dyn Fn(usize) -> String) -> Driver {
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.size(1280, 720);
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let at = t.clock.now();
+        let customer = t.store.add_customer(who, "", "", at).expect("customer");
+        let p = t.store.search_products("sugar", 1).0.remove(0);
+        let line = |i| crate::bill::Line { product_id: p.id, name: item(100 + i), code: p.code.clone(), qty: 2_000, loose: false, rate: 1_000, tax_bp: 500, cost: 0 };
+        let b = crate::bill::Bill { lines: (0..n).map(line).collect(), discount: 0, customer_id: Some(customer.id), mode: crate::bill::TaxMode::Inclusive };
+        let total = b.totals().total;
+        t.store.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).expect("bill");
+    }
+    d
+}
+
+/// The question before all of the newest bill comes back, a bill that the server has and that is not checked with it.
+pub(crate) fn ask_all_back(d: &Driver, online: bool) {
+    let net = crate::app::NetView { phase: crate::sync::Phase::Linked, online, ready: true, linked: true, ..Default::default() };
+    d.h.till.borrow_mut().set_net(net);
+    d.h.after();
+    d.key(SK::F9);
+    d.key(SK::Return);
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.r_bill.as_mut().expect("the bill").send = crate::store::SendState::Sent;
+        t.ask_again();
+    }
+    d.ctrl("a");
+    d.key(SK::Return);
+}
+
+/// The question before a return with many items or with long names, in the smallest window.
+fn question_shots(dir: &std::path::Path) {
+    let long = "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ മർച്ചന്റ്സ് തിരുവനന്തപുരം ചാല കമ്പോളം കിഴക്കേക്കോട്ട";
+    let joined = "ZzqxSreePadmanabhaTradersWholesaleProvisionMerchantsThiruvananthapuramChalaiBazaarEastFort";
+    for (name, who, n) in [("19za-return-confirm-50-items-1280x720", long, 50), ("19zb-return-confirm-10-items-1280x720", "Ramesh K.", 10), ("19zc-return-confirm-name-without-space-1280x720", joined, 120)] {
+        let d = sold_many(who, n, &|i| format!("Extra item number {i} family pack"));
+        ask_all_back(&d, false);
+        assert_eq!((d.s().get_dialog(), d.s().get_r_items()), (12, n as i32), "{name}");
+        d.shot(dir, name);
+    }
 }
 
 /// On a fresh till: a return with no internet (the done screen says so), then a fully
@@ -1451,9 +1888,12 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.add("tea powder 250");
     d.key(SK::F10);
     d.key(SK::Return);
+    not_checked_shots(&d, dir);
     d.key(SK::F9);
     d.key(SK::Return);
     d.ctrl("a");
+    d.alt("2");
+    d.shot(dir, "19l-return-walk-in-asks-upi");
     d.key(SK::Return);
     d.key(SK::Return);
     d.shot(dir, "19i-return-done-offline");
@@ -1475,6 +1915,24 @@ fn return_refused_shots(dir: &std::path::Path) {
     d.key(SK::DownArrow);
     d.key(SK::Return);
     d.shot(dir, "19j-fully-returned-refused");
+    d.key(SK::Escape);
+    // weighed goods: the count of units is that of the slip
+    d.add("0.5*onion loose");
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    // the list keeps its place: up to the newest
+    d.key(SK::UpArrow);
+    d.key(SK::UpArrow);
+    d.key(SK::Return);
+    d.ctrl("a");
+    assert_eq!((d.s().get_r_items(), d.s().get_r_units().as_str()), (2, "2.5"));
+    d.shot(dir, "19x-return-weighed");
+    d.key(SK::Return);
+    assert_eq!(d.s().get_dialog(), 12);
+    d.shot(dir, "19y-return-weighed-confirm");
+    d.key(SK::Escape);
     d.key(SK::Escape);
 }
 
@@ -1515,6 +1973,12 @@ fn pay_shots(dir: &std::path::Path) {
     d.shot(dir, "32b-pay-split-1280x720");
     d.size(1366, 768);
     d.key(SK::Escape);
+    // a part payment, right after its Enter
+    d.key(SK::F10);
+    d.typ("10");
+    d.key(SK::Return);
+    d.shot(dir, "32c-pay-part-kept");
+    d.key(SK::Escape);
     d.shot(dir, "33-pay-esc-back-to-bill");
 
     // a 30-line wholesale bill, no customer
@@ -1545,5 +2009,13 @@ fn pay_shots(dir: &std::path::Path) {
     d.key(SK::F10);
     d.alt("4");
     d.shot(dir, "36-pay-long-customer-name-credit");
+    d.key(SK::Escape);
+    // the whole bill given away
+    let all = d.h.till.borrow().bill.totals().gross;
+    d.key(SK::F6);
+    d.typ(&format!("{}.{:02}", all / 100, all % 100));
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.shot(dir, "37-pay-nothing");
     d.key(SK::Escape);
 }

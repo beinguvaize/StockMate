@@ -27,15 +27,25 @@ function groupsThatFit(ids) {
   return groups;
 }
 
+// Groups asked for at the same time: a customer with thousands of bills has
+// dozens of groups, and one after another they add up.
+const AT_ONCE = 4;
+
 export async function readSaleReceipts(client, tenantId, saleIds) {
-  const out = [];
-  for (const ids of groupsThatFit(saleIds)) {
-    const { data, error, complete } = await fetchAllPages(() => inPageOrder(client.from('account_transactions')
-      .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
-      .eq('tenant_id', tenantId).eq('ref_type', 'SALE').in('ref_id', ids), 'account_transactions'), { label: 'sale receipts' });
-    if (error) throw error;
-    if (!complete) throw new Error('too many receipts to read');
-    out.push(...data);
-  }
-  return out;
+  const groups = groupsThatFit(saleIds);
+  const read = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < groups.length) {
+      const n = next++;
+      const { data, error, complete } = await fetchAllPages(() => inPageOrder(client.from('account_transactions')
+        .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
+        .eq('tenant_id', tenantId).eq('ref_type', 'SALE').in('ref_id', groups[n]), 'account_transactions'), { label: 'sale receipts' });
+      if (error) { next = groups.length; throw error; } // no group is asked for after a failure
+      if (!complete) { next = groups.length; throw new Error('too many receipts to read'); }
+      read[n] = data;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, groups.length) }, worker));
+  return read.flat();
 }
