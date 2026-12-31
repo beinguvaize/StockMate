@@ -37,7 +37,13 @@ describe('one invoice', () => {
   });
   it('with a real connection it is all there again', () => {
     live.on = true;
-    expect(detail()).toContain('Generate IRN');
+    for (const irn_status of [undefined, 'FAILED', 'NOT_APPLICABLE']) {
+      Object.assign(inv, { irn_status, status: 'ISSUED' });
+      expect(detail()).toContain('Generate IRN');
+      inv.status = 'CANCELLED';
+      expect(detail()).not.toContain('Generate IRN');
+      inv.status = 'ISSUED';
+    }
     Object.assign(inv, { irn_status: 'SUCCESS', irn: IRN, ack_no: '778899' });
     expect(detail()).toMatch(/Generated · abcdef0123/);
   });

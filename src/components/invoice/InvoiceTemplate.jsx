@@ -318,7 +318,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
             POS receipt
           </button>
         )}
-        {onShare && (
+        {onShare && !cancelled && (
           <button type="button" onClick={() => onShare('whatsapp')}
             className="m-press inline-flex h-9 items-center gap-[7px] whitespace-nowrap rounded-pill bg-[#1FA855] px-4 font-tight text-[13px] font-semibold text-white hover:bg-[#1a934a]">
             <Share2 size={15} /> <span className="hidden md:inline">Share on WhatsApp</span>

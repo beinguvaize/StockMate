@@ -466,7 +466,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         <div className="text-center text-[10px] space-y-0.5" style={breakLong(s.footer_message, biz.upi_id, biz.invoice_terms)}>
           {s.show_footer && s.footer_message && <div className="font-bold">{s.footer_message}</div>}
           {slip?.notice && <div>{slip.notice}</div>}
-          {s.show_upi && biz.upi_id && (() => {
+          {s.show_upi && biz.upi_id && !isVoid && (() => {
             // Only render a "Scan to pay" QR when something is actually
             // owed — paid sales hide the QR entirely (avoids confused
             // re-payments) and the QR amount is the outstanding balance,
@@ -475,8 +475,8 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             const total = Number(invoice?.grand_total || invoice?.totalAmount || 0);
             const paid  = Number(invoice?.paid_amount  || invoice?.paidAmount   || 0);
             const due   = Math.max(0, +(total - paid).toFixed(2));
-            if (isVoid || isPaid || due <= 0) {
-              // Voided or settled → show UPI ID footer only, never a QR.
+            if (isPaid || due <= 0) {
+              // Settled → show UPI ID footer only, never a QR.
               return <div className="mt-0.5">{L('upi', 'UPI:')} {biz.upi_id}</div>;
             }
             const note = `Sale ${invoice?.invoice_number || invoice?.id || ''} (Bal Due)`;
