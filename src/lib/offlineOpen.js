@@ -7,9 +7,10 @@
  * offline/authGuard). When the server gives NO answer at start-up, that copy
  * opens their own shop, for as long as authGuard's limit allows.
  *
- * It is used only when there was no answer. When the server says the login is
- * off, removed or without this shop, the copy is dropped (forgetSavedSignIn),
- * so the next start without internet does not open either.
+ * It is used only when there was no answer. When the server refuses the
+ * sign-in, or says the login is off, removed or without this shop, and when
+ * the person signs out, the copy is dropped (forgetSavedSignIn), so the next
+ * start without internet does not open either.
  *
  * Everything here is a no-op, or answers "not open", outside the desktop app.
  */
@@ -59,7 +60,7 @@ export async function openFromSaved(userId, now = Date.now()) {
   const no = (reason) => ({ profile: null, lock: null, reason });
   if (!isElectron() || !userId) return no('not desktop');
   const bootstrap = await loadBootstrap();
-  if (!bootstrap?.validatedAt) return no('no earlier check on this computer');
+  if (!Number.isFinite(bootstrap?.validatedAt) || bootstrap.validatedAt <= 0) return no('no earlier check on this computer');
   if (bootstrap.userId !== userId) return no('the earlier check was for another person');
   if (!isSubscriptionActive(bootstrap)) return no('the shop was stopped');
 
@@ -80,5 +81,7 @@ export async function openFromSaved(userId, now = Date.now()) {
       daysOffline: Math.max(0, Math.floor((now - info.validatedAt) / DAY_MS)),
     }
     : null;
-  return { profile: { ...profile, email: profile.email || bootstrap.email }, lock, reason: lock ? lock.reason : 'open' };
+  // Roles that are not a list give no rights (and must not stop the app).
+  const roles = Array.isArray(profile.roles) ? profile.roles : [];
+  return { profile: { ...profile, roles, email: profile.email || bootstrap.email }, lock, reason: lock ? lock.reason : 'open' };
 }
