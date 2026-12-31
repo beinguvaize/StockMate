@@ -29,6 +29,27 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'support/fake_sync_transport.dart';
 
+/// A signed-in OWNER. The product sheet's Edit, Adjust stock and Delete
+/// buttons answer to the inventory role matrix, so without a context the sheet
+/// is read-only and there is no "Adjust stock" to tap. This test is about the
+/// dialog's arithmetic, not about who may open it.
+const _owner = TenantContext(
+  userProfile: UserProfile(
+    id: 'U1',
+    email: '',
+    name: 'Owner',
+    roles: ['OWNER'],
+    tenantId: 'T1',
+  ),
+  tenant: Tenant(
+    id: 'T1',
+    name: 'Shop',
+    slug: 'shop',
+    plan: 'PRO',
+    status: 'ACTIVE',
+  ),
+);
+
 /// The count in the dialog, not the screen's search box behind it.
 Finder stockField() => find.byWidgetPredicate((w) =>
     w is TextField && w.textAlign == TextAlign.center);
@@ -87,7 +108,7 @@ void main() {
         syncServiceProvider.overrideWithValue(svc),
         productsProvider.overrideWith((ref) async => products),
         productsRealtimeSubscriberProvider.overrideWithValue(null),
-        tenantContextProvider.overrideWith((ref) async => null),
+        tenantContextProvider.overrideWith((ref) async => _owner),
       ],
       child: const MaterialApp(home: Scaffold(body: InventoryScreen())),
     ));
