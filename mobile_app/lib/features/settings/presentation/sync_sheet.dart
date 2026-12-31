@@ -8,6 +8,8 @@
 // support code; a change that may have reached the server is never called
 // "not saved".
 
+import 'dart:async';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -188,6 +190,7 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
 
   Future<void> _syncNow() async {
     if (_running) return;
+    unawaited(rereadShopKind(ref));
     setState(() {
       _running = true;
       _outcome = null;
