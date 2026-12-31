@@ -175,18 +175,17 @@ export const TenantProvider = ({ children }) => {
             tenant  = res[0]?.data || null;
             profile = res[1]?.data || null;
             if (res[0]?.error) throw res[0].error;
+            // Shown from a saved copy, and the answer names no such shop: close it.
+            if (!tenant && (shell?.tenant || shownMeanwhile)) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
             if (!isDesktop) {
               if (tenant) saveShell(cu?.id, resolvedTenantId, { tenant, profile });
               else {
                 // The server answered and this user can no longer see the shop:
                 // access removed. Drop the saved shell and leave the shop.
                 dropShell(cu?.id);
-                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
               }
             }
             if (isDesktop) {
-              // Answered, and no such shop for this person any more.
-              if (!tenant && shownMeanwhile) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
               try {
                 const { setMeta } = await import('../lib/offline/cache.js');
                 if (tenant)  await setMeta(`cachedTenant:${resolvedTenantId}`, tenant);
