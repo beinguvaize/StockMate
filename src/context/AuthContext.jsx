@@ -1101,7 +1101,9 @@ export const AuthProvider = ({ children }) => {
     // First of all this person can no longer open the shop from the
     // saved copy, whatever happens to the rest (app closed, no answer).
     const desktop = onDesktop();
-    const uid = authUserRef.current || currentUser?.id || null;
+    // On the closed screen ("Couldn't reach the server") nobody is in, and auth
+    // may have removed the stored sign-in: then it is the one still held.
+    const uid = authUserRef.current || currentUser?.id || storedSignInUserId() || heldRef.current?.uid || null;
     const drop = () => { leftRef.current = { uid, dropped: true }; dropStoredSignIn(); };
     leftRef.current = { uid, dropped: false };
     try {
