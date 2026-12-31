@@ -24,8 +24,12 @@ void main() {
     }
   });
 
-  test('one task takes it, and Flutter does not also treat it as a page', () {
-    expect(manifest, contains('android:launchMode="singleTop"'));
+  // singleTask, not singleTop: with singleTop a link opened a second copy of
+  // the app, two bill queues in one process.
+  test('one copy takes it, and Flutter does not also treat it as a page', () {
+    expect(manifest, contains('android:launchMode="singleTask"'));
+    // With an empty affinity the old recent-apps card opened a second copy.
+    expect(manifest, isNot(contains('android:taskAffinity=""')));
     expect(manifest, matches(RegExp(r'android:name="flutter_deeplinking_enabled"\s+android:value="false"')));
   });
 

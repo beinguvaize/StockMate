@@ -22,6 +22,11 @@ const _kRememberEmail   = 'ledgr.remember.email';
 const _kRememberPass    = 'ledgr.remember.password';
 const _kBiometricUnlock = 'ledgr.biometric.enabled';
 
+/// Sign-in events, errors included: a refused Google return arrives as one.
+final authEventsProvider = Provider<Stream<AuthState>>((_) => supabase.auth.onAuthStateChange);
+
+const kGoogleFailed = 'Google sign-in did not work. Try again, or sign in with your email and password.';
+
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
@@ -44,9 +49,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _biometricAvailable = false;     // device + enrolment supports it
   bool _biometricPromptShown = false;   // only auto-prompt once per screen mount
 
+  StreamSubscription<AuthState>? _authErrors;
+
   @override
   void initState() {
     super.initState();
+    _authErrors = ref.read(authEventsProvider).listen((_) {}, onError: (Object e) {
+      // Not a stored sign-in that could not be renewed, and not the network
+      // dropping under one: only the answer to a sign-in that was tried.
+      if (e is! AuthException || e is AuthRetryableFetchException) return;
+      if (RegExp('refresh|session', caseSensitive: false).hasMatch(e.message)) return;
+      _googleFailed(e);
+    });
     _restoreRemembered();
     _initBiometric();
   }
@@ -182,25 +196,36 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  void _googleFailed(Object e) {
+    debugPrint('[login] Google failed: $e');
+    if (!mounted) return;
+    setState(() => _isGoogleLoading = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text(kGoogleFailed), backgroundColor: AppColors.danger));
+  }
+
   Future<void> _handleGoogleLogin() async {
     setState(() => _isGoogleLoading = true);
     try {
-      await supabase.auth.signInWithOAuth(
+      final opened = await supabase.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: 'com.ledgrpro.app://login-callback',
       );
+      if (!opened) _googleFailed('the browser did not open');
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Google sign-in error: ${e.toString()}'),
-            backgroundColor: AppColors.danger,
-          ),
-        );
-      }
+      _googleFailed(e);
     } finally {
       if (mounted) setState(() => _isGoogleLoading = false);
     }
+  }
+
+  @override
+  void dispose() {
+    _authErrors?.cancel();
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
   }
 
   void _toggleRemember() => setState(() {
