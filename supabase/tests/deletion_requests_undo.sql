@@ -2,6 +2,9 @@
 -- account-deletion down first. Refuses while a request is waiting or a shop is
 -- closed: people were promised a day, and those rows are the only record of it.
 BEGIN;
+-- Dropping the tables needs tenants to itself for a moment, and while it waits
+-- every read of tenants waits behind it. It gives up instead: run it again.
+SET LOCAL lock_timeout = '2s';
 DO $u$
 DECLARE f record; v_src text; v_n int;
 BEGIN

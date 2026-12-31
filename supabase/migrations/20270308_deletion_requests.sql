@@ -95,11 +95,14 @@ CREATE TABLE public.deletion_codes (
   email_hash  text NOT NULL,
   ip_hash     text NOT NULL,
   code_hash   text NOT NULL,
-  login_id    text,                                         -- null: no login has this email
+  login_id    text,                                         -- null: nothing was mailed
   created_at  timestamptz NOT NULL DEFAULT now(),
   tries       integer NOT NULL DEFAULT 0
 );
 CREATE INDEX deletion_codes_created_idx ON public.deletion_codes (created_at);
+CREATE INDEX deletion_codes_email_idx   ON public.deletion_codes (email_hash, created_at);
+CREATE INDEX deletion_codes_ip_idx      ON public.deletion_codes (ip_hash, created_at);
+CREATE INDEX deletion_codes_mailed_idx  ON public.deletion_codes (created_at) WHERE login_id IS NOT NULL;
 
 ALTER TABLE public.deletion_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deletion_mails    ENABLE ROW LEVEL SECURITY;
@@ -180,6 +183,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $f$
         ELSE EXISTS (SELECT 1 FROM public._deletion_owners(r.tenant_id) o WHERE o = p_login) END)
 $f$;
 
+-- An answer for a request that is there already. Only one that is waiting is ok:
+-- nobody is told "your shop will be deleted" about a request that was taken
+-- back, or for a press or a code that asked for the other kind.
+CREATE FUNCTION public._deletion_there(r public.deletion_requests, p_login text, p_kind text) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $f$
+  SELECT CASE
+    WHEN r.kind <> p_kind THEN jsonb_build_object('ok', false, 'code', 'USED',
+      'message', 'This was already used for another request. Start again.')
+    WHEN r.state = 'WAITING' THEN jsonb_build_object('ok', true, 'already', true, 'request', public._deletion_view(r, p_login))
+    WHEN r.state = 'TAKEN_BACK' THEN jsonb_build_object('ok', false, 'code', 'TAKEN_BACK',
+      'message', 'This request was taken back. Start again if you still want it.')
+    ELSE jsonb_build_object('ok', false, 'code', 'CLOSED', 'message', 'This is closed already. Contact support.') END
+$f$;
+
 -- ── ask ─────────────────────────────────────────────────────────────────────
 -- For request_deletion (the caller) and the public page (a login whose code was
 -- right). Never raises for something a person can put right: {ok: false, code,
@@ -202,7 +219,7 @@ BEGIN
   SELECT * INTO r FROM public.deletion_requests WHERE op_id = p_op_id;
   IF FOUND THEN
     IF r.asked_by <> p_login THEN RAISE EXCEPTION 'deletion request: op id in use'; END IF;
-    RETURN jsonb_build_object('ok', true, 'already', true, 'request', public._deletion_view(r, p_login));
+    RETURN public._deletion_there(r, p_login, p_kind);
   END IF;
 
   SELECT * INTO u FROM public.users WHERE id = p_login;
@@ -226,7 +243,7 @@ BEGIN
    WHERE d.kind = p_kind AND d.state IN ('WAITING', 'CLOSED')
      AND CASE p_kind WHEN 'SHOP' THEN d.tenant_id = v_shop ELSE d.asked_by = p_login END;
   IF FOUND THEN
-    RETURN jsonb_build_object('ok', true, 'already', true, 'request', public._deletion_view(r, p_login));
+    RETURN public._deletion_there(r, p_login, p_kind);
   END IF;
 
   IF p_kind = 'SHOP' AND NOT (public._deletion_same_name(p_shop_name, public._deletion_shop_name(v_shop))
@@ -259,7 +276,7 @@ BEGIN
     IF NOT FOUND THEN
       RETURN jsonb_build_object('ok', false, 'code', 'TRY_AGAIN', 'message', 'Something changed just now. Look again and retry.');
     END IF;
-    RETURN jsonb_build_object('ok', true, 'already', true, 'request', public._deletion_view(r, p_login));
+    RETURN public._deletion_there(r, p_login, p_kind);
   END IF;
   PERFORM public._deletion_tell(r, 'ASKED');
   RETURN jsonb_build_object('ok', true, 'already', false, 'request', public._deletion_view(r, p_login));
@@ -355,19 +372,23 @@ RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = public AS $f$ SELECT public._deletion_take_back(p_request_id, NULL) $f$;
 
 -- ── the public page's code ──────────────────────────────────────────────────
--- {status: ok, ticket, send}: send is for the edge function only, never for the
--- page. An email with no login gets a row and a ticket like any other, so the
--- answer, the limits and the work done are the same for both.
+-- {status: ok, ticket, send, held}: send and held are for the edge function
+-- only, never for the page. An email with no login gets a row and a ticket like
+-- any other, so the answer, the limits and the work done are the same for both.
 --   minute      one code a minute for an email
---   day         5 codes in 24 hours for an email
+--   day         5 in 24 hours for an email. A stranger can use these up for
+--               someone else, so each mail also has a link that works for a day
+--               whatever a stranger does: whoever is told "day" has one.
 --   connection  10 in an hour from one connection
---   busy        200 codes mailed in 24 hours by the whole page
+-- Codes go to at most 200 people in 24 hours. Past that the answer is still ok,
+-- nothing is mailed (held), and our log says so: any other answer would tell
+-- that the email has a login.
 CREATE FUNCTION public.deletion_code_start(p_email text, p_email_hash text, p_ip_hash text, p_code_hash text)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
 DECLARE
   v_now   timestamptz;
-  v_stop  text;
+  v_held  boolean;
   v_login text;
   v_id    uuid;
 BEGIN
@@ -376,25 +397,34 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('deletion_code', 0));
   v_now := clock_timestamp();
-  SELECT CASE
-    WHEN count(*) FILTER (WHERE c.email_hash = p_email_hash AND c.created_at > v_now - interval '1 minute') >= 1 THEN 'minute'
-    WHEN count(*) FILTER (WHERE c.email_hash = p_email_hash) >= 5 THEN 'day'
-    WHEN count(*) FILTER (WHERE c.ip_hash = p_ip_hash AND c.created_at > v_now - interval '1 hour') >= 10 THEN 'connection'
-    WHEN count(*) FILTER (WHERE c.login_id IS NOT NULL) >= 200 THEN 'busy' END
-    INTO v_stop FROM public.deletion_codes c WHERE c.created_at > v_now - interval '24 hours';
-  IF v_stop IS NOT NULL THEN RETURN jsonb_build_object('status', v_stop); END IF;
+  IF EXISTS (SELECT 1 FROM public.deletion_codes c WHERE c.email_hash = p_email_hash AND c.created_at > v_now - interval '1 minute') THEN
+    RETURN jsonb_build_object('status', 'minute');
+  ELSIF (SELECT count(*) FROM public.deletion_codes c WHERE c.email_hash = p_email_hash AND c.created_at > v_now - interval '24 hours') >= 5 THEN
+    RETURN jsonb_build_object('status', 'day');
+  ELSIF (SELECT count(*) FROM public.deletion_codes c WHERE c.ip_hash = p_ip_hash AND c.created_at > v_now - interval '1 hour') >= 10 THEN
+    RETURN jsonb_build_object('status', 'connection');
+  END IF;
 
-  SELECT a.id::text INTO v_login FROM auth.users a WHERE lower(a.email) = lower(btrim(p_email)) ORDER BY a.id LIMIT 1;
+  -- the sign-in record keeps emails in small letters. min() does the same work
+  -- whether or not there is one
+  SELECT min(a.id::text) INTO v_login FROM auth.users a WHERE a.email = lower(btrim(p_email));
+  v_held := (SELECT count(DISTINCT c.login_id) FROM public.deletion_codes c
+              WHERE c.login_id IS NOT NULL AND c.login_id IS DISTINCT FROM v_login AND c.created_at > v_now - interval '24 hours') >= 200
+            AND v_login IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM public.deletion_codes c WHERE c.login_id = v_login AND c.created_at > v_now - interval '24 hours');
+  IF v_held THEN v_login := NULL; END IF;
   INSERT INTO public.deletion_codes (email_hash, ip_hash, code_hash, login_id, created_at)
   VALUES (p_email_hash, p_ip_hash, p_code_hash, v_login, v_now) RETURNING ticket INTO v_id;
-  RETURN jsonb_build_object('status', 'ok', 'ticket', v_id, 'send', v_login IS NOT NULL);
+  RETURN jsonb_build_object('status', 'ok', 'ticket', v_id, 'send', v_login IS NOT NULL, 'held', v_held);
 END $f$;
 
 -- 'wrong' for a wrong code, one over 10 minutes old, more than 5 tries, an
 -- unknown ticket and an email with no login: the page says one thing for all.
+-- p_by_link: the link in the mail. The edge function has checked its signature,
+-- which only the mail holds, so no code or tries: good for 24 hours.
 -- A right code may be sent again (a lost answer, or the shop name put right):
 -- the ticket is the op id, so it makes one request at most.
-CREATE FUNCTION public.deletion_code_confirm(p_ticket uuid, p_email_hash text, p_code_hash text, p_kind text, p_shop_name text)
+CREATE FUNCTION public.deletion_code_confirm(p_ticket uuid, p_email_hash text, p_code_hash text, p_kind text, p_shop_name text, p_by_link boolean DEFAULT false)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
 DECLARE
@@ -402,10 +432,14 @@ DECLARE
   v   jsonb;
 BEGIN
   SELECT * INTO c FROM public.deletion_codes WHERE ticket = p_ticket FOR UPDATE;
-  IF NOT FOUND OR c.tries >= 5 OR c.created_at <= clock_timestamp() - interval '10 minutes' THEN
+  IF NOT FOUND OR c.created_at <= clock_timestamp() - (CASE WHEN p_by_link THEN interval '24 hours' ELSE interval '10 minutes' END) THEN
     RETURN jsonb_build_object('status', 'wrong');
   END IF;
-  IF c.login_id IS NULL OR c.email_hash IS DISTINCT FROM p_email_hash OR c.code_hash IS DISTINCT FROM p_code_hash THEN
+  IF p_by_link THEN
+    IF c.login_id IS NULL THEN RETURN jsonb_build_object('status', 'wrong'); END IF;
+  ELSIF c.tries >= 5 THEN
+    RETURN jsonb_build_object('status', 'wrong');
+  ELSIF c.login_id IS NULL OR c.email_hash IS DISTINCT FROM p_email_hash OR c.code_hash IS DISTINCT FROM p_code_hash THEN
     UPDATE public.deletion_codes SET tries = tries + 1 WHERE ticket = c.ticket;
     RETURN jsonb_build_object('status', 'wrong');
   END IF;
@@ -419,8 +453,12 @@ END $f$;
 
 -- ── mails ───────────────────────────────────────────────────────────────────
 -- Hands out what to send now, with the address and names read at this moment.
--- One sender at a time holds a mail (5 minutes). A login with no email address
--- has its mail removed and counted.
+-- One sender at a time holds a mail (5 minutes). The address is the one in the
+-- sign-in record; users.email is typed by hand and may be someone else's. A login
+-- with none has its mail removed and counted.
+--
+-- Lock order, here and in the hourly job: the request, then its mails, as the
+-- take back does. A request someone else holds is left for the next run.
 CREATE FUNCTION public.deletion_mails_due(p_limit integer DEFAULT 20)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
@@ -431,16 +469,20 @@ DECLARE
   v_out jsonb := '[]'::jsonb;
 BEGIN
   FOR m IN
-    SELECT * FROM public.deletion_mails d
+    SELECT d.id, d.request_id FROM public.deletion_mails d
      WHERE d.next_attempt_at <= now() AND (d.claimed_at IS NULL OR d.claimed_at <= now() - interval '5 minutes')
-     ORDER BY d.id LIMIT greatest(1, least(COALESCE(p_limit, 20), 50)) FOR UPDATE SKIP LOCKED
+     ORDER BY d.id LIMIT greatest(1, least(COALESCE(p_limit, 20), 50))
   LOOP
-    SELECT * INTO r FROM public.deletion_requests WHERE id = m.request_id;
+    SELECT * INTO r FROM public.deletion_requests WHERE id = m.request_id FOR NO KEY UPDATE SKIP LOCKED;
+    CONTINUE WHEN NOT FOUND;
+    SELECT * INTO m FROM public.deletion_mails d
+     WHERE d.id = m.id AND d.next_attempt_at <= now() AND (d.claimed_at IS NULL OR d.claimed_at <= now() - interval '5 minutes')
+       FOR UPDATE SKIP LOCKED;
+    CONTINUE WHEN NOT FOUND;
     v_to := NULL;
     IF m.to_login IS NOT NULL THEN
       SELECT NULLIF(btrim(a.email), '') INTO v_to FROM auth.users a
        WHERE a.id = CASE WHEN m.to_login ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN m.to_login::uuid END;
-      v_to := COALESCE(v_to, (SELECT NULLIF(btrim(u.email), '') FROM public.users u WHERE u.id = m.to_login));
       IF v_to IS NULL OR position('@' IN v_to) = 0 THEN
         DELETE FROM public.deletion_mails WHERE id = m.id;
         UPDATE public.deletion_requests SET mails_failed = mails_failed + 1 WHERE id = r.id;
@@ -492,7 +534,9 @@ DECLARE
   r       public.deletion_requests%ROWTYPE;
   v_today date := public._deletion_today();
   v_kind  text;
+  v_n     integer;
 BEGIN
+  DELETE FROM public.deletion_codes WHERE created_at <= now() - interval '25 hours';
   FOR r IN SELECT * FROM public.deletion_requests d
             WHERE d.state = 'WAITING' AND d.due_on BETWEEN v_today AND v_today + 7
               AND d.reminded_1_at IS NULL AND (d.reminded_7_at IS NULL OR d.due_on <= v_today + 1)
@@ -504,11 +548,15 @@ BEGIN
     PERFORM public._deletion_tell(r, v_kind);
   END LOOP;
 
-  WITH gone AS (DELETE FROM public.deletion_mails WHERE created_at <= now() - interval '7 days' RETURNING request_id)
-  UPDATE public.deletion_requests d SET mails_failed = d.mails_failed + g.n
-    FROM (SELECT request_id, count(*)::int AS n FROM gone GROUP BY 1) g WHERE d.id = g.request_id;
-  DELETE FROM public.deletion_codes    WHERE created_at <= now() - interval '25 hours';
-  DELETE FROM public.deletion_requests WHERE state = 'TAKEN_BACK' AND taken_back_at <= now() - interval '90 days';
+  FOR r IN SELECT * FROM public.deletion_requests d
+            WHERE EXISTS (SELECT 1 FROM public.deletion_mails m WHERE m.request_id = d.id AND m.created_at <= now() - interval '7 days')
+            FOR UPDATE SKIP LOCKED LOOP
+    DELETE FROM public.deletion_mails WHERE request_id = r.id AND created_at <= now() - interval '7 days';
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    UPDATE public.deletion_requests SET mails_failed = mails_failed + v_n WHERE id = r.id;
+  END LOOP;
+  DELETE FROM public.deletion_requests WHERE id IN (SELECT d.id FROM public.deletion_requests d
+    WHERE d.state = 'TAKEN_BACK' AND d.taken_back_at <= now() - interval '90 days' FOR UPDATE SKIP LOCKED);
 END $f$;
 
 CREATE FUNCTION public.deletion_cron_secret_ok(p_secret text) RETURNS boolean

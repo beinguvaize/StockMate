@@ -13,16 +13,16 @@ DECLARE
   o1 uuid := gen_random_uuid(); o2 uuid := gen_random_uuid(); st uuid := gen_random_uuid(); off_ uuid := gen_random_uuid();
   bo uuid := gen_random_uuid(); lone uuid := gen_random_uuid(); ph uuid := gen_random_uuid(); sup uuid := gen_random_uuid();
   op uuid := gen_random_uuid(); r jsonb; q text; role_ text; v text; n int; id_ uuid; id2 uuid; tk uuid; ok text[] := '{}';
-  today date := (now() AT TIME ZONE 'Asia/Kolkata')::date; m jsonb; i int;
+  today date := (now() AT TIME ZONE 'Asia/Kolkata')::date; m jsonb; i int; ts timestamptz;
 BEGIN
   INSERT INTO public.tenants (id, name, status) VALUES (a, 'Shop A account', 'ACTIVE'), (b, 'Shop B', 'SUSPENDED');
   INSERT INTO public.business_profile (id, tenant_id, name) VALUES ('del-test-a', a, 'Corner  Shop');
-  INSERT INTO auth.users (id, email) VALUES (o1, 'One@example.test'), (o2, 'two@example.test'), (st, 'staff@example.test'),
+  INSERT INTO auth.users (id, email) VALUES (o1, 'one@example.test'), (o2, 'two@example.test'), (st, 'staff@example.test'),
     (off_, 'off@example.test'), (bo, 'bee@example.test'), (lone, 'lone@example.test'), (ph, NULL), (sup, 'support@example.test');
   INSERT INTO public.users (id, name, email, roles, status, tenant_id) VALUES
     (o1, 'Owner One', 'one@example.test', '{OWNER}', 'ACTIVE', a), (o2, 'Owner Two', 'two@example.test', '{OWNER}', 'ACTIVE', a),
     (st, 'Staff', 'staff@example.test', '{STAFF}', 'ACTIVE', a), (off_, 'Off', 'off@example.test', '{STAFF}', 'INACTIVE', a),
-    (bo, 'Bee', 'bee@example.test', '{OWNER}', 'ACTIVE', b), (ph, 'Phone only', NULL, '{STAFF}', 'ACTIVE', a),
+    (bo, 'Bee', 'bee@example.test', '{OWNER}', 'ACTIVE', b), (ph, 'Phone only', 'typed@example.test', '{STAFF}', 'ACTIVE', a),
     (sup, 'Support', 'support@example.test', '{GLOBAL_ADMIN}', 'ACTIVE', b);
 
   -- 1 rights
@@ -30,7 +30,7 @@ BEGIN
     FOREACH q IN ARRAY ARRAY['SELECT 1 FROM public.deletion_requests', 'SELECT 1 FROM public.deletion_mails', 'SELECT 1 FROM public.deletion_codes',
       'DELETE FROM public.deletion_requests', 'SELECT public.deletion_take_back_by_link(gen_random_uuid())', 'SELECT public._deletion_take_back(gen_random_uuid(), ''x'')',
       'SELECT public._deletion_ask(''x'', ''LOGIN'', NULL, gen_random_uuid(), ''APP'')', 'SELECT public.deletion_code_start(''a@example.test'', ''e'', ''i'', ''c'')',
-      'SELECT public.deletion_code_confirm(gen_random_uuid(), ''e'', ''c'', ''LOGIN'', NULL)', 'SELECT public.deletion_mails_due(1)',
+      'SELECT public.deletion_code_confirm(gen_random_uuid(), ''e'', ''c'', ''LOGIN'', NULL, false)', 'SELECT public.deletion_mails_due(1)',
       'SELECT public.deletion_mail_result(1, true)', 'SELECT public.deletion_housekeeping()', 'SELECT public.deletion_cron_secret_ok(''x'')'] LOOP
       EXECUTE format('SET LOCAL ROLE %I', role_);
       BEGIN EXECUTE q; v := 'allowed'; EXCEPTION WHEN OTHERS THEN v := SQLSTATE; END;
@@ -105,7 +105,9 @@ BEGIN
   PERFORM pg_temp.is('3 only "taken back" is still to be sent', v, 'TAKEN_BACK3');
   -- the first press arriving late, after the take back, starts nothing
   PERFORM pg_temp.be(o1);
-  PERFORM pg_temp.is('3 a late repeat', public.request_deletion('SHOP', op, 'Corner Shop')->'request'->>'state', 'TAKEN_BACK');
+  r := public.request_deletion('SHOP', op, 'Corner Shop');
+  PERFORM pg_temp.is('3 a late repeat', (r->>'ok') || (r->>'code'), 'falseTAKEN_BACK');
+  PERFORM pg_temp.is('3 the same press for the other kind', public.request_deletion('LOGIN', op)->>'code', 'USED');
   SELECT count(*) INTO n FROM public.deletion_requests WHERE tenant_id = a AND kind = 'SHOP' AND state = 'WAITING';
   PERFORM pg_temp.is('3 no new request', n, 0);
   -- and the mail link: no login, only while waiting
@@ -115,7 +117,8 @@ BEGIN
   id2 := (public.request_deletion('SHOP', gen_random_uuid(), 'Corner Shop')->'request'->>'id')::uuid;
   UPDATE public.deletion_requests SET state = 'CLOSED', closed_at = now(), erase_on = today + 7 WHERE id = id2;
   PERFORM pg_temp.is('3 closed is too late', public.deletion_take_back_by_link(id2)->>'code', 'TOO_LATE');
-  PERFORM pg_temp.is('3 closed is not asked again', public.request_deletion('SHOP', gen_random_uuid(), 'Corner Shop')->'request'->>'id', id2::text);
+  r := public.request_deletion('SHOP', gen_random_uuid(), 'Corner Shop');
+  PERFORM pg_temp.is('3 closed is not asked again', (r->>'ok') || (r->>'code'), 'falseCLOSED');
   UPDATE public.deletion_requests SET state = 'TAKEN_BACK', closed_at = NULL, erase_on = NULL, taken_back_at = now() WHERE id = id2;
   -- 5 a day for one person
   FOR i IN 1..2 LOOP PERFORM public.deletion_take_back_by_link((public.request_deletion('SHOP', gen_random_uuid(), 'Corner Shop')->'request'->>'id')::uuid); END LOOP;
@@ -158,9 +161,26 @@ BEGIN
   PERFORM pg_temp.is('5 the one already waiting', public.deletion_code_confirm(tk, 'h-staff', 'c-1', 'LOGIN', NULL)->>'status', 'ok');
   SELECT count(*) INTO n FROM public.deletion_requests WHERE asked_by = st::text;
   PERFORM pg_temp.is('5 still one', n, 1);
+  -- one code is for one request: not for the other kind, not after a take back
+  DELETE FROM public.deletion_requests WHERE asked_by = o2::text;
+  r := public.deletion_code_start('two@example.test', 'h-2', 'ip8', 'c-9'); tk := (r->>'ticket')::uuid;
+  PERFORM pg_temp.is('5 two, login', public.deletion_code_confirm(tk, 'h-2', 'c-9', 'LOGIN', NULL)->>'status', 'ok');
+  m := public.deletion_code_confirm(tk, 'h-2', 'c-9', 'SHOP', 'Corner Shop');
+  PERFORM pg_temp.is('5 the same code for the shop', (m->>'status') || (m->>'code'), 'refusedUSED');
+  PERFORM public.deletion_take_back_by_link(id) FROM public.deletion_requests WHERE op_id = tk;
+  m := public.deletion_code_confirm(tk, 'h-2', 'c-9', 'LOGIN', NULL);
+  PERFORM pg_temp.is('5 the same code after a take back', (m->>'status') || (m->>'code'), 'refusedTAKEN_BACK');
+  tk := (SELECT ticket FROM public.deletion_codes WHERE email_hash = 'h-staff');
   -- too many tries, then the right code
   FOR i IN 1..3 LOOP PERFORM public.deletion_code_confirm(tk, 'h-staff', 'c-x', 'LOGIN', NULL); END LOOP;
   PERFORM pg_temp.is('5 after five wrong tries', public.deletion_code_confirm(tk, 'h-staff', 'c-1', 'LOGIN', NULL)->>'status', 'wrong');
+  -- the link in the mail is not used up by a stranger's tries; good for a day; none for an unknown email
+  PERFORM pg_temp.is('5 the link after five wrong tries', public.deletion_code_confirm(tk, NULL, NULL, 'LOGIN', NULL, true)->>'status', 'ok');
+  UPDATE public.deletion_codes SET created_at = now() - interval '23 hours' WHERE ticket = tk;
+  PERFORM pg_temp.is('5 the link the same day', public.deletion_code_confirm(tk, NULL, NULL, 'LOGIN', NULL, true)->>'status', 'ok');
+  UPDATE public.deletion_codes SET created_at = now() - interval '24 hours 1 minute' WHERE ticket = tk;
+  PERFORM pg_temp.is('5 the link after a day', public.deletion_code_confirm(tk, NULL, NULL, 'LOGIN', NULL, true)->>'status', 'wrong');
+  PERFORM pg_temp.is('5 no link for an unknown email', public.deletion_code_confirm((SELECT ticket FROM public.deletion_codes WHERE email_hash = 'h-none'), NULL, NULL, 'LOGIN', NULL, true)->>'status', 'wrong');
   -- a switched-off login, and an owner whose name for the shop is put right; asked twice it is one request
   r := public.deletion_code_start('OFF@example.test ', 'h-off', 'ip3', 'c-3');
   PERFORM pg_temp.is('5 a switched-off login may go', public.deletion_code_confirm((r->>'ticket')::uuid, 'h-off', 'c-3', 'LOGIN', NULL)->>'status', 'ok');
@@ -182,9 +202,24 @@ BEGIN
   PERFORM pg_temp.is('5 five a day', public.deletion_code_start('nobody@example.test', 'h-none', 'ip4', 'c')->>'status', 'day');
   FOR i IN 1..10 LOOP PERFORM public.deletion_code_start('x' || i || '@example.test', 'h-x' || i, 'ip5', 'c'); END LOOP;
   PERFORM pg_temp.is('5 ten an hour from one connection', public.deletion_code_start('x11@example.test', 'h-x11', 'ip5', 'c')->>'status', 'connection');
-  INSERT INTO public.deletion_codes (email_hash, ip_hash, code_hash, login_id) SELECT 'g' || g, 'g' || g, 'c', 'x' FROM generate_series(1, 200) g;
-  PERFORM pg_temp.is('5 busy for everyone, known', public.deletion_code_start('two@example.test', 'h-two', 'ip6', 'c')->>'status', 'busy');
-  PERFORM pg_temp.is('5 busy for everyone, unknown', public.deletion_code_start('y@example.test', 'h-y', 'ip7', 'c')->>'status', 'busy');
+  -- the day's total counts people, not mails: 40 logins asked for 5 times each do not close the page
+  DELETE FROM public.deletion_codes;
+  INSERT INTO public.deletion_codes (email_hash, ip_hash, code_hash, login_id) SELECT 'g' || g % 40, 'g' || g, 'c', 'x' || g % 40 FROM generate_series(1, 200) g;
+  PERFORM pg_temp.is('5 a few logins many times', public.deletion_code_start('two@example.test', 'h-t1', 'ip6', 'c')->>'send', 'true');
+  -- at the total the answer is the same for a known and an unknown email; only ours says a mail was held back
+  DELETE FROM public.deletion_codes;
+  INSERT INTO public.deletion_codes (email_hash, ip_hash, code_hash, login_id) SELECT 'g' || g, 'g' || g, 'c', CASE g WHEN 1 THEN o1::text ELSE 'x' || g END FROM generate_series(1, 200) g;
+  r := public.deletion_code_start('two@example.test', 'h-two', 'ip6', 'c'); m := public.deletion_code_start('y@example.test', 'h-y', 'ip7', 'c');
+  PERFORM pg_temp.is('5 total, known', (r->>'status') || (r->>'send') || (r->>'held'), 'okfalsetrue');
+  PERFORM pg_temp.is('5 total, unknown', (m->>'status') || (m->>'send') || (m->>'held'), 'okfalsefalse');
+  PERFORM pg_temp.is('5 total, one already counted today', public.deletion_code_start('one@example.test', 'h-one2', 'ip8', 'c')->>'send', 'true');
+  -- many made-up emails do not slow a start: each question has its index
+  INSERT INTO public.deletion_codes (email_hash, ip_hash, code_hash) SELECT md5(g::text), md5('i' || g), 'c' FROM generate_series(1, 60000) g;
+  ANALYZE public.deletion_codes;
+  ts := clock_timestamp();
+  FOR i IN 1..50 LOOP PERFORM public.deletion_code_start('z@example.test', 'h-z' || i, 'ip-z' || i, 'c'); END LOOP;
+  IF clock_timestamp() - ts > interval '0.5 seconds' THEN RAISE EXCEPTION 'FAIL 5 fifty starts over 60,000 rows took %', clock_timestamp() - ts; END IF;
+  DELETE FROM public.deletion_codes WHERE email_hash NOT LIKE 'h-%';
   SELECT string_agg(to_jsonb(c)::text, '') INTO v FROM public.deletion_codes c;
   PERFORM pg_temp.is('5 no address is kept', v ~ '@', false);
   ok := ok || '5 page code and limits'::text;
@@ -199,7 +234,7 @@ BEGIN
   PERFORM pg_temp.is('6 two owners and us; the login has no address', jsonb_array_length(m), 3);
   SELECT mails_failed INTO n FROM public.deletion_requests WHERE id = id_;
   PERFORM pg_temp.is('6 the one without an address is counted', n, 1);
-  SELECT x INTO r FROM jsonb_array_elements(m) x WHERE x->>'to' = 'One@example.test';
+  SELECT x INTO r FROM jsonb_array_elements(m) x WHERE x->>'to' = 'one@example.test';
   PERFORM pg_temp.is('6 to an owner', (r->>'mine') || (r->>'can_take_back') || (r->>'asked_by_name') || (r->>'shop_name'), 'falsefalsePhone onlyCorner  Shop');
   SELECT x INTO r FROM jsonb_array_elements(m) x WHERE (x->>'ours')::boolean;
   PERFORM pg_temp.is('6 our copy has no name', (SELECT string_agg(k, ',' ORDER BY k) FROM jsonb_object_keys(r) k), 'due_on,kind,mail_id,ours,request_id,request_kind');
