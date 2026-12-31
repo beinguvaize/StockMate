@@ -10,7 +10,8 @@ import { ensureLocalFirstFor } from '../lib/offline/mode';
 import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { syncReadScope } from '../lib/readStore';
 import { readShell, saveShell, dropShell } from '../lib/shellCache';
-import { withStatus } from '../lib/serverReach';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
+import { networkOnly } from '../lib/networkOnly';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -224,10 +225,11 @@ export const TenantProvider = ({ children }) => {
 
   // Re-read the open shop's row (plan, status, paid-until) after something
   // server-side changed it, e.g. a confirmed plan payment.
-  const reloadTenant = async () => {
+  // `fresh`: from the server or not at all, never the service worker's copy.
+  const reloadTenant = async ({ fresh = false } = {}) => {
     if (!currentTenantId) return null;
-    const { data: tenant, error } = await supabase
-      .from('tenants').select('*').eq('id', currentTenantId).maybeSingle();
+    const read = supabase.from('tenants').select('*').eq('id', currentTenantId);
+    const { data: tenant, error } = await (fresh ? networkOnly(read) : read).maybeSingle();
     if (error) throw error;
     if (tenant) setCurrentTenant(tenant);
     return tenant;
@@ -284,6 +286,11 @@ export const TenantProvider = ({ children }) => {
   // it to the end of its paid period; only the server can see its rows, so ask
   // it, and only for the shops that could qualify. null = not known yet.
   const [payrollKept, setPayrollKept] = useState(null);
+  // A change of kind or switch sent without an answer: { id, of, error, holds }.
+  // Kept here, not on the screen, so leaving the screen does not forget it.
+  const kindSent = useRef(null);
+  const [shopKindUnsure, setShopKindUnsure] = useState(null);
+  const [shopKindTouched, setShopKindTouched] = useState(null);   // the shop whose kind or switch was changed here
   const askPayroll = currentTenant ? mayKeepPayroll(currentTenant) : false;
   useEffect(() => {
     setPayrollKept(null);
@@ -379,11 +386,60 @@ const isModuleAllowed = (moduleKey) => {
     return data;
   };
 
-  const updateTenant = async (data) => {
-    if (!currentTenantId) return { success: false };
-    const { error } = withStatus(await supabase.from('tenants').update(data).eq('id', currentTenantId));
-    if (!error) setCurrentTenant(prev => ({ ...prev, ...data }));
-    return { success: !error, error };
+  // The kind of business and its switches (20270312). Only the server writes
+  // them, for the caller's OWN shop, and its answer is what the screen shows:
+  // an owner may not write the tenants row, so a direct update touched no row
+  // and still said "Saved".
+  // `sent` ({ of, holds }) on a call that writes: without an answer the change
+  // may be there, and that is kept until the shop has been read again.
+  const askShopKind = async (fn, args, patchOf, sent = null) => {
+    if (!currentTenantId) return { error: new Error('No shop is open.') };
+    if (sessionStorage.getItem('nexus_impersonating') === 'true') {
+      return { error: new Error('This cannot be changed while viewing another shop. Sign in as its owner.') };
+    }
+    const failed = (error) => {
+      if (error?.code === 'PGRST202') return { error: new Error('This is not available yet. Nothing was changed.') };
+      const unsure = !!sent && mayHaveCommitted(error);
+      if (unsure) {
+        kindSent.current = { ...sent, id: currentTenantId, error };
+        setShopKindUnsure(kindSent.current);
+      }
+      return { error, unsure };
+    };
+    try {
+      const { data, error } = withStatus(await supabase.rpc(fn, args));
+      if (error) return failed(error);
+      if (!data) return failed(Object.assign(new Error('The server gave no answer.'), { status: 502 }));
+      const patch = patchOf(data);
+      if (patch) setCurrentTenant((prev) => (prev?.id === currentTenantId ? { ...prev, ...patch } : prev));
+      if (sent) {
+        kindSent.current = null;
+        setShopKindUnsure(null);
+        setShopKindTouched(currentTenantId);
+      }
+      return { data };
+    } catch (err) {
+      console.error(`${fn} threw:`, err);
+      return failed(err);
+    }
+  };
+  /** Without `apply`: what would show, hide and stay. Nothing is written. */
+  const changeBusinessType = (type, sells = null, apply = false) =>
+    askShopKind('change_business_type', { p_type: type, p_sells: sells, p_apply: apply },
+      (d) => (d.applied ? { business_type: d.type, sells: d.sells, modules: d.modules } : null),
+      apply ? { of: 'kind', holds: (t) => t.business_type === type && (t.sells ?? null) === (sells ?? null) } : null);
+  const setShopSwitch = (key, on) =>
+    askShopKind('set_shop_switch', { p_key: key, p_on: on }, (d) => ({ modules: d.modules }),
+      { of: 'switch', holds: (t) => t.modules?.[key] === on });
+  /** Reads the shop again after a change without an answer: true when the server holds it. */
+  const confirmShopKind = async () => {
+    const tenant = await reloadTenant({ fresh: true });
+    if (!tenant) throw new Error('The shop could not be read.');
+    const held = kindSent.current?.id === tenant.id && kindSent.current.holds(tenant);
+    kindSent.current = null;
+    setShopKindUnsure(null);
+    if (held) setShopKindTouched(tenant.id);
+    return held;
   };
 
   // isSyncComplete is true only when:
@@ -414,7 +470,11 @@ const isModuleAllowed = (moduleKey) => {
     updateBusinessProfile,
     saveShopAddress,
     reloadBusinessProfile,
-    updateTenant,
+    changeBusinessType,
+    setShopSwitch,
+    confirmShopKind,
+    shopKindUnsure: shopKindUnsure?.id === currentTenantId ? shopKindUnsure : null,
+    shopKindTouched: !!currentTenantId && shopKindTouched === currentTenantId,
     isMaintenance,
     setIsMaintenance,
     cacheClear: libCacheClear,

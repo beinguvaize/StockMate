@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   User, Store, LayoutGrid, Tag, MapPin, Printer, BellRing, Users as UsersIcon, CreditCard,
-  RefreshCw, Database, KeyRound, LifeBuoy,
+  RefreshCw, Database, LifeBuoy,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import Users from '../Users';
@@ -16,7 +16,6 @@ import PrintPanel from './PrintPanel';
 import RemindersPanel from './RemindersPanel';
 import PlanPanel from './PlanPanel';
 import DataPanel from './DataPanel';
-import ApiPanel from './ApiPanel';
 import { SupportPanel, NoSettingsAccess } from './SupportPanel';
 import { cn } from '../../lib/utils';
 import { canManageUsers } from '../../lib/userPermissions';
@@ -51,7 +50,6 @@ export const NAV_GROUPS = [
   { caption: 'Advanced', items: [
     { id: 'data',    label: 'Data tools', Icon: RefreshCw, perm: true },
     { id: 'backup',  label: 'Backup & restore', Icon: Database },
-    { id: 'api',     label: 'API', Icon: KeyRound, perm: true },
     { id: 'support', label: 'Help & support', Icon: LifeBuoy },
   ]},
 ];
@@ -60,7 +58,7 @@ const PANELS = {
   account: AccountPanel, business: BusinessPanel, modules: ModulesPanel,
   categories: CategoriesPanel, locations: LocationsPanel,
   print: PrintPanel, reminders: RemindersPanel,
-  pricing: PlanPanel, data: DataPanel, api: ApiPanel, support: SupportPanel,
+  pricing: PlanPanel, data: DataPanel, support: SupportPanel,
 };
 
 const NEEDS_PERMISSION = new Set(NAV_GROUPS.flatMap((g) => g.items).filter((i) => i.perm).map((i) => i.id));

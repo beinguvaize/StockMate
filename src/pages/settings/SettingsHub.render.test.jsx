@@ -22,7 +22,7 @@ vi.mock('../../context/AuthContext', () => ({
 vi.mock('../../context/TenantContext', () => ({
   useTenant: () => ({
     currentTenantId: 'T1',
-    currentTenant: { id: 'T1', name: 'Test Shop', plan, status: 'ACTIVE', api_key: plan === 'ENTERPRISE' ? 'demo_key_abcdef0123456789abcdef0123456789' : '' },
+    currentTenant: { id: 'T1', name: 'Test Shop', plan, status: 'ACTIVE' },
     businessProfile: { name: 'Test Shop', pan_no: 'ABCDE1234F', account_no: '123456784821', tax_mode: 'INCLUSIVE', country: 'India', currency: 'INR' },
     updateBusinessProfile: async () => ({ success: true }),
     updateTenant: async () => ({ success: true }),
@@ -53,7 +53,6 @@ const { default: LocationsPanel } = await import('./LocationsPanel.jsx');
 const { default: PrintPanel } = await import('./PrintPanel.jsx');
 const { default: PlanPanel } = await import('./PlanPanel.jsx');
 const { default: DataPanel } = await import('./DataPanel.jsx');
-const { default: ApiPanel } = await import('./ApiPanel.jsx');
 const { SupportPanel } = await import('./SupportPanel.jsx');
 const { default: SettingsHub } = await import('./SettingsHub.jsx');
 
@@ -66,7 +65,7 @@ describe('Settings panels render', () => {
     perms = true;
     const h = html(<SettingsHub />);
     for (const s of ['Account', 'Business', 'Business type &amp; modules', 'Categories', 'Locations', 'Printing', 'Payment reminders',
-      'Users &amp; roles', 'Plan &amp; billing', 'Data tools', 'Backup &amp; restore', 'API', 'Help &amp; support']) expect(h).toContain(s);
+      'Users &amp; roles', 'Plan &amp; billing', 'Data tools', 'Backup &amp; restore', 'Help &amp; support']) expect(h).toContain(s);
     expect(h).not.toContain('href="/backup"');
   });
   it('hub: /backup opens Backup & restore inside the rail', () => {
@@ -99,7 +98,7 @@ describe('Settings panels render', () => {
     expect(h).not.toContain('123456784821');
     has(<BusinessPanel />, ['Business details', 'Tax and compliance', 'Tax inclusive', 'E-invoice (IRN)', 'Stock control', 'Banking and payments', 'Country and currency', 'Save settings']);
   });
-  it('modules', () => has(<ModulesPanel />, ['Business type', 'Modules', 'Reset to defaults', 'Save changes']));
+  it('modules', () => has(<ModulesPanel />, ['Kind of business', 'Van / wholesale distribution', 'Coming soon', 'What you sell', 'Not chosen', 'Weighing-scale labels']));
   it('categories: counts and the unmanaged note', () => has(<CategoriesPanel />, ['Expense categories', 'Rent', 'Product categories', 'Snacks', '2 products', 'in use but not managed', 'Frozen', 'Import all']));
   it('locations on Pro: main pinned, others editable', () => has(<LocationsPanel />, ['Branches and locations', 'Main store', 'Main', 'Godown', 'Plot 7', 'Add']));
   it('locations below Pro: locked with Upgrade', () => {
@@ -110,13 +109,5 @@ describe('Settings panels render', () => {
   it('printing', () => has(<PrintPanel />, ['Receipt printer', 'Copies per receipt', 'Auto-print', 'A4 invoice', 'Customise invoice', 'Thermal receipt design', 'Receipt preview', 'Field labels', 'Save design and text', 'Open labels']));
   it('plan: logins used and the plan cards', () => has(<PlanPanel />, ['Current plan', 'Logins used', '4 of 5', 'Free', 'Growth', 'Pro', 'Enterprise', 'Current', 'Contact us']));
   it('data tools', () => has(<DataPanel />, ['Export data', 'Bulk import from Excel', 'Export to Tally', 'Open data tools', 'Backup and restore']));
-  it('api on Enterprise: masked key, Show, Regenerate', () => {
-    plan = 'ENTERPRISE';
-    const h = html(<ApiPanel />);
-    expect(h).not.toContain('abcdef0123456789');
-    has(<ApiPanel />, ['API access', 'Show', 'Regenerate key']);
-    plan = 'PRO';
-  });
-  it('api below Enterprise', () => has(<ApiPanel />, ['API access needs the Enterprise plan', 'Upgrade']));
   it('help', () => has(<SupportPanel />, ['Send email', 'Open chat', 'Report a bug', 'Sync diagnostics']));
 });

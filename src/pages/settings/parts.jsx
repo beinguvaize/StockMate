@@ -124,9 +124,10 @@ export function MaskedInput({ value, onChange, group = false, className, ...prop
 /**
  * Save state for one card. A refusal shows "Not saved" and the server's
  * reason; a dropped connection shows "could not confirm" with a re-read
- * (`recheck` resolves true when the server holds the change).
+ * (`recheck` resolves true when the server holds the change; `notHeld` is said
+ * when it does not).
  */
-export function useSaveState({ recheck } = {}) {
+export function useSaveState({ recheck, notHeld = 'Your edits are still on screen.' } = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [ok, setOk] = useState('');
@@ -154,14 +155,15 @@ export function useSaveState({ recheck } = {}) {
     try {
       const saved = await recheck();
       if (saved) { setError(null); setOk('Saved. Checked with the server.'); }
-      else setError(new Error('The server does not hold this change. Your edits are still on screen.'));
+      else setError(new Error(`The server does not hold this change. ${notHeld}`));
     } catch (e) {
+      // Still not known: the first failure stays, not the read's own.
       console.error('[settings] re-read failed', e);
-      setError(e);
+      setError((was) => was || e);
     } finally {
       setBusy(false);
     }
-  }, [recheck]);
+  }, [recheck, notHeld]);
 
   const clear = useCallback(() => { setError(null); setOk(''); }, []);
   return { busy, error, ok, run, reread: recheck ? reread : undefined, clear, setError, setOk };
