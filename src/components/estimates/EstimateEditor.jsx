@@ -3,7 +3,8 @@ import { ArrowLeft, Search, Trash2, FileText } from 'lucide-react';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
 import { lineTaxRate } from '../../lib/gstEngine';
-import { estimateEditBasis, estimateEditTotals, estimateParty, repriceLines, tierRate } from '../../lib/estimateEdit';
+import { estimateEditBasis, estimateEditTotals, estimateParty, repriceLines, tierRate, WALK_IN } from '../../lib/estimateEdit';
+import { shadowEstimateEdit } from '../../lib/rustcore/savedShadow';
 import { supabase } from '../../lib/supabase';
 import { lbl, field } from '../../pages/purchases/lib/ui';
 import { amt2, rupees2, EstimateStatusPill } from './parts';
@@ -41,7 +42,11 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
       .then(({ data }) => setPriceLists(data || []));
   }, [tenantId]);
 
-  const { party, keptName, state: partyState } = useMemo(() => estimateParty(estimate, clientId, clients), [estimate, clientId, clients]);
+  const { party, state: partyState } = useMemo(() => estimateParty(estimate, clientId, clients), [estimate, clientId, clients]);
+  // The customer the estimate was saved with, when not one of the clients. It
+  // stays in the list whatever is picked, beside Walk-in.
+  const savedId = estimate?.client_id || '';
+  const savedName = useMemo(() => estimateParty(estimate, savedId, clients).keptName, [estimate, savedId, clients]);
   const basis = useMemo(() => estimateEditBasis(estimate, businessProfile?.tax_mode), [estimate, businessProfile?.tax_mode]);
   const edit = useMemo(() => estimateEditTotals(lines, basis, bizState, partyState), [lines, basis, bizState, partyState]);
   const totals = edit.gst;
@@ -88,6 +93,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
     try {
       const { error } = await onSave(editingId, payload);
       if (error) { setSaveErr(error); return; }
+      shadowEstimateEdit(tenantId, lines, basis, edit);
       onClose();
     } catch (e) {
       setSaveErr(e || new Error('Save failed'));
@@ -120,8 +126,8 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
           <span className={lbl}>Client</span>
           <select value={clientId} className={field}
             onChange={(ev) => { const id = ev.target.value; setClientId(id); const c = clients.find((x) => x.id === id); if (c?.price_tier) applyTier(String(c.price_tier).toUpperCase()); }}>
-            <option value="">{keptName && !clientId ? `${keptName} (not in your clients)` : 'Walk-in (no client)'}</option>
-            {keptName && clientId && <option value={clientId}>{keptName} (not in your clients)</option>}
+            <option value="">{savedName && !savedId ? `${savedName} (not in your clients)` : 'Walk-in (no client)'}</option>
+            {savedName && <option value={savedId || WALK_IN}>{savedId ? `${savedName} (not in your clients)` : 'Walk-in (no client)'}</option>}
             {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>

@@ -4,7 +4,7 @@
 // panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
 // slip. Behaviour is in src/app.rs (return mode); this file only draws it.
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, SlipPaper, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
 import { S, Words, RetRow } from "state.slint";
 import { Pane } from "screens.slint";
 
@@ -17,11 +17,28 @@ global RetWords {
     public pure function pay-label(m: int) -> string {
         if (m == 1) { return @tr("Refund by UPI"); }
         if (m == 2) { return @tr("Refund to card"); }
-        if (m == 3) { return @tr("Keep as credit"); }
+        if (m == 3) { return account(); }
         return @tr("Pay out cash");
     }
-    public pure function units(n: int) -> string {
-        return n == 1 ? @tr("1 unit") : @tr("{} units", n);
+    // the refund on the customer's account (Alt 4), by what they owe
+    public pure function account() -> string {
+        return S.r-owed == 1 ? @tr("Take off dues") : @tr("Keep as credit");
+    }
+    public pure function account-line() -> string {
+        return S.r-owed == 1 ? @tr("{} is taken off what {} owes.", S.r-off, S.r-cust)
+            : S.r-owed == 2 ? @tr("{} is taken off what {} owes, {} is kept as credit.", S.r-off, S.r-cust, S.r-kept)
+            : @tr("{} is kept as credit for {}.", S.r-kept, S.r-cust);
+    }
+    // who the server has on the bill
+    public pure function holder() -> string {
+        return S.r-holder-none ? @tr("No customer") : S.r-holder == "" ? @tr("Another customer") : S.r-holder;
+    }
+    public pure function units(n: string) -> string {
+        return n == "1" ? @tr("1 unit") : @tr("{} units", n);
+    }
+    // "2 items (4 units)", the units only when they are not as many
+    public pure function stock() -> string {
+        return "\{S.r-items}" == S.r-units ? items(S.r-items) : items(S.r-items) + " (" + units(S.r-units) + ")";
     }
     public pure function items(n: int) -> string {
         return n == 1 ? @tr("1 item") : @tr("{} items", n);
@@ -39,17 +56,18 @@ global RCol {
     out property <length> refund: 100px;
 }
 
-// "Give back as" tile: name and key; off (Keep as credit without a customer) says why.
+// "Give back as" tile: name and key; one that is off says why.
 component MoneyTile inherits Rectangle {
     in property <int> method;
     in property <bool> on;
-    in property <bool> off;
+    property <int> shut: S.r-shut[root.method];
+    property <bool> off: shut != 0 || S.r-stopped;
     height: 44px;
     border-radius: Tok.r-input;
     border-width: on ? 2px : 1px;
     border-color: on ? Tok.amber : Tok.line;
     background: on ? Tok.amber-tint : off ? Tok.tile : ta.has-hover ? Tok.tile : Tok.surface;
-    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: pointer; }
+    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: S.r-stopped ? default : pointer; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
@@ -57,8 +75,8 @@ component MoneyTile inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            TightText { text: root.method == 3 ? @tr("Keep as credit") : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
-            if root.off: UiText { text: @tr("needs a customer"); font-size: 11px; color: Tok.mute; }
+            TightText { text: root.method == 3 ? RetWords.account() : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
+            if root.shut != 0: UiText { text: root.shut == 1 ? @tr("needs a customer") : root.shut == 2 ? @tr("from the web app") : @tr("not possible yet"); overflow: elide; font-size: 11px; color: Tok.mute; }
         }
         VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
     }
@@ -68,14 +86,15 @@ component MoneyTile inherits Rectangle {
 component QtyBox inherits Rectangle {
     in property <RetRow> r;
     in property <bool> cur;
+    property <bool> off: r.done || S.r-stopped;
     width: 72px;
     height: 30px;
     border-radius: Tok.r-input;
-    background: r.done ? Tok.tile : r.bad ? Tok.red-soft : Tok.surface;
-    border-width: r.done ? 0 : cur || r.bad ? 2px : 1px;
+    background: root.off ? Tok.tile : r.bad ? Tok.red-soft : Tok.surface;
+    border-width: root.off ? 0 : cur || r.bad ? 2px : 1px;
     border-color: r.bad ? Tok.red : cur ? Tok.ink : Tok.line;
-    if r.done: Icon { commands: Icons.lock; size: 13px; stroke: Tok.mute; }
-    if !r.done: HorizontalLayout {
+    if root.off: Icon { commands: Icons.lock; size: 13px; stroke: Tok.mute; }
+    if !root.off: HorizontalLayout {
         padding-right: 8px;
         alignment: end;
         spacing: 1px;
@@ -144,8 +163,8 @@ component ReturnLines inherits Pane {
                     for r[i] in S.r-rows: Rectangle {
                         height: Tok.row-h;
                         RowBg {
-                            cur: i == S.r-cur && !r.bad && !r.done;
-                            locked: r.done;
+                            cur: i == S.r-cur && !r.bad && !r.done && !S.r-stopped;
+                            locked: r.done || S.r-stopped;
                             clicked => { S.pick("ret-line", i); }
                         }
                         if r.bad: Rectangle {
@@ -159,17 +178,17 @@ component ReturnLines inherits Pane {
                             HorizontalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 8px;
-                                TightText { text: r.name; font-weight: 600; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; vertical-alignment: center; overflow: elide; }
+                                TightText { text: r.name; font-weight: 600; font-size: 13.5px; color: r.done || S.r-stopped ? Tok.mute : Tok.ink; vertical-alignment: center; overflow: elide; }
                                 UiText { text: r.code + " · " + r.tax; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                             }
-                            NumText { text: r.rate; width: RCol.rate; font-weight: 500; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            NumText { text: r.rate; width: RCol.rate; font-weight: 500; font-size: 13.5px; color: r.done || S.r-stopped ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                             UiNumText { text: r.sold; width: RCol.sold; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                             UiNumText { text: r.before; width: RCol.before; font-size: 13.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
                             HorizontalLayout {
                                 width: RCol.left;
                                 alignment: end;
                                 if r.done: VerticalLayout { alignment: center; Pill { kind: 4; text: @tr("all back"); } }
-                                if !r.done: NumText { text: r.left; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : Tok.ink; vertical-alignment: center; }
+                                if !r.done: NumText { text: r.left; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : S.r-stopped ? Tok.mute : Tok.ink; vertical-alignment: center; }
                             }
                             HorizontalLayout {
                                 width: RCol.now;
@@ -221,8 +240,11 @@ component ReturnLines inherits Pane {
         VerticalLayout {
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            if S.r-stopped: HintRow {
+                Rectangle { horizontal-stretch: 1; }
+                Hint { key: @tr("Esc"); label: @tr("back to bills"); }
+            }
+            if !S.r-stopped: HintRow {
                 Hint { key: "↑ ↓"; label: @tr("line"); }
                 Hint { key: "0–9"; label: @tr("quantity"); }
                 HorizontalLayout {
@@ -232,7 +254,7 @@ component ReturnLines inherits Pane {
                 }
                 Hint { key: @tr("Ctrl A"); label: @tr("everything left"); }
                 Hint { key: @tr("Alt 1–4"); label: @tr("money back"); }
-                Hint { key: @tr("Enter"); label: @tr("pay out"); }
+                Hint { key: @tr("Enter"); label: S.r-method == 3 ? @tr("save the return") : @tr("pay out"); }
                 Rectangle { horizontal-stretch: 1; }
                 Hint { key: @tr("Esc"); label: @tr("back to bills"); }
             }
@@ -267,8 +289,8 @@ component MoneyRail inherits Pane {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
-                    if S.r-has-customer: Avatar { text: S.r-cust-initials; size: 30px; }
-                    if !S.r-has-customer: Rectangle {
+                    if S.r-has-customer && !S.r-holder-other: Avatar { text: S.r-cust-initials; size: 30px; }
+                    if !S.r-has-customer || S.r-holder-other: Rectangle {
                         width: 30px;
                         height: 30px;
                         border-radius: 15px;
@@ -279,8 +301,9 @@ component MoneyRail inherits Pane {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
-                    TightText { text: S.r-has-customer ? S.r-cust : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
-                    if !S.r-has-customer: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; }
+                    TightText { text: S.r-holder-other ? RetWords.holder() : S.r-has-customer ? S.r-cust : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                    if S.r-holder-other: UiText { text: S.r-has-customer ? @tr("On this bill in the web app. Here: {}", S.r-cust) : @tr("On this bill in the web app. Here: no customer"); font-size: 12px; color: Tok.body; overflow: elide; }
+                    if !S.r-has-customer && !S.r-holder-other: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; }
                 }
             }
         }
@@ -290,13 +313,13 @@ component MoneyRail inherits Pane {
             Eyebrow { text: @tr("Give back as").to-uppercase(); }
             HorizontalLayout {
                 spacing: 8px;
-                MoneyTile { method: 0; on: S.r-method == 0; }
-                MoneyTile { method: 1; on: S.r-method == 1; }
+                MoneyTile { method: 0; on: S.r-method == 0 && !S.r-stopped; }
+                MoneyTile { method: 1; on: S.r-method == 1 && !S.r-stopped; }
             }
             HorizontalLayout {
                 spacing: 8px;
-                MoneyTile { method: 2; on: S.r-method == 2; }
-                MoneyTile { method: 3; on: S.r-method == 3; off: !S.r-has-customer; }
+                MoneyTile { method: 2; on: S.r-method == 2 && !S.r-stopped; }
+                MoneyTile { method: 3; on: S.r-method == 3 && !S.r-stopped; }
             }
         }
         // the cash drawer: expected now -> after this pay-out
@@ -312,10 +335,10 @@ component MoneyRail inherits Pane {
                     spacing: 6px;
                     VerticalLayout { alignment: center; Icon { commands: Icons.drawer; size: 15px; stroke: Tok.ink2; } }
                     UiText { text: @tr("Cash drawer"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; horizontal-stretch: 1; }
-                    NumText { text: root.cash && S.r-bad < 0 ? S.r-drawer-now + " → " + S.r-drawer-after : S.r-drawer-now; font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; }
+                    NumText { text: root.cash && S.r-bad < 0 && !S.r-stopped ? S.r-drawer-now + " → " + S.r-drawer-after : S.r-drawer-now; font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; }
                 }
                 UiText {
-                    text: !root.cash ? @tr("No cash leaves the drawer.")
+                    text: !root.cash || S.r-stopped ? @tr("No cash leaves the drawer.")
                         : S.r-bad >= 0 ? @tr("Nothing is paid out until the red line is fixed.")
                         : S.r-kick ? @tr("Opens when you press Enter. Take {} out.", S.r-total)
                         : @tr("Take {} out of the drawer.", S.r-total);
@@ -367,7 +390,7 @@ component SlipPane inherits Pane {
             // the paper, 320 px wide; a long slip scrolls (mouse wheel)
             if S.rd-has-slip: slipf := Flickable {
                 property <length> paper-w: 320px;
-                property <length> paper-h: self.paper-w * S.rd-slip.height / max(1, S.rd-slip.width);
+                property <length> paper-h: self.paper-w * S.rd-slip-h / max(1, S.rd-slip-w);
                 content-height: self.paper-h + 48px;
                 Rectangle {
                     x: (parent.width - self.width) / 2;
@@ -378,13 +401,13 @@ component SlipPane inherits Pane {
                     drop-shadow-offset-y: 2px;
                     drop-shadow-blur: 8px;
                     drop-shadow-color: #1114181A;
-                    Image {
+                    SlipPaper {
                         x: 12px;
                         y: 12px;
-                        source: S.rd-slip;
+                        parts: S.rd-slip;
+                        dot: slipf.paper-w / max(1, S.rd-slip-w);
                         width: slipf.paper-w;
                         height: slipf.paper-h;
-                        image-fit: fill;
                     }
                 }
             }
@@ -394,8 +417,7 @@ component SlipPane inherits Pane {
             vertical-stretch: 0;
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            HintRow {
                 Hint { key: @tr("Ctrl P"); label: @tr("print slip"); }
                 Hint { key: @tr("Enter"); label: @tr("done, back to billing"); }
                 Hint { key: "F9"; label: @tr("another return"); }
@@ -429,12 +451,13 @@ component DoneRail inherits Pane {
                 padding-right: 16px;
                 alignment: center;
                 spacing: 2px;
-                TightText { text: root.credit ? @tr("Kept as credit") : @tr("Give the customer"); font-weight: 600; font-size: 14px; color: root.credit ? Tok.ink : #fff; }
+                TightText { text: !root.credit ? @tr("Give the customer") : S.r-owed == 1 ? @tr("Taken off what they owe") : S.r-owed == 2 ? @tr("On the customer's account") : @tr("Kept as credit"); font-weight: 600; font-size: 14px; color: root.credit ? Tok.ink : #fff; }
                 NumText { text: S.rd-amount; font-weight: 700; font-size: 38px; color: root.credit ? Tok.ink : #fff; }
                 UiText {
                     text: S.rd-method == 0 ? (S.rd-kicked ? @tr("Cash · drawer is open") : @tr("Cash · from the drawer"))
                         : S.rd-method == 1 ? @tr("By UPI · no cash")
                         : S.rd-method == 2 ? @tr("To the card · no cash")
+                        : S.r-owed == 2 ? @tr("{} off dues, {} as credit. No cash is paid out.", S.r-off, S.r-kept)
                         : @tr("For {}. No cash is paid out.", S.r-cust);
                     font-size: 12.5px;
                     color: root.credit ? Tok.body : #FFFFFFD9;
@@ -444,7 +467,7 @@ component DoneRail inherits Pane {
         }
         VerticalLayout {
             spacing: 0;
-            SumRow { label: @tr("Items back in stock"); value: S.r-units; }
+            SumRow { label: @tr("Back in stock"); value: RetWords.stock(); }
             if S.rd-method == 0: SumRow { label: @tr("Drawer now"); value: S.rd-drawer; }
             SumRow { label: @tr("Against bill"); value: S.rd-bill; }
         }
@@ -519,16 +542,41 @@ export component ReturnConfirmDialog inherits DialogShell {
     title: S.r-method == 0 ? @tr("Pay out {} cash?", S.r-total)
         : S.r-method == 1 ? @tr("Refund {} by UPI?", S.r-total)
         : S.r-method == 2 ? @tr("Refund {} to the card?", S.r-total)
+        : S.r-owed == 1 ? @tr("Take {} off what they owe?", S.r-total)
+        : S.r-owed == 2 ? @tr("Put {} on their account?", S.r-total)
         : @tr("Keep {} as credit?", S.r-total);
     subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
     card-width: 540px;
     close => { S.press("Esc"); }
+    // the server's answer may come while the question is open: another line takes this one's place and is given its
+    // height, so the buttons stay where they are
+    if S.r-warned: Rectangle {
+        height: warned.preferred-height;
+        warned := Does {
+            width: parent.width;
+            opacity: S.r-not-checked ? 1 : 0;
+            icon: Icons.alert;
+            tint: Tok.red-soft;
+            ink: Tok.red-text;
+            strong: @tr("Not checked with the server.");
+            rest: Words.r-unchecked-words();
+        }
+        if S.r-checked: Does {
+            width: parent.width;
+            height: parent.height;
+            icon: Icons.check;
+            tint: Tok.green-soft;
+            ink: Tok.green-text;
+            strong: @tr("Checked with the server.");
+            rest: Words.r-checked-words();
+        }
+    }
     Does {
         icon: Icons.box;
         tint: Tok.green-soft;
         ink: Tok.green-text;
-        strong: S.r-units == 1 ? @tr("1 item goes back into stock.") : @tr("{} items go back into stock.", S.r-units);
-        rest: S.r-back-list;
+        strong: S.r-items == 1 ? @tr("{} goes back into stock.", RetWords.stock()) : @tr("{} go back into stock.", RetWords.stock());
+        rest: S.r-back-more == 0 ? S.r-back-list : @tr("{} and {} more.", S.r-back-list, S.r-back-more);
     }
     Does {
         icon: S.r-method == 0 ? Icons.cash : S.r-method == 3 ? Icons.user : Icons.check;
@@ -537,7 +585,7 @@ export component ReturnConfirmDialog inherits DialogShell {
         strong: S.r-method == 0 ? @tr("{} cash is paid out.", S.r-total)
             : S.r-method == 1 ? @tr("{} is paid back by UPI.", S.r-total)
             : S.r-method == 2 ? @tr("{} is paid back to the card.", S.r-total)
-            : @tr("{} is kept as credit for {}.", S.r-total, S.r-cust);
+            : RetWords.account-line();
         rest: S.r-method == 0 ? (S.r-kick ? @tr("The drawer opens: {} → {}.", S.r-drawer-now, S.r-drawer-after) : @tr("From the drawer: {} → {}.", S.r-drawer-now, S.r-drawer-after))
             : S.r-method == 3 ? @tr("No cash is paid out.")
             : @tr("The drawer stays shut.");
@@ -553,10 +601,60 @@ export component ReturnConfirmDialog inherits DialogShell {
     DialogFooter {
         Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
         Btn {
-            text: S.r-method == 0 ? @tr("Pay out {}", S.r-total) : S.r-method == 3 ? @tr("Keep as credit") : @tr("Refund {}", S.r-total);
+            text: S.r-method == 0 ? @tr("Pay out {}", S.r-total) : S.r-method == 3 ? RetWords.account() : @tr("Refund {}", S.r-total);
             key: @tr("Enter");
             width: (parent.width - 8px) / 2;
             clicked => { S.press("Enter"); }
         }
+    }
+    // under the buttons: a line that comes while the question is open does not move them away from the mouse
+    if S.r-was != "": Does {
+        icon: Icons.alert;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("The amount has changed: it was {}, now it is {}.", S.r-was, S.r-total);
+        rest: "";
+    }
+    if S.r-early: Does {
+        icon: Icons.clock;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("Too fast: nothing is paid yet.");
+        rest: @tr("Read the question, then press Enter again.");
+    }
+}
+
+// The shop's GST setting changed under an open bill: the old and the new total before any money is
+// taken (dialog 17). Built like the question above. F5, not Enter: a barcode scanner sends Enter.
+export component NewGstDialog inherits DialogShell {
+    title: @tr("The shop's GST setting has changed");
+    subtitle: S.g-way == 0 ? @tr("GST is now in the price.") : S.g-way == 1 ? @tr("GST is now added to the price.") : @tr("Bills now have no GST.");
+    card-width: 540px;
+    must-answer: true;
+    Does {
+        icon: Icons.cash;
+        tint: Tok.amber-soft;
+        ink: Tok.amber-deep;
+        strong: @tr("This bill was {}. With the new prices it is {}.", S.g-old, S.g-new);
+        rest: @tr("It cannot be paid with the old prices.");
+    }
+    Does {
+        icon: Icons.box;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("Every item gets the price that the shop has for it now, also where a rate was typed by hand.");
+    }
+    if S.g-discount != "": Does {
+        icon: Icons.check;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("The discount stays {}.", S.g-discount);
+    }
+    if S.msg != 0: UiText { text: Words.msg(S.msg, S.msg-arg); color: Tok.red-text; font-size: 13px; wrap: word-wrap; }
+    DialogFooter {
+        Btn { text: @tr("Cancel the bill"); key: @tr("Del"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Del"); } }
+        Btn { text: @tr("Use the new prices"); key: "F5"; width: (parent.width - 8px) / 2; clicked => { S.press("F5"); } }
     }
 }

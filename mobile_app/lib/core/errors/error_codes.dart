@@ -21,6 +21,7 @@ import 'dart:async' show TimeoutException;
 import 'dart:io' show SocketException, HandshakeException, TlsException;
 
 import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
     show
         PostgrestException,
@@ -121,8 +122,19 @@ const List<ErrorCodeInfo> kErrorCatalogue = [
       'Check the printer or the app you shared to, then try again.'),
 ];
 
+/// The catalogue as one build words it. A Play build has no Update screen:
+/// Google Play delivers its updates (core/update/distribution.dart).
+List<ErrorCodeInfo> errorCatalogueFor(Distribution d) => [
+      for (final c in kErrorCatalogue)
+        if (d == Distribution.play && c.code == 'SRV-03')
+          ErrorCodeInfo(c.code, c.title, c.outcome,
+              'Update the app from the Play Store, then try again.')
+        else
+          c,
+    ];
+
 final Map<String, ErrorCodeInfo> _byCode = {
-  for (final c in kErrorCatalogue) c.code: c,
+  for (final c in errorCatalogueFor(kDistribution)) c.code: c,
 };
 
 ErrorCodeInfo errorCodeInfo(String code) =>

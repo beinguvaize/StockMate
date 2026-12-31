@@ -311,6 +311,77 @@ describe('2B books from tax saved on the line (20261201)', () => {
   });
 });
 
+describe('GSTR-2B match: no bill is lost on the way', () => {
+  const G = '32AAAAA0000A1Z5';
+  const sup = [{ id: 'sK', name: 'Kerala supplier', gstin: G }];
+  const line = (id, bill_no, more) => ({
+    id, supplier_id: 'sK', bill_no, total_amount: 1180, taxable_amount: 1000, tax_rate: 18,
+    cgst_amount: 90, sgst_amount: 90, igst_amount: 0, itc_eligible: true, ...more,
+  });
+  const match = (lines, twoB = []) => reconcile2BInvoices(buildBooksInvoices(lines, sup, '32').arr, twoB);
+
+  it('one bill typed as "inv 7" and "INV 7": both lines count, and it matches', () => {
+    const { rows, summary } = match([line('A', 'inv 7'), line('B', 'INV 7')], [{ gstin: G, inum: 'INV7', taxable: 2000, itc: 360 }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ booksTaxable: 2000, booksItc: 360, diff: 0, status: 'MATCHED' });
+    expect(summary).toMatchObject({ booksItc: 360, atRiskItc: 0 });
+  });
+
+  it('two bills without a number of one supplier: two rows, each with its credit', () => {
+    const { rows, summary } = match([line('A', ''), line('B', null)]);
+    expect(rows.map((r) => [r.inum, r.booksItc, r.status])).toEqual([['—', 180, 'MISSING IN 2B'], ['—', 180, 'MISSING IN 2B']]);
+    expect(summary).toMatchObject({ booksItc: 360, missingIn2B: 2, atRiskItc: 360 });
+  });
+
+  it('a bill without a number is never matched with a 2B invoice that has none', () => {
+    const { rows } = match([line('A', '')], [{ gstin: G, inum: '', taxable: 1000, itc: 180 }]);
+    expect(rows.map((r) => r.status).sort()).toEqual(['MISSING IN 2B', 'MISSING IN BOOKS']);
+  });
+
+  it('two 2B invoices that differ only in leading zeros: neither credit is lost', () => {
+    const { summary } = match([], [{ gstin: G, inum: '007', taxable: 1000, itc: 180 }, { gstin: G, inum: '7', taxable: 500, itc: 90 }]);
+    expect(summary.b2bItc).toBe(270);
+  });
+
+  it('one of its lines has no tax saved: the bill is marked, as it is with one spelling', () => {
+    const none = { taxable_amount: null, tax_rate: null, cgst_amount: null, sgst_amount: null, igst_amount: null };
+    for (const lines of [[line('A', 'inv 7', none), line('B', 'INV 7')], [line('A', 'inv 7'), line('B', 'INV 7', none)], [line('A', 'INV 7'), line('B', 'INV 7', none)]]) {
+      expect(match(lines).rows.map((r) => [r.status, r.booksItc])).toEqual([['RATE NOT RECORDED', 180]]);
+    }
+  });
+
+  const bill = (inum, itc) => ({ gstin: G, inum, taxable: itc / 0.18, itc });
+  const seen = (books, twoB) => reconcile2BInvoices(books, twoB).rows.map((r) => `${r.inum} ${r.booksItc} ${r.b2bItc} ${r.status}`).sort();
+
+  it('two invoices that differ only in zeros: each with its own, so opposite errors do not cancel', () => {
+    expect(seen([bill('7', 150), bill('07', 150)], [bill('7', 100), bill('07', 200)])).toEqual(['07 150 200 MISMATCH', '7 150 100 MISMATCH']);
+    expect(seen([bill('7', 100), bill('07', 200)], [bill('07', 200), bill('7', 100)])).toEqual(['07 200 200 MATCHED', '7 100 100 MATCHED']);
+  });
+
+  it('what has no exact partner is matched by the loose rule, with what is left', () => {
+    expect(seen([bill('7', 100), bill('inv 8', 50), bill('0 07', 200)], [bill('7', 100), bill('07', 200), bill('INV8', 50)]))
+      .toEqual(['0 07 200 200 MATCHED', '7 100 100 MATCHED', 'inv 8 50 50 MATCHED']);
+    expect(seen([bill('7', 100), bill('07', 200), bill('007', 30)], [bill('7', 100), bill('07', 200)]))
+      .toEqual(['007 30 0 MISSING IN 2B', '07 200 200 MATCHED', '7 100 100 MATCHED']);
+  });
+
+  it('the file has one invoice: lines typed in two ways are that one, also when one spelling is exact', () => {
+    expect(seen([bill('inv 7', 180), bill('INV 7', 180)], [bill('INV 7', 360)])).toEqual(['inv 7 360 360 MATCHED']);
+  });
+
+  it('a bill numbered with zeros only matches itself, and not one without a number', () => {
+    expect(seen([bill('0', 100)], [bill('0', 100)])).toEqual(['0 100 100 MATCHED']);
+    expect(seen([bill('000', 100)], [bill('0', 100)])).toEqual(['000 100 100 MATCHED']);
+    expect(seen([bill('', 100)], [bill('0', 100)])).toEqual(['0 0 100 MISSING IN BOOKS', '— 100 0 MISSING IN 2B']);
+  });
+
+  it('the bills handed in are left as they are', () => {
+    const books = buildBooksInvoices([line('A', 'inv 7'), line('B', 'INV 7')], sup, '32').arr;
+    const before = structuredClone(books); reconcile2BInvoices(books, []);
+    expect(books).toEqual(before);
+  });
+});
+
 // The server's get_gstr3b_setoff answer for the fixture above (Sec 49 / Rule 88A):
 // CGST credit 90 pays CGST 47.26, the spare 42.74 goes to IGST; SGST credit 90
 // pays SGST 47.25, the spare 42.75 goes to IGST. IGST cash 420 - 85.49 = 334.51.
@@ -408,6 +479,25 @@ describe('ITC ledger: Utilised is the credit used out of each head (server itc_u
     expect(byHead(rows, 'closing')).toEqual({ igst: 0, cgst: 0, sgst: 0, cess: 0 });
     // Keyed by tax paid (the old way) CGST would close at 10 - 100 = -90.
     expect(rows.every((r) => r.closing >= 0)).toBe(true);
+  });
+
+  it('more credit reversed than claimed: the excess is owed as tax, the closing is the server\'s 0, not below 0', () => {
+    // CGST credit claimed 100, returned 120, CGST tax 50. gst_setoff: owed 50 + 20 = 70, all cash, 0 carried.
+    const g = {
+      section4: [{ integratedTax: 0, centralTax: 100, stateTax: 0, cess: 0 }, { integratedTax: 0, centralTax: 120, stateTax: 0, cess: 0 }],
+      setoff: setoffFromServer({
+        liability: { igst: 0, cgst: 70, sgst: 0, cess: 0 },
+        paid_via_itc: { igst: 0, cgst: 0, sgst: 0, cess: 0 },
+        itc_used: { igst: 0, cgst: 0, sgst: 0, cess: 0 },
+        cash: { igst: 0, cgst: 70, sgst: 0, cess: 0 }, cash_total: 70,
+        leftover: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, leftover_total: 0,
+        reversal_owed: { igst: 0, cgst: 20, sgst: 0, cess: 0 },
+      }),
+    };
+    const rows = buildItcLedger(g);
+    expect(byHead(rows, 'closing')).toEqual(g.setoff.itcClosing);
+    expect(byHead(rows, 'owed')).toEqual({ igst: 0, cgst: 20, sgst: 0, cess: 0 });
+    for (const r of rows) expect(r.opening + r.availed - r.reversed + r.owed - r.utilised).toBe(r.closing);
   });
 
   it('before the server set-off loads (or when it failed): Utilised and Closing are null, no local figure', () => {

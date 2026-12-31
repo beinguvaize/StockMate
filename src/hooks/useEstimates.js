@@ -5,7 +5,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { supabase, restInsert, restRpc } from '../lib/supabase';
 import { invoiceOnlySaveResult } from '../lib/invoiceOnly';
 import { normalizeNumericRows } from '../lib/numeric';
-import { generateRef } from '../lib/utils';
+import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { isElectron, queueFirst, upsertCachedRow, readCacheThenRevalidate } from '../lib/offline/hookAdapter';
 import { withStatus } from '../lib/serverReach';
 
@@ -48,7 +48,7 @@ export function useEstimates(tenantId) {
       id, tenant_id: tenantId,
       doc_type: est.doc_type || 'QUOTATION',
       estimate_number: est.estimate_number || nextNumber(),
-      estimate_date: est.estimate_date || new Date().toISOString().slice(0, 10),
+      estimate_date: est.estimate_date || todayISOInAppTZ(),
       valid_until: est.valid_until || null,
       client_id: est.client_id || null,
       client_name: est.client_name || null,

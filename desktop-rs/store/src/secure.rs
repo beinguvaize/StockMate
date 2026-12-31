@@ -165,6 +165,20 @@ fn store_key(src: &KeySource, db: &Path, key: &str) -> Result<(), String> {
     }
 }
 
+/// For [`crate::removal`]: after the data themselves are gone.
+pub(crate) fn forget_key(src: &KeySource, db: &Path) -> Result<(), String> {
+    match src {
+        KeySource::OsStore => match os_entry(db)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("the credential store failed: {e}")),
+        },
+        KeySource::TestFile(p) => match std::fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// 32 random bytes as 64 hex digits (SQLCipher raw key: no slow passphrase stretching).
 fn new_key() -> Result<String, String> {
     let mut b = [0u8; 32];
@@ -585,7 +599,7 @@ fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
     let Ok(all) = std::fs::read_dir(temp) else { return };
     for name in all.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)) {
         if let Err(why) = crate::folder::remove_ours(temp, &name, UNDO_MARKER, &UNDO_FILES, &old, &|| {}) {
-            eprintln!("bookledger till: could not remove {}: {why}", temp.join(name).display());
+            log::warn!("could not remove {}: {why}", temp.join(name).display());
         }
     }
 }
@@ -1280,12 +1294,47 @@ mod tests {
             let mut s = open_till_store(&dir, &src, 0).expect("child open");
             let mut link = open_till_store(&dir, &src, 0).expect("child open");
             link.let_bills_go_first().unwrap();
+            // what the link did: (update or fold, begun, how long; None = not done yet)
+            type Steps = Vec<(&'static str, std::time::Instant, Option<std::time::Duration>)>;
+            static LINK: std::sync::Mutex<Steps> = std::sync::Mutex::new(Vec::new());
+            fn step(what: &'static str, job: impl FnOnce()) {
+                let t = std::time::Instant::now();
+                LINK.lock().unwrap().push((what, t, None));
+                job();
+                LINK.lock().unwrap().last_mut().unwrap().2 = Some(t.elapsed());
+            }
             std::thread::spawn(move || loop {
-                link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
-                let _ = link.new_generation();
+                step("update", || {
+                    link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
+                });
+                step("fold", || {
+                    let _ = link.new_generation();
+                });
             });
             for n in 0.. {
-                sell(&mut s);
+                // A bill waits 5 s for the link's one write (`turn`). A disk that stands still can take longer
+                // for it: then the cashier is told and tries again, and so does this, once. Any other refusal is
+                // a fault: a second one, one for another reason, or one while the link did several things in turn.
+                for again in [false, true] {
+                    let t = std::time::Instant::now();
+                    let sold = try_to_sell(&mut s);
+                    let waited = t.elapsed();
+                    let mut link = LINK.lock().unwrap();
+                    // how much of the wait the longest single step of the link took
+                    let one = link.iter().map(|l| l.2.map_or(t + waited, |d| (l.1 + d).min(t + waited)).saturating_duration_since(l.1.max(t))).max().unwrap_or_default();
+                    if waited.as_secs() >= 1 || sold.is_err() {
+                        // begun so many ms after the bill (below 0: before it), and for how long
+                        let ms = |at: std::time::Instant| at.duration_since(t).as_millis() as i64 - t.duration_since(at).as_millis() as i64;
+                        let during = link.iter().filter(|l| l.2.is_none_or(|d| l.1 + d > t));
+                        let during: Vec<String> = during.map(|l| format!("{} at {} ms: {}", l.0, ms(l.1), l.2.map_or("not done".into(), |d| format!("{} ms", d.as_millis())))).collect();
+                        eprintln!("{SLOW} {} ms, {}; the link's steps: {}", waited.as_millis(), sold.as_ref().map_or_else(|e| format!("{e:?}"), |_| "saved".into()), during.join(", "));
+                    }
+                    link.retain(|l| l.2.is_none());
+                    drop(link);
+                    let Err(e) = sold else { break };
+                    let locked = matches!(&e, crate::store::StoreError::Db(why) if why.contains("in use for too long") && why.contains("database is locked"));
+                    assert!(!again && locked && one.as_secs() >= 4, "refused after {waited:?} (again: {again}), {one:?} of it for one step of the link: {e:?}");
+                }
                 if n % 5 == 0 {
                     let _ = s.new_generation();
                 }
@@ -1293,11 +1342,17 @@ mod tests {
         }
         // "switch": put the old-mode copy back and open it, over and over
         for _ in 0..100_000 {
-            drop(open_till_store(&dir, &src, 0).expect("child open"));
+            let s = open_till_store(&dir, &src, 0).expect("child open");
+            assert_eq!(s.setting("k").as_deref(), Some("kept"));
+            drop(s);
+            std::io::Write::write_all(&mut std::fs::File::options().create(true).append(true).open(dir.join(OPENS)).unwrap(), b"x").unwrap();
             std::fs::copy(dir.join("old-mode.db"), dir.join("next.db")).unwrap();
             std::fs::rename(dir.join("next.db"), dir.join(DB_FILE)).unwrap();
         }
     }
+
+    /// The "switch" child adds a byte to this file each time it has opened the till.
+    const OPENS: &str = "opens";
 
     fn start_child(dir: &Path, job: &str) -> std::process::Child {
         start_child_in(dir, job, None)
@@ -1313,13 +1368,55 @@ mod tests {
             .env("TILL_KILL_TEST_DIR", dir)
             .env("TILL_KILL_TEST_JOB", job)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            // not beside the till's files (some tests compare the folder), and no pipe: nobody empties it
+            .stderr(std::fs::File::create(said(dir)).unwrap())
             .spawn()
             .unwrap()
     }
 
+    /// Where a child of the kill tests writes why it stopped.
+    fn said(dir: &Path) -> PathBuf {
+        let mut f = dir.as_os_str().to_owned();
+        f.push("-child.txt");
+        f.into()
+    }
+
+    /// Until `ok`, for 30 s since `t0`. A child that has ended by itself is told from one that is slow.
+    #[track_caller]
+    fn until(child: &mut std::process::Child, dir: &Path, t0: std::time::Instant, nap: std::time::Duration, what: &str, mut ok: impl FnMut() -> bool) {
+        while !ok() {
+            let ended = child.try_wait().unwrap();
+            if ended.is_some() && ok() {
+                return; // the last thing it did
+            }
+            if ended.is_some() || t0.elapsed().as_secs() >= 30 {
+                let _ = child.kill();
+                let _ = child.wait();
+                let text = String::from_utf8_lossy(&std::fs::read(said(dir)).unwrap_or_default()).into_owned();
+                let last: Vec<&str> = text.lines().rev().take(12).collect();
+                let how = ended.map_or("it was still running".into(), |e| format!("it had ended by itself, {e}"));
+                panic!("the child never {what} in {} ms; {how}; it said: {}", t0.elapsed().as_millis(), last.into_iter().rev().collect::<Vec<_>>().join(" | "));
+            }
+            std::thread::sleep(nap);
+        }
+    }
+
+    /// So begins what the child says of a bill that waited long.
+    const SLOW: &str = "a bill waited";
+
+    fn kill(mut child: std::process::Child, dir: &Path) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // past the test's capture: a slow disk is seen in every log, also when all went well
+        for l in String::from_utf8_lossy(&std::fs::read(said(dir)).unwrap_or_default()).lines().filter(|l| l.starts_with(SLOW)) {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{l}\n").as_bytes());
+        }
+        let _ = std::fs::remove_file(said(dir));
+    }
+
     #[test]
     fn killed_while_putting_a_torn_file_aside_the_next_start_goes_on() {
+        let _alone = crate::backup::tests::alone();
         // how many files are aside at the kill: 0 = before the first rename, 1 = between
         // the two, 2 = after both, before the new till.db
         for at in 0..=2 {
@@ -1329,12 +1426,8 @@ mod tests {
             let t0 = std::time::Instant::now();
             // names only: the child is renaming these files, so they must not be opened
             let count = || std::fs::read_dir(&d).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".torn-"))).count();
-            while count() < at {
-                assert!(t0.elapsed().as_secs() < 30, "the child never got there");
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            child.kill().unwrap();
-            child.wait().unwrap();
+            until(&mut child, &d, t0, std::time::Duration::from_millis(2), "got there", || count() >= at);
+            kill(child, &d);
             assert_eq!(aside(&d).len(), at, "killed at the wrong place");
             assert_eq!(d.join(DB_FILE).exists(), at < 2);
             assert!(open_till_store(&d, &src, 0).unwrap().product_count() > 200, "killed at {at}");
@@ -1393,6 +1486,7 @@ mod tests {
 
     #[test]
     fn killed_while_it_tries_the_undo_file_only_a_private_copy_stays_and_is_swept_later() {
+        let _alone = crate::backup::tests::alone();
         for _ in 0..5 {
             let (d, src) = old_mode("undo-copy");
             std::fs::write(d.join("till.db-journal"), undo_file(pages(&d), &[page_1(&d)])).unwrap();
@@ -1403,12 +1497,8 @@ mod tests {
             let left = || std::fs::read_dir(&temp).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
             let mut child = start_child_in(&d, "undo-copy", Some(&temp));
             let t0 = std::time::Instant::now();
-            while !left().iter().any(|p| p.join("till.db-journal").exists()) {
-                assert!(t0.elapsed().as_secs() < 30, "the child never got there");
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            child.kill().unwrap();
-            child.wait().unwrap();
+            until(&mut child, &d, t0, std::time::Duration::from_millis(2), "got there", || left().iter().any(|p| p.join("till.db-journal").exists()));
+            kill(child, &d);
             assert_eq!(left().len(), 1);
             #[cfg(unix)]
             {
@@ -1856,27 +1946,42 @@ mod tests {
     /// `TILL_KILLS=400` for a long run.
     #[test]
     fn killed_while_switching_to_wal_mode_the_next_start_works() {
+        let _alone = crate::backup::tests::alone();
         let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(40u64);
         let (d, src) = old_mode("switch-kill");
         std::fs::copy(d.join(DB_FILE), d.join("old-mode.db")).unwrap();
+        let opens = || std::fs::metadata(d.join(OPENS)).map_or(0, |m| m.len());
+        let undo_file = || has_beside(&d.join(DB_FILE), "-journal");
         let mut undo_files = 0;
         for i in 0..kills {
+            let before = opens();
+            let t0 = std::time::Instant::now();
             let mut child = start_child(&d, "switch");
-            std::thread::sleep(std::time::Duration::from_micros(40_000 + (i * 7_919) % 60_000));
-            child.kill().unwrap();
-            child.wait().unwrap();
-            undo_files += has_beside(&d.join(DB_FILE), "-journal") as u32;
+            until(&mut child, &d, t0, std::time::Duration::from_millis(1), "opened the till", || opens() > before);
+            if i % 2 == 0 {
+                std::thread::sleep(std::time::Duration::from_micros((i * 7_919) % 60_000));
+            } else {
+                until(&mut child, &d, t0, std::time::Duration::ZERO, "switched it again", undo_file);
+            }
+            kill(child, &d);
+            undo_files += undo_file() as u64;
             let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("kill {i}: {e:?}"));
             assert_eq!(s.setting("k").as_deref(), Some("kept"), "kill {i}");
             assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new(), "kill {i}");
         }
-        eprintln!("{kills} kills, {undo_files} left an undo file");
+        // past the test's capture: how often it hits is seen in every log
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("switch: {kills} kills, {undo_files} left an undo file, the till opened {} times\n", opens()).as_bytes());
+        assert!(undo_files >= kills / 10, "only {undo_files} of {kills} kills hit a switch");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     // ---- files put in place by hand: an older till.db, or a -wal that is not its own ----
 
     fn sell(s: &mut SqlStore) -> String {
+        try_to_sell(s).unwrap()
+    }
+
+    fn try_to_sell(s: &mut SqlStore) -> Result<String, crate::store::StoreError> {
         use crate::bill::{Bill, Line, TaxMode, MILLI};
         let at = crate::clock::Stamp::civil(2026, 12, 1, 12, 0, 330);
         if s.shift().is_none() {
@@ -1886,7 +1991,7 @@ mod tests {
         let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
         let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         let total = b.totals().total;
-        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).unwrap().number
+        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).map(|b| b.number)
     }
 
     /// The last bill's running number, and nothing wrong in the file.
@@ -1980,6 +2085,7 @@ mod tests {
     /// `TILL_KILLS=400` for a long run.
     #[test]
     fn a_till_db_left_by_an_earlier_kill_is_never_mixed_with_a_newer_wal() {
+        let _alone = crate::backup::tests::alone();
         const BLOB: &str = "CREATE TABLE fat (b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO fat SELECT randomblob(4000) FROM n;";
         let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(24usize);
         // as many of the earlier files, spread over all of them
@@ -1994,10 +2100,7 @@ mod tests {
             let before = size();
             let t0 = std::time::Instant::now();
             let mut child = start_child(&d, if i % 2 == 0 { "fold" } else { "two" });
-            while size() <= before {
-                assert!(t0.elapsed().as_secs() < 30, "the child never sold");
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            until(&mut child, &d, t0, std::time::Duration::from_millis(1), "sold", || size() > before);
             if i % 3 == 0 {
                 std::thread::sleep(std::time::Duration::from_micros((i as u64 * 7_919) % 60_000));
             } else {
@@ -2009,12 +2112,9 @@ mod tests {
                     b
                 };
                 let was = page_1();
-                while page_1() == was {
-                    assert!(t0.elapsed().as_secs() < 30, "the child never folded");
-                }
+                until(&mut child, &d, t0, std::time::Duration::ZERO, "folded", || page_1() != was);
             }
-            child.kill().unwrap();
-            child.wait().unwrap();
+            kill(child, &d);
 
             let read = |f: &str| std::fs::read(d.join(f)).unwrap_or_default();
             let (db, wal, last_bill) = (read(DB_FILE), read("till.db-wal"), read(lastbill::LAST_BILL_FILE));
@@ -2350,6 +2450,7 @@ mod tests {
     /// The sender thread writes at any time. Every new -wal still begins with the counter.
     #[test]
     fn a_new_wal_begins_with_the_counter_whoever_writes() {
+        let _alone = crate::backup::tests::alone();
         let (d, src) = folder("begins", "");
         let key = hex_key(&d);
         // also the first one after a clean close, before anything is folded in
@@ -2548,6 +2649,7 @@ mod tests {
     /// `TILL_KILLS=400` for a long run.
     #[test]
     fn killed_while_selling_and_folding_the_wal_in_the_next_start_works() {
+        let _alone = crate::backup::tests::alone();
         let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(60u64);
         let (d, src) = folder("fold-kill", "");
         let mut last = 0;
@@ -2557,13 +2659,11 @@ mod tests {
             let t0 = std::time::Instant::now();
             let mut child = start_child(&d, "sell");
             // every 4th while it opens, the others once it has sold: a slow PC needs longer to start
-            while i % 4 != 3 && size() <= before {
-                assert!(t0.elapsed().as_secs() < 30, "the child never sold");
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            if i % 4 != 3 {
+                until(&mut child, &d, t0, std::time::Duration::from_millis(1), "sold", || size() > before);
             }
             std::thread::sleep(std::time::Duration::from_micros((i * 7_919) % 60_000));
-            child.kill().unwrap();
-            child.wait().unwrap();
+            kill(child, &d);
             let printed = lastbill::read(&d).unwrap().numbers.values().max().copied().unwrap_or(0);
             let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("kill {i}: {e:?}"));
             let bills = sound(s.conn());
