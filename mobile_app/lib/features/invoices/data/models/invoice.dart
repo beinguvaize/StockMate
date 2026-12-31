@@ -91,8 +91,8 @@ class Invoice {
   });
 
   /// Its bill was voided: nothing is owed on it and no payment is taken.
-  bool get isVoided =>
-      (status ?? '').toUpperCase() == 'CANCELLED' || paymentStatus == 'VOIDED';
+  bool get isVoided => [status, paymentStatus].any((s) =>
+      const ['CANCELLED', 'VOID', 'VOIDED'].contains((s ?? '').toUpperCase()));
 
   /// Amount still owed — matches web's outstandingOf(inv)
   double get outstanding => (grandTotal - paidAmount).clamp(0, double.infinity);
