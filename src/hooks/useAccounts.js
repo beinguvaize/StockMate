@@ -90,6 +90,9 @@ export function useAccounts(tenantId) {
   const [txns, setTxns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // Desktop: the list could not be read and this computer has no copy of it
+  // (fetchWithCache answers [] then). Not "no accounts".
+  const [accountsUnread, setAccountsUnread] = useState(null);
   // The ledger (account_transactions) is read apart from the accounts list,
   // and only from the server (lib/needsInternet). Every balance is a sum over
   // it, so a stale or missing copy gives a confident wrong figure: the screens
@@ -100,6 +103,10 @@ export function useAccounts(tenantId) {
   // Promise.all, so a failed ledger read emptied the accounts too).
   const [ledgerError, setLedgerError] = useState(null);
   const [ledgerLoading, setLedgerLoading] = useState(true);
+
+  // The shop whose accounts and ledger have both been asked for once. Until
+  // then a sum over them is not a balance.
+  const [readFor, setReadFor] = useState(null);
 
   // finally, not a trailing call: a rejected fetch used to leave `loading`
   // true forever, which is why the desktop app sat on "Loading accounts…"
@@ -117,6 +124,7 @@ export function useAccounts(tenantId) {
         // Cached rows are whole-table, so re-apply what the query would have done.
         setAccounts((accRes.data || []).filter(a => a.tenant_id === tenantId && !a.deleted_at));
         setError(null);
+        setAccountsUnread(accRes.error && !(accRes.data || []).length ? accRes.error : null);
       }, (e) => {
         console.error('accounts fetch failed:', e);
         setError(e);
@@ -141,6 +149,7 @@ export function useAccounts(tenantId) {
     } finally {
       setLoading(false);
       setLedgerLoading(false);
+      setReadFor(tenantId);
     }
   }, [tenantId]);
 
@@ -335,5 +344,5 @@ export function useAccounts(tenantId) {
 
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
   usePageRead(fetchAll, { loading: loading || ledgerLoading, error: error || ledgerError, enabled: !!tenantId });
-  return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
+  return { accounts, txns, balances, loading, error, accountsUnread, unsettled: readFor !== tenantId, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
 }
