@@ -23,6 +23,7 @@ import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/dashboard/presentation/widgets/dash_canvas.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart' show BlRoundButton;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
@@ -414,6 +415,21 @@ void main() {
         }
       });
     }
+
+    testUi('a cancelled invoice can be printed, not shared', (tester) async {
+      for (final (s, there) in [('ISSUED', findsOneWidget), ('CANCELLED', findsNothing)]) {
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: Invoice.fromJson({
+              'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': 0, 'payment_status': 'UNPAID',
+              'status': s, 'invoice_date': '2026-12-20',
+              'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+            })), base(owner));
+        Finder button(String label) => find.byWidgetPredicate((w) => w is BlRoundButton && w.label == label);
+        expect(button('Share invoice'), there, reason: s);
+        expect(find.text('Share receipt'), there, reason: s);
+        expect(button('Print invoice'), findsOneWidget, reason: s);
+        expect(find.text('Counter receipt'), findsOneWidget, reason: s);
+      }
+    });
 
     testUi('a bill that is not waiting looks exactly as before', (tester) async {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
