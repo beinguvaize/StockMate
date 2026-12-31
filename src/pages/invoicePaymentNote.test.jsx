@@ -49,7 +49,7 @@ const inv = (n, c) => ({ id: `INV-${n}`, tenant_id: 't1', invoice_number: `INV-$
 /** The server: an id is taken once. */
 const book = (fn, p) => {
   const id = p.p_id || p.p_op_id; const bill = p.p_sale_id || p.p_bills?.[0];
-  if (S.taken.has(id)) return fn === 'settle_client_payment' ? { duplicate: true, payment_row_amount: S.taken.get(id) } : { duplicate: true, paid_amount: S.rows.sales.find((x) => x.id === bill).paidAmount };
+  if (S.taken.has(id)) return fn === 'settle_client_payment' ? { duplicate: true, payment_row_amount: S.taken.get(id) } : { duplicate: true, sale_id: bill, paid_amount: S.rows.sales.find((x) => x.id === bill).paidAmount };
   S.taken.set(id, p.p_amount);
   if (p.p_client_id) { S.rows.client_payments.push({ id, tenant_id: 't1', client_id: p.p_client_id, amount: p.p_amount, date: '2026-12-26', created_at: '2026-12-26T10:00:00Z', payment_method: p.p_method, notes: null, deleted_at: null }); S.rows.clients.find((c) => c.id === p.p_client_id).outstanding_balance -= p.p_amount; }
   if (bill) { S.rows.sales.find((s) => s.id === bill).paidAmount += p.p_amount; const i = S.rows.invoices.find((x) => x.sale_id === bill); i.paid_amount += p.p_amount; i.payment_status = i.paid_amount >= i.grand_total ? 'PAID' : 'PARTIAL'; }

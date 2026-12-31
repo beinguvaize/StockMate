@@ -230,6 +230,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final isInv = invoice.id.startsWith('INV-');
     final isSale = invoice.id.startsWith('SAL-');
     final isPaid = invoice.paymentStatus == 'PAID';
+    // Nothing is owed on a voided bill, so no payment is offered.
+    final canPay = !isPaid && !invoice.isVoided;
     final isPartial = invoice.paymentStatus == 'PARTIAL';
     final items = _parseItems(invoice);
     final total = invoice.grandTotal;
@@ -238,7 +240,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final linked = invoice.linkedInvoiceIdFromSale;
     final hasLinked = linked != null && linked.isNotEmpty;
 
-    final (String badge, Color badgeFg, Color badgeBg) = isPaid
+    final (String badge, Color badgeFg, Color badgeBg) = invoice.isVoided
+        ? ('Voided', Bl.redDeep, const Color(0xFFFDE2E2))
+        : isPaid
         ? ('Paid', const Color(0xFF17663A), const Color(0xFFE3F5EA))
         : isPartial
             ? ('Partial', const Color(0xFF8A5A00), const Color(0xFFFFF1C9))
@@ -427,13 +431,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             children: [
                               Expanded(
                                 child: Text(
-                                    'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
+                                    invoice.isVoided
+                                        ? 'Paid ₹${_fmtAmount(paid)}'
+                                        : 'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: Bl.inter(12, w: FontWeight.w500)),
                               ),
                               Text(
-                                  invoice.dueDate != null && !isPaid
+                                  invoice.dueDate != null && canPay
                                       ? 'Due ${_fmtDate(invoice.dueDate)}'
                                       : _fmtDate(invoice.invoiceDate),
                                   style: Bl.inter(12, w: FontWeight.w500)),
@@ -644,7 +650,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
               )
-            else if (canReturn || !isPaid)
+            else if (canReturn || canPay)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child: Column(
@@ -675,8 +681,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                       ),
                                     )),
                           ),
-                        if (canReturn && !isPaid) const SizedBox(width: 8),
-                        if (!isPaid)
+                        if (canReturn && canPay) const SizedBox(width: 8),
+                        if (canPay)
                           Expanded(
                             child: BlButton('Record payment',
                                 onTap: () => _onRecordPayment(context, ref)),

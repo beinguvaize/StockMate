@@ -20,6 +20,7 @@ import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide;
+import 'package:mobile_app/core/sync/sync_modes.dart' show SendBillsMode;
 import 'package:mobile_app/core/widgets/upi_qr_sheet.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
@@ -35,6 +36,82 @@ const items = [
   {'id': 'P1', 'tenant_id': 'T1', 'name': 'Soap', 'sku': 'S-1', 'sellingPrice': 99.99, 'stock': 100, 'taxRate': 18},
   {'id': 'P2', 'tenant_id': 'T1', 'name': 'Rice', 'sku': 'R-1', 'sellingPrice': 33.35, 'stock': 100, 'taxRate': 5},
 ];
+
+/// Saves the sale, but the answer is lost and the line stays down.
+class LostAnswer extends FakeSyncTransport {
+  LostAnswer() : super(online: true);
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) async {
+    if (name != 'process_sale' || recorded.isNotEmpty) return super.rpc(name, params);
+    commitThenTimeout.add('${params['p_id']}');
+    try {
+      return await super.rpc(name, params);
+    } finally {
+      goOffline();
+    }
+  }
+}
+
+/// A server that takes the sale and then loses or refuses one later step.
+class OddServer extends FakeSyncTransport {
+  OddServer() : super(online: true);
+  bool loseVoid = false, refuseVoid = false, refuseUpdate = false;
+
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) {
+    if (name == 'void_sale' && loseVoid) throw TimeoutException('no answer');
+    if (name == 'void_sale' && refuseVoid) throw const PostgrestException(message: 'Access denied', code: 'P0001');
+    return super.rpc(name, params);
+  }
+
+  @override
+  Future<void> update(String table, String id, Map<String, dynamic> fields) {
+    if (refuseUpdate) throw const PostgrestException(message: 'Access denied', code: '42501');
+    return super.update(table, id, fields);
+  }
+}
+
+/// Answers each try of the sale as told: 'lost' saves it and loses the answer,
+/// 'open' loses the answer while the server is still at it ([commit] saves it
+/// later), 'refused' is the clash with a try that is still open. After the last
+/// one, saved. void_sale and the amount know only a bill that is saved.
+class ScriptedServer extends FakeSyncTransport {
+  ScriptedServer(this.tries) : super(online: true);
+  final List<String> tries;
+  bool dropAfterFirst = false; // the line goes down with the first answer
+  Map<String, dynamic>? _open;
+  void commit() => recorded['${_open!['p_id']}'] = _open!;
+
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) async {
+    if (!online) return super.rpc(name, params);
+    final id = '${params['p_id']}';
+    if (name == 'void_sale' && !recorded.containsKey(id)) {
+      calls.add('void_sale:$id');
+      throw PostgrestException(message: 'Sale $id not found', code: 'P0001');
+    }
+    if (name != 'process_sale' || tries.isEmpty) return super.rpc(name, params);
+    switch (tries.removeAt(0)) {
+      case 'lost':
+        commitThenTimeout.add(id);
+        try {
+          return await super.rpc(name, params);
+        } finally {
+          if (dropAfterFirst) goOffline();
+        }
+      case 'open':
+        calls.add('process_sale:$id');
+        _open = Map.of(params);
+        throw TimeoutException('no answer');
+      default:
+        calls.add('process_sale:$id');
+        throw const PostgrestException(
+            message: 'duplicate key value violates unique constraint "orders_pkey"', code: '23505');
+    }
+  }
+}
+
+const notSent = 'Not sent. Check Sales when you are online: if this bill is there, cancel it.';
 
 void main() {
   setUpAll(() async {
@@ -66,7 +143,7 @@ void main() {
   /// Rings Soap and Rice, 33.34 off, EXCLUSIVE: a bill of 114.7487, shown and
   /// saved by the server as 114.75. [free] takes everything off instead.
   Future<(AppDatabase, FakeSyncTransport, SyncService, Future<void> Function())> ring(
-      WidgetTester t, {required bool online, required String typed, bool free = false, String? upiId = 'shop@upi'}) async {
+      WidgetTester t, {required bool online, required String typed, bool free = false, String? upiId = 'shop@upi', FakeSyncTransport? net}) async {
     SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
@@ -75,7 +152,7 @@ void main() {
     for (final p in items) {
       await db.into(db.products).insert(productFromServer(p));
     }
-    final net = FakeSyncTransport(online: online);
+    net ??= FakeSyncTransport(online: online);
     final svc = SyncService(db, transport: net, autoStart: false);
     final c = ProviderContainer(overrides: [
       tenantContextProvider.overrideWith((ref) async => const TenantContext(
@@ -206,15 +283,268 @@ void main() {
       await t.tap(find.text('Mark failed'));
       await beat(t, 20);
       if (online) {
-        expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'void_sale']);
-        expect(net.saleFields, isEmpty);
+        // The server put the 40 in the cash book with the sale and void_sale
+        // leaves it there, so it is taken back first.
+        expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'update', 'void_sale']);
+        expect(net.saleFields.values.single, {'paymentStatus': 'PENDING', 'paidAmount': 0});
       } else {
         expect(await owed(db), isEmpty);
         expect(net.calls, isEmpty);
       }
+      expect(find.text('Bill cancelled'), online ? findsOneWidget : findsNothing);
+      expect(find.text(notSent), online ? findsNothing : findsOneWidget);
+      expect(find.text('Sale recorded!'), findsNothing);
       await close();
     });
   }
+
+  testWidgets('Mark failed, more than the bill typed: taken back too', (t) async {
+    final (_, net, _, close) = await ring(t, online: true, typed: '500');
+    await pickUpi(t);
+    await slide(t);
+    await t.tap(find.text('Mark failed'));
+    await beat(t, 20);
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'update', 'void_sale']);
+    expect(net.saleFields.values.single, {'paymentStatus': 'PENDING', 'paidAmount': 0});
+    await close();
+  });
+
+  testWidgets('Mark failed, blank: nothing was put in, only the void', (t) async {
+    final (_, net, _, close) = await ring(t, online: true, typed: '');
+    await pickUpi(t);
+    await slide(t);
+    await t.tap(find.text('Mark failed'));
+    await beat(t, 20);
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'void_sale']);
+    await close();
+  });
+
+  testWidgets('internet lost before Mark failed: both wait, in order, and go once', (t) async {
+    final (db, net, svc, close) = await ring(t, online: true, typed: '40');
+    await pickUpi(t);
+    await slide(t);
+    net.goOffline();
+    await t.tap(find.text('Mark failed'));
+    await beat(t, 20);
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale']);
+    expect((await owed(db)).map((m) => m.rpcName ?? m.action), ['update', 'void_sale']);
+    expect(find.text('Bill not cancelled yet'), findsOneWidget);
+    net.goOnline();
+    await svc.sync(force: true);
+    await svc.sync(force: true);
+    await beat(t);
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'update', 'void_sale']);
+    expect(await owed(db), isEmpty);
+    await close();
+  });
+
+  // The server answers the sale, then something goes wrong with the cancelling.
+  for (final (what, spoil, sent, left, said) in <(String, void Function(OddServer), List<String>, List<String>, String)>[
+    ('the second step is lost: it waits, and is sent', (n) => n.loseVoid = true, ['process_sale', 'update'], ['void_sale PENDING'], 'Bill not cancelled yet'),
+    ('the second step is refused: kept for Retry, and said', (n) => n.refuseVoid = true, ['process_sale', 'update'], ['void_sale FAILED'], 'Bill not cancelled'),
+    ('the first step is refused: the cash book is named', (n) => n.refuseUpdate = true, ['process_sale', 'void_sale'], ['update FAILED'], 'Bill cancelled, check the cash book'),
+  ]) {
+    testWidgets('Mark failed, $what', (t) async {
+      final net = OddServer();
+      final (db, _, svc, close) = await ring(t, online: true, typed: '40', net: net);
+      await pickUpi(t);
+      await slide(t);
+      spoil(net);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(net.calls.map((c) => c.split(':').first), sent);
+      final kept = await (db.select(db.syncMutations)..where((m) => m.status.isIn(['PENDING', 'FAILED']))).get();
+      expect(kept.map((m) => '${m.rpcName ?? m.action} ${m.status}'), left);
+      expect(find.text(said), findsOneWidget);
+      expect(find.text('Sale recorded!'), findsNothing);
+      net.loseVoid = net.refuseVoid = net.refuseUpdate = false;
+      await svc.retryFailed();
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.calls.map((c) => c.split(':').first).toSet(), {'process_sale', 'update', 'void_sale'});
+      expect(net.calls.length, 3);
+      await close();
+    });
+  }
+
+  for (final typed in ['40', '']) {
+    for (final killed in [false, true]) {
+      testWidgets('"$typed" typed, the sale is saved but its answer lost, line down, Mark failed'
+          '${killed ? ', app closed' : ''}: cancelled when the line is back', (t) async {
+        final (db, net, svc, close) = await ring(t, online: true, typed: typed, net: LostAnswer());
+        await pickUpi(t);
+        await slide(t);
+        expect(net.recorded.length, 1);
+        await t.tap(find.text('Mark failed'));
+        await beat(t, 20);
+        expect(find.text('Bill not cancelled yet'), findsOneWidget);
+        expect((await owed(db)).map((m) => m.rpcName ?? m.action),
+            ['process_sale', if (typed.isNotEmpty) 'update', 'void_sale']);
+        var now = svc;
+        if (killed) {
+          svc.dispose();
+          now = SyncService(db, transport: net, autoStart: false);
+        }
+        net.goOnline();
+        await now.sync(force: true);
+        await now.sync(force: true);
+        await beat(t);
+        expect(net.calls.map((c) => c.split(':').first),
+            ['process_sale', 'process_sale', if (typed.isNotEmpty) 'update', 'void_sale']);
+        expect(net.recorded.length, 1);
+        expect(await owed(db), isEmpty);
+        if (killed) now.dispose();
+        await close();
+      });
+    }
+
+    testWidgets('"$typed" typed, no line from the start, Mark failed: nothing is ever sent', (t) async {
+      final (db, net, svc, close) = await ring(t, online: false, typed: typed);
+      await pickUpi(t);
+      await slide(t);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(find.text(notSent), findsOneWidget);
+      expect(find.text('Bill cancelled'), findsNothing);
+      net.goOnline();
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.calls, isEmpty);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+
+    testWidgets('"$typed" typed, no line, then a resend whose answer is lost, Mark failed: cancelled later', (t) async {
+      final net = LostAnswer()..online = false;
+      final (db, _, svc, close) = await ring(t, online: true, typed: typed, net: net);
+      await pickUpi(t);
+      await slide(t);
+      net.goOnline();
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.recorded.length, 1);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(find.text('Bill not cancelled yet'), findsOneWidget);
+      net.goOnline();
+      await svc.sync(force: true);
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.calls.last, startsWith('void_sale'));
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+  }
+
+  // Refused after a try whose answer was lost: the bill may be on the server.
+  for (final typed in ['40', '']) {
+    final off = [if (typed.isNotEmpty) 'update', 'void_sale'];
+    // when the resend is refused, relative to the QR and to "Mark failed"
+    for (final when in ['before the QR', 'at the QR', 'at Mark failed', 'batch mode', 'no line at first']) {
+      testWidgets('"$typed" typed, saved with its answer lost, resend refused ($when): the server is asked', (t) async {
+        final net = ScriptedServer(['lost', 'refused']);
+        final (db, _, svc, close) = await ring(t, online: true, typed: typed, net: net);
+        if (when == 'batch mode') svc.sendBillsMode = SendBillsMode.hour;
+        if (when == 'no line at first') net.goOffline();
+        await pickUpi(t);
+        if (when == 'at the QR' || when == 'at Mark failed') {
+          // The line goes with the answer, so the resend waits.
+          net.dropAfterFirst = true;
+        }
+        await slide(t);
+        net.dropAfterFirst = false;
+        if (when != 'before the QR') net.goOnline();
+        if (when == 'batch mode') {
+          await svc.flushWaitingBills();
+          await svc.flushWaitingBills();
+        } else if (when == 'at the QR' || when == 'no line at first') {
+          await svc.sync(force: true);
+          await svc.sync(force: true);
+        }
+        await beat(t);
+        expect(net.calls.length, when == 'at Mark failed' ? 1 : 2);
+        await t.tap(find.text('Mark failed'));
+        await beat(t, 20);
+        expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'process_sale', ...off]);
+        if (typed.isNotEmpty) expect(net.saleFields.values.single, {'paymentStatus': 'PENDING', 'paidAmount': 0});
+        expect(find.text('Bill cancelled'), findsOneWidget);
+        expect(await owed(db), isEmpty);
+        await svc.retryFailed();
+        expect(net.calls.length, 2 + off.length, reason: 'nothing goes again');
+        await close();
+      });
+    }
+
+    testWidgets('"$typed" typed, refused while the first try is still open, saved after we asked: never "cancelled"', (t) async {
+      final net = ScriptedServer(['open', 'refused']);
+      final (db, _, svc, close) = await ring(t, online: true, typed: typed, net: net);
+      await pickUpi(t);
+      await slide(t);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      net.commit();
+      expect(find.text('Bill cancelled'), findsNothing);
+      expect(find.textContaining(notSent), findsOneWidget);
+      expect(find.textContaining('orders_pkey'), findsOneWidget, reason: 'the refusal keeps its reason');
+      expect(find.text('Sale recorded!'), findsNothing);
+      // Asked once, and the sale is not sent again.
+      final sent = net.calls.length;
+      expect(net.calls.where((c) => c.startsWith('void_sale')).length, typed.isEmpty ? 1 : 0);
+      await svc.retryFailed();
+      expect(net.calls.length, sent);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+
+    testWidgets('"$typed" typed, refused, then no line at Mark failed: not asked, not called cancelled', (t) async {
+      final net = ScriptedServer(['lost', 'refused']);
+      final (db, _, svc, close) = await ring(t, online: true, typed: typed, net: net);
+      await pickUpi(t);
+      await slide(t);
+      net.goOffline();
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(find.text('Bill cancelled'), findsNothing);
+      expect(find.textContaining(notSent), findsOneWidget);
+      net.goOnline();
+      await svc.sync(force: true);
+      expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'process_sale']);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+  }
+
+  testWidgets('batch mode, never tried, Mark failed: not sent, and nothing goes later', (t) async {
+    final (db, net, svc, close) = await ring(t, online: true, typed: '40');
+    svc.sendBillsMode = SendBillsMode.hour;
+    await pickUpi(t);
+    await slide(t);
+    await t.tap(find.text('Mark failed'));
+    await beat(t, 20);
+    expect(find.text(notSent), findsOneWidget);
+    await svc.flushWaitingBills();
+    expect(net.calls, isEmpty);
+    expect(await owed(db), isEmpty);
+    await close();
+  });
+
+  testWidgets('a waiting bill sent while the QR is open, then Mark failed: taken back', (t) async {
+    final (db, net, svc, close) = await ring(t, online: false, typed: '40');
+    await pickUpi(t);
+    await slide(t);
+    net.goOnline();
+    await svc.sync(force: true);
+    await beat(t);
+    expect(net.recorded.values.single['p_paid_amount'], 40);
+    await t.tap(find.text('Mark failed'));
+    await beat(t, 20);
+    await svc.sync(force: true);
+    await beat(t);
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'update', 'void_sale']);
+    expect(net.saleFields.values.single, {'paymentStatus': 'PENDING', 'paidAmount': 0});
+    expect(await owed(db), isEmpty);
+    await close();
+  });
 
   testWidgets('no UPI ID in the shop: 40 confirmed by hand is 40', (t) async {
     final (_, net, _, close) = await ring(t, online: true, typed: '40', upiId: null);

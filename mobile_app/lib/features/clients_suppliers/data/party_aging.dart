@@ -79,8 +79,7 @@ Map<String, PartyAging> clientAging(List<Sale> sales, DateTime now) {
     final id = s.shopId;
     if (id == null) continue;
     final st = (s.paymentStatus ?? '').toUpperCase();
-    if (st == 'PAID' || st == 'VOIDED' || st == 'FAILED') continue;
-    if ((s.status ?? '').toUpperCase() == 'VOIDED') continue;
+    if (s.isVoided || st == 'PAID' || st == 'FAILED') continue;
     final due = (s.totalAmount ?? 0) - (s.paidAmount ?? 0);
     (accs[id] ??= _Acc()).add(due, _daysSince(s.date, now));
   }

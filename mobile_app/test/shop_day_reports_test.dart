@@ -146,6 +146,18 @@ void main() {
         });
       }
 
+      testWidgets('Money to collect: a cancelled invoice is not in it', (t) async {
+        final row = {'client_id': 'C1', 'client_name': 'A', 'grand_total': 100,
+          'payment_status': 'UNPAID', 'date': _iso(day), 'due_date': back(31)};
+        tables['invoices'] = [
+          {...row, 'id': 'I1', 'invoice_number': 'N1', 'status': 'CANCELLED'},
+          {...row, 'id': 'I2', 'invoice_number': 'N2', 'status': 'ISSUED'},
+        ];
+        await _pump(t, const ArAgingScreen());
+        final docs = t.widget<AgingReportView>(find.byType(AgingReportView)).docs;
+        expect([for (final d in docs) d.docNo], ['N2']);
+      });
+
       for (final (title, screen, rpc) in <(String, Widget, String)>[
         ('GSTR-1', const Gstr1Screen(), 'get_gstr1_outward'),
         ('GSTR-3B', const Gstr3bScreen(), 'get_gstr3b_outward'),

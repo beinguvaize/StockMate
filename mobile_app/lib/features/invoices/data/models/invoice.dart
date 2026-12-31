@@ -90,8 +90,12 @@ class Invoice {
     this.fulfillmentStatus,
   });
 
-  /// Amount still owed — matches web's outstandingOf(inv)
-  double get outstanding => (grandTotal - paidAmount).clamp(0, double.infinity);
+  /// Its bill was voided: nothing is owed on it and no payment is taken.
+  bool get isVoided =>
+      (status ?? '').toUpperCase() == 'CANCELLED' || paymentStatus == 'VOIDED';
+
+  /// Amount still owed — matches web's outstandingOf(inv). Nothing on a voided bill.
+  double get outstanding => isVoided ? 0 : (grandTotal - paidAmount).clamp(0, double.infinity);
 
   /// True when this view-adapter represents a POS sale, not a real GST invoice.
   bool get isSaleSource => id.startsWith('SAL-');
@@ -139,7 +143,7 @@ class Invoice {
       discount:      s.discount ?? 0.0,
       gstAfterDiscount: s.gstAfterDiscount,
       amountReceived: s.amountReceived,
-      paymentStatus: s.paymentStatus?.toUpperCase() ?? 'UNPAID',
+      paymentStatus: s.isVoided ? 'VOIDED' : s.paymentStatus?.toUpperCase() ?? 'UNPAID',
       taxableAmount: taxable,
       igstAmount:    taxAmt > 0 ? taxAmt : null,
       paymentMethod: s.paymentMethod,

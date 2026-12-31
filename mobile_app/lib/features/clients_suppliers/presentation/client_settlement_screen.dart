@@ -11,6 +11,7 @@ import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
+import 'package:mobile_app/features/clients_suppliers/data/statement_live.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -22,6 +23,46 @@ import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
+
+/// Unpaid invoices PLUS part-paid/unpaid cash-type sales that were never
+/// converted to an invoice — those carry a real balance too, so the cashier
+/// must be able to see and settle them here. Synthetic rows get a `SALE:`
+/// id prefix; ticked, they are sent to the server as they are (p_bills
+/// takes an invoice id or 'SALE:' + sale id). A voided bill is not one, nor is
+/// its cancelled invoice.
+List<Invoice> unpaidBillsOf(String clientId, List<Invoice> all, List<Sale> sales) {
+  final invRows = liveInvoices(all, sales)
+      .where((inv) => inv.clientId == clientId && inv.paymentStatus != 'PAID')
+      .toList();
+  final invoicedSaleIds =
+      invRows.map((i) => i.saleId).whereType<String>().toSet();
+
+  final cancelled = {for (final i in all) if (i.isVoided) i.saleId};
+
+  final saleRows = sales.where((s) {
+    if (s.shopId != clientId || !isLiveBill(s)) return false;
+    final method = (s.paymentMethod ?? '').toUpperCase();
+    // A credit bill is here as its invoice, unless that alone was cancelled.
+    if (method == 'CREDIT' && !cancelled.contains(s.id)) return false;
+    final st = (s.paymentStatus ?? s.status ?? '').toUpperCase();
+    if (!['PARTIAL', 'UNPAID', 'PENDING'].contains(st)) return false;
+    return !invoicedSaleIds.contains(s.id);
+  }).map((s) => Invoice(
+        id: 'SALE:${s.id}',
+        invoiceNumber: 'Sale ${s.id.split('-').last}',
+        clientId: s.shopId,
+        clientName: s.displayCustomerName,
+        invoiceDate: s.date,
+        dueDate: s.date,
+        grandTotal: s.totalAmount ?? 0,
+        paidAmount: s.paidAmount ?? 0,
+        paymentStatus: (s.paymentStatus ?? 'UNPAID').toUpperCase(),
+        paymentMethod: s.paymentMethod,
+        items: s.items,
+      ));
+
+  return [...invRows, ...saleRows];
+}
 
 class ClientSettlementScreen extends ConsumerStatefulWidget {
   final Client client;
@@ -114,43 +155,6 @@ class _ClientSettlementScreenState
     } catch (_) {
       return iso;
     }
-  }
-
-  /// Unpaid invoices PLUS part-paid/unpaid cash-type sales that were never
-  /// converted to an invoice — those carry a real balance too, so the cashier
-  /// must be able to see and settle them here. Synthetic rows get a `SALE:`
-  /// id prefix; ticked, they are sent to the server as they are (p_bills
-  /// takes an invoice id or 'SALE:' + sale id).
-  List<Invoice> _unpaidInvoices(List<Invoice> all, List<Sale> sales) {
-    final invRows = all
-        .where((inv) =>
-            inv.clientId == widget.client.id && inv.paymentStatus != 'PAID')
-        .toList();
-    final invoicedSaleIds =
-        invRows.map((i) => i.saleId).whereType<String>().toSet();
-
-    final saleRows = sales.where((s) {
-      if (s.shopId != widget.client.id) return false;
-      final method = (s.paymentMethod ?? '').toUpperCase();
-      if (method == 'CREDIT') return false;
-      final st = (s.paymentStatus ?? s.status ?? '').toUpperCase();
-      if (!['PARTIAL', 'UNPAID', 'PENDING'].contains(st)) return false;
-      return !invoicedSaleIds.contains(s.id);
-    }).map((s) => Invoice(
-          id: 'SALE:${s.id}',
-          invoiceNumber: 'Sale ${s.id.split('-').last}',
-          clientId: s.shopId,
-          clientName: s.displayCustomerName,
-          invoiceDate: s.date,
-          dueDate: s.date,
-          grandTotal: s.totalAmount ?? 0,
-          paidAmount: s.paidAmount ?? 0,
-          paymentStatus: (s.paymentStatus ?? 'UNPAID').toUpperCase(),
-          paymentMethod: s.paymentMethod,
-          items: s.items,
-        ));
-
-    return [...invRows, ...saleRows];
   }
 
   double _selectedTotal(List<Invoice> unpaid) => unpaid
@@ -546,7 +550,7 @@ class _ClientSettlementScreenState
     final waitingForNet = _failure?.result.code == 'NET-01' && !online;
     final salesRead = ref.watch(clientSalesProvider(client.id));
     final sales = salesRead.valueOrNull ?? const <Sale>[];
-    final unpaid = _unpaidInvoices(
+    final unpaid = unpaidBillsOf(client.id,
         ref.watch(invoicesProvider).valueOrNull ?? const <Invoice>[], sales);
     // Same count and age the Clients list shows for this client.
     final aging = clientAging(sales, DateTime.now())[client.id];

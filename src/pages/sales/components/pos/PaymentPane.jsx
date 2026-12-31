@@ -9,6 +9,7 @@ import SerialFields from './SerialFields';
 import UpiQr from './UpiQr';
 import ClientAccount from './ClientAccount';
 import { editBillAccount } from '../../lib/editBillAccount';
+import { upiAmount } from '../../lib/posPayment';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 const ICON = { CASH: Banknote, UPI: Smartphone, BANK: Landmark, CARD: CreditCard, CREDIT: FileText };
@@ -114,7 +115,7 @@ export default function PaymentPane({
             </div>
           )}
 
-          {method === 'UPI' && <UpiQr accounts={accounts} paymentAccountId={paymentAccountId} businessProfile={businessProfile} total={total} />}
+          {method === 'UPI' && <UpiQr accounts={accounts} paymentAccountId={paymentAccountId} businessProfile={businessProfile} total={upiAmount(amount, total)} />}
 
           <label htmlFor="co-amount" className={cn(secHead, 'block mt-[18px] mb-2')}>
             {isCredit ? 'Part payment now' : 'Amount received'}
