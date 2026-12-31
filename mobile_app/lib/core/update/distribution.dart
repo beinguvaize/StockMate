@@ -33,3 +33,10 @@ final Distribution kDistribution = parseDistribution(kDistributionDefine);
 
 /// True only for the GitHub APK: the one build allowed to update itself.
 bool selfUpdateAllowedFor(Distribution d) => d == Distribution.github;
+
+/// Set by tests to try the other build. The app never sets it.
+Distribution? debugDistribution;
+
+/// True in the Google Play build. It may not lead anyone to pay outside Play,
+/// and it records no location.
+bool get isPlayBuild => (debugDistribution ?? kDistribution) == Distribution.play;

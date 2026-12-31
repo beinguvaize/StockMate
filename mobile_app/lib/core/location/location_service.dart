@@ -1,5 +1,6 @@
 import 'package:geolocator/geolocator.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 /// Last-known-location capture. Best-effort: records the device's GPS
 /// position to `vehicle_locations` when a delivery event happens
@@ -10,6 +11,8 @@ Future<void> recordVehicleLocation({
   required String vehicleId,
   String? driverId,
 }) async {
+  // The Play build has no location permission and never asks for one.
+  if (isPlayBuild) return;
   try {
     // Location services on?
     if (!await Geolocator.isLocationServiceEnabled()) return;

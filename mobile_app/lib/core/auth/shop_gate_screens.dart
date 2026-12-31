@@ -10,6 +10,9 @@
 //   TrialLapsedScreen   the old trial screen on the same frame; its upgrade
 //                       goes to WhatsApp support (it named an address that
 //                       is not the product's support contact).
+//
+// The Google Play build (isPlayBuild) says the plan or trial ended and offers
+// only Try again and Sign out: Play allows no way to pay outside it.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +26,7 @@ import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/support/support_contact.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show signOutWithBillCheck;
 import 'package:mobile_app/core/widgets/logo_mark.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 const _syncIcon =
     '<path d="M20 11a8 8 0 00-14.9-3M4 4v4h4M4 13a8 8 0 0014.9 3M20 20v-4h-4"/>';
@@ -151,6 +155,17 @@ class ShopStatusFrame extends StatelessWidget {
 
 String _bills(int n) => n == 1 ? '1 bill' : '$n bills';
 
+Widget _ownerSignOut(VoidCallback onTap) => BlTap(
+      label: 'Sign out',
+      onTap: onTap,
+      child: Padding(
+        key: const Key('gate-sign-out-link'),
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Text('Signed in as owner · Sign out',
+            style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.mute)),
+      ),
+    );
+
 /// What a failed Try again says: the code's title and advice (a read, so
 /// nothing was saved either way).
 String _tryAgainFailed(Object e) {
@@ -162,6 +177,9 @@ mixin _TryAgain<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   bool busy = false;
   String? failed;
 
+  /// What Try again reads. Throws the real reason when it cannot.
+  Future<void> recheck() => ref.read(offlineLimitProvider.notifier).checkNow();
+
   Future<void> tryAgain() async {
     if (busy) return;
     setState(() {
@@ -169,7 +187,7 @@ mixin _TryAgain<T extends ConsumerStatefulWidget> on ConsumerState<T> {
       failed = null;
     });
     try {
-      await ref.read(offlineLimitProvider.notifier).checkNow();
+      await recheck();
     } catch (e) {
       debugPrint('[offline] Try again failed: $e');
       if (mounted) setState(() => failed = _tryAgainFailed(e));
@@ -312,14 +330,20 @@ class _ShopStatusScreenState extends ConsumerState<ShopStatusScreen>
         ),
     };
 
-    final staffBody = 'Billing is off for now. Ask the owner of '
-        '${shop.isEmpty ? 'this shop' : shop} to sort out the subscription.'
+    final play = isPlayBuild;
+    final playBody = switch (status) {
+      'EXPIRED' => 'Billing is off for now. Everything you saved is still here.',
+      'CANCELLED' => 'Billing and reports are off. Everything you saved is still here.',
+      _ => 'Billing and reports are off for now. Everything you saved is still here.',
+    };
+    final ownerName = shop.isEmpty ? 'this shop' : shop;
+    final staffBody = '${play ? 'Billing is off for now. Ask the owner of $ownerName.' : 'Billing is off for now. Ask the owner of $ownerName to sort out the subscription.'}'
         '${kept > 0 ? ' Your ${_bills(kept)} ${kept == 1 ? 'is' : 'are'} kept on this phone.' : ''}';
 
     Future<void> signOut() => signOutWithBillCheck(context, ref);
     final tryAgainButton = BlButton('Try again',
         key: const Key('gate-try-again'),
-        kind: BlButtonKind.soft,
+        kind: play && owner ? BlButtonKind.primary : BlButtonKind.soft,
         height: 52,
         loading: busy,
         onTap: tryAgain);
@@ -337,20 +361,11 @@ class _ShopStatusScreenState extends ConsumerState<ShopStatusScreen>
           leading: const BlIcon(_chatIcon, size: 17, color: Bl.white),
           onTap: () => openSupportWhatsApp(context,
               'Hi $kSupportName, $shop shows "$title" on bookledger. Please help.'));
-      if (status == 'CANCELLED') {
+      if (status == 'CANCELLED' && !play) {
         actions = [?failedLine(), waButton, signOutButton];
       } else {
-        actions = [?failedLine(), waButton, tryAgainButton];
-        footer = BlTap(
-          label: 'Sign out',
-          onTap: signOut,
-          child: Padding(
-            key: const Key('gate-sign-out-link'),
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Text('Signed in as owner · Sign out',
-                style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.mute)),
-          ),
-        );
+        actions = [?failedLine(), if (!play) waButton, tryAgainButton];
+        footer = _ownerSignOut(signOut);
       }
     }
 
@@ -361,7 +376,7 @@ class _ShopStatusScreenState extends ConsumerState<ShopStatusScreen>
       iconBg: owner ? bg : Bl.grey,
       iconFg: owner ? fg : const Color(0xFF55595F),
       title: owner ? title : 'Your shop is on hold',
-      body: owner ? body : staffBody,
+      body: owner ? (play ? playBody : body) : staffBody,
       kept: owner && kept > 0
           ? (
               '${_bills(kept)} kept on this phone',
@@ -376,38 +391,70 @@ class _ShopStatusScreenState extends ConsumerState<ShopStatusScreen>
 }
 
 /// The trial-lapsed screen, on the same frame. Its upgrade goes to the
-/// product's WhatsApp support.
-class TrialLapsedScreen extends ConsumerWidget {
+/// product's WhatsApp support; the Play build has Try again instead.
+class TrialLapsedScreen extends ConsumerStatefulWidget {
   const TrialLapsedScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final shop = ref.watch(tenantContextProvider).valueOrNull?.tenant.name ?? '';
+  ConsumerState<TrialLapsedScreen> createState() => _TrialLapsedScreenState();
+}
+
+class _TrialLapsedScreenState extends ConsumerState<TrialLapsedScreen>
+    with _TryAgain<TrialLapsedScreen> {
+  // The offline check does not decide this screen: the shop's context does.
+  @override
+  Future<void> recheck() async {
+    final id = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (id == null) return;
+    final row = await ref.read(shopStatusFetcherProvider)(id);
+    if (row == null) throw StateError('The shop could not be read. Try again in a moment.');
+    ref.invalidate(tenantContextProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final shop = ctx?.tenant.name ?? '';
+    final play = isPlayBuild;
+    void signOut() => signOutWithBillCheck(context, ref);
     return ShopStatusFrame(
       key: const Key('trial-lapsed'),
       shopName: shop,
       icon: _clockIcon,
       iconBg: const Color(0xFFFDEFD9),
       iconFg: Bl.amberDeep,
-      title: 'Trial expired',
-      body: 'Your free trial has ended. Please upgrade your plan to continue using bookledger.',
-      actions: [
-        BlButton('Upgrade on WhatsApp',
-            key: const Key('gate-whatsapp'),
-            height: 52,
-            leading: const BlIcon(_chatIcon, size: 17, color: Bl.white),
-            onTap: () => openSupportWhatsApp(
-                context, 'Hi $kSupportName, I would like to upgrade $shop on bookledger.')),
-      ],
-      footer: BlTap(
-        label: 'Sign out',
-        onTap: () => signOutWithBillCheck(context, ref),
-        child: Padding(
-          key: const Key('gate-sign-out-link'),
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Text('Sign out', style: Bl.inter(13, w: FontWeight.w500, c: Bl.mute)),
-        ),
-      ),
+      title: play ? 'Your free trial has ended' : 'Trial expired',
+      body: play
+          ? 'Billing is off for now. Everything you saved is still here.'
+          : 'Your free trial has ended. Please upgrade your plan to continue using bookledger.',
+      actions: play
+          ? [
+              ?failedLine(),
+              BlButton('Try again',
+                  key: const Key('gate-try-again'),
+                  height: 52,
+                  loading: busy,
+                  onTap: tryAgain),
+            ]
+          : [
+              BlButton('Upgrade on WhatsApp',
+                  key: const Key('gate-whatsapp'),
+                  height: 52,
+                  leading: const BlIcon(_chatIcon, size: 17, color: Bl.white),
+                  onTap: () => openSupportWhatsApp(
+                      context, 'Hi $kSupportName, I would like to upgrade $shop on bookledger.')),
+            ],
+      footer: play && (ctx?.isOwner ?? false)
+          ? _ownerSignOut(signOut)
+          : BlTap(
+              label: 'Sign out',
+              onTap: signOut,
+              child: Padding(
+                key: const Key('gate-sign-out-link'),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text('Sign out', style: Bl.inter(13, w: FontWeight.w500, c: Bl.mute)),
+              ),
+            ),
     );
   }
 }

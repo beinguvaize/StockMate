@@ -25,6 +25,7 @@ import 'package:http/http.dart' as http show ClientException;
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show purchaseGstRefusal;
 import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException, AuthException, AuthRetryableFetchException;
+import 'package:mobile_app/core/update/distribution.dart';
 
 enum FailureKind { transport, auth, refused }
 
@@ -174,6 +175,13 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
   final msg = _messageOf(raw);
   String after(String marker) =>
       msg.replaceFirst(RegExp('^.*?$marker:\\s*'), '').trim();
+  // The server's plan sentences end "Upgrade the plan ...": not in Play.
+  String plan(String marker) => isPlayBuild
+      ? after(marker)
+          .split(RegExp(r'(?<=\.)\s+'))
+          .where((x) => !x.toLowerCase().contains('upgrade'))
+          .join(' ')
+      : after(marker);
 
   if (raw.contains('NEGATIVE_STOCK_BLOCKED')) {
     return RefusalInfo(
@@ -196,16 +204,21 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
   if (raw.contains('PLAN_BILL_LIMIT')) {
     return RefusalInfo(
       'Monthly bill limit reached',
-      after('PLAN_BILL_LIMIT'),
-      'The bill is NOT in the books. Upgrade the plan in Settings, then tap '
-          'Retry. Or tap Discard.',
+      plan('PLAN_BILL_LIMIT'),
+      isPlayBuild
+          ? 'The bill is NOT in the books. Your plan does not include more bills '
+              'this month. Tap Retry or Discard.'
+          : 'The bill is NOT in the books. Upgrade the plan in Settings, then tap '
+              'Retry. Or tap Discard.',
     );
   }
   if (raw.contains('PLAN_USER_LIMIT')) {
     return RefusalInfo(
       'Login limit reached',
-      after('PLAN_USER_LIMIT'),
-      'Switch off a login or upgrade the plan, then try again.',
+      plan('PLAN_USER_LIMIT'),
+      isPlayBuild
+          ? 'Your plan does not include another login. Switch off a login, then try again.'
+          : 'Switch off a login or upgrade the plan, then try again.',
     );
   }
   final gst = purchaseGstRefusal(raw);

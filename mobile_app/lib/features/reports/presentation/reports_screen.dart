@@ -18,6 +18,7 @@ import 'package:mobile_app/features/reports/presentation/inventory_report_screen
 import 'package:mobile_app/features/reports/presentation/purchases_report_screen.dart';
 import 'package:mobile_app/features/reports/presentation/sales_summary_screen.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 // ---------------------------------------------------------------------------
 // Internal summary provider (kept for overview KPIs)
@@ -302,12 +303,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     return const ReportError('Sign out and back in.');
                   }
                   if (!planMeetsRequirement('reports', ctx.plan)) {
-                    return const Center(
+                    return Center(
                       child: BlEmpty(
                         icon: BlIcons.lock,
-                        title: 'Upgrade required',
-                        message:
-                            'Reports are available on the Growth plan and above.',
+                        title: isPlayBuild ? 'Not in your plan' : 'Upgrade required',
+                        message: isPlayBuild
+                            ? 'Your plan does not include Reports.'
+                            : 'Reports are available on the Growth plan and above.',
                       ),
                     );
                   }

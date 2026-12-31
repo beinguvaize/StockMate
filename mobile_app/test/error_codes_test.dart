@@ -42,10 +42,10 @@ void main() {
     test('the build being run', () {
       expect(errorCodeInfo('SRV-03').advice, kDistribution == Distribution.play ? store : screen);
     });
-    test('nothing else differs', () {
+    test('only that and the two plan limits differ', () {
       final g = errorCatalogueFor(Distribution.github);
       final p = errorCatalogueFor(Distribution.play);
-      expect([for (var i = 0; i < g.length; i++) if (g[i].advice != p[i].advice) g[i].code], ['SRV-03']);
+      expect([for (var i = 0; i < g.length; i++) if (g[i].advice != p[i].advice) g[i].code], ['SRV-03', 'PLAN-01', 'PLAN-02']);
     });
   });
 

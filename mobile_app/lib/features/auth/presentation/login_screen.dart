@@ -11,6 +11,7 @@ import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/features/auth/presentation/phone_login_screen.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 // Keystore-backed credential storage for the "Remember me" + biometric
 // unlock features. Both rely on the device hardware-backed keystore so the
@@ -365,58 +366,72 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         BlButton('Sign in',
                             loading: _isLoading,
                             onTap: busy ? null : _handleLogin),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
-                          child: Row(
+                        // Play: email and password only. Google's return address
+                        // is not wired into the app and WhatsApp codes are not
+                        // sent, so say how those accounts get a password.
+                        if (isPlayBuild)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                            child: Text(
+                                'Signed up with Google or WhatsApp? Set a password at '
+                                'app.bookledger.in with "Forgot password?".',
+                                textAlign: TextAlign.center,
+                                style: Bl.inter(12.5, c: const Color(0xFF9AA0A6), h: 1.45)),
+                          )
+                        else ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
+                            child: Row(
+                              children: [
+                                const Expanded(
+                                    child: ColoredBox(
+                                        color: Color(0x2EFFFFFF),
+                                        child: SizedBox(height: 1))),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 12),
+                                  child: Text('or continue with',
+                                      style: Bl.inter(12,
+                                          c: const Color(0xFF9AA0A6))),
+                                ),
+                                const Expanded(
+                                    child: ColoredBox(
+                                        color: Color(0x2EFFFFFF),
+                                        child: SizedBox(height: 1))),
+                              ],
+                            ),
+                          ),
+                          Row(
                             children: [
-                              const Expanded(
-                                  child: ColoredBox(
-                                      color: Color(0x2EFFFFFF),
-                                      child: SizedBox(height: 1))),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                child: Text('or continue with',
-                                    style: Bl.inter(12,
-                                        c: const Color(0xFF9AA0A6))),
+                              Expanded(
+                                child: BlButton('Google',
+                                    kind: BlButtonKind.white,
+                                    height: 44,
+                                    fontSize: 14,
+                                    loading: _isGoogleLoading,
+                                    leading: const BlMark(BlIcons.googleColor,
+                                        label: ''),
+                                    onTap: busy ? null : _handleGoogleLogin),
                               ),
-                              const Expanded(
-                                  child: ColoredBox(
-                                      color: Color(0x2EFFFFFF),
-                                      child: SizedBox(height: 1))),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: BlButton('WhatsApp',
+                                    kind: BlButtonKind.white,
+                                    height: 44,
+                                    fontSize: 14,
+                                    leading: const BlMark(BlIcons.whatsappColor,
+                                        label: ''),
+                                    onTap: busy
+                                        ? null
+                                        : () => Navigator.of(context).push(
+                                              MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      const PhoneLoginScreen()),
+                                            )),
+                              ),
                             ],
                           ),
-                        ),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: BlButton('Google',
-                                  kind: BlButtonKind.white,
-                                  height: 44,
-                                  fontSize: 14,
-                                  loading: _isGoogleLoading,
-                                  leading: const BlMark(BlIcons.googleColor,
-                                      label: ''),
-                                  onTap: busy ? null : _handleGoogleLogin),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: BlButton('WhatsApp',
-                                  kind: BlButtonKind.white,
-                                  height: 44,
-                                  fontSize: 14,
-                                  leading: const BlMark(BlIcons.whatsappColor,
-                                      label: ''),
-                                  onTap: busy
-                                      ? null
-                                      : () => Navigator.of(context).push(
-                                            MaterialPageRoute(
-                                                builder: (_) =>
-                                                    const PhoneLoginScreen()),
-                                          )),
-                            ),
-                          ],
-                        ),
+                        ],
                         if (_biometricAvailable)
                           BlTap(
                             label: 'Unlock with $_bioName',
