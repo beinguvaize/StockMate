@@ -1496,8 +1496,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
                           pw.SizedBox(height: 4),
                           _kvRow('Invoice Date', dateStr, subtle, ink),
                           pw.SizedBox(height: 4),
-                          _kvRow('Due Date', dueStr, subtle, ink),
-                          pw.SizedBox(height: 4),
+                          if (!invoice.isVoided) ...[
+                            _kvRow('Due Date', dueStr, subtle, ink),
+                            pw.SizedBox(height: 4),
+                          ],
                           _kvRow('Supply Type', isIntraState ? 'Intra-State' : 'Inter-State', subtle, ink),
                         ],
                       ),

@@ -163,7 +163,7 @@ const Totals = ({ d, cls = '' }) => {
       {!d.discountRows && Math.abs(t.roundOff) > 0.004 && <div><span>Round off</span><span className="n">{t.roundOff < 0 ? `−${amt(-t.roundOff)}` : amt(t.roundOff)}</span></div>}
       <div className="gt"><span>Total</span><span className="n">{rupees(t.payable)}</span></div>
       {t.paid > 0 && <div><span>Amount paid</span><span className="n">−{amt(t.paid)}</span></div>}
-      {t.paid > 0 && <div className="bd"><span>Balance due</span><span className="n">{rupees(t.balance)}</span></div>}
+      {t.paid > 0 && !d.cancelled && <div className="bd"><span>Balance due</span><span className="n">{rupees(t.balance)}</span></div>}
       {d.show.partyBalance && Math.abs(t.previous) > 0.004 && (
         <>
           <div className="pv"><span>Previous balance</span><span className="n">{amt(t.previous)}</span></div>
@@ -293,9 +293,9 @@ const ModernModel = ({ d }) => {
         <div className="doct"><h1>{d.title}</h1><span>Original for recipient</span></div>
       </header>
       <Declaration d={d} />
-      <div className="duebar">
-        <div><i>Balance due</i><b className="n">{rupees(d.totals.balance)}</b></div>
-        <div><i>Due date</i><b>{d.meta.due || '—'}</b></div>
+      <div className={d.cancelled ? 'duebar gone' : 'duebar'}>
+        {!d.cancelled && <div><i>Balance due</i><b className="n">{rupees(d.totals.balance)}</b></div>}
+        {!d.cancelled && <div><i>Due date</i><b>{d.meta.due || '—'}</b></div>}
         <div><i>{d.docKey === 'BILL_OF_SUPPLY' ? 'Bill no.' : 'Invoice no.'}</i><b>{d.meta.number}</b></div>
         <div><i>{d.docKey === 'BILL_OF_SUPPLY' ? 'Bill date' : 'Invoice date'}</i><b>{d.meta.date}</b></div>
       </div>
@@ -360,7 +360,7 @@ const BoldModel = ({ d }) => {
           <BuyerTax d={d} />{d.buyer.state && <>{(d.buyer.gstin || d.showTax) && ' · '}State {d.buyer.state}</>}
         </div>
         <div className="cd kv2">
-          <div><i>Due date</i><b>{d.meta.due || '—'}</b></div>
+          {!d.cancelled && <div><i>Due date</i><b>{d.meta.due || '—'}</b></div>}
           <div><i>Place of supply</i><b>{d.meta.placeOfSupply || '—'}</b></div>
           {d.showTax && <div><i>Reverse charge</i><b>{d.meta.reverseCharge}</b></div>}
           {d.meta.eway && <div><i>e-Way bill</i><b>{d.meta.eway}</b></div>}
