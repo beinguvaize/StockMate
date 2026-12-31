@@ -10,6 +10,7 @@
 //! names would not print correctly. Malayalam and Devanagari are shaped correctly.
 
 use crate::receipt::{cols_for, Paper, Row, Size};
+use parley::style::OverflowWrap;
 use parley::{Alignment, AlignmentOptions, FontContext, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
@@ -80,6 +81,7 @@ impl Typesetter {
         b.push_default(parley::style::FontFamily::Single(parley::style::FontFamilyName::Generic(parley::style::GenericFamily::SansSerif)));
         b.push_default(StyleProperty::FontSize(px));
         b.push_default(StyleProperty::FontWeight(if bold { FontWeight::BOLD } else { FontWeight::NORMAL }));
+        b.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord)); // a word longer than the paper
         let mut l: Layout<()> = b.build(text);
         l.break_all_lines(max);
         l.align(Alignment::Start, AlignmentOptions::default());
@@ -158,7 +160,12 @@ pub fn render(ts: &mut Typesetter, rows: &[Row], paper: Paper) -> Bitmap {
     let rate_l = amt_l - c.rate as f32 * cell;
     let qty_l = rate_l - c.qty as f32 * cell;
     // generous height; cut to what was used at the end
-    let mut bm = Bitmap::new(w, 40 * 24 + rows.len() * 80 + rows.iter().map(|r| if let Row::Item { name, .. } = r { name.len() } else { 0 }).sum::<usize>() * 4);
+    let letters = |r: &Row| match r {
+        Row::Center { text, .. } | Row::Item { name: text, .. } => text.len(),
+        Row::Pair { left, right, .. } => left.len() + right.len(),
+        _ => 0,
+    };
+    let mut bm = Bitmap::new(w, 40 * 24 + rows.len() * 80 + rows.iter().map(letters).sum::<usize>() * 4);
     let mut y = 6.0f32;
     let gap = 4.0;
     for row in rows {
@@ -246,6 +253,35 @@ mod tests {
             assert!(h > 20.0 && ink > 200, "{t}: height {h}, {ink} dots");
             assert!(ts.measure(t, BODY, false) > 60.0);
         }
+    }
+
+    /// One word that is longer than the paper goes on in the next line, as on the web; nothing is cut off at
+    /// the edge or at the end of the picture. Words that fit are not broken.
+    #[test]
+    fn a_very_long_word_is_broken() {
+        let mut ts = Typesetter::new();
+        let ink = |b: &Bitmap| b.px.iter().filter(|d| **d).count() as f32;
+        let row = |t: &str, size| Row::Center { text: t.into(), bold: false, size };
+        for paper in [Paper::Mm58, Paper::Mm80] {
+            for (text, size) in [
+                ("malabarfreshmartkozhikode.main.branch.9000000000@okhdfcbank".to_string(), Size::Normal),
+                ("accounts.malabarfreshmart@example.co.in".repeat(40), Size::Normal),
+                ("MALABARFRESHMART".repeat(20), Size::Large),
+            ] {
+                let whole = ink(&render(&mut ts, &[row(&text, size)], paper));
+                let parts: Vec<Row> = text.as_bytes().chunks(8).map(|c| row(std::str::from_utf8(c).unwrap(), size)).collect();
+                let all = ink(&render(&mut ts, &parts, paper));
+                assert!((whole / all - 1.0).abs() < 0.03, "{paper:?} {}: {whole} dots of {all}", &text[..16]);
+            }
+            for r in [
+                Row::Pair { left: "GSTIN:".to_string() + &"X".repeat(60), right: String::new(), bold: false, size: Size::Normal },
+                Row::Item { name: "X".repeat(60), qty: "1".into(), rate: "1.00".into(), amount: "1.00".into() },
+            ] {
+                assert!(render(&mut ts, &[r], paper).h > 60, "{paper:?}: more than one line");
+            }
+        }
+        let lines = |ts: &mut Typesetter, t: &str| ts.layout(t, BODY, false, Some(300.0)).lines().map(|l| t[l.text_range()].trim().to_string()).collect::<Vec<_>>();
+        assert_eq!(lines(&mut ts, "Goods once sold are not taken back."), ["Goods once sold are not", "taken back."]);
     }
 
     /// A Malayalam conjunct shapes to fewer glyphs than code points (ണ്ണ is one glyph

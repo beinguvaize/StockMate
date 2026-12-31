@@ -3116,7 +3116,7 @@ impl Till {
     /// Space: the bill's receipt as a picture, from what this PC saved. Nothing is printed.
     fn open_receipt(&mut self) {
         let Some((id, number)) = self.b_rows.get(self.b_cur).map(|b| (b.id.clone(), b.number.clone())) else { return };
-        let Some(r) = self.store.bill_receipt(&id) else {
+        let Some(mut r) = self.store.bill_receipt(&id) else {
             self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number));
             return;
         };
@@ -3124,6 +3124,7 @@ impl Till {
             self.show_toast(Toast::Msg(Msg::ItemsUnreadable, number));
             return;
         }
+        r.again = true;
         self.b_slip = Some(self.picture(&r));
         self.r_slip_seq = next_picture();
         self.b_slip_step = 0;
@@ -3802,7 +3803,8 @@ impl Till {
         }
         match self.store.bill_receipt(bill_id) {
             Some(r) if items_missing(&r) => self.show_toast(Toast::Msg(Msg::ItemsUnreadable, r.number)),
-            Some(r) => {
+            Some(mut r) => {
+                r.again = true;
                 let n = r.number.clone();
                 self.spool.print(r);
                 self.show_toast(Toast::Msg(Msg::Reprinting, n));
@@ -4087,6 +4089,9 @@ mod held_tests;
 #[cfg(test)]
 #[path = "grams_tests.rs"]
 mod grams_tests;
+#[cfg(test)]
+#[path = "slip_tests.rs"]
+mod slip_tests;
 #[cfg(test)]
 #[path = "return_tests.rs"]
 mod return_tests;
@@ -5527,7 +5532,7 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         let slip = jobs.iter().find(|j| j.len() > 5).unwrap();
         let text = String::from_utf8_lossy(slip);
-        assert!(text.contains("Bill #C1/26-27/1"), "{text}");
+        assert!(text.contains("#C1/26-27/1"), "{text}");
         assert_eq!(text.matches("TOTAL").count(), 1);
     }
 

@@ -455,7 +455,7 @@ mod tests {
         let mut r = receipt("C1/26-27/9");
         // a long bill: a big picture, so the hang-up lands mid-job
         for i in 0..400 {
-            r.lines.push(crate::receipt::DocLine { name: format!("Item {i}"), qty: 1000, rate: 100, amount: 100 });
+            r.lines.push(crate::receipt::DocLine { name: format!("Item {i}"), qty: 1000, rate: 100, amount: 100, tax_bp: 0, small: "" });
         }
         s.print(r);
         assert!(s.wait_idle(20_000));
@@ -495,7 +495,7 @@ mod tests {
     fn hung(s: &mut Spool) {
         let mut r = receipt("C1/26-27/1");
         for i in 0..400 {
-            r.lines.push(crate::receipt::DocLine { name: format!("Item {i}"), qty: 1000, rate: 100, amount: 100 });
+            r.lines.push(crate::receipt::DocLine { name: format!("Item {i}"), qty: 1000, rate: 100, amount: 100, tax_bp: 0, small: "" });
         }
         s.print(r);
         let from = std::time::Instant::now();

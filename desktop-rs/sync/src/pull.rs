@@ -23,7 +23,7 @@
 //! (× or ÷ (1 + GST)), rounded half away from zero to the paisa.
 
 use crate::api::{reason, Api, Reply};
-use crate::store::{SqlStore, TillStore};
+use crate::store::{SqlStore, TillStore, CUSTOMERS_READ};
 use crate::units::loose;
 use crate::wire::{iso, js, parse_ts, scaled};
 use crate::bill::TaxMode;
@@ -202,10 +202,8 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             if !name.is_empty() {
                 tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('shop_name', ?1)", [name])?;
             }
-            // What the web's receipt prints under the name (CashBillPrint), and its
-            // footer text (print_settings.docTexts.rcptFooter). Empty clears.
-            let footer = v.pointer("/print_settings/docTexts/rcptFooter").and_then(Value::as_str).unwrap_or("").to_string();
-            for (key, val) in [(SHOP_ROW_AT, s("updated_at")), ("shop_address", s("address")), ("shop_phone", s("phone")), ("shop_upi_id", s("upi_id")), ("receipt_footer", footer)] {
+            // what the slip prints of the shop, and how
+            for (key, val) in std::iter::once((SHOP_ROW_AT, s("updated_at"))).chain(bookledger_store::slip_shop::rows(v)) {
                 tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, val])?;
             }
         }
@@ -300,6 +298,7 @@ async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, 
 
 /// One pull round. `page` = rows per request (1000 in the till).
 pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, page: usize) -> Result<PullReport, PullError> {
+    let answers = crate::outbox::answers(store.conn()).map_err(|e| PullError::Other(e.to_string()))?;
     let mut since = serde_json::Map::new();
     for t in PROBED {
         since.insert((*t).to_string(), Value::String(mark(store, t).since));
@@ -320,6 +319,11 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
     let next_since = iso(now - OVERLAP_SECS, 0);
     let mut rep = PullReport { server_now: Some(now), ..Default::default() };
     let mut stock_changed = false;
+    // All of a table is here, or the server has said that nothing in it changed.
+    let read = |store: &mut SqlStore, tbl: &str| match tbl {
+        "clients" => store.set_setting(CUSTOMERS_READ, &answers.to_string()).map_err(|e| PullError::Other(e.to_string())),
+        _ => Ok(()),
+    };
     for tbl in PROBED {
         let ans = &t[*tbl];
         // hard-deleted ids (inventory_balances)
@@ -339,9 +343,11 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             if m.since.as_str() < next_since.as_str() || m.since == EPOCH {
                 store.conn().execute("INSERT OR REPLACE INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES (?1, ?2, NULL, NULL)", params![tbl, next_since]).ok();
             }
+            read(store, tbl)?;
             continue;
         }
         let n = read_table(api, token, store, tenant, tbl, page, Some(&next_since)).await?;
+        read(store, tbl)?;
         if matches!(*tbl, "products" | "inventory_balances" | "inventory_locations") {
             stock_changed = true;
         }

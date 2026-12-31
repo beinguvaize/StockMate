@@ -72,10 +72,17 @@ pub fn mark_sending(c: &Connection, seq: i64, said: &str) -> rusqlite::Result<()
 /// Confirmed (or already there). `recheck`: a provisional shift close.
 pub fn mark_confirmed(c: &Connection, seq: i64, answer: &str, now: i64, recheck: bool) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE outbox SET state = 'sent', result = ?2, code = NULL, last_error = NULL, done_unix = ?3, recheck = ?4 WHERE seq = ?1",
+        "UPDATE outbox SET state = 'sent', result = ?2, code = NULL, last_error = NULL, done_unix = ?3, recheck = ?4,
+                sent_n = 1 + COALESCE((SELECT MAX(sent_n) FROM outbox WHERE sent_n IS NOT NULL), 0) WHERE seq = ?1",
         params![seq, answer, now, recheck as i64],
     )?;
     Ok(())
+}
+
+/// How many answers there are. Asked before the customers are read: what is confirmed meanwhile may not be in
+/// what the server then says of them.
+pub fn answers(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row("SELECT COALESCE(MAX(sent_n), 0) FROM outbox WHERE sent_n IS NOT NULL", [], |r| r.get(0))
 }
 
 /// The server said no: kept, with its code and its own words.

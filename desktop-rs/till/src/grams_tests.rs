@@ -631,7 +631,7 @@ fn a_file_of_before_keeps_its_open_its_held_and_its_saved_bill() {
     let (open, held, saved) = (t.bill.clone(), t.store.held(), t.store.recent_bills(1));
     assert_eq!((open.lines.len(), held.len()), (1, 1));
     drop(t);
-    shop.file().conn().execute_batch("ALTER TABLE held_lines DROP COLUMN unit; ALTER TABLE bill_lines DROP COLUMN unit; DELETE FROM schema_migrations WHERE version = 13").unwrap();
+    shop.file().conn().execute_batch("ALTER TABLE held_lines DROP COLUMN unit; ALTER TABLE bill_lines DROP COLUMN unit; DROP INDEX outbox_sent_n; ALTER TABLE outbox DROP COLUMN sent_n; DELETE FROM schema_migrations WHERE version >= 13").unwrap();
 
     let mut t = shop.till();
     assert_eq!((&t.bill, t.store.held(), t.store.recent_bills(1)), (&open, held, saved));

@@ -33,6 +33,7 @@ pub mod usb;
 
 mod pieces;
 mod sample;
+pub mod slip_shop;
 
 #[cfg(test)]
 mod entries_tests;
@@ -40,6 +41,8 @@ mod entries_tests;
 mod pieces_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod slip_tests;
 
 // The modules above were written inside the till and name the core's types as
 // `crate::money` etc., and print settings as `crate::printer`; these keep those paths.
