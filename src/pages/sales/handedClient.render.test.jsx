@@ -208,3 +208,81 @@ describe('the client is not on the list when the bill would open', () => {
     expect(props(address()).value).toBe('');
   });
 });
+
+describe('the items handed over, while the page is still opening', () => {
+  const stash = () => sessionStorage.getItem('estimate_cart');
+  const mount = async (tree) => {
+    const { createRoot } = await import('react-dom/client');
+    root = createRoot(dom.container);
+    await act(async () => { root.render(tree); });
+  };
+  const page = async () => {
+    const { MemoryRouter } = await import('react-router-dom');
+    const { default: SalesPage } = await import('./index.jsx');
+    return { MemoryRouter, SalesPage };
+  };
+  const hand = () => sessionStorage.setItem('estimate_cart', JSON.stringify({ items: ITEMS, ...EST }));
+  /** Again from nothing, as a reload does: no goodbye from the page that was there. */
+  const reload = async () => {
+    const { MemoryRouter, SalesPage } = await page();
+    const old = root; await mount(<MemoryRouter><SalesPage /></MemoryRouter>);
+    return () => act(async () => old.unmount());
+  };
+
+  it('the first drawing is thrown away: the items are there in the next one', async () => {
+    shop.clients = LIST; hand();
+    const { MemoryRouter, SalesPage } = await page();
+    let there; const part = new Promise((ok) => { there = ok; }); let ready = false;
+    part.then(() => { ready = true; });
+    // Drawn after the page, and not there yet: React drops the whole drawing and starts anew.
+    const Late = () => { if (!ready) throw part; return null; };
+    await mount(<MemoryRouter><React.Suspense fallback="wait"><SalesPage /><Late /></React.Suspense></MemoryRouter>);
+    expect(register()).toBe(false);
+    await act(async () => { there(); await part; }); await wait();
+    const sale = await sell();
+    expect([sale.clientId, sale.items.map((i) => [i.productId ?? i.id, i.quantity])]).toEqual(['C1', [['p', 1]]]);
+  });
+
+  it('reloaded while the lists were loading: the items are still there', async () => {
+    shop.loading = true; await open(EST);
+    Object.assign(shop, { loading: false, clients: LIST });
+    const gone = await reload();
+    const sale = await sell();
+    expect([sale.clientId, sale.items.length]).toEqual(['C1', 1]);
+    await gone();
+  });
+
+  it('once the bill is open they are used up: opened again, or reloaded, it is a plain new bill', async () => {
+    shop.clients = LIST; await open(EST);
+    expect(stash()).toBe(null);
+    await act(async () => root.unmount());
+    await open(null);
+    expect(text()).not.toContain('Asha Stores');
+    await key('F10'); await wait(); await key('Enter'); await wait(60);
+    expect(shop.sales).toEqual([]);
+  });
+
+  it('left while the lists were loading: nothing waits for the next New sale', async () => {
+    shop.loading = true; await open(EST);
+    await act(async () => root.unmount());
+    expect(stash()).toBe(null);
+    await open(null);
+  });
+
+  it('newer items put there meanwhile are not taken away', async () => {
+    shop.loading = true; await open(EST);
+    sessionStorage.setItem('estimate_cart', 'newer');
+    Object.assign(shop, { loading: false, clients: LIST }); await draw();
+    expect(stash()).toBe('newer');
+  });
+
+  it('drawn twice, as in development: the items are on the bill once', async () => {
+    shop.clients = LIST; hand();
+    const { MemoryRouter, SalesPage } = await page();
+    await mount(<React.StrictMode><MemoryRouter><SalesPage /></MemoryRouter></React.StrictMode>); await wait();
+    const sale = await sell();
+    expect(sale.items).toHaveLength(1);
+    expect(shop.sales).toHaveLength(1);
+    expect(stash()).toBe(null);
+  });
+});
