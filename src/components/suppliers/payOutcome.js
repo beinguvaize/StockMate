@@ -1,4 +1,5 @@
 import { classifyWrite } from '../../lib/serverReach';
+import { formatCurrency } from '../../lib/utils';
 
 /**
  * What the Pay dialog says when a payment call fails.
@@ -25,4 +26,31 @@ export function payOutcome(error, { line = false } = {}) {
     };
   }
   return { unconfirmed: false, tone: 'bad', canRetry: true, text: `${f.title}: ${f.detail}` };
+}
+
+/** What the dialog says for an answer of usePayCheck's askLost; nothing for 'go'. */
+export const STOPPED = {
+  no: 'Nothing was sent.',
+  gone: 'Nothing was sent.',
+  stop: 'Nothing was sent: an earlier payment on a bill here had no clear answer, so the bill is read again first.',
+};
+
+/**
+ * Why Pay waits, in the shape HeldButton takes: the figures are a saved copy
+ * (lib/moneyGate), what is paid is off the list, or the bills are not read yet.
+ *
+ *   answer  hooks/useSupplierBillsAnswer: 'waiting' | 'answered' | 'failed'
+ *   gone    what is off the list, or falsy
+ *   waiting what waits to be sent from this computer for them, or for the line; left: what is due without it
+ *   refused words when a refused payment in the queue stands in the way (lib/waitingSupplierPayments refusedHold)
+ */
+export function payHold({ moneyHold, answer, gone, waiting = 0, left = 0, refused = null }) {
+  if (moneyHold?.held) return moneyHold;
+  if (answer === 'waiting') return { held: true, reason: 'Reading their bills first, to say what is owed.' };
+  if (answer === 'failed') return { held: true, reason: 'Paying waits until their bills can be read.' };
+  if (!gone && refused) return { held: true, reason: refused };
+  if (!gone && waiting > 0.005 && left <= 0.005) {
+    return { held: true, reason: `${formatCurrency(waiting)} is already covered by a payment waiting to be sent from this computer. Nothing more is due.` };
+  }
+  return gone ? { held: true, reason: `${gone} is not on the list any more.` } : null;
 }

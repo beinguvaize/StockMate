@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { formatCurrency } from '../../lib/utils';
+import { useReadTogether } from './reportRefresh';
 
 /**
  * Reconciliation footer — compares a profit report's own totals against the
@@ -16,12 +17,24 @@ const PLTieOut = ({ from, to, revenue, cogs = null, note }) => {
   const { currentTenantId } = useTenant();
   const [pl, setPl] = useState(null);
 
+  const ask = () => supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: from, p_to: to });
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  // Compared with the report's own rows, so read again in the same swap as they are.
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId || !from || !to) return null;
+    const { data, error } = await ask();
+    if (error) throw error;
+    return () => { turn.current += 1; setPl(Array.isArray(data) ? data[0] : data); };
+  });
+
   useEffect(() => {
     if (!currentTenantId || !from || !to) return undefined;
     let dead = false;
-    supabase
-      .rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: from, p_to: to })
-      .then(({ data }) => { if (!dead) setPl(Array.isArray(data) ? data[0] : data); })
+    const mine = ++turn.current;
+    alone();
+    ask()
+      .then(({ data }) => { if (!dead && mine === turn.current) setPl(Array.isArray(data) ? data[0] : data); })
       .catch(() => {});
     return () => { dead = true; };
   }, [currentTenantId, from, to]);

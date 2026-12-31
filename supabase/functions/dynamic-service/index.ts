@@ -206,7 +206,7 @@ serve(async (req) => {
         );
       }
     }
-    const userId: string = authData.user.id;
+    const userId: string = authData.user!.id;
 
     // Step 2: Upsert into public.users. (Production v14 writes only this
     // table; the old public.profiles write is not part of the live function.)

@@ -7,6 +7,7 @@ import { usePayroll } from '../hooks/usePayroll';
 import { usePeople } from '../hooks/usePeople';
 import { useAccounts, accountForMethod } from '../hooks/useAccounts';
 import { usePayRunPreview } from '../hooks/usePayRunPreview';
+import { usePayRunCheck } from '../hooks/usePayRunCheck';
 import { usePayrollAttendance } from '../hooks/usePayrollAttendance';
 import { useLinkedRange } from '../lib/linkedRange';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -89,6 +90,8 @@ export default function Payroll() {
   // The month's figures, from the server.
   const monthRun = usePayRunPreview({ tenantId: currentTenantId, from: win.from, to: win.to, version, enabled: !!currentTenantId });
   const run = monthRun.data?.run || null;
+  const knownRecords = recordsMissing ? null : payrollRecords;
+  usePayRunCheck(currentTenantId, run, { employees, records: knownRecords });
   const figuresFailed = !!monthRun.error && !run;
   const lines = useMemo(() => {
     const m = new Map();
@@ -299,6 +302,7 @@ export default function Payroll() {
 
       <RunPayrollDialog open={!!runOpen} initial={runOpen} onClose={() => setRunOpen(null)} tenantId={currentTenantId} today={today}
         pendingAttendance={att.pendingCount} accountFor={accountFor} processPayroll={processPayroll}
+        employees={employees} records={knownRecords}
         onSaved={(res, data, method) => {
           bump();
           const paid = (data.run.items || []).filter((i) => Number(i.netPay) > 0).length;
@@ -309,6 +313,7 @@ export default function Payroll() {
 
       <PayOneDialog open={!!payOne} onClose={() => setPayOne(null)} tenantId={currentTenantId}
         employee={payOne?.employee} month={month} amount={payOne?.pending} accountFor={accountFor} processPayroll={processPayroll}
+        employees={employees} records={knownRecords}
         onPaid={(line, method, res) => {
           bump();
           addNotification(res?.replayed ? 'That payment was already saved by an earlier press; nothing was paid twice.' : `Paid ${inr(line.netPay)} to ${line.employeeName}.`, 'success');

@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  planInvoicePayment, optimisticAfterPayment, sendInvoicePayment, invoicePaymentKey,
+  planInvoicePayment, optimisticAfterPayment, sendInvoicePayment, invoicePaymentKey, takeRepeat,
 } from './invoicePayment';
+import { clearAllPending, keepPending, pendingPayment } from './unsurePayments';
 import { createResendKeys } from './resendKeys';
 import { holdGate } from './moneyGate';
 
@@ -289,5 +290,42 @@ describe('invoicePaymentKey', () => {
   it('same invoice and amount is the same payment; a different amount is another', () => {
     expect(invoicePaymentKey('INV-1', 300)).toBe(invoicePaymentKey('INV-1', '300'));
     expect(invoicePaymentKey('INV-1', 300)).not.toBe(invoicePaymentKey('INV-1', 301));
+  });
+});
+
+describe('sendInvoicePayment, an earlier payment has no answer', () => {
+  const T = 'shop-of-lost-payments';
+  const prior = { id: 'P-OLD', amount: 300, method: 'CASH', date: '2026-12-01', bill: 'SAL-1', checked: true };
+  const note = () => pendingPayment(T, 'CLI-1');
+  beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); clearAllPending(); });
+  afterEach(() => { clearAllPending(); vi.restoreAllMocks(); });
+
+  it('a gateway that gave up is no answer: noted, with the id it went under', async () => {
+    const d = deps({ restRpc: vi.fn(async () => ({ error: { message: 'failed (504)', status: 504 } })) });
+    await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    expect(note()).toMatchObject({ id: d.restRpc.mock.calls[0][1].p_id, amount: 300, bill: 'SAL-1' });
+  });
+  it('refused: nothing is noted, and an earlier note stays as it was', async () => {
+    const d = deps({ restRpc: vi.fn(async () => ({ error: { message: 'the day is closed', code: 'P0001', status: 400 } })) });
+    await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    expect(note()).toBeNull();
+    keepPending(T, 'CLI-1', prior); await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    expect(note()).toMatchObject(prior);
+  });
+  it('queued on the device: the same payment keeps the id, another amount is one of its own', async () => {
+    const d = deps({ localCopy: true });
+    keepPending(T, 'CLI-1', prior); await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    keepPending(T, 'CLI-1', prior); await sendInvoicePayment(d, { ...ARGS, tenantId: T, amount: 200 });
+    const ids = d.queueFirst.mock.calls.map(([op]) => op.payload.p_id);
+    expect(ids[0]).toBe('P-OLD'); expect(ids[1]).toBeTruthy(); expect(ids[1]).not.toBe('P-OLD');
+    expect(note()).toBeNull();
+  });
+  it('only a repeat of an earlier payment is told as one', async () => {
+    const d = deps({ restRpc: vi.fn(async () => ({ data: { duplicate: true, payment_row_amount: 0 }, error: null })) });
+    await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    expect(takeRepeat(INV.id)).toBeNull();
+    keepPending(T, 'CLI-1', prior); await sendInvoicePayment(d, { ...ARGS, tenantId: T });
+    expect(takeRepeat(INV.id)).toEqual({ amount: 300, deleted: true });
+    expect(takeRepeat(INV.id)).toBeNull();
   });
 });

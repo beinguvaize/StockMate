@@ -8,7 +8,8 @@ import { Badge } from '../../../components/ui/badge';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import CopyButton from '../../../components/motion/CopyButton';
 import { formatCurrency } from '../../../lib/utils';
-import { fmtDate, termOf, TERMS } from '../lib/register';
+import { billNoAll } from '../../../lib/billNumbers';
+import { fmtDate, termOf, TERMS, NOT_SENT, canBePaid } from '../lib/register';
 
 const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
@@ -18,6 +19,7 @@ const METHOD = { CASH: 'Cash', BANK: 'Bank', UPI: 'UPI', CHEQUE: 'Cheque', CARD:
 function statePills(b) {
   if (b.state === 'cancelled') return [['neutral', 'Cancelled']];
   if (b.state === 'paid') return [['good', 'Paid']];
+  if (b.state === 'waiting') return [['warn', 'Payment waiting to send']];
   if (b.state === 'over') return [['bad', `Overdue ${-b.dleft}d`], ...(b.paid > 0.005 ? [['warn', 'Part paid']] : [])];
   if (b.state === 'part') return [['warn', 'Part paid']];
   return [[b.dleft === 0 ? 'warn' : 'neutral', b.dleft === 0 ? 'Due today' : `Due in ${b.dleft}d`]];
@@ -43,7 +45,8 @@ export default function BillDetailPanel({
   const termText = term === 'CREDIT'
     ? `Credit ${b.credit}d · due ${fmtDate(b.dueOn, { year: false })}`
     : TERMS[term] || term;
-  const canPay = b.due >= 0.5 && b.state !== 'cancelled';
+  const canPay = canBePaid(b);
+  const left = b.waitingPay ? b.due : m.due;   // the printed voucher keeps the server's figure
   const tile = 'rounded-[10px] bg-tile px-3 py-[9px]';
   const val = 'mt-px block font-tight text-[13.5px] font-semibold';
   const tr = 'flex justify-between py-[3px] text-[13px] text-body';
@@ -56,7 +59,7 @@ export default function BillDetailPanel({
           <span className="mb-2 flex items-center gap-1.5">
             {statePills(b).map(([tone, text]) => <Badge key={text} tone={tone}>{text}</Badge>)}
           </span>
-          Bill {b.bill_no || m.voucherNo}
+          <span className="block whitespace-normal break-words">Bill {billNoAll(b) || m.voucherNo}</span>
         </span>
       )}
       subtitle={(
@@ -147,8 +150,14 @@ export default function BillDetailPanel({
               <span className="font-tight tabular-nums font-medium text-good-text">{formatCurrency(m.paid)}</span>
             </div>
           )}
-          {m.due > 0.005 && (
-            <div className={`${tr} font-semibold text-bad-text`}><span>Balance due</span><span className="font-tight tabular-nums">{formatCurrency(m.due)}</span></div>
+          {b.waitingPay > 0 && (
+            <div className={tr}><span>Covered by a waiting payment</span><span className={tv}>{formatCurrency(b.waitingPay)}</span></div>
+          )}
+          {b.refusedPay?.map((w) => (
+            <p key={w.id} className="py-[3px] text-[12.5px] text-bad-text">Payment of {formatCurrency(w.amount)} not recorded: {w.reason}</p>
+          ))}
+          {left > 0.005 && (
+            <div className={`${tr} font-semibold text-bad-text`}><span>Balance due</span><span className="font-tight tabular-nums">{formatCurrency(left)}</span></div>
           )}
         </div>
         <p className="mt-2 text-[12px] text-mute">{m.words}</p>
@@ -169,8 +178,9 @@ export default function BillDetailPanel({
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {b.paid > 0.005 && <Button variant="secondary" size="sm" onClick={() => onPayments(b)}>Payments{paymentsCount > 0 ? ` · ${paymentsCount}` : ''}</Button>}
-          <Button variant="secondary" size="sm" onClick={() => onEdit(b)}>Edit bill</Button>
+          {!b.notSent && <Button variant="secondary" size="sm" onClick={() => onEdit(b)}>Edit bill</Button>}
         </div>
+        {b.notSent && <p className="mt-2 text-[12.5px] text-body">{NOT_SENT}</p>}
       </div>
     </SidePanel>
   );

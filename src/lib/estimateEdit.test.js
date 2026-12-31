@@ -75,3 +75,14 @@ describe('what an edit does', () => {
     expect(opened(est, 'EXCLUSIVE', [{ ...est.items[0], qty: 1 }]).total).toBe(0);
   });
 });
+
+describe('a total stopped at 0 keeps the charges through another save', () => {
+  it('goods 100, charges 50, discount 120; goods taken to 0 and back', () => {
+    const est = saved([line(1, 100, 0)], 'EXCLUSIVE', '50', '120');
+    const basis = estimateEditBasis(est, 'EXCLUSIVE');
+    const free = estimateEditTotals([{ ...est.items[0], rate: 0 }], basis, SHOP, SHOP);
+    expect(free.total).toBe(0);
+    const again = { ...est, items: free.gst.items, taxable_amount: 0, discount_total: free.discountTotal, grand_total: 0 };
+    expect(opened(again, 'EXCLUSIVE', [{ ...again.items[0], rate: 100 }]).total).toBe(30);
+  });
+});

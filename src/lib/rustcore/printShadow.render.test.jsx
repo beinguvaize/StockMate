@@ -33,7 +33,7 @@ const invoice = { ...LEGACY_INVOICE, tenant_id: DEMO_TENANT_ID };
 
 const sheet = (html) => {
   const i = html.indexOf('id="invoice-print-area"');
-  return html.slice(html.indexOf('>', i) + 1);
+  return html.slice(html.indexOf('>', i) + 1).replace(/<style>[\s\S]*?<\/style>/, ''); // the window's print rules: legacyPrint.test.jsx
 };
 
 afterEach(() => { delete globalThis.localStorage; delete globalThis.document; });

@@ -26,20 +26,24 @@ import { FigureStrip, Figure } from '../components/ui/FigureStrip';
 import SegmentedTabs from '../components/motion/SegmentedTabs';
 import { RowMenu, MenuItem, MenuRule } from '../components/ui/RowMenu';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
+import { useInvoicePay } from '../hooks/useInvoicePay';
+import { useWaitingInvoices } from '../hooks/useWaitingInvoices';
 import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
+import { RefusedPaymentBadge } from '../components/invoices/RefusedPayment';
+import { useRefusedPayments } from '../hooks/useRefusedPayments';
 import { useInvoiceActions } from '../components/invoices/useInvoiceActions';
 import { Badge } from '../components/ui/badge';
 import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../lib/waitingInvoice';
 import { useEstimates } from '../hooks/useEstimates';
 import { isInvoiceOnlyEstimate, invoiceOnlyRow, invoiceOnlyPrintBill, invoiceOnlyClient } from '../lib/invoiceOnly';
+import { csvCell } from '../lib/csvText';
 
 const PAGE_SIZE = 50;
 
 const downloadCSV = (rows, filename) => {
   if (!rows.length) return;
   const headers = Object.keys(rows[0]);
-  const esc = (v) => { if (v == null) return ''; const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const csv = [headers.join(','), ...rows.map(r => headers.map(h => esc(r[h])).join(','))].join('\n');
+  const csv = [headers.join(','), ...rows.map(r => headers.map(h => csvCell(r[h])).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a'); a.href = url; a.download = filename; a.click();
@@ -53,14 +57,16 @@ const shortDay = (ymd) => formatShortDateTime(String(ymd || '').slice(0, 10)) ||
 const Invoices = () => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
-  const { invoices, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices: listed, sales: bills, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices, refreshRecords } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients }  = usePeople(currentTenantId);
+  const invoices = useWaitingInvoices(currentTenantId, { invoices: listed, clients, refetch: refetchInvoices });
   // "Invoice only" bills (lib/invoiceOnly) live in estimates, not invoices.
   // Read with the Estimates page's own hook and listed here, tagged; they
   // are left out of every money figure.
   const { estimates = [] } = useEstimates(currentTenantId);
   const onlyRows = useMemo(() => estimates.filter(isInvoiceOnlyEstimate).map(invoiceOnlyRow), [estimates]);
   const allRows = useMemo(() => [...(invoices || []), ...onlyRows], [invoices, onlyRows]);
+  const refused = useRefusedPayments(currentTenantId);
   const [showRecurring, setShowRecurring] = useState(false);
   const [ewayInv, setEwayInv] = useState(null);
   const { addNotification } = useNotifications();
@@ -84,6 +90,13 @@ const Invoices = () => {
     clients.find(c => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' },
   [clients]);
   const clientName = useCallback((inv) => clientOf(inv)?.name || '', [clientOf]);
+
+  // The invoice being paid, as the list has it now: it is read again after a payment without a plain yes.
+  const paying = payInv && ((invoices || []).find((i) => i.id === payInv.id) || payInv);
+  const { hold, pay, check } = useInvoicePay({
+    tenantId: currentTenantId, invoice: paying, bills, clientName: paying ? clientName(paying) : '', refreshRecords,
+    refetch: refetchInvoices, recordPayment: actions.recordPayment, notify: addNotification, onFound: () => setPayInv(null),
+  });
 
   const today = todayISOInAppTZ();
   const inDateRange = useCallback((inv) => inInvoiceDateRange(inv, dateFilter, customRange, today), [dateFilter, customRange, today]);
@@ -174,9 +187,10 @@ const Invoices = () => {
                 <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
               </span>
             : <InvoiceStatusPills inv={inv} status={status} />}
+          <span className="mt-1 block empty:hidden"><RefusedPaymentBadge payments={refused.get(String(inv.sale_id))} /></span>
         </TableCell>
         <TableCell numeric className="w-12" onClick={e => e.stopPropagation()}>
-          <RowMenu label={`Invoice ${inv.invoice_number || ''}`}>
+          <RowMenu label={`Invoice ${inv.invoice_number || ''}`} width={280}>
             {(close) => (waiting ? (
               <>
                 <p className="max-w-[260px] px-3 py-2 text-[12px] leading-snug text-mute">{WAITING_REASON}</p>
@@ -185,7 +199,7 @@ const Invoices = () => {
             ) : (
               <>
                 {unpaid && (
-                  <MenuItem primary icon={CheckCircle2} hint={`${formatCurrency(out)} due`} onClick={() => { close(); setPayInv(inv); }}>
+                  <MenuItem primary icon={CheckCircle2} hint={`${formatCurrency(out)} due`} onClick={() => { close(); setPayInv((now) => now || inv); }}>
                     Record payment
                   </MenuItem>
                 )}
@@ -301,12 +315,15 @@ const Invoices = () => {
           onSaved={() => refetchInvoices?.()}
         />
       )}
-      {payInv && (
+      {paying && (
         <RecordPaymentDialog
-          invoice={payInv}
-          clientName={clientOf(payInv)?.name}
+          key={paying.id}
+          invoice={paying}
+          clientName={clientOf(paying)?.name}
           onClose={() => setPayInv(null)}
-          onRecord={(amt) => actions.recordPayment(payInv, amt)}
+          onRecord={pay}
+          hold={hold}
+          onCheck={check}
           onReread={() => { refetchInvoices?.(); setPayInv(null); }}
         />
       )}
