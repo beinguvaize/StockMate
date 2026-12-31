@@ -4,7 +4,7 @@
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
   "runs_on": "migrated",
-  "description": "Record payment on a cash bill already PAID at the counter: nothing is recorded.",
+  "description": "Record payment on a cash bill already PAID at the counter: refused, nothing is recorded.",
   "verified_against_sql": true,
   "environment": {
     "current_tenant_id": "11111111-1111-4111-8111-111111111111",
@@ -156,14 +156,10 @@
     }
   },
   "then": {
-    "error": null,
-    "returns": [
-      {
-        "recorded": 0,
-        "payment_id": null,
-        "paid_amount": 100
-      }
-    ],
+    "error": {
+      "sqlstate": "22023",
+      "message": "Bill S-1 is already paid in full, so this payment was not recorded."
+    },
     "rows": {
       "client_payments": {
         "count": 0
@@ -184,5 +180,5 @@
       ]
     }
   },
-  "derivation": "v_take = LEAST(30, 100-100) = 0 (and the bill is PAID with no receipt money) -> no receipt."
+  "derivation": "20270259: a bill that owes nothing is refused (before it, the answer was recorded 0)."
 }

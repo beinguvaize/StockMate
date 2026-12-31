@@ -32,6 +32,11 @@ BEGIN
       RETURN NEW;
     END IF;
 
+    -- reverse_sale_collection (20270230) wrote its own reversal row; nothing to repost.
+    IF COALESCE(current_setting('app.collection_reverse', true), '') = 'on' THEN
+      RETURN NEW;
+    END IF;
+
     -- Receipt money on the bill is posted by its client_payments row, so
     -- only the bill's own money counts.
     v_delta  := v_amount - (COALESCE(OLD."paidAmount", 0) - COALESCE(OLD.receipt_paid, 0));
@@ -42,8 +47,12 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    IF NOT v_edited AND v_delta > 0 AND v_method <> 'CREDIT' THEN
-      v_when    := COALESCE(NULLIF(NEW."lastPaymentDate",'')::date, NEW.date::date, CURRENT_DATE);
+    -- sale_edit_is_not_a_collection (20270225): edit_sale's raise is a repost.
+    IF NOT v_edited AND v_delta > 0 AND v_method <> 'CREDIT'
+       AND COALESCE(current_setting('app.sale_edit', true), '') <> 'on' THEN
+      -- bill_date_check (20270223): a bad date is refused, never replaced with today.
+      v_when    := COALESCE(public._bill_date_checked(NULLIF(NEW."lastPaymentDate",''), false),
+                            public._bill_date_checked(NEW.date, false), CURRENT_DATE);
       v_cmethod := COALESCE(v_coll, v_method);
 
       SELECT * INTO v_acc FROM accounts
@@ -74,18 +83,33 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    SELECT COALESCE(SUM(amount), 0) INTO v_coll_sum
+    -- 20270230: collections less their reversals.
+    SELECT COALESCE(SUM(CASE WHEN note = 'Collection reversed' THEN -amount ELSE amount END), 0) INTO v_coll_sum
       FROM account_transactions
      WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id
-       AND note = 'Collection on sale';
+       AND note IN ('Collection on sale', 'Collection reversed');
+
+    -- ledger_keeps_collections (20270229): money collected later is never
+    -- deleted by a paid decrease or a switch to CREDIT: refused instead.
+    IF v_coll_sum > 0 AND (v_method = 'CREDIT' OR v_amount < v_coll_sum)
+       AND COALESCE(current_setting('app.fifo_replay', true), '') <> 'on' THEN
+      RAISE EXCEPTION USING
+        MESSAGE = 'PAID_BELOW_COLLECTED: This bill has ' || chr(8377)
+                  || to_char(v_coll_sum + COALESCE(NEW.receipt_paid, 0), 'FM999999999990.00')
+                  || ' collected later; paid cannot go below that.',
+        HINT = 'PAID_BELOW_COLLECTED';
+    END IF;
 
     IF v_method = 'CREDIT' OR v_amount < v_coll_sum THEN
       DELETE FROM account_transactions
-       WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id;
+       WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id
+         -- 20270230: a fully reversed collection and its reversal stay.
+         AND (v_coll_sum > 0 OR note IS NULL OR note NOT IN ('Collection on sale', 'Collection reversed'));
     ELSE
       DELETE FROM account_transactions
        WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id
-         AND note IS DISTINCT FROM 'Collection on sale';
+         AND note IS DISTINCT FROM 'Collection on sale'
+         AND note IS DISTINCT FROM 'Collection reversed';  -- 20270230
       v_amount := v_amount - v_coll_sum;
     END IF;
   END IF;
@@ -117,7 +141,7 @@ BEGIN
     (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note, location_id)
   VALUES ('ATX-' || substr(md5(NEW.id || now()::text || clock_timestamp()::text), 1, 12),
           NEW.tenant_id, COALESCE(v_acc.linked_bank_account_id, v_acc.id),
-          COALESCE(NEW.date::date, CURRENT_DATE), 'IN', v_amount, v_method, 'SALE', NEW.id,
+          COALESCE(public._bill_date_checked(NEW.date, false), CURRENT_DATE), 'IN', v_amount, v_method, 'SALE', NEW.id,
           CASE WHEN TG_OP='UPDATE' THEN 'POS sale (edited)' ELSE 'POS sale' END,
           NEW.location_id);
   RETURN NEW;

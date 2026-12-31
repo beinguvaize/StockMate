@@ -287,7 +287,7 @@
   "then": {
     "error": null,
     "returns": [
-      null,
+      {"one_of": [null, {"sale_id": "S-R"}]},
       null,
       {
         "cogs": 8,

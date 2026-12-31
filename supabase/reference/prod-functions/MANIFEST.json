@@ -27,13 +27,13 @@
     {
       "name": "_fifo_replay_client_payments",
       "args": "p_tenant_id uuid, p_client_id text",
-      "md5": "5635c47cb36f5df4e29f5459d388b403",
+      "md5": "bc845e526f3c2a512f150d88b56c9ee9",
       "file": "prod-functions/_fifo_replay_client_payments.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
-      "previous_md5": "7bab42033efc95f52485fc9e2a8316ca",
-      "prosrc_md5": "e5691161f3280abd21b93e717da95030",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "5635c47cb36f5df4e29f5459d388b403",
+      "prosrc_md5": "05cb2e4073aadcbff554cc827480fe3b",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "called by process_sale (credit bills) and the sales/payments triggers; decides sales.paidAmount/paymentStatus of credit bills and calls the balance recompute",
@@ -42,26 +42,30 @@
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
         "20270140_close_access_holes_2_grants.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270233_receipt_money_respreads.sql",
+        "20270237_client_lock_order.sql"
       ]
     },
     {
       "name": "_recalc_outstanding_for_client",
       "args": "p_tenant_id uuid, p_client_id text",
-      "md5": "cd0e7dc6fe75fe9e0d5c26a939e5c321",
+      "md5": "64c0113f9056a6b4731a861e91b0586b",
       "file": "prod-functions/_recalc_outstanding_for_client.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
       "requested": false,
       "added_because": "writes clients.outstanding_balance from _client_balance",
-      "prosrc_md5": "1bc22ac417ff0bdff6192051dc442c14",
+      "prosrc_md5": "db5954c61afdda112d2074e55f487621",
       "prosrc_checked": true,
       "covers": [
         "20261128_a_record_client_payment_settlement_functions.sql",
         "20270102_return_credit_in_client_balance.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270277_sums_after_the_wait.sql"
       ],
-      "previous_md5": "1040a93db0f8bc0667f0bf6dc78ab3ff"
+      "previous_md5": "cd0e7dc6fe75fe9e0d5c26a939e5c321",
+      "derived_at": "2026-12-31"
     },
     {
       "name": "_trg_payments_recalc_outstanding",
@@ -88,13 +92,13 @@
     {
       "name": "_trg_sales_recalc_outstanding",
       "args": "",
-      "md5": "f76b79d8856bbb8f3e7e6c8add50113a",
+      "md5": "38449d90f75483d5fec2ef277574d4d9",
       "file": "prod-functions/_trg_sales_recalc_outstanding.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132 (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "3e0d902e3a47176ee97c2140a30ef128",
-      "prosrc_md5": "3cda38fc88cc7f3c9839180ac53186b4",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "f76b79d8856bbb8f3e7e6c8add50113a",
+      "prosrc_md5": "120e19809aaa7b4fcb41f5fcfd5dda90",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "trigger on sales; decides when the credit replay or balance recompute runs",
@@ -102,7 +106,8 @@
         "20261022_restore_a_shop_exactly.sql",
         "20270101_credit_part_payment_is_a_payment.sql",
         "20270132_collections_are_receipts.sql",
-        "20270140_close_access_holes_2_grants.sql"
+        "20270140_close_access_holes_2_grants.sql",
+        "20270233_receipt_money_respreads.sql"
       ]
     },
     {
@@ -124,13 +129,13 @@
       "name": "adjust_inventory_atomic",
       "args": "p_product_id text, p_location_id uuid, p_amount numeric, p_reason text, p_user_id text DEFAULT 'system'::text, p_tenant_id uuid DEFAULT NULL::uuid, p_movement_type text DEFAULT NULL::text, p_reference_id text DEFAULT NULL::text, p_reference_type text DEFAULT NULL::text, p_consume_batches boolean DEFAULT false, p_unit_cost numeric DEFAULT NULL::numeric, p_op_id text DEFAULT NULL::text",
       "args_note": "full signature with defaults",
-      "md5": "421ad36e4933b778bd94011ffe3b139e",
+      "md5": "1c22f7186b2f38b8fa865e0ffc1922dd",
       "file": "prod-functions/adjust_inventory_atomic.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270105, 20270141, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "3930c53dda1f1718301d4958346a9fd1",
-      "prosrc_md5": "603a93e007941efeb32a435981d6771d",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "421ad36e4933b778bd94011ffe3b139e",
+      "prosrc_md5": "de9adff5526b6e39c0829f2a579fea6f",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -148,7 +153,9 @@
         "20270140_close_access_holes_2_grants.sql",
         "20270141_close_access_holes_2_shop_check.sql",
         "20270205_definer_functions_fixed_search_path.sql",
-        "20270260_set_inventory_count.sql"
+        "20270260_set_inventory_count.sql",
+        "20270262_first_stock_at_once.sql",
+        "20270306_production_order_costs.sql"
       ]
     },
     {
@@ -250,33 +257,35 @@
       "name": "edit_purchase",
       "args": "p_purchase_id text, p_tenant_id uuid, p_product_id text, p_supplier_id text, p_quantity numeric, p_total_amount numeric, p_unit_cost numeric, p_payment_type text, p_date text, p_notes text, p_user_id text, p_account_id text DEFAULT NULL::text, p_taxable_amount numeric DEFAULT NULL::numeric, p_tax_rate numeric DEFAULT NULL::numeric, p_cgst_amount numeric DEFAULT NULL::numeric, p_sgst_amount numeric DEFAULT NULL::numeric, p_igst_amount numeric DEFAULT NULL::numeric, p_itc_eligible boolean DEFAULT NULL::boolean, p_supplier_gstin text DEFAULT NULL::text, p_place_of_supply text DEFAULT NULL::text, p_round_off numeric DEFAULT NULL::numeric, p_prices_include_gst boolean DEFAULT NULL::boolean",
       "args_note": "full signature with defaults",
-      "md5": "b7373ef1c09453250506bcafd8dbc551",
+      "md5": "4b5371f70c4381309864be333e792f3a",
       "file": "prod-functions/edit_purchase.sql",
       "captured_at": "2026-12-06",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "eec340953243d2b510c93b496d7e429c",
-      "prosrc_md5": "1c79a08cf0706e77f5af764c9bf029d5",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "b7373ef1c09453250506bcafd8dbc551",
+      "prosrc_md5": "70187ab9e19a7d083c2935bba88bdda0",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
         "20260722_edit_purchase_atomic.sql",
         "20261202_purchase_bill_edit_keeps_tax.sql",
         "20270141_close_access_holes_2_shop_check.sql",
-        "20270163_purchase_bill_total_with_gst.sql"
+        "20270163_purchase_bill_total_with_gst.sql",
+        "20270274_same_document_waits.sql",
+        "20270277_sums_after_the_wait.sql"
       ]
     },
     {
       "name": "edit_purchase_bill",
       "args": "p_tenant_id uuid, p_bill_id text, p_supplier_id text, p_payment_type text, p_date text, p_bill_no text, p_lines jsonb, p_user_id text DEFAULT NULL::text, p_account_id text DEFAULT NULL::text",
       "args_note": "full signature with defaults",
-      "md5": "10bf6b04f0c6e6cf93ab232d0e063ace",
+      "md5": "cf41ac70df1f81710412b8852ea3d316",
       "file": "prod-functions/edit_purchase_bill.sql",
       "captured_at": "2026-12-06",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270112, 20270141, 20270163). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "e5dd2105a8c9507385fd8dedfabf7d72",
-      "prosrc_md5": "556345d17ff2d7b999bd3ee2df70a947",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "10bf6b04f0c6e6cf93ab232d0e063ace",
+      "prosrc_md5": "697b7e5a08488d6782c842da74165d64",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -284,20 +293,22 @@
         "20261202_purchase_bill_edit_keeps_tax.sql",
         "20270141_close_access_holes_2_shop_check.sql",
         "20270152_purchase_delete_only_through_delete_purchase.sql",
-        "20270163_purchase_bill_total_with_gst.sql"
+        "20270163_purchase_bill_total_with_gst.sql",
+        "20270274_same_document_waits.sql",
+        "20270277_sums_after_the_wait.sql"
       ]
     },
     {
       "name": "edit_sale",
       "args": "p_id text, p_items jsonb, p_total_amount numeric, p_payment_method text DEFAULT 'CASH'::text, p_payment_status text DEFAULT 'PAID'::text, p_paid_amount numeric DEFAULT NULL::numeric, p_date text DEFAULT NULL::text, p_shop_id text DEFAULT NULL::text, p_user_id uuid DEFAULT NULL::uuid, p_tenant_id uuid DEFAULT NULL::uuid, p_gst_after_discount boolean DEFAULT false, p_discount numeric DEFAULT NULL::numeric",
       "args_note": "full signature with defaults",
-      "md5": "8c94f3ebe4e0d8ae13e2d55eeeac9cb2",
+      "md5": "8103cd05232e9d28008db1ab6113dde6",
       "file": "prod-functions/edit_sale.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270107, 20270141, 20270170, 20270176, 20270179, 20270191, 20270192, 20270205, 20270209, 20270236). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "80c008227069e392cf19671b1fc3bb6f",
-      "prosrc_md5": "b33024bd3a670eaf4909477ea6724c04",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "8c94f3ebe4e0d8ae13e2d55eeeac9cb2",
+      "prosrc_md5": "3c18297709571d2cc1cf13c16aff6825",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -313,7 +324,18 @@
         "20270192_dispatch_costs_the_bill.sql",
         "20270205_definer_functions_fixed_search_path.sql",
         "20270209_tighten_caller_check_on_sale_functions.sql",
-        "20270236_credit_bill_paid_is_replay_owned.sql"
+        "20270223_bill_date_check.sql",
+        "20270225_sale_edit_is_not_a_collection.sql",
+        "20270227_sale_edit_keeps_collections.sql",
+        "20270230_reverse_sale_collection.sql",
+        "20270233_receipt_money_respreads.sql",
+        "20270234_edit_sale_not_live.sql",
+        "20270235_edit_sale_client_money.sql",
+        "20270236_credit_bill_paid_is_replay_owned.sql",
+        "20270262_first_stock_at_once.sql",
+        "20270265_stock_rows_in_one_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql"
       ]
     },
     {
@@ -740,7 +762,10 @@
         "20270156_purchase_cancel_is_a_delete.sql",
         "20270163_purchase_bill_total_with_gst.sql",
         "20270165_input_gst_receivable_account.sql",
-        "20270190_sales_refund_guard.sql"
+        "20270190_sales_refund_guard.sql",
+        "20270223_bill_date_check.sql",
+        "20270225_sale_edit_is_not_a_collection.sql",
+        "20270229_ledger_keeps_collections.sql"
       ]
     },
     {
@@ -820,14 +845,14 @@
     {
       "name": "post_sale_to_ledger",
       "args": "",
-      "md5": "511594f4924e1366dbd995eef2b67d1d",
+      "md5": "ed54558b977f7e8d788a4a25644cf9af",
       "file": "prod-functions/post_sale_to_ledger.sql",
       "captured_at": "2026-12-05",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270109, 20270132). Body and whole definition compared with production: read on production by the Director, 25 Dec 2026 (md5 only).",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
       "requested": true,
-      "previous_md5": "ac0680581abb8c946171ea48e5daff62",
-      "derived_at": "2026-12-25",
-      "prosrc_md5": "2acd0a87be6f2736d30238f4ff0708ca",
+      "previous_md5": "511594f4924e1366dbd995eef2b67d1d",
+      "derived_at": "2026-12-31",
+      "prosrc_md5": "b49a18d7a4b4ea956d69c9fc647f5f85",
       "prosrc_checked": true,
       "covers": [
         "20261007_the_triggers_that_post_money.sql",
@@ -835,7 +860,13 @@
         "20270109_ledger_accounts_provisioned_once.sql",
         "20270132_collections_are_receipts.sql",
         "20270140_close_access_holes_2_grants.sql",
-        "20270148_close_three_trigger_functions_to_public.sql"
+        "20270148_close_three_trigger_functions_to_public.sql",
+        "20270223_bill_date_check.sql",
+        "20270225_sale_edit_is_not_a_collection.sql",
+        "20270226_confirm_upi_sale.sql",
+        "20270228_unvoid_sale_money.sql",
+        "20270229_ledger_keeps_collections.sql",
+        "20270230_reverse_sale_collection.sql"
       ]
     },
     {
@@ -862,13 +893,13 @@
       "name": "process_purchase",
       "args": "p_id text, p_product_id text, p_quantity numeric, p_total_amount numeric, p_supplier_id text, p_payment_type text, p_date text, p_notes text, p_user_id text, p_location_id uuid DEFAULT NULL::uuid, p_tenant_id uuid DEFAULT NULL::uuid, p_bill_no text DEFAULT NULL::text, p_paid_amount numeric DEFAULT NULL::numeric, p_taxable_amount numeric DEFAULT NULL::numeric, p_tax_rate numeric DEFAULT NULL::numeric, p_cgst_amount numeric DEFAULT NULL::numeric, p_sgst_amount numeric DEFAULT NULL::numeric, p_igst_amount numeric DEFAULT NULL::numeric, p_itc_eligible boolean DEFAULT NULL::boolean, p_supplier_gstin text DEFAULT NULL::text, p_place_of_supply text DEFAULT NULL::text, p_round_off numeric DEFAULT NULL::numeric, p_prices_include_gst boolean DEFAULT NULL::boolean",
       "args_note": "full signature with defaults",
-      "md5": "d77ac7c278cfdf87401c5065b1e64461",
+      "md5": "9cd8b58859682b6e75ba6e33aa6b24d0",
       "file": "prod-functions/process_purchase.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108, 20270141, 20270163, 20270209). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "7dea85a342cf8fb7db327bda28499176",
-      "prosrc_md5": "85d51ed69a2d3c7d1738c8d7a7b7b2f7",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "d77ac7c278cfdf87401c5065b1e64461",
+      "prosrc_md5": "2977c2d89a8d7e3750193550cb3d643f",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -883,20 +914,21 @@
         "20270140_close_access_holes_2_grants.sql",
         "20270141_close_access_holes_2_shop_check.sql",
         "20270163_purchase_bill_total_with_gst.sql",
-        "20270209_tighten_caller_check_on_sale_functions.sql"
+        "20270209_tighten_caller_check_on_sale_functions.sql",
+        "20270272_stock_rows_in_one_order_2.sql"
       ]
     },
     {
       "name": "process_purchase_return",
       "args": "p_id text, p_tenant_id uuid, p_purchase_id text, p_supplier_id uuid, p_supplier_name text, p_product_id text, p_product_name text, p_quantity numeric, p_unit_price numeric, p_total_amount numeric, p_reason text, p_date date, p_location_id uuid DEFAULT NULL::uuid",
       "args_note": "full signature with defaults",
-      "md5": "14bea7c95e1100e1f764778c10dfc7aa",
+      "md5": "c6cfe51ea152525b16aa737a10a8e759",
       "file": "prod-functions/process_purchase_return.sql",
       "captured_at": "2026-12-06",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270108-20270117, 20270141). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "9b58b0ad7acd27319f4b6ac9f43cb716",
-      "prosrc_md5": "44e36f0fa3bef5b1647e7556e773c753",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "14bea7c95e1100e1f764778c10dfc7aa",
+      "prosrc_md5": "edbb4071c5f6f6970a3ae7b0d2c82b8b",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -905,19 +937,21 @@
         "20260805_supplier_balance_invariant.sql",
         "20261005_the_remaining_tenant_guards.sql",
         "20261130_record_supplier_payment_functions.sql",
-        "20270141_close_access_holes_2_shop_check.sql"
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql"
       ]
     },
     {
       "name": "process_sale",
       "args": "p_id text, p_shop_id text, p_items jsonb, p_total_amount numeric, p_payment_method text, p_payment_status text, p_date text, p_user_id uuid, p_location_id uuid, p_route_id text, p_tenant_id uuid, p_delivery_method text, p_source_app text, p_paid_amount numeric, p_discount numeric, p_sold_at timestamp with time zone, p_bill_no text, p_bill_series text, p_gst_after_discount boolean",
-      "md5": "9d1ee7d20c514445f43299af4ddb7a3f",
+      "md5": "e693b8284c5ff6c85a7b9527484ca16a",
       "file": "prod-functions/process_sale.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270120, 20270170, 20270141, 20270176, 20270184, 20270209, 20270261 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "a802107de5a602044a598b4e2074417d",
-      "prosrc_md5": "d811d71a10538493aea3fb437b300b70",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "9d1ee7d20c514445f43299af4ddb7a3f",
+      "prosrc_md5": "4e461a163304436b17283993fd9b6565",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -942,20 +976,23 @@
         "20270176_invoice_for_paid_named_bills.sql",
         "20270184_till_sales.sql",
         "20270209_tighten_caller_check_on_sale_functions.sql",
-        "20270261_first_sales_at_once.sql"
+        "20270223_bill_date_check.sql",
+        "20270261_first_sales_at_once.sql",
+        "20270262_first_stock_at_once.sql",
+        "20270265_stock_rows_in_one_order.sql"
       ]
     },
     {
       "name": "process_sales_return",
       "args": "p_id text, p_tenant_id uuid, p_sale_id text, p_invoice_id text, p_client_id text, p_client_name text, p_items jsonb, p_total_amount numeric, p_reason text, p_date date, p_refund_amount numeric DEFAULT NULL::numeric, p_refund_method text DEFAULT NULL::text",
       "args_note": "full signature with defaults",
-      "md5": "6a5f4bf13dc7bdbb5d82ea04f3f98323",
+      "md5": "bf14b0ed93a0631f050db180bca80369",
       "file": "prod-functions/process_sales_return.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270198 and 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "5e2cf756e80d27535ac2cb95dde442e3",
-      "prosrc_md5": "1857d19624c1cc7603fac873f79918d7",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "6a5f4bf13dc7bdbb5d82ea04f3f98323",
+      "prosrc_md5": "24d2bca49757be78a3f67a3ffbac1bc7",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -977,7 +1014,13 @@
         "20270194_return_restocks_bill_location.sql",
         "20270196_return_undo_retires_batch.sql",
         "20270198_return_goes_back_on_the_van.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270237_client_lock_order.sql",
+        "20270240_no_money_on_dead_bills.sql",
+        "20270262_first_stock_at_once.sql",
+        "20270265_stock_rows_in_one_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql"
       ]
     },
     {
@@ -1012,7 +1055,8 @@
         "20260420_product_batches_fifo.sql",
         "20261019_cost_price_tracks_the_stock_on_hand.sql",
         "20270136_delete_purchase.sql",
-        "20270163_purchase_bill_total_with_gst.sql"
+        "20270163_purchase_bill_total_with_gst.sql",
+        "20270306_production_order_costs.sql"
       ]
     },
     {
@@ -1069,13 +1113,13 @@
       "name": "reverse_sales_return",
       "args": "p_return_id text, p_tenant_id uuid",
       "args_note": "full signature with defaults",
-      "md5": "b46f6978c0342ef70b3df2a7531c5d98",
+      "md5": "3c4eaeb6a5a60e67b2816c81a447ff8d",
       "file": "prod-functions/reverse_sales_return.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that change it (20270114, 20270141, 20270161, 20270189, 20270194, 20270196, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "2cb4f12100381699dbc1cb7cd32140ab",
-      "prosrc_md5": "f810baeac8c50f1b6851215492699b53",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "b46f6978c0342ef70b3df2a7531c5d98",
+      "prosrc_md5": "8c1d35373ed5b38c1691ee62be478ea2",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -1091,7 +1135,10 @@
         "20270189_return_with_refund.sql",
         "20270194_return_restocks_bill_location.sql",
         "20270196_return_undo_retires_batch.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270237_client_lock_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql"
       ]
     },
     {
@@ -1220,13 +1267,13 @@
     {
       "name": "settle_sale_payment",
       "args": "p_sale_id text, p_amount numeric, p_tenant_id uuid, p_method text, p_date date, p_op_id text",
-      "md5": "8883dcdfbc280234b7f6823244d81f44",
+      "md5": "27be8baeae028b0f969b7b51da34d4fc",
       "file": "prod-functions/settle_sale_payment.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270132, 20270141 (supabase/migrations). The body md5 is the one read on production.",
-      "previous_md5": "e5235f32201c3624ae076e0393e16ba3",
-      "prosrc_md5": "4568aea7b8dddd7ddde805e46d2dda2d",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "8883dcdfbc280234b7f6823244d81f44",
+      "prosrc_md5": "806d7aa729770e2b711e79a36ef37ca7",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -1236,7 +1283,10 @@
         "20270104_settle_sale_payment_resend_guard.sql",
         "20270132_collections_are_receipts.sql",
         "20270140_close_access_holes_2_grants.sql",
-        "20270141_close_access_holes_2_shop_check.sql"
+        "20270141_close_access_holes_2_shop_check.sql",
+        "20270237_client_lock_order.sql",
+        "20270240_no_money_on_dead_bills.sql",
+        "20270259_bill_already_paid.sql"
       ]
     },
     {
@@ -1313,19 +1363,21 @@
     {
       "name": "sync_product_stock_sum",
       "args": "",
-      "md5": "7e7cd735d2ff1c2beb0fa180510b459e",
+      "md5": "d45547bb289ae02051fd5ba7b9897ccb",
       "file": "prod-functions/sync_product_stock_sum.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only. The line SET search_path (20270205) was added here by hand; the setting itself was read on production by the Director, 25 Dec 2026.",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
       "requested": true,
-      "prosrc_md5": "1a73bf03177fb50a1bce4f0ba2320716",
+      "prosrc_md5": "7cbbf07d5d6c052c2e47f21f8faf5c9b",
       "prosrc_checked": true,
       "covers": [
         "20260416_stock01_single_source.sql",
         "20261022_restore_a_shop_exactly.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270277_sums_after_the_wait.sql"
       ],
-      "previous_md5": "479767eb4fb0b5e53f8be410a049f072"
+      "previous_md5": "7e7cd735d2ff1c2beb0fa180510b459e",
+      "derived_at": "2026-12-31"
     },
     {
       "name": "sync_record_delete",
@@ -1381,18 +1433,21 @@
       "name": "tg_product_batches_log_movement",
       "args": "",
       "args_note": "full signature with defaults (captured in step 1b)",
-      "md5": "de476eb5464c27a09c98b0362c9db91f",
+      "md5": "e8962b12364554c7396f31941308bf71",
       "file": "prod-functions/tg_product_batches_log_movement.sql",
       "captured_at": "2026-12-05",
-      "source": "pg_get_functiondef on production, read-only Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
       "requested": false,
       "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)",
-      "prosrc_md5": "87384fec31a92f5310027099a40efc7f",
+      "prosrc_md5": "0e74307c897c145196ea0974de19c9f3",
       "prosrc_checked": true,
       "covers": [
         "20260728_batch_insert_logs_movement.sql",
-        "20261022_restore_a_shop_exactly.sql"
-      ]
+        "20261022_restore_a_shop_exactly.sql",
+        "20270262_first_stock_at_once.sql"
+      ],
+      "previous_md5": "de476eb5464c27a09c98b0362c9db91f",
+      "derived_at": "2026-12-31"
     },
     {
       "name": "tg_sales_snapshot_customer_info",
@@ -1415,13 +1470,13 @@
       "name": "unvoid_sale",
       "args": "p_id text, p_paid_amount numeric DEFAULT NULL::numeric, p_user_id uuid DEFAULT NULL::uuid",
       "args_note": "full signature with defaults",
-      "md5": "5d2d9925e0ec4736930d723d5c8549bc",
+      "md5": "95381abcc841807f9ee8c23477b45d08",
       "file": "prod-functions/unvoid_sale.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161, 20270179, 20270192, 20270205). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "ac6be41bad9707bdc75eafb83439ef20",
-      "prosrc_md5": "bc595af2d54eba0b6845591b598b6389",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "5d2d9925e0ec4736930d723d5c8549bc",
+      "prosrc_md5": "b31ad52ba8e6d3d0aee6abbbd8a2f135",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -1434,20 +1489,25 @@
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270161_void_restores_only_unreturned.sql",
         "20270192_dispatch_costs_the_bill.sql",
-        "20270205_definer_functions_fixed_search_path.sql"
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270228_unvoid_sale_money.sql",
+        "20270230_reverse_sale_collection.sql",
+        "20270237_client_lock_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql"
       ]
     },
     {
       "name": "void_sale",
       "args": "p_id text, p_reason text DEFAULT NULL::text, p_user_id uuid DEFAULT NULL::uuid",
       "args_note": "full signature with defaults",
-      "md5": "67d1c0cce4c24b93160a3ed5b1513b0c",
+      "md5": "104b037f24e489d5110a8b626e825ccb",
       "file": "prod-functions/void_sale.sql",
       "captured_at": "2026-12-05",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the migrations on main that define it (20270161 to 20270192). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "previous_md5": "2e3b2a2ee717e0f33d3db62120848fbe",
-      "prosrc_md5": "6493f0a759db5005d7aa8da444c21296",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "previous_md5": "67d1c0cce4c24b93160a3ed5b1513b0c",
+      "prosrc_md5": "194c06a54226ba45d897fb67c8169ea9",
       "prosrc_checked": true,
       "requested": true,
       "covers": [
@@ -1461,7 +1521,12 @@
         "20270146_close_access_holes_3_six_shop_checks.sql",
         "20270161_void_restores_only_unreturned.sql",
         "20270189_return_with_refund.sql",
-        "20270192_dispatch_costs_the_bill.sql"
+        "20270192_dispatch_costs_the_bill.sql",
+        "20270232_void_sale_row_lock.sql",
+        "20270237_client_lock_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql",
+        "20270274_same_document_waits.sql",
+        "20270277_sums_after_the_wait.sql"
       ]
     },
     {
@@ -1618,11 +1683,11 @@
       "name": "reconcile_vehicle_route",
       "args": "p_route_id text, p_final_odometer numeric DEFAULT 0, p_returned_stock jsonb DEFAULT '[]'::jsonb, p_actual_cash numeric DEFAULT 0, p_tenant_id uuid DEFAULT NULL::uuid",
       "args_note": "full signature with defaults",
-      "md5": "cec08477833911b0f1f2461697c6333a",
+      "md5": "e9944de26ae2edcfaa231461eae46f3d",
       "file": "prod-functions/reconcile_vehicle_route.sql",
       "captured_at": "2026-12-25",
-      "source": "pg_get_functiondef on production, read-only (read by the Director, 25 Dec 2026)",
-      "prosrc_md5": "a25a4a63e0f15c836865680432b28065",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "prosrc_md5": "57e520564c19a6b50fcafa3d94c7bcde",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "the end of a van trip; its text before 20270218 and 20270221 is not in the repo as production had it",
@@ -1632,18 +1697,22 @@
         "20270141_close_access_holes_2_shop_check.sql",
         "20270205_definer_functions_fixed_search_path.sql",
         "20270218_route_reconcile_once.sql",
-        "20270221_route_reconcile_cancelled_and_item.sql"
-      ]
+        "20270221_route_reconcile_cancelled_and_item.sql",
+        "20270265_stock_rows_in_one_order.sql",
+        "20270272_stock_rows_in_one_order_2.sql"
+      ],
+      "previous_md5": "cec08477833911b0f1f2461697c6333a",
+      "derived_at": "2026-12-31"
     },
     {
       "name": "dispatch_sale",
       "args": "p_sale_id text, p_user_id uuid",
-      "md5": "72251dcdba4c644f240516e1fa4f4a84",
+      "md5": "2dd217f8a14fa61a5c5268521698b6cd",
       "file": "prod-functions/dispatch_sale.sql",
       "captured_at": "2026-12-25",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270192, 20270195, 20270205, 20270209, 20270261 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "prosrc_md5": "2b40d2785022aeef6a13a7fef45379c2",
+      "derived_at": "2026-12-31",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after the files of the database night (20270223 to 20270306, scripts/rules-db/replay.sh). The body's md5 is the one of the night's rehearsal; night_check.sql compares it with production after the last file, and this copy goes to main only then.",
+      "prosrc_md5": "3e5ca7fef4e715b37de9835d17016fa9",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "dispatch of a delivery bill",
@@ -1655,8 +1724,12 @@
         "20270192_dispatch_costs_the_bill.sql",
         "20270195_dispatch_blocks_negative_stock.sql",
         "20270205_definer_functions_fixed_search_path.sql",
-        "20270261_first_sales_at_once.sql"
-      ]
+        "20270237_client_lock_order.sql",
+        "20270261_first_sales_at_once.sql",
+        "20270262_first_stock_at_once.sql",
+        "20270265_stock_rows_in_one_order.sql"
+      ],
+      "previous_md5": "72251dcdba4c644f240516e1fa4f4a84"
     },
     {
       "name": "set_inventory_count",

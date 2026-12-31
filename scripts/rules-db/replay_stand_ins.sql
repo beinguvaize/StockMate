@@ -9,4 +9,4 @@ CREATE TABLE public.vehicles (id text PRIMARY KEY, tenant_id uuid, name text, de
 CREATE TABLE public.routes (id text PRIMARY KEY, tenant_id uuid, "vehicleId" text, "driverId" text, status text,
   final_odometer text, actual_cash numeric, reconciled_at text, deleted_at timestamptz);
 CREATE TABLE public.audit_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, actor_id uuid, actor_email text,
-  action text, entity_type text, entity_id text, summary text, metadata jsonb, created_at timestamptz DEFAULT now());
+  action text, entity_type text, entity_id text, summary text, metadata jsonb, created_at timestamptz DEFAULT now(), deleted_at timestamptz);

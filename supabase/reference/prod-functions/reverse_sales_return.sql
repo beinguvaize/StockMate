@@ -24,6 +24,18 @@ BEGIN
   SELECT * INTO v_ret FROM public.sales_returns
     WHERE id = p_return_id AND tenant_id = p_tenant_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'Return % not found', p_return_id; END IF;
+  -- client_lock_order (20270237): the bill's client before the bill row, the
+  -- order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(v_ret.sale_id, p_tenant_id) THEN NULL; END IF;
+
+  -- same_document_waits (20270274): the bill, then the return, are held from here and the return is
+  -- read again: undone by another call in the meantime, it is not there to undo a second time.
+  -- The bill's customer before the bill, as in void_sale.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || s.tenant_id || ':' || s."shopId", 0))
+     FROM public.sales s WHERE s.id = v_ret.sale_id AND s.tenant_id = p_tenant_id;
+  PERFORM 1 FROM public.sales WHERE id = v_ret.sale_id AND tenant_id = p_tenant_id FOR NO KEY UPDATE;
+  SELECT * INTO v_ret FROM public.sales_returns WHERE id = p_return_id AND tenant_id = p_tenant_id FOR UPDATE;
+  IF v_ret.id IS NULL THEN RAISE EXCEPTION 'Return % not found', p_return_id; END IF;
 
   -- A voided bill did not bring back the units this return put back
   -- (20270161), so taking them out again would leave them gone.
@@ -55,6 +67,24 @@ BEGIN
      WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE'
      ORDER BY created_at ASC NULLS LAST LIMIT 1;
   END IF;
+
+  -- stock_rows_in_one_order (20270272): the stock row of every item the return touched, then the
+  -- item, in the sale's order (20270262) and before their batches. Nothing is counted, no row made.
+  DECLARE v_lock text;
+  BEGIN
+    FOR v_lock IN
+      SELECT z.id FROM (
+        SELECT si.product_id AS id FROM public.sales_return_items si WHERE si.return_id = p_return_id
+        UNION ALL
+        SELECT e.it->>'product_id' FROM jsonb_array_elements(COALESCE(v_ret.batch_restores, '[]'::jsonb)) AS e(it)
+        UNION ALL
+        SELECT b.product_id FROM jsonb_array_elements(COALESCE(v_ret.added_batches, '[]'::jsonb)) AS e(it)
+          JOIN public.product_batches b ON b.id = (e.it->>'batch_id')::uuid
+      ) z WHERE z.id IS NOT NULL GROUP BY z.id ORDER BY z.id COLLATE "C" LOOP
+      PERFORM 1 FROM public.inventory_balances WHERE location_id = v_location AND product_id = v_lock FOR UPDATE;
+      PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+    END LOOP;
+  END;
 
   -- Stock leaves again.
   --

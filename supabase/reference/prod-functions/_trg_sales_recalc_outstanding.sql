@@ -23,6 +23,13 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  -- receipt_money_respreads (20270233): edit_sale replays this bill's client
+  -- itself, once, after its own writes (same client only).
+  IF TG_OP = 'UPDATE' AND NEW.id = COALESCE(current_setting('app.sale_edit_replay', true), '')
+     AND OLD."shopId" IS NOT DISTINCT FROM NEW."shopId" THEN
+    RETURN NULL;
+  END IF;
+
   IF TG_OP = 'INSERT' THEN
     v_spread := NEW."shopId" IS NOT NULL AND EXISTS (
       SELECT 1 FROM public.client_payments cp
