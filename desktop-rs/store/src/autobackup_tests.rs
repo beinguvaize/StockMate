@@ -388,6 +388,7 @@ fn a_drive_that_is_missing_is_waited_for_and_one_pulled_out_is_named() {
     until("it says so", || first(&a).last == Some(Err(BackupFail::NoDrive)));
     assert!(!r.usb.exists(), "no folder is made in the drive's place");
     assert_eq!(first(&a).done, None);
+    assert_eq!(first(&a).tried, Some(r.now.load(SeqCst)), "with the time of that try");
     // back, and the owner presses the button (it would look again within a minute)
     std::fs::rename(&away, &r.usb).unwrap();
     a.back_up_now();
@@ -414,6 +415,43 @@ fn a_drive_that_is_missing_is_waited_for_and_one_pulled_out_is_named() {
         one(&r.host(&p), &r.plan.places[0], day(1), &AtomicBool::new(false)).unwrap();
         assert_eq!((r.parts().len(), r.copies().len()), (0, 2));
     }
+}
+
+/// "Back up now" fails a minute before the daily time: the daily copy is tried at its time all the same. Only after a
+/// try that was due does the next one wait.
+#[test]
+fn a_try_that_failed_before_the_daily_time_does_not_hold_that_one_back() {
+    let _alone = alone();
+    let (p, mut s) = place("auto-held");
+    let r = rig(&p);
+    let full = Arc::new(AtomicBool::new(false));
+    let mut h = r.host(&p);
+    let is_full = full.clone();
+    h.full = Box::new(move || is_full.load(SeqCst).then_some(3));
+    sell(&mut s);
+    let a = AutoBackup::start(h, r.plan.clone()).unwrap();
+    until("the first day's copy", || has_made(&a, &r));
+    let failed = || first(&a).tried == Some(r.now.load(SeqCst)) && matches!(first(&a).last, Some(Err(_))) && !first(&a).running;
+    // the next day, 10:59
+    sell(&mut s);
+    r.now.fetch_add(86_400 - 61 * 60, SeqCst);
+    full.store(true, SeqCst);
+    a.back_up_now();
+    until("the one that was asked for fails", failed);
+    full.store(false, SeqCst);
+    a_few_looks();
+    assert!(first(&a).last.unwrap().is_err(), "none is due yet");
+    r.now.fetch_add(60, SeqCst);
+    until("the daily one, at 11:00", || has_made(&a, &r));
+    // one that was due fails: the next try is later, not at once
+    sell(&mut s);
+    full.store(true, SeqCst);
+    r.next_day();
+    until("the daily one fails", failed);
+    full.store(false, SeqCst);
+    a_few_looks();
+    assert!(failed());
+    ends(a);
 }
 
 /// Two places in one plan: whichever fails, the other gets its copy every day.
@@ -608,6 +646,7 @@ fn doing() -> String {
     // the name of a step is what was done last
     match *STEP.lock().unwrap() {
         None => "no-backup".into(),
+        Some(Step::Forcing) => "flushing-a-piece".into(),
         Some(Step::Copied) => "flushing".into(),
         Some(Step::Flushed) => "reading-back".into(),
         Some(s) => format!("after-{s:?}"),
@@ -873,6 +912,11 @@ fn a_real_drive_moves_fills_up_is_pulled_out_and_is_write_protected() {
     let system = Path::new("C:\\");
     if cfg!(windows) {
         println!("C: is inside the PC: {}; the test drive: {}", usb::inside_the_pc(system), usb::inside_the_pc(&d.at));
+    }
+    if cfg!(windows) {
+        let about = usb::about(&d.at);
+        assert_eq!(about.name, "TILLTEST", "the name in Windows, as the screen gets it");
+        assert!(about.free.is_some_and(|n| n > 1_000_000 && n < 60 << 20), "{about:?}");
     }
     let id = usb::choose(&d.at, &roots(&d.at)).unwrap();
     let to = Place::Usb(id);

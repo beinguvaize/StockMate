@@ -7,6 +7,7 @@ import {
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { usePayroll } from '../../hooks/usePayroll';
+import { useLateFailure } from '../../hooks/useLateFailure';
 import { usePeople } from '../../hooks/usePeople';
 import { useAccounts, accountForMethod } from '../../hooks/useAccounts';
 import { usePayRunPreview } from '../../hooks/usePayRunPreview';
@@ -69,7 +70,13 @@ const pad = (n) => String(n).padStart(2, '0');
 const PAGE_TITLE = { overview: 'Overview', statement: 'Salary statement', payslips: 'Payslips', attendance: 'Attendance', details: 'Details' };
 const PAY_PAGES = ['pay', 'statement', 'payslips'];
 
-export default function EmployeeProfile() {
+/** Another employee in the address is another page: an open dialog and what was typed belong to the one they were for. */
+export default function EmployeeProfilePage() {
+  const { employeeId } = useParams();
+  return <EmployeeProfile key={employeeId} />;
+}
+
+function EmployeeProfile() {
   const { employeeId } = useParams();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -81,6 +88,7 @@ export default function EmployeeProfile() {
     employees, payrollRecords, payrollPaymentMethods, loading, refetch, recordsError, recordsLoading,
     addEmployee, updateEmployee, deleteEmployee, processPayroll,
   } = usePayroll(currentTenantId);
+  const { here, said } = useLateFailure(addNotification, () => refetch?.());   // an answer after the page was left
   const online = useOnline();
   // Saved pay runs: most recent pay, this year so far, payslips, statement.
   const records = readState({ error: recordsError, loading: recordsLoading, online });
@@ -334,7 +342,7 @@ export default function EmployeeProfile() {
       <EmployeeForm open={form} employee={emp} users={users} refetch={refetch} onClose={() => setForm(false)}
         addEmployee={addEmployee} updateEmployee={updateEmployee} onSaved={() => addNotification('Changes saved.', 'success')} />
       <PayOneDialog open={pay} onClose={() => setPay(false)} tenantId={currentTenantId} employee={emp} month={month} amount={pending}
-        accountFor={accountFor} processPayroll={processPayroll} employees={employees} records={recordsMissing ? null : payrollRecords}
+        accountFor={accountFor} processPayroll={said(() => `Pay to ${emp.name}`, processPayroll)} employees={employees} records={recordsMissing ? null : payrollRecords}
         onPaid={(l, mm, res) => { setVersion((v) => v + 1); addNotification(res?.replayed ? 'That payment was already saved by an earlier press; nothing was paid twice.' : `Paid ${inr(l.netPay)} to ${emp.name}.`, 'success'); }} />
       <ConfirmDialog open={del} onClose={() => setDel(false)} title={`Delete ${emp.name}?`}
         text="They leave the staff list and future pay runs. What they were already paid stays in Pay history and in Expenses."
@@ -342,8 +350,8 @@ export default function EmployeeProfile() {
           'Their attendance stays on the days already marked', 'The record is kept, marked deleted, so past pay runs still name them']}
         confirmLabel="Delete employee"
         onConfirm={async () => {
-          const res = await deleteEmployee(emp.id);
-          if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); navigate('/payroll'); return null; }
+          const res = await said(() => `Delete employee ${emp.name}`, deleteEmployee)(emp.id);
+          if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); if (here.current) navigate('/payroll'); return null; }
           const f = classifyWrite(res?.error, { noun: 'delete' });
           return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : `Not deleted: ${f.detail}`;
         }} />

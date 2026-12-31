@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -20,13 +21,17 @@ final invoicesProvider = FutureProvider<List<Invoice>>((ref) async {
   // can't be the tiebreaker because bulk-backfilled rows share an
   // identical microsecond timestamp, which made the visible order
   // diverge between phone and browser even on the same data.
-  final response = await supabase
-      .from('invoices')
-      .select().isFilter('deleted_at', null)
-      .order('invoice_date', ascending: false)
-      .order('invoice_number', ascending: false)
-      .limit(500);
-  return (response as List).map((d) => Invoice.fromJson(d)).toList();
+  // To the end: the screen totals these, and a payment is put on them.
+  final rows = await readAllRows(
+      'invoices',
+      (from, to) => supabase
+          .from('invoices')
+          .select().isFilter('deleted_at', null)
+          .order('invoice_date', ascending: false)
+          .order('invoice_number', ascending: false)
+          .order('id')
+          .range(from, to));
+  return rows.map(Invoice.fromJson).toList();
 });
 
 // ─── Status logic — matches web resolveStatus() ───────────────────────────────

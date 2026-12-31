@@ -198,9 +198,10 @@ FNS="'adjust_inventory_atomic', 'edit_sale', 'process_sales_return', 'process_sa
 DEFS="SELECT string_agg(pg_get_functiondef(oid) || proacl::text, E'\n' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($FNS, 'transfer_inventory_atomic', 'unvoid_sale', 'tg_product_batches_log_movement')"
 $PSQL -c "$DEFS" > "$DIR/defs0"
 for f in adjust_inventory_atomic edit_sale process_sales_return; do
-  F=0; i=0; while [ "$F" = 0 ] && [ $i -lt 6 ]; do F=$(race $f); i=$((i + 1)); done
+  F=0; i=0; while [ "$F" = 0 ] && [ $i -lt 6 ]; do race $f > /dev/null; F=$($PSQL -c "SELECT count(*) FROM failed WHERE code = '23505'"); i=$((i + 1)); done
   [ "$F" != 0 ] || die "1. $f: the fault did not show"
-  [ "$($PSQL -c "SELECT count(*) FROM failed WHERE code <> '23505' OR what !~ 'inventory_balances|movement_log'")" = 0 ] || die "1. $f: another failure"
+  # today's edit_sale can, rarely, also end in a deadlock with another edit; section 4 wants none
+  [ "$($PSQL -c "SELECT count(*) FROM failed WHERE NOT (code = '23505' AND what ~ 'inventory_balances|movement_log') AND NOT (code = '40P01' AND '$f' = 'edit_sale')")" = 0 ] || die "1. $f: another failure: $($PSQL -c "SELECT count(*), code, min(what) FROM failed GROUP BY code ORDER BY code" | tr "\n" " ")"
   echo "ok 1  before: $f, 4,000 calls, 8 at once on a product's first row: $F fail with a duplicate key"
 done
 for f in unvoid_sale transfer_inventory_atomic; do

@@ -9,6 +9,7 @@ import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { todayISOInAppTZ } from '../lib/utils';
+import { isServerUnreachable, messageOf } from '../lib/serverReach';
 import { usePageRead } from './usePageRead';
 
 /**
@@ -21,9 +22,18 @@ import { usePageRead } from './usePageRead';
  * the rules it always used; the balances come from the server.
  */
 
+// The server's own words; without an answer from it, a plain sentence instead
+// of the browser's ("TypeError: Failed to fetch", in Safari "Load failed", with
+// a stack trace) or of a gateway in front of the server (a "502 Bad Gateway"
+// page, "error code: 521", an empty answer). The console line keeps the error itself.
 const reasonOf = (err) => {
   if (!err) return 'Read failed';
-  const parts = [err.message || String(err)];
+  const words = messageOf(err);
+  // The server itself always sends words or a code.
+  if (isServerUnreachable(err) || /load failed/i.test(words) || (!words && !err.code)) {
+    return globalThis.navigator?.onLine === false ? 'no internet connection' : 'the server did not answer';
+  }
+  const parts = [words || `the server gave no reason (${err.code})`];
   if (err.details) parts.push(err.details);
   if (err.hint) parts.push(err.hint);
   return parts.filter(Boolean).join(' · ');

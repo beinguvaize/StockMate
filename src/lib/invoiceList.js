@@ -8,6 +8,8 @@
  * invoices are overdue). No money is written from here.
  */
 import { parseLocalDate } from './utils';
+import { isWaitingInvoice } from './waitingInvoice';
+import { asText } from './csvText';
 
 export const isPaidStatus = (s) => s === 'PAID';
 
@@ -85,7 +87,10 @@ export function summarizeInvoices(invoices = [], inRange = () => true, now = new
 /**
  * The rows the table shows: in the window, of the chosen status, matching the
  * search on invoice number or client name. Newest invoice date first, then
- * invoice number descending, so same-day rows keep one order everywhere.
+ * invoice number descending (10000 above 9999), so same-day rows keep one
+ * order everywhere. The phone sorts the same way: data/invoice_order.dart.
+ * One that waits to be sent has no number yet: it stands at the top of its day,
+ * the last made first. Two that have come from the server are never compared so.
  */
 export function filterInvoices(invoices = [], { inRange = () => true, status = 'ALL', query = '', clientName = (i) => i.client_name || '', now = new Date() } = {}) {
   const q = String(query || '').trim().toLowerCase();
@@ -101,7 +106,11 @@ export function filterInvoices(invoices = [], { inRange = () => true, status = '
       const ad = a.invoice_date || '';
       const bd = b.invoice_date || '';
       if (ad !== bd) return bd.localeCompare(ad);
-      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''));
+      const aw = isWaitingInvoice(a);
+      const bw = isWaitingInvoice(b);
+      if (aw !== bw) return aw ? -1 : 1;
+      if (aw) return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''), undefined, { numeric: true });
     });
 }
 
@@ -125,8 +134,8 @@ export function pageOf(rows = [], page = 0, size = 50) {
 export const invoiceCsvRows = (rows = [], clientName = (i) => i.client_name || '', now = new Date()) =>
   rows.map((inv) => ({
     date: inv.invoice_date,
-    invoice: inv.invoice_number,
-    client: clientName(inv) || '',
+    invoice: asText(inv.invoice_number),
+    client: asText(clientName(inv) || ''),
     taxable: inv.taxable_amount ?? '',
     grand_total: inv.grand_total ?? 0,
     paid_amount: inv.paid_amount ?? 0,

@@ -915,15 +915,26 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       // anyway. A queued sale carries amountReceived on its payload instead,
       // and placeSale queues the update alongside the sale (see useSales.js).
       if (!result?.queued) {
+        // Non-fatal (the sale itself is already recorded) but never silent:
+        // a swallowed failure here is exactly how the column went empty. The
+        // notice stays until it is closed; the reason goes to the error log.
+        const notSaved = (e) => {
+          const reference = newReference();
+          console.error('[SALE] amount_received save failed:', reference, e?.message, e);
+          logCodedError({ error: e, reference, screen: 'sales', action: 'save_amount_received', tenantId: currentTenantId })
+            .catch((le) => console.error('[SALE] error log failed:', le));
+          addNotification(
+            'Sale saved, but the amount received may be missing from the bill. To add it, '
+            + `edit the bill in History, enter the amount received and save. Reference ${reference}.`,
+            'error', 0);
+        };
         try {
           const { supabase } = await import('../../../lib/supabase');
           const { error: arErr } = await supabase
             .from('sales').update({ amount_received: tendered }).eq('id', saleId);
-          // Non-fatal (the sale itself is already recorded) but never silent —
-          // a swallowed failure here is exactly how the column went empty.
-          if (arErr) console.error('[SALE] amount_received save failed:', arErr.message, arErr);
+          if (arErr) notSaved(arErr);
         } catch (e) {
-          console.error('[SALE] amount_received save threw:', e);
+          notSaved(e);
         }
       }
       // Money received → the DB trigger trg_sales_post_ledger posts the

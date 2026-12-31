@@ -5,6 +5,7 @@
 
 pub mod fakeprinter;
 pub mod fonts;
+pub mod pages;
 pub mod printer;
 pub mod raster;
 pub mod spool;

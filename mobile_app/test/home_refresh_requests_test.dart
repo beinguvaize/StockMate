@@ -116,7 +116,8 @@ void main() {
     bool isRecent(String q) =>
         q.startsWith('GET sales?') && q.contains('limit=500') && q.contains('select=*');
     bool isHistory(String q) =>
-        q.startsWith('GET sales?') && q.contains('limit=$salesPageSize');
+        q.startsWith('GET sales?') &&
+        RegExp('limit=$salesPageSize(&|\$)').hasMatch(q);
     bool isClients(String q) => q.startsWith('GET clients?');
 
     // Open. The streams answer while the first reads are on the wire.
