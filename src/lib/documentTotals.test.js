@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, panelTotal, panelBalance, lineAmount,
+  documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, panelTotal, panelBalance, lineAmount, documentDiscountTotal,
 } from './documentTotals';
 import { invoiceOnlyRow, invoiceOnlyPrintBill } from './invoiceOnly';
 import { buildInvoicePrintData, lineName } from './invoicePrintData';
@@ -138,5 +138,16 @@ describe('saved document lines keep the picked product', () => {
     expect(lineName({ product_name: 'Salt' })).toBe('Salt');
     expect(lineName({ name: '  ' })).toBe('Unnamed Product');
     expect(lineName({ qty: 1, rate: 10 })).toBe('Unnamed Product');
+  });
+});
+
+describe('discount_total of a quotation, proforma, challan or invoice-only bill', () => {
+  it('the line discounts and the bill discount, both', () => {
+    const lines = [{ qty: 2, rate: 100, disc: 10, taxRate: 18 }, { qty: 1, rate: 50, disc: 0, taxRate: 5 }];
+    for (const gstOn of [true, false]) {
+      const gst = documentGst(lines, gstOn, 'Kerala', 'Kerala', 'EXCLUSIVE');
+      expect(documentDiscountTotal(gst, '15')).toBe(35); // was 15
+      expect(documentDiscountTotal(gst, '')).toBe(20); // was 0
+    }
   });
 });

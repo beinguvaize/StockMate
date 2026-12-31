@@ -55,21 +55,28 @@ export const isValidEan13 = (value) =>
 // Pick the right symbology for a stored barcode value. Invalid EAN-13s
 // (wrong check digit — common with hand-typed codes) fall back to CODE128,
 // which renders any value; otherwise react-barcode silently draws nothing.
+// 12 digits: a real UPC-A prints as one. Any other prints as CODE128, so a scan
+// gives the same 12 digits; as EAN-13 the printer added a 13th.
 export const barcodeFormat = (value) => {
   if (isValidEan13(value)) return 'EAN13';
-  if (/^\d{12}$/.test(value)) return 'EAN13'; // react-barcode computes check digit
+  if (/^\d{12}$/.test(value) && isValidEan13(`0${value}`)) return 'UPC';
   return 'CODE128';
 };
 
+export const IN_STORE_PREFIX = '29';
+
 // Generate an internal numeric barcode (Code-128 friendly, EAN-length).
-// Prefix 21 = GS1 "restricted circulation" range used for in-store codes.
+// Prefix 29 is in the GS1 in-store range (20-29) and is not one a scale label
+// uses (scaleBarcode.js: 20, 21, 22). Codes made before this begin with 21 and
+// stay valid: the till looks for a product with the whole code first.
 export const genInternalBarcode = (existingSet) => {
   for (let i = 0; i < 50; i++) {
-    const body = '21' + String(Math.floor(Math.random() * 1e10)).padStart(10, '0');
+    const body = IN_STORE_PREFIX + String(Math.floor(Math.random() * 1e10)).padStart(10, '0');
     const code = body + ean13CheckDigit(body);
     if (!existingSet.has(code)) return code;
   }
-  return '21' + String(Date.now()).slice(-11);
+  const body = IN_STORE_PREFIX + String(Date.now()).slice(-10);
+  return body + ean13CheckDigit(body);
 };
 
 // ── Print ────────────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import { useTenant } from './TenantContext';
 import { useSync } from './SyncContext';
 import { useNotifications } from './NotificationContext';
 import { INITIAL_EXPENSE_CATEGORIES } from '../lib/constants';
+import { withStatus } from '../lib/serverReach';
 
 const FinanceContext = createContext();
 
@@ -39,7 +40,7 @@ export const FinanceProvider = ({ children }) => {
     };
 
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('expenses').upsert(newExpense);
+      const { error } = withStatus(await supabase.from('expenses').upsert(newExpense));
       if (error) {
         console.error('Error adding expense to Supabase:', error);
         setSyncStatus('ERROR');
@@ -56,7 +57,7 @@ export const FinanceProvider = ({ children }) => {
 
   const updateExpense = async (updatedExpense) => {
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('expenses').upsert(updatedExpense);
+      const { error } = withStatus(await supabase.from('expenses').upsert(updatedExpense));
       if (error) {
         console.error('Error updating expense in Supabase:', error);
         setSyncStatus('ERROR');
@@ -72,7 +73,7 @@ export const FinanceProvider = ({ children }) => {
 
   const deleteExpense = async (expenseId) => {
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', expenseId);
+      const { error } = withStatus(await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', expenseId));
       if (error) {
         console.error('Error deleting expense from Supabase:', error);
         setSyncStatus('ERROR');
@@ -92,9 +93,9 @@ export const FinanceProvider = ({ children }) => {
     const newCategories = [...expenseCategories, name];
 
     if (isSupabaseConfigured) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('settings')
-        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId });
+        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId }));
       if (error) {
         console.error('Error adding expense category to Supabase:', error);
         addNotification(`Category sync failed: ${error.message}`, "error");
@@ -111,9 +112,9 @@ export const FinanceProvider = ({ children }) => {
     const newCategories = expenseCategories.map((c) => (c === oldName ? newName : c));
 
     if (isSupabaseConfigured) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('settings')
-        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId });
+        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId }));
       if (error) {
         console.error('Error updating expense category in Supabase:', error);
         addNotification(`Category sync failed: ${error.message}`, "error");
@@ -132,9 +133,9 @@ export const FinanceProvider = ({ children }) => {
     const newCategories = expenseCategories.filter((c) => c !== name);
 
     if (isSupabaseConfigured) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('settings')
-        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId });
+        .upsert({ key: 'expense_categories', value: newCategories, tenant_id: currentTenantId }));
       if (error) {
         console.error('Error deleting expense category from Supabase:', error);
         addNotification('Failed to delete category from cloud', 'error');
@@ -160,7 +161,7 @@ export const FinanceProvider = ({ children }) => {
       tenant_id: currentTenantId,
     };
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('day_book').upsert(payload);
+      const { error } = withStatus(await supabase.from('day_book').upsert(payload));
       if (error) {
         console.error('Error updating Day Book in Supabase:', error);
         addNotification('Failed to sync Day Book to cloud', 'error');

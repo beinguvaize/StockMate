@@ -9,6 +9,8 @@ import { MemoryRouter } from 'react-router-dom';
  * reaches a real server: supabase is a stub that throws if anything is called
  * during render.
  */
+// The WhatsApp button is switched off (lib/whatsappSignIn); these tests hold the screen with it on.
+vi.mock('../lib/whatsappSignIn', () => ({ WHATSAPP_SIGN_IN_ON: true }));
 const boom = () => { throw new Error('no server calls during render'); };
 vi.mock('../lib/supabase', () => ({
   supabase: {
@@ -112,7 +114,7 @@ describe('first-time setup', () => {
     expect(out).toContain('Welcome, Test Shop');
     expect(out).toContain('Growth plan');
     expect(out).toContain('trial ends');
-    expect(out).toContain('1,000 invoices a month');
+    expect(out).toContain('300 bills a month');
     expect(out).toContain('Get started');
     expect(out).toContain('Skip, go to the Dashboard');
   });

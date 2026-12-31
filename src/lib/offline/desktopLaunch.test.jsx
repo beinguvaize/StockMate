@@ -88,6 +88,11 @@ beforeAll(async () => {
   vi.doMock('../../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1', roles: ['TENANT_ADMIN'] }, isOwner: true }) }));
   vi.doMock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {}, notifications: [] }) }));
   vi.doMock('../realtime', () => ({ realtimeEnabled: () => false, default: () => false, LIVE_SURFACES: [] }));
+  // What is below the fold is asked for once the top has answered, or after two
+  // seconds on the clock. The top never answers here (no kpi rpc), so whether a
+  // launch included those three reads depended on how busy the computer was.
+  // This launch does not reach them, however long it takes.
+  vi.doMock('../../hooks/useDashboardReads', async (original) => ({ ...await original(), useAfterFirstFigures: () => false }));
   vi.doMock('../../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
   vi.doMock('recharts', () => {
     const none = () => null; const pass = ({ children }) => React.createElement(React.Fragment, null, children);
@@ -130,6 +135,8 @@ async function settle() {
 
 const has = (r, k, pred) => r.entries.some(([key, v]) => key === k && pred(v));
 const isDelta = (r) => r.method === 'GET' && has(r, 'updated_at', (v) => v.startsWith('gt.'));
+/** The first cycle is in its pull: past its push, with a (held) delta read out. */
+const pulling = async () => { while (!pg.requests.some(isDelta)) await new Promise((r) => setTimeout(r, 5)); };
 const isDeltaFrom1970 = (r) => r.method === 'GET' && has(r, 'updated_at', (v) => v.startsWith('gt.1970'));
 // bulkSync's shape: the tenant, id order, a page -- and no other filter.
 const isBulk = (r) => r.method === 'GET' && has(r, 'order', (v) => v === 'id.asc') && has(r, 'tenant_id', () => true)
@@ -228,7 +235,7 @@ describe('a desktop launch, counted', () => {
     // Hold the first cycle in its pull, queue a write meanwhile, ask again.
     const release = pg.hold((r) => isDelta(r));
     const first = eng.syncNow();
-    await new Promise((r) => setTimeout(r, 20));
+    await pulling();
     await outbox.enqueue({ table: 'expenses', type: 'insert', payload: { id: 'E-NEW', tenant_id: T, amount: '9' } });
     const second = eng.syncNow();
     release();
@@ -271,7 +278,7 @@ describe('a desktop launch, counted', () => {
     let switched = false;
     const release = pg.hold((r) => isDelta(r));
     const first = eng.syncNow();
-    await new Promise((r) => setTimeout(r, 20));
+    await pulling();
     outbox.setActiveOwner('owner-B'); switched = true;
     const second = eng.syncNow();
     release();
@@ -285,7 +292,7 @@ describe('a desktop launch, counted', () => {
     pg.reset();
     const release = pg.hold((r) => isDelta(r));
     const first = eng.syncNow();
-    await new Promise((r) => setTimeout(r, 20));
+    await pulling();
     const second = eng.syncNow();
     release();
     await first; await second;

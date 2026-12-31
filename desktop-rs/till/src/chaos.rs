@@ -7,6 +7,8 @@
 //! * bill numbers unique and gap-free per series and financial year,
 //! * every saved bill has exactly one sale row on the waiting list, in number order,
 //! * every bill the child had reported as saved is still there,
+//! * every bill and return the child had reported is in `last-bill`, the file outside the
+//!   database, and that file is never ahead of the database,
 //! * held bills intact (all lines; none that was held and not recalled is missing).
 //!
 //! The child writes a plain journal line before and after each write ("B" / "C"), so a
@@ -161,6 +163,8 @@ pub struct Report {
     pub returns: i64,
     pub held: i64,
     pub write_errors: usize,
+    /// kills after a bill was saved and before its number was in `last-bill`
+    pub kills_before_last_bill: usize,
     pub problems: Vec<String>,
 }
 
@@ -202,7 +206,13 @@ pub fn run(n: usize, dir: &Path, pause_us: u64, quiet: bool) -> Report {
                 return rep;
             }
         };
-        // a random moment: from before the database is open to well into the work
+        // a random moment: every 4th from before the database is open, the others from the
+        // first write on, however long this PC takes to get there
+        let journal = dir.join(format!("journal-{seed}.txt"));
+        let t = Instant::now();
+        while i % 4 != 3 && t.elapsed().as_secs() < 10 && !std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         std::thread::sleep(Duration::from_micros(2_000 + rng.below(60_000)));
         let _ = child.kill(); // SIGKILL / TerminateProcess: no clean-up runs
         let _ = child.wait();
@@ -235,6 +245,20 @@ pub fn run(n: usize, dir: &Path, pause_us: u64, quiet: bool) -> Report {
             rep.kills_in_a_write += 1;
         }
 
+        // before the reopen, which would bring the file up to date
+        let printed = bookledger_store::lastbill::read(dir).map(|p| p.numbers).unwrap_or_default();
+        for l in &lines {
+            let mut w = l.split_whitespace();
+            let (Some("C"), Some("sale" | "return"), Some(num)) = (w.next(), w.next(), w.next()) else { continue };
+            // C1/26-27/42 or C1/26-27/R7
+            let f: Vec<&str> = num.split('/').collect();
+            let (series, n) = f[2].strip_prefix('R').map_or((f[0].to_string(), f[2]), |n| (format!("{}R", f[0]), n));
+            let has = printed.get(&(series, f[1].to_string())).copied().unwrap_or(0);
+            if !n.parse::<i64>().is_ok_and(|n| n <= has) {
+                rep.problems.push(format!("iteration {i}: {num} was reported and last-bill ends at {has}"));
+            }
+        }
+
         // reopen, as a restarted till would, and check everything
         let s = match open(dir) {
             Ok(s) => s,
@@ -246,6 +270,12 @@ pub fn run(n: usize, dir: &Path, pause_us: u64, quiet: bool) -> Report {
         for p in integrity_problems(s.conn()) {
             rep.problems.push(format!("iteration {i}: {p}"));
         }
+        let ahead: i64 = printed.iter().map(|((series, fy), n)| n - count(&s, &format!("SELECT last_n FROM series WHERE series = '{series}' AND fy = '{fy}'"))).max().unwrap_or(0);
+        if ahead > 0 {
+            rep.problems.push(format!("iteration {i}: last-bill is ahead of the database by {ahead}"));
+        }
+        let given: i64 = count(&s, "SELECT SUM(last_n) FROM series");
+        rep.kills_before_last_bill += (given > printed.values().sum()) as usize;
         let bills = count(&s, "SELECT COUNT(*) FROM bills");
         if last == "B sale" {
             if bills == prev_bills + sale_c + 1 {
@@ -310,6 +340,11 @@ pub fn run(n: usize, dir: &Path, pause_us: u64, quiet: bool) -> Report {
     }
     if !quiet {
         println!("chaos: {} ms", t0.elapsed().as_millis());
+        println!("chaos: {} kills between a saved bill and its number in last-bill", rep.kills_before_last_bill);
+        let extra = dir.join("latency");
+        if let Ok(us) = std::fs::create_dir_all(&extra).and_then(|()| bookledger_store::lastbill::measure(&extra, 500)) {
+            println!("chaos: last-bill adds to each save, in us: median {}, 95% {}, 99% {}, longest {}", us[250], us[475], us[495], us[499]);
+        }
     }
     rep
 }

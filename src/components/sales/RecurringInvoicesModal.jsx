@@ -6,7 +6,8 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import WriteFailure from '../invoices/WriteFailure';
-import { formatShortDateTime } from '../../lib/utils';
+import { formatShortDateTime, todayISOInAppTZ } from '../../lib/utils';
+import { withStatus } from '../../lib/serverReach';
 
 // Recurring invoices manager — templates auto-generate invoices nightly
 // (generate_due_recurring_invoices RPC via the recurring cron workflow).
@@ -16,7 +17,6 @@ import { formatShortDateTime } from '../../lib/utils';
 // answer when it refuses instead of carrying on as if nothing happened.
 
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const todayISO = () => new Date().toISOString().slice(0, 10);
 
 // A new manual line starts at 0% GST, picked on the line (owner, Dec 2026: no rate is assumed).
 export const emptyLine = () => ({ name: '', qty: 1, rate: 0, taxRate: 0 });
@@ -47,7 +47,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
   // create form
   const [clientId, setClientId] = useState('');
   const [frequency, setFrequency] = useState('MONTHLY');
-  const [nextRun, setNextRun] = useState(todayISO());
+  const [nextRun, setNextRun] = useState(todayISOInAppTZ());
   const [lines, setLines] = useState([emptyLine()]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -78,7 +78,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
     if (!client) { setErr('Pick a client.'); return; }
     if (!validLines.length) { setErr('Add at least one line with name, qty and rate.'); return; }
     setBusy(true);
-    const { error } = await supabase.from('recurring_invoice_templates').insert({
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates').insert({
       tenant_id: tenantId,
       client_id: client.id,
       client_name: client.name,
@@ -89,25 +89,25 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
       frequency,
       next_run: nextRun,
       active: true,
-    });
+    }));
     setBusy(false);
     if (error) { setErr(error); return; }
     setCreating(false);
-    setClientId(''); setLines([emptyLine()]); setNextRun(todayISO());
+    setClientId(''); setLines([emptyLine()]); setNextRun(todayISOInAppTZ());
     load();
   };
 
   const toggleActive = async (t) => {
     setRowErr(null);
-    const { error } = await supabase.from('recurring_invoice_templates')
-      .update({ active: !t.active }).eq('id', t.id);
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates')
+      .update({ active: !t.active }).eq('id', t.id));
     if (error) setRowErr(error);
     load();
   };
   const removeTemplate = async (t) => {
     setRowErr(null);
-    const { error } = await supabase.from('recurring_invoice_templates')
-      .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', t.id);
+    const { error } = withStatus(await supabase.from('recurring_invoice_templates')
+      .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', t.id));
     if (error) setRowErr(error);
     load();
   };
@@ -142,7 +142,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
           </div>
           <div>
             <Lbl htmlFor="rec-first">First invoice on</Lbl>
-            <Input id="rec-first" type="date" value={nextRun} min={todayISO()} onChange={e => setNextRun(e.target.value)} />
+            <Input id="rec-first" type="date" value={nextRun} min={todayISOInAppTZ()} onChange={e => setNextRun(e.target.value)} />
           </div>
         </div>
 

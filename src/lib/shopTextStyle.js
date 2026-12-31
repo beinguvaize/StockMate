@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react';
 import { supabase } from './supabase';
 import { applyTextStyle, caseFields, normalizeTextStyle } from './textCase';
 import { isMissingRpc } from './backupStatus';
+import { withStatus } from './serverReach';
 
 export const TEXT_STYLE_KEY = 'text_style';
 const cacheKey = (tenantId) => `bl_text_style:${tenantId}`;
@@ -83,11 +84,11 @@ export const plainShopSettingError = (error) => {
 export const saveShopTextStyle = async (tenantId, style) => {
   if (!tenantId) return { error: new Error('No shop is open.') };
   const value = normalizeTextStyle(style);
-  let { error } = await supabase.rpc('set_shop_setting',
-    { p_tenant_id: tenantId, p_key: TEXT_STYLE_KEY, p_value: value });
+  let { error } = withStatus(await supabase.rpc('set_shop_setting',
+    { p_tenant_id: tenantId, p_key: TEXT_STYLE_KEY, p_value: value }));
   if (error && isMissingRpc(error)) {
-    ({ error } = await supabase.from('settings')
-      .upsert({ key: TEXT_STYLE_KEY, value, tenant_id: tenantId }, { onConflict: 'key,tenant_id' }));
+    ({ error } = withStatus(await supabase.from('settings')
+      .upsert({ key: TEXT_STYLE_KEY, value, tenant_id: tenantId }, { onConflict: 'key,tenant_id' })));
   }
   if (error) {
     console.error('[textStyle] save failed:', error);

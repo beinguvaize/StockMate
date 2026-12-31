@@ -20,35 +20,91 @@ bool isBankMethod(String? m) =>
 double _num(dynamic v) =>
     v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
 
+/// Rupee amounts added in whole paise (the web's addUp, dayBook.js). Added as
+/// they are, 0.3 - 0.1 - 0.2 lands a hair below 0, and a day that ends on 0
+/// becomes a deficit.
+double addUp(Iterable<double> rupees) =>
+    rupees.fold(0.0, (t, v) => t + (v * 100).roundToDouble()) / 100;
+
 /// One cash-book row's signed amount: OUT on a sale is a reversal.
 double signedLedgerAmount(Map<String, dynamic> r) =>
     (r['direction'] ?? 'IN').toString().toUpperCase() == 'OUT'
         ? -_num(r['amount'])
         : _num(r['amount']);
 
+/// A reversing row written by reverse_sale_collection (20270230): an OUT on a
+/// sale with the note 'Collection reversed'. Read by the note (the web does
+/// the same), so it works before the reverses_id column is on a server.
+bool isCollectionReversal(Map<String, dynamic> r) =>
+    (r['direction'] ?? '').toString().toUpperCase() == 'OUT' &&
+    (r['note'] ?? '').toString().trim() == 'Collection reversed';
+
+/// Money collected later on a bill (settle_sale_payment): an IN sale row
+/// with a note starting 'Collection' (not the reversal).
+bool isLaterCollection(Map<String, dynamic> r) =>
+    (r['direction'] ?? 'IN').toString().toUpperCase() != 'OUT' &&
+    (r['note'] ?? '').toString().startsWith('Collection');
+
 /// Sale money that reached the drawer on the day, by where it landed. Pass
 /// only ref_type SALE rows. An unknown mode is left out of both.
-({double cash, double bank}) saleReceiptsByMode(List<Map<String, dynamic>> rows) {
-  var cash = 0.0, bank = 0.0;
+///
+/// A later collection taken back (20270230) is NOT netted into sales: it is
+/// money out on the day it was reversed, its own line ([cashReversed],
+/// [bankReversed]). Any other OUT on a sale still nets, as before.
+({double cash, double bank, double cashReversed, double bankReversed})
+    saleReceiptsByMode(List<Map<String, dynamic>> rows) {
+  var cash = 0.0, bank = 0.0, cashRev = 0.0, bankRev = 0.0;
   for (final r in rows) {
     final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    if (isCollectionReversal(r)) {
+      if (mode == 'CASH') {
+        cashRev = addUp([cashRev, _num(r['amount'])]);
+      } else if (isBankMethod(mode)) {
+        bankRev = addUp([bankRev, _num(r['amount'])]);
+      }
+      continue;
+    }
     final v = signedLedgerAmount(r);
     if (mode == 'CASH') {
-      cash += v;
+      cash = addUp([cash, v]);
     } else if (isBankMethod(mode)) {
-      bank += v;
+      bank = addUp([bank, v]);
     }
   }
-  return (cash: cash, bank: bank);
+  return (cash: cash, bank: bank, cashReversed: cashRev, bankReversed: bankRev);
 }
+
+/// A voided bill. void_sale leaves the row (deleted_at empty) with its
+/// statuses VOIDED, so a read that filters only deleted_at still returns it.
+bool isVoidedBill(Map<String, dynamic> s) =>
+    (s['paymentStatus'] ?? '').toString().toUpperCase() == 'VOIDED';
 
 /// When the cash book could not be read (offline): what a non-credit bill
 /// put in the drawer, from the bill alone. The old rule (its whole total),
 /// less whatever receipts put on it, which the receipts' own day counts.
 double offlineSaleTakings(Map<String, dynamic> s) {
+  if (isVoidedBill(s)) return 0;
   final total = _num(s['totalAmount']);
   final receipt = _num(s['receipt_paid']);
   if (receipt <= 0) return total;
-  final own = _num(s['paidAmount']) - receipt;
+  final own = addUp([_num(s['paidAmount']), -receipt]);
   return own <= 0 ? 0 : (own > total ? total : own);
+}
+
+/// Money taken at the counter on a CREDIT bill of NO client, as the web reads
+/// it (dayBook.js receivedOnDay): the bill's paidAmount (capped at the total),
+/// unless the bill was written to on a later day (a settlement, counted on its
+/// own day). 0 for a client's bill (its counter money is a client payment).
+double walkInCreditCounterMoney(Map<String, dynamic> s) {
+  if (isVoidedBill(s)) return 0;
+  if ((s['paymentMethod'] ?? '').toString().toUpperCase() != 'CREDIT') return 0;
+  final shop = (s['shopId'] ?? (s['customerInfo'] is Map ? (s['customerInfo'] as Map)['id'] : null))
+      ?.toString();
+  if (shop != null && shop.isNotEmpty && shop.toUpperCase() != 'WALKIN') return 0;
+  final d = (s['date'] ?? '').toString();
+  final u = (s['updated_at'] ?? '').toString();
+  if (d.length >= 10 && u.length >= 10 && u.substring(0, 10).compareTo(d.substring(0, 10)) > 0) return 0;
+  final total = _num(s['totalAmount']);
+  final paid = _num(s['paidAmount']);
+  return paid <= 0 ? 0 : (paid > total ? total : paid);
 }

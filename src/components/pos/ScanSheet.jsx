@@ -22,6 +22,11 @@ const ScanSheet = ({ open, onClose, onCode }) => {
   const [error, setError] = useState(null);
   const [lastHit, setLastHit] = useState(null);
 
+  // The sale screen gives a new onCode each time it draws. Reading it here
+  // keeps the camera open across those: it opens and closes with `open` only.
+  const latestOnCode = useRef(onCode);
+  useEffect(() => { latestOnCode.current = onCode; });
+
   useEffect(() => {
     if (!open) return undefined;
 
@@ -65,13 +70,10 @@ const ScanSheet = ({ open, onClose, onCode }) => {
           if (cancelled) return;
           try {
             const found = await detector.detect(video);
-            for (const b of found) {
-              const confirmed = gate.offer(b.rawValue);
-              if (confirmed) {
-                setLastHit(confirmed);
-                onCode(confirmed);
-                break;
-              }
+            const code = gate.look(found.map((b) => b.rawValue));
+            if (code) {
+              setLastHit(code);
+              latestOnCode.current(code);
             }
           } catch {
             // One bad frame is not a failure; the next one usually decodes.
@@ -97,7 +99,7 @@ const ScanSheet = ({ open, onClose, onCode }) => {
     })();
 
     return stop;
-  }, [open, onCode]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -140,7 +142,7 @@ const ScanSheet = ({ open, onClose, onCode }) => {
             </div>
             <div className="px-4 py-3 text-[13px] text-muted-foreground" aria-live="polite">
               {lastHit
-                ? <>Added <span className="font-semibold text-foreground tabular-nums">{lastHit}</span> — keep scanning.</>
+                ? <>Added <span className="font-semibold text-foreground tabular-nums">{lastHit}</span> — keep scanning. For one more, take it away and show it again.</>
                 : 'Point the camera at the barcode.'}
             </div>
           </>

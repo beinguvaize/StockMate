@@ -5,6 +5,8 @@
  * Ensures consistent rounding, currency formatting, and date math.
  */
 
+import { getAppLocale } from '../lib/utils';
+
 // Standard 2-decimal rounding for currency (avoids floating point drift)
 export const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -18,7 +20,7 @@ export const formatINR = (val) =>
   }).format(val || 0);
 
 // Generic currency formatter with symbol support
-export const formatCurrency = (val, symbol = '₹') => `${symbol}${round2(val).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const formatCurrency = (val, symbol = '₹') => `${symbol}${round2(val).toLocaleString(getAppLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 // Days between two dates
 export const daysBetween = (dateStr, reference = new Date()) => {

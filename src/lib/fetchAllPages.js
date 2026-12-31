@@ -23,6 +23,8 @@
  * not inherit one from a default nobody set deliberately.
  */
 
+import { listReadStarted } from './listAnswers.js';
+
 export const PAGE_SIZE = 1000;      // PostgREST's own max rows per request
 export const DEFAULT_CEILING = 20000;
 
@@ -31,15 +33,33 @@ export const DEFAULT_CEILING = 20000;
  *                 pass around, WITHOUT a .limit() on it.
  * @returns {{ data, error, complete }} in the shape the callers already expect,
  *          plus `complete: false` when the ceiling cut the read short.
+ *
+ * `opts.part`: this is one step of a longer read, which reports itself
+ * (lib/listAnswers).
  */
 export async function fetchAllPages(queryFn, opts = {}) {
+  let finished = null;
+  const started = (builder) => { if (!finished) finished = opts.part ? () => {} : listReadStarted(builder); };
+  try {
+    const res = await readPages(queryFn, opts, started);
+    finished?.(res.error ? null : res.data);
+    return res;
+  } catch (err) {
+    finished?.(null);
+    throw err;
+  }
+}
+
+async function readPages(queryFn, opts, started) {
   const page = opts.pageSize || PAGE_SIZE;
   const ceiling = opts.ceiling || DEFAULT_CEILING;
   const label = opts.label || 'rows';
   const out = [];
 
   for (let from = 0; from < ceiling; from += page) {
-    const res = await queryFn().range(from, from + page - 1);
+    const query = queryFn().range(from, from + page - 1);
+    started(query);
+    const res = await query;
     if (res?.error) {
       // Hand back what arrived along with the error: a partial read the caller
       // knows about beats an empty one it does not.
