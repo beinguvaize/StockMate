@@ -13,9 +13,12 @@
  *
  * start never tells whether the email has a login: known or not, the answer,
  * the limits and the work done before answering are the same. The code is
- * mailed after the answer has gone. "limit: day" can be a stranger's doing: the
- * page then says to use the link in the last mail we sent, or the app. Because of that a mail that fails cannot be
+ * mailed after the answer has gone. Because of that a mail that fails cannot be
  * shown on the page; it is in the log (without the address).
+ *
+ * "limit: day" can be a stranger's doing: the page then says to use the link in
+ * the last mail we sent, or the app, and names our support address. Past the
+ * day's total of people a new person was told "ok" and has no mail to look for.
  *
  * Settings, by NAME: RESEND_API_KEY; DELETION_CODE_PEPPER (32 characters or
  * more; changing it ends the codes and take-back links already mailed);
@@ -123,13 +126,20 @@ async function sendMail(deps: Deps, to: string[], mail: { subject: string; text:
 export async function sendWaiting(deps: Deps): Promise<{ sent: number; failed: number }> {
   const done = { sent: 0, failed: 0 };
   const until = Date.now() + 45_000;
-  while (Date.now() < until) {
+  // An empty answer is not the end: mails to logins without an address are
+  // dropped by the database as it hands out, five at a time.
+  let empty = 0;
+  while (empty < 10 && Date.now() < until) {
     const due = await deps.rpc("deletion_mails_due", { p_limit: 5 });
     if (due.error) {
       deps.log("mails_due_failed", { error: reason(due.error) });
       break;
     }
-    if (!due.data?.length) break;
+    if (!due.data?.length) {
+      empty++;
+      continue;
+    }
+    empty = 0;
     await sendThese(deps, due.data as DueMail[], done);
   }
   return done;

@@ -128,6 +128,7 @@ describe('confirming', () => {
     expect((await w.post({ action: 'confirm', link, kind: 'LOGIN' })).body).toEqual({ status: 'ok' });
     expect(w.calls.find((c) => c.fn === 'deletion_code_confirm').args).toEqual({
       p_ticket: TICKET, p_email_hash: null, p_code_hash: null, p_kind: 'LOGIN', p_shop_name: null, p_by_link: true });
+    await w.settle(); // the mail run after the confirm
     // nor is a take-back link a confirm link
     const n = w.calls.length;
     for (const bad of [`${link}0`, `${TICKET}.`, TICKET, '', await signed(PEPPER, 'take_back', TICKET)]) {
@@ -190,6 +191,13 @@ describe('the mail job', () => {
     expect(w.mails.map((m) => m.key)).toEqual(['deletion-mail-1', 'deletion-mail-2', 'deletion-mail-3']);
     expect(w.mails[2].to).toEqual(['us@example.test']);
   });
+  it('five logins without an address in front do not end the run', async () => {
+    // the database drops those as it hands out, and answers with an empty list
+    const rounds = [[], [], [mail({ mail_id: 1 })], [], [mail({ mail_id: 2 })]];
+    const w = world({ rpc: { deletion_mails_due: () => rounds.shift() ?? [] } });
+    expect(await sendWaiting(w.deps)).toEqual({ sent: 2, failed: 0 });
+    expect(w.calls.filter((c) => c.fn === 'deletion_mails_due').length).toBe(15); // and it ends
+  });
   it('a slow mail service: no mail is sent long after it was handed out, and the run ends', async () => {
     let now = 1_000_000, claimed = 0, worst = 0, id = 0;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -243,6 +251,14 @@ describe('the words', () => {
     ['\u0D28\u0D4D\u200D \u0D15\u0D1F', '\u0D28\u0D4D\u200D \u0D15\u0D1F'], ['https://evil.test', 'your shop'],
   ])('the name %j is shown as %j', (typed, want) => {
     expect(say({ shop_name: typed }).text).toContain(want === 'your shop' ? '"your shop"' : `"${want}"`);
+  });
+  it.each([
+    ['an emoji of two halves', '\u{1F33E}'], ['a family, joined', '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'],
+    ['a flag', '\u{1F1EE}\u{1F1F3}'], ['a Malayalam letter with its sign', '\u0d15\u0d4b'],
+  ])('%s at the 80th character is left out whole, not cut', (_, sign) => {
+    const text = say({ shop_name: `${'a'.repeat(79)}${sign}b` }).text;
+    expect(text).toContain(`"${'a'.repeat(79)}"`);
+    expect(say({ shop_name: `${'a'.repeat(80 - sign.length)}${sign}b` }).text).toContain(`${sign}"`);
   });
   it('no name in a subject or in our own copy; a typed name stays on one line', () => {
     for (const over of [{}, { mine: false }, { ours: true }, { request_kind: 'LOGIN', mine: false }]) expect(say(over).subject).not.toMatch(/Corner|Owner One/);

@@ -25,6 +25,16 @@ export function dayText(iso: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
+/** The first 80, in whole characters as a reader sees them: an emoji is not cut in two. */
+function upTo80(text: string): string {
+  let out = "";
+  for (const { segment } of new Intl.Segmenter().segment(text)) {
+    if (out.length + segment.length > 80) break;
+    out += segment;
+  }
+  return out.trim();
+}
+
 /**
  * A typed name, for a mail that comes from us: one line, not too long, nothing
  * a mail program would turn into a link ("evil.test" becomes "evil. test"), no
@@ -32,11 +42,11 @@ export function dayText(iso: string): string {
  * Malayalam is written with stay.
  */
 const line = (v: unknown, otherwise: string) =>
-  String(v ?? "")
+  upTo80(String(v ?? "")
     .replace(/(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
     .replace(/\S*:\/\/\S*|\bwww[.\u3002\uff0e\uff61]\S*/giu, " ")
     .replace(/[.\u3002\uff0e\uff61](?=\p{L})/gu, ". ")
-    .replace(/\s+/g, " ").trim().slice(0, 80) || otherwise;
+    .replace(/\s+/g, " ").trim()) || otherwise;
 
 export function mailText(m: DueMail, takeBackLink: string): { subject: string; text: string } {
   const day = dayText(m.due_on);
