@@ -8,6 +8,7 @@ import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/sync/money_actions.dart' show isMissingFunction;
 import 'package:mobile_app/core/update/distribution.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -43,7 +44,7 @@ Future<void> rereadShopKind(WidgetRef ref) async {
   try {
     final row = await ref.read(readShopRowProvider)();
     if (row == null) return;
-    if (!ctx.fromServer || !sameKind(ctx.tenant, Tenant.fromMap(row))) {
+    if (!ctx.fromServer || container.read(kindUncheckedProvider) || !sameKind(ctx.tenant, Tenant.fromMap(row))) {
       container.invalidate(tenantContextProvider);
     }
   } catch (e) {
@@ -55,6 +56,25 @@ Future<void> rereadShopKind(WidgetRef ref) async {
 /// My Route stays while the driver has one. Asked only where it is hidden.
 bool openRouteKeepsMyRoute(WidgetRef ref, Tenant? t) =>
     !shopShows(t, 'logistics') && ref.watch(activeRouteProvider).valueOrNull != null;
+
+/// A change got no answer: the kind is not known until the shop has been read
+/// from the server again. Kept here so that closing a sheet does not lose it.
+class KindUnchecked extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.listen(tenantContextProvider, (_, now) {
+      if (!now.isLoading && now.valueOrNull?.fromServer == true) state = false;
+    });
+    return false;
+  }
+
+  void set() => state = true;
+}
+
+final kindUncheckedProvider = NotifierProvider<KindUnchecked, bool>(KindUnchecked.new);
+
+const kChangeUnanswered =
+    'The answer did not come back, so it may or may not have changed. Check the kind of business before trying again.';
 
 const _refusals = {'NOT_OWNER', 'KIND_UNKNOWN', 'KIND_NOT_READY', 'ROUTE_OPEN'};
 const _shopIcon = '<path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6z"/><path d="M9 20v-6h6v6"/>';
@@ -75,9 +95,9 @@ const _grey = Color(0xFF7A8088);
 /// answer does not mean nothing happened.
 String _why(Object e, {required bool applying}) {
   if (e is PostgrestException && _refusals.contains(e.hint)) return e.message;
-  if (applying) {
-    return 'The answer did not come back, so it may or may not have changed. Check the kind of business before trying again.';
-  }
+  // A server without 20270312: it has no such function.
+  if (isMissingFunction(e)) return 'This is not available yet. Nothing was changed.';
+  if (applying) return kChangeUnanswered;
   return classifyFailure(e) == FailureKind.transport
       ? 'Changing this needs the internet. Nothing was changed.'
       : 'That did not work, and nothing was changed. Try again.';
@@ -93,10 +113,16 @@ class BusinessKindSection extends ConsumerWidget {
     final t = ctx.tenant;
     final owner = ctx.isOwner;
     final name = kindName(t.businessType, t.sells);
+    final unchecked = ref.watch(kindUncheckedProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const BlGroupHeader('Your shop'),
+        if (unchecked)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(kChangeUnanswered, style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
+          ),
         Container(
           margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
           decoration: BoxDecoration(color: Bl.tile, borderRadius: BorderRadius.circular(18)),
@@ -106,7 +132,7 @@ class BusinessKindSection extends ConsumerWidget {
             sub: [
               name,
               // The saved copy: it may have been changed since.
-              if (!ctx.fromServer) 'not checked yet',
+              if (!ctx.fromServer || unchecked) 'not checked yet',
               if (!owner) 'set by owner',
             ].join(' · '),
             trailing: BlIcon(owner ? BlIcons.chevronRight : _lockIcon, size: 16, color: const Color(0xFFA8ADB4)),
@@ -199,7 +225,7 @@ class _KindSheetState extends ConsumerState<_KindSheet> {
     final type = _type;
     final sells = type == 'RETAIL' ? _sells : null;
     // With only the saved copy to compare with, the server is asked anyway.
-    if (ctx.fromServer && type == t.businessType && (sells == t.sells || type != 'RETAIL')) {
+    if (ctx.fromServer && !ref.read(kindUncheckedProvider) && type == t.businessType && (sells == t.sells || type != 'RETAIL')) {
       Navigator.of(context).pop();
       return;
     }
@@ -341,11 +367,13 @@ class _ConfirmSheetState extends ConsumerState<_ConfirmSheet> {
     } catch (e) {
       debugPrint('[kind] change failed: $e');
       // It may have changed: read the shop again either way.
+      final said = _why(e, applying: true);
+      if (said == kChangeUnanswered) container.read(kindUncheckedProvider.notifier).set();
       container.invalidate(tenantContextProvider);
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _why(e, applying: true);
+          _error = said;
         });
       }
       return;

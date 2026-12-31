@@ -356,6 +356,43 @@ void main() {
       expect(find.textContaining('change back'), findsNothing);
     });
 
+    testWidgets('no answer, sheets closed: still said until the server is read again', (tester) async {
+      await open(tester, grocery());
+      await toVan(tester);
+      fail = const SocketException('Connection reset');
+      fromServer = false;
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      // Both sheets closed by a tap outside them.
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Done'), findsNothing);
+      expect(find.text(kChangeUnanswered), findsOneWidget);
+      expect(find.text('Shop, Grocery · not checked yet'), findsOneWidget);
+      fromServer = true;
+      await refresh(tester);
+      expect(find.text(kChangeUnanswered), findsNothing);
+      expect(find.text('Shop, Grocery'), findsOneWidget);
+    });
+
+    testWidgets('a preview that got no answer is not called maybe saved', (tester) async {
+      await open(tester, grocery());
+      fail = const SocketException('Connection reset');
+      await toVan(tester);
+      expect(find.textContaining('Nothing was changed'), findsOneWidget);
+      expect(find.textContaining('may'), findsNothing);
+      expect(find.text(kChangeUnanswered), findsNothing);
+    });
+
+    testWidgets('a server without the change: not available yet', (tester) async {
+      await open(tester, grocery());
+      fail = const PostgrestException(message: 'Could not find the function', code: 'PGRST202');
+      await toVan(tester);
+      expect(find.text('This is not available yet. Nothing was changed.'), findsOneWidget);
+    });
+
     for (final d in Distribution.values) {
       testWidgets('a module outside the plan: ${d.name}', (tester) async {
         play = d == Distribution.play;
