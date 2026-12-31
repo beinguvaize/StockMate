@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  mfgWords, qtyText, unitSuffix, statusPill, orderCards, bomCards, buildMaterials, buildRollup,
+  mfgWords, qtyText, unitSuffix, statusPill, orderCards, bomCards, buildMaterials, mainStoreStock, buildRollup,
   shortages, shortNotice, draftEstimate, lossOf, canSaveBom, completedText, completeRefusal, ordersFoot, bomsFoot,
 } from './manufacturingView';
 
@@ -120,6 +120,35 @@ describe('the build estimate (unchanged rule)', () => {
       text: 'You can still save the draft, but Complete will fail until you restock Nuts pack (need 4 more) and Empty box (need 5 more).',
     });
     expect(shortNotice([])).toBeNull();
+  });
+
+  // The server takes from one store only: total stock must not look usable.
+  const SHARED = '00000000-0000-0000-0000-000000000001';
+  const godown = { id: 'g', name: 'Godown', type: 'WAREHOUSE', created_at: '2026-01-01T00:00:00Z' };
+  const second = { id: 'w2', name: 'Annexe', type: 'WAREHOUSE', created_at: '2026-06-01T00:00:00Z' };
+  const van = { id: 'v', name: 'Van', type: 'VEHICLE', created_at: '2025-01-01T00:00:00Z' };
+  const at = (product_id, location_id, quantity) => ({ product_id, location_id, quantity });
+  const one = [bomComponents[0]];
+
+  it('counts what is in the oldest warehouse, not on a van or in a second one', () => {
+    const store = mainStoreStock([at('nut', 'g', 26), at('nut', 'w2', 10), at('nut', 'v', 4)], [second, van, godown]);
+    const m = buildMaterials({ bom, qty: 30, bomComponents: one, products, store });
+    expect(m[0]).toMatchObject({ available: 26, elsewhere: 14, short: true });
+    expect(shortNotice(shortages(m, products), store.name).text).toBe(
+      'You can still save the draft, but Complete will fail until you restock Nuts pack (need 4 more). '
+      + 'A build takes from Godown only: move what is in your other places there first (Inventory, Transfer stock).');
+  });
+
+  it('counts stock at the shared place as in the main store, unless it is the shop\'s own second place', () => {
+    const rows = [at('nut', SHARED, 20), at('nut', 'g', 10)];
+    expect(mainStoreStock(rows, [godown]).of('nut')).toEqual({ here: 30, elsewhere: 0 });
+    expect(mainStoreStock([rows[0]], []).of('nut')).toEqual({ here: 20, elsewhere: 0 });
+    expect(mainStoreStock(rows, [godown, { ...second, id: SHARED }]).of('nut')).toEqual({ here: 10, elsewhere: 20 });
+  });
+
+  it('shows the product\'s own figure while no stock rows are loaded', () => {
+    expect(mainStoreStock([], [godown])).toBeNull();
+    expect(buildMaterials({ bom, qty: 5, bomComponents: one, products, store: null })[0]).toMatchObject({ elsewhere: 0, short: false });
   });
 
   it('is empty without a bill of materials', () => {

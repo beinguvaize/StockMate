@@ -13,7 +13,7 @@ DECLARE
 BEGIN
   SELECT md5(prosrc), concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid))
     INTO v_md5, v_meta FROM pg_proc WHERE oid = to_regprocedure(v_fn);
-  IF v_md5 IS DISTINCT FROM '8e43c9d9429fb072b8fb88535f4f0c93' THEN
+  IF v_md5 IS DISTINCT FROM 'f54298eb2d48ef6d6f64abd9ae61135e' THEN
     RAISE EXCEPTION 'undo of 20270306: complete_production_order is not the body that file made (md5 %); nothing changed', v_md5;
   END IF;
   EXECUTE $def$

@@ -18,13 +18,23 @@
 --     the finished item. It stays the only writer of a cost price; a material
 --     with no open batch left keeps the one it had.
 --   * One finished batch, at total cost / quantity made, as before.
---   * Check, taking and finished item all use one place: the oldest warehouse,
+--   * Check, taking and finished item all use the main store: the oldest warehouse,
 --     where a sale without a place sells from. Before, stock in every place was
 --     counted but only one was taken from (and that one stopped at 0).
+--     - Stock at the shared place counts as in the main store and is used up first:
+--       that is where the stock of a shop with no warehouse was put, and no screen
+--       moves it. A database without that place: nothing is looked for there.
+--     - A shop with no warehouse gets the one its first sale would make, once the
+--       materials are there. With no materials it is told so.
+--     - Materials in a second warehouse or on a van are not taken: the count of that
+--       place would go wrong with nobody told. The refusal says how much is
+--       elsewhere and to move it (Inventory, Transfer stock).
 --   * The order is locked: a second completion waits and is told it is already
 --     completed. Every shortage is listed before anything is written.
 --   * Deleted orders, materials and cost lines are left out.
 --   * Stock rows are locked in the order sales and moves use (20270262, 20270265).
+--     What is made has its row made at 0 before it is locked, as in 20270272: a sale
+--     of a new item at that moment waits instead of one of the two being refused.
 --
 -- set_production_order_qty (Edit quantity) gave EVERY row of a material the
 -- recipe's total for it, so a recipe listing a material on two lines took it
@@ -59,7 +69,7 @@ BEGIN
   SELECT md5(prosrc), concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid))
     INTO v_md5, v_meta FROM pg_proc WHERE oid = to_regprocedure(v_fn);
   -- as 20270205 left it, the same after 20270272, after 20270274, or this file's own (a second run)
-  IF v_md5 IS NULL OR v_md5 NOT IN ('6f57bd910b4cdae15e6869403aaddf43', '8a031dbb7a2b3df8e94132f184ab6d00', '959b20d7e3d8ddc1d07105e2127122f3', '8e43c9d9429fb072b8fb88535f4f0c93') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('6f57bd910b4cdae15e6869403aaddf43', '8a031dbb7a2b3df8e94132f184ab6d00', '959b20d7e3d8ddc1d07105e2127122f3', 'f54298eb2d48ef6d6f64abd9ae61135e') THEN
     RAISE EXCEPTION '20270306: complete_production_order is not the body this was written against (md5 %); nothing changed', v_md5;
   END IF;
   -- what it leans on: today's adjust_inventory_atomic or the one 20270262 makes, and recompute_product_cost
@@ -81,6 +91,8 @@ DECLARE
   v_mat           record;
   v_place         uuid;
   v_place_name    text;
+  v_shared        uuid := '00000000-0000-0000-0000-000000000001';
+  v_at_shared     numeric;
   v_id            text;
   v_short         text;
   v_open          jsonb;
@@ -112,50 +124,72 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'The item this order makes was not found');
   END IF;
 
-  -- One place for the check, the taking and the finished item: where process_sale sells from.
+  -- The main store: the warehouse process_sale sells from, and with it what this shop has at the
+  -- shared place, where adjust_inventory_atomic put the stock of a shop with no warehouse (a
+  -- database without that place has no rows there). No screen moves stock out of the shared place,
+  -- so it is used up first. A shop whose own warehouse has that id: a place like its others.
   SELECT id, name INTO v_place, v_place_name FROM public.inventory_locations
    WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE'
    ORDER BY created_at ASC NULLS LAST LIMIT 1;
+  IF EXISTS (SELECT 1 FROM public.inventory_locations WHERE id = v_shared AND tenant_id = p_tenant_id) THEN
+    v_shared := NULL;
+  END IF;
 
   PERFORM 1 FROM public.production_order_materials
    WHERE production_order_id = p_order_id AND tenant_id = p_tenant_id FOR UPDATE;
 
-  -- Item by item in the order of the id: its stock row, then the item. Batches only after all of
-  -- these. The order sales and moves take them in (20270262, 20270265, 20270272).
-  FOR v_id IN
-    SELECT z.id FROM (
-      SELECT m.raw_product_id AS id FROM public.production_order_materials m
-       WHERE m.production_order_id = p_order_id AND m.tenant_id = p_tenant_id AND m.deleted_at IS NULL AND m.qty_consumed > 0
-      UNION
-      SELECT v_order.finished_product_id
-    ) z ORDER BY z.id COLLATE "C"
-  LOOP
-    PERFORM 1 FROM public.inventory_balances WHERE location_id = v_place AND product_id = v_id AND tenant_id = p_tenant_id FOR UPDATE;
-    PERFORM 1 FROM public.products WHERE id = v_id AND tenant_id = p_tenant_id FOR NO KEY UPDATE;
-  END LOOP;
+  -- A refusal takes back the row made here at 0: nothing is written.
+  BEGIN
+    -- Item by item in the order of the id: its stock rows (the lower place id first), then the
+    -- item. Batches only after all of these. The order sales and moves take them in (20270262,
+    -- 20270265, 20270272). What is made gets its row at 0 here when it has none: a sale of it at the
+    -- same moment makes that row too, then takes the item, and each would wait for the other.
+    FOR v_id IN
+      SELECT z.id FROM (
+        SELECT m.raw_product_id AS id FROM public.production_order_materials m
+         WHERE m.production_order_id = p_order_id AND m.tenant_id = p_tenant_id AND m.deleted_at IS NULL AND m.qty_consumed > 0
+        UNION
+        SELECT v_order.finished_product_id
+      ) z ORDER BY z.id COLLATE "C"
+    LOOP
+      PERFORM 1 FROM public.inventory_balances
+        WHERE product_id = v_id AND location_id IN (v_place, v_shared) AND tenant_id = p_tenant_id
+        ORDER BY location_id FOR UPDATE;
+      IF v_id = v_order.finished_product_id AND v_place IS NOT NULL THEN
+        INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+        VALUES (v_place, v_id, 0, p_tenant_id) ON CONFLICT DO NOTHING;
+        PERFORM 1 FROM public.inventory_balances WHERE location_id = v_place AND product_id = v_id FOR UPDATE;
+      END IF;
+      PERFORM 1 FROM public.products WHERE id = v_id AND tenant_id = p_tenant_id FOR NO KEY UPDATE;
+    END LOOP;
 
-  -- Every shortage, before anything is written. To 6 places: a stock row is double precision.
-  SELECT string_agg(format('%s needs %s and has %s there%s', COALESCE(p.name, 'a material'), trim_scale(n.need), trim_scale(n.have),
-                           CASE WHEN n.elsewhere > 0 THEN format(' (%s more in other places)', trim_scale(n.elsewhere)) ELSE '' END),
-                    '; ' ORDER BY p.name, n.id)
-    INTO v_short
-    FROM (
-      SELECT m.raw_product_id AS id, SUM(m.qty_consumed) AS need,
-             ROUND(COALESCE((SELECT SUM(b.quantity::numeric) FROM public.inventory_balances b
-                              WHERE b.product_id = m.raw_product_id AND b.tenant_id = p_tenant_id AND b.location_id = v_place), 0), 6) AS have,
-             ROUND(COALESCE((SELECT SUM(b.quantity::numeric) FROM public.inventory_balances b
-                              WHERE b.product_id = m.raw_product_id AND b.tenant_id = p_tenant_id AND b.location_id IS DISTINCT FROM v_place), 0), 6) AS elsewhere
-        FROM public.production_order_materials m
-       WHERE m.production_order_id = p_order_id AND m.tenant_id = p_tenant_id AND m.deleted_at IS NULL AND m.qty_consumed > 0
-       GROUP BY m.raw_product_id
-    ) n LEFT JOIN public.products p ON p.id = n.id AND p.tenant_id = p_tenant_id
-   WHERE n.have < n.need;
-  IF v_short IS NOT NULL THEN
+    -- Every shortage, before anything is written. To 6 places: a stock row is double precision.
+    SELECT string_agg(format('%s needs %s and has %s there%s', COALESCE(p.name, 'a material'), trim_scale(n.need), trim_scale(n.have),
+                             CASE WHEN n.elsewhere > 0 THEN format(' (%s more in other places)', trim_scale(n.elsewhere)) ELSE '' END),
+                      '; ' ORDER BY p.name, n.id)
+           || CASE WHEN bool_or(n.elsewhere > 0) AND v_place IS NOT NULL
+                   THEN format('. Move what is missing to %s first (Inventory, Transfer stock), then complete it again.', v_place_name) ELSE '' END
+      INTO v_short
+      FROM (
+        SELECT m.id, m.need, ROUND(COALESCE(b.have, 0), 6) AS have, ROUND(COALESCE(b.elsewhere, 0), 6) AS elsewhere
+          FROM (SELECT raw_product_id AS id, SUM(qty_consumed) AS need FROM public.production_order_materials
+                 WHERE production_order_id = p_order_id AND tenant_id = p_tenant_id AND deleted_at IS NULL AND qty_consumed > 0
+                 GROUP BY raw_product_id) m
+          LEFT JOIN LATERAL (
+            SELECT SUM(x.quantity::numeric) FILTER (WHERE x.location_id IN (v_place, v_shared)) AS have,
+                   SUM(x.quantity::numeric) FILTER (WHERE (x.location_id IN (v_place, v_shared)) IS NOT TRUE) AS elsewhere
+              FROM public.inventory_balances x WHERE x.product_id = m.id AND x.tenant_id = p_tenant_id) b ON true
+      ) n LEFT JOIN public.products p ON p.id = n.id AND p.tenant_id = p_tenant_id
+     WHERE n.have < n.need;
+    IF v_short IS NOT NULL THEN
+      RAISE EXCEPTION USING ERRCODE = 'BL306', MESSAGE = 'short';
+    END IF;
+  EXCEPTION WHEN SQLSTATE 'BL306' THEN
     RETURN jsonb_build_object('success', false,
       'error', format('Not enough stock in %s: %s', COALESCE(v_place_name, 'the main store'), v_short));
-  END IF;
+  END;
 
-  IF v_place IS NULL THEN   -- as process_sale does; only an order without materials gets here
+  IF v_place IS NULL THEN   -- as process_sale does, so that what is made can be sold
     INSERT INTO public.inventory_locations (id, tenant_id, name, type)
     VALUES (gen_random_uuid(), p_tenant_id, 'Main Warehouse', 'WAREHOUSE')
     RETURNING id INTO v_place;
@@ -176,14 +210,30 @@ BEGIN
                AND deleted_at IS NULL AND qty_remaining > 0
              ORDER BY id FOR UPDATE) b;
 
-    PERFORM public.adjust_inventory_atomic(
-      p_product_id      := v_mat.raw_product_id,
-      p_location_id     := v_place,
-      p_amount          := -v_mat.qty_consumed,
-      p_reason          := 'Production consume',
-      p_tenant_id       := p_tenant_id,
-      p_consume_batches := true
-    );
+    SELECT GREATEST(LEAST(v_mat.qty_consumed, ROUND(quantity::numeric, 6)), 0) INTO v_at_shared
+      FROM public.inventory_balances
+     WHERE product_id = v_mat.raw_product_id AND location_id = v_shared AND tenant_id = p_tenant_id;
+    v_at_shared := COALESCE(v_at_shared, 0);
+    IF v_at_shared > 0 THEN
+      PERFORM public.adjust_inventory_atomic(
+        p_product_id      := v_mat.raw_product_id,
+        p_location_id     := v_shared,
+        p_amount          := -v_at_shared,
+        p_reason          := 'Production consume',
+        p_tenant_id       := p_tenant_id,
+        p_consume_batches := true
+      );
+    END IF;
+    IF v_mat.qty_consumed > v_at_shared THEN
+      PERFORM public.adjust_inventory_atomic(
+        p_product_id      := v_mat.raw_product_id,
+        p_location_id     := v_place,
+        p_amount          := v_at_shared - v_mat.qty_consumed,
+        p_reason          := 'Production consume',
+        p_tenant_id       := p_tenant_id,
+        p_consume_batches := true
+      );
+    END IF;
 
     SELECT COALESCE(SUM((v_open ->> b.id::text)::numeric - b.qty_remaining), 0),
            COALESCE(SUM(((v_open ->> b.id::text)::numeric - b.qty_remaining) * b.unit_cost), 0)
@@ -251,7 +301,7 @@ BEGIN
 END;
 $function$;
 $def$;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(v_fn)) IS DISTINCT FROM '8e43c9d9429fb072b8fb88535f4f0c93' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(v_fn)) IS DISTINCT FROM 'f54298eb2d48ef6d6f64abd9ae61135e' THEN
     RAISE EXCEPTION '20270306: complete_production_order did not come out as expected; nothing changed';
   END IF;
   IF (SELECT concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid))

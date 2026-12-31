@@ -14,10 +14,11 @@
 #      lines, an item made from itself, no materials, no warehouse, deleted rows
 #   3b. one material on two lines: Edit quantity (set_production_order_qty) and the
 #      shortage check
+#   3c. stock at the shared place, some of it there, no warehouse, no shared place
 #   4. refusals write nothing; a second completion changes nothing
 #   5. 600 made-up orders: cost = what left the batches + the rest at cost price
 #   6. two connections: the same order twice, two orders of one material, a sale
-#      before and after, a quantity change
+#      before and after, a quantity change, a sale of a new item as its build completes
 #   7. grants, other functions untouched, run twice, a foreign body stops it, undone
 #
 #   supabase/tests/production_order_costs_local.sh
@@ -295,6 +296,64 @@ END $$;
 SQL
 echo "ok 3b one material on two lines: Edit quantity up, down, to 3 places, second units: the rows add up to the recipe, 1,500 made-up changes too; short together is refused"
 
+# ── 3c. where the stock is ──
+# Before 20270309 a shop's stock could sit at a shared place with a fixed id (where the copy
+# has one), or the shop has no place at all. The balance rows get their foreign key first.
+$PSQL <<'SQL'
+ALTER TABLE inventory_balances ADD FOREIGN KEY (location_id) REFERENCES inventory_locations(id) NOT VALID;
+CREATE FUNCTION shared() RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT '00000000-0000-0000-0000-000000000001'::uuid $$;
+CREATE FUNCTION shop(n text) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT md5('shop ' || n)::uuid $$;
+CREATE PROCEDURE new_shop(n text) LANGUAGE plpgsql AS $$ BEGIN
+  PERFORM set_config('t.shop', shop(n)::text, true);
+  INSERT INTO business_profile (tenant_id, block_negative_stock) VALUES (shop(n), true);
+  INSERT INTO products (id, tenant_id, name, "costPrice") VALUES ('Flour ' || n, shop(n), 'Flour', 3), ('Bread ' || n, shop(n), 'Bread', 0); END $$;
+CREATE FUNCTION add_stock(n text, q numeric, p_at uuid DEFAULT NULL) RETURNS void LANGUAGE sql AS $$
+  SELECT adjust_inventory_atomic('Flour ' || n, p_at, q, 'Opening stock', 'u', shop(n), p_consume_batches => true, p_unit_cost => 3) $$;
+-- 2 Bread from p_need Flour
+CREATE FUNCTION bake(n text, p_order text, p_need numeric) RETURNS text LANGUAGE plpgsql AS $$ DECLARE r jsonb; BEGIN
+  INSERT INTO production_orders (id, tenant_id, finished_product_id, qty_produced) VALUES (order_id(p_order), shop(n), 'Bread ' || n, 2);
+  INSERT INTO production_order_materials (tenant_id, production_order_id, raw_product_id, qty_consumed) VALUES (shop(n), order_id(p_order), 'Flour ' || n, p_need);
+  r := complete_production_order(order_id(p_order), shop(n));
+  RETURN COALESCE(r ->> 'error', num((r ->> 'total_cost')::numeric)); END $$;
+CREATE FUNCTION at_(n text) RETURNS text LANGUAGE sql AS $$ SELECT string_agg(concat_ws(' ', p.name, l.name, num(b.quantity::numeric)), ', ' ORDER BY p.name, l.name)
+  FROM inventory_balances b JOIN products p ON p.id = b.product_id JOIN inventory_locations l ON l.id = b.location_id WHERE b.tenant_id = shop(n) $$;
+CREATE FUNCTION sell_bread(n text, q numeric) RETURNS text LANGUAGE plpgsql AS $$ BEGIN
+  INSERT INTO users VALUES (shop(n || ' owner')::text, shop(n), '{OWNER}') ON CONFLICT DO NOTHING;
+  PERFORM process_sale('S' || gen_random_uuid(), p_items => jsonb_build_array(jsonb_build_object('id', 'Bread ' || n, 'quantity', q, 'name', 'Bread')), p_total_amount => 10, p_date => '2026-12-05', p_user_id => shop(n || ' owner'), p_tenant_id => shop(n));
+  RETURN 'sold'; EXCEPTION WHEN check_violation THEN RETURN SQLERRM; END $$;
+
+-- a) the shared place is there and all the stock is at it: the shop never had a warehouse
+INSERT INTO inventory_locations (id, tenant_id, name, type) VALUES (shared(), shop('somebody else'), 'Shared', 'WAREHOUSE');
+DO $$ BEGIN CALL new_shop('a');  PERFORM add_stock('a', 20);
+  PERFORM want('3c. all at the shared place', bake('a', 'a1', 5) || ' / ' || now_($q$SELECT at_('a')$q$), '15 / Bread Main Warehouse 2, Flour Shared 15');
+  PERFORM want('3c. the bread can be sold', sell_bread('a', 1) || ' / ' || now_($q$SELECT at_('a')$q$), 'sold / Bread Main Warehouse 1, Flour Shared 15');
+  PERFORM want('3c. and it can bake again', bake('a', 'a2', 15) || ' / ' || now_($q$SELECT at_('a')$q$) || ' / ' || pic('Flour a'), '45 / Bread Main Warehouse 3, Flour Shared 0 / 0 @ 3 | none');
+  PERFORM want('3c. one warehouse', (SELECT count(*)::text FROM inventory_locations WHERE tenant_id = shop('a')), '1');
+-- b) the warehouse was made after some stock was added: 3 at the shared place, 4 in it
+  CALL new_shop('b');  PERFORM add_stock('b', 3);  INSERT INTO inventory_locations (tenant_id, name, type) VALUES (shop('b'), 'Godown', 'WAREHOUSE');  PERFORM add_stock('b', 4);
+  PERFORM want('3c. some here, some there', now_($q$SELECT at_('b')$q$), 'Flour Godown 4, Flour Shared 3');
+  PERFORM want('3c. short of both together', bake('b', 'b0', 8) || ' / ' || now_($q$SELECT at_('b')$q$), 'Not enough stock in Godown: Flour needs 8 and has 7 there / Flour Godown 4, Flour Shared 3');
+  PERFORM want('3c. the shared place is used up first', bake('b', 'b1', 5) || ' / ' || now_($q$SELECT at_('b')$q$) || ' / ' || pic('Flour b'), '15 / Bread Godown 2, Flour Godown 2, Flour Shared 0 / 2 @ 3 | 2 x 3');
+  PERFORM want('3c. what left is written down whole', (SELECT string_agg(num(quantity), ' + ' ORDER BY quantity DESC) FROM movement_log WHERE product_id = 'Flour b' AND reason = 'Production consume'), '3 + 2');
+-- c) the shop whose own warehouse has that id: a place like any other
+  PERFORM set_config('t.shop', shop('somebody else')::text, true);
+  INSERT INTO products (id, tenant_id, name, "costPrice") VALUES ('Flour somebody else', shop('somebody else'), 'Flour', 3), ('Bread somebody else', shop('somebody else'), 'Bread', 0);
+  INSERT INTO inventory_locations (tenant_id, name, type, created_at) VALUES (shop('somebody else'), 'Older', 'WAREHOUSE', '2020-01-01');
+  PERFORM add_stock('somebody else', 6, shared());
+  PERFORM want('3c. its owner has it as a second store', bake('somebody else', 'c1', 5), 'Not enough stock in Older: Flour needs 5 and has 0 there (6 more in other places). Move what is missing to Older first (Inventory, Transfer stock), then complete it again.');
+  PERFORM want('3c. after the move', now_(format($q$UPDATE inventory_balances SET location_id = (SELECT id FROM inventory_locations WHERE name = 'Older') WHERE tenant_id = %L RETURNING 'moved'$q$, shop('somebody else'))) || ' ' || bake('somebody else', 'c2', 5), 'moved 15');
+END $$;
+-- d) no shared place, as on production, and a shop with no warehouse: words, not a foreign key error
+DELETE FROM inventory_balances WHERE location_id = shared();  DELETE FROM inventory_locations WHERE id = shared();
+DO $$ DECLARE b text; BEGIN CALL new_shop('d');  b := (SELECT count(*) FROM inventory_locations) || ' ' || (SELECT count(*) FROM inventory_balances);
+  PERFORM want('3c. nothing in stock', bake('d', 'd1', 5), 'Not enough stock in the main store: Flour needs 5 and has 0 there');
+  PERFORM want('3c. no place made, no row', (SELECT count(*) FROM inventory_locations) || ' ' || (SELECT count(*) FROM inventory_balances), b);
+  INSERT INTO inventory_locations (tenant_id, name, type) VALUES (shop('d'), 'Main Warehouse', 'WAREHOUSE');  PERFORM add_stock('d', 5);
+  PERFORM want('3c. then with stock', bake('d', 'd2', 5) || ' ' || sell_bread('d', 2) || ' / ' || now_($q$SELECT at_('d')$q$), '15 sold / Bread Main Warehouse 0, Flour Main Warehouse 0');
+END $$;
+SQL
+echo "ok 3c stock at the shared place, some there and some in the warehouse, no place at all: the build completes or says why, the bread can be sold, no foreign key error"
+
 $PSQL <<'SQL'
 -- ── 4. ──
 CREATE FUNCTION allrows() RETURNS text LANGUAGE sql AS $$
@@ -307,7 +366,7 @@ CALL build('Rdel', 'R3', 1, '[["R1", 1]]');  UPDATE production_orders SET delete
 CALL build('Rnone', 'nothing', 1, '[["R1", 1]]');
 INSERT INTO products (id, tenant_id, name) VALUES ('Rother', '00000000-0000-0000-0000-0000000000b2', 'x');  CALL build('Rother', 'Rother', 1, '[["R1", 1]]');  CALL build('Rmat', 'R3', 1, '[["Rother", 1]]');
 DO $$ DECLARE c record; b text := allrows(); s text; BEGIN
-  FOR c IN SELECT * FROM (VALUES ('R', 'Not enough stock in Main: R1 needs 11 and has 10 there; R2 needs 2 and has 1.5 there (20 more in other places)'), ('Rq', 'Quantity produced must be greater than 0'),
+  FOR c IN SELECT * FROM (VALUES ('R', 'Not enough stock in Main: R1 needs 11 and has 10 there; R2 needs 2 and has 1.5 there (20 more in other places). Move what is missing to Main first (Inventory, Transfer stock), then complete it again.'), ('Rq', 'Quantity produced must be greater than 0'),
       ('Rdel', 'Production order not found'), ('nope', 'Production order not found'), ('Rnone', 'The item this order makes was not found'), ('Rother', 'The item this order makes was not found'),
       ('Rmat', 'Not enough stock in Main: a material needs 1 and has 0 there')) v(n, says) LOOP
     PERFORM want('4. ' || c.n, done(c.n), c.says);
@@ -405,7 +464,33 @@ race "the order, then a sale" "SELECT done('Q4')" "SELECT sale('SQ4', 'Q4', 5)"
 is "the order, then a sale" "cogs('SQ4') || ' ' || pic('Q4')" "100 3 @ 20 | 3 x 20"
 race "the order, then a new quantity" "SELECT done('Q5')" "SELECT set_production_order_qty(order_id('Q5'), t(), 3) ->> 'error'"
 is "the order, then a new quantity" "'$(cat "$DIR/b") ' || pic('T5')" "Order already completed 6 @ 23.3333 | 6 x 23.333333"
-echo "ok 6  two connections, 5 races: the later one waits; one completion, no batch used twice"
+# a finished item with no stock row yet, sold as its build completes. The sale has made the row and
+# not yet touched the item (a trigger holds it there for 1 s): each must not hold what the other needs.
+$PSQL <<'SQL'
+CREATE FUNCTION wait_here() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('t.slow', true) = '1' THEN PERFORM pg_sleep(1); END IF; RETURN NULL; END $$;
+CREATE TRIGGER a_wait AFTER INSERT ON inventory_balances FOR EACH ROW EXECUTE FUNCTION wait_here();
+SQL
+for i in 1 2; do $PSQL -c "CALL item('N$i', 10, 3)" -c "CALL item('New$i', NULL, 0)" -c "CALL build('N$i', 'New$i', 4, '[[\"N$i\", 5]]')"; done
+for pair in "1 SELECT sale('SN1','New1',1) SELECT done('N1')" "2 SELECT done('N2') SELECT sale('SN2','New2',1)"; do
+  i=${pair%% *}; rest=${pair#* }; first=${rest%% SELECT*}; second="SELECT${rest#* SELECT}"
+  $PSQL -c "SET t.slow = '1'" -c "$first" > "$DIR/a" 2>&1 & A=$!
+  sleep 0.4
+  $PSQL -c "$second" > "$DIR/b" 2>&1 & B=$!
+  wait "$A" || die "6. new item $i: $(cat "$DIR/a")"
+  wait "$B" || die "6. new item $i: $(cat "$DIR/b")"
+done
+is "sold before its build ended (a sale stops at 0), and after" "pic('New1') || ' / ' || pic('New2')" "4 @ 3.75 | 4 x 3.75 / 3 @ 3.75 | 3 x 3.75"
+$PSQL -c "DROP TRIGGER a_wait ON inventory_balances"
+for i in $(seq 1 60); do $PSQL -c "CALL item('G${i}m', 10, 3)" -c "CALL item('G${i}n', NULL, 0)" -c "CALL build('G$i', 'G${i}n', 4, '[[\"G${i}m\", 5]]')"; done
+BADN=0
+for i in $(seq 1 60); do
+  $PSQL -c "SELECT done('G$i')" > "$DIR/a" 2>&1 & A=$!
+  $PSQL -c "SELECT sale('SG$i', 'G${i}n', 1)" > "$DIR/b" 2>&1 & B=$!
+  wait "$A" || BADN=$((BADN + 1));  wait "$B" || BADN=$((BADN + 1))
+done
+[ "$BADN" = 0 ] || die "6. $BADN of 60 pairs lost one: $(cat "$DIR/a" "$DIR/b")"
+is "each of the 60 done and sold" "count(*) FROM products WHERE id ~ '^G[0-9]+n' AND stock IN (3, 4)" "60"
+echo "ok 6  two connections, 5 races and a new item sold as its build completes (both ways round, then 60 pairs at once): the later one waits; one completion, no batch used twice"
 
 [ "$($PSQL -c "SELECT DISTINCT provolatile, prosecdef, proconfig, proacl FROM pg_proc WHERE proname IN ('complete_production_order', 'set_production_order_qty')")" = 'v|t|{search_path=public}|{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' ] || die "7. settings or grants"
 B1=$($PSQL -c "$BODY");  $PSQL -1 -f "$M";  [ "$($PSQL -c "$BODY")" = "$B1" ] || die "7. second run"

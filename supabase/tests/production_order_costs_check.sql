@@ -4,7 +4,7 @@
 -- before: body = one of
 --   6f57bd910b4cdae15e6869403aaddf43  as 20270205 left it
 --   959b20d7e3d8ddc1d07105e2127122f3  after 20270272 and 20270274
--- after:  body = 8e43c9d9429fb072b8fb88535f4f0c93; every other column but the next the same.
+-- after:  body = f54298eb2d48ef6d6f64abd9ae61135e; every other column but the next the same.
 --
 -- qty_body before: 5cca97d5863f79edd3519f3a747a7eb8, after: 10d2d89cf9bf175da377824739956466
 SELECT md5(p.prosrc) AS body,
