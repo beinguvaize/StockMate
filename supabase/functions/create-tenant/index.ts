@@ -141,6 +141,15 @@ serve(async (req) => {
       .select()
       .single();
 
+    // A database without 20270312: no "sells" column (PGRST204), or Van /
+    // wholesale not in the rule (23514). Said in plain words; no shop was made.
+    const kindMissing = shopSells ? tenantError?.code === "PGRST204" : business_type === "WHOLESALE" && tenantError?.code === "23514";
+    if (kindMissing) {
+      console.warn("[create-tenant] kind of business not stored:", tenantError?.code, tenantError?.message);
+      throw new Error(shopSells
+        ? "What you sell cannot be saved yet. Go back and press Skip. You can choose it later in Settings."
+        : "Van / wholesale is not available yet. Choose Shop for now.");
+    }
     if (tenantError) throw tenantError;
 
     // 3. Upsert User Profile with tenant_id
