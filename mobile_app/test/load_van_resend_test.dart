@@ -1,0 +1,178 @@
+// Load Van on the real screen, against a small server that keeps the ids it has seen.
+//
+//  - One product is one server call: the warehouse and the van change together.
+//  - When the answer is lost the screen stays, the number stays picked, and loading
+//    again moves the goods once, even when the screen was left and opened again.
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/logistics/presentation/load_van_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+double warehouse = 10, van = 0;
+final seen = <String>{};
+final calls = <String>[];
+
+/// What happens to the next move: 'ok', 'lost' (moved, no answer), 'short' (refused).
+List<String> next = [];
+
+http.Response _json(Object? body, http.Request r, [int status = 200]) =>
+    http.Response(jsonEncode(body), status, request: r, headers: {'content-type': 'application/json'});
+
+Future<http.Response> server(http.Request r) async {
+  final path = r.url.path;
+  if (path.endsWith('/inventory_locations')) {
+    return _json([{'id': r.url.queryParameters['type'] == 'eq.VEHICLE' ? 'VAN' : 'WH'}], r);
+  }
+  if (path.endsWith('/inventory_balances')) return _json([{'product_id': 'P1', 'quantity': warehouse}], r);
+  if (path.endsWith('/products')) return _json([{'id': 'P1', 'name': 'Soap'}], r);
+  if (path.contains('/rpc/')) {
+    final fn = path.split('/').last;
+    calls.add(fn);
+    final p = jsonDecode(r.body) as Map<String, dynamic>;
+    final how = next.isEmpty ? 'ok' : next.removeAt(0);
+    if (how == 'short') {
+      return _json({'code': 'P0001', 'message': 'TRANSFER_SHORT: Soap has 1 at the source and this moves 2'}, r, 400);
+    }
+    final fresh = seen.add('${p['p_op_id']}');
+    if (fresh) {
+      if (fn == 'transfer_inventory_atomic') {
+        warehouse -= p['p_qty'] as num;
+        van += p['p_qty'] as num;
+      } else {
+        if (p['p_location_id'] == 'WH') warehouse += p['p_amount'] as num;
+        if (p['p_location_id'] == 'VAN') van += p['p_amount'] as num;
+      }
+    }
+    if (how == 'lost') throw http.ClientException('Connection closed before full header was received');
+    return _json(fresh, r);
+  }
+  return _json({'message': 'down'}, r, 500);
+}
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    await Supabase.initialize(
+      url: 'http://fake.local',
+      anonKey: 'anon',
+      httpClient: MockClient(server),
+      authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
+      debug: false,
+    );
+  });
+  setUp(() {
+    warehouse = 10;
+    van = 0;
+    seen.clear();
+    calls.clear();
+    next = [];
+  });
+
+  Future<void> pumps(WidgetTester t) async {
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+  }
+
+  Future<void> open(WidgetTester t) async {
+    t.view.physicalSize = const Size(900, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        tenantContextProvider.overrideWith((ref) async => const TenantContext(
+              userProfile: UserProfile(id: 'U1', email: '', name: 'Owner', roles: ['OWNER'], tenantId: 'T1'),
+              tenant: Tenant(id: 'T1', name: 'Shop', slug: 'shop', plan: 'PRO', status: 'ACTIVE'),
+            )),
+      ],
+      child: MaterialApp(
+        home: Consumer(builder: (context, ref, _) {
+          ref.watch(tenantContextProvider);
+          return Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const LoadVanScreen(vehicleId: 'V1', vehicleName: 'Van 1'))),
+              child: const Text('open'),
+            ),
+          );
+        }),
+      ),
+    ));
+    await pumps(t);
+    await t.tap(find.text('open'));
+    await pumps(t);
+  }
+
+  Future<void> pick(WidgetTester t, int n) async {
+    for (var i = 0; i < n; i++) {
+      await t.tap(find.bySemanticsLabel('One more Soap'));
+      await t.pump();
+    }
+  }
+
+  Future<void> load(WidgetTester t) async {
+    await t.tap(find.text('Load vehicle'));
+    await pumps(t);
+  }
+
+  testWidgets('one call per product; the screen closes', (t) async {
+    await open(t);
+    await pick(t, 3);
+    await load(t);
+    expect(calls, ['transfer_inventory_atomic']);
+    expect((warehouse, van), (7, 3));
+    expect(find.text('Load Van'), findsNothing);
+    expect(find.textContaining('Loaded 3 units onto Van 1'), findsOneWidget);
+  });
+
+  testWidgets('a lost answer: the screen stays, and loading again moves them once', (t) async {
+    next = ['lost'];
+    await open(t);
+    await pick(t, 3);
+    await load(t);
+    expect(find.textContaining('could not be confirmed'), findsOneWidget);
+    expect(find.text('Load Van'), findsOneWidget);
+    expect(find.text('3 units'), findsOneWidget);
+    await load(t);
+    expect((warehouse, van), (7, 3));
+    expect(find.text('Load Van'), findsNothing);
+  });
+
+  testWidgets('a lost answer, the screen left and opened again: still once; a later load is a new one', (t) async {
+    next = ['lost'];
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    expect((warehouse, van), (8, 2));
+    expect(find.textContaining('had already moved on the first try'), findsOneWidget);
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    expect((warehouse, van), (6, 4));
+  });
+
+  testWidgets('refused: nothing moves, the reason is shown, the number stays', (t) async {
+    next = ['short'];
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    expect((warehouse, van), (10, 0));
+    expect(find.textContaining('1 product did not move. (Soap has 1 at the source and this moves 2)'), findsOneWidget);
+    expect(find.text('2 units'), findsOneWidget);
+  });
+}
