@@ -8,7 +8,7 @@
 --     grocery the full Retail menu again.
 --   * The owner's own switches stay in tenants.modules.
 -- Put the older create-tenant back first: the new one sends WHOLESALE.
-SET LOCAL lock_timeout = '10s';
+SET LOCAL lock_timeout = '2s';
 DO $undo$
 DECLARE n int;
 BEGIN
