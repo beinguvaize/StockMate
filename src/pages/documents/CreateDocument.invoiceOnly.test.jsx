@@ -13,7 +13,10 @@ import { installMiniDom } from '../../test/miniDom.js';
  */
 
 const state = {};
-vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({}), rpc: async () => ({}) } }));
+vi.mock('../../lib/supabase', () => ({ supabase: {
+  from: (t) => ({ select: () => ({ eq: (_c, v) => ({ maybeSingle: async () => state.lookup(t, v) }) }) }),
+  rpc: async () => ({}),
+} }));
 vi.mock('../../context/TenantContext', () => ({
   useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: { state: 'Kerala', tax_mode: 'EXCLUSIVE', name: 'Test Shop' } }),
 }));
@@ -69,6 +72,7 @@ beforeEach(async () => {
   state.notify = vi.fn();
   state.share = vi.fn();
   state.placeSale = vi.fn(async () => ({ id: 'S1' }));
+  state.lookup = vi.fn(async () => ({ data: null, error: null }));
   state.createEstimate = vi.fn(async () => ({ error: null, id: 'EST-1' }));
   state.createInvoiceOnly = vi.fn(async (id) => ({ error: null, id, number: 'MB-0042', created: true }));
 });
@@ -136,6 +140,95 @@ describe('Invoice only switch', () => {
     expect(state.createEstimate).not.toHaveBeenCalled();
     expect(state.createInvoiceOnly).not.toHaveBeenCalled();
     expect(state.placeSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('a sale that may have saved: closing the message does not offer Save again', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain("Couldn't confirm");
+    await click(find((n) => n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === 'Dismiss'));
+    expect(text()).not.toContain("Couldn't confirm");
+    expect(text()).toContain('It may already be saved');
+    expect(props(saveButton()).disabled).toBe(true);
+    await click(saveButton());
+    expect(state.placeSale).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
+  it('"Check if it saved": not there keeps the document and Save resends the SAME id', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn()
+      .mockResolvedValueOnce({ error: { message: '', status: 502 } })
+      .mockResolvedValueOnce({ id: 'S1' });
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain('Your document is kept here');
+    await click(buttonByText('Check if it saved'));
+    const [table, id] = state.lookup.mock.calls[0];
+    expect(table).toBe('sales');
+    expect(id).toBe(state.placeSale.mock.calls[0][0].id);
+    expect(text()).toContain('It did not save. Your document is still here');
+    expect(props(saveButton()).disabled).toBe(false);
+    expect(text()).toContain('Rice');
+    await click(saveButton());
+    expect(state.placeSale.mock.calls[1][0].id).toBe(id);
+    err.mockRestore();
+  });
+
+  it('"Check if it saved": found says so and opens the list', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    state.lookup = vi.fn(async (_t, v) => ({ data: { id: v }, error: null }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    await click(buttonByText('Check if it saved'));
+    expect(state.notify).toHaveBeenCalledWith(expect.stringMatching(/^It was saved\./), 'success');
+    expect(state.placeSale).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
+  it('switching the document type drops the last type\'s try: new id, no hold', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain('It may already be saved');
+    const saleId = state.placeSale.mock.calls[0][0].id;
+    await click(buttonByText('Quotation'));
+    expect(text()).not.toContain('It may already be saved');
+    expect(props(saveButton()).disabled).toBe(false);
+    await click(saveButton());
+    expect(state.createEstimate).toHaveBeenCalledTimes(1);
+    const estId = state.createEstimate.mock.calls[0][0].id;
+    expect(estId).toMatch(/^EST/);
+    expect(estId).not.toBe(saleId);
+    err.mockRestore();
+  });
+
+  it('a same-id resend refused as a duplicate, found on read-back, is "already saved"', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.createEstimate = vi.fn()
+      .mockResolvedValueOnce({ error: { message: '', status: 502 } })
+      .mockResolvedValueOnce({ error: { code: '23505', message: 'duplicate key value violates unique constraint "estimates_pkey"' } });
+    let found = false;
+    state.lookup = vi.fn(async (_t, v) => ({ data: found ? { id: v } : null, error: null }));
+    // a quotation needs a party and a line: start from the duplicate source's
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(buttonByText('Quotation'));
+    await click(saveButton());
+    expect(text()).toContain('It may already be saved');
+    await click(buttonByText('Check if it saved'));
+    expect(text()).toContain('It did not save');
+    found = true;    // the first try lands late
+    await click(saveButton());
+    const [first, second] = state.createEstimate.mock.calls.map((c) => c[0].id);
+    expect(second).toBe(first);
+    expect(state.lookup).toHaveBeenLastCalledWith('estimates', first);
+    expect(state.notify).toHaveBeenCalledWith(expect.stringMatching(/already saved by the earlier try/), 'success');
+    expect(text()).not.toMatch(/duplicate key/i);
+    err.mockRestore();
   });
 
   it('customer is required: no party, nothing is saved and it says so', async () => {

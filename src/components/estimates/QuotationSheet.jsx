@@ -4,6 +4,7 @@ import { ArrowLeft, Printer } from 'lucide-react';
 import { Button } from '../ui/button';
 import { useDialogClose } from '../../hooks/useDialogClose';
 import { docTypeLabel, estimateDay, longDay, lineAmount } from '../../lib/estimateView';
+import { estimateAdjustRows } from '../../lib/estimateEdit';
 import { amt2, rupees2 } from './parts';
 
 const PRINT_CSS = `
@@ -109,6 +110,7 @@ export default function QuotationSheet({ estimate, businessProfile = {}, onClose
               </>
             )}
             {round !== 0 && <div><span>Round off</span><span>{round > 0 ? '+' : '−'}{amt2(Math.abs(round))}</span></div>}
+            {estimateAdjustRows(e).map((r) => <div key={r.label}><span>{r.label}</span><span>{r.amount > 0 ? '+' : '−'}{amt2(Math.abs(r.amount))}</span></div>)}
             <div className="mt-1 border-t border-[#d8dade] pt-1.5 font-tight text-[13px] font-semibold text-[#111418]"><span>Total</span><span>{rupees2(e.grand_total)}</span></div>
           </div>
           {e.notes && (

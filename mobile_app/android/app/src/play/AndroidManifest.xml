@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google Play build only (DISTRIBUTION=play, wired in ../../build.gradle.kts).
+
+     The GitHub APK updates itself through the ota_update plugin, which adds
+     these permissions to the merged manifest (storage only for saving the
+     downloaded APK; READ is implied by the plugin's WRITE). A Play app must update only
+     through Play, so the Play build removes them. The GitHub APK never sees
+     this file. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+</manifest>

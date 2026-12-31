@@ -2,7 +2,7 @@
  * offline/outbox.js
  * Persistent write outbox backed by IndexedDB.
  *
- * Each entry: { opId, table, type, payload, createdAt, attempts, tenantId }
+ * Each entry: { opId, table, type, payload, createdAt, seq, attempts, tenantId }
  *   type: 'insert' | 'update' | 'delete'
  *   tenantId: the shop (owner key, see ownerKeyFor) that was signed in when the
  *             op was written. The sync engine only sends an op under that same
@@ -101,6 +101,47 @@ const isQuota = (err) => {
 };
 
 /**
+ * The order entries are sent in: the order they were queued.
+ *
+ * `seq` is a running number, so it needs no clock: one more than the highest
+ * waiting. Two tabs queueing at the same instant may share numbers; entries
+ * written together never do, and nor does one queued after another. The
+ * time alone was not enough: a bill and the "amount received" after it are
+ * written together and share one `createdAt`, so half the time the update was
+ * sent first, matched no bill, and was lost. Entries from before `seq` go
+ * first, by time, and at the same time a new row goes before a change to it.
+ */
+let lastSeq = 0;
+async function nextSeq(db) {
+  try {
+    lastSeq = (await db.getAll('outbox')).reduce((m, r) => Math.max(m, r?.seq ?? 0), lastSeq);
+  } catch (err) {
+    console.warn('[offline/outbox] could not read the last number; using this tab\'s own:', err?.message || err);
+  }
+  return lastSeq + 1;
+}
+const RANK = { rpc: 0, insert: 0, update: 1, delete: 2 };
+const byQueueOrder = (a, b) => (a.seq ?? 0) - (b.seq ?? 0)
+  || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
+  || (RANK[a.type] ?? 0) - (RANK[b.type] ?? 0);
+
+/**
+ * Tell every open tab, this one included, that a row was queued, tried or removed, so
+ * the waiting count in the header (OfflineContext, same channel name) moves at
+ * once. It carries nothing and nobody waits for it: a browser without it still
+ * has the 10 s count, and it can never make a write fail.
+ */
+function tellChanged() {
+  try {
+    const ch = new BroadcastChannel('stockmate-outbox');
+    ch.postMessage(1);
+    ch.close();
+  } catch (err) {
+    console.warn('[offline/outbox] could not announce the change:', err?.message || err);
+  }
+}
+
+/**
  * Add several operations to the outbox ALL OR NOTHING.
  *
  * One IndexedDB transaction: if any add fails the transaction aborts and none
@@ -130,12 +171,14 @@ export async function enqueueAll(ops) {
 
   const now = new Date().toISOString();
   const owner = _activeOwner;
-  const rows = list.map(({ table, type, payload }) => ({
+  const first = await nextSeq(db);
+  const rows = list.map(({ table, type, payload }, i) => ({
     opId: crypto.randomUUID(),
     table,
     type,
     payload,
     createdAt: now,
+    seq: first + i,
     attempts: 0,
     // Untagged only if nobody is signed in; such an op falls back to opOwner().
     ...(owner ? { tenantId: owner } : {}),
@@ -180,6 +223,8 @@ export async function enqueueAll(ops) {
     console.error('[offline/outbox] enqueue: read-back failed:', err);
     throw new LocalWriteError('not-read-back', err);
   }
+  lastSeq = Math.max(lastSeq, rows.at(-1).seq);
+  tellChanged();
   return rows.map((r) => r.opId);
 }
 
@@ -203,7 +248,7 @@ export async function allOps() {
     const db = await getDb();
     if (!db) return [];
     const all = await db.getAll('outbox');
-    return all.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    return all.sort(byQueueOrder);
   } catch (err) {
     console.error('[offline/outbox] allOps error:', err);
     return [];
@@ -219,6 +264,7 @@ export async function removeOp(opId) {
     const db = await getDb();
     if (!db) return;
     await db.delete('outbox', opId);
+    tellChanged();
   } catch (err) {
     console.error('[offline/outbox] removeOp error:', err);
   }
@@ -246,6 +292,7 @@ export async function bumpAttempts(opId, meta = {}) {
       lastCode:  meta.lastCode  ?? op.lastCode  ?? null,
       status:    meta.status    ?? op.status    ?? 'PENDING',
     });
+    tellChanged();
   } catch (err) {
     console.error('[offline/outbox] bumpAttempts error:', err);
   }
@@ -324,7 +371,7 @@ export async function readAllOpsStrict() {
   const db = await getDb();
   if (!db) throw new LocalWriteError('no-db');
   const all = await db.getAll('outbox');
-  return all.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  return all.sort(byQueueOrder);
 }
 
 /**
@@ -360,7 +407,7 @@ export const isBillOp = (op) => BILL_OPS.has(op?.table);
  * What is waiting in the outbox, in the terms the cashier needs.
  *
  *   { total, failed, bills, failedBills,
- *     mine, mineBills, otherShop, otherShopBills }
+ *     mine, mineBills, otherShop, otherShopBills, mineRows }
  *
  * total/bills/failed count EVERY op on this computer (Clear Local Data deletes
  * all of them). mine* are the signed-in shop's own ops (`owner`, default the
@@ -370,6 +417,7 @@ export const isBillOp = (op) => BILL_OPS.has(op?.table);
  * `failed` are ops the sync engine has given up on (status FAILED after
  * MAX_NON_NETWORK_ATTEMPTS refusals by the server). They stay in the outbox
  * and are retried on every sync, but they will not go through on their own.
+ * (Not a bill's update that matches no bill: that waits for Retry All.)
  *
  * THROWS if the outbox cannot be read. Unlike allOps(), an unreadable outbox
  * must not look like an empty one here: Clear Local Data asks this question
@@ -379,7 +427,7 @@ export async function outboxSummary(owner = _activeOwner) {
   const db = await getDb();
   if (!db) throw new LocalWriteError('no-db');
   const all = await db.getAll('outbox');
-  return summariseOps(all, owner);
+  return { ...summariseOps(all, owner), mineRows: all.filter((op) => opBelongsTo(op, owner)) };
 }
 
 /** The counting behind outboxSummary, for a list already read. */

@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { buildErrorRow, classifyError, newReference } from './errorCodes';
+import { withStatus } from './serverReach';
 
 /**
  * Platform Error Logger
@@ -48,7 +49,7 @@ export async function logError({
         : error_message;
 
     // 3. Transmit Diagnostics via SECURITY DEFINER function
-    const { data, error } = await supabase.rpc('record_platform_error', {
+    const { data, error } = withStatus(await supabase.rpc('record_platform_error', {
       p_tenant_id: context.tenant_id,
       p_user_id: context.user_id,
       p_user_role: context.user_role,
@@ -59,7 +60,7 @@ export async function logError({
       p_stack_trace: stack_trace || new Error().stack,
       p_severity: isPlanBlocked ? 'High' : severity,
       p_plan_tier: context.plan_tier
-    });
+    }));
 
     if (error) {
       console.error('Failed to record diagnostic log:', error);

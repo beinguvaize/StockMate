@@ -2,6 +2,7 @@ CREATE OR REPLACE FUNCTION public.soft_delete_row()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
 begin
   -- A restore puts back exactly what was saved. This trigger would

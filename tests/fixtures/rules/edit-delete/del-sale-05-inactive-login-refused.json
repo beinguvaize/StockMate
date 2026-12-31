@@ -244,5 +244,9 @@
       ]
     }
   },
-  "derivation": "caller_may: CUSTOM path requires COALESCE(status,'ACTIVE') = 'ACTIVE'."
+  "derivation": "caller_may: CUSTOM path requires COALESCE(status,'ACTIVE') = 'ACTIVE'.",
+  "superseded_by": [
+    "del-sale-12-off-login-refused"
+  ],
+  "superseded_note": "20270212: a login that is off is now refused by the shop check, with \"Access denied\"."
 }

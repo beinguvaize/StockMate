@@ -84,8 +84,14 @@ export const generateUUID = () => {
  */
 export const noNegZero = (n) => (Math.abs(n) < 0.005 ? 0 : n);
 
+/**
+ * A money figure for the screen. Digit grouping follows the SHOP's locale
+ * (setAppTZ, from its country; en-IN by default), not the browser's: an Indian
+ * shop on an en-US browser showed ₹1,234,567.00 at the till while its client
+ * pages showed ₹12,34,567.00. A UAE shop gets en-AE (1,234,567.00).
+ */
 export const formatCurrency = (amount, currencySymbol = '₹') => {
-  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(undefined, {
+  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(_appLocale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })}`;
@@ -94,8 +100,10 @@ export const formatCurrency = (amount, currencySymbol = '₹') => {
 // Tenant-configurable timezone/locale. TenantContext calls setAppTZ() after
 // loading business_profile. Defaults to IST for India-first launch; any tenant
 // in another country gets their own TZ applied automatically.
-let _appTimezone = 'Asia/Kolkata';
-let _appLocale = 'en-IN';
+const DEFAULT_TZ = 'Asia/Kolkata';
+const DEFAULT_LOCALE = 'en-IN';
+let _appTimezone = DEFAULT_TZ;
+let _appLocale = DEFAULT_LOCALE;
 
 // ISO country code -> { tz, locale } mapping for common markets. Extend as
 // tenants onboard new countries. Fallback: browser-resolved options.
@@ -141,10 +149,13 @@ export const resolveCountryTZ = (country) => {
   return COUNTRY_TZ[key] || null;
 };
 
+// Each call describes ONE shop completely: what it does not say falls back to
+// the India default, never to the shop opened before it (a shop with no
+// country opened after a UAE shop used to keep en-AE / Asia/Dubai).
 export const setAppTZ = ({ timezone, locale, country } = {}) => {
   const fromCountry = resolveCountryTZ(country);
-  _appTimezone = timezone || fromCountry?.tz || _appTimezone;
-  _appLocale = locale || fromCountry?.locale || _appLocale;
+  _appTimezone = timezone || fromCountry?.tz || DEFAULT_TZ;
+  _appLocale = locale || fromCountry?.locale || DEFAULT_LOCALE;
 };
 
 export const getAppTimezone = () => _appTimezone;
@@ -156,15 +167,15 @@ export const APP_LOCALE = _appLocale;
 
 export const formatDate = (dateString) => {
   if (!dateString) return 'N/A';
-  // Plain YYYY-MM-DD: treat as wall-clock IST date (no TZ shift).
+  // Plain YYYY-MM-DD is a calendar day: written as it is, through no timezone
+  // (a shop west of UTC used to see the day before).
   const ymd = typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString);
   if (ymd) {
     const [y, m, day] = dateString.split('-').map(Number);
-    // Build UTC timestamp at IST midnight so rendering in IST gives same Y-M-D.
     const d = new Date(Date.UTC(y, m - 1, day));
     return d.toLocaleDateString(_appLocale, {
       year: 'numeric', month: 'short', day: 'numeric',
-      timeZone: _appTimezone
+      timeZone: 'UTC'
     });
   }
   const d = new Date(dateString);

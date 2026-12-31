@@ -19,6 +19,7 @@ import { Badge } from '../ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../ui/table';
 import { supabase } from '../../lib/supabase';
 import { formatCurrency } from '../../lib/utils';
+import { withStatus } from '../../lib/serverReach';
 
 // CSV parser — handles quoted commas and trims fields.
 const parseCSV = (text) => {
@@ -155,7 +156,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
       if (hit.kind === 'sale')    patch.matched_sale_id    = hit.id;
       if (hit.kind === 'payment') patch.matched_payment_id = hit.id;
       if (hit.kind === 'expense') patch.matched_expense_id = hit.id;
-      const { error } = await supabase.from('bank_transactions').update(patch).eq('id', tx.id);
+      const { error } = withStatus(await supabase.from('bank_transactions').update(patch).eq('id', tx.id));
       if (!error) matched += 1;
       void sign; // unused but kept for clarity
     }
@@ -200,7 +201,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
         });
       }
       if (!payload.length) throw new Error('No rows recognised. Check CSV columns.');
-      const { error } = await supabase.from('bank_transactions').insert(payload);
+      const { error } = withStatus(await supabase.from('bank_transactions').insert(payload));
       if (error) throw error;
       setMsg(`Imported ${payload.length} statement line${payload.length === 1 ? '' : 's'}.`);
       await fetchBankTx();
@@ -224,7 +225,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
     if (candidate?.kind === 'sale')    patch.matched_sale_id    = candidate.id;
     if (candidate?.kind === 'payment') patch.matched_payment_id = candidate.id;
     if (candidate?.kind === 'expense') patch.matched_expense_id = candidate.id;
-    const { error } = await supabase.from('bank_transactions').update(patch).eq('id', txId);
+    const { error } = withStatus(await supabase.from('bank_transactions').update(patch).eq('id', txId));
     // The write is unchanged; its failure is now said rather than dropped.
     if (error) { console.error('[bank-recon] match failed', error); setMsg(`Could not save the match: ${error.message || error}`); }
     fetchBankTx();
@@ -233,7 +234,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   const deleteTx = async (txId) => {
     if (!canEdit) return;
     if (!confirm('Delete this statement line?')) return;
-    const { error } = await supabase.from('bank_transactions').delete().eq('id', txId);
+    const { error } = withStatus(await supabase.from('bank_transactions').delete().eq('id', txId));
     if (error) { console.error('[bank-recon] delete failed', error); setMsg(`Could not delete the line: ${error.message || error}`); }
     fetchBankTx();
   };

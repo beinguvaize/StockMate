@@ -9,7 +9,7 @@ import {
  ResponsiveContainer 
 } from 'recharts';
 import { useTenant } from '../context/TenantContext';
-import { todayISOInAppTZ } from '../lib/utils';
+import { todayISOInAppTZ, getAppLocale } from '../lib/utils';
 import { last14Days } from '../lib/dashboardCharts';
 import { Card, CardHeader } from './ui/card';
 
@@ -22,7 +22,7 @@ import { Card, CardHeader } from './ui/card';
  * own useSales AND usePeople -- eight more requests on every Dashboard open,
  * the second reading staff only for a helper nothing called.
  */
-const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, className = '', style }) => {
+const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, emptyText = 'No sales in the last 14 days yet', className = '', style }) => {
  const { businessProfile } = useTenant();
  const currency = businessProfile?.currencySymbol || '₹';
 
@@ -45,9 +45,9 @@ const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, cla
  return (
  <div className="rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-snug text-white shadow-lg">
  <p className="text-white/70 mb-1">{label}</p>
- <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-[#9AA0A8]" />Cash</span><span className="font-tight font-semibold tabular-nums">{currency}{cash.toLocaleString()}</span></p>
- <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-amber" />Credit</span><span className="font-tight font-semibold tabular-nums">{currency}{credit.toLocaleString()}</span></p>
- <p className="flex justify-between gap-5 mt-1 pt-1 border-t border-white/15"><span>Total</span><span className="font-tight font-semibold tabular-nums">{currency}{(cash + credit).toLocaleString()}</span></p>
+ <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-[#9AA0A8]" />Cash</span><span className="font-tight font-semibold tabular-nums">{currency}{cash.toLocaleString(getAppLocale())}</span></p>
+ <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-amber" />Credit</span><span className="font-tight font-semibold tabular-nums">{currency}{credit.toLocaleString(getAppLocale())}</span></p>
+ <p className="flex justify-between gap-5 mt-1 pt-1 border-t border-white/15"><span>Total</span><span className="font-tight font-semibold tabular-nums">{currency}{(cash + credit).toLocaleString(getAppLocale())}</span></p>
  </div>
  );
 }
@@ -67,7 +67,7 @@ const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, cla
 
  <div className="relative mt-3.5 h-[190px]">
  {!hasData ? (
- <div className="absolute inset-0 flex items-center justify-center text-[13px] text-mute">No sales in the last 14 days yet</div>
+ <div className="absolute inset-0 flex items-center justify-center text-[13px] text-mute">{emptyText}</div>
  ) : (
  <ResponsiveContainer width="100%" height="100%" debounce={50}>
  <BarChart data={data} margin={{ top: 6, right: 0, left: -14, bottom: 0}} barCategoryGap="22%">

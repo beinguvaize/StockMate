@@ -25,6 +25,8 @@
  */
 
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
+import { shopToday } from './gstPeriod';
 
 /**
  * Fetch the full budget for a period.
@@ -62,24 +64,24 @@ export const upsertBudgetLine = async (tenantId, period, category, amount, type 
   const num = Number(amount);
 
   if (!Number.isFinite(num) || num <= 0) {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('budgets')
       .delete()
       .eq('tenant_id', tenantId)
       .eq('period', period)
-      .eq('category', category);
+      .eq('category', category));
     if (error) console.warn('[budgetRepo] delete failed', error);
     return !error;
   }
 
   // tenant_id is written explicitly. The column default is a placeholder uuid
   // belonging to no tenant, so omitting it silently orphaned the row.
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
     .upsert(
       { tenant_id: tenantId, period, category, amount: num, type, updated_at: new Date().toISOString() },
       { onConflict: 'tenant_id,period,category' }
-    );
+    ));
 
   if (error) {
     console.warn('[budgetRepo] upsert failed', error);
@@ -105,9 +107,9 @@ export const copyBudget = async (tenantId, fromPeriod, toPeriod) => {
   }));
   if (rows.length === 0) return true;
 
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
-    .upsert(rows, { onConflict: 'tenant_id,period,category' });
+    .upsert(rows, { onConflict: 'tenant_id,period,category' }));
 
   if (error) {
     console.warn('[budgetRepo] copy failed', error);
@@ -136,9 +138,9 @@ export const bulkUpsertBudget = async (tenantId, period, entries) => {
 
   if (rows.length === 0) return true;
 
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
-    .upsert(rows, { onConflict: 'tenant_id,period,category' });
+    .upsert(rows, { onConflict: 'tenant_id,period,category' }));
 
   if (error) {
     console.warn('[budgetRepo] bulk upsert failed', error);
@@ -152,10 +154,11 @@ export const bulkUpsertBudget = async (tenantId, period, entries) => {
  * can switch to budgetRepo without pulling in two files.
  * ------------------------------------------------------------------ */
 
-export const recentPeriods = (n = 12, now = new Date()) => {
+export const recentPeriods = (n = 12, today = shopToday()) => {
+  const [year, month] = today.split('-').map(Number);
   const out = [];
   for (let i = 0; i < n; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const d = new Date(year, month - 1 - i, 1);
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     out.push(`${yyyy}-${mm}`);

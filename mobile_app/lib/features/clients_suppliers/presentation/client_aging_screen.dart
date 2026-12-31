@@ -86,7 +86,7 @@ class ClientAgingScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final clientsAsync = ref.watch(clientsProvider);
-    final salesAsync = ref.watch(recentSalesProvider);
+    final salesAsync = ref.watch(openBillsProvider);
     final loading = (clientsAsync.isLoading && !clientsAsync.hasValue) ||
         (salesAsync.isLoading && !salesAsync.hasValue);
     final clients = clientsAsync.valueOrNull ?? const <Client>[];
@@ -135,6 +135,21 @@ class ClientAgingScreen extends ConsumerWidget {
                       : ListView(
                           padding: const EdgeInsets.only(bottom: 20),
                           children: [
+                            if (billsShortNote(salesAsync.valueOrNull) != null)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                                child: Text(
+                                    billsShortNote(salesAsync.valueOrNull)!,
+                                    style: Bl.inter(12.5, c: Bl.redDeep)),
+                              ),
+                            if (salesAsync.hasError)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                                child: Text(
+                                    'Bill ages could not be read. The balances are right.',
+                                    style: Bl.inter(12.5, c: Bl.redDeep)),
+                              ),
                             Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(18, 8, 18, 0),

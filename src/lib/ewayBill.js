@@ -4,13 +4,15 @@
 // store on the invoice. Portal API integration can slot in later.
 
 import { getStateCode } from '../utils/gstReporting';
+import { shopDayOf, shopToday } from './gstPeriod';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-// dd/mm/yyyy as the NIC tool expects.
+// dd/mm/yyyy as the NIC tool expects, of the shop's day (the same rule as the
+// printed date): a plain date never passes through the browser's clock.
 const nicDate = (d) => {
-  const dt = d ? new Date(d) : new Date();
-  return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+  const day = d ? shopDayOf(d) || shopDayOf(new Date(d)) : shopToday();
+  return day.split('-').reverse().join('/');
 };
 
 export const TRANSPORT_MODES = [

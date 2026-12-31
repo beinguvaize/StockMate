@@ -7,6 +7,7 @@ import '../../../../core/theme/typography.dart';
 import '../../../../core/utils/money.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../providers/telemetry_provider.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Today card — the day's money, on a dark ground
@@ -160,7 +161,7 @@ class _HourlyBars extends StatelessWidget {
     // The last bucket is the hour in progress, so it is short because the
     // hour is not over, not because trade collapsed. It carries the accent
     // so "now" and "highest" are never the same bar telling two stories.
-    final nowSlot = (DateTime.now().hour - kFirstTradingHour)
+    final nowSlot = (shopNow().hour - kFirstTradingHour)
         .clamp(0, kTradingHours - 1);
 
     return Column(

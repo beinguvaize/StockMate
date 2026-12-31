@@ -4,6 +4,8 @@ CREATE OR REPLACE FUNCTION public.post_supplier_payment_to_ledger()
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- ledger_accounts_provisioned_once (20270109)
+-- credit_note_offset_moves_no_cash (20270111)
 DECLARE
   v_method text := UPPER(COALESCE(NEW.payment_method, 'CASH'));
   v_want   text;
@@ -14,6 +16,17 @@ BEGIN
   -- re-post, re-derive or rewrite it, so it stands aside while one runs.
   IF public.is_restoring() THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+
+  -- A credit-note offset (offset_supplier_credit_note) settles a bill with
+  -- goods sent back, not money: nothing leaves the cash book. An entry an
+  -- older version wrote for it is removed when the row is next written.
+  IF UPPER(COALESCE(NEW.payment_method, '')) = 'CREDIT_NOTE' THEN
+    IF TG_OP = 'UPDATE' THEN
+      DELETE FROM account_transactions
+       WHERE ref_type='SUPPLIER_PAYMENT' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id;
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -51,7 +64,11 @@ BEGIN
      WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL AND type <> 'LOAN'
      ORDER BY is_default DESC, created_at ASC LIMIT 1;
   END IF;
-  IF v_acc IS NULL THEN RETURN NEW; END IF;
+  IF v_acc IS NULL THEN
+    -- No account at all: create the default one, as a sale does. This used
+    -- to return here and the payment never left the cash book.
+    SELECT * INTO v_acc FROM public.ledger_account_provision(NEW.tenant_id, v_want, 'post_supplier_payment_to_ledger');
+  END IF;
 
   INSERT INTO account_transactions
     (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note)

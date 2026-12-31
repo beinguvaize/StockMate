@@ -192,6 +192,22 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
           'tap Retry. Or tap Discard and ring it again as a cash sale.',
     );
   }
+  // Plan limits (20270207): show the sentence, never the PLAN_..._LIMIT: tag.
+  if (raw.contains('PLAN_BILL_LIMIT')) {
+    return RefusalInfo(
+      'Monthly bill limit reached',
+      after('PLAN_BILL_LIMIT'),
+      'The bill is NOT in the books. Upgrade the plan in Settings, then tap '
+          'Retry. Or tap Discard.',
+    );
+  }
+  if (raw.contains('PLAN_USER_LIMIT')) {
+    return RefusalInfo(
+      'Login limit reached',
+      after('PLAN_USER_LIMIT'),
+      'Switch off a login or upgrade the plan, then try again.',
+    );
+  }
   final gst = purchaseGstRefusal(raw);
   if (gst != null) {
     return RefusalInfo(gst.title, msg, gst.whatToDo);

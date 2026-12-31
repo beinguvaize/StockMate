@@ -2,7 +2,11 @@ import { useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
-import { classifyWrite } from '../../lib/serverReach';
+import { billShortfall, clientShortfall } from '../../lib/paymentShortfall';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
+import { takeRepeat } from '../../lib/invoicePayment';
+import { RECORD_AGAIN, bookedText } from '../../lib/clientPaymentCheck';
+import { clientPaymentWay } from '../../lib/paidWay';
 
 /**
  * The Invoices page's own actions, shared by the list and the detail page so
@@ -16,13 +20,28 @@ import { classifyWrite } from '../../lib/serverReach';
  * refusal is returned in its own words, so the dialog shows it.
  */
 export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify }) {
-  const say = useCallback((msg, type) => notify?.(msg, type), [notify]);
+  const say = useCallback((msg, ...how) => notify?.(msg, ...how), [notify]);
 
   const recordPayment = useCallback(async (inv, amt) => {
     const res = await recordInvoicePayment(inv, amt);
     if (res?.error) return { error: res.error };
     const where = inv.invoice_number || 'the invoice';
-    say(res?.queued
+    const before = takeRepeat(inv.id);
+    if (before?.oneOf) {
+      say(`One of the payments sent (${before.oneOf.map((a) => formatCurrency(a)).join(' or ')}) is on ${where}, and the server cannot say which. Look at what is paid before recording again.`, 'info', 0);
+      return { ok: true, repeat: true };
+    }
+    if (before) {
+      const way = before.deleted ? null : before.walkIn ? before.way : await clientPaymentWay(before.id);
+      say(`The earlier payment of ${formatCurrency(before.amount)} had already been saved${before.deleted ? ' and has been deleted since' : ''}, nothing more was recorded on ${where}. ${before.deleted ? 'If it is still needed, record it again now.' : `${RECORD_AGAIN}${bookedText(way)}`}`, 'info', 0);
+      return { ok: true, repeat: true };
+    }
+    // Less than typed went on this bill: said in full, and it stays until closed.
+    const short = Array.isArray(res?.answer?.on_bills) || (res?.answer?.duplicate && !res.answer.sale_id)
+      ? clientShortfall(res.answer, amt, inv.sale_id, where)
+      : billShortfall(res?.answer, amt, { paid: inv.paid_amount, total: inv.grand_total });
+    if (short) say(short, 'error', 0);
+    else say(res?.queued
       ? `Payment of ${formatCurrency(amt)} saved on ${where}. It goes to the server with the next sync.`
       : `Payment of ${formatCurrency(amt)} recorded on ${where}`, 'success');
     return { ok: true, queued: !!res?.queued };
@@ -31,9 +50,9 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
   // Delivery flag on or off: the same update as before; a refusal is shown.
   const toggleDelivery = useCallback(async (inv) => {
     const newRequired = !inv.delivery_required;
-    const { error } = await supabase.from('invoices')
+    const { error } = withStatus(await supabase.from('invoices')
       .update({ delivery_required: newRequired, delivery_status: newRequired ? 'PENDING' : null })
-      .eq('id', inv.id);
+      .eq('id', inv.id));
     if (error) {
       const f = classifyWrite(error, { noun: 'delivery change' });
       say(f.maySaved

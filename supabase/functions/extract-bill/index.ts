@@ -58,6 +58,27 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // A session alone is not enough: any account (no shop, or a login the
+    // shop switched off) could spend the quota. current_tenant_id() run as
+    // the caller is null unless the login is active in a shop (20270212).
+    const asCaller = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: shopId, error: shopErr } = await asCaller.rpc("current_tenant_id");
+    if (shopErr) {
+      console.error(`[extract-bill] shop check failed: ${shopErr.message}`);
+      return new Response(JSON.stringify({ error: "shop_check_failed", message: "Could not check your login. Try again." }), {
+        status: 500, headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+    if (!shopId) {
+      console.error(`[extract-bill] refused: ${who.user.id} has no active login in a shop`);
+      return new Response(JSON.stringify({ error: "no_active_shop", message: "This login is not active in a shop." }), {
+        status: 403, headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+
     const apiKey = Deno.env.get("GEMINI_API_KEY");
     if (!apiKey) {
       console.error("[extract-bill] GEMINI_API_KEY not set");

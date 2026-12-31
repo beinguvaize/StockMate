@@ -1,94 +1,115 @@
 /**
- * usePlanLimits — plan enforcement hook
- * ----------------------------------------
- * Tracks current month invoice count and active user count against
- * the tenant's plan limits (STARTER / PRO / ENTERPRISE).
+ * usePlanLimits — what the plan allows and what this shop has used
+ * -----------------------------------------------------------------
+ * Reads ONE server answer, get_plan_usage() (migration 20270207). The server
+ * also enforces the limits: a refused bill or login comes back with
+ * PLAN_BILL_LIMIT / PLAN_USER_LIMIT (support codes PLAN-01 / PLAN-02).
+ * No client counts rows itself any more.
+ *
+ * Until the answer arrives (or when it fails) the limits shown are PLANS from
+ * lib/tenancy for the plan in effect, and the counts are 0 with `loading` /
+ * `error` saying why.
  *
  * Returns:
- *   invoiceCount    number   invoices created this calendar month
- *   userCount       number   active users on this tenant
- *   maxInvoices     number   plan cap (-1 = unlimited)
- *   maxUsers        number   plan cap (-1 = unlimited)
+ *   invoiceCount    number   bills this calendar month (India), counter + invoices
+ *   userCount       number   active logins
+ *   userCountKnown / billCountKnown  bool  false: the count beside it was not
+ *                            read (or not made: no bill limit), so its 0 is not a 0
+ *   maxInvoices     number   monthly bill cap (-1 = unlimited)
+ *   maxUsers        number   login cap (-1 = unlimited)
+ *   billsWarning    bool     80% or more of the month's bills used
+ *   enforced        bool     false on Free: its 1 login / 100 bills are shown
+ *                            but the server does not refuse or flag (17 Dec)
  *   canCreateInvoice()  bool
  *   canAddUser()        bool
- *   invoiceUsagePct     0–100 (null if unlimited)
- *   userUsagePct        0–100 (null if unlimited)
- *   planLabel       string  e.g. "Starter"
+ *   invoiceUsagePct     0–100 (null if unlimited or not enforced)
+ *   userUsagePct        0–100 (null if unlimited or not enforced)
+ *   billsLeft / usersLeft  number, or null if unlimited or not enforced
+ *   planLabel       string
  */
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { getPlanLimits, PLANS, effectivePlan } from '../lib/tenancy';
-import { monthBounds } from '../lib/reportPeriods';
 import { useTenant } from '../context/TenantContext';
+
+/** Server answer -> the hook's fields. Exported for the unit test. */
+export function limitsFromUsage(usage, fallbackPlan) {
+  const plan = usage?.plan || fallbackPlan;
+  const fallback = getPlanLimits(plan);
+  const cap = (v, dflt) => (v === null ? -1 : typeof v === 'number' ? v : dflt);
+  return {
+    plan,
+    maxInvoices: usage ? cap(usage.bills_limit, fallback.maxInvoices) : fallback.maxInvoices,
+    maxUsers: usage ? cap(usage.users_limit, fallback.maxUsers) : fallback.maxUsers,
+    invoiceCount: Number(usage?.bills_used) || 0,
+    userCount: Number(usage?.users_active) || 0,
+    billsWarning: usage?.bills_warning === true,
+    overLimitAccepted: Number(usage?.bills_over_limit_accepted) || 0,
+    // null = nothing is "left" (no limit, or Free's limits are not enforced).
+    billsLeft: typeof usage?.bills_left === 'number' ? usage.bills_left : null,
+    usersLeft: typeof usage?.users_left === 'number' ? usage.users_left : null,
+    // Free's numbers are for display only; the server says so with enforced.
+    enforced: usage && typeof usage.enforced === 'boolean'
+      ? usage.enforced
+      : String(plan).toUpperCase() !== 'FREE',
+  };
+}
 
 export const usePlanLimits = () => {
   const { currentTenant, currentTenantId } = useTenant();
   // Caps follow the effective plan too, or a trial would be handed PRO's
-  // modules while still capped at the Free tier's 100 invoices a month.
-  const plan     = currentTenant ? effectivePlan(currentTenant) : 'FREE';
-  const limits   = getPlanLimits(plan);
-  const planMeta = PLANS[plan] || PLANS.STARTER;
+  // modules while capped at a lower tier.
+  const fallbackPlan = currentTenant ? effectivePlan(currentTenant) : 'FREE';
 
-  const [invoiceCount, setInvoiceCount] = useState(0);
-  const [userCount,    setUserCount]    = useState(0);
-  const [loading,      setLoading]      = useState(true);
+  const [usage,   setUsage]   = useState(null);
+  const [error,   setError]   = useState(null);
+  const [loading, setLoading] = useState(true);
 
   const fetchCounts = useCallback(async () => {
     if (!currentTenantId) { setLoading(false); return; }
-
-    const now    = new Date();
-    const { from: monthStart, to: monthEnd } = monthBounds(now);
-
-    const [
-      { count: inv },
-      { count: usr },
-    ] = await Promise.all([
-      // Count invoices (sales) this month
-      supabase
-        .from('sales')
-        .select('id', { count: 'exact', head: true }).is('deleted_at', null)
-        .eq('tenant_id', currentTenantId)
-        .gte('date', monthStart)
-        .lte('date', monthEnd),
-      // Count active users on this tenant
-      supabase
-        .from('users')
-        .select('id', { count: 'exact', head: true })
-        .eq('tenant_id', currentTenantId),
-    ]);
-
-    setInvoiceCount(inv || 0);
-    setUserCount(usr || 0);
+    const { data, error: err } = await supabase.rpc('get_plan_usage');
+    if (err) {
+      // Say so: a failed read is not "0 used".
+      console.error('[usePlanLimits] get_plan_usage failed:', err);
+      setError(err);
+    } else {
+      setUsage(data || null);
+      setError(null);
+    }
     setLoading(false);
   }, [currentTenantId]);
 
   useEffect(() => { fetchCounts(); }, [fetchCounts]);
 
-  const canCreateInvoice = () => {
-    if (limits.maxInvoices === -1) return true;
-    return invoiceCount < limits.maxInvoices;
-  };
+  const l = limitsFromUsage(usage, fallbackPlan);
+  const planMeta = PLANS[l.plan] || PLANS.STARTER;
 
-  const canAddUser = () => {
-    if (limits.maxUsers === -1) return true;
-    return userCount < limits.maxUsers;
-  };
-
-  const pct = (used, max) => (max === -1 ? null : Math.min(100, Math.round((used / max) * 100)));
+  const canCreateInvoice = () => !l.enforced || l.maxInvoices === -1 || l.invoiceCount < l.maxInvoices;
+  const canAddUser = () => !l.enforced || l.maxUsers === -1 || l.userCount < l.maxUsers;
+  // Not enforced (Free): no percentage, as the server answers (bills_pct null).
+  const pct = (used, max) => (!l.enforced || max === -1 || !(max > 0) ? null : Math.min(100, Math.round((used / max) * 100)));
 
   return {
     loading,
-    plan,
+    error,
+    plan:            l.plan,
     planLabel:       planMeta.label,
     planPrice:       planMeta.price,
-    maxInvoices:     limits.maxInvoices,
-    maxUsers:        limits.maxUsers,
-    invoiceCount,
-    userCount,
+    maxInvoices:     l.maxInvoices,
+    maxUsers:        l.maxUsers,
+    invoiceCount:    l.invoiceCount,
+    userCount:       l.userCount,
+    userCountKnown:  typeof usage?.users_active === 'number',
+    billCountKnown:  typeof usage?.bills_used === 'number',
+    billsWarning:    l.billsWarning,
+    enforced:        l.enforced,
+    overLimitAccepted: l.overLimitAccepted,
+    billsLeft:       l.billsLeft,
+    usersLeft:       l.usersLeft,
     canCreateInvoice,
     canAddUser,
-    invoiceUsagePct: pct(invoiceCount, limits.maxInvoices),
-    userUsagePct:    pct(userCount,    limits.maxUsers),
+    invoiceUsagePct: pct(l.invoiceCount, l.maxInvoices),
+    userUsagePct:    pct(l.userCount,    l.maxUsers),
     refetch:         fetchCounts,
   };
 };
