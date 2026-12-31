@@ -245,13 +245,15 @@ const DayBook = () => {
     if (held) closeHeldDay(held);
     else openClose();
   };
-  // None left: they are in the server's figures now, so the day is read again
-  // and the close starts from those.
+  // A bill named before is gone or changed: it can be in the server's figures
+  // now, so the day is read again. None left: on to the close, from those.
   const lookAgain = async () => {
     const mine = asking.current;
+    const before = notSent.found?.bills;
     const found = await lookForBills();
     const gone = found && !found.ids.length;
-    if (gone) await refetch?.();
+    const now = new Set(found?.bills.map(b => JSON.stringify(b)));
+    if (!before || before.some(b => !now.has(JSON.stringify(b)))) await refetch?.();
     if (!mine || asking.current !== mine) return;
     if (gone) openClose(notSent.held);
     else setNotSent(q => ({ ...q, found }));

@@ -74,7 +74,7 @@ const CLOSE = /Close & Lock Day/; const LOCK = /Confirm & Lock Day/;
 describe('nothing of the day waits', () => {
   it('no bill at all: closes as before', async () => {
     await press(CLOSE);
-    expect(text()).not.toContain('not on the server');
+    expect(text()).not.toContain('not reached the server');
     await press(LOCK);
     expect(saved()).toHaveLength(1);
     expect(S.syncNow).not.toHaveBeenCalled();
@@ -101,10 +101,10 @@ describe('bills of the day are here', () => {
     await bill('B1'); await bill('B2', { p_total_amount: 200, p_paid_amount: null, p_payment_status: 'PAID' }); await bill('B3', { p_total_amount: 70, p_paid_amount: 900 });
     await refuse('B3'); const before = await outbox.allOps();
     await press(CLOSE);
-    for (const w of ['3 bills of this day are not on the server', '2 bills waiting to be sent₹700.00 (₹500.00 taken)', '1 bill refused by the server₹70.00 (₹70.00 taken)', 'the closing will be without them']) expect(text()).toContain(w);
+    for (const w of ['3 bills have not reached the server', '2 bills waiting₹700.00 (₹500.00 taken)', '1 bill refused₹70.00 (₹70.00 taken)', 'If you close now, these bills are left out.']) expect(text()).toContain(w);
     expect(button(LOCK)).toBeUndefined();
     await press(/^Wait$/);
-    expect(text()).not.toContain('not on the server');
+    expect(text()).not.toContain('not reached the server');
     expect(saved()).toHaveLength(0);
     expect(await outbox.allOps()).toEqual(before);
   });
@@ -116,6 +116,32 @@ describe('bills of the day are here', () => {
     expect(saved()).toHaveLength(1);
     expect(saved()[0].p_closing).toBe(1300);
   });
+  it('Send now and only 1 of 2 goes: the day is read again, and the close has the money of the one that went', async () => {
+    await bill('B1'); await bill('B2'); S.syncNow.mockImplementation(async () => { await arrive('B1'); return 'now'; });
+    await press(CLOSE); await press(/Send now/);
+    expect(text()).toContain('1 bill has not reached the server');
+    await press(/Close anyway/);
+    expect(text()).toContain('Expected Cash₹1,300');
+    await press(LOCK);
+    expect(saved()[0].p_closing).toBe(1300);
+  });
+  it('one of two goes by itself while the question is open: the day is read again', async () => {
+    await bill('B1'); await bill('B2'); await press(CLOSE);
+    await arrive('B1'); S.counts = { pendingCount: 1, failedCount: 0 }; await render(); await settle();
+    await press(/Close anyway/);
+    expect(text()).toContain('Expected Cash₹1,300');
+  });
+  it('a bill changed twice before it was sent: the last change counts, whatever order the queue is stored in', async () => {
+    const uuid = vi.spyOn(crypto, 'randomUUID');
+    const change = (total) => outbox.enqueue({ table: 'edit_sale', type: 'rpc', payload: { p_id: 'B1', p_tenant_id: 't1', p_total_amount: total, p_paid_amount: total, p_payment_status: 'PAID', p_date: today } });
+    // Stored by id: the last change comes first, the first one last.
+    uuid.mockReturnValueOnce('b'); await bill('B1');
+    uuid.mockReturnValueOnce('c'); await change(800);
+    uuid.mockReturnValueOnce('a'); await change(900);
+    expect((await outbox.outboxSummary()).mineRows.map((o) => o.payload.p_total_amount)).toEqual([900, 500, 800]);
+    await press(CLOSE);
+    expect(text()).toContain('1 bill waiting₹900.00 (₹900.00 taken)');
+  });
   it('sent by itself while the question is open: on to the close, with its money', async () => {
     await bill('B1'); await press(CLOSE);
     await arrive('B1'); S.counts = { pendingCount: 1, failedCount: 0 }; await render(); await settle();
@@ -124,21 +150,22 @@ describe('bills of the day are here', () => {
   it('Send now and one is refused: says so, and the day can still be closed without it', async () => {
     await bill('B1'); S.syncNow.mockImplementation(async () => { await refuse('B1'); return 'now'; });
     await press(CLOSE); await press(/Send now/);
-    expect(text()).toContain('1 bill refused by the server');
+    expect(text()).toContain('1 bill refused');
+    for (const w of ['1 bill has not reached the server', 'this bill is left out']) expect(text()).toContain(w);
     expect(text()).toContain('Tried to send. 1 bill still could not go.');
     expect(saved()).toHaveLength(0);
-    await press(/Close without it/); await press(LOCK);
+    await press(/Close anyway/); await press(LOCK);
     expect(saved()).toHaveLength(1);
     expect(saved()[0].p_closing).toBe(1000);
     expect(await outbox.allOps()).toHaveLength(1);
   });
   it('one more comes while the close dialog is open: asked again, and the count typed is kept', async () => {
-    await bill('B1'); await press(CLOSE); await press(/Close without it/);
+    await bill('B1'); await press(CLOSE); await press(/Close anyway/);
     await type('Count cash in drawer', '990'); await bill('B2');
     await press(LOCK);
-    expect(text()).toContain('2 bills of this day are not on the server');
+    expect(text()).toContain('2 bills have not reached the server');
     expect(saved()).toHaveLength(0);
-    await press(/Close without them/);
+    await press(/Close anyway/);
     expect(saved()).toHaveLength(1);
     expect(saved()[0]).toMatchObject({ p_physical: 990, p_closing: 1000 });
   });
