@@ -33,6 +33,8 @@ const CHECK_KEY = 'authBootstrap';
 const SEEN_KEY = 'offlineMaxSeenAt';
 /** The service worker's store of server reads (pwaCaching.js, supabaseReads). */
 const SAVED_READS = 'supabase-rest';
+/** Set while late answers of a person who left may still be written. */
+const LATE_KEY = 'sm.lateCopies';
 
 /** The server just confirmed this person and shop: the days without internet count from now. */
 export async function saveCheck(check) {
@@ -69,6 +71,13 @@ export async function rememberProfile(row) {
   await setMeta(profileKey(row.id), row);
 }
 
+/**
+ * Is there no check kept for this person (any more)? forgetSavedSignIn removes
+ * it first of all, so another tab can tell a sign-out or a refusal from a
+ * sign-in that auth only lost.
+ */
+export const isForgotten = async (userId) => (await loadCheck())?.userId !== userId;
+
 /** The server said no: this person cannot open the shop from the saved copy. */
 export async function forgetSavedSignIn(userId) {
   if (!userId) return;
@@ -82,14 +91,39 @@ export async function forgetSavedSignIn(userId) {
  * Browser only: remove what the person who left had read here (the service
  * worker's saved answers, and the local lists). While anything on this device
  * is not sent yet, or that cannot be checked, the lists stay as they are.
+ *
+ * An answer still on its way at that moment is written after this, by a screen
+ * or by the service worker. So a mark stays, and clearLateCopies removes those
+ * once every request of that time has ended.
  */
 export async function clearBrowserCopy() {
   if (isElectron()) return;
+  try { localStorage.setItem(LATE_KEY, '1'); } catch { /* blocked storage */ }
+  await removeCopies();
+}
+
+/** Was something cleared here whose late answers have not been removed yet? */
+export function lateCopiesDue() {
+  try { return !isElectron() && localStorage.getItem(LATE_KEY) === '1'; } catch { return false; }
+}
+
+/**
+ * The second round of clearBrowserCopy. `someoneIn`: a person has signed in
+ * since, so only the service worker's answers go (they are read again), not
+ * the lists that person is using.
+ */
+export async function clearLateCopies({ someoneIn = false, last = true } = {}) {
+  await removeCopies({ lists: !someoneIn });
+  if (last) try { localStorage.removeItem(LATE_KEY); } catch { /* blocked storage */ }
+}
+
+async function removeCopies({ lists = true } = {}) {
   try {
     if (typeof caches !== 'undefined') await caches.delete(SAVED_READS);
   } catch (err) {
     console.error('[offlineOpen] the saved server answers could not be removed:', err);
   }
+  if (!lists) return;
   try {
     const { outboxSummary } = await import('./offline/outbox.js');
     const { total } = await outboxSummary();
