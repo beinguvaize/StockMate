@@ -25,10 +25,18 @@ export function dayText(iso: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
-/** A typed name on one line, not too long. */
+/**
+ * A typed name, for a mail that comes from us: one line, not too long, nothing
+ * a mail program would turn into a link ("evil.test" becomes "evil. test"), no
+ * characters that are invisible or turn the text around. The two joiners
+ * Malayalam is written with stay.
+ */
 const line = (v: unknown, otherwise: string) =>
-  // deno-lint-ignore no-control-regex
-  String(v ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 80) || otherwise;
+  String(v ?? "")
+    .replace(/(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/\S*:\/\/\S*|\bwww[.\u3002\uff0e\uff61]\S*/giu, " ")
+    .replace(/[.\u3002\uff0e\uff61](?=\p{L})/gu, ". ")
+    .replace(/\s+/g, " ").trim().slice(0, 80) || otherwise;
 
 export function mailText(m: DueMail, takeBackLink: string): { subject: string; text: string } {
   const day = dayText(m.due_on);
@@ -73,7 +81,7 @@ export function mailText(m: DueMail, takeBackLink: string): { subject: string; t
   return { subject, text: `${out.join("\n\n")}\n\nbookledger` };
 }
 
-export const codeText = (code: string) => ({
+export const codeText = (code: string, link: string) => ({
   subject: "Your bookledger code",
-  text: `Your code is ${code}\n\nType it on the page where you asked to delete your account. It works for 10 minutes.\n\nDid not ask for this? Do nothing. Nothing is deleted without the code. Do not give it to anyone.\n\nbookledger`,
+  text: `Your code is ${code}\n\nType it on the page where you asked to delete your account. It works for 10 minutes.\n\nOr open this link within 24 hours, no code needed:\n${link}\n\nDid not ask for this? Do nothing. Nothing is deleted without the code or the link. Do not give them to anyone.\n\nbookledger`,
 });

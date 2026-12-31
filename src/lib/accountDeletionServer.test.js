@@ -1,7 +1,7 @@
 // account-deletion (edge function): the page's answers and the mails, against a
 // pretend database and a pretend Resend. Nothing reaches the network.
-import { describe, it, expect } from 'vitest';
-import { handle, newCode, sendWaiting, takeBackToken } from '../../supabase/functions/account-deletion/handler.ts';
+import { describe, it, expect, vi } from 'vitest';
+import { connectionOf, handle, newCode, sendWaiting, signed } from '../../supabase/functions/account-deletion/handler.ts';
 import { dayText, mailText } from '../../supabase/functions/account-deletion/mails.ts';
 
 const PEPPER = 'p'.repeat(32);
@@ -15,6 +15,7 @@ function world({ env = ENV, rpc = {}, resend = () => new Response('{"id":"m1"}')
     env: (k) => env[k],
     rpc: async (fn, args) => {
       w.calls.push({ fn, args });
+      if (fn === 'deletion_mails_due' && Array.isArray(rpc[fn]) && w.calls.filter((c) => c.fn === fn).length > 1) return { data: [], error: null };
       const a = typeof rpc[fn] === 'function' ? rpc[fn](args) : rpc[fn];
       return a?.error ? { data: null, error: a.error } : { data: a ?? null, error: null };
     },
@@ -29,7 +30,7 @@ function world({ env = ENV, rpc = {}, resend = () => new Response('{"id":"m1"}')
   w.settle = () => Promise.all(w.later);
   return w;
 }
-const start = (send) => ({ deletion_code_start: { status: 'ok', ticket: TICKET, send } });
+const start = (send, held = false) => ({ deletion_code_start: { status: 'ok', ticket: TICKET, send, held } });
 const mail = (over) => ({ mail_id: 7, kind: 'ASKED', request_id: REQ, request_kind: 'SHOP', due_on: '2027-01-29', ours: false,
   to: 'one@example.test', mine: true, shop_name: 'Corner Shop', asked_by_name: 'Owner One', can_take_back: true, ...over });
 
@@ -62,6 +63,26 @@ describe('asking for a code', () => {
     await w.post({ action: 'start', email: 'a@example.test' }, { 'x-forwarded-for': '198.51.100.1, 192.0.2.1' });
     await w.post({ action: 'start', email: 'a@example.test' }, { 'x-forwarded-for': '198.51.100.2, 192.0.2.1' });
     expect(w.calls[0].args.p_ip_hash).toBe(w.calls[1].args.p_ip_hash);
+  });
+  it('the day\'s total reached: the same answer, no mail, and a line in our log', async () => {
+    const full = world({ rpc: start(false, true) });
+    expect(await full.post({ action: 'start', email: 'one@example.test' })).toEqual({ code: 200, body: { status: 'ok', ticket: TICKET } });
+    await full.settle();
+    expect(full.mails).toEqual([]);
+    expect(full.logs.join()).toContain('code_mail_held');
+    expect(full.logs.join()).not.toContain('example.test');
+  });
+  it.each([
+    ['192.0.2.1', '192.0.2.1'], ['::ffff:192.0.2.1', '192.0.2.1'],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2'], ['2001:db8:1:2::9', '2001:db8:1:2'], ['2001:0DB8:0001:0002:ffff::', '2001:db8:1:2'],
+    ['2001:db8::1', '2001:db8:0:0'], ['fe80::1%eth0', 'fe80:0:0:0'], ['::1', '0:0:0:0'],
+  ])('%s counts as the connection %s', (ip, want) => { expect(connectionOf(ip)).toBe(want); });
+  it('one IPv6 network is one connection', async () => {
+    const w = world({ rpc: start(false) });
+    for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2:aaaa::1', '2001:db8:1:3::1']) await w.post({ action: 'start', email: 'a@example.test' }, { 'cf-connecting-ip': ip });
+    const [a, b, c] = w.calls.map((x) => x.args.p_ip_hash);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
   });
   it('a limit is said, a bad email is refused before the database', async () => {
     const w = world({ rpc: { deletion_code_start: { status: 'minute' } } });
@@ -98,6 +119,23 @@ describe('confirming', () => {
     expect((await no.post(ask)).body).toEqual({ status: 'wrong' });
     expect(no.later).toEqual([]);
   });
+  it('the link in the code mail confirms without the code; a changed one never reaches the database', async () => {
+    const w = world({ rpc: { ...start(true), deletion_code_confirm: { status: 'ok' } } });
+    const answer = await w.post({ action: 'start', email: 'one@example.test' });
+    await w.settle();
+    const link = w.mails[0].text.match(/#confirm=(\S+)/)[1];
+    expect(JSON.stringify(answer)).not.toContain(link.split('.')[1]);
+    expect((await w.post({ action: 'confirm', link, kind: 'LOGIN' })).body).toEqual({ status: 'ok' });
+    expect(w.calls.find((c) => c.fn === 'deletion_code_confirm').args).toEqual({
+      p_ticket: TICKET, p_email_hash: null, p_code_hash: null, p_kind: 'LOGIN', p_shop_name: null, p_by_link: true });
+    // nor is a take-back link a confirm link
+    const n = w.calls.length;
+    for (const bad of [`${link}0`, `${TICKET}.`, TICKET, '', await signed(PEPPER, 'take_back', TICKET)]) {
+      expect((await w.post({ action: 'confirm', link: bad, kind: 'LOGIN' })).body).toEqual({ status: 'wrong' });
+    }
+    expect(w.calls.filter((c) => c.fn === 'deletion_code_confirm').length).toBe(1);
+    expect(w.calls.length).toBe(n);
+  });
   it.each([['ticket', 'x'], ['code', '12345'], ['code', 123456], ['kind', 'ALL'], ['email', 'x']])('a bad %s never reaches the database', async (k, v) => {
     const w = world();
     expect((await w.post({ ...ask, [k]: v })).code).toBe(400);
@@ -114,7 +152,7 @@ describe('taking back by the link', () => {
     const w = world({ rpc: { deletion_mails_due: [mail()], deletion_take_back_by_link: { ok: true, already: false, kind: 'SHOP' } } });
     await sendWaiting(w.deps);
     const token = w.mails[0].text.match(/#take-back=(\S+)/)[1];
-    expect(token).toBe(await takeBackToken(PEPPER, REQ));
+    expect(token).toBe(await signed(PEPPER, 'take_back', REQ));
     expect((await w.post({ action: 'take_back', token })).body).toEqual({ status: 'ok', kind: 'SHOP' });
     expect(w.calls.at(-1).fn).not.toBe('deletion_mail_result');
     const before = w.calls.filter((c) => c.fn === 'deletion_take_back_by_link').length;
@@ -125,7 +163,7 @@ describe('taking back by the link', () => {
   });
   it('too late is said', async () => {
     const w = world({ rpc: { deletion_take_back_by_link: { ok: false, code: 'TOO_LATE' } } });
-    expect((await w.post({ action: 'take_back', token: await takeBackToken(PEPPER, REQ) })).body).toEqual({ status: 'refused', code: 'TOO_LATE' });
+    expect((await w.post({ action: 'take_back', token: await signed(PEPPER, 'take_back', REQ) })).body).toEqual({ status: 'refused', code: 'TOO_LATE' });
   });
 });
 
@@ -137,7 +175,7 @@ describe('the mail job', () => {
     expect(w.later).toEqual([]);
     expect((await w.post({ action: 'cron' }, { 'x-cron-secret': 'right' })).code).toBe(202);
     await w.settle();
-    expect(w.calls.at(-1)).toEqual({ fn: 'deletion_mails_due', args: { p_limit: 20 } });
+    expect(w.calls.at(-1)).toEqual({ fn: 'deletion_mails_due', args: { p_limit: 5 } });
   });
   it('one failure does not stop the others, and every mail\'s result is recorded', async () => {
     const w = world({
@@ -151,6 +189,21 @@ describe('the mail job', () => {
       { p_mail_id: 2, p_ok: true, p_error: null }, { p_mail_id: 3, p_ok: true, p_error: null }]);
     expect(w.mails.map((m) => m.key)).toEqual(['deletion-mail-1', 'deletion-mail-2', 'deletion-mail-3']);
     expect(w.mails[2].to).toEqual(['us@example.test']);
+  });
+  it('a slow mail service: no mail is sent long after it was handed out, and the run ends', async () => {
+    let now = 1_000_000, claimed = 0, worst = 0, id = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const w = world({
+        rpc: { deletion_mails_due: ({ p_limit }) => { claimed = now; return Array.from({ length: p_limit }, () => mail({ mail_id: ++id })); } },
+        resend: () => { worst = Math.max(worst, now - claimed); now += 8000; return new Response('{}'); },
+      });
+      const began = now;
+      await sendWaiting(w.deps);
+      expect(worst).toBeLessThanOrEqual(60_000);
+      expect(now - began).toBeLessThanOrEqual(120_000);
+      expect(w.calls.filter((c) => c.fn === 'deletion_mail_result').length).toBe(id);
+    } finally { clock.mockRestore(); }
   });
   it('a missing setting is the recorded reason', async () => {
     const w = world({ env: { DELETION_CODE_PEPPER: PEPPER }, rpc: { deletion_mails_due: [mail(), mail({ ours: true, can_take_back: undefined })] } });
@@ -183,6 +236,13 @@ describe('the words', () => {
   it('taken back: nothing will be deleted, and no link', () => {
     expect(say({ kind: 'TAKEN_BACK', can_take_back: false }).subject).toBe('Your shop will not be deleted');
     expect(say({ kind: 'TAKEN_BACK', can_take_back: false }).text).not.toContain('http');
+  });
+  it.each([
+    ['Win at https://evil.test/x now', 'Win at now'], ['www.evil.test Shop', 'Shop'], ['evil.test', 'evil. test'], ['evil\u3002test', 'evil. test'],
+    ['A\u202Eb\u200Fc\u200Bd\uFEFF', 'A b c d'], ['St.Mary\u2028Stores\u0000', 'St. Mary Stores'],
+    ['\u0D28\u0D4D\u200D \u0D15\u0D1F', '\u0D28\u0D4D\u200D \u0D15\u0D1F'], ['https://evil.test', 'your shop'],
+  ])('the name %j is shown as %j', (typed, want) => {
+    expect(say({ shop_name: typed }).text).toContain(want === 'your shop' ? '"your shop"' : `"${want}"`);
   });
   it('no name in a subject or in our own copy; a typed name stays on one line', () => {
     for (const over of [{}, { mine: false }, { ours: true }, { request_kind: 'LOGIN', mine: false }]) expect(say(over).subject).not.toMatch(/Corner|Owner One/);

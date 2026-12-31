@@ -7,12 +7,14 @@
  * POST, JSON body with an action:
  *   start      {email}                                 -> {status: "ok", ticket}
  *   confirm    {ticket, email, code, kind, shop_name}  -> ok | wrong | refused
+ *              {link, kind, shop_name}  the link in the code's mail, for 24 hours
  *   take_back  {token}  the link in our mail           -> ok | refused
  *   cron       header x-cron-secret                    sends the waiting mails
  *
  * start never tells whether the email has a login: known or not, the answer,
  * the limits and the work done before answering are the same. The code is
- * mailed after the answer has gone. Because of that a mail that fails cannot be
+ * mailed after the answer has gone. "limit: day" can be a stranger's doing: the
+ * page then says to use the link in the last mail we sent, or the app. Because of that a mail that fails cannot be
  * shown on the page; it is in the log (without the address).
  *
  * Settings, by NAME: RESEND_API_KEY; DELETION_CODE_PEPPER (32 characters or
@@ -63,6 +65,18 @@ function same(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/** What counts as one connection: an IPv4 address, or an IPv6 network (/64), which one person has whole. */
+export function connectionOf(ip: string): string {
+  const v4 = ip.match(/^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)$/i);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("%")[0].split("::");
+  const groups = (t?: string) => (t ? t.split(":") : []);
+  const first = groups(head), last = groups(tail);
+  const all = tail === undefined ? first : [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill("0"), ...last];
+  return all.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
+}
+
 /** Six digits, each code equally likely. */
 export function newCode(): string {
   const n = new Uint32Array(1);
@@ -70,8 +84,18 @@ export function newCode(): string {
   return String(n[0] % 1_000_000).padStart(6, "0");
 }
 
-export const takeBackToken = async (pepper: string, requestId: string) =>
-  `${requestId}.${await keyed(pepper, `take_back:${requestId}`)}`;
+/** An id only our mail can have named, for one use: "take_back" or "confirm". */
+export const signed = async (pepper: string, use: string, id: string) => `${id}.${await keyed(pepper, `${use}:${id}`)}`;
+
+/** The id in a signed link, or null. */
+async function idIn(token: unknown, pepper: string, use: string): Promise<string | null> {
+  if (typeof token !== "string") return null;
+  const id = token.split(".")[0];
+  return UUID.test(id) && same(token, await signed(pepper, use, id)) ? id : null;
+}
+
+/** After the #, so it stays out of web server logs. */
+const pageLink = (deps: Deps, what: string, token: string) => `${deps.env("DELETION_PAGE_URL") || DEFAULT_PAGE}#${what}=${token}`;
 
 async function sendMail(deps: Deps, to: string[], mail: { subject: string; text: string }, once: string): Promise<void> {
   const key = deps.env("RESEND_API_KEY");
@@ -84,21 +108,35 @@ async function sendMail(deps: Deps, to: string[], mail: { subject: string; text:
       "Idempotency-Key": once, // sent again after a lost answer, it is mailed once (Resend keeps it 24 hours)
     },
     body: JSON.stringify({ from: deps.env("DELETION_MAIL_FROM") || DEFAULT_FROM, to, ...mail }),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
   await res.body?.cancel();
 }
 
-/** Sends what is waiting, up to 20. One that fails keeps its reason and is tried again later. */
+/**
+ * Sends what is waiting. One that fails keeps its reason and is tried again
+ * later. Handed out five at a time, so with a slow mail service each is still
+ * sent well within the 5 minutes the database holds it for us; no new five
+ * after 45 seconds, the next run goes on.
+ */
 export async function sendWaiting(deps: Deps): Promise<{ sent: number; failed: number }> {
   const done = { sent: 0, failed: 0 };
-  const due = await deps.rpc("deletion_mails_due", { p_limit: 20 });
-  if (due.error) {
-    deps.log("mails_due_failed", { error: reason(due.error) });
-    return done;
+  const until = Date.now() + 45_000;
+  while (Date.now() < until) {
+    const due = await deps.rpc("deletion_mails_due", { p_limit: 5 });
+    if (due.error) {
+      deps.log("mails_due_failed", { error: reason(due.error) });
+      break;
+    }
+    if (!due.data?.length) break;
+    await sendThese(deps, due.data as DueMail[], done);
   }
-  for (const m of (due.data ?? []) as DueMail[]) {
+  return done;
+}
+
+async function sendThese(deps: Deps, mails: DueMail[], done: { sent: number; failed: number }): Promise<void> {
+  for (const m of mails) {
     let error: string | null = null;
     try {
       const to = m.ours
@@ -109,8 +147,7 @@ export async function sendWaiting(deps: Deps): Promise<{ sent: number; failed: n
       if (m.can_take_back) {
         const pepper = deps.env("DELETION_CODE_PEPPER");
         if (!pepper) throw new Error("DELETION_CODE_PEPPER not set");
-        // after the #, so it stays out of web server logs
-        link = `${deps.env("DELETION_PAGE_URL") || DEFAULT_PAGE}#take-back=${await takeBackToken(pepper, m.request_id)}`;
+        link = pageLink(deps, "take-back", await signed(pepper, "take_back", m.request_id));
       }
       await sendMail(deps, to, mailText(m, link), `deletion-mail-${m.mail_id}`);
     } catch (e) {
@@ -120,7 +157,6 @@ export async function sendWaiting(deps: Deps): Promise<{ sent: number; failed: n
     const kept = await deps.rpc("deletion_mail_result", { p_mail_id: m.mail_id, p_ok: !error, p_error: error });
     if (error || kept.error) deps.log("mail", { mail_id: m.mail_id, error, not_recorded: kept.error ? reason(kept.error) : undefined });
   }
-  return done;
 }
 
 const inBackground = (deps: Deps, event: string, p: Promise<unknown>) =>
@@ -167,36 +203,47 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     const r = await deps.rpc("deletion_code_start", {
       p_email: email,
       p_email_hash: await keyed(pepper, `email:${email}`),
-      p_ip_hash: await keyed(pepper, `ip:${ip}`),
+      p_ip_hash: await keyed(pepper, `ip:${connectionOf(ip)}`),
       p_code_hash: await keyed(pepper, `code:${email}:${code}`),
     });
     if (r.error) return failed("start_failed", r.error);
     if (r.data?.status !== "ok") return out({ status: "limit", limit: r.data?.status }, 429);
-    if (r.data.send) inBackground(deps, "code_mail_failed", sendMail(deps, [email], codeText(code), `deletion-code-${r.data.ticket}`));
-    return out({ status: "ok", ticket: r.data.ticket });
+    const { ticket, send, held } = r.data;
+    if (held) deps.log("code_mail_held", { why: "the day's total of people was reached; someone who asked got no code" });
+    inBackground(deps, "code_mail_failed", (async () => {
+      const link = pageLink(deps, "confirm", await signed(pepper, "confirm", ticket));
+      if (send) await sendMail(deps, [email], codeText(code, link), `deletion-code-${ticket}`);
+    })());
+    return out({ status: "ok", ticket });
   }
 
   if (body.action === "confirm") {
-    const code = typeof body.code === "string" ? body.code.replace(/\s/g, "") : "";
-    if (!goodEmail || !UUID.test(String(body.ticket)) || !/^\d{6}$/.test(code) || !["SHOP", "LOGIN"].includes(body.kind)) {
-      return out({ status: "bad_request" }, 400);
+    if (!["SHOP", "LOGIN"].includes(body.kind)) return out({ status: "bad_request" }, 400);
+    const asked = { p_kind: body.kind, p_shop_name: typeof body.shop_name === "string" ? body.shop_name.slice(0, 300) : null };
+    let proof: Record<string, unknown>;
+    if (body.link !== undefined) {
+      const ticket = await idIn(body.link, pepper, "confirm");
+      if (!ticket) return out({ status: "wrong" });
+      proof = { p_ticket: ticket, p_email_hash: null, p_code_hash: null, p_by_link: true };
+    } else {
+      const code = typeof body.code === "string" ? body.code.replace(/\s/g, "") : "";
+      if (!goodEmail || !UUID.test(String(body.ticket)) || !/^\d{6}$/.test(code)) return out({ status: "bad_request" }, 400);
+      proof = {
+        p_ticket: body.ticket,
+        p_email_hash: await keyed(pepper, `email:${email}`),
+        p_code_hash: await keyed(pepper, `code:${email}:${code}`),
+        p_by_link: false,
+      };
     }
-    const r = await deps.rpc("deletion_code_confirm", {
-      p_ticket: body.ticket,
-      p_email_hash: await keyed(pepper, `email:${email}`),
-      p_code_hash: await keyed(pepper, `code:${email}:${code}`),
-      p_kind: body.kind,
-      p_shop_name: typeof body.shop_name === "string" ? body.shop_name.slice(0, 300) : null,
-    });
+    const r = await deps.rpc("deletion_code_confirm", { ...proof, ...asked });
     if (r.error) return failed("confirm_failed", r.error);
     if (r.data?.status === "ok") inBackground(deps, "mails_failed", sendWaiting(deps));
     return out(r.data);
   }
 
   if (body.action === "take_back") {
-    const token = typeof body.token === "string" ? body.token : "";
-    const id = token.split(".")[0];
-    if (!UUID.test(id) || !same(token, await takeBackToken(pepper, id))) return out({ status: "refused", code: "BAD_LINK" });
+    const id = await idIn(body.token, pepper, "take_back");
+    if (!id) return out({ status: "refused", code: "BAD_LINK" });
     const r = await deps.rpc("deletion_take_back_by_link", { p_request_id: id });
     if (r.error) return failed("take_back_failed", r.error);
     if (!r.data?.ok) return out({ status: "refused", code: r.data?.code });
