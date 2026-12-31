@@ -365,7 +365,7 @@ const InvoiceDetail = ({ sales }) => {
                 : inv.irn_status === 'PROCESSING' ? 'Being processed'
                 : 'Not generated'}
               sub={inv.ack_no ? `Ack ${inv.ack_no}${inv.ack_date ? ` · ${inv.ack_date}` : ''}` : null}
-              action={(!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
+              action={!cancelled && (!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
                 <Button variant="secondary" size="xs" onClick={() => actions.generateIrn(inv)}>Generate IRN</Button>
               )} />}
             <div className="my-3 border-t border-sep" />
