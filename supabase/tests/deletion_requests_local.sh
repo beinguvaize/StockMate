@@ -3,7 +3,7 @@
 # Never on Supabase. usage: sh deletion_requests_local.sh [port]
 #   1. deletion_requests_test.sql   2. two connections: two owners ask for the shop at once, two owners
 #   ask for their own login at once, eight codes at once   3. the undo refuses while a request waits,
-#   gives back what was there, and the migration applies again
+#   gives up soon on a busy tenants table, gives back what was there, and the migration applies again
 set -eu
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 HERE=$(cd "$(dirname "$0")" && pwd); PORT=${1:-54373}
@@ -47,11 +47,26 @@ q -c "SELECT count(*) FROM (SELECT public.deletion_mails_due(50)) x" > /dev/null
 q -f "$RULES_DB_DIR/job.sql" > /dev/null; n2=$(q -c "SELECT count(*) FROM net.calls")
 [ "$n0 $n1 $n2" = "0 1true 1" ] || die "the mail job: $n0 $n1 $n2"
 [ "$(q -c "SELECT public.deletion_cron_secret_ok('$key'), public.deletion_cron_secret_ok('wrong$key'), public.deletion_cron_secret_ok(NULL)")" = "t|f|f" ] || die "the job's key"
-echo "ok 2  two owners at once: one request; both leaving at once: one may; eight codes at once: one; the mail job calls only when it should"
+# take back against the two jobs, 40 times each: nobody is thrown out by a deadlock
+for job in "SELECT public.deletion_mails_due(50)" "SELECT public.deletion_housekeeping()"; do for i in $(seq 1 40); do
+  q -c "DELETE FROM public.deletion_requests" -c "SELECT public._deletion_ask('$A', 'SHOP', 'Two owners', gen_random_uuid(), 'APP')" \
+    -c "UPDATE public.deletion_mails SET created_at = now() - interval '8 days'" > /dev/null
+  q -c "SELECT public.deletion_take_back_by_link(id) FROM public.deletion_requests" > "$RULES_DB_DIR/a" 2>&1 & one=$!
+  q -c "$job" > "$RULES_DB_DIR/b" 2>&1 || true; wait $one || true
+  if grep -q ERROR "$RULES_DB_DIR/a" "$RULES_DB_DIR/b"; then die "$job: $(cat "$RULES_DB_DIR/a" "$RULES_DB_DIR/b")"; fi
+done; done
+q -c "DELETE FROM public.deletion_requests" -c "SELECT public._deletion_ask('$A', 'SHOP', 'Two owners', gen_random_uuid(), 'APP')" > /dev/null
+echo "ok 2  two owners at once: one request; both leaving at once: one may; eight codes at once: one; the mail job calls only when it should; take back and the jobs at once: no deadlock"
 
 q -f "$U" > "$out" 2>&1 && die "the undo ran over a waiting request"
 grep -q 'not taken back; nothing changed' "$out" || die "$(cat "$out")"
 q -c "DELETE FROM public.deletion_requests" -c "DELETE FROM public.deletion_codes"
+# a busy tenants table: the undo gives up soon and does not hold the shop's reads up
+q -c "BEGIN" -c "SELECT count(*) FROM public.tenants" -c "SELECT pg_sleep(6)" -c "COMMIT" > /dev/null & one=$!
+sleep 1; q -f "$U" > "$out" 2>&1 && die "the undo did not give up"
+grep -q 'lock timeout' "$out" || die "undo on a busy table: $(cat "$out")"
+kill -0 $one 2>/dev/null || die "the undo waited as long as the reader"
+wait $one
 defs() { q -c "SELECT oid::regprocedure || ' ' || md5(prosrc) || COALESCE(proacl::text, '') FROM pg_proc WHERE pronamespace = 'public'::regnamespace ORDER BY 1" \
             -c "SELECT relname, relacl FROM pg_class WHERE relnamespace = 'public'::regnamespace ORDER BY 1"; }
 defs > "$RULES_DB_DIR/with"; q -f "$U"; defs > "$RULES_DB_DIR/without"
