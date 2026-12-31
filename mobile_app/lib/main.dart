@@ -50,6 +50,11 @@ final syncServiceProvider = Provider<SyncService>((ref) {
   return svc;
 });
 
+/// What a second copy of the Android screen runs before it closes itself
+/// (MainActivity.kt): nothing.
+@pragma('vm:entry-point')
+void secondCopy() {}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
