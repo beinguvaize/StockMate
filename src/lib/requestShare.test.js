@@ -153,4 +153,22 @@ describe('a request that would go out as nobody while a sign-in is stored here',
     vi.stubGlobal('window', { get localStorage() { throw new Error('SecurityError'); } });
     expect(ask(`${U}/clients`, nobody).sent).toBe(1);
   });
+
+  it('a read is given to nobody once its person has left; a save always gets its answer', async () => {
+    const user = (id) => JSON.stringify({ access_token: 'a', refresh_token: 'r', user: { id } });
+    for (const [then, given] of [[user('u1'), true], [user('u2'), false], [null, false]]) {
+      const w = wire();
+      const s = createRequestShare({ fetchImpl: w.fetchImpl });
+      keep(user('u1'));
+      const reads = [s.fetch(`${U}/clients`, auth('t1')), s.fetch(`${U}/clients?x=1`, { ...auth('t1'), signal: new AbortController().signal })];
+      const save = s.fetch(`${U}/rpc/process_sale`, { ...auth('t1'), method: 'POST' });
+      keep(then);
+      for (const c of w.calls) c.resolve([{ id: 'C1' }]);
+      for (const r of reads) {
+        if (given) expect(await (await r).json()).toEqual([{ id: 'C1' }]);
+        else await expect(r).rejects.toThrow('Failed to fetch');
+      }
+      expect((await save).status).toBe(200);
+    }
+  });
 });

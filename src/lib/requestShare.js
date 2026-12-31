@@ -96,8 +96,11 @@ function asNobody(input, init) {
   const headers = init?.headers || (typeof input === 'object' ? input?.headers : null);
   const key = headerValue(headers, 'apikey');
   if (!key || headerValue(headers, 'authorization') !== `Bearer ${key}`) return false;
-  try { return !!storedSignInUserId(); } catch { return false; }   // storage blocked by the browser
+  return !!signedInHere();
 }
+
+const signedInHere = () => { try { return storedSignInUserId(); } catch { return null; } };   // storage blocked by the browser
+const noConnection = (cause) => new TypeError('Failed to fetch', { cause });
 
 export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane } = {}) {
   let pending = new Map();
@@ -107,7 +110,7 @@ export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane 
   const invalidate = () => { pending = new Map(); };
 
   const shared = (input, init = {}) => {
-    if (asNobody(input, init)) return Promise.reject(new TypeError('Failed to fetch', { cause: 'the sign-in is not renewed yet' }));
+    if (asNobody(input, init)) return Promise.reject(noConnection('the sign-in is not renewed yet'));
     const method = methodOf(input, init);
     if (!isRead(input, init)) {
       invalidate();
@@ -118,9 +121,17 @@ export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane 
         if (onWrite) onWrite();
       });
     }
+    // A read belongs to the person it was asked for. Once they have left, its
+    // answer is not handed on: it would be kept among the next person's lists.
+    const person = urlOf(input).includes('/rest/v1/') ? signedInHere() : null;
+    const left = () => !!person && signedInHere() !== person;
+    const ask = () => (left() ? Promise.reject(noConnection('signed out before it was sent')) : Promise.resolve(fetchImpl(input, init)).then((res) => {
+      if (left()) throw noConnection('signed out before the answer came');
+      return res;
+    }));
     // A caller that may abort is neither shared nor made to wait.
-    if (init.signal) return fetchImpl(input, init);
-    const send = () => lane.run(laneOf(urlOf(input)), () => fetchImpl(input, init));
+    if (init.signal) return ask();
+    const send = () => lane.run(laneOf(urlOf(input)), ask);
     const rpc = method === 'POST' && typeof init.body === 'string' && SHARED_RPC.test(urlOf(input).split('?')[0]);
     if (method !== 'GET' && !rpc) return send();
     const urlKey = requestKey(input, init);
