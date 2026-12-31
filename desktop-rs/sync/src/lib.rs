@@ -8,15 +8,24 @@
 
 pub mod config;
 pub mod mock;
+pub mod pass;
+pub mod shop;
 pub mod sync;
 pub mod synccheck;
+pub mod uptime;
 
 mod api;
 mod auth;
+mod faults;
 mod keycopy;
 mod link;
 mod outbox;
+mod people;
+pub mod returned;
 mod pull;
+#[cfg(test)]
+mod realserver_tests;
+mod shopcopy;
 mod wire;
 
 // The modules above were written inside the till and name the core's and the store's
@@ -27,4 +36,11 @@ mod bill {
 mod money {
     pub use bookledger_core::money::*;
 }
-use bookledger_store::{clock, secure, store};
+use bookledger_store::{clock, secure, store, units};
+
+/// The tests that keep the disk busy, or measure how long a bill waits for it, run one at a time.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DISK.lock().unwrap_or_else(|p| p.into_inner())
+}

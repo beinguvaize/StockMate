@@ -65,7 +65,7 @@ export function SupplierGstinLine({ supplier, business, onSave }) {
       </div>
       {open && (
         <div role="dialog" aria-label={`Add GSTIN for ${supplier.name}`}
-          className="menu-pop absolute z-20 mt-2 w-[330px] rounded-[14px] bg-surface p-3.5 shadow-[0_0_0_1px_rgba(17,20,24,0.06),0_18px_44px_-14px_rgba(17,20,24,0.4)]">
+          className="menu-pop absolute z-20 mt-2 w-[330px] break-words rounded-[14px] bg-surface p-3.5 shadow-[0_0_0_1px_rgba(17,20,24,0.06),0_18px_44px_-14px_rgba(17,20,24,0.4)]">
           <h4 className="font-tight text-[14px] font-semibold">Add GSTIN for {supplier.name}</h4>
           <p className="mt-0.5 text-[12px] leading-[1.4] text-body">Printed at the top of their bill. Saved on the supplier for every bill.</p>
           <input autoFocus aria-label="Supplier GSTIN" value={draft} maxLength={15}
@@ -183,6 +183,16 @@ export function GstCheckBlock({ bill, supplierHasGstin, roundOff, onRoundOff, ro
         <b className="font-tight text-[14px] font-semibold tabular-nums">{inr(bill.claimable)}</b>
       </div>
     </>
+  );
+}
+
+/** The form runs on the shop's settings as this device saved them: there is no network. */
+export function SavedGstSettingsNote() {
+  return (
+    <div role="status" data-testid="saved-gst-settings" className="mb-3 flex items-start gap-2.5 rounded-xl border border-line bg-tile px-3.5 py-[11px] text-[13px] leading-[1.45] text-body">
+      <Info size={14} strokeWidth={2.4} className="mt-0.5 shrink-0" />
+      <span className="flex-1">Using this device&apos;s saved GST settings</span>
+    </div>
   );
 }
 

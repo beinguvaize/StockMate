@@ -67,6 +67,50 @@ export function receiptSpreadText(payment, billName) {
   return parts.length ? ` — ${parts.join(' · ')}` : '';
 }
 
+const upper = (v) => String(v || '').toUpperCase();
+
+/**
+ * Does the database count this bill in the client's balance? Not once it is
+ * voided or deleted (_client_balance), nor when its UPI payment failed.
+ */
+export const isLiveBill = (sale) => !sale.voided_at && !sale.deleted_at
+  && !['VOIDED', 'FAILED'].includes(upper(sale.paymentStatus));
+
+/**
+ * The invoices that still stand for a bill. Voiding a bill marks its invoice
+ * CANCELLED; the bill itself decides when it is loaded, the invoice's own
+ * status when it is too old to be. A live bill whose invoice was cancelled
+ * then counts as a bill without one.
+ */
+export function liveInvoices(invoices = [], sales = []) {
+  const gone = new Set((sales || []).filter((s) => !isLiveBill(s)).map((s) => String(s.id)));
+  return (invoices || []).filter((inv) => !inv.deleted_at && upper(inv.status) !== 'CANCELLED' && !gone.has(String(inv.sale_id)));
+}
+
+/**
+ * A bill settled at the counter: its invoice says PAID with nothing paid on it,
+ * and the money is on the sale row.
+ */
+export const isSettledAtCounter = (inv) => upper(inv.payment_status) === 'PAID' && !(Number(inv.paid_amount) || 0);
+
+/** What was taken for such a bill: what the sale holds, or the whole total when the sale is not loaded. */
+export const counterPaid = (inv, sale) => Number(sale ? sale.paidAmount : inv.grand_total) || 0;
+
+/** A client's own bills. Saved bills carry the client on `shopId`; `clientId` is what the till calls it. */
+const billsOf = (sales, cid) => (sales || []).filter((s) => (String(s.shopId) === cid || String(s.clientId) === cid) && isLiveBill(s));
+
+/** "Bills not fully paid": this client's live invoices and bills without one that still owe. */
+export function unpaidBills({ client, sales = [], invoices = [] } = {}) {
+  if (!client) return [];
+  const cid = String(client.id);
+  const mine = liveInvoices(invoices, sales).filter((inv) => String(inv.client_id) === cid);
+  const invoiced = new Set(mine.map((inv) => inv.sale_id).filter(Boolean));
+  return [
+    ...mine.filter((inv) => inv.payment_status !== 'PAID'),
+    ...billsOf(sales, cid).filter((s) => !invoiced.has(s.id) && ['PARTIAL', 'UNPAID', 'PENDING'].includes(upper(s.paymentStatus || s.status))),
+  ];
+}
+
 /** Items arrive as a JSONB array or as a string of one. */
 export function parseItems(v) {
   if (Array.isArray(v)) return v;
@@ -74,29 +118,53 @@ export function parseItems(v) {
   return [];
 }
 
+/** When a row was made: a bill's own time (sold_at, a bill made offline on the phone), else when the server got it. */
+const madeAt = (r) => r?.sold_at || r?.created_at || '';
+
+/**
+ * By the time a row was made, then its id. Each screen reads its rows in an order
+ * of its own; entries of one day follow this one, so every statement of a customer
+ * lists them alike.
+ */
+export const oldestFirst = (rows, at = madeAt) => {
+  const key = (r) => `${at(r)} ${r?.id ?? ''}`;
+  return [...(rows || [])].sort((a, b) => { const x = key(a); const y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
+};
+
+/** Invoices by when their bill was made: the server makes the invoice when the bill reaches it. */
+export const oldestInvoicesFirst = (invoices, sales) => {
+  const billAt = new Map((sales || []).map((s) => [String(s.id), madeAt(s)]));
+  return oldestFirst(invoices, (i) => billAt.get(String(i?.sale_id)) || madeAt(i));
+};
+
 /**
  * Rows for one client, oldest first, each carrying the balance after it.
  *
  * Returns [] when there is no client, which is what the page renders before
  * one is chosen.
  */
-export function buildClientStatement({
-  client, sales = [], invoices = [], paymentHistory = [], saleReceipts = [],
-  salesReturns = [],
-  refunds = [],
-  includeSettled = false,
-} = {}) {
+export function buildClientStatement({ client, includeSettled = false, ...read } = {}) {
   if (!client) return [];
+  const sales = oldestFirst(read.sales);
+  const allInvoices = oldestInvoicesFirst(read.invoices, sales);
+  const paymentHistory = oldestFirst(read.paymentHistory);
+  const saleReceipts = oldestFirst(read.saleReceipts);
+  const salesReturns = oldestFirst(read.salesReturns);
+  const refunds = oldestFirst(read.refunds);
   const rows = [];
   const cid = String(client.id);
+  // Voided and deleted bills are not in the stored balance, so neither they
+  // nor their invoices are rows here.
+  const invoices = liveInvoices(allInvoices, sales);
+  const myBills = billsOf(sales, cid);
 
   /**
    * Money taken against a sale, by the day it actually arrived.
    *
    * The statement used to credit a sale's whole paidAmount on the BILL's date.
-   * That is wrong the moment any of it was collected later: NIHA STORE's
-   * 10 Aug bill showed a 4,960 payment on the 10th, though 1,185 of it was not
-   * handed over until the 31st. The ledger carries one row per payment event
+   * That is wrong the moment any of it was collected later: a bill of
+   * the 10th showed the whole 500 as paid on the 10th, though 100 of it was not
+   * handed over until the end of the month. The ledger carries one row per payment event
    * with its own date (post_sale_to_ledger), so when those rows are supplied
    * they decide the dates.
    *
@@ -156,7 +224,12 @@ export function buildClientStatement({
       receiptPaidBySale.set(a.saleId, (receiptPaidBySale.get(a.saleId) || 0) + a.amount);
     }
   }
-  const ownPaid = (saleId, paid) => Math.max(0, paid - (receiptPaidBySale.get(String(saleId)) || 0));
+  // Binary numbers can leave a hair above 0 where receipts paid all of it: that is
+  // no payment. The phone has the same rule (statement_credits.dart ownPaid).
+  const ownPaid = (saleId, paid) => {
+    const own = paid - (receiptPaidBySale.get(String(saleId)) || 0);
+    return own > 0.004 ? own : 0;
+  };
 
   const saleMethodMap = {};
   const salePaidMap = {};
@@ -168,15 +241,15 @@ export function buildClientStatement({
   // A sale covered by an invoice is billed by that invoice. Counting both
   // would charge the client twice for one delivery.
   const invoicedSaleIds = new Set(
-    (invoices || [])
-      .filter((inv) => String(inv.client_id) === cid && inv.deleted_at == null)
+    invoices
+      .filter((inv) => String(inv.client_id) === cid)
       .map((inv) => inv.sale_id)
       .filter(Boolean)
   );
 
   // ── Credit POS sales with no invoice ──────────────────────────────────────
-  (sales || [])
-    .filter((s) => String(s.clientId) === cid && s.paymentMethod === 'CREDIT')
+  myBills
+    .filter((s) => upper(s.paymentMethod) === 'CREDIT')
     .filter((s) => !invoicedSaleIds.has(s.id))
     .forEach((s) => rows.push({
       id: s.id,
@@ -192,7 +265,7 @@ export function buildClientStatement({
   // ── Invoices ──────────────────────────────────────────────────────────────
   // PAID with paid_amount 0 is a cash-at-POS sale settled at checkout: it never
   // entered the credit ledger, so it does not belong on the statement.
-  (invoices || [])
+  invoices
     .filter((inv) => String(inv.client_id) === cid)
     // An invoice marked PAID with paid_amount 0 is a cash-at-POS sale settled
     // at checkout: the money sits on the SALE row, not the invoice. It was
@@ -200,7 +273,7 @@ export function buildClientStatement({
     // debt. It is still a bill the customer received, so with includeSettled it
     // is shown and credited from the sale's paidAmount instead.
     .filter((inv) => includeSettled
-      || !(inv.payment_status === 'PAID' && num(inv.paid_amount) === 0))
+      || !isSettledAtCounter(inv))
     .forEach((inv) => {
       const n = String(inv.invoice_number || '').replace(/^#+/, '');
       const invDate = inv.invoice_date || inv.created_at?.slice(0, 10);
@@ -235,20 +308,16 @@ export function buildClientStatement({
       // as a debit with no payment under it -- a settled bill shown as money
       // owed.
       //
-      // On KUZHIVILA STORE that was five invoices from May, ₹27,970, which is
-      // exactly the gap between the balance this statement closed at and the
-      // outstanding figure in its own header. Two numbers for one thing, on one
-      // screen.
+      // Example: five such invoices, ₹10,000 in all, and this statement closed
+      // ₹10,000 away from the outstanding figure in its own header. Two numbers
+      // for one thing, on one screen.
       //
       // Only the one shape is safe to assume: PAID with paid_amount 0 is the
       // signature of a sale settled at the counter, where the money sits on the
       // sale row. A CREDIT sale is never that -- settle_client_payment writes
       // paid_amount on it -- so this cannot double-credit a receipt that also
       // appears in client_payments.
-      const settledAtCounter =
-        saleMethod === ''
-        && String(inv.payment_status || '').toUpperCase() === 'PAID'
-        && num(inv.paid_amount) === 0;
+      const settledAtCounter = saleMethod === '' && isSettledAtCounter(inv);
 
       if (settledAtCounter) {
         rows.push({
@@ -257,7 +326,7 @@ export function buildClientStatement({
           created_at: inv.created_at,
           description: `Payment — Invoice #${n}`,
           debit: 0,
-          credit: num(inv.grand_total),
+          credit: counterPaid(inv),
           type: 'PAYMENT',
         });
       } else if (orphanPaid > 0 && saleMethod !== 'CREDIT' && saleMethod !== '') {
@@ -278,9 +347,8 @@ export function buildClientStatement({
   // ── Part-paid cash sales with no invoice ──────────────────────────────────
   // They still owe money, so they belong on the statement: the full amount as a
   // debit and what was handed over as a credit, leaving the remainder.
-  (sales || [])
-    .filter((s) => String(s.shopId) === cid || String(s.clientId) === cid)
-    .filter((s) => String(s.paymentMethod || '').toUpperCase() !== 'CREDIT')
+  myBills
+    .filter((s) => upper(s.paymentMethod) !== 'CREDIT')
     // Settled cash sales were dropped entirely, so a customer who always pays
     // at the counter had a statement with almost nothing on it — no record of
     // what they had actually bought. With includeSettled they appear as a bill
@@ -289,7 +357,6 @@ export function buildClientStatement({
     .filter((s) => includeSettled
       || ['PARTIAL', 'UNPAID', 'PENDING'].includes(String(s.paymentStatus || s.status || '').toUpperCase()))
     .filter((s) => !invoicedSaleIds.has(s.id))
-    .filter((s) => !s.deleted_at)
     .forEach((s) => {
       const saleDate = s.date || s.created_at?.slice(0, 10);
       const paid = ownPaid(s.id, num(s.paidAmount));
@@ -343,7 +410,7 @@ export function buildClientStatement({
   // A receipt says which bills its money went to (and what is left as an
   // advance) when the server recorded that; older receipts read as before.
   const invoiceNoBySale = new Map(
-    (invoices || [])
+    (allInvoices || [])
       .filter((inv) => inv.sale_id && inv.deleted_at == null)
       .map((inv) => [String(inv.sale_id), String(inv.invoice_number || '').replace(/^#+/, '')]),
   );
@@ -351,12 +418,20 @@ export function buildClientStatement({
     const n = invoiceNoBySale.get(String(saleId));
     return n ? `Invoice #${n}` : `Sale #${String(saleId).split('-').pop()}`;
   };
+  // Money taken with a credit bill: the server's note is "Paid on bill <id of the
+  // bill>". This is the customer's paper, so the bill is named as on its own row,
+  // and not a second time when the receipt's bills already name it.
+  const noteText = (p) => {
+    const id = /^Paid on bill (\S+)$/.exec(p.notes || '')?.[1];
+    if (id) return allocationsOf(p).some((a) => a.saleId === id) ? '' : ` — Paid on ${billName(id)}`;
+    return p.notes ? ` — ${p.notes}` : '';
+  };
   (paymentHistory || []).forEach((p) => rows.push({
     id: p.id,
     date: p.date,
     created_at: p.created_at,
     description: `Payment (${METHOD_LABEL[p.payment_method] || p.payment_method})`
-      + `${receiptSpreadText(p, billName)}${p.notes ? ' — ' + p.notes : ''}`,
+      + `${receiptSpreadText(p, billName)}${noteText(p)}`,
     debit: 0,
     credit: num(p.amount),
     type: 'PAYMENT',

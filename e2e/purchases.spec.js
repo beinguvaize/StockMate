@@ -174,7 +174,7 @@ test('export gives the bills on screen with the GST split', async ({ page }) => 
   await page.getByRole('menuitem', { name: /CSV/ }).click();
   const file = await dl;
   const text = fs.readFileSync(await file.path(), 'utf8');
-  const lines = text.replace(/^﻿/, '').trim().split('\n');
+  const lines = text.replace(/^\uFEFF/, '').trim().split('\n');
   expect(lines[0]).toMatch(/^Supplier bill no,Voucher no,Bill date,Supplier,Supplier GSTIN,Items,Terms,Due date,Status,Taxable value,GST,Amount,Paid,Due$/);
   expect(lines).toHaveLength(4);                                    // header + the 3 bills on the Due tab
   expect(text).toContain('Overdue');
