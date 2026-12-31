@@ -27,7 +27,7 @@
 -- Run twice, the second run changes nothing.
 -- Undo: supabase/tests/business_kinds_undo.sql (says what happens to WHOLESALE).
 
-SET LOCAL lock_timeout = '10s';
+SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS sells text;
 ALTER TABLE public.tenants
