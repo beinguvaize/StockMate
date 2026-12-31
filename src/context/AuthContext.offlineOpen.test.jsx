@@ -89,6 +89,10 @@ async function serve(input, init = {}, answer = false) {
   if (path === '/rest/v1/rpc/my_login_state') return json(srv.loginState);
   if (path === '/rest/v1/rpc/process_sale') { srv.sales.push({ as: uid, ...JSON.parse(init.body) }); return json({ success: true }); }
   if (init.method && init.method !== 'GET') return json({});
+  if (srv.rows && ['clients', 'products'].includes(path.split('/').pop())) {
+    if (uid === A.id) await srv.rows;
+    return json([{ id: `${uid}-row`, name: 'Row', tenant_id: srv.users[uid]?.tenant_id }]);
+  }
   return json([]);
 }
 
@@ -763,6 +767,29 @@ describe('a browser, which may be shared', () => {
     expect(isOpen()).toBe(false);
   });
 
+  for (const status of [500, 503]) {
+    it(`Sign out on the closed screen (${status} from the start) with a bill waiting: the person's saved row and check go, the bill stays`, async () => {
+      await usedOnline();
+      srv.net = 'off';
+      await start(32000);
+      await bill('SAL-10');
+      await close();
+      const { getMeta } = await import('../lib/offline/cache.js');
+      await (await import('../lib/offline/cache.js')).setMeta('authBootstrap', { ...(await getMeta('authBootstrap')), tenantId: 'other' });   // so the copy may not open it
+      expireToken();
+      srv.net = 'up'; srv.renewalError = status;
+      await start(20000);
+      expect(cap.auth.currentUser).toBe(null);
+      expect(cap.auth.sessionStalled).toBeTruthy();
+      await signOut();
+      const cache = await import('../lib/offline/cache.js');
+      expect(await cache.getMeta(`cachedProfile:${A.id}`)).toBe(null);
+      expect(await cache.getMeta('authBootstrap')).toBe(null);
+      expect(localStorage.getItem(TOKEN)).toBe(null);
+      expect((await app.outbox.allOps()).map((o) => o.payload.p_id)).toEqual(['SAL-10']);
+    });
+  }
+
   it('a login switched off: the saved answers and the lists go too', async () => {
     storeSession(A);
     await start();
@@ -792,6 +819,26 @@ describe('a browser, which may be shared', () => {
     await close();                           // the page was closed before the second round
     await start(2000);
     expect(await lists()).toEqual([]);
+  });
+
+  it('the next person signs in at once, and the answers for the one before come after: not kept here', async () => {
+    let answer; srv.rows = new Promise((r) => { answer = r; });
+    storeSession(A);
+    await start();
+    const { getRecords } = await import('../lib/offline/cache.js');   // after the start, which loads every file anew
+    const { supabase } = await import('../lib/supabase');
+    await signOut();
+    const s = session(B);
+    await app.act(async () => { await supabase.auth._saveSession(s); await supabase.auth._notifyAllSubscribers('SIGNED_IN', s); });
+    await pump(1500);
+    expect(cap.shop.currentTenantId).toBe('shop-b');
+    answer();
+    await pump(8000);   // a list waiting behind others is asked for only now
+    await (await import('../lib/offline/outbox.js')).setActiveOwner(null);   // every shop's rows, not only the open one's
+    for (const table of ['clients', 'products']) {
+      expect((await getRecords(table)).filter((r) => r.tenant_id === 'shop-a')).toEqual([]);
+    }
+    expect((await getRecords('clients')).map((r) => r.id)).toEqual([`${B.id}-row`]);
   });
 
   it('the next person signs in at once: the second round leaves their lists alone', async () => {

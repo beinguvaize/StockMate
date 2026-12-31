@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequestShare, requestKey, isRead } from './requestShare.js';
 
 const U = 'https://x.supabase.co/rest/v1';
@@ -105,5 +105,70 @@ describe('writes in flight', () => {
     w.calls[0].resolve(null);
     await save;
     expect(s.writesInFlight).toBe(0);
+  });
+});
+
+describe('a request that would go out as nobody while a sign-in is stored here', () => {
+  const stored = JSON.stringify({ access_token: 'a', refresh_token: 'r', user: { id: 'u1' } });
+  const keep = (raw) => vi.stubGlobal('window', { localStorage: { getItem: (k) => (k === 'sm-auth-token' ? raw : null) } });
+  const nobody = auth('anon');
+  const ask = (url, init) => { const w = wire(); const s = createRequestShare({ fetchImpl: w.fetchImpl }); const p = s.fetch(url, init); p.catch(() => {}); return { p, s, sent: w.calls.length }; };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is not sent: read, call or write, it fails as no connection does', async () => {
+    keep(stored);
+    for (const [url, init] of [
+      [`${U}/clients?tenant_id=eq.A`, nobody],
+      [`${U}/clients?tenant_id=eq.A`, { headers: new Headers(nobody.headers) }],
+      [`${U}/clients?tenant_id=eq.A`, { ...nobody, signal: new AbortController().signal }],
+      [`${U}/rpc/phone_sync_probe`, { ...nobody, method: 'POST' }],
+      [`${U}/clients?id=eq.1`, { ...nobody, method: 'PATCH' }],
+    ]) {
+      const { p, s, sent } = ask(url, init);
+      expect(sent).toBe(0);
+      expect(s.writesInFlight).toBe(0);
+      await expect(p).rejects.toMatchObject({ name: 'TypeError', message: 'Failed to fetch' });
+    }
+  });
+
+  it('with the person\'s own token it is sent, run out or not', () => {
+    keep(stored);
+    expect(ask(`${U}/clients`, auth('t1')).sent).toBe(1);
+  });
+
+  it('signing in, signing up, a code, a password reset, renewing, signing out, functions and files are sent', () => {
+    keep(stored);
+    const base = 'https://x.supabase.co';
+    for (const path of ['auth/v1/token?grant_type=password', 'auth/v1/token?grant_type=refresh_token', 'auth/v1/signup', 'auth/v1/otp', 'auth/v1/verify',
+      'auth/v1/recover', 'auth/v1/resend', 'auth/v1/logout?scope=global', 'auth/v1/health', 'functions/v1/create-tenant', 'storage/v1/object/x']) {
+      expect([path, ask(`${base}/${path}`, { ...nobody, method: 'POST' }).sent]).toEqual([path, 1]);
+    }
+  });
+
+  it('no sign-in stored, a broken one, or storage that cannot be read: sent as before', () => {
+    for (const raw of [null, '', 'not json', '{"access_token":"a"', 'null', '{}', JSON.stringify({ access_token: 'a', user: { id: 'u1' } })]) {
+      keep(raw);
+      expect([raw, ask(`${U}/clients`, nobody).sent]).toEqual([raw, 1]);
+    }
+    vi.stubGlobal('window', { get localStorage() { throw new Error('SecurityError'); } });
+    expect(ask(`${U}/clients`, nobody).sent).toBe(1);
+  });
+
+  it('a read is given to nobody once its person has left; a save always gets its answer', async () => {
+    const user = (id) => JSON.stringify({ access_token: 'a', refresh_token: 'r', user: { id } });
+    for (const [then, given] of [[user('u1'), true], [user('u2'), false], [null, false]]) {
+      const w = wire();
+      const s = createRequestShare({ fetchImpl: w.fetchImpl });
+      keep(user('u1'));
+      const reads = [s.fetch(`${U}/clients`, auth('t1')), s.fetch(`${U}/clients?x=1`, { ...auth('t1'), signal: new AbortController().signal })];
+      const save = s.fetch(`${U}/rpc/process_sale`, { ...auth('t1'), method: 'POST' });
+      keep(then);
+      for (const c of w.calls) c.resolve([{ id: 'C1' }]);
+      for (const r of reads) {
+        if (given) expect(await (await r).json()).toEqual([{ id: 'C1' }]);
+        else await expect(r).rejects.toThrow('Failed to fetch');
+      }
+      expect((await save).status).toBe(200);
+    }
   });
 });
