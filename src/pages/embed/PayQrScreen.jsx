@@ -4,26 +4,27 @@
  * Built for a dual-monitor POS: the cashier opens this in a popup and
  * drags it to the customer-facing screen. The customer scans and pays.
  *
- * Stateless + auth-free: everything it needs comes from the query
- * string, so it renders instantly and never touches Supabase.
- *   ?pa=<upi-vpa>&pn=<merchant>&am=<amount>&tn=<note>&cur=<symbol>
+ * No sign-in and no Supabase: everything it shows is sent to it by the till
+ * window that opened it (pages/sales/lib/payQrWindow). The address carries no
+ * amount, and nothing is drawn until the till answers.
  *
  * The cashier still confirms receipt on the main screen (the QR here
  * is display-only — it cannot mark a sale paid).
  */
 import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 
 const PayQrScreen = () => {
-  const [p] = useSearchParams();
-  // What the till has sent since this window opened, over the address.
-  const [told, setTold] = useState({});
+  // Only what the till has sent: an address can be old, so it says nothing.
+  const [told, setTold] = useState(null);
   useEffect(() => {
     const till = window.opener;
     if (!till) return undefined;
     const hear = (e) => {
-      if (e.origin !== window.location.origin || e.source !== till || e.data?.type !== 'payqr') return;
+      if (e.origin !== window.location.origin || e.data?.type !== 'payqr') return;
+      // A till that is reloading or closing has no source left (Chrome): it may
+      // only take the amount away.
+      if (e.source !== till && !(e.source === null && Number(e.data.am) === 0)) return;
       setTold((was) => ({ ...was, ...e.data }));
     };
     window.addEventListener('message', hear);
@@ -31,12 +32,7 @@ const PayQrScreen = () => {
     return () => window.removeEventListener('message', hear);
   }, []);
 
-  const pick = (k, fallback = '') => told[k] ?? (p.get(k) || fallback);
-  const pa  = pick('pa');
-  const pn  = pick('pn', 'Merchant');
-  const am  = pick('am', '0');
-  const tn  = pick('tn');
-  const cur = pick('cur', '₹');
+  const { pa = '', pn = 'Merchant', am = '0', tn = '', cur = '₹' } = told || {};
 
   const amount = Number(am) || 0;
   const upiUri =
@@ -44,6 +40,8 @@ const PayQrScreen = () => {
     `&pn=${encodeURIComponent(pn)}` +
     `&am=${amount.toFixed(2)}&cu=INR` +
     (tn ? `&tn=${encodeURIComponent(tn)}` : '');
+
+  if (!told) return <div style={{ minHeight: '100vh', background: '#fff' }} />;
 
   if (!(amount > 0)) {
     return (

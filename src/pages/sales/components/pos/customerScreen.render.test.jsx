@@ -74,6 +74,34 @@ describe('the customer screen follows the payment pane', () => {
     expect(p.last()).toMatchObject({ am: '250.00' });
   });
 
+  it('its address carries no amount', async () => {
+    const p = await opened();
+    expect(p.open.mock.calls[0][0]).toBe('/embed/payqr');
+  });
+
+  it('a blocked second window keeps the link to the first, and the cashier is told', async () => {
+    const p = await opened();
+    window.open = () => null;
+    const btn = () => all(p.container).find((n) => n.textContent.startsWith('Show on customer screen') && props(n).onClick);
+    await act(async () => props(btn()).onClick());
+    expect(p.container.textContent).toContain('The browser blocked the customer screen window');
+    await p.render(pane({ amount: '41' }));
+    expect(p.last()).toMatchObject({ am: '41.00' });
+    window.open = p.open;
+    await act(async () => props(btn()).onClick());
+    expect(p.container.textContent).not.toContain('blocked');
+  });
+
+  it('the desktop app, which opens no such window, has no button', async () => {
+    const dom = await mount();
+    window.electron = { isElectron: true };
+    await dom.render(pane());
+    const text = dom.container.textContent;
+    delete window.electron;
+    expect(text).toContain('shop@bank');
+    expect(text).not.toContain('customer screen');
+  });
+
   it('closing or reloading the till blanks it', async () => {
     const p = await opened();
     window.dispatchEvent({ type: 'pagehide' });
@@ -82,24 +110,55 @@ describe('the customer screen follows the payment pane', () => {
 });
 
 describe('the customer screen itself', () => {
-  it('takes what the till sends, and shows no QR at nothing', async () => {
+  const origin = 'http://localhost';
+  async function loaded(opener) {
     const dom = await mount();
-    const till = { postMessage: vi.fn() };
-    window.opener = till;
+    window.opener = opener;
     await dom.render(
-      <MemoryRouter initialEntries={['/embed/payqr?pa=shop@bank&pn=Test%20Shop&am=114.75']}><PayQrScreen /></MemoryRouter>,
+      <MemoryRouter initialEntries={['/embed/payqr?pa=shop@bank&pn=Test%20Shop&am=114.75&tn=Sale']}><PayQrScreen /></MemoryRouter>,
     );
-    expect(till.postMessage).toHaveBeenCalledWith({ type: 'payqr-ready' }, 'http://localhost');
     const qr = () => all(dom.container).find((n) => n.getAttribute?.('data-qr'))?.getAttribute('data-qr');
-    const tell = (data, over = {}) => act(async () => { window.dispatchEvent({ type: 'message', origin: 'http://localhost', source: till, data, ...over }); });
-    expect(qr()).toContain('am=114.75');
-    await tell({ type: 'payqr', pa: 'shop@bank', pn: 'Test Shop', am: '40.00', tn: 'Sale 40', cur: '₹' });
-    expect(qr()).toContain('am=40.00');
-    await tell({ type: 'payqr', am: '9.00', pa: 'evil@bank' }, { origin: 'http://elsewhere' });
-    expect(qr()).toContain('am=40.00');
-    await tell({ type: 'payqr', am: '0.00' });
-    expect(qr()).toBeUndefined();
-    expect(dom.container.textContent).toContain('Test Shop');
+    const tell = (data, over = {}) => act(async () => { window.dispatchEvent({ type: 'message', origin, source: opener, data, ...over }); });
+    return { ...dom, qr, tell };
+  }
+  const asks = (am) => ({ type: 'payqr', pa: 'shop@bank', pn: 'Test Shop', am, tn: `Sale ${am}`, cur: '₹' });
+
+  it('draws nothing until the till answers, whatever its address says', async () => {
+    const till = { postMessage: vi.fn() };
+    const s = await loaded(till);
+    expect(till.postMessage).toHaveBeenCalledWith({ type: 'payqr-ready' }, origin);
+    expect(s.container.textContent).toBe('');
+    window.opener = null;
+  });
+
+  it('with the till closed it stays blank', async () => {
+    const s = await loaded(null);
+    expect(s.container.textContent).toBe('');
+  });
+
+  it('takes what the till sends, and shows no QR at nothing', async () => {
+    const s = await loaded({ postMessage: vi.fn() });
+    await s.tell(asks('40.00'));
+    expect(s.qr()).toContain('am=40.00');
+    await s.tell(asks('9.00'), { origin: 'http://elsewhere' });
+    await s.tell(asks('8.00'), { source: {} });
+    expect(s.qr()).toContain('am=40.00');
+    await s.tell({ type: 'payqr', am: '0.00' });
+    expect(s.qr()).toBeUndefined();
+    expect(s.container.textContent).toContain('Test Shop');
+    window.opener = null;
+  });
+
+  // Chrome: a message posted as the till's page goes away arrives with no source.
+  it('a reloading till blanks it; a message with no source can do nothing else', async () => {
+    const s = await loaded({ postMessage: vi.fn() });
+    await s.tell(asks('40.00'));
+    await s.tell(asks('9.00'), { source: null });
+    expect(s.qr()).toContain('am=40.00');
+    await s.tell({ type: 'payqr', am: '0.00' }, { source: null, origin: 'http://elsewhere' });
+    expect(s.qr()).toContain('am=40.00');
+    await s.tell({ type: 'payqr', am: '0.00' }, { source: null });
+    expect(s.qr()).toBeUndefined();
     window.opener = null;
   });
 });

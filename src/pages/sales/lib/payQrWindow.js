@@ -16,16 +16,20 @@ const onMessage = (e) => {
   if (e.origin === window.location.origin && e.source === screen && e.data?.type === 'payqr-ready') send();
 };
 // A reload of the till loses the window, so it must not be left showing an amount.
-const onPageHide = () => { asked = NOTHING; send(); };
+const onPageHide = () => { tellCustomerScreen(null); };
 
-export function openCustomerScreen(url) {
+/** False when the browser gave no window; an earlier one stays linked. */
+export function openCustomerScreen() {
   window.addEventListener('message', onMessage);
   window.addEventListener('pagehide', onPageHide);
-  screen = window.open(url, 'payqr', FEATURES);
+  const opened = window.open('/embed/payqr', 'payqr', FEATURES);
+  if (opened) screen = opened;
+  return !!opened;
 }
 
-/** `state`: { pa, pn, am, tn, cur } as the screen's address carries them; null for nothing. */
+/** `state`: { pa, pn, am, tn, cur }; null for nothing. The address carries none of it. */
 export function tellCustomerScreen(state) {
-  asked = state || NOTHING;
+  // Nothing asked still names the shop, for a screen that has just loaded.
+  asked = state || (asked.pn ? { ...NOTHING, pn: asked.pn } : NOTHING);
   send();
 }

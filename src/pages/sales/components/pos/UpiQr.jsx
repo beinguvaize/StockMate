@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { ArrowUpRight } from 'lucide-react';
 import { Button } from '../../../../components/ui/button';
@@ -11,6 +11,7 @@ import { openCustomerScreen, tellCustomerScreen } from '../../lib/payQrWindow';
  * for now (lib/posPayment upiAmount); nothing to ask, nothing to scan.
  */
 export default function UpiQr({ accounts, paymentAccountId, businessProfile, total }) {
+  const [blocked, setBlocked] = useState(false);
   // Resolve UPI ID: selected account's upi_id → global businessProfile.upi_id
   const selectedUpiAcc = paymentAccountId
     ? accounts.find(a => a.id === paymentAccountId)
@@ -41,12 +42,6 @@ export default function UpiQr({ accounts, paymentAccountId, businessProfile, tot
     `upi://pay?pa=${upiId}` +
     `&pn=${encodeURIComponent(merchant)}` +
     `&am=${am}&cu=INR&tn=${encodeURIComponent(note)}`;
-  const popoutUrl =
-    `/embed/payqr?pa=${encodeURIComponent(upiId)}` +
-    `&pn=${encodeURIComponent(merchant)}` +
-    `&am=${am}` +
-    `&tn=${encodeURIComponent(note)}` +
-    `&cur=${encodeURIComponent(cur)}`;
   return (
     <div className="m-dialog mt-3 rounded-xl border border-line p-4 flex flex-col items-center gap-2.5">
       <div className="bg-surface p-3 rounded-xl shadow-[0_0_0_1px_var(--color-line)]">
@@ -59,11 +54,19 @@ export default function UpiQr({ accounts, paymentAccountId, businessProfile, tot
         UPI: <b className="font-semibold text-ink">{upiId}</b><CopyButton value={upiId} label="Copy UPI ID" size={12} className="ml-1 align-middle" />
         {selectedUpiAcc && <span className="text-mute"> · {selectedUpiAcc.name}</span>}
       </div>
-      <Button variant="link" size="xs" className="px-0 h-auto"
-        onClick={() => openCustomerScreen(popoutUrl)}
-      >
-        Show on customer screen <ArrowUpRight />
-      </Button>
+      {/* The desktop app opens no second window (electron/windowOpen.cjs). */}
+      {!window.electron?.isElectron && (
+        <Button variant="link" size="xs" className="px-0 h-auto"
+          onClick={() => setBlocked(!openCustomerScreen())}
+        >
+          Show on customer screen <ArrowUpRight />
+        </Button>
+      )}
+      {blocked && (
+        <div role="alert" className="text-[12px] font-medium text-amber-text text-center">
+          The browser blocked the customer screen window. Allow pop-ups for this site and try again.
+        </div>
+      )}
     </div>
   );
 }
