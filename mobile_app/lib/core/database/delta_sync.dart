@@ -100,11 +100,16 @@ class DeltaSpec {
       this.limit,
       this.mirror,
       this.hardDelete = false,
-      this.liveGt})
-      : _key = key;
+      this.liveGt,
+      String? from})
+      : _key = key,
+        from = from ?? table;
 
-  /// The server table.
+  /// The server table: what the probe is asked about.
   final String table;
+
+  /// Where the rows are read: the table, or a view with fewer columns of it.
+  final String from;
   final String? _key;
 
   /// The name its watermark and rows are kept under. One server table can be
@@ -268,7 +273,7 @@ class SupabaseDeltaRemote implements DeltaRemote {
           {String? afterUpd, String? afterId, int limit = 1000}) =>
       _withCols(spec, (cols) {
         var q = supabase
-            .from(spec.table)
+            .from(spec.from)
             .select(cols)
             .eq('tenant_id', tenantId)
             .gt('updated_at', sinceIso);
@@ -287,7 +292,7 @@ class SupabaseDeltaRemote implements DeltaRemote {
           {String? afterId, int limit = 1000}) =>
       _withCols(spec, (cols) {
         var q = supabase
-            .from(spec.table)
+            .from(spec.from)
             .select(cols)
             .eq('tenant_id', tenantId)
             .isFilter('deleted_at', null);

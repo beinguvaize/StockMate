@@ -1514,8 +1514,8 @@ class SyncService {
 
   Future<void> _pullEmployees() async {
     try {
-      final data = await _fetch('employees',
-          'id, tenant_id, name, role, position, department, status, pay_type, salary, daily_rate, days_worked, amount_paid, phone, email, bank_account, employment_type, joining_date, notes, user_id, updated_at');
+      final data = await _fetch('staff_names',
+          'id, tenant_id, name, position, status, user_id, updated_at');
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {

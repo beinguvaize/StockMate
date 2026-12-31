@@ -33,7 +33,7 @@ const { usePurchases } = await import('./usePurchases.js');
 
 const HOOKS = {
   useInventory: [useInventory, ['products', 'productCategories', 'inventoryBalances', 'inventoryLocations']],
-  usePeople: [usePeople, ['clients', 'suppliers', 'employees', 'users']],
+  usePeople: [(t) => usePeople(t, { employees: true }), ['clients', 'suppliers', 'employees', 'users']],
   useFinance: [useFinance, ['expenses', 'dayBook', 'clientPayments', 'purchases', 'supplierPayments']],
   usePurchases: [usePurchases, ['purchases', 'suppliers', 'purchaseReturns', 'supplierPayments']],
 };

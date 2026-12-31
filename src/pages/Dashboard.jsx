@@ -286,7 +286,7 @@ const PURCHASE_COLS = 'id, date, created_at, total_amount';
 const EXPENSE_READ = { columns: EXPENSE_COLS, numeric: ['amount'] };
 const PURCHASE_READ = { columns: PURCHASE_COLS, numeric: ['total_amount'] };
 const RECENT_EXPENSE_READ = { ...EXPENSE_READ, limit: 10 };
-const PEOPLE_READ = { suppliers: false };
+const PEOPLE_READ = { suppliers: false, employees: true };
 // The charts, lists and period sums come from this device's copy until re-read.
 const LISTS_UPDATING = Object.freeze({ savedCopy: true, updating: true });
 // The server's figure did not come; this one is added up in the browser.

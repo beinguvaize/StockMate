@@ -2,15 +2,12 @@ import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
-import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/hr/data/models/employee.dart';
 import 'package:mobile_app/features/hr/data/pay_run.dart';
-import 'package:mobile_app/main.dart' show databaseProvider;
 
-// Cache-first, matching clientsProvider: Supabase first, Drift cache on any
-// network or server failure. Before schema v6 there was no local employees
-// table, so the HR screen threw and rendered nothing with no connection.
+// Online only, like attendance: the phone's own copy holds names only. Without
+// the internet the screen says it could not load the employees.
 final employeesProvider = FutureProvider<List<Employee>>((ref) async {
   final ctx = await requireShop(ref, 'employeesProvider');
   return loadShopList<Employee>(
@@ -23,10 +20,6 @@ final employeesProvider = FutureProvider<List<Employee>>((ref) async {
           .isFilter('deleted_at', null)
           .order('name', ascending: true);
       return (response as List).map((data) => Employee.fromJson(data)).toList();
-    },
-    cache: () async {
-      final rows = await cachedEmployees(ref.read(databaseProvider), ctx.tenantId);
-      return rows.map(Employee.fromJson).toList();
     },
   );
 });

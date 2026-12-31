@@ -55,9 +55,9 @@ class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
       final tenantId = ref.read(tenantContextProvider).value?.tenantId;
       if (tenantId == null) throw 'No tenant';
 
-      // Drivers (employees)
+      // Drivers: any of the staff, by name
       final emps = await supabase
-          .from('employees')
+          .from('staff_names')
           .select('id, name, position').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId);
 

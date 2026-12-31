@@ -29,7 +29,7 @@ afterAll(() => { act(() => root.unmount()); dom.cleanup(); });
 describe('usePeople', () => {
   it.each([[true, ['clients', 'suppliers', 'employees', 'users']], [false, ['clients', 'employees', 'users']]])(
     'reads its lists again on return to the tab (suppliers: %s)', async (suppliers, keys) => {
-      function Probe() { usePeople('shop-a', { suppliers }); return null; }
+      function Probe() { usePeople('shop-a', { suppliers, employees: true }); return null; }
       await act(async () => { root.render(<Probe />); });
       refreshed.mockClear();
       dom.document.visibilityState = 'visible';

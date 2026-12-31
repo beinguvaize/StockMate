@@ -440,7 +440,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.connect(QueryExecutor e) : super(e);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -522,6 +522,15 @@ class AppDatabase extends _$AppDatabase {
         // stay: offline, the screens show them as before.
         await _addColumnIfMissing(m, products, products.barcode);
         await customStatement("DELETE FROM sync_marks WHERE tbl = 'products'");
+      }
+      if (from < 10) {
+        // Staff pickers read names only: the other columns are not filled any
+        // more, and are emptied now rather than at the next sync.
+        await customStatement('PRAGMA secure_delete = ON');
+        await customStatement(
+            'UPDATE employees SET role = NULL, department = NULL, pay_type = NULL, salary = NULL, '
+            'daily_rate = NULL, days_worked = NULL, amount_paid = NULL, phone = NULL, email = NULL, '
+            'bank_account = NULL, employment_type = NULL, joining_date = NULL, notes = NULL');
       }
     },
   );
