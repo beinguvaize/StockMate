@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -26,6 +27,38 @@ const _kBiometricUnlock = 'ledgr.biometric.enabled';
 final authEventsProvider = Provider<Stream<AuthState>>((_) => supabase.auth.onAuthStateChange);
 
 const kGoogleFailed = 'Google sign-in did not work. Try again, or sign in with your email and password.';
+const kGoogleNoInternet = 'No internet, so Google sign-in could not finish. Check your connection and try again.';
+
+/// Links that open the app, the one that started it first.
+final returnLinksProvider = Provider<Stream<Uri>>((_) async* {
+  final links = AppLinks();
+  final first = await links.getLatestLink();
+  if (first != null) yield first;
+  yield* links.uriLinkStream;
+});
+
+/// That Google sign-in was tried, kept on disk: the app may be closed while
+/// the browser is open. It counts for a few minutes.
+class GoogleTried {
+  static const _key = 'ledgr.google.tried';
+  static const window = Duration(minutes: 10);
+  Future<void> mark() => _secureStore.write(key: _key, value: '${DateTime.now().millisecondsSinceEpoch}');
+  Future<void> clear() => _secureStore.delete(key: _key);
+  Future<bool> recently() async {
+    final at = int.tryParse(await _secureStore.read(key: _key) ?? '');
+    return at != null && DateTime.now().millisecondsSinceEpoch - at < window.inMilliseconds;
+  }
+}
+
+final googleTriedProvider = Provider<GoogleTried>((_) => GoogleTried());
+
+/// A refusal written in the query of the return address. supabase_flutter
+/// reads only the part after '#' and a code, so it says nothing about these.
+bool refusedInQuery(Uri u) =>
+    u.scheme == 'com.ledgrpro.app' &&
+    !u.fragment.contains('error_description') &&
+    !u.queryParameters.containsKey('code') &&
+    (u.queryParameters.containsKey('error') || u.queryParameters.containsKey('error_description'));
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -50,17 +83,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _biometricPromptShown = false;   // only auto-prompt once per screen mount
 
   StreamSubscription<AuthState>? _authErrors;
+  StreamSubscription<Uri>? _links;
+  // The link that started the app is read again by every new sign-in screen.
+  static String? _seenLink;
 
   @override
   void initState() {
     super.initState();
-    _authErrors = ref.read(authEventsProvider).listen((_) {}, onError: (Object e) {
-      // Not a stored sign-in that could not be renewed, and not the network
-      // dropping under one: only the answer to a sign-in that was tried.
-      if (e is! AuthException || e is AuthRetryableFetchException) return;
-      if (RegExp('refresh|session', caseSensitive: false).hasMatch(e.message)) return;
-      _googleFailed(e);
+    _authErrors = ref.read(authEventsProvider).listen((event) {
+      if (event.session != null) _forgetGoogle();
+    }, onError: (Object e) async {
+      // Only the answer to a sign-in that was tried: a foreign link, or an old
+      // sign-in that could not be renewed, says nothing.
+      if (e is! AuthException || !await _googleWasTried()) return;
+      _googleFailed(e, e is AuthRetryableFetchException ? kGoogleNoInternet : kGoogleFailed);
     });
+    var first = true;
+    _links = ref.read(returnLinksProvider).listen((link) async {
+      final old = first && '$link' == _seenLink;
+      first = false;
+      _seenLink = '$link';
+      if (old || !refusedInQuery(link) || !await _googleWasTried()) return;
+      _googleFailed(link.queryParameters['error'] ?? 'refused', kGoogleFailed);
+    }, onError: (Object e) => debugPrint('[login] links: $e'));
     _restoreRemembered();
     _initBiometric();
   }
@@ -196,18 +241,41 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
-  void _googleFailed(Object e) {
+  Future<bool> _googleWasTried() async {
+    try {
+      return await ref.read(googleTriedProvider).recently();
+    } catch (e) {
+      debugPrint('[login] could not read whether Google was tried: $e');
+      return false;
+    }
+  }
+
+  Future<void> _forgetGoogle() async {
+    try {
+      await ref.read(googleTriedProvider).clear();
+    } catch (e) {
+      debugPrint('[login] could not clear the Google mark: $e');
+    }
+  }
+
+  void _googleFailed(Object e, [String said = kGoogleFailed]) {
     debugPrint('[login] Google failed: $e');
     if (!mounted) return;
+    _forgetGoogle();
     setState(() => _isGoogleLoading = false);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text(kGoogleFailed), backgroundColor: AppColors.danger));
+      ..showSnackBar(SnackBar(content: Text(said), backgroundColor: AppColors.danger));
   }
 
   Future<void> _handleGoogleLogin() async {
     setState(() => _isGoogleLoading = true);
     try {
+      try {
+        await ref.read(googleTriedProvider).mark();
+      } catch (e) {
+        debugPrint('[login] could not mark Google as tried: $e');
+      }
       final opened = await supabase.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: 'com.ledgrpro.app://login-callback',
@@ -223,6 +291,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void dispose() {
     _authErrors?.cancel();
+    _links?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
