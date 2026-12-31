@@ -85,7 +85,7 @@ class _Saves extends Fake implements DaybookRepository {
   @override
   Future<String?> stillOwed(String tenantId) async => null;
   @override
-  Future<String?> refusedEntries(String tenantId, String date) async => null;
+  Future<String?> refusedEntries(String tenantId, String date, {required double opening}) async => null;
   @override
   Future<void> saveDay(Map<String, dynamic> request, {required String opId}) async {
     requests.add(request);

@@ -154,3 +154,67 @@ double walkInCreditCounterMoney(Map<String, dynamic> s) {
   final paid = _num(s['paidAmount']);
   return paid <= 0 ? 0 : (paid > total ? total : paid);
 }
+
+/// Cash-book rows of the drawer that no other list of the Day Book holds.
+const otherCashKinds = ['TRANSFER', 'LOAN_EMI', 'MANUAL', 'STAFF_ADVANCE'];
+
+/// The drawer's account, the one save_day_book posts to; null in a shop with
+/// no cash account. Pass the accounts that are not deleted.
+String? cashAccountId(List<Map<String, dynamic>> accounts) {
+  final cash = [
+    for (final a in accounts)
+      if ('${a['type'] ?? ''}'.toUpperCase() == 'CASH') a
+  ];
+  int rank(Map<String, dynamic> a) => a['is_default'] == true ? 0 : 1;
+  int at(Map<String, dynamic> a) => DateTime.tryParse('${a['created_at'] ?? ''}')?.microsecondsSinceEpoch ?? 0;
+  cash.sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : at(a).compareTo(at(b)));
+  return cash.isEmpty ? null : '${cash.first['id']}';
+}
+
+/// The rows that moved the drawer outside the Day Book's own lists (the web's
+/// otherCashRows, src/lib/dayBook.js): transfers, loan payments, entries by
+/// hand, staff advances. The account says it, not the mode: a transfer and an
+/// entry by hand have none, and a loan payment says BANK whatever account it
+/// was paid from. Only a staff advance says how it was paid. Sales, payments,
+/// purchases, expenses and refunds have their own list, and the difference of
+/// a day close (DAY_CLOSE_VARIANCE) is in the count already.
+List<Map<String, dynamic>> otherCashRows(
+    List<Map<String, dynamic>> rows, List<Map<String, dynamic>> accounts) {
+  final drawer = cashAccountId(accounts);
+  if (drawer == null) return const [];
+  final names = {for (final a in accounts) a['id']: a['name']};
+  return [
+    for (final r in rows)
+      if (r['account_id'] == drawer &&
+          otherCashKinds.contains(r['ref_type']) &&
+          !(r['ref_type'] == 'STAFF_ADVANCE' && isBankMethod(r['mode'] as String?)))
+        {...r, 'other_account': names[r['counter_account_id']]},
+  ];
+}
+
+bool isCashIn(Map<String, dynamic> r) => '${r['direction'] ?? ''}'.toUpperCase() == 'IN';
+
+/// What an "other cash" row is called (the web's otherCashName).
+({String title, String? note}) otherCashName(Map<String, dynamic> r) {
+  final into = isCashIn(r);
+  final note = '${r['note'] ?? ''}'.trim();
+  final other = r['other_account'];
+  switch (r['ref_type']) {
+    case 'TRANSFER':
+      return (
+        title: other != null ? 'Transfer ${into ? 'from' : 'to'} $other' : 'Transfer ${into ? 'in' : 'out'}',
+        note: const ['', 'Transfer in', 'Transfer out'].contains(note) ? null : note,
+      );
+    case 'LOAN_EMI':
+      return (title: note.isEmpty ? 'Loan payment' : note, note: null);
+    case 'STAFF_ADVANCE':
+      return (title: note.isNotEmpty ? note : into ? 'Staff advance paid back' : 'Staff advance', note: null);
+  }
+  return note.isEmpty ? (title: 'Entry by hand', note: null) : (title: note, note: 'Entry by hand');
+}
+
+/// The interest a loan payment books as an expense. It is inside the payment,
+/// whose cash-book row holds the full amount, so the expense itself never
+/// moves the drawer.
+bool isLoanInterest(Map<String, dynamic> e) =>
+    e['category'] == 'Interest' && '${e['note'] ?? ''}'.startsWith('Loan interest · ');
