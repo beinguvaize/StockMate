@@ -218,13 +218,15 @@ const DayBook = () => {
   const ask = (q) => { asking.current = q && {}; setNotSent(q); };
   const lookForBills = async () => {
     try {
-      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: (sales || []).map(s => s.id) });
+      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [] });
     } catch (err) {
       console.error('[daybook] the bills waiting in this browser could not be read:', err);
       return null;
     }
   };
-  const openClose = (held) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held }); };
+  // `cash`: what is not to be counted, said where the cash is counted.
+  const openClose = (held, cash) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held, cash }); };
+  const sameCash = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
   const startClose = async () => {
     agreed.current = new Set();
     const found = await lookForBills();
@@ -234,16 +236,22 @@ const DayBook = () => {
   const confirmClose = async (held) => {
     setCloseModal(null);
     const found = await lookForBills();
-    if (found ? found.ids.every(id => agreed.current.has(id)) : agreed.current.has('unread')) closeHeldDay(held);
-    else ask({ day: dayOnScreen, found, held });
+    if (found ? found.ids.every(id => agreed.current.has(id)) : agreed.current.has('unread')) {
+      if (!found || sameCash(found.cash, held.cash)) { closeHeldDay(held); return; }
+      // A bill went meanwhile: the cash that was not to be counted is another.
+      openClose(held, found.cash);
+      addNotification?.('A waiting bill has changed or gone, so the day was not closed. Check the cash count.', 'warning');
+      refetch?.();
+    } else ask({ day: dayOnScreen, found, held });
   };
   const closeHeldDay = ({ pc, note, count }) => handleCloseDay(pc, note, pc === null && count !== '');
   const closeWithout = () => {
     const { found, held } = notSent;
     agreed.current = new Set(found ? found.ids : ['unread']);
     ask(null);
-    if (held) closeHeldDay(held);
-    else openClose();
+    // The count typed was made before this cash was named: back to it.
+    if (held && (!found || sameCash(found.cash, held.cash))) closeHeldDay(held);
+    else openClose(held, found?.cash);
   };
   // A bill named before is gone or changed: it can be in the server's figures
   // now, so the day is read again. None left: on to the close, from those.
@@ -570,7 +578,8 @@ const DayBook = () => {
             initialNote={closeModal.note}
             isClosing={isClosing || closeHeld}
             onCancel={() => setCloseModal(null)}
-            onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count })}
+            notCounted={closeModal.cash}
+            onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash })}
           />
         )}
 

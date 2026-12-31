@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Eyebrow } from '../ui/FigureStrip';
 import { AmountField, VarianceStrip, fmt, money } from './parts';
+import UncountedCash from './UncountedCash';
 import { varianceLook, dayLabel } from '../../lib/dayBookView';
 
 /**
@@ -12,7 +13,7 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
   const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
@@ -40,6 +41,7 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
         <AmountField cy={cy} step="0.01" placeholder="Count cash in drawer" autoFocus
           value={pc} onChange={(e) => setPc(e.target.value)} />
       </label>
+      <UncountedCash cash={notCounted} cy={cy} className="mt-2" />
 
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />
       {look && !look.exact && (

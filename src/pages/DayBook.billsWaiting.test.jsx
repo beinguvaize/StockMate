@@ -20,7 +20,7 @@ vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
 vi.mock('../hooks/usePageRead', () => ({ usePageRead: () => {} }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: () => true, currentUser: { id: 'u1' } }) }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹' } }) }));
-vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
+vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (...a) => S.told.push(a[0]) }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ inventoryLocations: [] }) }));
 vi.mock('../components/daybook/BankReconciliation', () => ({ default: () => null }));
 globalThis.React = React;
@@ -39,6 +39,8 @@ const type = (words, value) => act(async () => { props(all(document.body, (e) =>
 const saved = () => pg.requests.filter((r) => r.table === 'rpc/save_day_book').map((r) => r.body);
 const render = () => act(async () => { root.render(<MemoryRouter><DayBook /></MemoryRouter>); });
 const bill = (id, more) => outbox.enqueue({ table: 'process_sale', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_shop_id: null, p_items: [], p_total_amount: 500, p_paid_amount: 300, p_payment_method: 'CASH', p_payment_status: 'PARTIAL', p_date: today, ...more } });
+const change = (id, more) => outbox.enqueue({ table: 'edit_sale', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_total_amount: 500, p_paid_amount: 450, p_payment_method: 'CASH', p_payment_status: 'PARTIAL', p_date: today, ...more } });
+const reload = async () => { await act(async () => root.unmount()); root = (await import('react-dom/client')).createRoot(dom.container); await render(); await settle(); };
 const refuse = async (id) => { for (const op of await outbox.allOps()) if (op.payload.p_id === id) await outbox.bumpAttempts(op.opId, { status: 'FAILED' }); };
 /** The bill reaches the server: its money is in the cash book. */
 const arrive = async (id, taken = 300) => {
@@ -49,7 +51,7 @@ const arrive = async (id, taken = 300) => {
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { local: true, counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
+  Object.assign(S, { local: true, told: [], counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   pg = fakePostgrest({
@@ -165,7 +167,11 @@ describe('bills of the day are here', () => {
     await press(LOCK);
     expect(text()).toContain('2 bills have not reached the server');
     expect(saved()).toHaveLength(0);
+    // The count was typed before the cash of B2 was named: back to it.
     await press(/Close anyway/);
+    expect(saved()).toHaveLength(0);
+    expect(text()).toContain('Do not count the ₹600.00 cash taken on the bills left out.');
+    await press(LOCK);
     expect(saved()).toHaveLength(1);
     expect(saved()[0]).toMatchObject({ p_physical: 990, p_closing: 1000 });
   });
@@ -187,5 +193,96 @@ describe('bills of the day are here', () => {
       await press(/Close anyway/); await press(LOCK);
       expect(saved()).toHaveLength(1);
     } finally { IDBObjectStore.prototype.getAll = all0; }
+  });
+});
+
+describe('cash of the bills left out is not to be counted', () => {
+  const NEXT = "Add it to the next day's opening.";
+  it('waiting: said in the question and where the cash is counted, with the next opening', async () => {
+    await bill('B1'); await press(CLOSE);
+    const words = `Do not count the ₹300.00 cash taken on the bill left out. ${NEXT}`;
+    expect(text()).toContain(words);
+    await press(/Close anyway/);
+    expect(button(LOCK)).toBeTruthy();
+    expect(text()).toContain(words);
+  });
+  it('refused: nothing about the next day, it may never arrive', async () => {
+    await bill('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain('Do not count the ₹300.00 cash taken on the bill left out.');
+    expect(text()).not.toContain('opening.');
+  });
+  it('both: only the waiting part goes to the next opening', async () => {
+    await bill('B1'); await bill('B2', { p_paid_amount: 50 }); await refuse('B2'); await press(CLOSE);
+    expect(text()).toContain("Do not count the ₹350.00 cash taken on the bills left out. Add only ₹300.00, from what is waiting, to the next day's opening.");
+  });
+  it.each([
+    ['UPI', { p_payment_method: 'UPI' }],
+    ['nothing taken', { p_paid_amount: 0, p_payment_status: 'UNPAID' }],
+    ['credit without a client', { p_payment_method: 'CREDIT' }],
+  ])('%s: no line', async (_, more) => {
+    await bill('B1', more); await press(CLOSE);
+    expect(text()).toContain('1 bill waiting');
+    expect(text()).not.toContain('Do not count');
+    await press(/Close anyway/);
+    expect(text()).not.toContain('Do not count');
+  });
+  it('cash taken at the counter on a credit bill of a client: the server posts it as a cash payment, so it counts', async () => {
+    await bill('B1', { p_payment_method: 'CREDIT', p_shop_id: 'c1' }); await press(CLOSE);
+    expect(text()).toContain('Do not count the ₹300.00 cash');
+  });
+  it('the bill goes while the cash is being counted: not closed on the old words', async () => {
+    await bill('B1'); await press(CLOSE); await press(/Close anyway/);
+    await type('Count cash in drawer', '1000'); await arrive('B1');
+    await press(LOCK);
+    expect(saved()).toHaveLength(0);
+    expect(S.told.join()).toContain('the day was not closed');
+    expect(text()).toContain('Expected Cash₹1,300');
+    expect(text()).not.toContain('Do not count');
+    await type('Count cash in drawer', '1300'); await press(LOCK);
+    expect(saved()[0]).toMatchObject({ p_physical: 1300, p_closing: 1300 });
+  });
+});
+
+describe('a change to a bill the server already has', () => {
+  beforeEach(async () => { await arrive('B1'); await reload(); });
+  it('waiting: named, with what the close takes and the cash it adds', async () => {
+    await change('B1'); await press(CLOSE);
+    for (const w of ['1 change to a bill has not reached the server', '1 change to a bill is waiting', 'the changed bill keeps its old amount', 'Do not count the ₹150.00 cash added by the change left out.']) expect(text()).toContain(w);
+    expect(button(LOCK)).toBeUndefined();
+  });
+  it('refused: named', async () => {
+    await change('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain('1 change to a bill was refused');
+    expect(text()).toContain('To see why a change was refused');
+  });
+  it('beside a bill that waits', async () => {
+    await change('B1'); await bill('B2'); await press(CLOSE);
+    expect(text()).toContain('1 bill and 1 change to a bill have not reached the server');
+    expect(text()).toContain('this bill is left out and the changed bill keeps its old amount.');
+    expect(text()).toContain('Do not count the ₹450.00 cash');
+  });
+  it('Send now sends it, and the close has the new amount', async () => {
+    await change('B1');
+    S.syncNow.mockImplementation(async () => {
+      for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);
+      pg.db.sales[0].paidAmount = 450; pg.db.account_transactions[0].amount = 450; return 'now';
+    });
+    await press(CLOSE); await press(/Send now/);
+    expect(text()).toContain('Expected Cash₹1,450');
+    await press(LOCK);
+    expect(saved()[0].p_closing).toBe(1450);
+  });
+  it.each([
+    ['the received amount is left as it was', { p_paid_amount: null }],
+    ['to UPI', { p_payment_method: 'UPI' }],
+    ['less cash than before', { p_paid_amount: 100 }],
+  ])('%s: named, no line about cash', async (_, more) => {
+    await change('B1', more); await press(CLOSE);
+    expect(text()).toContain('1 change to a bill is waiting');
+    expect(text()).not.toContain('Do not count');
+  });
+  it('of a bill of another day: not asked', async () => {
+    await change('B9', { p_date: '2020-01-01' }); await press(CLOSE);
+    expect(button(LOCK)).toBeTruthy();
   });
 });
