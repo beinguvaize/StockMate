@@ -19,6 +19,7 @@ import { liveDetail } from '../lib/liveDetail';
 import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
+import { isCancelledInvoice } from '../../../lib/invoiceList';
 import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
@@ -606,7 +607,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
         const cli = cid ? (clients || []).find(c => c.id === cid) : null;
         const clientOutstanding = Number(cli?.outstanding_balance) || 0;
         const clientBills = cid
-          ? (invoices || []).filter(i => i.client_id === cid && !i.deleted_at && (i.payment_status || '').toUpperCase() !== 'PAID').length
+          ? (invoices || []).filter(i => i.client_id === cid && !i.deleted_at && !isCancelledInvoice(i) && (i.payment_status || '').toUpperCase() !== 'PAID').length
           : 0;
         const settleOpen = !paid && !voided && !!onSettle;
         return (

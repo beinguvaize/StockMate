@@ -36,6 +36,8 @@ class _ArAgingScreenState extends ConsumerState<ArAgingScreen> {
         for (final inv in invoices) {
           final status =
               ((inv['payment_status'] ?? inv['status']) as String?)?.toUpperCase() ?? '';
+          // Its bill was voided: nothing to collect.
+          if ((inv['status'] as String?)?.toUpperCase() == 'CANCELLED') continue;
           if (status == 'PAID') continue;
           final amt =
               (inv['grand_total'] ?? inv['total_amount'] ?? inv['amount'] as num?)

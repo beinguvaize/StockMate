@@ -442,8 +442,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         if (!mounted) return;
         final unpaid = bills
             .where((s) =>
-                !const ['VOIDED', 'FAILED']
-                    .contains((s.paymentStatus ?? '').toUpperCase()) &&
+                isLiveBill(s) &&
                 (s.totalAmount ?? 0) - (s.paidAmount ?? 0) > 0.5)
             .length;
         final messenger = ScaffoldMessenger.maybeOf(context);
@@ -971,9 +970,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         for (final r in moneyBack.returns) {
           final saleId = r['sale_id']?.toString();
           final sale = saleId == null ? null : saleById[saleId];
-          if (sale != null &&
-              ((sale.status ?? '').toUpperCase() == 'VOIDED' ||
-                  (sale.paymentStatus ?? '').toUpperCase() == 'VOIDED')) {
+          if (sale != null && sale.isVoided) {
             continue;
           }
           final billName = (saleId == null ? null : billNames[saleId])

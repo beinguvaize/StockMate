@@ -590,7 +590,7 @@ Future<Uint8List> buildPosReceiptPdf(
 
   // A voided bill owes nothing: no money block, no pay line, no QR.
   final payStatus = invoice.paymentStatus.toUpperCase();
-  final bool isVoid = const {'VOIDED', 'FAILED', 'CANCELLED'}.contains(payStatus);
+  final bool isVoid = invoice.isVoided || const {'FAILED', 'CANCELLED'}.contains(payStatus);
   final bool isPaid = payStatus == 'PAID' || balance <= 0.001;
   final upiId = biz?.upiId?.trim() ?? '';
   final showUpi = settings.on('show_upi') && upiId.isNotEmpty;
@@ -599,7 +599,7 @@ Future<Uint8List> buildPosReceiptPdf(
   // CODE128 takes plain characters only; anything else prints no barcode.
   final showBarcode = settings.on('show_barcode') &&
       RegExp(r'^[\x20-\x7E]+$').hasMatch(invoiceNo);
-  final terms = receiptTerms(biz, owesNothing: balance <= 0.001 && totalOut <= 0.001);
+  final terms = receiptTerms(biz, owesNothing: isVoid || (balance <= 0.001 && totalOut <= 0.001));
   final perLineGst = !noGst && (taxMode ?? '').toUpperCase() != 'NONE';
 
   const ink    = PdfColors.black;

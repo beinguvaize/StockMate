@@ -24,7 +24,7 @@ const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 // updated_at is needed to tell money taken at the counter from money a later
 // settlement wrote back onto the sale. Without it the DayBook credits a
 // settlement to the day of the sale rather than the day it was received.
-const SEL_SALES    = 'id, tenant_id, deleted_at, date, totalAmount, paidAmount, paymentStatus, paymentMethod, location_id, created_at, updated_at, customerInfo, items';
+const SEL_SALES    = 'id, tenant_id, deleted_at, date, totalAmount, paidAmount, paymentStatus, status, voided_at, paymentMethod, location_id, created_at, updated_at, customerInfo, items';
 const SEL_EXPENSE  = 'id, tenant_id, deleted_at, date, amount, payment_method, category, note, created_at, location_id';
 const SEL_PURCHASE = 'id, tenant_id, deleted_at, date, total_amount, paid_amount, payment_type, created_at';
 const SEL_CLIENTPAY = 'id, tenant_id, deleted_at, date, amount, payment_method, notes, created_at';
