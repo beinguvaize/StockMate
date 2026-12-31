@@ -5,7 +5,14 @@ import 'package:local_auth_android/local_auth_android.dart';
 import 'package:local_auth_darwin/local_auth_darwin.dart';
 
 class BiometricService {
-  final LocalAuthentication auth = LocalAuthentication();
+  BiometricService([LocalAuthentication? auth])
+      : auth = auth ?? LocalAuthentication();
+
+  final LocalAuthentication auth;
+
+  /// Why the last [authenticate] could not run. Null when it ran, including
+  /// when the person cancelled.
+  String? failure;
 
   Future<bool> isAvailable() async {
     final bool canAuthenticateWithBiometrics = await auth.canCheckBiometrics;
@@ -14,6 +21,7 @@ class BiometricService {
   }
 
   Future<bool> authenticate({String reason = 'Please authenticate to access sensitive data'}) async {
+    failure = null;
     try {
       final bool didAuthenticate = await auth.authenticate(
         localizedReason: reason,
@@ -36,6 +44,8 @@ class BiometricService {
       if (kDebugMode) {
         debugPrint('Biometric error: $e');
       }
+      final m = e.message?.trim() ?? '';
+      failure = m.isEmpty ? e.code : m;
       return false;
     }
   }
