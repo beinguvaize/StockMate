@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/features/daybook/data/day_book_rules.dart' show isVoidedBill;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -98,9 +99,7 @@ class _SalesSummaryScreenState extends ConsumerState<SalesSummaryScreen> {
                         .trim();
                     final items = sale['items'];
                     final count = items is List ? items.length : 0;
-                    final voided =
-                        (sale['status'] as String? ?? '').toUpperCase() ==
-                            'VOIDED';
+                    final voided = isVoidedBill(sale);
                     return ReportEntryRow(
                       leading: BlPartyAvatar(name, size: 40),
                       name: name.isEmpty ? 'Walk-in' : name,

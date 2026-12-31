@@ -17,12 +17,14 @@ import SidePanel from '../../../components/ui/SidePanel';
 import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
+import { isCancelledInvoice } from '../../../lib/invoiceList';
 import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
 import { countsAsSale } from '../../../lib/daySales';
 import { ymdOf } from '../../../lib/dashboardFigures';
 import { voidedMeanwhile } from '../../../lib/documentLedger';
+import { billShortfall } from '../../../lib/paymentShortfall';
 import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
 import { asText, csvCell } from '../../../lib/csvText';
@@ -308,8 +310,10 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
-    const { error } = await onSettle(detailSale.id, amt);
+    const { error, answer } = await onSettle(detailSale.id, amt);
     if (error) return alert('Settle failed: ' + error.message);
+    const short = billShortfall(answer, amt, { paid: detailSale.paidAmount, total: detailSale.totalAmount });
+    if (short) alert(short);
     setSettleInput('');
     setDetailSale(null);
   };
@@ -598,7 +602,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
         const cli = cid ? (clients || []).find(c => c.id === cid) : null;
         const clientOutstanding = Number(cli?.outstanding_balance) || 0;
         const clientBills = cid
-          ? (invoices || []).filter(i => i.client_id === cid && !i.deleted_at && (i.payment_status || '').toUpperCase() !== 'PAID').length
+          ? (invoices || []).filter(i => i.client_id === cid && !i.deleted_at && !isCancelledInvoice(i) && (i.payment_status || '').toUpperCase() !== 'PAID').length
           : 0;
         const settleOpen = !paid && !voided && !!onSettle;
         return (

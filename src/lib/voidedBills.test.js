@@ -9,9 +9,10 @@ const client = (answer) => {
     asked,
     from: (table) => ({
       select: (cols) => {
-        const q = { table, cols, eq: [] };
+        const q = { table, cols, eq: [], or: null };
         const chain = {
           eq: (c, v) => { q.eq.push([c, v]); return chain; },
+          or: (f) => { q.or = f; return chain; },
           in: async (c, v) => { q.in = [c, v]; asked.push(q); return answer(v); },
         };
         return chain;
@@ -28,7 +29,7 @@ describe('bills the day\'s cash rows point to, that are not the day\'s own', () 
   it('one read for the shop\'s voided ones among them, nothing else selected', async () => {
     const c = client(() => ({ data: [{ id: 'B' }] }));
     expect(await readVoidedBillIds(c, 't1', ['B', 'C'])).toEqual(['B']);
-    expect(c.asked).toEqual([{ table: 'sales', cols: 'id, tenant_id, paymentStatus', eq: [['tenant_id', 't1'], ['paymentStatus', 'VOIDED']], in: ['id', ['B', 'C']] }]);
+    expect(c.asked).toEqual([{ table: 'sales', cols: 'id, tenant_id, paymentStatus', eq: [['tenant_id', 't1']], or: 'voided_at.not.is.null,status.eq.VOIDED,paymentStatus.eq.VOIDED', in: ['id', ['B', 'C']] }]);
   });
   it('no read when there is nothing to ask; a long list goes in hundreds', async () => {
     const c = client(() => ({ data: [] }));

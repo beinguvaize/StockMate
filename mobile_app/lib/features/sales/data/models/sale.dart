@@ -70,6 +70,13 @@ class Sale {
     this.syncState,
   });
 
+  /// A voided bill: any one of the three says so. A void that lands before a
+  /// late write can leave paymentStatus PENDING, and is a void all the same.
+  bool get isVoided =>
+      (voidedAt ?? '').isNotEmpty ||
+      (status ?? '').toUpperCase() == 'VOIDED' ||
+      (paymentStatus ?? '').toUpperCase() == 'VOIDED';
+
   bool get isUnsynced => syncState == 'pending' || syncState == 'refused';
 
   /// Resolved display name — checks customerName, then customerInfo.name, then fallback.
@@ -80,6 +87,18 @@ class Sale {
               ? customerInfo!['name'] as String
               : 'Walk-in Customer';
 
+  /// The till sends PAID with the amount it took, and the server works the
+  /// status out from that amount (process_sale). A bill still on this phone is
+  /// read by the same rule, or a part-paid one shows as paid until it is sent.
+  static String? _statusShown(Map<String, dynamic> json) {
+    final status = json['paymentStatus'] as String?;
+    if (status != 'PAID' || !const ['pending', 'synced'].contains(json['_sync'])) return status;
+    int paise(Object? v) => (((v as num?) ?? 0) * 100).round();
+    final paid = paise(json['paidAmount']);
+    if (paid >= paise(json['totalAmount'])) return status;
+    return paid > 0 ? 'PARTIAL' : 'UNPAID';
+  }
+
   factory Sale.fromJson(Map<String, dynamic> json) {
     return Sale(
       id: json['id'] as String,
@@ -87,7 +106,7 @@ class Sale {
       customerName: json['customerName'] as String?,
       customerInfo: json['customerInfo'] as Map<String, dynamic>?,
       paymentMethod: json['paymentMethod'] as String?,
-      paymentStatus: json['paymentStatus'] as String?,
+      paymentStatus: _statusShown(json),
       routeId: json['routeId'] as String?,
       items: json['items'] as List<dynamic>?,
       subtotal: (json['subtotal'] as num?)?.toDouble(),
