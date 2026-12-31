@@ -1,10 +1,12 @@
 import React from 'react';
 import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { installMiniDom } from '../test/miniDom.js';
 
 /**
- * The desktop app, closed and opened again while the server cannot be reached.
+ * The app, closed and opened again while the server cannot be reached: on the
+ * desktop, and in a browser, where the service worker (a stand-in here, the same
+ * rule as pwaCaching.js) keeps server reads and answers with them.
  *
  * Real pieces: AuthProvider, TenantProvider, useSales, the supabase client,
  * the local database and the send queue. Only `fetch` is a stand-in, so what
@@ -26,14 +28,19 @@ const B = { id: 'u-b', email: 'b@example.test' };
 const TOKEN = 'sm-auth-token';
 
 let srv; let dom; let app; let cap;
+let browser = false;
+/** The service worker's saved answers. */
+let kept;
 /** What waits for the window to close (the stand-in DOM fires no events). */
 const pagehide = new Set();
 
 const json = (body, status = 200) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const session = (user) => ({
   access_token: `t-${user.id}-${srv.tokens += 1}`, refresh_token: `r-${user.id}`, token_type: 'bearer', expires_in: 3600,
-  expires_at: Math.floor(Date.now() / 1000) + 3600, user: { ...user, aud: 'authenticated' },
+  expires_at: Math.floor(Date.now() / 1000) + srv.life, user: { ...user, aud: 'authenticated' },
 });
+
+const ownRow = (url) => url.pathname === '/rest/v1/users' && url.searchParams.get('id') === `eq.${A.id}`;
 
 /** How the outside world behaves. Every way there is no answer from our server. */
 const NET = {
@@ -43,6 +50,12 @@ const NET = {
   portal: async () => new Response('<html><body>Sign in to this Wi-Fi</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
   // Up, but a sign-in renewal gets its answer only when the test lets it.
   held: async (init, url) => { if (url.pathname === '/auth/v1/token') await new Promise((r) => { srv.release = r; }); return serve(url, init, true); },
+  // Every answer comes, but only after `srv.delay` (a line that stays slow).
+  late: async (init, url) => { if (ownRow(url)) srv.userReads.push(Date.now()); await new Promise((r) => { setTimeout(r, srv.delay); }); return serve(url, init, true); },
+  // Our server is up, but the person's row never comes.
+  // No internet, and the shop's own read ends late.
+  shopLate: (init, url) => (url.pathname === '/rest/v1/tenants' ? NET.slow(init) : NET.off()),
+  hangs: (init, url) => { if (!ownRow(url)) return serve(url, init, true); srv.userReads.push(Date.now()); return NET.slow(init); },
   slow: (init) => new Promise((_, reject) => { init?.signal?.addEventListener('abort', () => reject(init.signal.reason)); }),
 };
 
@@ -56,6 +69,10 @@ async function serve(input, init = {}, answer = false) {
   if (path === '/auth/v1/token') {
     const { refresh_token: rt } = JSON.parse(init.body);
     const user = [A, B].find((u) => `r-${u.id}` === rt);
+    srv.renewals += 1;
+    // Not before the app is on screen: here the files load one by one, in a build at once.
+    if (srv.renewalError) await new Promise((r) => { setTimeout(r, 100); });
+    if (srv.renewalError) return json({ code: srv.renewalError === 429 ? 'over_request_rate_limit' : 'unexpected_failure', msg: 'Not now' }, srv.renewalError);
     if (srv.refuseRefresh) return json({ code: 'refresh_token_not_found', error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400);
     return json(session(user));
   }
@@ -73,6 +90,22 @@ async function serve(input, init = {}, answer = false) {
   if (path === '/rest/v1/rpc/process_sale') { srv.sales.push({ as: uid, ...JSON.parse(init.body) }); return json({ success: true }); }
   if (init.method && init.method !== 'GET') return json({});
   return json([]);
+}
+
+/** What the page's request meets: in a browser, the service worker first. */
+async function fromPage(input, init = {}) {
+  const url = new URL(typeof input === 'string' ? input : input.url || input);
+  const saves = browser && (init.method || 'GET') === 'GET' && url.pathname.startsWith('/rest/')
+    && new Headers(init.headers).get('x-client-info') !== 'bookledger-network-only';
+  if (!saves) return serve(input, init);
+  try {
+    const res = await Promise.race([serve(input, init), new Promise((_, no) => { setTimeout(() => no(new Error('slow')), 4000); })]);
+    if (res.status === 200) kept.set(url.href, await res.clone().text());
+    return res;
+  } catch (err) {
+    if (!kept.has(url.href)) throw err;
+    return new Response(kept.get(url.href), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
 }
 
 const pump = async (ms) => {
@@ -144,11 +177,11 @@ beforeEach(() => {
   const { addEventListener: add, removeEventListener: remove } = window;
   window.addEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.add(f); return add?.call(window, t, f, ...o); };
   window.removeEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.delete(f); return remove?.call(window, t, f, ...o); };
-  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Electron/30.0', platform: 'node', onLine: true, language: 'en' }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: browser ? 'Mozilla/5.0 Chrome/140' : 'Electron/30.0', ...(browser && { serviceWorker: { controller: {} } }), platform: 'node', onLine: true, language: 'en' }, configurable: true, writable: true });
   vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co');
   vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
   srv = {
-    net: 'up', tokens: 0, refuseRefresh: false, usersRefusal: null, loginState: 'NONE', sales: [],
+    net: 'up', tokens: 0, life: 3600, delay: 6000, userReads: [], renewals: 0, renewalError: 0, refuseRefresh: false, usersRefusal: null, loginState: 'NONE', sales: [],
     users: {
       [A.id]: { id: A.id, email: A.email, name: 'A', tenant_id: 'shop-a', roles: ['SALES'], status: 'ACTIVE' },
       [B.id]: { id: B.id, email: B.email, name: 'B', tenant_id: 'shop-b', roles: ['OWNER'], status: 'ACTIVE' },
@@ -158,16 +191,22 @@ beforeEach(() => {
       'shop-b': { id: 'shop-b', name: 'Shop B', plan: 'PRO', status: 'ACTIVE' },
     },
   };
-  globalThis.fetch = (input, init) => Promise.resolve().then(() => serve(input, init));
+  globalThis.fetch = (input, init) => Promise.resolve().then(() => fromPage(input, init));
+  kept = new Map();
+  globalThis.caches = { delete: async (name) => { if (name === 'supabase-rest') kept.clear(); return true; } };
   for (const m of ['error', 'warn', 'info']) vi.spyOn(console, m).mockImplementation(() => {});
 });
 afterEach(async () => {
   await close();
   dom.cleanup();
+  delete globalThis.caches;
   await new Promise((resolve) => { const r = indexedDB.deleteDatabase('stockmate-offline'); r.onsuccess = resolve; r.onerror = resolve; r.onblocked = resolve; });
   globalThis.indexedDB = new (await import('fake-indexeddb')).IDBFactory();
   vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
+
+describe.each([['desktop', false], ['browser', true]])('%s', (_kind, inBrowser) => {
+beforeAll(() => { browser = inBrowser; });
 
 describe('opening again with no answer from the server', () => {
   for (const [net, what] of [['off', 'no internet'], ['down', 'server unreachable'], ['portal', 'router up, no internet'], ['slow', 'very slow answer']]) {
@@ -201,6 +240,82 @@ describe('opening again with no answer from the server', () => {
     await pump(61000);
     expect(cap.auth.session?.user?.id).toBe(A.id);
     expect(srv.sales.map((s) => [s.p_id, s.as, s.p_user_id])).toEqual([['SAL-2', A.id, A.id]]);
+  });
+
+  it('expired sign-in token on a dead line: open in seconds, not after the long wait', async () => {
+    await usedOnline();
+    expireToken();
+    srv.net = 'off';
+    await start(inBrowser ? 6000 : 10000);   // the desktop waits as long for the shop's own read
+    expect(isOpen()).toBe(true);
+    expect(cap.auth.loading).toBe(false);
+  });
+
+  it('expired token on a slow line: open in seconds, and the server\'s word replaces the copy', async () => {
+    await usedOnline();
+    expireToken();
+    srv.users[A.id].status = 'INACTIVE';
+    srv.net = 'late';
+    await start(5500);
+    expect(cap.auth.currentUser?.id).toBe(A.id);
+    expect(cap.auth.currentUser.profileMissing).toBeFalsy();
+    await pump(20000);
+    expect(isOpen()).toBe(false);
+    expect(cap.auth.currentUser?.profileMissing).toBe(true);
+  });
+
+  for (const status of [500, 429]) {
+    it(`the sign-in cannot be renewed (${status}): not signed out, said so, the copy stays, and it opens with the renewal`, async () => {
+      await usedOnline();
+      expireToken();
+      srv.renewalError = status;
+      await start(20000);
+      expect(cap.auth.currentUser).toBe(null);
+      expect(cap.auth.loading).toBe(false);
+      expect(cap.auth.sessionStalled).toBeTruthy();   // "Couldn't reach the server", not Login
+      for (const f of [...pagehide]) f({ type: 'pagehide' });
+      expect(localStorage.getItem(TOKEN)).not.toBe(null);
+      await close();
+      srv.net = 'off';
+      await start(20000);
+      expect(isOpen()).toBe(true);
+      srv.net = 'up'; srv.renewalError = 0;
+      await pump(65000);
+      expect(cap.auth.session?.user?.id).toBe(A.id);
+      expect(isOpen()).toBe(true);
+    });
+
+    it(`the same with the shop open (${status}): nothing is sent as nobody, nothing is removed, and it opens again`, async () => {
+      srv.life = 100;   // renewed from 90 seconds before the end
+      storeSession(A);
+      await start();
+      srv.renewalError = status;
+      const { putRecords, getRecords } = await import('../lib/offline/cache.js');
+      await putRecords('clients', [{ id: 'C1', name: 'Customer', tenant_id: 'shop-a' }]);
+      await bill('SAL-7');
+      await pump(65000);
+      expect(cap.auth.sessionStalled).toBeTruthy();
+      expect(srv.renewals).toBeLessThan(12);
+      expect((await getRecords('clients')).map((c) => c.id)).toEqual(['C1']);
+      srv.renewalError = 0; srv.life = 3600;
+      await pump(65000);
+      expect(isOpen()).toBe(true);
+      expect(cap.auth.sessionStalled).toBe(null);
+      expect(srv.sales.map((s) => [s.p_id, s.as])).toEqual([['SAL-7', A.id]]);
+    });
+  }
+
+  it('the sign-in was ended elsewhere, and the internet is back while the shop is still being read: the sign-in page, not the loading words', async () => {
+    await usedOnline();
+    expireToken();
+    srv.net = 'shopLate';
+    await start(5000);
+    expect(cap.auth.currentUser?.id).toBe(A.id);
+    srv.net = 'up'; srv.refuseRefresh = true;
+    await pump(60000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(cap.shop.isSyncComplete).toBe(true);
+    expect(cap.shop.loading).toBe(false);
   });
 
   it('a bill made offline survives another close and open', async () => {
@@ -526,5 +641,233 @@ describe('Sign out', () => {
     srv.net = 'off';
     await start(32000);
     expect(isOpen()).toBe(true);
+  });
+});
+});
+
+describe('a browser, which may be shared', () => {
+  beforeAll(() => { browser = true; });
+  const signOut = async () => {
+    let done = false;
+    cap.auth.logout({ force: true }).then(() => { done = true; });
+    for (let t = 0; t < 20000 && !done; t += 250) await pump(250);
+    expect(done).toBe(true);
+    await pump(500);
+  };
+  const lists = async () => (await import('../lib/offline/cache.js')).getRecords('clients');
+  const readAList = async () => (await import('../lib/offline/cache.js')).putRecords('clients', [{ id: 'C1', name: 'Customer', tenant_id: 'shop-a' }]);
+  beforeEach(() => { vi.spyOn(window.location, 'reload').mockImplementation(() => {}); });
+
+  it('a free shop: 7 days, not more', async () => {
+    srv.tenants['shop-a'].plan = 'FREE';
+    await usedOnline();
+    srv.net = 'off';
+    vi.setSystemTime(START + 6 * DAY);
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    expect(cap.auth.offlineLock).toBe(null);
+    await close();
+    vi.setSystemTime(START + 8 * DAY);
+    await start(45000);
+    expect(cap.auth.offlineLock).toMatchObject({ reason: 'expired', graceDays: 7 });
+  });
+
+  it('a tab left open without internet meets the limit too, and an answer ends it', async () => {
+    srv.tenants['shop-a'].plan = 'FREE';
+    storeSession(A);
+    await start();
+    srv.net = 'off';
+    vi.setSystemTime(START + 8 * DAY);
+    for (let i = 0; i < 6 && !cap.auth.offlineLock; i += 1) { await app.act(async () => { await vi.advanceTimersByTimeAsync(900000); }); await pump(5000); }
+    expect(cap.auth.offlineLock).toMatchObject({ reason: 'expired', graceDays: 7 });
+    await close();
+    srv.net = 'up';
+    await start(5000);
+    expect(cap.auth.offlineLock).toBe(null);
+    expect(isOpen()).toBe(true);
+  });
+
+  describe('a line that stays slow (every answer over 4 seconds)', () => {
+    for (const [what, apply, sees] of [
+      ['switched off', () => { srv.users[A.id].status = 'INACTIVE'; }, () => expect(isOpen()).toBe(false)],
+      ['switched off, own row not readable', () => { srv.users[A.id] = undefined; srv.loginState = 'OFF'; }, () => expect(isOpen()).toBe(false)],
+      ['other roles', () => { srv.users[A.id].roles = ['DRIVER']; }, () => expect(cap.auth.currentUser.roles).toEqual(['DRIVER'])],
+    ]) {
+      it(`${what}: the first answer counts, however late`, async () => {
+        await usedOnline();
+        apply();
+        srv.net = 'late';
+        await start(5000);
+        expect(isOpen()).toBe(true);   // meanwhile, from the saved copy
+        expect(cap.auth.currentUser.roles).toEqual(['SALES']);
+        await pump(12000);
+        sees();
+        expect(srv.userReads).toHaveLength(1);
+      });
+    }
+
+    it('answers that take 20 seconds count too, at the start and when asked again', async () => {
+      await usedOnline();
+      srv.net = 'off';
+      await start(8000);
+      expect(isOpen()).toBe(true);
+      srv.users[A.id].roles = ['DRIVER'];
+      srv.net = 'late'; srv.delay = 12000;
+      await pump(75000);
+      expect(cap.auth.currentUser.roles).toEqual(['DRIVER']);
+    });
+  });
+
+  it('a server that hangs is asked with growing pauses, not without one', async () => {
+    await usedOnline();
+    srv.net = 'hangs';
+    await start(6000);
+    expect(isOpen()).toBe(true);
+    for (let i = 0; i < 60; i += 1) await pump(20000);   // 20 minutes
+    const gaps = srv.userReads.slice(1).map((t, i) => t - srv.userReads[i]);
+    expect(srv.userReads.length).toBeGreaterThan(3);
+    expect(srv.userReads.length).toBeLessThan(12);
+    expect(Math.min(...gaps)).toBeGreaterThan(30000);
+    expect(gaps.at(-1)).toBeGreaterThan(200000);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('a slow line: open in seconds from the saved copy', async () => {
+    await usedOnline();
+    srv.net = 'slow';
+    await start(6000);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('sign out removes the saved answers and the lists', async () => {
+    storeSession(A);
+    await start();
+    await readAList();
+    expect(kept.size).toBeGreaterThan(0);
+    await signOut();
+    expect(kept.size).toBe(0);
+    expect(await lists()).toEqual([]);
+  });
+
+  it('sign out with a bill not sent: the bill and the lists stay, and the shop does not open', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    await start(45000);
+    await readAList();
+    await bill('SAL-9');
+    await signOut();
+    expect((await app.outbox.allOps()).map((o) => o.payload.p_id)).toEqual(['SAL-9']);
+    expect((await lists()).map((c) => c.id)).toEqual(['C1']);
+    await close();
+    await start(45000);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('a login switched off: the saved answers and the lists go too', async () => {
+    storeSession(A);
+    await start();
+    await readAList();
+    await close();
+    srv.users[A.id].status = 'INACTIVE';
+    await start(5000);
+    expect(isOpen()).toBe(false);
+    expect(await lists()).toEqual([]);
+  });
+
+  it('answers that come after the sign-out are removed too, now or at the next start', async () => {
+    storeSession(A);
+    await start();
+    await signOut();
+    await readAList();                       // a screen's read that ended after
+    kept.set('https://fake.supabase.co/rest/v1/clients', '[]');
+    await pump(36000);
+    expect(kept.size).toBe(0);
+    expect(await lists()).toEqual([]);
+
+    storeSession(A);
+    await close();
+    await start();
+    await signOut();
+    await readAList();
+    await close();                           // the page was closed before the second round
+    await start(2000);
+    expect(await lists()).toEqual([]);
+  });
+
+  it('the next person signs in at once: the second round leaves their lists alone', async () => {
+    storeSession(A);
+    await start();
+    await signOut();
+    const { supabase } = await import('../lib/supabase');
+    const s = session(B);
+    await app.act(async () => { await supabase.auth._saveSession(s); await supabase.auth._notifyAllSubscribers('SIGNED_IN', s); });
+    await pump(3000);
+    await (await import('../lib/offline/cache.js')).putRecords('clients', [{ id: 'C2', name: 'Theirs', tenant_id: 'shop-b' }]);
+    await pump(40000);
+    expect(isOpen()).toBe(true);
+    expect((await lists()).map((c) => c.id)).toEqual(['C2']);
+  });
+
+  const secondTab = () => {
+    const heard = new Set();
+    const add = window.addEventListener;
+    window.addEventListener = (t, f, ...o) => { if (t === 'storage') heard.add(f); return add.call(window, t, f, ...o); };
+    return async () => { await app.act(async () => { for (const f of heard) f({ key: TOKEN, newValue: null }); }); };
+  };
+
+  it('another tab only lost the sign-in for a moment (a 500): this tab stays open, the lists stay', async () => {
+    const tell = secondTab();
+    storeSession(A);
+    await start();
+    await readAList();
+    const was = localStorage.getItem(TOKEN);
+    localStorage.removeItem(TOKEN);
+    await tell();
+    await pump(1000);
+    localStorage.setItem(TOKEN, was);   // the other tab put it back
+    await pump(5000);
+    expect(isOpen()).toBe(true);
+    expect((await lists()).map((c) => c.id)).toEqual(['C1']);
+  });
+
+  it('the stored sign-in is gone and nobody says why: this tab closes, and removes nothing', async () => {
+    const tell = secondTab();
+    storeSession(A);
+    await start();
+    await readAList();
+    localStorage.removeItem(TOKEN);
+    await tell();
+    await pump(5000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect((await lists()).map((c) => c.id)).toEqual(['C1']);
+  });
+
+  it('signed out in another tab without internet: this tab closes the shop as well', async () => {
+    const heard = new Set();
+    const add = window.addEventListener;
+    window.addEventListener = (t, f, ...o) => { if (t === 'storage') heard.add(f); return add.call(window, t, f, ...o); };
+    storeSession(A);
+    await start();
+    expect(isOpen()).toBe(true);
+    // As that tab does it: the saved copy is forgotten first.
+    await (await import('../lib/offlineOpen.js')).forgetSavedSignIn(A.id);
+    localStorage.removeItem(TOKEN);
+    await app.act(async () => { for (const f of heard) f({ key: TOKEN, newValue: null }); });
+    await pump(1000);
+    expect(cap.auth.currentUser).toBe(null);
+    await close();
+    srv.net = 'off';
+    await start(45000);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('a page not kept on this device is not reloaded without internet', async () => {
+    await usedOnline();
+    navigator.serviceWorker = undefined;
+    srv.net = 'off';
+    await start(45000);
+    await signOut();
+    expect(window.location.reload).not.toHaveBeenCalled();
+    expect(cap.auth.currentUser).toBe(null);
   });
 });
