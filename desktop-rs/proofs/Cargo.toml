@@ -1,0 +1,8 @@
+# Stage 0 proofs (rust-desktop-plan section 7, stage 0). Throwaway programs that answer
+# one question each. Own workspace on purpose: nothing here is built by CI or shipped.
+[workspace]
+resolver = "2"
+members = ["typst-invoice", "sqlite-speed"]
+
+[profile.release]
+debug = false
