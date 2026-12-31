@@ -100,3 +100,4 @@
 20270221_route_reconcile_cancelled_and_item: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
 20270246_orders_create_order: 20270246: orders or price_lists is missing; nothing changed
 20270247_off_login_own_row: 20270247: users.tenant_select is not the policy expected ((,,,))
+20270313_confirm_upi_sale_amount: 20270313 needs 20270237 (client_lock_order) first: confirm_upi_sale is not the body it leaves. Nothing was applied.

@@ -1,4 +1,5 @@
--- Undo of 20270313: the one-parameter function of 20270226 again, word for word.
+-- Undo of 20270313: the one-parameter function of 20270226 with the locks of
+-- 20270237 again, word for word.
 -- A phone that sends p_amount is then told the function is not there; what it
 -- confirmed waits in its sync list. Take the phone build back first.
 BEGIN;
@@ -19,9 +20,15 @@ BEGIN
     RAISE EXCEPTION 'Which bill? No bill id was sent.' USING ERRCODE = '22023';
   END IF;
 
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_id, CASE WHEN v_admin THEN NULL ELSE v_tenant END) THEN NULL; END IF;
   SELECT * INTO v_sale FROM public.sales
    WHERE id = p_id AND (v_admin OR tenant_id = v_tenant)
    FOR UPDATE;
+  -- 20270237: the client the locked row names (held already: no wait). An
+  -- IF, not PERFORM: FOUND still says whether the bill was found.
+  IF NOT public._lock_sale_client(p_id, CASE WHEN v_admin THEN NULL ELSE v_tenant END) THEN NULL; END IF;
   IF NOT FOUND THEN
     -- Another shop's bill reads the same as no bill.
     RAISE EXCEPTION 'Bill % not found.', p_id USING ERRCODE = 'P0002';

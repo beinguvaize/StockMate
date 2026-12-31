@@ -365,6 +365,26 @@ void main() {
       expect(net.updates, isEmpty);
     });
 
+    test('the server is asked once a session whether this login may confirm; no answer is asked again', () async {
+      expect(await svc.canConfirmUpiAmount('U1'), isFalse); // offline: not known
+      net.goOnline();
+      net.askedConfirm = 0;
+      for (var i = 0; i < 3; i++) {
+        expect(await svc.canConfirmUpiAmount('U1'), isFalse); // a server without it
+      }
+      expect(net.askedConfirm, 1);
+      net
+        ..confirmsUpi = true
+        ..mayConfirm = false;
+      expect(await svc.canConfirmUpiAmount('U2'), isFalse); // it has it, not for this login
+      net.mayConfirm = true;
+      expect(await svc.canConfirmUpiAmount('U2'), isFalse);
+      expect(net.askedConfirm, 2);
+      expect(await svc.canConfirmUpiAmount('U3'), isTrue); // another login on this phone
+      expect(await svc.canConfirmUpiAmount('U3'), isTrue);
+      expect(net.askedConfirm, 3);
+    });
+
     test('UPI confirmed offline: queued, sent after the sale, once', () async {
       await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
       net.goOnline();

@@ -132,9 +132,72 @@ BEGIN
   PERFORM public.confirm_upi_sale(b, 40); PERFORM public.void_sale(b, 'x', o.u); was := pg_temp.state(b);
   PERFORM pg_temp.is('7 resend after a void', (public.confirm_upi_sale(b, 40) ->> 'changed') || (pg_temp.state(b) = was)::text, 'falsetrue');
 
-  -- 8 one function, and the mark is off
+  -- 9 the office took it first with "Record payment" (a receipt that names the bill): counted once
+  SELECT * INTO o FROM pg_temp.shop(0);
+  b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', false, NULL);
+  PERFORM public.settle_sale_payment(b, 114.75, o.t, 'UPI', '2026-12-11', 'o1'); was := pg_temp.state(b);
+  PERFORM public.confirm_upi_sale(b, 114.75);
+  PERFORM pg_temp.is('9 settled in full by the office', pg_temp.state(b), was);
+  PERFORM pg_temp.is('9 money taken in all', (SELECT sum(amount)::numeric(9, 2)::text FROM public.account_transactions WHERE tenant_id = o.t), '114.75');
+  -- ... part of it: 50 there, 40 here is 90, and the whole bill adds only what is left
+  FOR s IN SELECT * FROM (VALUES (0, 40, 'PARTIAL 90.00 receipts 50.00 | cash 2026-12-10 UPI 40.00 | owes 24.75 | invoice PARTIAL 90.00 | books 1000:90.00 1100:24.75'),
+                                 (0, NULL, 'PAID 114.75 receipts 50.00 | cash 2026-12-10 UPI 64.75 | owes 0.00 | invoice PAID 114.75 | books 1000:114.75 1100:0.00'),
+      -- a general advance of 30 still gives way, the named 50 does not
+                                 (30, NULL, 'PAID 114.75 receipts 50.00 | cash 2026-12-10 UPI 64.75 | owes -30.00 | invoice PAID 114.75 | books 1000:144.75 1100:-30.00')) v(adv, amount, want) LOOP
+    SELECT * INTO o FROM pg_temp.shop(s.adv);
+    b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', false, NULL);
+    PERFORM public.settle_sale_payment(b, 50, o.t, 'CASH', '2026-12-11', 'o1');
+    PERFORM public.confirm_upi_sale(b, s.amount);
+    PERFORM pg_temp.is(format('9 advance %s, office 50, then %s', s.adv, COALESCE(s.amount::text, 'all')), pg_temp.state(b), s.want);
+  END LOOP;
+  -- ... and a bill ticked on Collect payment
+  SELECT * INTO o FROM pg_temp.shop(0);
+  b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', false, NULL);
+  PERFORM public.settle_client_payment(p_id => o.k || 'P', p_tenant_id => o.t, p_client_id => o.k || 'CL', p_amount => 114.75, p_date => '2026-12-11', p_method => 'CASH', p_bills => ARRAY[b]);
+  was := pg_temp.state(b); PERFORM public.confirm_upi_sale(b);
+  PERFORM pg_temp.is('9 ticked on Collect payment', pg_temp.state(b), was);
+
+  -- 10 who may: the rule the apps draw by, and the question without a bill answers for the login
+  FOR s IN SELECT * FROM (VALUES ('OWNER', NULL::jsonb, true), ('STAFF', NULL, true), ('SALES', NULL, true), ('DRIVER', NULL, true), ('INVENTORY', NULL, false),
+      ('CUSTOM', '{"sales": {"view": true, "edit": true}}', true), ('CUSTOM', '{"sales": {"view": true, "edit": false}}', false)) v(role, perms, may) LOOP
+    SELECT * INTO o FROM pg_temp.shop(0);
+    o.u := gen_random_uuid();
+    INSERT INTO public.users (id, name, tenant_id, roles, permissions) VALUES (o.u::text, s.role, o.t, ARRAY[s.role], COALESCE(s.perms, '{}'));
+    PERFORM pg_temp.as_user(o.u);
+    b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', true, NULL);
+    PERFORM pg_temp.refused('10 the question, ' || s.role, 'SELECT public.confirm_upi_sale('''', 1)', CASE WHEN s.may THEN '22023' ELSE '42501' END);
+    PERFORM pg_temp.refused('10 the confirm, ' || s.role, format('SELECT public.confirm_upi_sale(%L, 40)', b), CASE WHEN s.may THEN 'nothing' ELSE '42501' END);
+  END LOOP;
+
+  -- 11 taken by the office, reversed, then 40 by UPI: 40
+  SELECT * INTO o FROM pg_temp.shop(0);
+  b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', true, NULL);
+  PERFORM public.settle_sale_payment(b, 50, o.t, 'CASH', '2026-12-11', 'o1');
+  PERFORM public.reverse_sale_collection(b, NULL, 50, 'wrong bill', 'r1');
+  PERFORM public.confirm_upi_sale(b, 40);
+  PERFORM pg_temp.is('11 after a reversal', split_part(pg_temp.state(b), ' | cash', 1) || ' ' || (SELECT sum(CASE direction WHEN 'OUT' THEN -amount ELSE amount END)::numeric(9, 2) FROM public.account_transactions WHERE ref_id = b), 'PARTIAL 40.00 receipts 0.00 40.00');
+
+  -- 12 done, but its cash row is not there: sent again, the row is posted, once, and nothing else moves
+  FOR s IN SELECT * FROM (VALUES (true, 0, 40), (true, 50, 40), (false, 0, NULL), (false, 100, 40)) v(walkin, other, amount) LOOP
+    SELECT * INTO o FROM pg_temp.shop(CASE WHEN s.walkin THEN 0 ELSE s.other END);
+    b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', s.walkin, NULL);
+    IF s.walkin AND s.other > 0 THEN PERFORM public.settle_sale_payment(b, s.other, o.t, 'CASH', '2026-12-11', 'o1'); END IF;
+    PERFORM public.confirm_upi_sale(b, s.amount); was := pg_temp.state(b);
+    DELETE FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = b AND note IS DISTINCT FROM 'Collection on sale';
+    PERFORM pg_temp.is('12 it is gone', (pg_temp.state(b) = was)::text, 'false');
+    PERFORM pg_temp.is('12 healed, then nothing', (public.confirm_upi_sale(b, s.amount) ->> 'changed') || (pg_temp.state(b) = was)::text || (public.confirm_upi_sale(b, s.amount) ->> 'changed') || (pg_temp.state(b) = was)::text, 'truetruefalsetrue');
+  END LOOP;
+
+  -- 13 the office changed the bill to CASH: the answer says what to do
+  SELECT * INTO o FROM pg_temp.shop(0);
+  b := pg_temp.bill(o.t, o.u, o.k, o.k || 'S', true, NULL);
+  UPDATE public.sales SET "paymentMethod" = 'CASH' WHERE id = b;
+  BEGIN PERFORM public.confirm_upi_sale(b, 40); was := 'nothing'; EXCEPTION WHEN OTHERS THEN was := SQLERRM; END;
+  PERFORM pg_temp.is('13 changed to CASH', (was LIKE 'This bill was changed to CASH%use Record payment%')::text, 'true');
+
+  -- 8 one function, and the marks are off
   PERFORM pg_temp.is('8 one function', (SELECT string_agg(p.oid::regprocedure::text || ' ' || p.prosecdef || ' ' || has_function_privilege('anon', p.oid, 'EXECUTE')
     || ' ' || has_function_privilege('authenticated', p.oid, 'EXECUTE'), ';') FROM pg_proc p WHERE p.proname = 'confirm_upi_sale'), 'confirm_upi_sale(text,numeric) true false true');
-  PERFORM pg_temp.is('8 mark off', COALESCE(current_setting('app.sale_edit', true), ''), '');
-  RAISE EXCEPTION 'ALL OK 8 parts, % amounts', n;
+  PERFORM pg_temp.is('8 marks off', COALESCE(current_setting('app.sale_edit', true), '') || COALESCE(current_setting('app.fifo_replay', true), ''), '');
+  RAISE EXCEPTION 'ALL OK 13 parts, % amounts', n;
 END $t$;

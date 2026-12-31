@@ -36,6 +36,12 @@ class FakeSyncTransport implements SyncTransport {
   /// The server has confirm_upi_sale(p_id, p_amount) (20270313).
   bool confirmsUpi = false;
 
+  /// ... and this login may use it (caller_may 'sales', 'edit').
+  bool mayConfirm = true;
+
+  /// How many times the phone asked for it.
+  int askedConfirm = 0;
+
   /// Column writes applied to sales rows: id -> fields.
   final saleFields = <String, Map<String, dynamic>>{};
 
@@ -102,7 +108,8 @@ class FakeSyncTransport implements SyncTransport {
     final id = (params['p_id'] ?? params['p_product_id'] ?? '').toString();
     if (name == 'confirm_upi_sale' && id.isEmpty) {
       // the phone asking whether it is there
-      throw PostgrestException(message: '-', code: confirmsUpi ? '22023' : 'PGRST202');
+      askedConfirm++;
+      throw PostgrestException(message: '-', code: !confirmsUpi ? 'PGRST202' : mayConfirm ? '22023' : '42501');
     }
     calls.add('$name:$id');
     if (name == 'confirm_upi_sale') {

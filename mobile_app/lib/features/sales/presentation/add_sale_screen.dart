@@ -193,6 +193,19 @@ double upiAmount(double bill, double? typed) {
   return t < paisa(bill) ? t : bill;
 }
 
+/// The server's reason for a refusal in words a cashier can read. Its own
+/// sentences are shown as they are; the database's are not.
+String plainRefusal(String? lastError, {String? rpcName}) {
+  final reason = describeRefusal(lastError, rpcName: rpcName).reason;
+  final r = reason.toLowerCase();
+  if (r.contains('duplicate key')) return 'The server already has an entry with this number.';
+  if (r.contains('row-level security') || r.contains('permission denied')) {
+    return 'This login is not allowed to do this.';
+  }
+  final technical = RegExp(r'^no \w+ row |violates|constraint|schema cache|does not exist|invalid input|null value|syntax error|\bcode: |exception');
+  return technical.hasMatch(r) ? 'The server did not accept it.' : reason;
+}
+
 class AddSaleScreen extends ConsumerStatefulWidget {
   /// When set, stock is sourced from this vehicle's inventory location (Van Sale).
   /// When null, stock is sourced from warehouse (POS Sale).
@@ -469,7 +482,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       debugPrint('[SALE] follow-up "$what" refused: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Sale saved, but could not $what: ${describeRefusal(e.toString()).reason}'),
+          content: Text('Sale saved, but could not $what: ${plainRefusal(e.toString())}'),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
@@ -504,7 +517,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       context: context,
       title: 'Payment not recorded yet',
       message: 'The bill is saved, but ${Money.inrExact(amount)} received by UPI '
-          'could not be recorded: ${describeRefusal(job.lastError, rpcName: job.rpcName).reason}'
+          'could not be recorded: ${plainRefusal(job.lastError, rpcName: job.rpcName)}'
           '\n\nThe bill still shows as not paid. Open the sync list and tap Retry.',
       actions: (ctx) => [BlButton('OK', onTap: () => Navigator.pop(ctx))],
     );
@@ -547,7 +560,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       state: c.status,
       reason: refused == null
           ? ''
-          : describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+          : plainRefusal(refused.lastError, rpcName: refused.rpcName),
       amountKept: amountKept,
     );
   }
@@ -561,7 +574,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       {required bool amountInBook}) async {
     final notSent = (
       state: JobStatus.discarded,
-      reason: describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+      reason: plainRefusal(refused.lastError, rpcName: refused.rpcName),
       amountKept: false,
     );
     if (!await sync.transport.isOnline()) return notSent;
@@ -609,8 +622,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // not known, so that is not said.
       JobStatus.discarded => (
           'Payment not received',
-          '${r.reason.isEmpty ? '' : '${r.reason}\n\n'}Not sent. Check Sales when '
-              'you are online: if this bill is there, cancel it.'
+          '${r.reason.isEmpty ? '' : '${r.reason}\n\n'}We could not confirm this bill. '
+              'Check Sales when you are online: if it is there, cancel it.'
         ),
       _ => (
           'Bill not cancelled yet',
@@ -783,7 +796,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // Money goes in the cash book when it has arrived: where the server can
       // book it at "Payment received" (20270313), the bill goes without it.
       // Elsewhere an amount typed goes with the bill, as before.
-      var upiWaits = paymentMethod == 'UPI' && upiPays > 0 && await sync.canConfirmUpiAmount();
+      var upiWaits = paymentMethod == 'UPI' && upiPays > 0 && await sync.canConfirmUpiAmount(userId);
 
       final rpcParams = <String, dynamic>{
         'p_id':              saleId,

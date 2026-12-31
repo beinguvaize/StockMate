@@ -112,7 +112,8 @@ class ScriptedServer extends FakeSyncTransport {
   }
 }
 
-const notSent = 'Not sent. Check Sales when you are online: if this bill is there, cancel it.';
+const notSent = 'We could not confirm this bill. Check Sales when you are online: if it is there, cancel it.';
+const taken = 'The server already has an entry with this number.';
 
 /// Saves the sale, and the answer is lost the first time.
 class LostOnce extends FakeSyncTransport {
@@ -507,8 +508,8 @@ void main() {
       await beat(t, 20);
       net.commit();
       expect(find.text('Bill cancelled'), findsNothing);
-      expect(find.textContaining(notSent), findsOneWidget);
-      expect(find.textContaining('orders_pkey'), findsOneWidget, reason: 'the refusal keeps its reason');
+      expect(find.text('$taken\n\n$notSent'), findsOneWidget);
+      expect(find.textContaining('orders_pkey'), findsNothing, reason: 'the reason is in plain words');
       expect(find.text('Sale recorded!'), findsNothing);
       // Asked once, and the sale is not sent again.
       final sent = net.calls.length;
@@ -528,7 +529,7 @@ void main() {
       await t.tap(find.text('Mark failed'));
       await beat(t, 20);
       expect(find.text('Bill cancelled'), findsNothing);
-      expect(find.textContaining(notSent), findsOneWidget);
+      expect(find.text('$taken\n\n$notSent'), findsOneWidget);
       net.goOnline();
       await svc.sync(force: true);
       expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'process_sale']);
@@ -597,6 +598,18 @@ void main() {
     expect(sent(net), ['process_sale', 'process_sale', 'void_sale']);
     expect(find.text('Bill cancelled'), findsOneWidget);
     expect(await owed(db), isEmpty);
+    await close();
+  });
+
+  testWidgets('newer server, a login that may not confirm: the money goes with the sale, as before', (t) async {
+    final (_, net, _, close) = await ring(t, online: true, typed: '40', net: newer()..mayConfirm = false);
+    await pickUpi(t);
+    await slide(t);
+    expect(net.recorded.values.single['p_paid_amount'], 40);
+    await t.tap(find.text('Payment received'));
+    await beat(t, 20);
+    expect(net.confirmed, isEmpty);
+    expect(sent(net), ['process_sale', 'update']);
     await close();
   });
 

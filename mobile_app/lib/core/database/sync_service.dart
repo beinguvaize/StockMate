@@ -322,20 +322,22 @@ class SyncService {
     return id;
   }
 
-  bool _confirmsUpiAmount = false;
+  final _confirmsUpiAmount = <String, bool>{};
 
-  /// Whether the server's confirm_upi_sale takes an amount (20270313). Asked
-  /// with no bill id, which it refuses in its own words; a server without it
-  /// does not find the function. A yes is kept while the app is open; no
-  /// answer is a no.
-  Future<bool> canConfirmUpiAmount() async {
-    if (_confirmsUpiAmount) return true;
+  /// Whether [login] may confirm an amount with confirm_upi_sale (20270313).
+  /// Asked with no bill id: whoever may is told the id is missing, who may not
+  /// is refused, and a server without it does not find the function. The answer
+  /// is kept for that login while the app is open. No answer is a no for now.
+  Future<bool> canConfirmUpiAmount(String login) async {
+    final known = _confirmsUpiAmount[login];
+    if (known != null) return known;
     try {
       await transport.rpc('confirm_upi_sale', {'p_id': '', 'p_amount': 1});
     } on PostgrestException catch (e) {
-      _confirmsUpiAmount = e.code == '22023';
+      const answers = {'22023': true, '42501': false, 'PGRST202': false};
+      if (answers[e.code] case final bool may) return _confirmsUpiAmount[login] = may;
     } catch (_) {/* offline: as before */}
-    return _confirmsUpiAmount;
+    return false;
   }
 
   // ── Sales and send_bills_mode ───────────────────────────────────────────────
