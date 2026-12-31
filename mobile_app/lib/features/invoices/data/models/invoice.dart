@@ -90,6 +90,10 @@ class Invoice {
     this.fulfillmentStatus,
   });
 
+  /// Its bill was voided: nothing is owed on it and no payment is taken.
+  bool get isVoided =>
+      (status ?? '').toUpperCase() == 'CANCELLED' || paymentStatus == 'VOIDED';
+
   /// Amount still owed — matches web's outstandingOf(inv)
   double get outstanding => (grandTotal - paidAmount).clamp(0, double.infinity);
 
@@ -139,7 +143,7 @@ class Invoice {
       discount:      s.discount ?? 0.0,
       gstAfterDiscount: s.gstAfterDiscount,
       amountReceived: s.amountReceived,
-      paymentStatus: s.paymentStatus?.toUpperCase() ?? 'UNPAID',
+      paymentStatus: s.isVoided ? 'VOIDED' : s.paymentStatus?.toUpperCase() ?? 'UNPAID',
       taxableAmount: taxable,
       igstAmount:    taxAmt > 0 ? taxAmt : null,
       paymentMethod: s.paymentMethod,

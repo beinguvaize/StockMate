@@ -24,6 +24,7 @@ import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/dashboard/presentation/widgets/dash_canvas.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/refunds/data/refund_rules.dart'
     show kReturnBeforeDispatchText;
@@ -366,6 +367,18 @@ void main() {
       expect(find.text('Record payment'), findsOneWidget);
       expect(find.byType(InvoiceDetailScreen), findsOneWidget);
       await ids.close();
+    });
+
+    testUi('a voided bill, payment status PENDING: marked Voided, no payment offered', (tester) async {
+      final voided = Invoice.fromSale(Sale.fromJson(const {
+        'id': 'SAL-4268', 'paymentMethod': 'UPI', 'paymentStatus': 'PENDING', 'totalAmount': 3750, 'paidAmount': 0,
+        'voided_at': '2026-12-20T10:00:00Z',
+        'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+      }));
+      await pump(tester, InvoiceDetailScreen(invoice: voided), base(owner));
+      expect(find.text('Voided'), findsWidgets);
+      expect(find.text('Record payment'), findsNothing);
+      expect(find.text('Pending'), findsNothing);
     });
 
     testUi('a bill that is not waiting looks exactly as before', (tester) async {

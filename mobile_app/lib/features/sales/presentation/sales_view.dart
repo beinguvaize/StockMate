@@ -35,7 +35,7 @@ double saleDue(Sale s) {
 /// Owes money and is a real bill: the rule the Collect strip always used.
 bool saleOwes(Sale s) {
   final st = (s.paymentStatus ?? '').toUpperCase();
-  return st != 'PAID' && st != 'VOIDED' && st != 'FAILED' && saleDue(s) > 0;
+  return !s.isVoided && st != 'PAID' && st != 'FAILED' && saleDue(s) > 0;
 }
 
 typedef SalesTotals = ({double total, int bills, double due, int creditBills});

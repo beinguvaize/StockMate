@@ -40,10 +40,15 @@ export const addUp = (...rupees) => rupees.reduce((t, v) => t + paise(v), 0) / 1
 /**
  * A voided bill. void_sale leaves the row (deleted_at empty) with its
  * statuses VOIDED, so a read that filters only deleted_at still returns it.
+ * voided_at decides too: a late write can put paymentStatus back to PENDING.
  */
 export function isVoidedBill(s = {}) {
-  return String(s.paymentStatus || '').toUpperCase() === 'VOIDED';
+  return Boolean(s.voided_at)
+    || [s.paymentStatus, s.status].some((v) => String(v || '').toUpperCase() === 'VOIDED');
 }
+
+/** The same as a filter for the server. */
+export const VOIDED_BILL_FILTER = 'voided_at.not.is.null,status.eq.VOIDED,paymentStatus.eq.VOIDED';
 
 /** True when the sale was written to on a later day than it was made. */
 export function settledLater(s = {}) {

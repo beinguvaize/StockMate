@@ -118,12 +118,12 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
 
   static bool _isFailed(Sale s) {
     final st = (s.paymentStatus ?? '').toUpperCase();
-    return st == 'VOIDED' || st == 'FAILED' || s.syncState == 'refused';
+    return s.isVoided || st == 'FAILED' || s.syncState == 'refused';
   }
 
   static bool _isCredit(Sale s) {
     final st = (s.paymentStatus ?? '').toUpperCase();
-    return st == 'PENDING' || st == 'UNPAID' || st == 'PARTIAL';
+    return !s.isVoided && (st == 'PENDING' || st == 'UNPAID' || st == 'PARTIAL');
   }
 
   @override
@@ -510,7 +510,7 @@ class _SaleRow extends ConsumerWidget {
 
   Widget _row(BuildContext context) {
     final st = (sale.paymentStatus ?? '').toUpperCase();
-    final voided = st == 'VOIDED' || st == 'FAILED';
+    final voided = sale.isVoided || st == 'FAILED';
     final meta = [
       shortSaleId(sale.id),
       timeLabel(sale.createdAt),
@@ -565,7 +565,7 @@ class _SaleRow extends ConsumerWidget {
                   else if (voided)
                     Padding(
                       padding: const EdgeInsets.only(top: 5),
-                      child: Text(st == 'VOIDED' ? 'Voided' : 'Failed',
+                      child: Text(sale.isVoided ? 'Voided' : 'Failed',
                           style: Bl.inter(12, w: FontWeight.w600, c: Bl.red)),
                     )
                   else if (owes)

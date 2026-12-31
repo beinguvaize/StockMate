@@ -12,7 +12,7 @@ import { shareToWhatsApp } from '../../lib/gstEngine';
 import { formatCurrency, formatDate, todayISOInAppTZ } from '../../lib/utils';
 import { documentRules } from '../../lib/gstDocument';
 import { resolveInvoiceTemplate, INVOICE_MODELS, isInvoiceModel } from '../../lib/printSettings';
-import { resolveInvoiceStatus, invoiceOutstanding, dueWords, paymentCheck } from '../../lib/invoiceList';
+import { resolveInvoiceStatus, invoiceOutstanding, isCancelledInvoice, dueWords, paymentCheck } from '../../lib/invoiceList';
 import { paymentsSummary, buildTimeline, creditTermsDays, collectedShare, whenWords } from '../../lib/invoiceDetail';
 import { E_INVOICING_LIVE, E_INVOICING_NOT_YET } from '../../lib/eInvoice';
 import { Button } from '../../components/ui/button';
@@ -129,7 +129,7 @@ const InvoiceDetail = ({ sales }) => {
   // no number, so nothing that prints, sends or changes it runs until the
   // sync: payment, print, share, reminder, e-Way, IRN, delivery, credit note.
   const waiting = isWaitingInvoice(inv);
-  const unpaid = status !== 'PAID';
+  const unpaid = status !== 'PAID' && status !== 'CANCELLED';
   const out = invoiceOutstanding(inv);
   const total = Number(inv.grand_total) || 0;
   const items = Array.isArray(inv.items) ? inv.items : [];
@@ -144,7 +144,7 @@ const InvoiceDetail = ({ sales }) => {
 
   // The client's total across all their bills, when it differs from this one.
   const clientTotal = Number(client?.outstanding_balance) || 0;
-  const clientBills = (invoices || []).filter((i) => i.client_id === inv.client_id && !i.deleted_at && (i.payment_status || '').toUpperCase() !== 'PAID').length;
+  const clientBills = (invoices || []).filter((i) => i.client_id === inv.client_id && !i.deleted_at && !isCancelledInvoice(i) && (i.payment_status || '').toUpperCase() !== 'PAID').length;
   const showAccount = inv.client_id && clientTotal > 0 && Math.abs(clientTotal - out) >= 0.5;
 
   const quickAmount = quick === 'full' ? String(out) : other;
@@ -218,7 +218,7 @@ const InvoiceDetail = ({ sales }) => {
           sub={pays.count ? `${pays.count} payment${pays.count === 1 ? '' : 's'}${pays.last?.when ? `, last ${whenWords(String(pays.last.date || pays.last.when).slice(0, 10))}` : ''}`
             : Number(inv.paid_amount) > 0 ? 'recorded on the invoice' : 'nothing paid yet'} />
         <Kpi label="Balance due" value={formatCurrency(out)} tone={unpaid ? 'text-amber-text' : 'text-ink'} hi={unpaid}
-          sub={unpaid ? (inv.due_date ? `Due ${formatDate(inv.due_date)} · ${dueWords(inv.due_date, today)}` : 'No due date') : 'Paid in full'} />
+          sub={unpaid ? (inv.due_date ? `Due ${formatDate(inv.due_date)} · ${dueWords(inv.due_date, today)}` : 'No due date') : status === 'CANCELLED' ? 'Cancelled' : 'Paid in full'} />
         <Kpi label="Collected" value={`${Math.round(share)}%`}>
           <div className="mt-2.5 h-1.5 overflow-hidden rounded-pill bg-well" aria-hidden="true">
             <i className="block h-full rounded-pill bg-good" style={{ width: `${share}%` }} />

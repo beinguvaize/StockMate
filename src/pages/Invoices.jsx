@@ -155,7 +155,7 @@ const Invoices = () => {
     const client = clientOf(inv);
     const status = resolveInvoiceStatus(inv);
     const out    = invoiceOutstanding(inv);
-    const unpaid = status !== 'PAID';
+    const unpaid = status !== 'PAID' && status !== 'CANCELLED';
     // Saved on this device, not on the server yet (lib/waitingInvoice): no
     // number, and only Duplicate, until the sync.
     const waiting = isWaitingInvoice(inv);
