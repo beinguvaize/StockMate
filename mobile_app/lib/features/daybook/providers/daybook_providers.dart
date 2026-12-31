@@ -58,7 +58,7 @@ class MoneyStillOwed implements Exception {
 }
 
 /// What a close is made from: the day as the server has it, and the line on
-/// bills it refused.
+/// entries it refused.
 typedef DayToClose = ({DayBookLedger ledger, String? refused});
 
 /// A close refused because the opening is not the one its figures were made from.
@@ -137,7 +137,7 @@ class DaybookMutations extends AsyncNotifier<void> {
     final ledger = await ref.read(dayLedgerProvider(date).future);
     if (ledger.fromCache || ledger.dayUnknown) throw StateError('$date was not read in full');
     _sameOpening(await _openRow(ctx.tenantId, date), ledger);
-    return (ledger: ledger, refused: await _repo.refusedBills(ctx.tenantId, date));
+    return (ledger: ledger, refused: await _repo.refusedEntries(ctx.tenantId, date));
   }
 
   void _sameOpening(DayBookRecord? row, DayBookLedger ledger) {

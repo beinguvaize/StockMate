@@ -3,6 +3,7 @@
 // Made-up figures.
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,7 +12,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
-import 'package:mobile_app/core/database/database.dart' show AppDatabase;
+import 'package:mobile_app/core/database/database.dart' show AppDatabase, SyncMutationsCompanion;
 import 'package:mobile_app/core/database/mirror_tables.dart' show dayBookFromServer;
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -389,6 +390,61 @@ void main() {
     expect(find.textContaining('its cash may be in the drawer'), findsOneWidget);
     await press(t, lock);
     expect(server.saved.single, containsPair('closing_balance', 1000));
+  });
+
+  group('refused by the server, the dialog names it', () {
+    Map<String, dynamic> collection(String id, num amount, {String? date, String shop = 'T1'}) =>
+        {'p_id': id, 'p_tenant_id': shop, 'p_client_id': 'C1', 'p_amount': amount, 'p_method': 'CASH', 'p_date': date ?? _day};
+    final purchase = {'p_id': 'PUR-1', 'p_tenant_id': 'T1', 'p_total_amount': 400, 'p_payment_type': 'CASH', 'p_date': _day};
+    final supplier = {'p_id': 'SP-1', 'p_tenant_id': 'T1', 'p_amount': 150, 'p_date': _day};
+    final expense = {'id': 'EXP-1', 'tenant_id': 'T1', 'amount': 90, 'date': _day};
+
+    Future<void> refused(String kind, Map<String, dynamic> payload) => db.into(db.syncMutations).insert(
+        SyncMutationsCompanion.insert(
+            targetTable: kind == 'expenses' ? kind : 'rpc:$kind',
+            action: kind == 'expenses' ? 'upsert' : 'rpc',
+            rpcName: kind == 'expenses' ? const Value.absent() : Value(kind),
+            payload: jsonEncode(payload),
+            status: const Value(JobStatus.failed)));
+
+    final one = <(String, Map<String, dynamic>, String)>[
+      ('settle_client_payment', collection('CP-1', 250), '1 collection of ₹250. It is not in these figures, but its cash may be in the drawer.'),
+      ('process_purchase', purchase, '1 purchase of ₹400. It is not in these figures, but its cash may have left the drawer.'),
+      ('settle_purchase_payment', supplier, '1 supplier payment of ₹150. It is not in these figures, but its cash may have left the drawer.'),
+      ('expenses', expense, '1 expense of ₹90. It is not in these figures, but its cash may have left the drawer.'),
+    ];
+    for (final (kind, payload, words) in one) {
+      check(kind, (t) async {
+        await refused(kind, payload);
+        await open(t, []);
+        await slide(t);
+        expect(find.text('The server refused $words'), findsOneWidget);
+        await press(t, lock);
+        expect(server.saved.single, containsPair('closing_balance', 1000));
+      });
+    }
+
+    check('several kinds: each with its count and total', (t) async {
+      await refused('expenses', expense);
+      await refused('settle_client_payment', collection('CP-1', 250));
+      await refused('settle_client_payment', collection('CP-2', 100));
+      await refused('process_sale', bill('SAL-1', 500, 300));
+      await open(t, []);
+      await slide(t);
+      expect(
+          find.text('The server refused 1 bill of ₹500, 2 collections of ₹350 in all and 1 expense of ₹90. '
+              'They are not in these figures, but their cash may have moved.'),
+          findsOneWidget);
+    });
+
+    check('of another day or another shop: not named', (t) async {
+      await refused('settle_client_payment', collection('CP-1', 250, date: '2020-01-01'));
+      await refused('settle_client_payment', collection('CP-2', 250, shop: 'T2'));
+      await open(t, []);
+      await slide(t);
+      expect(lock, findsOneWidget);
+      expect(find.textContaining('refused'), findsNothing);
+    });
   });
 
   check('no bill refused: no such line', (t) async {

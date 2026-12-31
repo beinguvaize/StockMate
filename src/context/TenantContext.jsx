@@ -94,6 +94,10 @@ export const TenantProvider = ({ children }) => {
 
   useEffect(() => {
     const cu = currentUserRef.current;
+    // Another person, nobody, or Try again since: what this run still reads is
+    // no longer anyone's. Without this a late answer named the person who left
+    // as resolved, and the sign-in page stayed on its loading words.
+    let gone = false;
     const initTenant = async () => {
       setLoading(true);
       setTenantReadFailure(null);
@@ -116,6 +120,7 @@ export const TenantProvider = ({ children }) => {
             supabase.from('business_profile').select('*').eq('tenant_id', tenant.id).maybeSingle(),
             15000, 'business profile'
           );
+          if (gone) return;
           if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
           else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           return;
@@ -138,21 +143,46 @@ export const TenantProvider = ({ children }) => {
             setResolvedForUserId(cu?.id ?? null);
             setLoading(false);
           }
+          // Desktop: its own copy, read only when the answer is slow.
+          const desktopCopy = async () => {
+            try {
+              const { getMeta } = await import('../lib/offline/cache.js');
+              return { tenant: await getMeta(`cachedTenant:${resolvedTenantId}`), profile: await getMeta(`cachedBusinessProfile:${resolvedTenantId}`) };
+            } catch (err) {
+              console.warn('[tenant] the saved shop could not be read:', err);
+              return {};
+            }
+          };
+          let shownMeanwhile = false;
           try {
-            const res = await withTimeout(Promise.all([
+            const asked = withTimeout(Promise.all([
               supabase.from('tenants').select('*').eq('id', resolvedTenantId).maybeSingle(),
               supabase.from('business_profile').select('*').eq('tenant_id', resolvedTenantId).maybeSingle(),
             ]), 15000, 'tenant load');
+            if (isDesktop) {
+              const slow = await Promise.race([asked.then(() => false, () => false), new Promise((r) => { setTimeout(() => r(true), 4000); })]);
+              const copy = slow && !gone ? await desktopCopy() : {};
+              if (copy.tenant && !gone) {
+                shownMeanwhile = true;
+                setCurrentTenant(copy.tenant);
+                if (copy.profile) { setBusinessProfile(copy.profile); applyTZFromProfile(copy.profile); }
+                setResolvedForUserId(cu?.id ?? null);
+                setLoading(false);
+              }
+            }
+            const res = await asked;
+            if (gone) return;
             tenant  = res[0]?.data || null;
             profile = res[1]?.data || null;
             if (res[0]?.error) throw res[0].error;
+            // Shown from a saved copy, and the answer names no such shop: close it.
+            if (!tenant && (shell?.tenant || shownMeanwhile)) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
             if (!isDesktop) {
               if (tenant) saveShell(cu?.id, resolvedTenantId, { tenant, profile });
               else {
                 // The server answered and this user can no longer see the shop:
                 // access removed. Drop the saved shell and leave the shop.
                 dropShell(cu?.id);
-                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
               }
             }
             if (isDesktop) {
@@ -163,19 +193,17 @@ export const TenantProvider = ({ children }) => {
               } catch (_) {/* ignore cache write fail */}
             }
           } catch (netErr) {
+            if (gone) return;
             console.error('[tenant] shop could not be read:', netErr);
             // Nothing to show this shop from: say the server did not answer.
             // (The web keeps going on its saved shell; desktop on its copy.)
             if (!isDesktop && !shell?.tenant) setTenantReadFailure(netErr);
             if (isDesktop) {
-              try {
-                const { getMeta } = await import('../lib/offline/cache.js');
-                tenant  = await getMeta(`cachedTenant:${resolvedTenantId}`);
-                profile = await getMeta(`cachedBusinessProfile:${resolvedTenantId}`);
-                if (tenant) console.info('[tenant] offline → using cached tenant');
-              } catch (_) {/* ignore cache read fail */}
+              ({ tenant = null, profile = null } = await desktopCopy());
+              if (tenant) console.info('[tenant] offline → using cached tenant');
             }
           }
+          if (gone) return;
           if (tenant) setCurrentTenant(tenant);
           if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
         } else {
@@ -183,6 +211,7 @@ export const TenantProvider = ({ children }) => {
           const { data: tenants, error: lookupErr } = await withTimeout(
             supabase.from('tenants').select('*').limit(1), 15000, 'tenant lookup'
           );
+          if (gone) return;
           // Could not look: not "this user has no shop". Without this a stall
           // (or a refusal) here landed on the shop-setup page.
           if (lookupErr && !tenants?.length) {
@@ -197,6 +226,7 @@ export const TenantProvider = ({ children }) => {
               supabase.from('business_profile').select('*').eq('tenant_id', tenant.id).maybeSingle(),
               15000, 'business profile'
             );
+            if (gone) return;
             if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
             else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           }
@@ -204,11 +234,14 @@ export const TenantProvider = ({ children }) => {
       } catch (err) {
         // Network/transient failure — log and proceed so the app never
         // hangs on the loading screen.
+        if (gone) return;
         console.error('[tenant] initTenant failed:', err);
         setTenantReadFailure((prev) => prev || err);
       } finally {
-        setResolvedForUserId(cu?.id ?? null);
-        setLoading(false);
+        if (!gone) {
+          setResolvedForUserId(cu?.id ?? null);
+          setLoading(false);
+        }
       }
     };
 
@@ -219,6 +252,7 @@ export const TenantProvider = ({ children }) => {
       setResolvedForUserId(null);
       setLoading(false);
     }
+    return () => { gone = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUserId, tenantRetry]);
 
