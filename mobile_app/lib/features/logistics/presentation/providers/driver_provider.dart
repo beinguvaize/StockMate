@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:mobile_app/core/auth/offline_context_cache.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -470,6 +471,6 @@ Future<({bool success, String? error})> placeVanSale({
 
     return (success: true, error: null);
   } catch (e) {
-    return (success: false, error: e.toString());
+    return (success: false, error: withoutUpgradeAsk(e.toString()));
   }
 }

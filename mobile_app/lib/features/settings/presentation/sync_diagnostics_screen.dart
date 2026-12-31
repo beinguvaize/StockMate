@@ -14,6 +14,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -39,6 +40,10 @@ String syncJobTitle(String action, String targetTable, String? rpcName) {
   if (key.contains('day_book')) return 'Day Book';
   return 'Change';
 }
+
+/// A refused change's words as this screen shows them and as Export shares them.
+String? syncErrorText(String? lastError) =>
+    lastError == null ? null : withoutUpgradeAsk(lastError);
 
 class SyncDiagnosticsScreen extends ConsumerStatefulWidget {
   const SyncDiagnosticsScreen({super.key});
@@ -154,7 +159,7 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
           'attempts': j.attempts,
           'created_at': j.createdAt.toIso8601String(),
           'last_attempt_at': j.lastAttemptAt?.toIso8601String(),
-          'last_error': j.lastError,
+          'last_error': syncErrorText(j.lastError),
           'payload': jsonDecode(j.payload),
         }).toList(),
       };
@@ -217,7 +222,7 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
         ? 'RPC: ${j.rpcName ?? '?'}'
         : '${j.action.toUpperCase()} ${j.targetTable}';
     final note = (j.lastError ?? '').trim().isNotEmpty
-        ? j.lastError!.trim()
+        ? syncErrorText(j.lastError)!.trim()
         : j.status == 'PROCESSING'
             ? 'Sending now.'
             : 'Waiting for internet.';

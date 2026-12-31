@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -407,7 +408,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
 /// have reached the server, so the driver is told to check first.
 String completeRouteFailureText(Object e) {
   if (e is PostgrestException && e.code == 'P0001' && e.message.trim().isNotEmpty) {
-    return e.message.trim();
+    return withoutUpgradeAsk(e.message.trim());
   }
   return 'May not have closed. Check the route before trying again. ($e)';
 }
