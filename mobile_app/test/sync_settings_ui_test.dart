@@ -447,6 +447,23 @@ void main() {
       }
     });
 
+    testUi('a voided bill: no return and no tax invoice on it', (tester) async {
+      Invoice sale(String status) => Invoice(
+            id: 'SAL-D1', grandTotal: 920, paymentStatus: status,
+            fulfillmentStatus: 'FULFILLED', clientName: 'Ravi Kumar',
+            items: const [{'name': 'Sugar 1 kg', 'quantity': 20, 'rate': 46}],
+          );
+      for (final s in ['VOIDED', 'VOID', 'CANCELLED']) {
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: sale(s)), base(owner));
+        expect(find.text('Process return'), findsNothing, reason: s);
+        expect(find.text('Issue a tax invoice for this sale'), findsNothing, reason: s);
+        expect(find.text('Record payment'), findsNothing, reason: s);
+      }
+      await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: sale('PAID')), base(owner));
+      expect(find.text('Process return'), findsOneWidget);
+      expect(find.text('Issue a tax invoice for this sale'), findsOneWidget);
+    });
+
     testUi('an invoices row: the status is read from its bill', (tester) async {
       final asked = <String>[];
       await pump(

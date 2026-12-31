@@ -37,13 +37,13 @@ describe('an invoice whose bill was voided', () => {
     }
     expect(STATUS_LABEL.CANCELLED).toBe('Cancelled');
   });
-  it('is in no unpaid or overdue figure; the billed figure and the count stay', () => {
+  it('is in no unpaid or overdue figure, nor billed or counted; the list still has it', () => {
     const s = summarizeInvoices([inv({}), gone({})], () => true, NOW);
     expect([s.unpaidCt, s.unpaidAmt, s.overdue, s.overdueCt]).toEqual([1, 1000, 0, 0]);
-    expect([s.revenue, s.count, s.allCt]).toEqual([2000, 2, 2]);
+    expect([s.revenue, s.count, s.allCt]).toEqual([1000, 1, 2]);
   });
-  it('one that was paid stays Paid, and a live one is as before', () => {
-    expect(resolveInvoiceStatus(gone({ payment_status: 'PAID' }), NOW)).toBe('PAID');
+  it('one that was paid reads Cancelled, and a live one is as before', () => {
+    expect(resolveInvoiceStatus(gone({ payment_status: 'PAID' }), NOW)).toBe('CANCELLED');
     expect(resolveInvoiceStatus(inv({ status: 'ISSUED', due_date: '2026-11-01' }), NOW)).toBe('OVERDUE');
   });
 });

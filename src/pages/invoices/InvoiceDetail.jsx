@@ -321,10 +321,10 @@ const InvoiceDetail = ({ sales }) => {
 
           {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
             <Eyebrow className="mb-1">More actions</Eyebrow>
-            <ActionLink icon={ReceiptText} hint="Return or price change"
+            {!isCancelledInvoice(inv) && <ActionLink icon={ReceiptText} hint="Return or price change"
               onClick={() => navigate(`/documents/new?type=CREDIT_NOTE${inv.client_id ? `&client=${encodeURIComponent(inv.client_id)}` : ''}`, { state: { from: inv.invoice_number || 'Invoice' } })}>
               Issue credit note
-            </ActionLink>
+            </ActionLink>}
             <ActionLink icon={FileText} hint={inv.eway_no ? 'Saved' : null} onClick={() => setEwayOpen(true)}>e-Way bill</ActionLink>
             <ActionLink icon={Copy} hint="New invoice, same items" onClick={duplicate}>Duplicate</ActionLink>
           </Card>}
