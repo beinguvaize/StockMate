@@ -107,6 +107,18 @@ describe.each([['web', false], ['desktop', true]])('%s', (_n, desktop) => {
     expect(waits()).toHaveLength(0); expect(rows()).toHaveLength(1); expect(text()).toMatch(/Total billed₹70\.001 invoice/);
     await outbox.resetFailed(); await reload(); expect(waits()).toHaveLength(1);
   });
+  it('Share is in the menu of a live invoice, not of a cancelled one', async () => {
+    S.rows.invoices.push({ ...S.rows.invoices[0], id: 'INV-GONE', sale_id: 'GONE', invoice_number: 'INV-0040', status: 'CANCELLED' });
+    await show();
+    for (const [no, there] of [['INV-0041', 1], ['INV-0040', 0]]) {
+      const menu = () => find((p, el) => el.nodeName === 'BUTTON' && p['aria-label'] === `Invoice ${no}`)[0];
+      const click = () => act(async () => { props(menu()).onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: menu() }); });
+      await click(); await wait();
+      expect(buttons(/View and print/)).toHaveLength(1);
+      expect(buttons(/Share on WhatsApp/)).toHaveLength(there);
+      await click(); await wait();
+    }
+  });
   it('a walk-in bill and another shop\'s bill make no invoice here', async () => {
     await bill('W1', { p_shop_id: null }); await bill('W2', { p_tenant_id: 't2' }); await show();
     expect(waits()).toHaveLength(0); expect(rows()).toHaveLength(1);

@@ -38,6 +38,16 @@ describe('the A4 invoice of a cancelled bill', () => {
       }
     });
   }
+  it('the print window offers Share for a live one only', () => {
+    vi.stubGlobal('document', { body: {} });
+    const open = (status) => renderToStaticMarkup(
+      <InvoiceTemplate businessProfile={SHOP} client={CLIENT} onClose={() => {}} onPrint={() => {}} onShare={() => {}}
+        invoice={{ id: 'INV-1', invoice_number: 'N-7', invoice_date: '2026-12-10', status, items: [], grand_total: 1050, paid_amount: 0, payment_status: 'UNPAID' }} />);
+    expect(open('ISSUED')).toContain('Share on WhatsApp');
+    expect(open('CANCELLED')).not.toContain('Share on WhatsApp');
+    expect(open('CANCELLED')).toContain('Print');
+    vi.unstubAllGlobals();
+  });
   it('a live one still has the pay QR', () => {
     const qr = /<svg height="(70|58)"/;
     for (const design of ['classic', 'model-modern']) {

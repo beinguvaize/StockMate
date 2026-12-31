@@ -35,12 +35,14 @@ describe('the receipt of a cancelled bill', () => {
     expect(html).toContain('*** VOIDED ***');
     expect(html).not.toMatch(/PAYMENT DUE|\*\*\* PAID|still due|Balance Due|OWE NOW|Scan to pay|payment due/i);
     expect(html).toContain('TOTAL');
+    expect(html).not.toContain('sample@upi');
   });
   it('a live bill prints as before', () => {
     for (const inv of [sale({}), invoice({})]) {
       const html = print(inv);
       for (const w of ['*** PAYMENT DUE ***', 'Still due on this bill', 'Scan to pay', 'Payment due within 15 days']) expect(html).toContain(w);
     }
-    expect(print(sale({ status: 'COMPLETED', paidAmount: 500 }))).toContain('*** PAID ***');
+    const paid = print(sale({ status: 'COMPLETED', paidAmount: 500 }));
+    for (const w of ['*** PAID ***', 'sample@upi']) expect(paid).toContain(w);
   });
 });

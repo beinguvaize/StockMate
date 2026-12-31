@@ -804,11 +804,11 @@ Future<Uint8List> buildPosReceiptPdf(
             pw.Center(child: pw.Text(settings.footerMessage,
                 textAlign: pw.TextAlign.center,
                 style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink))),
-          if (showUpi) ...[
+          if (showUpi && !isVoid) ...[
             pw.SizedBox(height: 3),
             pw.Center(child: pw.Text('${settings.label('upi', 'UPI:')} $upiId',
                 style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: ink))),
-            if (!isVoid && !isPaid) ...[
+            if (!isPaid) ...[
               pw.SizedBox(height: 4),
               pw.Center(child: pw.BarcodeWidget(
                   barcode: pw.Barcode.qrCode(), data: upiUri, width: 72, height: 72)),
