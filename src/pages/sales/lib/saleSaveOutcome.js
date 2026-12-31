@@ -60,6 +60,18 @@ export function editFailureMessage(result) {
 }
 
 /**
+ * The toast for a failed edit, or null when the payment step's error card
+ * already says it (posSaveFailure gives a card for every failed result, a
+ * shop rule's refusal included). Showing both said it twice, the toast in
+ * the server's words. Only a failure with no card gets a toast.
+ */
+export function editToastMessage(result, cardFor) {
+  if (!result?.error) return null;
+  if (typeof cardFor === 'function' && cardFor(result)) return null;
+  return editFailureMessage(result);
+}
+
+/**
  * Which id to send for this attempt.
  *
  * After an UNCONFIRMED attempt the next press of Complete, for the SAME bill,

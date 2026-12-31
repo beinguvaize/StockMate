@@ -36,6 +36,8 @@ const NOT_KEPT: &[(&str, &str)] = &[
     ("products", "taxSlab"),
     // nothing uses it: `vehicleId` is the one
     ("sales", "vehicleid"),
+    // which collection a reversal took back (20270230): no figure needs it, the row's `direction` is OUT
+    ("account_transactions", "reverses_id"),
 ];
 
 /// Columns that are kept before the server has them: the till asks for them when they are there

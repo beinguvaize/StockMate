@@ -83,15 +83,30 @@ describe('edit refused: money already collected', () => {
   it('the total cut below the collections: refund-first sentence, same card title', () => {
     const cut = {
       code: 'P0001', hint: 'PAID_BELOW_COLLECTED',
-      message: 'PAID_BELOW_COLLECTED: \u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Refund the extra \u20b920.00 first (cash refund), then edit.',
+      message: 'PAID_BELOW_COLLECTED: \u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Reverse \u20b920.00 of that collection first (Reverse collection on this bill), then edit.',
     };
     const c = posSaveFailure({ error: cut });
     expect(c).toMatchObject({ code: 'DB-06', headline: 'Not saved · Money already collected', refusal: 'Money already collected' });
-    expect(c.sentence).toBe('\u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Refund the extra \u20b920.00 first (cash refund), then edit.');
+    expect(c.sentence).toBe('\u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Reverse \u20b920.00 of that collection first (Reverse collection on this bill), then edit.');
     expect(editFailureMessage({ error: cut })).toBe('Update failed: ' + c.sentence);
   });
 
   it('other edit failures keep their wording', () => {
     expect(editFailureMessage({ error: { message: 'Access denied' } })).toBe('Update failed: Access denied');
+  });
+});
+
+describe('an edit refusal is said once: by the card, not a toast as well', () => {
+  it('a refusal the card handles gets no toast', async () => {
+    const { editToastMessage } = await import('./saleSaveOutcome');
+    const refused = { error: { message: 'PAID_BELOW_COLLECTED: This bill has ₹600.00 collected later.' } };
+    expect(posSaveFailure(refused).refusal).toBe('Money already collected');
+    expect(editToastMessage(refused, posSaveFailure)).toBe(null);
+  });
+  it('no card, the toast as before; no error, nothing', async () => {
+    const { editToastMessage, editFailureMessage } = await import('./saleSaveOutcome');
+    const refused = { error: { message: 'Something else' } };
+    expect(editToastMessage(refused, () => null)).toBe(editFailureMessage(refused));
+    expect(editToastMessage({ success: true }, posSaveFailure)).toBe(null);
   });
 });

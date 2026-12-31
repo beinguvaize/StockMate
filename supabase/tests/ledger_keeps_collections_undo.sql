@@ -9,6 +9,12 @@ DECLARE
   v_def text;
 BEGIN
   PERFORM set_config('lock_timeout', '10s', true);
+  -- 20270230 builds on this one (its anchors include these lines): undo
+  -- 20270230 first (reverse_sale_collection_undo.sql).
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+              AND (proname = 'reverse_sale_collection' OR prosrc LIKE '%20270230%')) THEN
+    RAISE EXCEPTION 'undo 20270229: 20270230 is applied; undo it first';
+  END IF;
 
   EXECUTE $ddl$
     CREATE FUNCTION pg_temp.lk_unswap(p_src text, p_from text, p_to text, p_what text)
