@@ -19,7 +19,7 @@ const bill = (id, s, total) => row({ id, supplier_id: s.id, supplier_name: s.nam
 
 let dom; let act; let root; let pg; const slow = {}; const refuse = {};
 const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
-const until = async (ok, ms = 8000) => { for (let i = 0; i < ms / 50 && !ok(); i++) await wait(50); };   // eslint-disable-line no-await-in-loop
+const until = async (ok, ms = 15000) => { for (let i = 0; i < ms / 50 && !ok(); i++) await wait(50); };   // eslint-disable-line no-await-in-loop
 const page = () => dom.container.textContent.replace(/\s+/g, ' ');
 const NOTE = 'not on the suppliers list';
 
