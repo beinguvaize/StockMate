@@ -12,6 +12,11 @@ export function bill_totals(input: string): string;
 export function customer_statement(input: string): string;
 
 /**
+ * `day_book(json) -> json`. See [`day_book_json`].
+ */
+export function day_book(input: string): string;
+
+/**
  * `estimate_totals(json) -> json`. See [`estimate_totals_json`].
  */
 export function estimate_totals(input: string): string;
@@ -62,6 +67,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly bill_totals: (a: number, b: number, c: number) => void;
     readonly customer_statement: (a: number, b: number, c: number) => void;
+    readonly day_book: (a: number, b: number, c: number) => void;
     readonly estimate_totals: (a: number, b: number, c: number) => void;
     readonly gstr1: (a: number, b: number, c: number) => void;
     readonly gstr3b: (a: number, b: number, c: number) => void;

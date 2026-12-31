@@ -28,6 +28,8 @@ serde_json = "1"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache"] }
 # The sign-in's refresh token lives in the OS credential store.
 keyring = "4.2.0"
+# What the till says about its own faults; the till writes it down (`till/src/logfile.rs`).
+log = "0.4"
 uuid = { version = "1", features = ["v4", "v7"] }
 getrandom = "0.3"
 # The mock server's independent reference of the server's bill maths (mock/reference.rs):

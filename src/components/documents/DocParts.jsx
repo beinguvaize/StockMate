@@ -247,9 +247,9 @@ export const Seg = ({ value, onChange, options, ariaLabel, className }) => (
 );
 
 /** On/off switch, the redesign's. */
-export const Switch = ({ checked, onChange, label, id }) => (
-  <button id={id} type="button" role="switch" aria-checked={!!checked} aria-label={label} onClick={() => onChange(!checked)}
-    className={cn('relative h-5 w-[34px] shrink-0 rounded-pill transition-colors duration-(--dur-press)', checked ? 'bg-ink' : 'bg-line')}>
+export const Switch = ({ checked, onChange, label, id, disabled = false }) => (
+  <button id={id} type="button" role="switch" aria-checked={!!checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+    className={cn('relative h-5 w-[34px] shrink-0 rounded-pill transition-colors duration-(--dur-press) disabled:cursor-not-allowed disabled:opacity-50', checked ? 'bg-ink' : 'bg-line')}>
     <span className={cn('absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(17,20,24,0.25)] transition-transform duration-(--dur-press)', checked && 'translate-x-[14px]')} />
   </button>
 );

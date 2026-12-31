@@ -308,8 +308,12 @@ export const smsUrl = (phone, text) => `sms:${phoneDigits(phone)}?body=${encodeU
  * window), the rows inside it, what was billed and received inside it, and
  * the closing balance across all history. Moved from ClientSettlement
  * unchanged; nothing is recomputed, every balance is the statement's own.
+ * With `rangeEnd` (the Client Statement report) the account stops after that
+ * day, and `closing` is the balance on it.
  */
-export function ledgerWindow(statementRows = [], rangeStart = null) {
+export function ledgerWindow(allRows = [], rangeStart = null, rangeEnd = null) {
+  // The rows are in date order, so what is left are the first of them, each with its own balance.
+  const statementRows = rangeEnd ? allRows.filter((r) => String(r.date || '').slice(0, 10) <= rangeEnd) : allRows;
   let opening = 0;
   if (rangeStart) statementRows.forEach((r) => { if (String(r.date || '') < rangeStart) opening = r.balance; });
   const inRange = rangeStart ? statementRows.filter((r) => String(r.date || '') >= rangeStart) : statementRows;

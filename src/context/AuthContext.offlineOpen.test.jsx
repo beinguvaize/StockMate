@@ -1,0 +1,530 @@
+import React from 'react';
+import 'fake-indexeddb/auto';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installMiniDom } from '../test/miniDom.js';
+
+/**
+ * The desktop app, closed and opened again while the server cannot be reached.
+ *
+ * Real pieces: AuthProvider, TenantProvider, useSales, the supabase client,
+ * the local database and the send queue. Only `fetch` is a stand-in, so what
+ * the client does with a dead connection is its own behaviour (it hands it
+ * back as a value; it does not throw).
+ */
+vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false, default: () => false, LIVE_SURFACES: [] }));
+vi.mock('./NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {}, notifications: [] }) }));
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+globalThis.React = React;
+// Code the app loads on demand comes in real time, whatever the test clock says.
+const realTimeout = globalThis.setTimeout;
+const DAY = 86400000;
+const START = new Date('2026-11-29T12:00:00+05:30').getTime();
+
+const A = { id: 'u-a', email: 'a@example.test' };
+const B = { id: 'u-b', email: 'b@example.test' };
+const TOKEN = 'sm-auth-token';
+
+let srv; let dom; let app; let cap;
+/** What waits for the window to close (the stand-in DOM fires no events). */
+const pagehide = new Set();
+
+const json = (body, status = 200) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const session = (user) => ({
+  access_token: `t-${user.id}-${srv.tokens += 1}`, refresh_token: `r-${user.id}`, token_type: 'bearer', expires_in: 3600,
+  expires_at: Math.floor(Date.now() / 1000) + 3600, user: { ...user, aud: 'authenticated' },
+});
+
+/** How the outside world behaves. Every way there is no answer from our server. */
+const NET = {
+  up: null,
+  off: () => { throw new TypeError('Failed to fetch'); },
+  down: async () => new Response('upstream request timeout', { status: 504 }),
+  portal: async () => new Response('<html><body>Sign in to this Wi-Fi</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+  // Up, but a sign-in renewal gets its answer only when the test lets it.
+  held: async (init, url) => { if (url.pathname === '/auth/v1/token') await new Promise((r) => { srv.release = r; }); return serve(url, init, true); },
+  slow: (init) => new Promise((_, reject) => { init?.signal?.addEventListener('abort', () => reject(init.signal.reason)); }),
+};
+
+async function serve(input, init = {}, answer = false) {
+  const url = new URL(typeof input === 'string' ? input : input.url || input);
+  if (NET[srv.net] && !answer) return NET[srv.net](init, url);
+  const path = url.pathname;
+  const who = String(new Headers(init.headers).get('authorization') || '').replace('Bearer ', '');
+  const uid = Object.keys(srv.users).find((id) => who.startsWith(`t-${id}-`)) || null;
+  if (path === '/auth/v1/health') return json({});
+  if (path === '/auth/v1/token') {
+    const { refresh_token: rt } = JSON.parse(init.body);
+    const user = [A, B].find((u) => `r-${u.id}` === rt);
+    if (srv.refuseRefresh) return json({ code: 'refresh_token_not_found', error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400);
+    return json(session(user));
+  }
+  if (path === '/auth/v1/logout') { srv.logouts = (srv.logouts || 0) + 1; return new Response(null, { status: 204 }); }
+  if (path === '/rest/v1/users') {
+    if (srv.usersRefusal) return json(srv.usersRefusal, 403);
+    const row = srv.users[uid];
+    return json(row && url.searchParams.get('id') === `eq.${uid}` ? [row] : []);
+  }
+  if (path === '/rest/v1/tenants') {
+    const id = String(url.searchParams.get('id')).replace('eq.', '');
+    return json(srv.users[uid]?.tenant_id === id && srv.tenants[id] ? [srv.tenants[id]] : []);
+  }
+  if (path === '/rest/v1/rpc/my_login_state') return json(srv.loginState);
+  if (path === '/rest/v1/rpc/process_sale') { srv.sales.push({ as: uid, ...JSON.parse(init.body) }); return json({ success: true }); }
+  if (init.method && init.method !== 'GET') return json({});
+  return json([]);
+}
+
+const pump = async (ms) => {
+  for (let left = ms; left >= 0; left -= 500) {
+    await app.act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(500, Math.max(left, 0)));
+      for (let i = 0; i < 12; i += 1) await new Promise((r) => globalThis.setImmediate(r));
+      await new Promise((r) => realTimeout(r, 2));
+    });
+  }
+};
+
+/** Start the app on this computer: fresh modules, same storage. */
+async function start(ms = 3000) {
+  vi.resetModules();
+  const R = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { AuthProvider, useAuth } = await import('./AuthContext.jsx');
+  const { TenantProvider, useTenant } = await import('./TenantContext.jsx');
+  const { useSales } = await import('../hooks/useSales.js');
+  const outbox = await import('../lib/offline/outbox.js');
+  // What sign-in loads on demand, loaded now: on a busy machine that took
+  // longer than the test clock allows for.
+  await Promise.all([
+    import('../lib/offlineOpen.js'), import('../lib/offline/authGuard.js'), import('../lib/offline/mode.js'),
+    import('../lib/offline/cache.js'), import('../lib/offline/shopSwitch.js'), import('../lib/offline/syncEngine.js'),
+  ]);
+  cap = {};
+  const Probe = () => {
+    const auth = useAuth(); const shop = useTenant();
+    cap.auth = auth; cap.shop = shop;
+    return shop.currentTenantId ? R.createElement(Till) : null;
+  };
+  const Till = () => { const { currentTenantId } = useTenant(); cap.sales = useSales(currentTenantId); return null; };
+  const root = createRoot(dom.container);
+  app = { act: R.act, root, outbox };
+  await R.act(async () => { root.render(R.createElement(AuthProvider, null, R.createElement(TenantProvider, null, R.createElement(Probe)))); });
+  await pump(ms);
+}
+async function close() {
+  if (!app) return;
+  const { supabase } = await import('../lib/supabase');
+  await supabase.auth.stopAutoRefresh();
+  await app.act(async () => app.root.unmount());
+  app = null;
+}
+const storeSession = (user) => localStorage.setItem(TOKEN, JSON.stringify(session(user)));
+const expireToken = () => {
+  const s = JSON.parse(localStorage.getItem(TOKEN));
+  localStorage.setItem(TOKEN, JSON.stringify({ ...s, expires_at: Math.floor(Date.now() / 1000) - 60 }));
+};
+/** A good day: opened with internet, then closed. */
+async function usedOnline(user = A) { storeSession(user); await start(); await close(); }
+const bill = async (id) => {
+  let res;
+  await app.act(async () => {
+    const p = cap.sales.placeSale({ id, clientId: 'WALKIN', items: [{ productId: 'P1', name: 'Item', quantity: 1, price: 10 }], totalAmount: 10, status: 'COMPLETED' });
+    for (let i = 0; i < 40; i += 1) { await vi.advanceTimersByTimeAsync(50); await new Promise((r) => globalThis.setImmediate(r)); }
+    res = await p;
+  });
+  return res;
+};
+const isOpen = () => !!cap.auth.currentUser && !cap.auth.currentUser.profileMissing && !!cap.shop.currentTenantId;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: START });
+  dom = installMiniDom();
+  pagehide.clear();
+  const { addEventListener: add, removeEventListener: remove } = window;
+  window.addEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.add(f); return add?.call(window, t, f, ...o); };
+  window.removeEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.delete(f); return remove?.call(window, t, f, ...o); };
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Electron/30.0', platform: 'node', onLine: true, language: 'en' }, configurable: true, writable: true });
+  vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co');
+  vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
+  srv = {
+    net: 'up', tokens: 0, refuseRefresh: false, usersRefusal: null, loginState: 'NONE', sales: [],
+    users: {
+      [A.id]: { id: A.id, email: A.email, name: 'A', tenant_id: 'shop-a', roles: ['SALES'], status: 'ACTIVE' },
+      [B.id]: { id: B.id, email: B.email, name: 'B', tenant_id: 'shop-b', roles: ['OWNER'], status: 'ACTIVE' },
+    },
+    tenants: {
+      'shop-a': { id: 'shop-a', name: 'Shop A', plan: 'GROWTH', status: 'ACTIVE' },
+      'shop-b': { id: 'shop-b', name: 'Shop B', plan: 'PRO', status: 'ACTIVE' },
+    },
+  };
+  globalThis.fetch = (input, init) => Promise.resolve().then(() => serve(input, init));
+  for (const m of ['error', 'warn', 'info']) vi.spyOn(console, m).mockImplementation(() => {});
+});
+afterEach(async () => {
+  await close();
+  dom.cleanup();
+  await new Promise((resolve) => { const r = indexedDB.deleteDatabase('stockmate-offline'); r.onsuccess = resolve; r.onerror = resolve; r.onblocked = resolve; });
+  globalThis.indexedDB = new (await import('fake-indexeddb')).IDBFactory();
+  vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks();
+});
+
+describe('opening again with no answer from the server', () => {
+  for (const [net, what] of [['off', 'no internet'], ['down', 'server unreachable'], ['portal', 'router up, no internet'], ['slow', 'very slow answer']]) {
+    it(`${what}: opens the own shop, and a bill is kept and sent once later`, async () => {
+      await usedOnline();
+      srv.net = net;
+      await start(32000);
+      expect(isOpen()).toBe(true);
+      expect(cap.auth.currentUser.id).toBe(A.id);
+      expect(cap.shop.currentTenantId).toBe('shop-a');
+      expect(await bill('SAL-1')).toMatchObject({ success: true, queued: true });
+
+      srv.net = 'up';
+      await pump(61000);
+      expect(srv.sales.map((s) => [s.p_id, s.as, s.p_user_id, s.p_tenant_id])).toEqual([['SAL-1', A.id, A.id, 'shop-a']]);
+      expect(await app.outbox.allOps()).toEqual([]);
+    });
+  }
+
+  it('expired sign-in token that cannot be refreshed: opens, and the bill goes under the same person after the renewal', async () => {
+    await usedOnline();
+    expireToken();
+    srv.net = 'off';
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    expect(cap.auth.sessionStalled).toBe(null);
+    expect(await bill('SAL-2')).toMatchObject({ success: true, queued: true });
+    expect((await app.outbox.allOps())[0].tenantId).toBe('shop-a');
+
+    srv.net = 'up';
+    await pump(61000);
+    expect(cap.auth.session?.user?.id).toBe(A.id);
+    expect(srv.sales.map((s) => [s.p_id, s.as, s.p_user_id])).toEqual([['SAL-2', A.id, A.id]]);
+  });
+
+  it('a bill made offline survives another close and open', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    await start(32000);
+    await bill('SAL-3');
+    await close();
+    await start(32000);
+    expect((await app.outbox.allOps()).map((o) => o.payload.p_id)).toEqual(['SAL-3']);
+    await close();
+    srv.net = 'up';
+    await start(5000);
+    expect(srv.sales.map((s) => s.p_id)).toEqual(['SAL-3']);
+  });
+
+  it('signed in with the form (not a restored sign-in), closed, opened offline', async () => {
+    await start();
+    expect(cap.auth.currentUser).toBe(null);
+    const { supabase } = await import('../lib/supabase');
+    const s = session(A);
+    await app.act(async () => { await supabase.auth._saveSession(s); await supabase.auth._notifyAllSubscribers('SIGNED_IN', s); });
+    await pump(3000);
+    expect(isOpen()).toBe(true);
+    await close();
+    srv.net = 'off';
+    await start(32000);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('the server is asked again by itself, and its answer replaces the saved one', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    await start(32000);
+    expect(cap.auth.currentUser.roles).toEqual(['SALES']);
+    srv.users[A.id].roles = ['INVENTORY'];
+    srv.net = 'up';
+    await pump(31000);
+    expect(cap.auth.currentUser.roles).toEqual(['INVENTORY']);
+  });
+});
+
+describe('what must not open', () => {
+  const offlineAgain = async () => { await close(); srv.net = 'off'; await start(45000); };
+
+  it('nobody ever signed in here, or no earlier answer is kept', async () => {
+    srv.net = 'off';
+    await start(5000);
+    expect(isOpen()).toBe(false);
+    await close();
+    storeSession(A);
+    await start(32000);
+    expect(isOpen()).toBe(false);
+    expect(cap.auth.profileReadFailure).toBeTruthy();
+    expect(localStorage.getItem(TOKEN)).not.toBe(null);   // not signed out by a dead line
+  });
+
+  it('signed out, also when the sign-out itself had no internet', async () => {
+    storeSession(A);
+    await start();
+    srv.net = 'off';
+    await app.act(async () => { const p = cap.auth.logout({ force: true }); await vi.advanceTimersByTimeAsync(40000); await p; });
+    await offlineAgain();
+    expect(cap.auth.currentUser).toBe(null);
+  });
+
+  for (const [state, apply] of [
+    ['OFF', () => { srv.users[A.id] = undefined; srv.loginState = 'OFF'; }],
+    ['REMOVED', () => { srv.users[A.id] = undefined; srv.loginState = 'REMOVED'; }],
+    ['OFF, own row readable', () => { srv.users[A.id].status = 'INACTIVE'; }],
+    ['REMOVED, own row readable', () => { srv.users[A.id].deleted_at = '2026-11-28'; srv.loginState = 'REMOVED'; }],
+  ]) {
+    it(`${state}: closed the moment the server says so, and not opened offline after`, async () => {
+      await usedOnline();
+      srv.net = 'off';
+      await start(32000);
+      expect(isOpen()).toBe(true);
+      // `undefined` rows still answer: the token is known, the row is not readable.
+      const token = JSON.parse(localStorage.getItem(TOKEN)).access_token;
+      expect(token).toBeTruthy();
+      apply();
+      srv.net = 'up';
+      await pump(31000);
+      expect(isOpen()).toBe(false);
+      expect(cap.auth.currentUser?.profileMissing).toBe(true);
+      await offlineAgain();
+      expect(isOpen()).toBe(false);
+    });
+  }
+
+  it('the sign-in was ended on the server: Login, and not opened offline after', async () => {
+    await usedOnline();
+    expireToken();
+    srv.net = 'off';
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    srv.refuseRefresh = true;
+    srv.net = 'up';
+    await pump(61000);
+    expect(cap.auth.currentUser).toBe(null);
+    await offlineAgain();
+    expect(cap.auth.currentUser).toBe(null);
+  });
+
+  it('the shop was closed (its status), or is no longer this person\'s', async () => {
+    await usedOnline();
+    srv.tenants['shop-a'].status = 'SUSPENDED';
+    await start();
+    await offlineAgain();
+    expect(isOpen()).toBe(false);
+
+    await close();
+    srv.net = 'up';
+    srv.tenants['shop-a'].status = 'ACTIVE';
+    storeSession(A);
+    await start();
+    expect(isOpen()).toBe(true);
+    await close();
+    delete srv.tenants['shop-a'];
+    await start();
+    await offlineAgain();
+    expect(isOpen()).toBe(false);
+  });
+
+  it('a refusal is an answer: the saved copy is not used, at start or later', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    await start(32000);
+    expect(isOpen()).toBe(true);
+    srv.usersRefusal = { code: '42501', message: 'permission denied for table users' };
+    srv.net = 'up';
+    await pump(31000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(cap.auth.profileReadFailure?.code).toBe('42501');
+    await offlineAgain();
+    expect(isOpen()).toBe(false);
+
+    await close();
+    srv.usersRefusal = null;
+    srv.net = 'up';
+    await usedOnline();
+    srv.usersRefusal = { code: 'PGRST301', message: 'JWT invalid' };
+    await start(5000);
+    expect(cap.auth.currentUser).toBe(null);
+    await offlineAgain();
+    expect(isOpen()).toBe(false);
+  });
+
+  for (const [what, value] of [['text', 'yesterday'], ['a date text', '2026-11-29'], ['NaN', NaN], ['no end', Infinity], ['true', true]]) {
+    it(`the time of the last check is not a number (${what}): not opened`, async () => {
+      await usedOnline();
+      const { getMeta, setMeta } = await import('../lib/offline/cache.js');
+      await setMeta('authBootstrap', { ...(await getMeta('authBootstrap')), validatedAt: value });
+      await offlineAgain();
+      expect(isOpen()).toBe(false);
+    });
+  }
+
+  for (const roles of ['OWNER', { 0: 'OWNER' }, 7, null]) {
+    it(`saved roles that are not a list (${JSON.stringify(roles)}): no rights, and no crash`, async () => {
+      await usedOnline();
+      const { getMeta, setMeta } = await import('../lib/offline/cache.js');
+      await setMeta(`cachedProfile:${A.id}`, { ...(await getMeta(`cachedProfile:${A.id}`)), roles });
+      await offlineAgain();
+      expect(isOpen()).toBe(true);
+      expect(cap.auth.currentUser.roles).toEqual([]);
+      expect(!!cap.auth.isOwner).toBe(false);
+      expect(cap.auth.hasPermission('sales')).toBe(false);
+    });
+  }
+
+  it('a shared computer: the last person\'s shop only, never the one before', async () => {
+    await usedOnline(A);
+    await usedOnline(B);
+    srv.net = 'off';
+    await start(32000);
+    expect([cap.auth.currentUser.id, cap.shop.currentTenantId]).toEqual([B.id, 'shop-b']);
+    await close();
+    storeSession(A);
+    await start(32000);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('roles and plan are the last good answer\'s, not more', async () => {
+    await usedOnline();
+    srv.users[A.id] = { ...srv.users[A.id], roles: ['OWNER'] };   // not seen by this computer yet
+    srv.tenants['shop-a'].plan = 'PRO';
+    srv.net = 'off';
+    await start(32000);
+    expect(cap.auth.currentUser.roles).toEqual(['SALES']);
+    expect(cap.auth.isOwner).toBe(false);
+    expect(cap.shop.currentTenant.plan).toBe('GROWTH');
+  });
+
+  it('keeps the time limit: 30 days on this plan, a clock moved back locks, an answer unlocks', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    vi.setSystemTime(START + 29 * DAY);
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    expect(cap.auth.offlineLock).toBe(null);
+    await close();
+    vi.setSystemTime(START + 5 * DAY);
+    await start(45000);
+    expect(cap.auth.offlineLock?.reason).toBe('clock');
+    await close();
+    vi.setSystemTime(START + 31 * DAY);
+    await start(45000);
+    expect(cap.auth.offlineLock).toMatchObject({ reason: 'expired', graceDays: 30, daysOffline: 31 });
+    srv.net = 'up';
+    await pump(61000);
+    expect(cap.auth.offlineLock).toBe(null);
+    expect(isOpen()).toBe(true);
+  });
+});
+
+describe('Sign out', () => {
+  const stored = () => localStorage.getItem(TOKEN);
+  /** Presses Sign out; how long it took on the test clock, null = still not done after `ms`. */
+  const pressSignOut = async (ms = 20000) => {
+    const from = Date.now(); let took = null;
+    cap.auth.logout({ force: true }).then(() => { took = Date.now() - from; });
+    for (let t = 0; t < ms && took === null; t += 250) await pump(250);
+    return took;
+  };
+  /** The next person opens the app: without internet, then with it. */
+  const nextPersonSeesNothing = async () => {
+    await close();
+    srv.net = 'off';
+    await start(45000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(cap.shop.currentTenantId).toBeFalsy();
+    srv.net = 'up';
+    await pump(61000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(stored()).toBe(null);
+  };
+  let reload;
+  beforeEach(() => { reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {}); });
+
+  it('opened offline with an expired token: done in seconds, and the shop is gone', async () => {
+    await usedOnline();
+    expireToken();
+    srv.net = 'off';
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    const took = await pressSignOut();
+    expect(took).not.toBe(null);
+    expect(took).toBeLessThan(6000);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(stored()).toBe(null);
+    await pump(1000);
+    expect(reload).toHaveBeenCalledTimes(1);
+    await nextPersonSeesNothing();
+  });
+
+  for (const net of ['off', 'slow']) {
+    it(`opened with internet, which then went (${net}) and the token ran out: done in seconds`, async () => {
+      storeSession(A);
+      await start();
+      srv.net = net;
+      await pump(2 * 3600 * 1000 / 60);   // a few refresh rounds
+      expireToken();
+      await pump(35000);
+      const took = await pressSignOut();
+      expect(took).not.toBe(null);
+      expect(took).toBeLessThan(7000);
+      expect(stored()).toBe(null);
+      await nextPersonSeesNothing();
+    });
+  }
+
+  for (const [what, opened] of [['opened offline', 'off'], ['opened with internet', 'up']]) {
+    it(`${what}, expired token, app closed right after the press`, async () => {
+      await usedOnline();
+      if (opened === 'off') expireToken();
+      srv.net = opened;
+      await start(45000);
+      expect(isOpen()).toBe(true);
+      srv.net = 'off';
+      if (opened === 'up') expireToken();
+      cap.auth.logout({ force: true });
+      await pump(250);
+      for (const f of [...pagehide]) f({ type: 'pagehide' });
+      await nextPersonSeesNothing();
+    });
+  }
+
+  it('a renewal still running does not bring the sign-in back', async () => {
+    storeSession(A);
+    await start();
+    expireToken();
+    srv.net = 'held';
+    const { supabase } = await import('../lib/supabase');
+    supabase.auth.getSession();
+    await pump(500);
+    expect(srv.release).toBeTypeOf('function');
+    const took = await pressSignOut();
+    expect(took).toBeLessThan(7000);
+    expect(stored()).toBe(null);
+    srv.release();
+    await pump(3000);
+    expect(stored()).toBe(null);
+    expect(cap.auth.currentUser).toBe(null);
+    expect(cap.auth.session).toBe(null);
+    await nextPersonSeesNothing();
+  });
+
+  it('with internet: the server is told, no restart, and the same person can sign in and open offline again', async () => {
+    storeSession(A);
+    await start();
+    expect(await pressSignOut()).toBeLessThan(2000);
+    expect(srv.logouts).toBe(1);
+    expect(stored()).toBe(null);
+    await pump(1000);
+    expect(reload).not.toHaveBeenCalled();
+    const { supabase } = await import('../lib/supabase');
+    const s = session(A);
+    await app.act(async () => { await supabase.auth._saveSession(s); await supabase.auth._notifyAllSubscribers('SIGNED_IN', s); });
+    await pump(3000);
+    expect(isOpen()).toBe(true);
+    await close();
+    srv.net = 'off';
+    await start(32000);
+    expect(isOpen()).toBe(true);
+  });
+});

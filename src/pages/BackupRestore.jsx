@@ -80,7 +80,7 @@ const Spin = () => <Loader2 className="animate-spin motion-reduce:animate-none" 
 const NOT_CHANGED = [
   'Logins and their permissions',
   'Your plan',
-  'E-invoices already registered with the GST portal',
+  'E-invoice (IRN) records',
   'Sales on this computer that have not synced yet',
 ];
 

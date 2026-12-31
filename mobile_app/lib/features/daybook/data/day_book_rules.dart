@@ -20,6 +20,12 @@ bool isBankMethod(String? m) =>
 double _num(dynamic v) =>
     v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
 
+/// Rupee amounts added in whole paise (the web's addUp, dayBook.js). Added as
+/// they are, 0.3 - 0.1 - 0.2 lands a hair below 0, and a day that ends on 0
+/// becomes a deficit.
+double addUp(Iterable<double> rupees) =>
+    rupees.fold(0.0, (t, v) => t + (v * 100).roundToDouble()) / 100;
+
 /// One cash-book row's signed amount: OUT on a sale is a reversal.
 double signedLedgerAmount(Map<String, dynamic> r) =>
     (r['direction'] ?? 'IN').toString().toUpperCase() == 'OUT'
@@ -52,17 +58,17 @@ bool isLaterCollection(Map<String, dynamic> r) =>
     final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
     if (isCollectionReversal(r)) {
       if (mode == 'CASH') {
-        cashRev += _num(r['amount']);
+        cashRev = addUp([cashRev, _num(r['amount'])]);
       } else if (isBankMethod(mode)) {
-        bankRev += _num(r['amount']);
+        bankRev = addUp([bankRev, _num(r['amount'])]);
       }
       continue;
     }
     final v = signedLedgerAmount(r);
     if (mode == 'CASH') {
-      cash += v;
+      cash = addUp([cash, v]);
     } else if (isBankMethod(mode)) {
-      bank += v;
+      bank = addUp([bank, v]);
     }
   }
   return (cash: cash, bank: bank, cashReversed: cashRev, bankReversed: bankRev);
@@ -81,7 +87,7 @@ double offlineSaleTakings(Map<String, dynamic> s) {
   final total = _num(s['totalAmount']);
   final receipt = _num(s['receipt_paid']);
   if (receipt <= 0) return total;
-  final own = _num(s['paidAmount']) - receipt;
+  final own = addUp([_num(s['paidAmount']), -receipt]);
   return own <= 0 ? 0 : (own > total ? total : own);
 }
 

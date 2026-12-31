@@ -245,44 +245,38 @@ class ProductRepository {
     });
   }
 
-  /// Update a product with offline support
-  Future<void> updateProduct(Product product) async {
+  /// Save an edit with offline support. [changes] holds only what the user
+  /// changed, by server column name. The rest of [product] is this phone's
+  /// copy and may be old: sent along, it would undo what a sale, a purchase or
+  /// another device has written to stock, cost, tax and the others since.
+  Future<void> updateProduct(Product product, Map<String, dynamic> changes) async {
+    if (changes.isEmpty) return;
+    Value<T> of<T>(String column) =>
+        changes.containsKey(column) ? Value(changes[column] as T) : const Value.absent();
+
     // 1. Local Update
     await (db.update(db.products)..where((t) => t.id.equals(product.id)))
         .write(ProductsCompanion(
-      name: Value(product.name),
-      sku: Value(product.sku),
-      category: Value(product.category),
-      unit: Value(product.unit),
-      costPrice: Value(product.costPrice),
-      sellingPrice: Value(product.sellingPrice),
-      stock: Value(product.stock),
-      taxRate: Value(product.taxRate),
-      cessRate: Value(product.cessRate),
-      hsnCode: Value(product.hsnCode),
-      image: Value(product.image),
+      name: of('name'),
+      sku: of('sku'),
+      category: of('category'),
+      unit: of('unit'),
+      costPrice: of('costPrice'),
+      sellingPrice: of('sellingPrice'),
+      stock: of('stock'),
+      taxRate: of('taxRate'),
+      cessRate: of('cess_rate'),
+      hsnCode: of('hsn_code'),
+      image: of('image'),
     ));
     await DeltaStore(db).markDirty(product.tenantId, 'products', product.id);
 
-    // 2. Sync Queue
+    // 2. Sync Queue. An update, not an upsert: an upsert needs every required
+    // column in it, which is the old copy again.
     await syncService.queueMutation(
       targetTable: 'products',
-      action: 'upsert',
-      payload: {
-        'id': product.id,
-        'tenant_id': product.tenantId,
-        'name': product.name,
-        'sku': product.sku,
-        'category': product.category,
-        'unit': product.unit,
-        'costPrice': product.costPrice,
-        'sellingPrice': product.sellingPrice,
-        'stock': product.stock,
-        'taxRate': product.taxRate,
-        'cess_rate': product.cessRate,
-        'hsn_code': product.hsnCode,
-        'image': product.image,
-      },
+      action: 'update',
+      payload: {'id': product.id, 'fields': changes},
     );
   }
 }

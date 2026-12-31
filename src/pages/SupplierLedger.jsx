@@ -9,6 +9,7 @@ import { usePurchases } from '../hooks/usePurchases';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
+import { useLateFailure } from '../hooks/useLateFailure';
 import { PageSkeleton } from '../components/ui/States';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -19,14 +20,25 @@ import {
   Trash2, Pencil, Printer,
 } from 'lucide-react';
 import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
-import { supplierLedgerFor, owedFromClosing } from '../lib/supplierOwed';
+import { supplierLedgerFor, owedWithoutWaiting } from '../lib/supplierOwed';
+import { refusedHold, waitingByLine, waitingForSupplier, withWaiting } from '../lib/waitingSupplierPayments';
+import { WaitingPayments } from '../components/suppliers/WaitingPayments';
 import { sharedNames, unplacedRows } from '../lib/supplierMatch';
+import { dueOf } from '../lib/bills';
 import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
+import { billNoAll, billNoShort, billNumbers } from '../lib/billNumbers';
 import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay, decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
+import { payHold, STOPPED } from '../components/suppliers/payOutcome';
+import { usePayCheck } from '../hooks/usePayCheck';
+import { useOpenedLines, useReadBeforePay } from '../hooks/useOpenedLines';
+import { supplierKey } from '../lib/billPaymentNotes';
+import { useSupplierPayCheck } from '../hooks/useSupplierPayCheck';
+import { ON_THE_WAY } from '../lib/paymentOnTheWay';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
-import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
+import { Pill, BillPill, Eyebrow, EmptyCard, GoneNote, WaitingNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
+import { useWaitingPurchases } from '../hooks/useWaitingPurchases';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
@@ -45,16 +57,18 @@ import { isElectron } from '../lib/offline/hookAdapter';
  * "Print statement" is the same window.print() of this page; the print styles
  * in index.css (.supplier-ledger-print, .no-print) hide the controls.
  */
+const NONE_WAITING = [];
+
 const SupplierLedger = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
-  const { addNotification } = useNotifications();
+  const { addNotification, removeNotification } = useNotifications();
   const people = usePeople(currentTenantId);
   const { suppliers, loading: peoLoading } = people;
   const buys = usePurchases(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
+  const { purchases, purchaseReturns, supplierPayments, waitingPayments = NONE_WAITING, takeBackPayment, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = buys;
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -84,7 +98,9 @@ const SupplierLedger = () => {
   const [payOpen, setPayOpen] = useState(false);
   const [payTarget, setPayTarget] = useState(null);
   const [payPrefill, setPayPrefill] = useState('');
+  const { said } = useLateFailure(addNotification, () => refetch?.());   // an answer after the page was left
   const openPay = (purchase = null, prefill = '') => {
+    if (payOpen) return;   // the buttons behind the dialog are within reach of Tab: one payment at a time
     setPayTarget(purchase);
     setPayPrefill(prefill);
     setPayOpen(true);
@@ -115,6 +131,10 @@ const SupplierLedger = () => {
   const ledger = useMemo(
     () => supplierLedgerFor(supplier, { purchases, purchaseReturns, supplierPayments }, shared),
     [supplier, purchases, purchaseReturns, supplierPayments, shared]);
+  // Paid from this computer and not sent yet: off what is due and what can be paid, never in the ledger itself.
+  const waitingHere = useMemo(() => waitingPayments.filter((w) => w.supplierId === supplier?.id), [waitingPayments, supplier]);
+  const waits = waitingForSupplier(waitingHere, supplier?.id);
+  const waitsOn = useMemo(() => waitingByLine(purchases || [], waitingHere, supplierPayments), [purchases, waitingHere, supplierPayments]);
   const sameName = !!supplier && shared.has(supplier.name);
   // Unpaid bills of an earlier supplier with this name, deleted since: not this one's.
   const answer = useSupplierBillsAnswer(currentTenantId, people, buys);
@@ -164,8 +184,9 @@ const SupplierLedger = () => {
       if (paymentFilter !== 'ALL' && r.kind !== paymentFilter) return false;
       if (!q) return true;
       const hay = [
-        r.bill?.id, r.bill?.bill_no, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
+        r.bill?.id, r.ret?.id, r.pay?.id, r.pay?.reference_no, r.pay?.note,
         ...(r.bill?.lines || []).map(x => x.id),
+        ...(r.bill?.lines || []).map(x => x.bill_no),
         ...(r.bill?.lines || []).map(x => x.notes),
         ...(r.bill?.lines || []).map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name),
       ];
@@ -238,26 +259,59 @@ const SupplierLedger = () => {
     // Amount due is the ledger's closing balance when above 0 (owner rule: one
     // "you owe" figure everywhere). What the unpaid credit bills add up to on
     // their own is kept as `billsDue`, only to explain a difference.
-    const payable = owedFromClosing(ledger.closing).owed;
+    const payable = owedWithoutWaiting(ledger.closing, waits).owed;
     const billsDue = supplierPurchases
       .filter(p => isCredit(p.payment_type))
       .reduce((s, p) => s + Math.max(0, amt(p) - Number(p.paid_amount || 0)), 0);
 
     return { total, count, avg, last, payable, billsDue, cashPaid, creditTotal, totalReturns, net, totalPaid, lineCount };
-  }, [supplierPurchases, supplierReturns, payments, bills, ledger.closing]);
+  }, [supplierPurchases, supplierReturns, payments, bills, ledger.closing, waits]);
 
 
   // Read-only, for the header pill and the line Pay dialog: each bill's due
   // date and state by the Purchases register's rule.
   const today = todayISOInAppTZ();
   const decoratedBills = useMemo(
-    () => (supplier ? decorateBills(bills, { suppliers: [supplier], payments, today }) : []),
-    [bills, supplier, payments, today]);
+    () => (supplier ? withWaiting(decorateBills(bills, { suppliers: [supplier], payments, today }), waitsOn, waitingHere) : []),
+    [bills, supplier, payments, today, waitsOn, waitingHere]);
+  // A payment on one bill line without a plain yes: the bill is read again before it is paid again.
+  const waiting = useWaitingPurchases(currentTenantId, { purchases, suppliers, refetch }).filter((w) => w.key && w.key === supplier?.id);   // said, never counted or paid
+  const { payLine: sendLinePayment, hold: holdBills, checkPaid, askLost, isHeld, onTheWay, reading: payReading } = usePayCheck({
+    tenantId: currentTenantId, purchases, bills: decoratedBills, payPurchase, refetch, notify: addNotification, unnotify: removeNotification,
+    onRead: () => {}, payName: 'Pay',
+  });
+  const { pay, ask, recheck } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier, refetch, notify: addNotification, unnotify: removeNotification,
+    nameOf: (sid) => (suppliers || []).find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => { if (ids.includes(id)) { setPayOpen(false); setPayTarget(null); } },
+  });
+  const payFollows = useReadBeforePay({
+    tenantId: currentTenantId, opened: payOpen ? payTarget?.id || supplier?.id : null, readAgain: refetch,
+    ...(payTarget ? { about: [payTarget.id, supplierKey(supplier?.id)] } : { supplier: supplier?.id }),
+  });
+  useOpenedLines({ tenantId: currentTenantId, opened: supplier?.id, about: [supplierKey(supplier?.id)], purchases, supplierPayments, readAgain: refetch, supplier: supplier?.id });
+  useOpenedLines({ tenantId: currentTenantId, opened: expandedRow, about: (bills.find((b) => b.id === expandedRow)?.lines || []).map((l) => l.id), purchases, supplierPayments });
+  const payThem = (p) => pay(p, { askFirst: async () => STOPPED[await askLost((purchases || []).filter((x) => x.supplier_id === p.supplierId), { amount: p.amount })] });
+  // The line is held before anything is asked: no question about a payment still on its way.
+  const payOnLine = async (p) => {
+    const held = await holdBills([{ id: p.purchaseId }], p.supplierId);
+    if (!held) return { stopped: `Nothing was sent: ${ON_THE_WAY}.` };
+    try { return await sendOnLine({ ...p, by: held.by }); } finally { held.letGo(); }
+  };
+  const sendOnLine = async (p) => {
+    const theirs = await ask(p.supplierId, { amount: p.amount });
+    if (theirs.say !== 'go') return { stopped: theirs.words };
+    const answer = await askLost((purchases || []).filter((x) => x.id === p.purchaseId), { amount: p.amount, slices: [p] });
+    if (answer !== 'go') return { stopped: STOPPED[answer] };
+    const res = await sendLinePayment(p);
+    checkPaid();
+    return res;
+  };
   const billById = useMemo(() => new Map(decoratedBills.map(b => [b.id, b])), [decoratedBills]);
   const due = useMemo(() => supplierDue(decoratedBills), [decoratedBills]);
   // Unpaid credit bills: the bills "Amount due" above is made of.
-  const unpaidCredit = useMemo(() => bills.filter(b => isCredit(b.payment_type) && b.due > 0.01)
-    .sort((a, b) => String(a.date).localeCompare(String(b.date))), [bills]);
+  const unpaidCredit = useMemo(() => decoratedBills.filter(b => isCredit(b.payment_type) && b.due > 0.01)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date))), [decoratedBills]);
   const onAccountTotal = onAccountPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
 
   if (loading) return <PageSkeleton cards={3} rows={8} />;
@@ -276,16 +330,22 @@ const SupplierLedger = () => {
 
   const canPay = hasPermission('purchases', 'edit') !== false;
   const ref8 = (id) => `#${(id || '').slice(-8).toUpperCase()}`;
-  const billRef = (b) => b?.bill_no || ref8(b?.id);
+  const billRef = (b) => billNoShort(b) || ref8(b?.id);
   const lineName = (x) => (products || []).find(pr => pr.id === x?.linked_product_id)?.name || x?.notes || '';
   const amountWords = (n) => num2(n);
   const contact = [
     [User, supplier.contact_person], [Phone, supplier.phone], [Mail, supplier.email],
     [MapPin, supplier.address], [FileText, supplier.gstin ? `GSTIN ${supplier.gstin}` : null],
   ].filter(([, v]) => v);
+  // The bill line now on the list. One taken off it stays shown, and is not paid:
+  // no target would mean a payment on the whole account.
+  const payLine = payTarget && purchases?.find(p => p.id === payTarget.id);
   const payTargetBill = payTarget ? decoratedBills.find(b => b.lines.some(l => l.id === payTarget.id)) : null;
 
   const th = 'px-2.5 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap first:pl-4 last:pr-3.5';
+  // A long bill number breaks instead of widening the table. One with more than 20
+  // characters in a row also lets its column get as narrow as the table needs.
+  const longNo = (no) => cn('inline-block max-w-[280px] align-bottom', /\S{21}/.test(no) ? 'min-w-[120px] wrap-anywhere' : 'break-words');
   const td = 'px-2.5 py-[11px] border-b border-sep align-top text-[13px] first:pl-4 last:pr-3.5';
   // On screen the columns use shop words; the printed statement keeps Debit,
   // Credit and Balance.
@@ -343,6 +403,8 @@ const SupplierLedger = () => {
       )}
 
       {gone.length > 0 && <WarnBox className="no-print mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      <WaitingPayments waiting={waitingHere} suppliers={suppliers} onReadAgain={refetch} onTakeBack={takeBackPayment} />
+      {waiting.length > 0 && <WarnBox className="no-print mb-4"><WaitingNote waiting={waiting} figure="Amount due" cur={cur} /></WarnBox>}
       {supplier && answer === 'failed' && (
         <div className="no-print mb-4"><UncheckedNote what={`for unpaid bills of an earlier ${supplier.name}`} onReadAgain={() => { people.refetch?.(); refetch?.(); }} /></div>
       )}
@@ -352,7 +414,7 @@ const SupplierLedger = () => {
           <Figure label="Amount due" value={<span className={metrics.payable > 0 ? 'text-bad-text' : 'text-good-text'}>{money(metrics.payable, cur)}</span>}
             sub={metrics.payable > 0
               ? `${unpaidCredit.length} unpaid credit ${unpaidCredit.length === 1 ? 'bill' : 'bills'}${unpaidCredit[0] ? ` · oldest ${shortDay(unpaidCredit[0].date)}` : ''}`
-              : 'Settled'} />
+              : waits > 0 ? `after ${money(waits, cur)} waiting to send` : 'Settled'} />
           <Figure label="Closing balance" value={money(closing, cur)}
             sub={Math.abs(closing - metrics.billsDue) > 0.01
               ? [metrics.totalReturns > 0.01 ? `less ${money(metrics.totalReturns, cur)} in returns` : null,
@@ -424,12 +486,14 @@ const SupplierLedger = () => {
                   // ── Bill ──────────────────────────────────────────────
                   if (r.kind === 'BILL') {
                     const b = r.bill;
+                    const bDue = billById.get(b.id)?.due ?? b.due;   // without what waits to be sent
+                    const bWaits = billById.get(b.id)?.waitingPay || 0;
                     const multi = b.lines.length > 1;
                     const expanded = expandedRow === b.id;
                     const names = b.lines.map(x => (products || []).find(pr => pr.id === x.linked_product_id)?.name).filter(Boolean);
                     return (
                       <React.Fragment key={key}>
-                        <tr onClick={() => multi && setExpandedRow(expanded ? null : b.id)}
+                        <tr onClick={() => { if (!multi) return; setExpandedRow(expanded ? null : b.id); }}
                           className={cn('[&>td]:transition-colors [&>td]:duration-(--dur-press)', multi && 'cursor-pointer', expanded ? '[&>td]:bg-amber-soft' : 'hover:[&>td]:bg-tile')}>
                           <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{shortDay(b.date)}</td>
                           <td className={td}><Pill>Bill</Pill></td>
@@ -440,18 +504,19 @@ const SupplierLedger = () => {
                                   <ChevronRight size={13} className={cn('transition-transform duration-(--dur-press)', expanded && 'rotate-90')} />
                                 </span>
                               )}
-                              <span className="tabular-nums">{billRef(b)}</span>
+                              <span className={cn(longNo(billRef(b)), 'tabular-nums')} title={billNumbers(b).length > 1 ? `Bill numbers: ${billNoAll(b)}` : undefined}>{billRef(b)}</span>
                               {multi && <span className="rounded-pill bg-well px-[7px] py-px text-[11px] text-ink-2">{b.lines.length} items</span>}
-                              {b.due > 0.01 && <span className="rounded-pill bg-bad-soft px-[7px] py-px text-[11px] tabular-nums text-bad-text">due {Math.round(b.due).toLocaleString('en-IN')}</span>}
+                              {bWaits > 0 && <span className="no-print rounded-pill bg-amber-soft px-[7px] py-px text-[11px] tabular-nums text-amber-text">{money(bWaits, cur)} waiting</span>}
+                              {bDue > 0.01 && <span className="rounded-pill bg-bad-soft px-[7px] py-px text-[11px] tabular-nums text-bad-text">due {Math.round(bDue).toLocaleString('en-IN')}</span>}
                               {/* Single-product bill: pay it right here. Multi
                                   product bills pay per line inside the detail,
                                   since the money lands on different rows. */}
-                              {!multi && b.due > 0.01 && canPay && (
+                              {!multi && bDue > 0.01 && canPay && (
                                 <Button size="xs" variant="dark" className="no-print ml-1 h-6 px-2.5 text-[12px]"
-                                  onClick={(e) => { e.stopPropagation(); openPay(b.lines[0], b.due); }}>Pay</Button>
+                                  onClick={(e) => { e.stopPropagation(); openPay(b.lines[0], bDue); }}>Pay</Button>
                               )}
                             </span>
-                            {(multi && expanded && b.due > 0.01) ? (
+                            {(multi && expanded && bDue > 0.01) ? (
                               <small className={cn('block text-[12px] text-mute', multi && 'pl-[26px]')}>Pay the lines still open, below</small>
                             ) : names.length > 0 && (
                               <small className={cn('block max-w-[320px] truncate text-[12px] text-mute', multi && 'pl-[26px]')}>
@@ -479,8 +544,8 @@ const SupplierLedger = () => {
                               <RowMenu label={`Actions for bill ${billRef(b)}`} width={220}>
                                 {(close) => (
                                   <>
-                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
-                                    <MenuItem icon={Trash2} danger onClick={() => { close(); setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
+                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); if (payOpen) return; navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
+                                    <MenuItem icon={Trash2} danger onClick={() => { close(); if (!payOpen) setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
                                   </>
                                 )}
                               </RowMenu>
@@ -491,7 +556,7 @@ const SupplierLedger = () => {
                         {expanded && b.lines.map(x => {
                           const lineAmt = Number(x.total_amount ?? x.total_cost ?? 0);
                           const lineQty = Number(x.quantity ?? 0);
-                          const lineDue = Math.max(0, lineAmt - Number(x.paid_amount || 0));
+                          const lineDue = Math.max(0, lineAmt - Number(x.paid_amount || 0) - (waitsOn.get(x.id) || 0));
                           return (
                             <tr key={`${key}-${x.id}`} className="bill-detail [&>td]:bg-[#FCFBF9] hover:[&>td]:bg-[#F8F6F2]">
                               <td className={cn(td, 'py-[7px]')} />
@@ -499,6 +564,7 @@ const SupplierLedger = () => {
                                 <span className="block font-medium">{lineName(x) || '—'}</span>
                                 <small className="block text-[12px] tabular-nums text-mute">
                                   {lineQty} × {cur}{(lineQty > 0 ? lineAmt / lineQty : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · line {(x.id || '').slice(-6).toUpperCase()}
+                                  {billNumbers(b).length > 1 && (x.bill_no ? <> · Bill no. <span className={longNo(x.bill_no)}>{x.bill_no}</span></> : ' · No bill no.')}
                                   {x.notes && lineName(x) !== x.notes ? ` · ${x.notes}` : ''}
                                 </small>
                               </td>
@@ -512,7 +578,7 @@ const SupplierLedger = () => {
                                         onClick={(e) => { e.stopPropagation(); openPay(x, lineDue); }}>Pay</Button>
                                     )}
                                   </span>
-                                ) : <Pill tone="good">Settled</Pill>}
+                                ) : waitsOn.get(x.id) ? <Pill>Payment waiting to send</Pill> : <Pill tone="good">Settled</Pill>}
                               </td>
                             </tr>
                           );
@@ -535,7 +601,7 @@ const SupplierLedger = () => {
                         <td className={td}><Pill tone="good">{r.atBill ? 'Paid' : 'Payment'}</Pill></td>
                         <td className={td}>
                           <span className="font-tight text-[13.5px] font-semibold tabular-nums">
-                            {ref}
+                            <span className={longNo(ref)}>{ref}</span>
                             {/* Which line took the money, when it is one bill
                                 of several lines and not the one it is named after. */}
                             {r.lineRef && <span className="ml-1.5 font-sans text-[12px] font-medium text-mute">· {r.lineRef}</span>}
@@ -559,8 +625,8 @@ const SupplierLedger = () => {
                               are a saved copy. Purchases edit right only. */}
                           {r.pay?.id && canPay && (
                             <PaymentRowMenu target={{ id: r.pay.id, amount: r.credit, date: r.date }} cur={cur} hold={moneyHold}
-                              onEdit={() => setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
-                              onDelete={() => setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
+                              onEdit={() => !payOpen && setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
+                              onDelete={() => !payOpen && setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
                           )}
                         </td>
                       </tr>
@@ -691,27 +757,41 @@ const SupplierLedger = () => {
 
       <PaySupplierDialog open={payOpen} onClose={() => { setPayOpen(false); setPayTarget(null); }}
         supplierId={supplier?.id || payTarget?.supplier_id || id} supplierName={supplier.name}
-        target={payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
+        target={payLine || payTarget} follows={payFollows} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
-        owed={{ label: 'Amount due', amount: metrics.payable }} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch} hold={moneyHold}
+        owed={answer === 'answered' ? { label: 'Amount due', amount: metrics.payable } : null} prefill={payPrefill}
+        cur={cur} paySupplier={payThem} payPurchase={payOnLine} onRecheck={payTarget ? () => checkPaid() : () => recheck(supplier.id)}
+        onSettled={() => {
+          setPayOpen(false); setPayTarget(null);
+          const whole = !payTargetBill || payTargetBill.due <= 0.005;
+          addNotification(`${whole ? 'Bill' : 'This line of bill'} ${billRef(payTargetBill || payTarget)} is paid in full now.`, 'info');
+        }}
+        hold={payLine && isHeld([payLine])
+          ? onTheWay([payLine]) ? { held: true, recheck: false, reason: 'Another payment here is still on its way. The bill can be paid once it is answered.' }
+          : { held: true, recheck: !payReading, reason: payReading ? 'The last payment on this bill had no plain yes. The bill is being read again first.' : 'The bill could not be read again after its last payment. Paying waits until it is.' }
+          : payHold({ moneyHold, answer, gone: payTarget && !payLine && 'This bill line', waiting: payTarget ? waitsOn.get(payTarget.id) : waits,
+            left: payLine ? dueOf(payLine) - (waitsOn.get(payLine.id) || 0) : metrics.payable,
+            refused: refusedHold(waitingHere, { supplierId: supplier.id, purchaseIds: payTarget ? [payTarget.id] : null }, supplier.name) })}
+        waiting={payTarget ? waitsOn.get(payTarget.id) : waits}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
-          : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')} />
+          : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')}
+        onLateFailure={({ amount, text }) => addNotification(`Payment of ${rupees(amount, cur)} to ${supplier.name}: ${text}`, 'error', 0)} />
 
       <EditPaymentDialog open={!!editTarget} target={editTarget} onClose={() => setEditTarget(null)} cur={cur}
-        editSupplierPayment={editSupplierPayment} hold={moneyHold}
+        editSupplierPayment={said((_id, { amount }) => `Change of a payment to ${supplier.name}, now ${rupees(amount, cur)}`, editSupplierPayment)} hold={moneyHold}
         onSaved={(n) => addNotification(`Payment changed to ${rupees(n, cur)}.`, 'success')} />
 
       <DeletePaymentDialog open={!!deleteTarget} target={deleteTarget} onClose={() => setDeleteTarget(null)} cur={cur}
-        supplierName={supplier.name} deleteSupplierPayment={deleteSupplierPayment} hold={moneyHold}
+        supplierName={supplier.name} hold={moneyHold}
+        deleteSupplierPayment={said(() => `Delete the payment of ${rupees(deleteTarget?.amount, cur)} to ${supplier.name}`, deleteSupplierPayment)}
         onDeleted={(t) => addNotification(`Payment of ${rupees(t.amount, cur)} deleted.`, 'success')} />
 
       <DeletePurchaseDialog target={deleteBill} cur={cur} owed={closing} productName={lineName}
         payments={supplierPayments} returns={purchaseReturns}
         canEdit={canPay} hold={moneyHold}
         offline={isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false}
-        deletePurchase={removePurchase}
+        deletePurchase={said(() => `Delete bill ${billRef(deleteBill?.bill)} of ${supplier.name}`, removePurchase)}
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await refetch?.(); }}
         onDone={(t, res, f) => {
@@ -723,4 +803,12 @@ const SupplierLedger = () => {
   );
 };
 
-export default SupplierLedger;
+/**
+ * Another supplier in the address (the header search, the browser's Back) is another page:
+ * an open pay, edit or delete dialog and what was typed in it stay with the supplier they
+ * were opened for, and are never sent for the one shown now.
+ */
+export default function SupplierLedgerPage() {
+  const { id } = useParams();
+  return <SupplierLedger key={id} />;
+}
