@@ -381,13 +381,17 @@ void main() {
     });
   });
 
+  // What to do about a refused entry with cash in it.
+  String path(String count, {String it = 'it'}) =>
+      'Retry or discard $it before you close. If you close now, $count; the next day, discard $it and enter $it again.';
+
   check('the server refuses a bill during the sending: the dialog says its cash may be in the drawer', (t) async {
     await open(t, [bill('SAL-1', 500, 300)]);
     server.refuse['SAL-1'] = 'Not enough stock';
     await slide(t);
     await press(t, sendNow);
     expect(find.textContaining('The server refused 1 bill of ₹500'), findsOneWidget);
-    expect(find.textContaining('its cash may be in the drawer'), findsOneWidget);
+    expect(find.textContaining('its cash may be in the drawer. ${path('do not count the ₹300 taken in cash')}'), findsOneWidget);
     await press(t, lock);
     expect(server.saved.single, containsPair('closing_balance', 1000));
   });
@@ -407,18 +411,18 @@ void main() {
             payload: jsonEncode(payload),
             status: const Value(JobStatus.failed)));
 
-    final one = <(String, Map<String, dynamic>, String)>[
-      ('settle_client_payment', collection('CP-1', 250), '1 collection of ₹250. It is not in these figures, but its cash may be in the drawer.'),
-      ('process_purchase', purchase, '1 purchase of ₹400. It is not in these figures, but its cash may have left the drawer.'),
-      ('settle_purchase_payment', supplier, '1 supplier payment of ₹150. It is not in these figures, but its cash may have left the drawer.'),
-      ('expenses', expense, '1 expense of ₹90. It is not in these figures, but its cash may have left the drawer.'),
+    final one = <(String, Map<String, dynamic>, String, String)>[
+      ('settle_client_payment', collection('CP-1', 250), '1 collection of ₹250. It is not in these figures, but its cash may be in the drawer.', 'do not count the ₹250 taken in cash'),
+      ('process_purchase', purchase, '1 purchase of ₹400. It is not in these figures, but its cash may have left the drawer.', 'count the ₹400 paid in cash as if it were still there'),
+      ('settle_purchase_payment', supplier, '1 supplier payment of ₹150. It is not in these figures, but its cash may have left the drawer.', 'count the ₹150 paid in cash as if it were still there'),
+      ('expenses', expense, '1 expense of ₹90. It is not in these figures, but its cash may have left the drawer.', 'count the ₹90 paid in cash as if it were still there'),
     ];
-    for (final (kind, payload, words) in one) {
+    for (final (kind, payload, words, count) in one) {
       check(kind, (t) async {
         await refused(kind, payload);
         await open(t, []);
         await slide(t);
-        expect(find.text('The server refused $words'), findsOneWidget);
+        expect(find.text('The server refused $words ${path(count)}'), findsOneWidget);
         await press(t, lock);
         expect(server.saved.single, containsPair('closing_balance', 1000));
       });
@@ -433,8 +437,62 @@ void main() {
       await slide(t);
       expect(
           find.text('The server refused 1 bill of ₹500, 2 collections of ₹350 in all and 1 expense of ₹90. '
-              'They are not in these figures, but their cash may have moved.'),
+              'They are not in these figures, but their cash may have moved. '
+              '${path('do not count the ₹650 taken in cash and count the ₹90 paid in cash as if it were still there', it: 'them')}'),
           findsOneWidget);
+    });
+
+    // Cash taken is not counted and cash paid out is; without cash nothing is said of it.
+    const none = 'It is not in these figures.';
+    String taken(String v) => 'its cash may be in the drawer. ${path('do not count the $v taken in cash')}';
+    String paid(String v) => 'its cash may have left the drawer. ${path('count the $v paid in cash as if it were still there')}';
+    final cash = <String, (String, Map<String, dynamic>, String)>{
+      'a cash bill paid in full': ('process_sale', bill('SAL-1', 500, null), taken('₹500')),
+      'more handed over than the bill': ('process_sale', bill('SAL-1', 500, 900), taken('₹500')),
+      'an amount with paise': ('process_sale', bill('SAL-1', 500, 300.5), taken('₹300.50')),
+      "a client's credit bill, part paid at the counter": ('process_sale', bill('SAL-1', 500, 200, method: 'CREDIT', client: 'C1'), taken('₹200')),
+      // The server posts no cash of it, sent or not.
+      'a credit bill of no client, part paid at the counter': ('process_sale', bill('SAL-1', 500, 200, method: 'CREDIT'), none),
+      'a credit bill with nothing taken': ('process_sale', bill('SAL-1', 500, 0, method: 'CREDIT', client: 'C1'), none),
+      'a UPI bill': ('process_sale', bill('SAL-1', 500, 500, method: 'UPI'), none),
+      'a cash bill with nothing taken': ('process_sale', bill('SAL-1', 500, 0), none),
+      'a UPI collection': ('settle_client_payment', collection('CP-1', 250)..['p_method'] = 'UPI', none),
+      'a cash purchase': ('process_purchase', purchase, paid('₹400')),
+      'a purchase on credit': ('process_purchase', {...purchase, 'p_payment_type': 'CREDIT'}, none),
+      'a supplier payment': ('settle_purchase_payment', supplier, paid('₹150')),
+      'a supplier payment by bank': ('settle_purchase_payment', {...supplier, 'p_method': 'BANK'}, none),
+      'an expense': ('expenses', expense, paid('₹90')),
+      'a UPI expense': ('expenses', {...expense, 'payment_method': 'UPI'}, none),
+    };
+    for (final MapEntry(key: what, value: (kind, payload, words)) in cash.entries) {
+      check('$what: $words', (t) async {
+        await refused(kind, payload);
+        await open(t, []);
+        await slide(t);
+        expect(t.widget<Text>(find.textContaining('The server refused')).data, endsWith(words));
+      });
+    }
+
+    check('a small phone with the largest text: the line is whole and Lock day can be reached', (t) async {
+      await refused('expenses', expense);
+      await refused('settle_client_payment', collection('CP-1', 1234567));
+      await refused('process_sale', bill('SAL-1', 9876543, null));
+      await open(t, []);
+      t.view.physicalSize = const Size(360 * 3, 640 * 3);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pump();
+      await slide(t);
+      final line = find.textContaining('do not count the ₹1,11,11,110 taken in cash and count the ₹90 paid');
+      expect(line, findsOneWidget);
+      expect(t.getRect(line).left, greaterThanOrEqualTo(0));
+      expect(t.getRect(line).right, lessThanOrEqualTo(360));
+      // The figure rows are too narrow for the test font, wider than the app's.
+      t.takeException();
+      await t.ensureVisible(lock);
+      await settle(t);
+      await press(t, lock);
+      expect(server.saved, hasLength(1));
     });
 
     check('of another day or another shop: not named', (t) async {
