@@ -2,6 +2,7 @@ import React from 'react';
 import { MessageCircle, ChevronLeft } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { LOGO_SRC } from './AuthParts';
+import { SoonPill } from '../business/KindParts';
 import { supportWhatsAppLink, SUPPORT_NAME } from '../../lib/support';
 
 /**
@@ -82,7 +83,20 @@ export const navBtn = (kind = 'pri') => cn(
 );
 
 /** A big radio card (business type, state). */
-export function BigOption({ selected, onClick, icon, title, sub, disabled }) {
+export function BigOption({ selected, onClick, icon, title, sub, disabled, soon }) {
+  // Shown, but it cannot be chosen yet.
+  if (soon) {
+    return (
+      <div role="radio" aria-disabled="true" aria-checked="false" className="flex w-full items-center gap-3.5 rounded-xl bg-tile px-[18px] py-4">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white text-mute [&_svg]:size-[19px]">{icon}</span>
+        <span className="min-w-0 flex-1">
+          <b className="block font-tight text-[15px] font-semibold text-body">{title}</b>
+          {sub && <small className="block text-[12px] text-mute">{sub}</small>}
+        </span>
+        <SoonPill />
+      </div>
+    );
+  }
   return (
     <button type="button" data-card role="radio" aria-checked={selected} onClick={onClick} disabled={disabled}
       className={cn('m-press flex w-full items-center gap-3.5 rounded-xl px-[18px] py-4 text-left disabled:opacity-60',

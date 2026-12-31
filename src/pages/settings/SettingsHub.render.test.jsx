@@ -99,7 +99,7 @@ describe('Settings panels render', () => {
     expect(h).not.toContain('123456784821');
     has(<BusinessPanel />, ['Business details', 'Tax and compliance', 'Tax inclusive', 'E-invoice (IRN)', 'Stock control', 'Banking and payments', 'Country and currency', 'Save settings']);
   });
-  it('modules', () => has(<ModulesPanel />, ['Business type', 'Modules', 'Reset to defaults', 'Save changes']));
+  it('modules', () => has(<ModulesPanel />, ['Kind of business', 'Van / wholesale distribution', 'Coming soon', 'What you sell', 'Not chosen', 'Weighing-scale labels']));
   it('categories: counts and the unmanaged note', () => has(<CategoriesPanel />, ['Expense categories', 'Rent', 'Product categories', 'Snacks', '2 products', 'in use but not managed', 'Frozen', 'Import all']));
   it('locations on Pro: main pinned, others editable', () => has(<LocationsPanel />, ['Branches and locations', 'Main store', 'Main', 'Godown', 'Plot 7', 'Add']));
   it('locations below Pro: locked with Upgrade', () => {

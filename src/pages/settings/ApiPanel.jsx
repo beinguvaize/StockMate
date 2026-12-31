@@ -38,7 +38,14 @@ export default function ApiPanel() {
     if (!isEnterprise) return;
     const newKey = `sk_live_${crypto.randomUUID().replace(/-/g, '')}`;
     pending.current = newKey;
-    const ok = await save.run(() => supabase.from('tenants').update({ api_key: newKey }).eq('id', currentTenantId), 'New key made. Copy it into your software now.');
+    // The row comes back: a login that may not write it gets no error, only no row.
+    const ok = await save.run(async () => {
+      const res = await supabase.from('tenants').update({ api_key: newKey }).eq('id', currentTenantId).select('id');
+      if (!res?.error && !res?.data?.length) {
+        return { error: new Error(`The server did not save the new key: this login may not change it. ${apiKey ? 'The current key still works.' : 'There is still no key.'}`) };
+      }
+      return res;
+    }, 'New key made. Copy it into your software now.');
     if (ok) { setApiKey(newKey); setVisible(true); setConfirm(false); }
   };
 

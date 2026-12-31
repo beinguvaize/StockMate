@@ -379,12 +379,33 @@ const isModuleAllowed = (moduleKey) => {
     return data;
   };
 
-  const updateTenant = async (data) => {
-    if (!currentTenantId) return { success: false };
-    const { error } = withStatus(await supabase.from('tenants').update(data).eq('id', currentTenantId));
-    if (!error) setCurrentTenant(prev => ({ ...prev, ...data }));
-    return { success: !error, error };
+  // The kind of business and its switches (20270312). Only the server writes
+  // them, for the caller's OWN shop, and its answer is what the screen shows:
+  // an owner may not write the tenants row, so a direct update touched no row
+  // and still said "Saved".
+  const askShopKind = async (fn, args, patchOf) => {
+    if (!currentTenantId) return { error: new Error('No shop is open.') };
+    if (sessionStorage.getItem('nexus_impersonating') === 'true') {
+      return { error: new Error('This cannot be changed while viewing another shop. Sign in as its owner.') };
+    }
+    try {
+      const { data, error } = withStatus(await supabase.rpc(fn, args));
+      if (error) return { error };
+      if (!data) return { error: new Error('The server gave no answer to this change.') };
+      const patch = patchOf(data);
+      if (patch) setCurrentTenant((prev) => (prev?.id === currentTenantId ? { ...prev, ...patch } : prev));
+      return { data };
+    } catch (err) {
+      console.error(`${fn} threw:`, err);
+      return { error: err };
+    }
   };
+  /** Without `apply`: what would show, hide and stay. Nothing is written. */
+  const changeBusinessType = (type, sells = null, apply = false) =>
+    askShopKind('change_business_type', { p_type: type, p_sells: sells, p_apply: apply },
+      (d) => (d.applied ? { business_type: d.type, sells: d.sells, modules: d.modules } : null));
+  const setShopSwitch = (key, on) =>
+    askShopKind('set_shop_switch', { p_key: key, p_on: on }, (d) => ({ modules: d.modules }));
 
   // isSyncComplete is true only when:
   // - no user (login screen) OR
@@ -414,7 +435,8 @@ const isModuleAllowed = (moduleKey) => {
     updateBusinessProfile,
     saveShopAddress,
     reloadBusinessProfile,
-    updateTenant,
+    changeBusinessType,
+    setShopSwitch,
     isMaintenance,
     setIsMaintenance,
     cacheClear: libCacheClear,

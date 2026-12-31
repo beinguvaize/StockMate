@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { Store, UtensilsCrossed, CalendarDays, Check, X, Search } from 'lucide-react';
+import { Check, X, Search, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { goHref } from '../lib/nav';
 import { INDIAN_STATES, stateCodeFor } from '../lib/gstStates';
@@ -11,13 +11,10 @@ import {
 } from '../lib/setupFlow';
 import { SetupFrame, StepBar, StepQ, StepNav, navBtn, BigOption, bigBoxCls } from '../components/auth/SetupParts';
 import { AuthNote, Hint, Icon, boxCls } from '../components/auth/AuthParts';
+import { TYPE_ICONS, SellsGrid } from '../components/business/KindParts';
+import { BUSINESS_TYPES, VERTICAL_META, SELLS_LABELS, sellsStartsWith } from '../lib/verticals';
+import { PLANS as ALL_PLANS, TRIAL_DAYS, getRequiredPlan } from '../lib/tenancy';
 import { cn } from '../lib/utils';
-
-const BUSINESS_TYPES = [
-  { id: 'RETAIL',     label: 'Retail',     desc: 'Shop, store, wholesale and distribution', icon: <Store /> },
-  { id: 'RESTAURANT', label: 'Restaurant', desc: 'Café, dine-in, kitchen and takeaway',     icon: <UtensilsCrossed /> },
-  { id: 'SERVICES',   label: 'Services',   desc: 'Appointments, repairs and professionals', icon: <CalendarDays /> },
-];
 
 const TRUST = ['60-day free trial', 'No card needed', 'Change plan any time'];
 
@@ -38,6 +35,22 @@ function AddrField({ id, label, optional, error, className, inputClassName, ...p
   );
 }
 
+/** What the chosen goods show and hide; nothing for a kind that changes nothing. */
+function StartsWith({ sells }) {
+  const { shown, hidden } = sellsStartsWith(sells);
+  if (!shown.length && !hidden.length) return null;
+  return (
+    <>
+      <div className="mt-4 rounded-xl bg-tile px-4 py-3 text-[13.5px] text-ink-2">
+        <b className="font-semibold">{SELLS_LABELS[sells]} starts with</b>
+        {shown.length > 0 && <p className="mt-1.5 flex items-start gap-2"><Eye size={16} className="mt-0.5 shrink-0 text-good-text" aria-hidden="true" />Shown: {shown.join(', ')}</p>}
+        {hidden.length > 0 && <p className="mt-1 flex items-start gap-2"><EyeOff size={16} className="mt-0.5 shrink-0 text-mute" aria-hidden="true" />Hidden: {hidden.join(', ')}</p>}
+      </div>
+      <Hint className="mt-2.5">You can switch any of these back in Settings.</Hint>
+    </>
+  );
+}
+
 /**
  * First-time shop setup (approved setup-01 to 08): one question per step,
  * then "Create my shop". Shop creation is the same single call to the
@@ -47,6 +60,8 @@ const TenantSetup = () => {
   const [step, setStep] = useState(1); // 1 plan, 2 type, 3 name, 4 phone, 5 address, 6 state
   const [selectedPlan, setSelectedPlan] = useState('GROWTH');
   const [businessType, setBusinessType] = useState('RETAIL'); // industry / vertical
+  const [sells, setSells] = useState(null);                  // what a Shop sells; null = skipped
+  const [askSells, setAskSells] = useState(false);           // step 2, second question (Shop only)
   const [businessName, setBusinessName] = useState('');
   const [businessPhone, setBusinessPhone] = useState('');
   // The five parts as typed; joined into the one address column only when sent.
@@ -92,6 +107,7 @@ const TenantSetup = () => {
           businessName: businessName.trim(),
           plan: selectedPlan,
           businessType,
+          sells: businessType === 'RETAIL' ? sells : null,
           phone: businessPhone.trim(),
           address: joinAddress(address),
           // The parts themselves (20261206). An older create-tenant ignores
@@ -136,9 +152,17 @@ const TenantSetup = () => {
       if (first) e?.currentTarget?.querySelector?.(`#addr-${first}`)?.focus();
       return;
     }
+    // A Shop is asked one thing more, still inside step 2.
+    if (step === 2 && businessType === 'RETAIL' && !askSells) { setAskSells(true); return; }
+    if (step === 2 && askSells && !sells) return;
     if (canContinue(step, form)) setStep((n) => Math.min(total, n + 1));
   };
-  const back = () => { setError(null); setStep((n) => Math.max(1, n - 1)); };
+  const skipSells = () => { setSells(null); setStep(3); };
+  const back = () => {
+    setError(null);
+    if (step === 2 && askSells) { setAskSells(false); return; }
+    setStep((n) => Math.max(1, n - 1));
+  };
 
   // Enter on a step moves on; on the last step it creates the shop.
   const onSubmit = (e) => {
@@ -155,7 +179,7 @@ const TenantSetup = () => {
   return (
     <SetupFrame wide={step === 1} onSignOut={() => logout()} onNexus={isGlobalAdmin ? () => navigate('/nexus-hq') : null}>
       <StepBar step={step} total={total} names={SETUP_STEPS} />
-      <form onSubmit={onSubmit} key={step} className="m-rise">
+      <form onSubmit={onSubmit} key={step === 2 && askSells ? '2b' : step} className="m-rise">
 
         {/* setup-01 */}
         {step === 1 && (
@@ -198,17 +222,34 @@ const TenantSetup = () => {
         )}
 
         {/* setup-02 */}
-        {step === 2 && (
+        {step === 2 && !askSells && (
           <>
-            <StepQ title="What kind of business is it?" sub={`${activePlan?.label} plan · 60-day free trial`} />
+            <StepQ title="What kind of business is it?" sub="We show only the parts you need." />
             <div role="radiogroup" aria-label="Business type" className="grid gap-2.5">
-              {BUSINESS_TYPES.map((v) => (
-                <BigOption key={v.id} selected={businessType === v.id} onClick={() => setBusinessType(v.id)}
-                  icon={v.icon} title={v.label} sub={v.desc} />
+              {BUSINESS_TYPES.map((id) => (
+                <BigOption key={id} selected={businessType === id} onClick={() => setBusinessType(id)}
+                  icon={TYPE_ICONS[id]} title={VERTICAL_META[id].label} sub={VERTICAL_META[id].tagline} soon={VERTICAL_META[id].soon} />
               ))}
             </div>
-            <Hint className="mt-2.5">Sets the words the app uses and which modules start switched on. You can change it later in Settings.</Hint>
+            {businessType === 'WHOLESALE' && (
+              <p className="mt-3 rounded-xl bg-amber-soft px-3.5 py-[11px] text-[13px] leading-[1.45] text-amber-text">
+                Vehicles and routes are free to use in your {TRIAL_DAYS}-day trial. After that they need the {ALL_PLANS[getRequiredPlan('vehicles')].label} plan.
+              </p>
+            )}
+            <Hint className="mt-2.5">You can change this later in Settings.</Hint>
             <StepNav left={backBtn} right={continueBtn} />
+          </>
+        )}
+
+        {step === 2 && askSells && (
+          <>
+            <StepQ title="What do you sell?" sub="Pick the closest one, or skip." />
+            <SellsGrid value={sells} onPick={setSells} />
+            <StartsWith sells={sells} />
+            <StepNav left={backBtn} right={<>
+              <button type="button" onClick={skipSells} className={navBtn('sec')}>Skip</button>
+              <button type="submit" disabled={!sells} className={navBtn('pri')}>Continue</button>
+            </>} />
           </>
         )}
 

@@ -6,12 +6,16 @@ import {
   DEFAULT_MODULES,
   SELLS_DEFAULTS,
   defaultModules,
+  SELLS_LABELS,
+  switchesFor,
+  ownSwitches,
+  kindWords,
+  sellsStartsWith,
   MODULE_META,
   MODULE_KEYS,
   normalizeType,
   resolveModules,
   isModuleEnabled,
-  overridesFrom,
   term,
 } from './verticals';
 
@@ -164,51 +168,6 @@ describe('MODULE_META', () => {
   });
 });
 
-describe('overridesFrom', () => {
-  it('stores nothing when the choice matches the vertical default', () => {
-    // The whole point: tenants.modules holds DEVIATIONS. Writing the resolved
-    // map instead would freeze today's defaults into the row, and a later
-    // change to DEFAULT_MODULES would never reach anyone who had opened the
-    // settings screen once.
-    expect(overridesFrom('RETAIL', DEFAULT_MODULES.RETAIL)).toEqual({});
-    expect(overridesFrom('RESTAURANT', DEFAULT_MODULES.RESTAURANT)).toEqual({});
-  });
-
-  it('stores only the keys that differ', () => {
-    const desired = { ...DEFAULT_MODULES.RETAIL, tables: true, vehicles: false };
-    expect(overridesFrom('RETAIL', desired)).toEqual({ tables: true, vehicles: false });
-  });
-
-  it('round-trips through resolveModules', () => {
-    const desired = { ...DEFAULT_MODULES.SERVICES, vehicles: true };
-    const modules = overridesFrom('SERVICES', desired);
-    const resolved = resolveModules({ business_type: 'SERVICES', modules });
-    expect(resolved).toEqual(desired);
-  });
-
-  it('drops keys this build does not know about', () => {
-    // A stale client must not be able to persist a toggle that no longer
-    // exists, where it would sit in the jsonb forever meaning nothing.
-    const out = overridesFrom('RETAIL', { tables: true, ancient_feature: true });
-    expect(out).toEqual({ tables: true });
-  });
-
-  it('ignores keys the caller simply did not mention', () => {
-    expect(overridesFrom('RETAIL', { tables: true })).toEqual({ tables: true });
-  });
-
-  it('coerces truthiness rather than storing whatever it was handed', () => {
-    // A checkbox can hand over '' or undefined; jsonb would keep them verbatim
-    // and isModuleEnabled would then read a string as true.
-    expect(overridesFrom('RETAIL', { tables: 1 })).toEqual({ tables: true });
-    expect(overridesFrom('RETAIL', { inventory: 0 })).toEqual({ inventory: false });
-  });
-
-  it('treats an unknown vertical as RETAIL, like everything else here', () => {
-    expect(overridesFrom('JEWELLERY', { tables: true })).toEqual({ tables: true });
-  });
-});
-
 describe('Van / wholesale and what a shop sells (20270312)', () => {
   const sql = readFileSync(new URL('../../supabase/migrations/20270312_business_kinds.sql', import.meta.url), 'utf8');
   const body = sql.slice(sql.indexOf('FUNCTION public.shop_switch_defaults(p_type'), sql.indexOf('FUNCTION public.shop_switches_by_hand('));
@@ -221,8 +180,8 @@ describe('Van / wholesale and what a shop sells (20270312)', () => {
     expect(normalizeType('wholesale')).toBe('WHOLESALE');
     expect(resolveModules({ business_type: 'WHOLESALE' })).toEqual(DEFAULT_MODULES.RETAIL);
     expect(term('WHOLESALE', 'product')).toBe('Product');
-    expect(VERTICAL_META.WHOLESALE.label).toBe('Van / wholesale');
-    expect(BUSINESS_TYPES).toEqual(['RETAIL', 'RESTAURANT', 'SERVICES']);
+    expect(BUSINESS_TYPES).toEqual(['RETAIL', 'WHOLESALE', 'RESTAURANT', 'SERVICES']);
+    expect(BUSINESS_TYPES.filter((t) => VERTICAL_META[t].soon)).toEqual(['RESTAURANT', 'SERVICES']);
   });
 
   it('the database starts every kind of shop with the same switches as this file', () => {
@@ -254,5 +213,34 @@ describe('Van / wholesale and what a shop sells (20270312)', () => {
 
   it("the owner's own switch wins over what the shop sells", () => {
     expect(resolveModules({ business_type: 'RETAIL', sells: 'grocery', modules: { vehicles: true } }).vehicles).toBe(true);
+  });
+});
+
+describe('what Settings and sign-up say', () => {
+  it('lists the switches of the kind, never one that does nothing, and any other in use', () => {
+    const shop = ['inventory', 'vehicles', 'manufacturing', 'payroll', 'supermarket', 'automotive'];
+    expect(switchesFor({ business_type: 'RETAIL' })).toEqual(shop);
+    expect(switchesFor({ business_type: 'WHOLESALE' })).toEqual(shop);
+    expect(switchesFor({ business_type: 'SERVICES' })).toEqual(['inventory', 'appointments', 'payroll', 'vehicles', 'manufacturing']);
+    expect(switchesFor({ business_type: 'RETAIL', modules: { appointments: true, kot: false, tables: true, pos: false } })).toEqual([...shop, 'kot', 'appointments']);
+  });
+
+  it("the owner's own switches: only those that do something", () => {
+    expect(ownSwitches({ modules: { payroll: false, pos: false, x: true, vehicles: 'yes' } })).toEqual({ payroll: false });
+    for (const modules of [null, undefined, 'x', 3]) expect(ownSwitches({ modules })).toEqual({});
+  });
+
+  it('names a shop in words', () => {
+    expect(kindWords('RETAIL', 'grocery')).toBe('Shop, Grocery');
+    expect(kindWords('RETAIL', null)).toBe('Shop');
+    expect(kindWords('WHOLESALE', 'grocery')).toBe('Van / wholesale distribution');
+  });
+
+  it('says what each kind of goods starts with', () => {
+    expect(Object.keys(SELLS_LABELS).sort()).toEqual(Object.keys(SELLS_DEFAULTS).sort());
+    expect(sellsStartsWith('grocery')).toEqual({ shown: ['weighing-scale labels'], hidden: ['vehicles and routes', 'manufacturing'] });
+    expect(sellsStartsWith('parts')).toEqual({ shown: ['parts catalog'], hidden: [] });
+    expect(sellsStartsWith('other')).toEqual({ shown: [], hidden: [] });
+    expect(sellsStartsWith(null)).toEqual({ shown: [], hidden: [] });
   });
 });
