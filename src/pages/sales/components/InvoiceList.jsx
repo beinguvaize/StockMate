@@ -51,7 +51,7 @@ const statusOf = (sale) => {
 
 /** Voided itself. statusOf also reads a refunded bill as voided. */
 const isVoidedBill = (sale) => !!sale.voided_at
-  || [sale.paymentStatus, sale.status].some((s) => String(s ?? '').toUpperCase() === 'VOIDED');
+  || [sale.paymentStatus, sale.status].some((s) => ['VOIDED', 'VOID', 'CANCELLED'].includes(String(s ?? '').toUpperCase()));
 
 /** What the badge of a bill that does not count says, in the Dashboard's words. */
 const voidLabel = (sale) => {
@@ -358,9 +358,9 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       // Not on a voided bill: dispatch_sale refuses it (BILL_IS_VOIDED).
       dispatch: !!onDispatch && canDispatch(sale),
       edit:     canEdit,
-      // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
-      ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
-      retWhy:   onReturn ? returnHeldReason(sale) : '',
+      // Not on a voided bill; not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
+      ret:      !!onReturn && !isVoidedBill(sale) && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
+      retWhy:   onReturn && !isVoidedBill(sale) ? returnHeldReason(sale) : '',
       // Not on a voided bill, unless only to say that it has one.
       convert:  !!onConvertToInvoice && (!isVoidedBill(sale) || !!sale.invoice_id),
       converted: !!sale.invoice_id,

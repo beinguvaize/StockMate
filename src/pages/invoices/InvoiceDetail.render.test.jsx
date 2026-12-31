@@ -18,7 +18,7 @@ const INV = {
 vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }) }) }) } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1', currentTenant: { plan: 'PRO' }, businessProfile: { name: 'Test Shop', gst_no: '29AAAAA0000A1Z5', state: 'Karnataka' } }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {} }) }));
-vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV], salesReturns: [], loading: false, recordInvoicePayment: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
+vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV, { ...INV, id: 'INV-T10', status: 'CANCELLED' }], salesReturns: [], loading: false, recordInvoicePayment: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'C1', name: 'Test Client', state: 'Karnataka', outstanding_balance: 680 }], users: [] }) }));
 
 globalThis.React = React;
@@ -50,6 +50,11 @@ describe('invoice detail renders', () => {
     expect(t).toContain('E-invoice IRN');
     expect(t).toContain('Needs delivery');
     expect(t).toContain('Test item');
+  });
+  it('offers no credit note on a cancelled invoice', () => {
+    const t = render('INV-T10');
+    expect(t).toContain('More actions');
+    expect(t).not.toContain('Issue credit note');
   });
   it('says so when the invoice is not there', () => {
     expect(render('NOPE')).toContain('This invoice is not here');

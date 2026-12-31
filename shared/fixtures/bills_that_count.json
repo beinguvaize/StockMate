@@ -1,0 +1,30 @@
+{
+  "about": "Made-up bills and invoices. The web (src/lib/billsThatCount.test.js) and the phone (mobile_app/test/bills_that_count_test.dart) read this one table and must give the same answers.",
+  "bills": [
+    { "what": "paid", "row": { "totalAmount": 100, "paidAmount": 100, "status": "COMPLETED", "paymentStatus": "PAID" }, "counts": true },
+    { "what": "part paid", "row": { "totalAmount": 200, "paidAmount": 50, "status": "COMPLETED", "paymentStatus": "PARTIAL" }, "counts": true },
+    { "what": "on credit", "row": { "totalAmount": 300, "paidAmount": 0, "status": "PENDING", "paymentStatus": "UNPAID", "paymentMethod": "CREDIT" }, "counts": true },
+    { "what": "no statuses", "row": { "totalAmount": 50 }, "counts": true },
+    { "what": "voided, all fields", "row": { "totalAmount": 1000, "status": "VOIDED", "paymentStatus": "VOIDED", "voided_at": "2026-12-20T10:00:00Z" }, "counts": false },
+    { "what": "voided, payment status put back", "row": { "totalAmount": 1001, "status": "COMPLETED", "paymentStatus": "PAID", "voided_at": "2026-12-20T10:00:00Z" }, "counts": false },
+    { "what": "voided by status alone", "row": { "totalAmount": 1002, "status": "VOIDED", "paymentStatus": "PAID" }, "counts": false },
+    { "what": "voided by payment status alone, small letters", "row": { "totalAmount": 1003, "status": "COMPLETED", "paymentStatus": "voided" }, "counts": false },
+    { "what": "cancelled", "row": { "totalAmount": 1004, "status": "CANCELLED", "paymentStatus": "PENDING" }, "counts": false },
+    { "what": "UPI failed", "row": { "totalAmount": 1005, "status": "COMPLETED", "paymentStatus": "FAILED" }, "counts": false },
+    { "what": "refunded", "row": { "totalAmount": 1006, "status": "COMPLETED", "paymentStatus": "REFUNDED" }, "counts": false },
+    { "what": "deleted", "row": { "totalAmount": 1007, "status": "COMPLETED", "paymentStatus": "PAID", "deleted_at": "2026-12-20T10:00:00Z" }, "counts": false }
+  ],
+  "sales": { "total": 650, "count": 4 },
+  "invoices": [
+    { "what": "paid", "row": { "grand_total": 100, "paid_amount": 100, "payment_status": "PAID", "status": "ISSUED" }, "shows": "PAID" },
+    { "what": "part paid", "row": { "grand_total": 200, "paid_amount": 50, "payment_status": "PARTIAL", "status": "ISSUED" }, "shows": "PARTIAL" },
+    { "what": "not paid", "row": { "grand_total": 300, "paid_amount": 0, "payment_status": "UNPAID", "status": "ISSUED" }, "shows": "UNPAID" },
+    { "what": "past its due date", "row": { "grand_total": 400, "paid_amount": 0, "payment_status": "UNPAID", "status": "ISSUED", "due_date": "2020-01-01" }, "shows": "OVERDUE" },
+    { "what": "paid, then cancelled", "row": { "grand_total": 1000, "paid_amount": 1000, "payment_status": "PAID", "status": "CANCELLED" }, "shows": "CANCELLED" },
+    { "what": "part paid, then cancelled", "row": { "grand_total": 1001, "paid_amount": 500, "payment_status": "PARTIAL", "status": "CANCELLED" }, "shows": "CANCELLED" },
+    { "what": "never paid, cancelled, past its due date", "row": { "grand_total": 1002, "paid_amount": 0, "payment_status": "UNPAID", "status": "CANCELLED", "due_date": "2020-01-01" }, "shows": "CANCELLED" },
+    { "what": "voided by status", "row": { "grand_total": 1003, "paid_amount": 1003, "payment_status": "PAID", "status": "VOIDED" }, "shows": "CANCELLED" },
+    { "what": "voided by payment status", "row": { "grand_total": 1004, "paid_amount": 0, "payment_status": "VOIDED", "status": "ISSUED" }, "shows": "CANCELLED" }
+  ],
+  "figures": { "billed": 1000, "count": 4, "collected": 100, "collectedCount": 1, "outstanding": 850, "unpaidCount": 3 }
+}
