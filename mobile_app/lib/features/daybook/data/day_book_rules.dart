@@ -76,8 +76,14 @@ bool isLaterCollection(Map<String, dynamic> r) =>
 
 /// A voided bill. void_sale leaves the row (deleted_at empty) with its
 /// statuses VOIDED, so a read that filters only deleted_at still returns it.
+/// voided_at decides too: a late write can put paymentStatus back to PENDING.
 bool isVoidedBill(Map<String, dynamic> s) =>
+    (s['voided_at'] ?? '').toString().isNotEmpty ||
+    (s['status'] ?? '').toString().toUpperCase() == 'VOIDED' ||
     (s['paymentStatus'] ?? '').toString().toUpperCase() == 'VOIDED';
+
+/// The same as a filter for the server.
+const voidedBillFilter = 'voided_at.not.is.null,status.eq.VOIDED,paymentStatus.eq.VOIDED';
 
 /// When the cash book could not be read (offline): what a non-credit bill
 /// put in the drawer, from the bill alone. The old rule (its whole total),

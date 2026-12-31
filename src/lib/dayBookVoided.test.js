@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'fs';
 import { buildDayLedger } from './dayBookView';
 
 // Made-up figures. Rows as the server leaves them after void_sale: statuses
@@ -14,6 +15,28 @@ const build = (sales, rest = {}) => buildDayLedger({
 });
 const shown = (l) => ({ creditSales: l.creditSales, cashIn: l.cashIn, closing: l.closingBal, lines: l.entries.map(e => [e.id, e.amount]) });
 const nothing = { creditSales: 0, cashIn: 0, closing: 0, lines: [] };
+
+// A write that arrives after the void can put the payment status back.
+describe('a bill voided, whichever of its fields says so', () => {
+  for (const [what, over] of [
+    ['voided_at, payment status PENDING', { voided_at: `${D}T10:00:00Z`, paymentStatus: 'PENDING', status: 'COMPLETED' }],
+    ['status alone', { status: 'VOIDED', paymentStatus: 'UNPAID' }],
+  ]) {
+    it(`${what}: not a credit sale, no line, not in the match list`, () => {
+      for (const paymentMethod of ['CREDIT', 'UPI']) {
+        const l = build([bill({ ...over, paymentMethod })]);
+        expect(shown(l)).toEqual(nothing);
+        expect(l.sales).toEqual([]);
+      }
+    });
+  }
+  it('a live bill still counts', () => {
+    expect(shown(build([bill({ paymentStatus: 'UNPAID', status: 'COMPLETED', voided_at: null })])).creditSales).toBe(500);
+  });
+  it('the Day Book reads those fields', () => {
+    expect(readFileSync('src/hooks/useDayBookData.js', 'utf8')).toMatch(/SEL_SALES\s*= '[^']*\bstatus, voided_at\b/);
+  });
+});
 
 describe('a voided bill on the Day Book', () => {
   it('a credit bill is not a credit sale and has no line', () => {
