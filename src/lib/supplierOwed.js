@@ -19,6 +19,7 @@
  */
 import { groupPurchasesIntoBills, buildSupplierLedger } from './bills';
 import { belongsTo, sharedNames } from './supplierMatch';
+import { waitingForSupplier } from './waitingSupplierPayments';
 
 export const purchaseTotal = (p) => Number(p?.total_amount ?? p?.total_cost ?? 0);
 export const purchasePaid = (p) => Number(p?.paid_amount ?? 0);
@@ -56,11 +57,17 @@ export const owedFromClosing = (closing) => {
   return { closing: c, owed: Math.max(0, c), advance: Math.max(0, -c) };
 };
 
-/** Map of supplier id -> { closing, owed, advance } for every supplier given. */
+/** Owed without the payments that wait to be sent from this computer. An advance is the server's figure. */
+export const owedWithoutWaiting = (closing, waits = 0) => {
+  const f = owedFromClosing(closing);
+  return waits > 0 ? { ...f, owed: Math.round(Math.max(0, f.owed - waits) * 100) / 100, waiting: waits } : f;
+};
+
+/** Map of supplier id -> { closing, owed, advance }, and { waiting } when a payment waits, for every supplier given. */
 export function owedBySupplier(suppliers = [], data = {}) {
   const by = new Map();
   const shared = sharedNames(suppliers);
-  (suppliers || []).forEach((s) => by.set(s.id, owedFromClosing(supplierLedgerFor(s, data, shared).closing)));
+  (suppliers || []).forEach((s) => by.set(s.id, owedWithoutWaiting(supplierLedgerFor(s, data, shared).closing, waitingForSupplier(data.waitingPayments, s.id))));
   return by;
 }
 
@@ -70,14 +77,15 @@ export function owedBySupplier(suppliers = [], data = {}) {
  */
 export function supplierOwedSummary(suppliers = [], data = {}) {
   const by = owedBySupplier(suppliers, data);
-  let total = 0, advance = 0;
+  let total = 0, advance = 0, waiting = 0;
   const owing = [];
   (suppliers || []).forEach((s) => {
     const f = by.get(s.id);
     total += f.owed;
     advance += f.advance;
+    waiting += f.waiting || 0;
     if (f.owed > 0.01) owing.push({ id: s.id, name: s.name, owed: f.owed });
   });
   owing.sort((a, b) => b.owed - a.owed);
-  return { total, advance, count: owing.length, owing };
+  return { total, advance, ...(waiting ? { waiting } : {}), count: owing.length, owing };
 }

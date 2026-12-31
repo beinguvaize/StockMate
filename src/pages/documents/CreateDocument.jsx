@@ -14,9 +14,10 @@ import { classifyWrite } from '../../lib/serverReach';
 import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { sameIdOutcome } from '../../lib/sameIdResend';
-import { checkPayment, checkedText, unsurePayment } from '../../lib/clientPaymentCheck';
+import { checkPayment, checkedText, pendingPayment, repeatText, unsurePayment } from '../../lib/clientPaymentCheck';
+import { onPending } from '../../lib/unsurePayments';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
-import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
+import { SALE_NOT_SAVED_OFFLINE, saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -26,11 +27,13 @@ import { localFirstEnabled } from '../../lib/offline/mode';
 import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
+import { useWaitingInvoices } from '../../hooks/useWaitingInvoices';
 import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { openBillsOf, clientSettlementBlocker, creditInvoiceTakesMoney, paymentInSavedText, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { money } from '../../lib/clientView';
 import { billSentFirst } from '../../lib/billSentFirst';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
@@ -68,6 +71,14 @@ const LIST_FOR_SAVE = {
   invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/invoices', 'Invoices'],
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
 };
+
+const SALE_NOT_READ_BACK = 'This computer may have stored it, but could not read it back, and there is no internet connection.';
+
+// A sale that failed after the page was left. The till's own words (saleFailureMessage) speak of
+// the bill on its screen and its Complete button, and neither is there any more.
+const saleLeftWords = (plain) => (!plain ? undefined
+  : plain === SALE_NOT_SAVED_OFFLINE ? 'This computer could not store it and there is no internet connection. Enter it again when you are connected.'
+    : 'The connection dropped before the server answered.');
 
 // What a document does, under its total (approved newdoc-03, 04, 06). Each
 // line says only what that type's save path does today.
@@ -130,6 +141,7 @@ const CreateDocument = () => {
   // A save that may have gone through: Save stays held for this form even
   // after the toast is closed (a second press could make a second document).
   const [unsure, setUnsure] = useState(false);
+  const [goOn, setGoOn] = useState(null);   // the check failed: save all the same, after a question
   // The id the last save tried, kept until it is known to be saved, so a
   // second press sends the SAME id and "Check if it saved" can look for it.
   const triedId = useRef(null);
@@ -138,6 +150,7 @@ const CreateDocument = () => {
   const forgetTry = () => {
     triedId.current = null;
     setUnsure(false);
+    setGoOn(null);
     setFailure(null);
     setCheckNote('');
   };
@@ -213,6 +226,14 @@ const CreateDocument = () => {
     try { await saveDocument(); } finally { inFlight.current = false; }
   };
 
+  // The answer may come after the page was left: the person stays where they are, and is told whose document it was.
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const tell = (words) => addNotification(here.current ? words : `${party?.name || 'Walk-in'}: ${words}`, 'success');
+  const openList = (to) => { if (here.current) navigate(to); };
+  // What went wrong is written on this page. Left meanwhile: it is said by name and kind, until it is closed.
+  const tellFailed = (words) => { if (!here.current) addNotification(`${party?.name || 'Walk-in'}, ${cfg.label.toLowerCase()}: ${words}`, 'error', 0); };
+
   const saveDocument = async () => {
     setFailure(null);
     setCheckNote('');
@@ -223,19 +244,18 @@ const CreateDocument = () => {
     // cannot make a second document and Save stays offered.
     // maySaved: the caller already knows the answer was unclear (placeSale's
     // own `unconfirmed`), whatever the words say.
-    const fail = (m, { sameId = false, maySaved = false } = {}) => {
+    // left: the words for the notice when the page was left, where m speaks of the page.
+    const fail = (m, { sameId = false, maySaved = false, left } = {}) => {
       const read = classifyWrite(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
       const f = maySaved && !read.maySaved
         ? { ...read, kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${cfg.label.toLowerCase()}` }
         : read;
-      setFailure({
-        title: f.title,
-        detail: !f.maySaved ? f.detail
-          : sameId ? `It may have been saved. Saving again is safe: the same invoice is sent, never a second one. ${f.detail}`
-          : `It may have been saved: check the list before saving again. ${f.detail}`,
-        maySaved: f.maySaved,
-        list: LIST_FOR_SAVE[cfg.save],
-      });
+      const detail = !f.maySaved ? f.detail
+        : sameId ? `It may have been saved. Saving again is safe: the same invoice is sent, never a second one. ${f.detail}`
+          : `It may have been saved: check the list before saving again. ${f.detail}`;
+      setFailure({ title: f.title, detail, maySaved: f.maySaved, list: LIST_FOR_SAVE[cfg.save] });
+      // The page is gone, and with it the id that made sending again safe.
+      tellFailed(`${f.title}. ${f.maySaved ? `It may have been saved: check the list before saving it again. ${left || f.detail}` : left || f.detail}`);
       if (f.maySaved && !sameId) setUnsure(true);
       setSaving(false);
     };
@@ -244,8 +264,8 @@ const CreateDocument = () => {
     const savedEarlier = () => {
       triedId.current = null;
       setSaving(false);
-      addNotification(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`, 'success');
-      return navigate(LIST_FOR_SAVE[cfg.save][0]);
+      tell(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`);
+      return openList(LIST_FOR_SAVE[cfg.save][0]);
     };
     try {
       let res;
@@ -267,8 +287,15 @@ const CreateDocument = () => {
         // still reads "may have saved"; placeSale's own unconfirmed flag too.
         if (res?.error) {
           const plain = saleFailureMessage(res);
-          if (res.unconfirmed) return fail(plain || res.error, { maySaved: true });
-          return fail(plain || res.error);
+          const left = saleLeftWords(plain);
+          // Written to this computer's queue, and only the check of it failed: it may be sent later.
+          if (res.error?.reason === 'not-read-back') return fail(SALE_NOT_READ_BACK, { maySaved: true });
+          // The till's words, with this page's own button.
+          const said = plain?.replace(/(press|pressing) Complete again/, `$1 "Save ${cfg.label.toLowerCase()}" again`);
+          // Stored nowhere: certain. With its code, or the words alone read as "may have saved" while offline.
+          if (plain === SALE_NOT_SAVED_OFFLINE) return fail(Object.assign(new Error(said), { code: 'LOCAL_WRITE_FAILED' }), { left });
+          if (res.unconfirmed) return fail(said || res.error, { maySaved: true, left });
+          return fail(said || res.error, { left });
         }
         shadowDoc('sales-invoice');
         // No ledger write here: post_sale_to_ledger posted the paid amount
@@ -282,11 +309,11 @@ const CreateDocument = () => {
             saleId: res.id, clientId: party.id, items: lineItems(),
             totalAmount: finalTotal, paidAmount: paidNow, date,
           });
-          addNotification('Sales invoice saved on this device. It gets its number when it syncs.', 'success');
-          return navigate('/invoices');
+          tell('Sales invoice saved on this device. It gets its number when it syncs.');
+          return openList('/invoices');
         }
-        addNotification('Sales invoice saved', 'success');
-        return navigate('/invoices');
+        tell('Sales invoice saved');
+        return openList('/invoices');
       }
 
       if (cfg.save === 'estimate' || cfg.save === 'manual') {
@@ -315,8 +342,8 @@ const CreateDocument = () => {
           if (again === 'saved') return savedEarlier();
           return fail(res.error, { maySaved: again === 'unknown' });
         }
-        addNotification(`${cfg.label} saved`, 'success');
-        return navigate('/estimates');
+        tell(`${cfg.label} saved`);
+        return openList('/estimates');
       }
 
       if (cfg.save === 'manual') {
@@ -335,11 +362,11 @@ const CreateDocument = () => {
         if (!res.created) {
           // A resend of an invoice that was already saved: show the list, where
           // the saved one is, not this screen's copy.
-          addNotification(`This invoice was already saved as ${num}.`, 'success');
+          tell(`This invoice was already saved as ${num}.`);
           setSaving(false);
-          return navigate('/invoices');
+          return openList('/invoices');
         }
-        addNotification(`Invoice ${num} created`, 'success');
+        tell(`Invoice ${num} created`);
         // Show the printable invoice (no navigation — keep it on screen).
         setPrintBill({
           invoice_number: num, invoice_date: date, client_name: party.name,
@@ -368,8 +395,8 @@ const CreateDocument = () => {
           if (again === 'saved') return savedEarlier();
           return fail(res.error, { maySaved: again === 'unknown' });
         }
-        addNotification(`${cfg.label} saved`, 'success');
-        return navigate('/sales');
+        tell(`${cfg.label} saved`);
+        return openList('/sales');
       }
 
       if (cfg.save === 'payment') {
@@ -390,10 +417,11 @@ const CreateDocument = () => {
         // The error itself, with its status: a bare 504 may have saved.
         if (r?.cause) return fail(r.cause);
         if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
-        addNotification(r.queued
+        if (r.repeatOf) { setSaving(false); setPayAmount(''); if (!here.current) tell(repeatText(r.repeatOf)); return setCheckNote(repeatText(r.repeatOf)); }
+        tell(r.queued
           ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
-          : paymentInSavedText(payAmount, open[0].id, r.answer, inr), 'success');
-        return navigate('/clients');
+          : paymentInSavedText(payAmount, open[0].id, r.answer, inr));
+        return openList('/clients');
       }
     } catch (e) {
       return fail(e.message);
@@ -409,22 +437,42 @@ const CreateDocument = () => {
   // The hold is about one client's payment: another party is not held by it,
   // and one left in doubt on any screen is held here from the start.
   const holdForPayment = useCallback(
-    () => setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)), [party, currentTenantId]);
+    () => { setGoOn(null); setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)); }, [party, currentTenantId]);
   useEffect(() => { if (cfg.save === 'payment') holdForPayment(); }, [cfg.save, holdForPayment]);
+  // Held for a payment sent from the page this one left and came back to, or from another tab: its
+  // answer comes there. Once that payment is settled, this form is free again.
+  const heldFor = useRef(null);
+  useEffect(() => {
+    if (cfg.save !== 'payment' || !party || !unsure) { heldFor.current = null; return undefined; }
+    if (checking) return undefined;   // the check says itself what it found
+    if (unsurePayment(currentTenantId, party.id)) heldFor.current = { of: party.id, amount: pendingPayment(currentTenantId, party.id)?.amount };
+    const look = () => {
+      const was = heldFor.current;
+      if (was?.of !== party.id || unsurePayment(currentTenantId, party.id)) return;
+      holdForPayment(); setFailure(null);
+      setCheckNote(`The earlier payment of ${money(was.amount)} ${pendingPayment(currentTenantId, party.id) ? 'had no clear answer' : 'has its answer now'}. Look at the balance before you record another one.`);
+    };
+    look();
+    return onPending(currentTenantId, party.id, look);
+  }, [cfg.save, party, unsure, checking, currentTenantId, holdForPayment]);
 
   const checkSaved = async () => {
     if (!canCheck || checking) return;
     setChecking(true);
+    setGoOn(null);
     try {
       if (checksPayment) {
         const result = await checkPayment(supabase, currentTenantId, party.id);
         if (result.state === 'failed') {
+          setGoOn(() => result.goOn);
+          tellFailed('It is still not known whether it saved. Look at the list before saving it again.');
           return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
         }
         if (result.state !== 'missing') {
-          addNotification(checkedText(result), 'success');
-          return navigate('/clients');
+          tell(checkedText(result));
+          return openList('/clients');
         }
+        tellFailed(checkedText(result));
         setFailure(null);
         holdForPayment();   // checked now: Save comes back
         return setCheckNote(checkedText(result));
@@ -434,19 +482,28 @@ const CreateDocument = () => {
       if (error) throw error;
       if (data) {
         triedId.current = null;
-        addNotification(`It was saved. ${cfg.label} is in the list.`, 'success');
-        return navigate(LIST_FOR_SAVE[cfg.save][0]);
+        tell(`It was saved. ${cfg.label} is in the list.`);
+        return openList(LIST_FOR_SAVE[cfg.save][0]);
       }
       setFailure(null);
       setUnsure(false);
       setCheckNote('It did not save. Your document is still here: press Save.');
+      tellFailed('It did not save.');
     } catch (err) {
       console.error('[documents] check after an unclear save failed', err);
+      tellFailed('It is still not known whether it saved. Look at the list before saving it again.');
       setCheckNote('');
       setFailure((f) => f || { title: "Couldn't check yet", detail: 'Your document is still here. Try Check if it saved in a moment.', maySaved: true });
     } finally {
       setChecking(false);
     }
+  };
+
+  const goOnUnchecked = () => {
+    const result = goOn((words) => window.confirm(words));
+    if (!result) return;
+    setGoOn(null); setFailure(null); setCheckNote(checkedText(result));
+    holdForPayment();
   };
 
   // ?client=<id>: the party filled in, when the page was opened for one client
@@ -463,10 +520,12 @@ const CreateDocument = () => {
   // (lib/duplicateInvoice): client, items, prices and notes. Never payments,
   // e-Way bill, IRN, number or date. Applied once, when the invoice is loaded.
   const duplicateId = params.get('duplicate');
+  // One that waits is read once the clients are here: it is copied once, with its client.
+  const copyable = useWaitingInvoices(duplicateId && clients.length ? currentTenantId : null, { invoices, clients });
   const [dupSource, setDupSource] = useState(null);
   useEffect(() => {
     if (!duplicateId || dupSource) return;
-    const src = invoices.find((i) => String(i.id) === String(duplicateId));
+    const src = copyable.find((i) => String(i.id) === String(duplicateId));
     if (!src) return;
     const draft = duplicateInvoiceDraft(src, clients);
     setDocType('SALES_INVOICE');
@@ -477,7 +536,7 @@ const CreateDocument = () => {
     setReceived('');
     setDupSource(draft.source);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [duplicateId, invoices, clients]);
+  }, [duplicateId, copyable, clients]);
 
   // Where "back" goes, as its words: the page that opened this one says what
   // it is (the Invoices list passes "Invoices"); otherwise just "Back".
@@ -513,6 +572,9 @@ const CreateDocument = () => {
               <button type="button" disabled={checking} onClick={checkSaved} className="font-semibold underline underline-offset-2">
                 {checking ? 'Checking…' : 'Check if it saved'}
               </button>
+            )}
+            {checksPayment && goOn && !checking && (
+              <button type="button" onClick={goOnUnchecked} className="font-semibold underline underline-offset-2">Go on without the check</button>
             )}
             {LIST_FOR_SAVE[cfg.save] ? (
               <button type="button" onClick={() => navigate(LIST_FOR_SAVE[cfg.save][0])} className="font-semibold underline underline-offset-2">Open {LIST_FOR_SAVE[cfg.save][1]}</button>

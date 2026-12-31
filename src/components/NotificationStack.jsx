@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNotifications } from '../context/NotificationContext';
 import { CheckCircle2, AlertCircle, ShoppingCart, DollarSign, X } from 'lucide-react';
 import { shouldDismiss, stackToasts } from '../lib/motion';
@@ -78,12 +79,14 @@ const NotificationStack = () => {
   const depthOf = new Map(stacked.map((s) => [s.id, s.depth]));
   const visible = shown.filter((s) => s.leaving || depthOf.has(s.id));
 
-  return (
-    <div className="fixed bottom-6 right-6 z-[9999] w-[340px] max-w-[calc(100vw-2rem)] h-0 pointer-events-none">
+  // On the body, beside the page: an open dialog covers the page, not its notices.
+  return createPortal(
+    <div data-over-dialogs="" className="fixed bottom-6 right-6 z-[9999] w-[340px] max-w-[calc(100vw-2rem)] h-0 pointer-events-none">
       {visible.map((n) => (
         <Toast key={n.id} n={n} depth={n.leaving ? 0 : depthOf.get(n.id)} leaving={n.leaving} onClose={() => removeNotification(n.id)} />
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 };
 

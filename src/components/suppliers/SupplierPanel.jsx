@@ -35,7 +35,7 @@ export default function SupplierPanel({
   const header = (
     <span className="flex flex-wrap items-center gap-1.5 normal-case tracking-normal">
       {row._due?.pill && <BillPill pill={row._due.pill} />}
-      {!row._due?.pill && !owing && <Pill tone="good">Settled</Pill>}
+      {!row._due?.pill && !owing && !(row._waiting > 0.01) && <Pill tone="good">Settled</Pill>}
       {credit > 0 && <Pill>Credit {credit} days</Pill>}
     </span>
   );
@@ -64,6 +64,9 @@ export default function SupplierPanel({
           {f.oldestUnpaid && ` · oldest ${fmtDate(f.oldestUnpaid, { year: false })}`}
           {credit > 0 && ` · Credit ${credit} days`}
         </small>
+        {row._waiting > 0.01 && (
+          <small className="mt-1 block text-[12.5px] font-semibold text-amber-text">After a payment of {money(row._waiting, cur)} that waits to be sent</small>
+        )}
         {row._advance > 0.01 && (
           <small className="mt-1 block text-[12.5px] font-semibold text-good-text">{money(row._advance, cur)} already paid in advance, netted off above</small>
         )}

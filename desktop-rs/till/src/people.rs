@@ -4,7 +4,7 @@
 
 use super::*;
 use bookledger_store::staff::{By, OnlineSignIn, Staff, StaffFail};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// People on the sign-in screen, in the changeover dialog and in the list of PINs at a time.
 pub const SIGN_IN_PAGE: usize = 6;
@@ -13,6 +13,56 @@ pub const LIST_PAGE: usize = 5;
 
 /// An owner's PIN opens the list of PINs for so long.
 const OPEN_FOR: std::time::Duration = OnlineSignIn::LASTS;
+
+/// Keys that follow each other with less than this between them are one run.
+pub(super) const RUN: Duration = Duration::from_millis(100);
+/// A run that is faster than a hand: (so many keys at least, less than this from key to key, on
+/// average). The shortest barcodes have 8 digits, or 6 (UPC-E); a shop's own codes can have 5.
+const SCANNED: [(u32, Duration); 2] = [(6, Duration::from_millis(50)), (5, Duration::from_millis(20))];
+/// A slow scanner is as fast as a hand, but even: so many keys, less than this from key to key, and
+/// the longest gap no more than `EVEN` above the shortest.
+const SLOW: (u32, Duration) = (8, Duration::from_millis(80));
+const EVEN: Duration = Duration::from_millis(15);
+/// `Till::alive` is called this often. If it was not, the screen stood still, and what was typed
+/// meanwhile comes all at once.
+pub(crate) const ALIVE: Duration = Duration::from_millis(300);
+const LATE: Duration = Duration::from_millis(40);
+
+/// The keys typed last, by their time.
+#[derive(Default)]
+pub struct Run {
+    keys: u32,
+    first: Duration,
+    last: Duration,
+    shortest: Duration,
+    longest: Duration,
+    /// How long the screen had stood still when the run began: a hand had this time too.
+    stood: Duration,
+    /// The last call of `alive`, and the one before it.
+    alive: (Duration, Duration),
+}
+
+impl Run {
+    fn key(&mut self, now: Duration) {
+        let gap = now.saturating_sub(self.last);
+        if self.keys == 0 || gap >= RUN {
+            let (at, before) = self.alive;
+            let since = now.saturating_sub(at);
+            let stood = if at.is_zero() { Duration::ZERO } else if since > ALIVE + LATE { since } else if since < RUN { at.saturating_sub(before) } else { Duration::ZERO };
+            *self = Run { keys: 1, first: now, last: now, shortest: RUN, stood: if stood > ALIVE + LATE { stood } else { Duration::ZERO }, alive: self.alive, ..Default::default() };
+            return;
+        }
+        (self.keys, self.last) = (self.keys + 1, now);
+        (self.shortest, self.longest) = (self.shortest.min(gap), self.longest.max(gap));
+    }
+
+    /// No hand typed this.
+    fn scanned(&self) -> bool {
+        let took = self.last.saturating_sub(self.first) + self.stood;
+        let faster = |(keys, gap): (u32, Duration)| self.keys >= keys && took < gap * (self.keys - 1);
+        SCANNED.into_iter().any(faster) || (faster(SLOW) && self.longest - self.shortest <= EVEN)
+    }
+}
 
 /// A new PIN, as it is being typed.
 #[derive(Default)]
@@ -23,6 +73,8 @@ pub struct PinForm {
     pub again: String,
     /// 0 old, 1 new, 2 again
     pub field: usize,
+    /// More digits came than a PIN may have.
+    over: bool,
 }
 
 impl PinForm {
@@ -138,16 +190,22 @@ impl Till {
         if self.staff.real { 8 } else { 4 }
     }
 
+    /// One digit more than a PIN may have is taken: then it is seen that it is none.
+    pub(super) fn pin_room(&self) -> usize {
+        self.pin_max() + usize::from(self.staff.real)
+    }
+
     /// Boxes to draw for a PIN of the shop's people: an owner has six or more.
     pub fn pin_boxes(&self) -> usize {
         let owner = self.cashiers.get(self.cashier_sel).is_some_and(|c| c.role == Role::Owner);
-        if self.staff.real && owner { 6.max(self.pin.len()) } else { 4.max(self.pin.len()) }
+        self.pin.len().min(self.pin_max()).max(if self.staff.real && owner { 6 } else { 4 })
     }
 
     /// Whose PIN is being typed.
     pub fn pin_name(&self) -> String {
         match self.screen {
             Screen::People => self.staff.rows.get(self.staff.cur).map(|p| p.name.clone()),
+            Screen::Backups => self.cashier.as_ref().map(|c| c.name.clone()),
             Screen::Billing if self.dialog != Dialog::SwitchPerson => self.cashier.as_ref().map(|c| c.name.clone()),
             _ => self.cashiers.get(self.cashier_sel).map(|c| c.name.clone()),
         }
@@ -183,11 +241,153 @@ impl Till {
         self.store.check_approval(asker, pin, now).map_err(|e| self.say_pin(e, true)).ok()
     }
 
+    // ------------------------------------------------------------------ another backup drive
+
+    /// Once a drive is chosen, only an owner puts another in its place: the copies hold all the
+    /// shop's bills, and whoever takes the drive away unseen takes the backup away. False = the PIN
+    /// is asked for now, or it is said that the owner has to come. The first drive is free.
+    pub(super) fn may_change_drive(&mut self, chosen: bool) -> bool {
+        // in the setup there is none yet; the owner's word was the sign-in, if it was in this run
+        let free = if self.setup.is_some() { self.setup_fresh || !self.cashiers.iter().any(|c| c.role == Role::Owner) } else { !chosen };
+        if free || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
+            return true;
+        }
+        self.clear_msg();
+        if self.setup.is_some() || self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
+            self.bk_pin = Some(String::new());
+        } else {
+            self.set_msg(Msg::OwnersDrive, String::new());
+        }
+        false
+    }
+
+    pub(super) fn key_drive_pin(&mut self, k: Key, m: Mods) {
+        if let (Some(n), Key::Enter) = (self.bk_pin.as_ref().map(String::len), &k) {
+            if !self.is_a_pin(n) {
+                self.bk_pin = Some(String::new());
+                return;
+            }
+        }
+        let Some(pin) = &mut self.bk_pin else { return };
+        match k {
+            Key::Esc if self.setup.is_some() => {}
+            Key::Esc => {
+                self.bk_pin = None;
+                self.clear_msg();
+            }
+            Key::Backspace => drop(pin.pop()),
+            Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && pin.len() < 9 => {
+                pin.push_str(c);
+                self.clear_msg();
+            }
+            Key::Enter => {
+                let (pin, now) = (std::mem::take(pin), self.clock.now());
+                // in the setup nobody is at the till: any owner
+                let said = match &self.cashier {
+                    Some(me) => self.store.check_owner(me.id, &pin, now),
+                    None => self.store.check_any_owner(&pin, now).map(drop),
+                };
+                match said {
+                    Ok(()) => {
+                        self.bk_pin = None;
+                        self.bk_opened = Some(Instant::now());
+                        self.clear_msg();
+                        self.pick_drive();
+                    }
+                    Err(e) => self.say_pin(e, false),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ a scanner's digits
+
+    /// How fast the keys come. Only the real till measures (`key_time`); tests type at any speed.
+    pub(super) fn note_speed(&mut self, k: &Key) {
+        let Some(now) = self.key_time.as_ref().map(|t| t()) else { return };
+        if matches!(k, Key::Char(_)) {
+            self.run.key(now);
+        }
+    }
+
+    /// Every `ALIVE`, from the screen's own timer.
+    pub fn alive(&mut self) {
+        if let Some(now) = self.key_time.as_ref().map(|t| t()) {
+            self.run.alive = (now, self.run.alive.0);
+        }
+    }
+
+    /// What is in a PIN box (`len` digits) can be a PIN: not scanned, and not longer than one. If
+    /// not, it is said, and it is no wrong try. Asked when the box is left, not later: what is typed
+    /// after it has a speed of its own.
+    fn is_a_pin(&mut self, len: usize) -> bool {
+        if len == 0 {
+            // whatever was scanned last went elsewhere
+            self.forget_keys();
+            return true;
+        }
+        if self.scanned() {
+            return false;
+        }
+        let long = self.staff.real && len > self.pin_max();
+        if long {
+            self.set_msg(Msg::PinTooLong, "");
+        }
+        !long
+    }
+
+    /// What is typed from here on is judged by itself: a page with a PIN box opens, or a box is left
+    /// that is no PIN box.
+    pub(super) fn forget_keys(&mut self) {
+        self.run.keys = 0;
+    }
+
+    /// The PIN box of the void is left, by key or by click: may it be?
+    pub(super) fn void_pin_stands(&mut self) -> bool {
+        if self.v_field != 0 {
+            self.forget_keys();
+            return true;
+        }
+        let stands = self.is_a_pin(self.v_pin.len());
+        if !stands {
+            self.v_pin.clear();
+        }
+        stands
+    }
+
+    pub(super) fn no_sale_pin_stands(&mut self) -> bool {
+        if self.ns_field != 0 {
+            self.forget_keys();
+            return true;
+        }
+        let stands = self.is_a_pin(self.ns_pin.len());
+        if !stands {
+            self.ns_pin.clear();
+        }
+        stands
+    }
+
+    /// The digits typed last came from a barcode scanner: that is no PIN, and no wrong try.
+    fn scanned(&mut self) -> bool {
+        let scanned = self.run.scanned();
+        self.forget_keys();
+        if !scanned {
+            return false;
+        }
+        self.set_msg(Msg::PinScanned, "");
+        true
+    }
+
     // ------------------------------------------------------------------ sign in
 
     /// The PIN of the chosen person. true: they are at the till now.
     fn check_chosen(&mut self) -> bool {
         let Some(c) = self.cashiers.get(self.cashier_sel).cloned() else { return false };
+        if !self.is_a_pin(self.pin.len()) {
+            self.pin.clear();
+            return false;
+        }
         if self.pin.len() < 4 {
             self.set_msg(if self.staff.real { Msg::PinDigits } else { Msg::PinShort }, "4");
             return false;
@@ -266,7 +466,7 @@ impl Till {
                     self.dialog = Dialog::None;
                 }
             }
-            Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && self.pin.len() < self.pin_max() => {
+            Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && self.pin.len() < self.pin_room() => {
                 self.pin.push_str(c);
                 self.clear_msg();
             }
@@ -334,8 +534,34 @@ impl Till {
 
     // ------------------------------------------------------------------ a new PIN
 
+    /// A box of a new PIN is left, by key or by click: may it be? If not, it is emptied. Never the
+    /// first 8 digits of something longer: they would be a PIN that nobody knows, and a scanned
+    /// barcode would even set one, with its Enter. A short one has no more digits than a PIN.
+    fn new_pin_stands(&mut self) -> bool {
+        let Some(f) = &mut self.staff.form else { return false };
+        let (over, empty) = (std::mem::take(&mut f.over), f.typed().is_empty());
+        if over {
+            self.forget_keys();
+            self.set_msg(Msg::PinTooLong, "");
+        } else if empty {
+            self.forget_keys();
+            return true;
+        } else if !self.scanned() {
+            return true;
+        }
+        if let Some(f) = &mut self.staff.form {
+            f.typed().clear();
+        }
+        false
+    }
+
     /// Keys of the boxes of a new PIN. true: Enter on the last one.
     fn key_form(&mut self, k: &Key, m: Mods) -> bool {
+        let Some(f) = &mut self.staff.form else { return false };
+        let leaves = matches!(k, Key::Enter | Key::Tab | Key::Down | Key::BackTab | Key::Up);
+        if (leaves || f.over && !matches!(k, Key::Char(_))) && !self.new_pin_stands() {
+            return false;
+        }
         let Some(f) = &mut self.staff.form else { return false };
         match k {
             Key::Tab | Key::Down => f.field = (f.field + 1).min(2),
@@ -346,6 +572,8 @@ impl Till {
             Key::Char(c) if !m.ctrl && !m.alt && digit(c).is_some() => {
                 if f.typed().len() < 8 {
                     f.typed().push_str(c);
+                } else {
+                    f.over = true;
                 }
                 self.clear_msg();
             }
@@ -431,12 +659,17 @@ impl Till {
         }
     }
 
-    fn close_people(&mut self) {
+    pub(super) fn forget_open_list(&mut self) {
         self.staff.opened = None;
         self.staff.ask = None;
         self.staff.form = None;
+        self.staff.sure = false;
         self.staff.rows.clear();
         self.clear_msg();
+    }
+
+    fn close_people(&mut self) {
+        self.forget_open_list();
         if self.cashier.is_some() {
             self.go_billing();
         } else {
@@ -454,11 +687,17 @@ impl Till {
     }
 
     pub(super) fn key_people(&mut self, k: Key, m: Mods) {
+        if let (Some(n), Key::Enter) = (self.staff.ask.as_ref().map(String::len), &k) {
+            if !self.is_a_pin(n) {
+                self.staff.ask = Some(String::new());
+                return;
+            }
+        }
         if let Some(pin) = &mut self.staff.ask {
             match k {
                 Key::Esc => self.close_people(),
                 Key::Backspace => drop(pin.pop()),
-                Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && pin.len() < 8 => {
+                Key::Char(ref c) if !m.ctrl && !m.alt && digit(c).is_some() && pin.len() < 9 => {
                     pin.push_str(c);
                     self.clear_msg();
                 }
@@ -480,7 +719,11 @@ impl Till {
         }
         if !self.still_open() {
             // nobody was here for some minutes
-            self.close_people();
+            if self.setup.is_some() {
+                self.pins_again();
+            } else {
+                self.close_people();
+            }
             self.show_toast(Toast::Msg(Msg::TookTooLong, String::new()));
             return;
         }
@@ -495,6 +738,9 @@ impl Till {
         }
         let sure = std::mem::take(&mut self.staff.sure);
         match k {
+            // in the setup there is nothing to go back to
+            Key::Esc if self.setup.is_some() => self.clear_msg(),
+            Key::F(10) if self.setup.is_some() => self.pins_done(),
             Key::Esc => self.close_people(),
             Key::Up => {
                 self.staff.cur = self.staff.cur.saturating_sub(1);
@@ -577,6 +823,9 @@ impl Till {
             self.staff.online = seen;
             self.staff.follow = true;
         }
+        if self.setup.is_some_and(|s| s != setup::Step::Pins) {
+            return; // not their turn yet (`pins_after_sign_in`)
+        }
         let Some(who) = self.staff.online.clone().filter(|w| self.staff.follow && w.counts()) else { return };
         if !matches!(self.screen, Screen::SignIn | Screen::ShopSignIn) || (self.screen == Screen::ShopSignIn && !self.si_confirm) {
             return;
@@ -606,11 +855,31 @@ impl Till {
         }
     }
 
+    /// In the setup: whoever has just signed in goes on with the PINs. False: the password is needed.
+    pub(super) fn pins_after_sign_in(&mut self) -> bool {
+        let Some(who) = self.staff.online.clone().filter(OnlineSignIn::counts) else { return false };
+        self.staff.follow = false;
+        let there = self.store.people().iter().any(|p| p.on && p.user_id == who.user_id() && (p.may_bill() || p.rights.owner()));
+        if there {
+            self.si_confirm = false;
+            self.staff.opened = Some(Opened::Online(who));
+            self.open_people();
+        } else {
+            self.set_msg(Msg::NotOnThisPc, "");
+        }
+        there
+    }
+
     /// F8 on the sign-in screen: the password once more, for a first or a forgotten PIN.
     pub(super) fn open_shop_sign_in(&mut self) {
         use crate::sync::Phase;
         let Some(phase) = self.net.as_ref().map(|n| n.phase) else { return };
-        if !matches!(phase, Phase::SignedOut | Phase::NeedSignIn | Phase::Linked) {
+        if phase == Phase::Failed {
+            // the network part did not start: the password could not be checked
+            let why = self.net.as_ref().map(|n| n.error.clone()).unwrap_or_default();
+            self.show_toast(Toast::Msg(Msg::ServerSetup, why));
+        }
+        if !phase.needs_sign_in() && phase != Phase::Linked {
             return;
         }
         self.si_confirm = phase == Phase::Linked;
@@ -643,8 +912,11 @@ impl Till {
                 self.clear_msg();
             }
             ("pin-field", _, _) => {
-                if let Some(f) = &mut self.staff.form {
-                    f.field = i.clamp(f.first(), 2);
+                let to = |f: &PinForm| i.clamp(f.first(), 2);
+                if self.staff.form.as_ref().is_some_and(|f| f.field != to(f)) && self.new_pin_stands() {
+                    if let Some(f) = &mut self.staff.form {
+                        f.field = to(f);
+                    }
                 }
             }
             ("person" | "person-set" | "person-del", Screen::People, _) if self.staff.ask.is_none() && self.staff.form.is_none() && i < self.staff.rows.len() => {

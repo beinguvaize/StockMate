@@ -14,7 +14,6 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: (m, 
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹', name: 'Sample Shop' } }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ inventoryLocations: state.stores }) }));
-vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [], addTxn: async () => ({ error: null }) }), accountForMethod: () => null }));
 vi.mock('../hooks/useDayBookData', () => ({ useDayBookData: () => state.data }));
 
 globalThis.React = React;
@@ -28,7 +27,7 @@ const data = (over = {}) => {
     expenses: [{ id: 'e1', date: today, amount: 340, payment_method: 'CASH', category: 'Tea and snacks', created_at: `${today}T18:55:00+05:30` }],
     clientPayments: [], purchases: [], supplierPayments: [],
     saleReceipts: [{ id: 't1', date: today, direction: 'IN', amount: 1240, mode: 'CASH', ref_type: 'SALE' }],
-    dayBook, loading: false, refetch() {}, updateDayBook: async () => ({ error: null }),
+    dayBook, loading: false, refetch() {}, saveDayBook: async () => ({ error: null }),
     getDayBookForDate: (d) => dayBook.find((r) => r.date === d),
     getPrevDayBook: () => null,
     ...over,

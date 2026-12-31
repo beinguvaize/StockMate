@@ -12,6 +12,7 @@ import { KPI, SectionHead } from './ReportBits';
 import { isCountableSale, presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useLinkedRange } from '../../lib/linkedRange';
+import { asText, quotedCell } from '../../lib/csvText';
 
 const ShareBar = ({ share, color }) => (
   <div className="flex items-center gap-2 mt-1">
@@ -130,10 +131,9 @@ const SalePurchaseByPartyReport = () => {
   }, [purchases]);
 
   const exportCSV = () => {
-    const salesRows  = [['SALES BY CUSTOMER'],['Customer','Orders','Amount',...salesByCustomer.map(r=>[r.name,r.orders,r.amount.toFixed(2)])]];
-    const purchRows  = [['PURCHASES BY SUPPLIER'],['Supplier','Orders','Amount',...purchBySupplier.map(r=>[r.name,r.orders,r.amount.toFixed(2)])]];
-    const all        = [...salesRows, [], ...purchRows];
-    const csv        = all.map(r => Array.isArray(r[0]) ? r[0].map(v=>`"${v}"`).join(',') : r.map(v=>`"${v}"`).join(',')).join('\n');
+    const salesRows  = [['SALES BY CUSTOMER'],['Customer','Orders','Amount'],...salesByCustomer.map(r=>[asText(r.name),r.orders,r.amount.toFixed(2)])];
+    const purchRows  = [['PURCHASES BY SUPPLIER'],['Supplier','Orders','Amount'],...purchBySupplier.map(r=>[asText(r.name),r.orders,r.amount.toFixed(2)])];
+    const csv        = [...salesRows, [], ...purchRows].map(r => r.map(quotedCell).join(',')).join('\n');
     const blob       = new Blob([csv], { type: 'text/csv' });
     const url        = URL.createObjectURL(blob);
     const a          = document.createElement('a'); a.href = url;

@@ -352,6 +352,16 @@ fn of_a_shop_only_its_own_people_use_the_till() {
     assert_eq!((name(&s, &first.id), name(&s, &second.id)), ("MEERA".into(), "ANIL".into()));
     let back = s.save_return(at(3), &first.id, &[1000], Method::Cash).unwrap();
     assert_eq!(s.return_receipt(&back.id).unwrap().cashier, "ANIL");
+    s.close_shift(0, "", at(3)).unwrap();
+    let who: (u32, u32) = s.conn().query_row("SELECT cashier_id, closed_by FROM shifts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(who, (meera, anil), "opened by one, closed by the other");
+    // nobody said who closes it: not known, and not "the one who opened it"
+    s.set_biller(None);
+    s.open_shift(Shift { id: String::new(), cashier_id: meera, opened_at: at(4), opening_cash: 0, count_skipped: true }).unwrap();
+    s.close_shift(0, "", at(5)).unwrap();
+    let who: Option<u32> = s.conn().query_row("SELECT closed_by FROM shifts ORDER BY closed_unix DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert_eq!(who, None);
+    s.set_biller(Some(anil));
 
     // no longer allowed to make sales
     let mut list = shop();
@@ -393,4 +403,57 @@ fn how_long_one_pin_takes() {
         assert!(matches(&kept, "4071"));
     }
     println!("one PIN: {:?}", t.elapsed() / 10);
+}
+
+/// The drive's page in the setup: nobody is signed in, there are two owners and one box.
+#[test]
+fn the_pin_of_one_owner_is_no_wrong_try_for_the_other() {
+    let mut s = MemoryStore::sample();
+    let two = vec![person("meera", &["OWNER"]), person("babu", &["OWNER"]), person("anil", &["SALES"])];
+    take_list(&mut s, &two, at(0)).unwrap();
+    assert_eq!(check_any_owner(&mut s, OWNER, at(0)), Err(StaffFail::NoPin));
+    let (meera, babu, anil) = (id(&s, "meera"), id(&s, "babu"), id(&s, "anil"));
+    set_pin(&mut s, meera, OWNER, By::SignedIn(&online("meera")), at(0)).unwrap();
+    set_pin(&mut s, babu, "739164", By::SignedIn(&online("babu")), at(0)).unwrap();
+    set_pin(&mut s, anil, "4071", By::Owner { id: meera, pin: OWNER }, at(0)).unwrap();
+    // far more often than there are tries
+    for _ in 0..7 {
+        assert_eq!(check_any_owner(&mut s, OWNER, at(1)), Ok(meera));
+        assert_eq!(check_any_owner(&mut s, "739164", at(1)), Ok(babu));
+    }
+    // three wrong ones of Babu's stay his, whoever is right after them
+    for left in [4, 3, 2] {
+        assert_eq!(check(&mut s, babu, "111222", at(2)), wrong(left));
+    }
+    assert_eq!(check_any_owner(&mut s, OWNER, at(2)), Ok(meera));
+    assert_eq!(check(&mut s, babu, "111222", at(2)), wrong(1));
+    // his last try is taken back too, and the log says nothing of it
+    assert_eq!(check_any_owner(&mut s, OWNER, at(2)), Ok(meera));
+    let last: i64 = s.conn().query_row("SELECT COUNT(*) FROM staff_log WHERE what = 'LAST_TRY'", [], |r| r.get(0)).unwrap();
+    assert_eq!(last, 0);
+    assert_eq!(check_any_owner(&mut s, "739164", at(2)), Ok(babu));
+
+    // a cashier's PIN is wrong, and a wrong one counts for both
+    for left in [4, 3, 2, 1, 0] {
+        assert_eq!(check_any_owner(&mut s, "4071", at(3)), Err(StaffFail::WrongPin { left }));
+    }
+    assert!(matches!(check_any_owner(&mut s, OWNER, at(4)), Err(StaffFail::Wait { .. })));
+    assert!(matches!(check(&mut s, meera, OWNER, at(4)), Err(StaffFail::Wait { .. })));
+    assert_eq!(check_any_owner(&mut s, OWNER, at(30)), Ok(meera));
+}
+
+#[test]
+fn an_owner_who_has_to_wait_does_not_stop_the_other() {
+    let mut s = MemoryStore::sample();
+    take_list(&mut s, &[person("meera", &["OWNER"]), person("babu", &["OWNER"])], at(0)).unwrap();
+    let (meera, babu) = (id(&s, "meera"), id(&s, "babu"));
+    set_pin(&mut s, meera, OWNER, By::SignedIn(&online("meera")), at(0)).unwrap();
+    set_pin(&mut s, babu, "739164", By::SignedIn(&online("babu")), at(0)).unwrap();
+    for _ in 0..5 {
+        check(&mut s, babu, "111222", at(1)).unwrap_err();
+    }
+    assert_eq!(check_any_owner(&mut s, OWNER, at(2)), Ok(meera));
+    // his right PIN during the wait looks like any wrong one
+    assert_eq!(check_any_owner(&mut s, "739164", at(2)), Err(StaffFail::WrongPin { left: 4 }));
+    assert!(matches!(check(&mut s, babu, "739164", at(3)), Err(StaffFail::Wait { .. })));
 }

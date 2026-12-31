@@ -4,6 +4,9 @@ CREATE OR REPLACE FUNCTION public.write_sale_lines(p_sale_id text, p_tenant_id u
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- sale_lines_never_silently_missing (20270116)
+DECLARE
+  v_err text;
 BEGIN
   IF jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN RETURN; END IF;
 
@@ -61,8 +64,23 @@ BEGIN
   ON CONFLICT (sale_item_id, serial) DO NOTHING;
 
   EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
     RAISE WARNING 'write_sale_lines failed for sale % (tenant %): %',
-      p_sale_id, p_tenant_id, SQLERRM;
+      p_sale_id, p_tenant_id, v_err;
+    -- The sale is still saved (a bill is never refused for its line rows),
+    -- but the failure is recorded where support sees it, instead of only in
+    -- the server log. If even that fails, both reasons go to the log.
+    BEGIN
+      INSERT INTO public.platform_error_logs
+        (tenant_id, module, action, error_code, error_message, severity, status, platform, occurred_at)
+      VALUES
+        (p_tenant_id, 'sales', 'write_sale_lines', 'SALE_LINES_NOT_SAVED',
+         format('Sale %s was saved without its line rows: %s', p_sale_id, v_err),
+         'High', 'New', 'server', now());
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'write_sale_lines could not record its failure for sale %: % (original: %)',
+        p_sale_id, SQLERRM, v_err;
+    END;
   END;
 END;
 $function$

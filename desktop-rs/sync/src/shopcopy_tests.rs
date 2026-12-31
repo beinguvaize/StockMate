@@ -62,9 +62,14 @@ impl Shop {
     }
 
     fn round_with_problems(&mut self) -> Vec<String> {
+        self.round_with_log().0
+    }
+
+    /// The problems for the screen, and the failed tables for the log.
+    fn round_with_log(&mut self) -> (Vec<String>, Vec<String>) {
         for _ in 0..20_000 {
-            if let Slice::Done { problems } = self.slice().unwrap() {
-                return problems;
+            if let Slice::Done { problems, failed } = self.slice().unwrap() {
+                return (problems, failed);
             }
         }
         panic!("the round does not end");
@@ -78,7 +83,7 @@ impl Shop {
     fn round(&mut self) -> HashMap<String, u64> {
         self.m.with(|s| s.reads.clear());
         for _ in 0..20_000 {
-            if let Slice::Done { problems } = self.slice().unwrap() {
+            if let Slice::Done { problems, .. } = self.slice().unwrap() {
                 assert_eq!(problems, Vec::<String>::new());
                 return self.m.with(|s| s.reads.clone());
             }
@@ -286,13 +291,25 @@ fn a_table_that_cannot_be_read_is_named_and_the_others_are_read() {
     let mut t = shop("bad");
     t.fill(6);
     t.m.with(|s| s.broken = Some("suppliers"));
-    let problems = t.round_with_problems();
+    let (problems, failed) = t.round_with_log();
     assert_eq!(problems.len(), 1);
+    assert_eq!(failed, ["suppliers: HTTP 400 (other)"]);
     assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("HTTP 400"), "{problems:?}");
     assert!(t.arrival("suppliers") == shop::Arrival::Waiting && matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
     t.m.with(|s| s.broken = None);
     t.round();
     t.same();
+}
+
+/// The data file on this PC refuses one table: no HTTP status, and still in the log.
+#[test]
+fn a_table_that_cannot_be_written_here_is_in_the_log() {
+    let mut t = shop("nowrite");
+    t.fill(6);
+    t.s.conn().execute_batch("CREATE TEMP TRIGGER no BEFORE INSERT ON shop_suppliers BEGIN SELECT RAISE(ABORT, 'Kumar'); END").unwrap();
+    let (problems, failed) = t.round_with_log();
+    assert!(problems.iter().any(|p| p.starts_with("suppliers: ")), "{problems:?}");
+    assert_eq!(failed, ["suppliers: an answer that does not fit, or the data file on this PC"]);
 }
 
 /// The till was closed in the middle of the first read, and a bill that was read by then edited.
@@ -319,7 +336,7 @@ fn a_bad_line_costs_the_lost_answers_only() {
     let (mut lost, mut got) = (0, 0);
     loop {
         match t.slice() {
-            Ok(Slice::Done { problems }) => break assert_eq!(problems, Vec::<String>::new()),
+            Ok(Slice::Done { problems, .. }) => break assert_eq!(problems, Vec::<String>::new()),
             Ok(Slice::More) => got += 1,
             Err(_) => lost += 1,
         }
@@ -417,7 +434,7 @@ fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
 #[test]
 fn bills_go_first_while_the_copy_is_written() {
     use crate::store::{Method, Shift, TillStore};
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(5u64);
     let mut t = shop("race");
     t.s.let_bills_go_first().unwrap();
@@ -438,7 +455,7 @@ fn bills_go_first_while_the_copy_is_written() {
             (docs, lines, (0..1000).map(|i| full("movement_log", format!("M{}", k * 1000 + i))).collect())
         })
         .collect();
-    let stop = AtomicBool::new(false);
+    let (stop, written) = (AtomicBool::new(false), AtomicU64::new(0));
     let (mut times, mut refused, mut writes, mut longest) = (Vec::new(), 0, 0u64, Duration::ZERO);
     let s = &mut t.s;
     std::thread::scope(|scope| {
@@ -455,14 +472,17 @@ fn bills_go_first_while_the_copy_is_written() {
                         shop::save_page(s, table, rows, lines, &[], &next).unwrap();
                         longest = longest.max(from.elapsed());
                         n += 1;
+                        written.store(n, Relaxed);
                     }
                     s.fold_in_when_long();
                 }
             }
             (n, longest)
         });
-        let end = std::time::Instant::now() + Duration::from_secs(secs);
-        while std::time::Instant::now() < end {
+        // and on, on a PC with much else to do, until there was enough of both; a copy that stands still ends it too
+        let from = std::time::Instant::now();
+        let enough = |bills: usize| written.load(Relaxed) > 4 && bills > 20;
+        while from.elapsed() < Duration::from_secs(secs) || (!enough(times.len()) && !w.is_finished() && from.elapsed() < Duration::from_secs(secs + 120)) {
             let b = crate::bill::Bill { lines: vec![crate::synccheck::line(&p[0], crate::bill::MILLI)], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
             let total = b.totals().total;
             let from = std::time::Instant::now();
@@ -474,8 +494,12 @@ fn bills_go_first_while_the_copy_is_written() {
         (writes, longest) = w.join().unwrap();
     });
     times.sort();
-    println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+    let median = times[times.len() / 2];
+    // written past the test's capture, so a run that passes shows how close it was
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{} bills beside {writes} pages: {refused} refused, median {median:?} (limit 500 ms), 99% {:?}, longest {:?}; longest page {longest:?}\n", times.len(), times[times.len() * 99 / 100], times[times.len() - 1]).as_bytes());
     assert_eq!(refused, 0);
+    // a stuck disk makes a few bills slow, not half of them
+    assert!(median < Duration::from_millis(500), "half of the bills took {median:?} or longer");
     assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
     assert!(writes > 4 && times.len() > 20);
 }
@@ -580,7 +604,9 @@ fn a_row_that_cannot_be_kept_is_left_out_and_named() {
         s.table_mut("sale_items").iter_mut().find(|r| r["id"] == "S0007-v1-1").unwrap()["quantity"] = json!("NaN");
     });
     for _ in 0..3 {
-        let problems = t.round_with_problems();
+        let (problems, failed) = t.round_with_log();
+        // the names and values in it are not for the log
+        assert_eq!(failed, Vec::<String>::new());
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("sales S0004") && problems[0].contains("totalAmount"), "{problems:?}");
         assert!(problems[1].contains("sales S0007") && problems[1].contains("quantity"), "{problems:?}");
@@ -851,6 +877,118 @@ fn a_new_column_is_filled_in_all_rows() {
         assert!(matches!(t.arrival(name), shop::Arrival::Here { .. }), "{name}");
     }
     t.same();
+}
+
+/// The GST way of a bill is kept here before the server has it. Without it nothing is missing or
+/// said; when it comes, all bills are read again once, those that did not change too; and when it goes
+/// again, the bills still come.
+#[test]
+fn a_column_the_server_gets_later_is_filled_by_itself() {
+    let mut t = shop("awaited");
+    t.fill(20);
+    let ways = |t: &Shop| -> Vec<Option<String>> { t.s.conn().prepare("SELECT DISTINCT gst_mode FROM shop_sales ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap() };
+    t.round();
+    t.clock(300);
+    t.round();
+    t.clock(300);
+    assert_eq!((t.round().get("sales"), ways(&t)), (None, vec![None]));
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+
+    // the migration: no bill gets another `updated_at` from it
+    t.m.with(|s| {
+        s.bill_gst_way = true;
+        s.table_mut("sales").iter_mut().for_each(|r| r["gst_mode"] = json!("INCLUSIVE"));
+    });
+    assert!(t.round()["sales"] > 1);
+    assert_eq!(ways(&t), [Some("INCLUSIVE".into())]);
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+    t.clock(300);
+    t.round();
+    t.clock(300);
+    assert_eq!(t.round().get("sales"), None, "read again once, and asked for once");
+
+    // undone on the server: one round says so, the next goes on without it
+    t.m.with(|s| s.bill_gst_way = false);
+    t.bill("S0003", 2, 9);
+    assert_eq!(t.round_with_problems().len(), 1);
+    assert_eq!(t.round_with_problems(), Vec::<String>::new());
+    assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
+    t.same();
+}
+
+/// Whatever comes back when only that column is asked for: the round goes on without it, everything
+/// else is read, and it is asked for again in the next round.
+#[test]
+fn the_question_for_a_new_column_never_stops_a_round() {
+    let mut t = shop("awaited-answers");
+    t.fill(20);
+    t.round();
+    let odd = [
+        (500, ""),
+        (502, "<html>Bad Gateway</html>"),
+        (503, "{}"),
+        (408, ""),
+        (429, r#"{"message": "too many requests"}"#),
+        (401, r#"{"message": "no"}"#),
+        (403, r#"{"code": "42501", "message": "permission denied"}"#),
+        (0, ""),
+        (1, ""),
+        (200, ""),
+        (200, "<html>sign in</html>"),
+        (200, "{}"),
+        (200, "null"),
+        (200, r#"{"gst_mode": "INCLUSIVE"}"#),
+        (200, "[1]"),
+        (200, r#"[{"id": "S0001"}]"#),
+    ];
+    for (i, (code, text)) in odd.iter().enumerate() {
+        t.m.with(|s| s.way_answer = Some((*code, text.to_string())));
+        t.clock(300);
+        t.bill("S0003", 2, 10 + i as u64);
+        assert!(t.round().contains_key("sales"), "{code} {text}");
+        assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }), "{code} {text}");
+        assert_eq!(t.m.with(|s| s.way_asked), 2 + i as u64, "asked once a round: {code} {text}");
+        assert!(!shop::columns(&t.s, "sales").unwrap().contains(&"gst_mode".to_string()), "{code} {text}");
+        t.same();
+    }
+    t.m.with(|s| {
+        s.way_answer = None;
+        s.bill_gst_way = true;
+        s.table_mut("sales").iter_mut().for_each(|r| r["gst_mode"] = json!("NONE"));
+    });
+    t.round();
+    assert!(shop::columns(&t.s, "sales").unwrap().contains(&"gst_mode".to_string()));
+    t.same();
+}
+
+/// A server that says yes when only the column is asked for, and gives no rows with it: one round
+/// says so, the next reads all bills without it, and then they are not read from the start again
+/// every round. A day later the same once more.
+#[test]
+fn a_column_that_is_there_and_is_not_has_the_bills_read_once_a_day() {
+    let mut t = shop("awaited-both");
+    t.fill(20);
+    t.round();
+    t.m.with(|s| s.way_answer = Some((200, r#"[{"gst_mode": "INCLUSIVE"}]"#.into())));
+    let mut asked = 1;
+    for day in 0..2 {
+        t.clock(if day == 0 { 300 } else { 86_400 });
+        assert_eq!(t.round_with_problems().len(), 1, "day {day}");
+        asked += 1;
+        t.clock(300);
+        assert!(t.round()["sales"] > 1, "read whole without it, day {day}");
+        assert!(matches!(t.arrival("sales"), shop::Arrival::Here { .. }), "day {day}");
+        t.same();
+        t.clock(300);
+        t.round();
+        for _ in 0..5 {
+            t.clock(300);
+            assert_eq!(t.round().get("sales"), None, "nothing changed, day {day}");
+        }
+        assert_eq!(t.m.with(|s| s.way_asked), asked, "day {day}");
+    }
 }
 
 /// A right that is lost between two rounds, of a table that nothing counts: said at the next round,

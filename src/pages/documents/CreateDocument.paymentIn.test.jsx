@@ -29,7 +29,7 @@ vi.mock('../../lib/billSentFirst', () => ({ billSentFirst: async (id) => { state
 
 globalThis.React = React;
 const { MemoryRouter } = await import('react-router-dom');
-const { clearAllPending, keepPending } = await import('../../lib/unsurePayments');
+const { clearAllPending, clearPending, keepPending } = await import('../../lib/unsurePayments');
 const { default: CreateDocument } = await import('./CreateDocument.jsx');
 
 let dom; let root; let act;
@@ -107,7 +107,10 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     await settle({ amount: 300, method: 'UPI' });
     expect(payments()[0][1]).toMatchObject({ p_id: 'p1', p_method: 'UPI' });
     expect(notes).toEqual([]);
-    expect(text()).toContain('had already been saved, so this one was not recorded');
+    expect(text()).toContain('had already been saved, so this one was not recorded. If this was a second payment, record it again now.');
+    state.answer = (a) => ({ data: { allocated: a.p_amount, unallocated: 0, payment_row_amount: a.p_amount }, error: null });
+    await press(saveButton());
+    expect(payments()).toHaveLength(2); expect(payments()[1][1].p_id).not.toBe('p1');
   });
 
   it('a bill this device has not sent yet: nothing is sent, and it says so', async () => {
@@ -118,11 +121,95 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     expect(text()).toContain('This bill is still being saved');
   });
 
+  it('unclear for another reason, with an earlier payment already checked: that one does not free the form', async () => {
+    keepPending('t1', 'c1', { id: 'p1', amount: 50, method: 'CASH', date: '2026-12-09', checked: true });
+    state.waitError = Object.assign(new Error('gateway timeout'), { status: 504 });
+    await settle({ amount: 300 });
+    expect(payments()).toEqual([]);
+    expect(text()).toContain('gateway timeout'); expect(text()).not.toContain('The earlier payment of');
+  });
+
   it('a bill not filed under this client is refused, not paid', async () => {
     state.sales.sales = [{ id: 'S9', clientId: 'c1', date: '2026-12-01', totalAmount: 500, paidAmount: 0, paymentMethod: 'CASH', paymentStatus: 'UNPAID' }];
     await settle({ amount: 300 });
     expect(payments()).toEqual([]);
     expect(state.sales.settleSale).not.toHaveBeenCalled();
     expect(text()).toContain('not filed under this client');
+  });
+});
+
+describe('a payment without an answer holds payments, never a sale', () => {
+  const src = { id: 'inv1', invoice_number: 'INV-1', client_id: 'c1', invoice_date: '2026-12-01', items: [{ productId: 'p1', name: 'Rice', qty: 2, rate: 100, taxRate: 5 }] };
+  const mount = (to) => act(async () => { root.render(<MemoryRouter initialEntries={[to]}><CreateDocument /></MemoryRouter>); });
+  beforeEach(() => { keepPending('t1', 'c1', { id: 'p1', amount: 300, method: 'CASH', date: '2026-12-10', bill: 'S1', error: new TypeError('Failed to fetch') }); });
+
+  it('a sales invoice for that client is saved, with nothing said of the payment', async () => {
+    state.sales.invoices = [src]; state.sales.placeSale = vi.fn(async () => ({ id: 'S-NEW' }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    expect(text()).toContain('Kaveri Caterers'); expect(text()).not.toContain('Check if it saved');
+    expect(props(saveButton()).disabled).toBe(false);
+    await press(saveButton());
+    expect(state.sales.placeSale).toHaveBeenCalledTimes(1);
+    expect(state.sales.placeSale.mock.calls[0][0].clientId).toBe('c1');
+  });
+
+  it('Payment in is held; the same page changed to a sales invoice is not', async () => {
+    await mount('/documents/new?type=PAYMENT_IN&client=c1');
+    expect(props(saveButton()).disabled).toBe(true);
+    await press(button('Sales invoice'));
+    expect(props(saveButton()).disabled).toBe(false); expect(text()).not.toContain('Check if it saved');
+  });
+});
+
+describe('Payment in, left while the payment was on its way and opened again for the same client', () => {
+  const PATH = '/documents/new?type=PAYMENT_IN&client=c1';
+  const open = (key) => act(async () => { root.render(<MemoryRouter key={key} initialEntries={[PATH]}><CreateDocument /></MemoryRouter>); });
+  const type = (v) => act(async () => { props(find((n) => n.getAttribute?.('id') === 'pay-in-amt')).onChange({ target: { value: v } }); });
+  const held = () => props(saveButton()).disabled;
+  const YES = { data: { allocated: 300, unallocated: 0, payment_row_amount: 300, on_bills: [{ sale_id: 'S1', amount: 300 }] }, error: null };
+  const NO = { data: null, error: Object.assign(new Error('Month is closed'), { status: 400, code: 'P0001' }) };
+  let answer;
+  beforeEach(async () => {
+    state.answer = () => new Promise((r) => { answer = (a) => act(async () => { r(a); await new Promise((go) => { setTimeout(go, 5); }); }); });
+    await open('first'); await type('300');
+    await act(async () => { props(saveButton()).onClick({ preventDefault() {}, stopPropagation() {} }); await new Promise((go) => { setTimeout(go, 5); }); });
+    expect(payments()).toHaveLength(1);
+    await open('again');
+    expect(held()).toBe(true);
+    expect(text()).toContain('It may already be saved');
+    expect(button('Check if it saved')).toBeTruthy();
+  });
+
+  it.each([['saved', YES], ['refused', NO]])('it is %s: the form is free again, and says to look at the balance first', async (_n, a) => {
+    await type('300');
+    await answer(a);
+    expect(notes).toHaveLength(1);
+    expect(held()).toBe(false);
+    expect(text()).not.toContain('It may already be saved');
+    expect(text()).toContain('The earlier payment of ₹300 has its answer now. Look at the balance before you record another one.');
+    expect(payments()).toHaveLength(1);
+    state.answer = () => YES;
+    await press(saveButton());
+    expect(payments()).toHaveLength(2);
+    expect(payments()[1][1].p_id).not.toBe(payments()[0][1].p_id);
+  });
+
+  it('its answer is lost: still held, with the check', async () => {
+    await answer({ data: null, error: Object.assign(new Error('timeout'), { status: 504 }) });
+    expect(held()).toBe(true);
+    expect(button('Check if it saved')).toBeTruthy();
+  });
+
+  it('settled in another tab: free here too', async () => {
+    const key = 'sm:unsure-payment:t1:c1';
+    window.localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: null })); });
+    expect(held()).toBe(false);
+  });
+
+  it('another client\'s payment settled: this one stays held', async () => {
+    keepPending('t1', 'c2', { id: 'p2', amount: 50, sending: true, at: Date.now() });
+    await act(async () => { clearPending('t1', 'c2', 'p2'); });
+    expect(held()).toBe(true);
   });
 });

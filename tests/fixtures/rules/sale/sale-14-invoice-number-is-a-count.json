@@ -224,5 +224,9 @@
       }
     }
   },
-  "derivation": "199-220: count(*) of the tenant's invoices = 2 (the soft-deleted one included) -> 'INV-' || lpad('3',4,'0') = INV-0003, the same number as the deleted invoice. _trg_sales_recalc_outstanding -> _client_balance: unpaid 50. Paid 0 -> post_sale_to_ledger posts nothing."
+  "derivation": "199-220: count(*) of the tenant's invoices = 2 (the soft-deleted one included) -> 'INV-' || lpad('3',4,'0') = INV-0003, the same number as the deleted invoice. _trg_sales_recalc_outstanding -> _client_balance: unpaid 50. Paid 0 -> post_sale_to_ledger posts nothing.",
+  "superseded_by": [
+    "sale-17-invoice-number-after-the-highest"
+  ],
+  "superseded_note": "20270120: the number is now the one after the highest, not a count."
 }

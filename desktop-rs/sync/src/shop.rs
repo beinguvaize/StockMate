@@ -210,8 +210,50 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Columns that are kept here before every server has them, as (table, column). To ask a server for a
+/// column it does not have gets no rows at all, so until it has it, it is as if the column was not here.
+/// Once it is there, [`layout`] is another number, and the table is read whole again by itself.
+pub(crate) const AWAITED: &[(&str, &str)] = &[("sales", "gst_mode")];
+
+/// The setting that says "1" when the server has that column. Any other number: it is not asked
+/// before that moment of the server.
+fn server_has(table: &str, column: &str) -> String {
+    format!("server_has {table}.{column}")
+}
+
+/// How long a column is not asked for after the rows did not come with it.
+const NOT_ASKED: i64 = 86_400;
+
+/// Of `AWAITED`, those to ask the server for now: it is not known to have them.
+pub(crate) fn awaited(s: &SqlStore, now: i64) -> Vec<(&'static str, &'static str)> {
+    let ask = |t: &str, c: &str| match s.setting(&server_has(t, c)).and_then(|v| v.parse::<i64>().ok()) {
+        Some(1) => false,
+        // further away than it is ever set: the server's clock was wrong then
+        Some(from) => now >= from || from - now > NOT_ASKED,
+        None => true,
+    };
+    AWAITED.iter().copied().filter(|(t, c)| ask(t, c)).collect()
+}
+
+pub(crate) fn server_got(s: &mut SqlStore, table: &str, column: &str) -> Result<(), StoreError> {
+    s.set_setting(&server_has(table, column), "1")
+}
+
+/// The rows could not be read with this column: without it for a day. Asked again at once, a server
+/// that says yes to the question and no to the rows would have them read from the start every round.
+pub(crate) fn server_refused(s: &mut SqlStore, table: &str, column: &str, now: i64) -> Result<(), StoreError> {
+    s.set_setting(&server_has(table, column), &(now + NOT_ASKED).to_string())
+}
+
+/// The columns of a table that are kept and that the server has.
 pub(crate) fn columns_of(c: &rusqlite::Connection, table: &str) -> rusqlite::Result<Vec<Column>> {
-    c.prepare_cached("SELECT name, type FROM pragma_table_info('shop_' || ?1) WHERE name <> 'gen' ORDER BY cid")?.query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    let mut all: Vec<Column> = c.prepare_cached("SELECT name, type FROM pragma_table_info('shop_' || ?1) WHERE name <> 'gen' ORDER BY cid")?.query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (t, column) in AWAITED.iter().filter(|a| a.0 == table) {
+        if !c.prepare_cached("SELECT 1 FROM settings WHERE key = ?1 AND value = '1'")?.exists([server_has(t, column)])? {
+            all.retain(|x| x.0 != *column);
+        }
+    }
+    Ok(all)
 }
 
 /// The columns to ask the server for.

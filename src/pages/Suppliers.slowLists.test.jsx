@@ -33,9 +33,9 @@ const hold = () => button('Hold to delete supplier');
 /** Keep a list's answer back until let go. */
 const holdBack = (table) => { let go; slow[table] = new Promise((r) => { go = r; }); return () => { slow[table] = null; go(); }; };
 
-const open = async (rows) => {
+const open = async (rows, { again = false, ledger = false } = {}) => {
   vi.resetModules();
-  globalThis.indexedDB = new IDBFactory();
+  if (!again) globalThis.indexedDB = new IDBFactory();   // again: this browser's saved copy is still there
   dom = installMiniDom();
   window.location.pathname = '/suppliers';   // reads wait only while the Dashboard opens
   Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 Chrome/131', onLine: true, language: 'en' }, configurable: true, writable: true });
@@ -67,10 +67,10 @@ const open = async (rows) => {
   expect(mode.localFirstEnabled()).toBe(true);
   ({ act } = await import('react'));
   const { createRoot } = await import('react-dom/client');
-  const { MemoryRouter } = await import('react-router-dom');
-  const { default: Suppliers } = await import('./Suppliers.jsx');
+  const { MemoryRouter, Route, Routes } = await import('react-router-dom');
+  const { default: Page } = await (ledger ? import('./SupplierLedger.jsx') : import('./Suppliers.jsx'));
   root = createRoot(dom.container);
-  await act(async () => { root.render(<MemoryRouter><Suppliers /></MemoryRouter>); });
+  await act(async () => { root.render(<MemoryRouter initialEntries={['/s/s1']}><Routes><Route path="/s/:id" element={<Page />} /></Routes></MemoryRouter>); });
 };
 
 beforeEach(() => {
@@ -150,4 +150,62 @@ describe('nothing saved in this browser', () => {
     await until(() => page().includes(NOTICE));
     expect(page()).toContain(NOTICE);
   }, 20_000);
+});
+
+describe('Pay opened on the saved copy, before the server has answered', () => {
+  /** Visit once, close; the shop's data changes elsewhere; visit again with slow bills, and press Pay. */
+  const payOnSavedCopy = async (nowOnServer, ledger = false) => {
+    await open({ suppliers: [one, two], purchases: [bill()] }, { ledger });
+    await until(() => button('Pay'));
+    await wait(600);                          // the copy is saved
+    await act(async () => root.unmount()); dom.cleanup();
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const go = holdBack('purchases');
+    await open(nowOnServer((o) => ({ ...o, updated_at: later })), { again: true, ledger });
+    await until(() => button('Pay'));
+    await act(async () => { props(button('Pay')).onClick({ stopPropagation: () => {} }); });
+    await until(() => /Pay (Supplier One|Bill)/.test(page()));
+    return go;
+  };
+  const payButton = () => all(document.body, (n) => n.nodeName?.toLowerCase() === 'button' && /^Pay ₹/.test((n.textContent || '').trim())).at(-1);
+  const type = (v) => act(async () => { props(all(document.body, (n) => n.nodeName?.toLowerCase() === 'input' && props(n)?.id === 'pay-amount')[0]).onChange({ target: { value: v } }); });
+
+  it('the open dialog takes the new figure: 3,500 of the 4,000 was paid elsewhere', async () => {
+    const go = await payOnSavedCopy((n) => ({ suppliers: [one, two], purchases: [n(bill({ paid_amount: 4500 }))] }));
+    await type('500');
+    expect(props(payButton()).disabled).toBe(true);
+    go();
+    await until(() => page().includes('You owe ₹500.00'));
+    expect(page()).toContain('You owe ₹500.00. Paid oldest bill first.');
+    expect(page()).not.toContain('You owe ₹4,000.00');
+    await until(() => !props(payButton()).disabled);
+    expect(props(payButton()).disabled).toBe(false);
+  }, 30_000);
+
+  it('the supplier was deleted elsewhere: Pay is held and says so', async () => {
+    const go = await payOnSavedCopy((n) => ({ suppliers: [n({ ...one, deleted_at: now }), two], purchases: [bill()] }));
+    await type('500');
+    go();
+    await until(() => page().includes('Supplier One is not on the list any more.'));
+    expect(page()).toContain('Supplier One is not on the list any more.');
+    expect(props(payButton()).disabled).toBe(true);
+  }, 30_000);
+
+  it('ledger page, one bill line: the open dialog takes what was paid elsewhere', async () => {
+    const go = await payOnSavedCopy((n) => ({ suppliers: [one, two], purchases: [n(bill({ paid_amount: 4500 }))] }), true);
+    expect(page()).toContain('Line due₹4,000.00');
+    go();
+    await until(() => page().includes('Line due₹500.00'));
+    expect(page()).toContain('Already paid₹4,500.00');
+    expect(page()).toContain('Line due₹500.00');
+  }, 30_000);
+
+  it('ledger page, a line deleted elsewhere: held, and never a payment on the whole account', async () => {
+    const go = await payOnSavedCopy((n) => ({ suppliers: [one, two], purchases: [n(bill({ deleted_at: now })), bill({ id: 'p2', bill_no: 'B-2' })] }), true);
+    go();
+    await until(() => page().includes('This bill line is not on the list any more.'));
+    expect(page()).toContain('This bill line is not on the list any more.');
+    expect(page()).toContain('Pay Bill');
+    expect(props(payButton()).disabled).toBe(true);
+  }, 30_000);
 });
