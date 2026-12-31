@@ -10,9 +10,10 @@ const state = {};
 const said = [];
 const went = [];
 const seen = {};
+const orders = [];
 let reply;   // table -> what the read answers
 const query = (table) => {
-  const q = { select: () => q, is: () => q, eq: () => q, gt: () => q, maybeSingle: () => q, then: (ok) => Promise.resolve(reply(table)).then(ok) };
+  const q = { select: () => q, is: () => q, eq: () => q, gt: () => q, order: (k) => { orders.push(`${table}.${k}`); return q; }, limit: () => q, maybeSingle: () => q, then: (ok) => Promise.resolve(reply(table)).then(ok) };
   return q;
 };
 vi.mock('../lib/supabase', () => ({ supabase: { from: (t) => query(t) }, restRpc: async () => ({}) }));
@@ -91,6 +92,13 @@ describe('opening a van sale', () => {
     await press();
     expect(said).toEqual([]);
     expect(went[0][1].state).toMatchObject({ vanItems: [], vehicleLocId: 'VL' });
+  });
+
+  it('of two places of the van the oldest is read, then by id', async () => {
+    orders.length = 0;
+    reply = () => ({ data: null, error: null });
+    await press();
+    expect(orders).toEqual(['inventory_locations.created_at', 'inventory_locations.id']);
   });
 
   it('a van with no stock place yet opens it too: that was read', async () => {
