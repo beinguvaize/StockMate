@@ -1,10 +1,12 @@
 import React from 'react';
 import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { installMiniDom } from '../test/miniDom.js';
 
 /**
- * The desktop app, closed and opened again while the server cannot be reached.
+ * The app, closed and opened again while the server cannot be reached: on the
+ * desktop, and in a browser, where the service worker (a stand-in here, the same
+ * rule as pwaCaching.js) keeps server reads and answers with them.
  *
  * Real pieces: AuthProvider, TenantProvider, useSales, the supabase client,
  * the local database and the send queue. Only `fetch` is a stand-in, so what
@@ -26,6 +28,9 @@ const B = { id: 'u-b', email: 'b@example.test' };
 const TOKEN = 'sm-auth-token';
 
 let srv; let dom; let app; let cap;
+let browser = false;
+/** The service worker's saved answers. */
+let kept;
 /** What waits for the window to close (the stand-in DOM fires no events). */
 const pagehide = new Set();
 
@@ -73,6 +78,22 @@ async function serve(input, init = {}, answer = false) {
   if (path === '/rest/v1/rpc/process_sale') { srv.sales.push({ as: uid, ...JSON.parse(init.body) }); return json({ success: true }); }
   if (init.method && init.method !== 'GET') return json({});
   return json([]);
+}
+
+/** What the page's request meets: in a browser, the service worker first. */
+async function fromPage(input, init = {}) {
+  const url = new URL(typeof input === 'string' ? input : input.url || input);
+  const saves = browser && (init.method || 'GET') === 'GET' && url.pathname.startsWith('/rest/')
+    && new Headers(init.headers).get('x-client-info') !== 'bookledger-network-only';
+  if (!saves) return serve(input, init);
+  try {
+    const res = await Promise.race([serve(input, init), new Promise((_, no) => { setTimeout(() => no(new Error('slow')), 4000); })]);
+    if (res.status === 200) kept.set(url.href, await res.clone().text());
+    return res;
+  } catch (err) {
+    if (!kept.has(url.href)) throw err;
+    return new Response(kept.get(url.href), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
 }
 
 const pump = async (ms) => {
@@ -144,7 +165,7 @@ beforeEach(() => {
   const { addEventListener: add, removeEventListener: remove } = window;
   window.addEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.add(f); return add?.call(window, t, f, ...o); };
   window.removeEventListener = (t, f, ...o) => { if (t === 'pagehide') pagehide.delete(f); return remove?.call(window, t, f, ...o); };
-  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Electron/30.0', platform: 'node', onLine: true, language: 'en' }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: browser ? 'Mozilla/5.0 Chrome/140' : 'Electron/30.0', ...(browser && { serviceWorker: { controller: {} } }), platform: 'node', onLine: true, language: 'en' }, configurable: true, writable: true });
   vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co');
   vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
   srv = {
@@ -158,16 +179,22 @@ beforeEach(() => {
       'shop-b': { id: 'shop-b', name: 'Shop B', plan: 'PRO', status: 'ACTIVE' },
     },
   };
-  globalThis.fetch = (input, init) => Promise.resolve().then(() => serve(input, init));
+  globalThis.fetch = (input, init) => Promise.resolve().then(() => fromPage(input, init));
+  kept = new Map();
+  globalThis.caches = { delete: async (name) => { if (name === 'supabase-rest') kept.clear(); return true; } };
   for (const m of ['error', 'warn', 'info']) vi.spyOn(console, m).mockImplementation(() => {});
 });
 afterEach(async () => {
   await close();
   dom.cleanup();
+  delete globalThis.caches;
   await new Promise((resolve) => { const r = indexedDB.deleteDatabase('stockmate-offline'); r.onsuccess = resolve; r.onerror = resolve; r.onblocked = resolve; });
   globalThis.indexedDB = new (await import('fake-indexeddb')).IDBFactory();
   vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
+
+describe.each([['desktop', false], ['browser', true]])('%s', (_kind, inBrowser) => {
+beforeAll(() => { browser = inBrowser; });
 
 describe('opening again with no answer from the server', () => {
   for (const [net, what] of [['off', 'no internet'], ['down', 'server unreachable'], ['portal', 'router up, no internet'], ['slow', 'very slow answer']]) {
@@ -526,5 +553,118 @@ describe('Sign out', () => {
     srv.net = 'off';
     await start(32000);
     expect(isOpen()).toBe(true);
+  });
+});
+});
+
+describe('a browser, which may be shared', () => {
+  beforeAll(() => { browser = true; });
+  const signOut = async () => {
+    let done = false;
+    cap.auth.logout({ force: true }).then(() => { done = true; });
+    for (let t = 0; t < 20000 && !done; t += 250) await pump(250);
+    expect(done).toBe(true);
+    await pump(500);
+  };
+  const lists = async () => (await import('../lib/offline/cache.js')).getRecords('clients');
+  const readAList = async () => (await import('../lib/offline/cache.js')).putRecords('clients', [{ id: 'C1', name: 'Customer', tenant_id: 'shop-a' }]);
+  beforeEach(() => { vi.spyOn(window.location, 'reload').mockImplementation(() => {}); });
+
+  it('a free shop: 7 days, not more', async () => {
+    srv.tenants['shop-a'].plan = 'FREE';
+    await usedOnline();
+    srv.net = 'off';
+    vi.setSystemTime(START + 6 * DAY);
+    await start(45000);
+    expect(isOpen()).toBe(true);
+    expect(cap.auth.offlineLock).toBe(null);
+    await close();
+    vi.setSystemTime(START + 8 * DAY);
+    await start(45000);
+    expect(cap.auth.offlineLock).toMatchObject({ reason: 'expired', graceDays: 7 });
+  });
+
+  it('a tab left open without internet meets the limit too, and an answer ends it', async () => {
+    srv.tenants['shop-a'].plan = 'FREE';
+    storeSession(A);
+    await start();
+    srv.net = 'off';
+    vi.setSystemTime(START + 8 * DAY);
+    for (let i = 0; i < 6 && !cap.auth.offlineLock; i += 1) { await app.act(async () => { await vi.advanceTimersByTimeAsync(900000); }); await pump(5000); }
+    expect(cap.auth.offlineLock).toMatchObject({ reason: 'expired', graceDays: 7 });
+    await close();
+    srv.net = 'up';
+    await start(5000);
+    expect(cap.auth.offlineLock).toBe(null);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('a slow line: open in seconds from the saved copy', async () => {
+    await usedOnline();
+    srv.net = 'slow';
+    await start(6000);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('sign out removes the saved answers and the lists', async () => {
+    storeSession(A);
+    await start();
+    await readAList();
+    expect(kept.size).toBeGreaterThan(0);
+    await signOut();
+    expect(kept.size).toBe(0);
+    expect(await lists()).toEqual([]);
+  });
+
+  it('sign out with a bill not sent: the bill and the lists stay, and the shop does not open', async () => {
+    await usedOnline();
+    srv.net = 'off';
+    await start(45000);
+    await readAList();
+    await bill('SAL-9');
+    await signOut();
+    expect((await app.outbox.allOps()).map((o) => o.payload.p_id)).toEqual(['SAL-9']);
+    expect((await lists()).map((c) => c.id)).toEqual(['C1']);
+    await close();
+    await start(45000);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('a login switched off: the saved answers and the lists go too', async () => {
+    storeSession(A);
+    await start();
+    await readAList();
+    await close();
+    srv.users[A.id].status = 'INACTIVE';
+    await start(5000);
+    expect(isOpen()).toBe(false);
+    expect(await lists()).toEqual([]);
+  });
+
+  it('signed out in another tab without internet: this tab closes the shop as well', async () => {
+    const heard = new Set();
+    const add = window.addEventListener;
+    window.addEventListener = (t, f, ...o) => { if (t === 'storage') heard.add(f); return add.call(window, t, f, ...o); };
+    storeSession(A);
+    await start();
+    expect(isOpen()).toBe(true);
+    localStorage.removeItem(TOKEN);
+    await app.act(async () => { for (const f of heard) f({ key: TOKEN, newValue: null }); });
+    await pump(1000);
+    expect(cap.auth.currentUser).toBe(null);
+    await close();
+    srv.net = 'off';
+    await start(45000);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('a page not kept on this device is not reloaded without internet', async () => {
+    await usedOnline();
+    navigator.serviceWorker = undefined;
+    srv.net = 'off';
+    await start(45000);
+    await signOut();
+    expect(window.location.reload).not.toHaveBeenCalled();
+    expect(cap.auth.currentUser).toBe(null);
   });
 });

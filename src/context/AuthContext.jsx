@@ -7,6 +7,10 @@ import { askLoginState, isOffRow, missingRowUser, signInErrorWords } from '../li
 import { realtimeEnabled } from '../lib/realtime';
 import { isRetryableAuthFailure, isServerUnreachable, withStatus } from '../lib/serverReach';
 import { storedSignInUserId } from '../lib/storedSignIn';
+import { networkOnly } from '../lib/networkOnly';
+import {
+  clearBrowserCopy, clearCheck, forgetSavedSignIn, gaveNoAnswer, openFromSaved, rememberProfile, saveCheck,
+} from '../lib/offlineOpen.js';
 import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
 // Reject a pending request after `ms` so a hung network call can never
@@ -21,11 +25,24 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
 
 const onDesktop = () => typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
 
-/** How often a desktop opened from its saved copy asks the server again. */
+/** How often an app opened from its saved copy asks the server again. */
 const RECHECK_MS = 30000;
 
-/** Desktop: how long Sign out waits for the server before it goes on alone. */
+/** Browser: how long a slow answer is waited for before the saved copy opens the shop meanwhile. */
+const SLOW_ANSWER_MS = 4000;
+
+/** How often an open browser tab checks its time limit without internet. */
+const LIMIT_CHECK_MS = 60 * 60 * 1000;
+
+/** How long Sign out waits for the server before it goes on alone. */
 const SIGN_OUT_WAIT_MS = 5000;
+
+/**
+ * The signed-in person's own row, from the server or not at all. In a browser
+ * the service worker otherwise answers with a saved copy that looks like the
+ * server's answer, which has no time limit and hides a refusal.
+ */
+const readOwnRow = (uid) => networkOnly(supabase.from('users').select('*').eq('id', uid).maybeSingle());
 
 /** Remove the sign-in stored on this device. Auth's storage adapter, lock and refresh are untouched. */
 function dropStoredSignIn() {
@@ -115,7 +132,7 @@ export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
-  // Desktop offline past its grace window: keep the user + cache, show a lock screen.
+  // Offline past the grace window: keep the user + cache, show a lock screen.
   const [offlineLock, setOfflineLock] = useState(null);
   const tenantIdRef = React.useRef(null);
   // Desktop: the shop was stopped (suspended / cancelled / expired) while
@@ -147,13 +164,13 @@ export const AuthProvider = ({ children }) => {
   // A second SIGNED_IN for the same user (Google sign-in return) is skipped,
   // so the shop-switch step and its notice run once.
   const profileStateRef = React.useRef({ uid: null, state: null });
-  // Desktop: { uid, tenantId } while the shop is open from this computer's
+  // { uid, tenantId } while the shop is open from this computer's
   // saved copy because the server gave no answer. The state starts the
   // re-check below; the ref is for code that runs between renders.
   const openedOfflineRef = React.useRef(null);
   const [openedOffline, setOpenedOffline] = useState(null);
   const recheckRef = React.useRef(null);
-  // Desktop: { uid, dropped } from the moment this person pressed Sign out
+  // { uid, dropped } from the moment this person pressed Sign out
   // until they sign in again. A read or token refresh that was still running
   // then must not bring them back; `dropped` = their stored sign-in was
   // removed here, so a refresh that writes it again is undone.
@@ -172,26 +189,24 @@ export const AuthProvider = ({ children }) => {
     if (notice) setShopNotice(notice);
   };
 
-  // Desktop: re-validate the plan with the server and restart the offline clock.
+  // Re-validate the plan with the server and restart the offline clock.
   // Skipped (not written as ACTIVE) when the tenant row cannot be read, so a
   // failed fetch can never hide a suspended shop or grant the paid window.
   const refreshOfflineBootstrap = async (user, tenantId) => {
     if (!user?.id || !tenantId) return;
     tenantIdRef.current = tenantId;
     try {
-      const { isElectron, saveBootstrap, clearBootstrap } = await import('../lib/offline/authGuard.js');
-      if (!isElectron()) return;
-      const { data: tenantRow, error } = await supabase
-        .from('tenants').select('plan, status, trial_end_date').eq('id', tenantId).maybeSingle();
+      const { data: tenantRow, error } = await networkOnly(supabase
+        .from('tenants').select('plan, status, trial_end_date').eq('id', tenantId).maybeSingle());
       if (error || !tenantRow) {
         console.warn('[auth] offline bootstrap not refreshed, tenant row unreadable:', error?.message || 'no row');
         // Answered, and this person has no such shop any more: the saved copy
         // must not open it either.
-        if (!error) await clearBootstrap();
+        if (!error) await clearCheck();
         return;
       }
       if (leftRef.current?.uid === user.id) return;   // signed out meanwhile
-      await saveBootstrap({
+      await saveCheck({
         userId: user.id, email: user.email, tenantId,
         subscription: {
           plan: tenantRow.plan || 'FREE',
@@ -200,8 +215,9 @@ export const AuthProvider = ({ children }) => {
           trialEndDate: tenantRow.trial_end_date || null,
         },
       });
-      // Same outcome as a refused sign-in, applied once no bill is open.
-      setStatusBlock(blockedStatus(tenantRow.status));
+      setOfflineLock(null);
+      // Desktop: same outcome as a refused sign-in, applied once no bill is open.
+      if (onDesktop()) setStatusBlock(blockedStatus(tenantRow.status));
     } catch (err) {
       console.warn('[auth] offline bootstrap refresh failed:', err);
     }
@@ -220,15 +236,15 @@ export const AuthProvider = ({ children }) => {
       }
     };
 
-    // Desktop, and the server gave no answer: open the person's own shop from
-    // the last good answer kept on this computer (lib/offlineOpen.js says when
+    // The server gave no answer: open the person's own shop from
+    // the last good answer kept on this device (lib/offlineOpen.js says when
     // that is allowed). Roles are the saved ones, nothing is added to them.
-    // True when the shop is open (or its lock screen is).
-    const openOffline = async (uid) => {
+    // True when the shop is open (or its lock screen is). `meanwhile`: the
+    // answer may still come, so a lock screen is not shown yet.
+    const openOffline = async (uid, { meanwhile = false } = {}) => {
       if (openedOfflineRef.current?.uid === uid) { markProfile(uid, 'loaded'); return true; }
       let saved;
       try {
-        const { openFromSaved } = await import('../lib/offlineOpen.js');
         saved = await openFromSaved(uid);
       } catch (err) {
         console.error('[auth] the saved copy could not be checked, so it is not used:', err);
@@ -238,6 +254,7 @@ export const AuthProvider = ({ children }) => {
         console.warn('[auth] no answer from the server, and not opened from the saved copy: %s', saved.reason);
         return false;
       }
+      if (meanwhile && saved.lock) return false;
       await applyShopSignIn(saved.profile);
       // Signed out, or another person signed in, meanwhile.
       if (!stillSignedIn(uid)) { markProfile(uid, null); return true; }
@@ -253,12 +270,13 @@ export const AuthProvider = ({ children }) => {
       return true;
     };
 
-    // Desktop: keep, or drop, what a later start without internet may use.
+    // Keep, or drop, what a later start without internet may use.
     const keepForOffline = async (row) => {
-      if (onDesktop() && leftRef.current?.uid !== row.id) await (await import('../lib/offlineOpen.js')).rememberProfile(row);
+      if (leftRef.current?.uid !== row.id) await rememberProfile(row);
     };
     const dropForOffline = async (uid) => {
-      if (onDesktop()) await (await import('../lib/offlineOpen.js')).forgetSavedSignIn(uid);
+      await forgetSavedSignIn(uid);
+      clearBrowserCopy();   // says itself what went wrong
     };
 
     const loadProfile = async (session) => {
@@ -273,24 +291,32 @@ export const AuthProvider = ({ children }) => {
         // answer, and a lost connection, come back as `error`, not a throw.
         let profileReadError = null;
         // The server gave no answer at all. Not the same as a refusal: only
-        // this may open the desktop's saved copy.
+        // this may open the saved copy.
         let noAnswer = false;
         try {
-          const res = withStatus(await withTimeout(
-            supabase.from('users').select('*').eq('id', session.user.id).maybeSingle(),
-            15000, 'profile load'
-          ));
+          const read = withTimeout(Promise.resolve(readOwnRow(session.user.id)), 15000, 'profile load');
+          if (!isDesktop) {
+            // A slow line must not hold the till: open from the saved copy, and
+            // ask again the moment this read ends.
+            const ended = read.then(() => true, () => true);
+            const inTime = await Promise.race([ended, new Promise((r) => { setTimeout(() => r(false), SLOW_ANSWER_MS); })]);
+            if (!inTime && await openOffline(session.user.id, { meanwhile: true })) {
+              ended.then(() => recheckRef.current?.(session));
+              return;
+            }
+          }
+          const res = withStatus(await read);
           profile = res?.data || null;
           if (res?.error) {
             profileReadError = res.error;
-            if (isDesktop) noAnswer = (await import('../lib/offlineOpen.js')).gaveNoAnswer(res);
+            noAnswer = gaveNoAnswer(res);
           }
         } catch (netErr) {
           profileReadError = netErr;
           noAnswer = true;
         }
 
-        if (isDesktop && !profile && noAnswer && await openOffline(session.user.id)) return;
+        if (!profile && noAnswer && await openOffline(session.user.id)) return;
 
         // A removed staff member must not be able to sign in. deleteUser now
         // soft-deletes, so without this the row still loads and they keep full
@@ -353,10 +379,10 @@ export const AuthProvider = ({ children }) => {
           setCurrentUser(enrichedProfile);
           markProfile(session.user.id, 'loaded');
 
-          // Desktop: persist bootstrap snapshot (user + subscription) after
+          // Persist bootstrap snapshot (user + subscription) after
           // a successful ONLINE validation so subsequent launches can run
           // offline within the grace window. Fire-and-forget — never blocks UI.
-          if (isDesktop && enrichedProfile.tenant_id) {
+          if (enrichedProfile.tenant_id) {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
         } else if (profileReadError) {
@@ -447,10 +473,8 @@ export const AuthProvider = ({ children }) => {
       if (storedUid) {
         console.error('[auth] stored sign-in could not be confirmed, the server did not answer:', sessionErr);
         needsProfileRef.current = true;
-        if (onDesktop()) {
-          authUserRef.current = storedUid;
-          if (await openOffline(storedUid)) return;
-        }
+        authUserRef.current = storedUid;
+        if (await openOffline(storedUid)) return;
         setSessionStalled(sessionErr);
         return;
       }
@@ -506,11 +530,7 @@ export const AuthProvider = ({ children }) => {
         markProfile(uid, 'loading');
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
-        const { data: profile, error: profileErr } = withStatus(await supabase
-          .from('users')
-          .select('*')
-          .eq('id', session.user.id)
-          .maybeSingle());
+        const { data: profile, error: profileErr } = withStatus(await readOwnRow(uid));
 
         // Signed out (login() refused a stopped shop) or another user signed
         // in while this was read: this answer is no longer anyone's.
@@ -575,9 +595,9 @@ export const AuthProvider = ({ children }) => {
           setCurrentUser(enrichedProfile);
           markProfile(uid, 'loaded');
 
-          // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
+          // Write bootstrap snapshot on every fresh SIGNED_IN so
           // grace timer resets and subscription status is current.
-          if (onDesktop() && enrichedProfile.tenant_id) {
+          if (enrichedProfile.tenant_id) {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
         } else {
@@ -615,6 +635,20 @@ export const AuthProvider = ({ children }) => {
 
     initSession();
 
+    // Auth says the sign-in ended, or another tab of this browser removed it
+    // (its Sign out had no server to tell, so auth sent no word here).
+    const goneFromHere = (was) => {
+      profileStateRef.current = { uid: null, state: null };
+      setCurrentUser(null);
+      setProfileReadFailure(null);
+      setSessionStalled(null);
+      serverAnswered();
+      clearActiveOwner();
+      // The web's saved copies and shop shell belong to the user who left.
+      clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
+      dropShell();
+      if (was) dropForOffline(was).catch((err) => console.error('[auth] the saved copy could not be cleared:', err));
+    };
     // 2. Auth state listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (leftRef.current && session?.user?.id === leftRef.current.uid) {
@@ -625,10 +659,11 @@ export const AuthProvider = ({ children }) => {
           return;
         }
       }
+      const was = authUserRef.current;
       setSession(session);
       // Auth starting up without internet says "no session" while the sign-in
       // is still stored (its token could not be refreshed). Nobody signed out.
-      if (session || event !== 'INITIAL_SESSION' || !onDesktop() || !storedSignInUserId()) {
+      if (session || event !== 'INITIAL_SESSION' || !storedSignInUserId()) {
         authUserRef.current = session?.user?.id ?? null;
       }
 
@@ -637,7 +672,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (event === 'TOKEN_REFRESHED') {
-        // A token refresh is an online round-trip (about hourly), so a desktop
+        // A token refresh is an online round-trip (about hourly), so an app
         // left running for weeks keeps its offline clock current.
         if (session?.user && tenantIdRef.current) refreshOfflineBootstrap(session.user, tenantIdRef.current);
         // JWT rotated but user identity unchanged — do NOT re-fetch profile.
@@ -655,19 +690,21 @@ export const AuthProvider = ({ children }) => {
           });
         }, 0);
       } else if (event === 'SIGNED_OUT') {
-        profileStateRef.current = { uid: null, state: null };
-        setCurrentUser(null);
-        setProfileReadFailure(null);
-        setSessionStalled(null);
-        serverAnswered();
-        clearActiveOwner();
-        // The web's saved copies and shop shell belong to the user who left.
-        clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
-        dropShell();
+        goneFromHere(was);
       }
     });
 
-    return () => subscription.unsubscribe();
+    const otherTabLeft = (e) => {
+      if (e.key !== 'sm-auth-token' || e.newValue !== null || !authUserRef.current) return;
+      const was = authUserRef.current;
+      leftRef.current = { uid: was, dropped: true };
+      authUserRef.current = null;
+      setSession(null);
+      goneFromHere(was);
+    };
+    window.addEventListener('storage', otherTabLeft);
+
+    return () => { window.removeEventListener('storage', otherTabLeft); subscription.unsubscribe(); };
   }, [serverAnswered]);
 
   // Open from the saved copy: ask the server again as soon as it can be
@@ -694,6 +731,24 @@ export const AuthProvider = ({ children }) => {
     return () => { window.removeEventListener('online', askAgain); clearInterval(timer); };
   }, [openedOffline]);
 
+  // Browser: a tab left open without internet meets the same time limit as a
+  // new start (the desktop has offline/useOfflineGrace for this).
+  useEffect(() => {
+    if (onDesktop() || !currentUser?.id || !currentUser.tenant_id) return undefined;
+    const uid = currentUser.id;
+    let gone = false;
+    const check = async () => {
+      try {
+        const { lock } = await openFromSaved(uid);
+        if (lock && !(await probeConnectivity()) && !gone) setOfflineLock(lock);
+      } catch (err) {
+        console.warn('[auth] the time limit without internet could not be checked:', err);
+      }
+    };
+    const timer = setInterval(check, LIMIT_CHECK_MS);
+    return () => { gone = true; clearInterval(timer); };
+  }, [currentUser?.id, currentUser?.tenant_id]);
+
   // Realtime: watch own profile row for role/permission changes made by admin
   useEffect(() => {
     if (!currentUser?.id) return;
@@ -708,13 +763,9 @@ export const AuthProvider = ({ children }) => {
         filter: `id=eq.${currentUser.id}`,
       }, async () => {
         // Re-fetch fresh profile on any update
-        const { data: profile } = await supabase
-          .from('users')
-          .select('*')
-          .eq('id', currentUser.id)
-          .maybeSingle();
+        const { data: profile } = await readOwnRow(currentUser.id);
         if (profile) {
-          if (onDesktop() && leftRef.current?.uid !== profile.id) await (await import('../lib/offlineOpen.js')).rememberProfile(profile);
+          if (leftRef.current?.uid !== profile.id) await rememberProfile(profile);
           const { data: { session } } = await supabase.auth.getSession();
           const userEmail = session?.user?.email?.toLowerCase();
           const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
@@ -818,41 +869,37 @@ export const AuthProvider = ({ children }) => {
         console.error('[auth] unsent-work check before sign-out failed:', err);
       }
     }
-    // Desktop: first of all this person can no longer open the shop from the
+    // First of all this person can no longer open the shop from the
     // saved copy, whatever happens to the rest (app closed, no answer).
     const desktop = onDesktop();
     const uid = authUserRef.current || currentUser?.id || null;
     const drop = () => { leftRef.current = { uid, dropped: true }; dropStoredSignIn(); };
-    if (desktop) {
-      leftRef.current = { uid, dropped: false };
-      try {
-        const { forgetSavedSignIn } = await import('../lib/offlineOpen.js');
-        await withTimeout(forgetSavedSignIn(uid), SIGN_OUT_WAIT_MS, 'clearing the saved copy');
-      } catch (err) {
-        console.error('[auth] the saved copy could not be cleared before sign-out:', err);
-      }
-      // Closed or reloaded before the end: the stored sign-in goes too.
-      window.addEventListener('pagehide', drop);
+    leftRef.current = { uid, dropped: false };
+    try {
+      await withTimeout(forgetSavedSignIn(uid), SIGN_OUT_WAIT_MS, 'clearing the saved copy');
+    } catch (err) {
+      console.error('[auth] the saved copy could not be cleared before sign-out:', err);
     }
+    // Closed or reloaded before the end: the stored sign-in goes too.
+    window.addEventListener('pagehide', drop);
     // A sign-out that fails (the server did not answer during a stall) must
     // still sign out on this device: otherwise the stored session signs the
     // person silently back in later.
     //
-    // Desktop: auth's own signOut() waits behind every sign-in check already
+    // Auth's own signOut() waits behind every sign-in check already
     // waiting on a dead line, about 15 minutes with an expired token. So it
     // gets a few seconds, and none when the shop was open from the saved copy
     // (there was no server to tell).
     let signOutErr = null;
     try {
-      if (desktop && openedOfflineRef.current) throw new Error('opened without the server');
-      const asked = supabase.auth.signOut();
-      ({ error: signOutErr } = await (desktop ? withTimeout(asked, SIGN_OUT_WAIT_MS, 'sign-out') : asked));
+      if (openedOfflineRef.current) throw new Error('opened without the server');
+      ({ error: signOutErr } = await withTimeout(supabase.auth.signOut(), SIGN_OUT_WAIT_MS, 'sign-out'));
     } catch (err) {
       signOutErr = err;
     }
     if (signOutErr) {
       console.error('[auth] sign-out did not reach the server; removing the stored sign-in here:', signOutErr);
-      if (desktop) drop(); else dropStoredSignIn();
+      drop();
       // No SIGNED_OUT event comes when auth's own sign-out failed.
       setSession(null);
     }
@@ -873,17 +920,20 @@ export const AuthProvider = ({ children }) => {
       sessionStorage.removeItem('nexus_impersonating');
       sessionStorage.removeItem('nexus_impersonated_tenant');
     } catch (_) {/* ignore */}
-    // Clear desktop offline bootstrap so next launch requires online sign-in
     try {
-      const { clearBootstrap, isElectron } = await import('../lib/offline/authGuard.js');
-      if (isElectron()) await clearBootstrap();
-    } catch (_) {/* ignore */}
-    if (desktop) {
-      // Auth may still hold a refresh of the old sign-in, and the sign-out
-      // that was given up: either could end the next person's sign-in. Start
-      // the app again, so neither is left. The pagehide step stays until then.
-      if (signOutErr) setTimeout(() => window.location.reload(), 0);
-      else window.removeEventListener('pagehide', drop);
+      await withTimeout(clearBrowserCopy(), SIGN_OUT_WAIT_MS, 'clearing the lists');
+    } catch (err) {
+      console.error('[auth] what was read on this device could not be cleared:', err);
+    }
+    // Auth may still hold a refresh of the old sign-in, and the sign-out that
+    // was given up: either could end the next person's sign-in. Start the app
+    // again, so neither is left. The pagehide step stays until then. A browser
+    // page that is not kept on this device cannot start without internet, so
+    // there it waits for the line.
+    if (signOutErr && (desktop || navigator.serviceWorker?.controller)) setTimeout(() => window.location.reload(), 0);
+    else {
+      window.removeEventListener('pagehide', drop);
+      if (signOutErr) window.addEventListener('online', () => { if (!authUserRef.current) window.location.reload(); }, { once: true });
     }
     return { signedOut: true };
   };
