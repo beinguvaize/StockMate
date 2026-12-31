@@ -18,7 +18,8 @@ afterEach(async () => { await done?.(); done = null; });
 async function show(amount, total) {
   const { container, cleanup } = installMiniDom();
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const open = vi.fn();
+  const screen = { closed: false, postMessage: vi.fn() };
+  const open = vi.fn(() => screen);
   globalThis.window.open = open;
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(container);
@@ -34,10 +35,12 @@ async function show(amount, total) {
   const btn = all(panel).find((n) => n.textContent.startsWith('Show on customer screen') && props(n).onClick);
   await act(async () => props(btn).onClick());
   const uri = new URL(qr.getAttribute('data-qr'));
-  const screen = new URL(open.mock.calls[0][0], 'http://x');
+  // The screen is told when it says it is ready; its address carries no amount.
+  window.dispatchEvent({ type: 'message', origin: 'http://localhost', source: screen, data: { type: 'payqr-ready' } });
+  const told = screen.postMessage.mock.lastCall[0];
   return {
     qr: uri.searchParams.get('am'), note: uri.searchParams.get('tn'), shown: panel.textContent,
-    screenAm: screen.searchParams.get('am'), screenNote: screen.searchParams.get('tn'),
+    screenAm: told.am, screenNote: told.tn,
   };
 }
 
