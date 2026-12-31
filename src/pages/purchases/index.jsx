@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useRef, useState, useMemo, useEffect } from 'react';
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -6,6 +6,7 @@ import { useNotifications } from '../../context/NotificationContext';
 import { usePurchases } from '../../hooks/usePurchases';
 import { useAccounts, accountForMethod } from '../../hooks/useAccounts';
 import { useInventory } from '../../hooks/useInventory';
+import { useLater } from '../../hooks/useLater';
 import Dialog from '../../components/ui/Dialog';
 import { Tabs } from '../../components/ui/Tabs';
 import { Button } from '../../components/ui/button';
@@ -13,18 +14,30 @@ import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { dateProblem } from '../../lib/billDate';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
+import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
-import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
+import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus, markUnsent, NOT_SENT } from './lib/register';
 import { monthSummary, monthEnd } from './lib/monthSummary';
 import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
-import { classifyWrite, mayHaveCommitted, withStatus } from '../../lib/serverReach';
-import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
+import { classifyWrite } from '../../lib/serverReach';
+import { billEditPaymentSlices, billPaymentFailure, linesBeforePay } from './lib/billEditPayment';
+import { arrivedLines, billPayloads, joinBill, joinFirstBill, leftDuplicate, ownBill, payRest, restOfPaidNow, saveLine } from './lib/saveBill';
+import { usePayCheck } from '../../hooks/usePayCheck';
+import { refusedHold, asIfSent, waitingByLine, withWaiting } from '../../lib/waitingSupplierPayments';
+import { WaitingPayments } from '../../components/suppliers/WaitingPayments';
+import { beingRead, noticeOf, supplierKey } from '../../lib/billPaymentNotes';
+import { useOpenedLines, useReadBeforePay } from '../../hooks/useOpenedLines';
+import { useSupplierPayCheck } from '../../hooks/useSupplierPayCheck';
+import { ON_THE_WAY } from '../../lib/paymentOnTheWay';
+import { differs, paidOnServer, sumPaid } from '../../lib/paidOnServer';
+import { dialogOpen } from '../../hooks/useCoversPage';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
 import BillEditForm from './components/BillEditForm';
+import BillFormWaits from './components/BillFormWaits';
 import BillPaymentsModal from './components/BillPaymentsModal';
 import MultiPurchaseForm from './components/MultiPurchaseForm';
 import PurchaseReturnForm from './components/PurchaseReturnForm';
@@ -36,20 +49,35 @@ import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialo
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 
+// The bill panel's buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
+const NONE_WAITING = [];
+const NOT_WHILE_PAYING = Object.fromEntries(['onPay', 'onPayments', 'onEdit', 'onHistory', 'onDuplicate', 'onReturn', 'onDelete'].map((k) => [k, () => {}]));
+
 const PurchasesPage = () => {
-  const { currentTenantId, businessProfile } = useTenant();
+  const { currentTenantId, businessProfile, reloadBusinessProfile } = useTenant();
   // Kept for editPurchaseBill, which resolves the account for a part payment.
   const { accounts: payAccounts = [] } = useAccounts(currentTenantId);
   const { currentUser, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const { addNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
+  const { addNotification, removeNotification } = useNotifications();
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, askGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD, unsent, waitingPayments = NONE_WAITING, takeBackPayment } = usePurchases(currentTenantId, { withWaiting: true });
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
   const [activeTab, setActiveTab] = useState('purchases'); // 'purchases' | 'returns'
   const [showAddModal, setShowAddModal] = useState(false);
+  // Closes the form a moment after "Saved". Closed by hand before that, it must
+  // not close the next one that is opened.
+  const [later, cancelLater] = useLater();
+  // Which opening of the form this is. A slow answer belongs to the one it was
+  // sent from: it never closes the next, where someone is typing.
+  const formNo = useRef(0);
+  const restPayIds = useRef(new Map());   // see payRest
+  useEffect(() => {
+    if (!showAddModal) return undefined;
+    return () => { formNo.current += 1; cancelLater(); };
+  }, [showAddModal, cancelLater]);
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -86,10 +114,19 @@ const PurchasesPage = () => {
   // ── Pay / Duplicate / Print targets ─────────────────────────────────────────
   const [payTarget, setPayTarget] = useState(null);
   const [payAmount, setPayAmount] = useState('');
+  const [payTyped, setPayTyped] = useState(false);   // the amount is not the one the dialog filled in
   const [payMethod, setPayMethod] = useState('CASH');
   const [payDate, setPayDate]     = useState(() => todayISOInAppTZ());
   const [paySubmitting, setPaySubmitting] = useState(false);
+  // Which opening of the pay dialog this is: a payment still being checked belongs to its own.
+  const payNo = useRef(0);
+  const [payLooking, setPayLooking] = useState(false);   // nothing is sent yet: Cancel still works
+  // A payment has gone out and is not answered yet: its dialog stays as it is, with its button off.
+  const paySent = useRef(false);
   const [dupTarget, setDupTarget]   = useState(null); // purchase to duplicate (prefill single form)
+  const [dupSent, setDupSent]       = useState(null); // { payload, notice }, while the server has not answered clearly
+  const dupNo = useRef(0);          // which Duplicate dialog: an answer can come after it was closed
+  const dupSaving = useRef(false);
   const [detailId, setDetailId] = useState(null); // bill open in the side panel
   const [historyProduct, setHistoryProduct] = useState(null); // product whose price history is open
   // Credit terms, paid and due all come from src/lib/bills.js so this screen and
@@ -135,14 +172,15 @@ const PurchasesPage = () => {
   const today = todayISOInAppTZ();
   const allBills = useMemo(() => groupPurchasesIntoBills(purchases || []), [purchases]);
   const deltas = useMemo(() => lineDeltas(purchases || []), [purchases]);
-  const registerBills = useMemo(() => decorateBills(allBills, {
+  const waitsOn = useMemo(() => waitingByLine(purchases || [], waitingPayments, supplierPayments), [purchases, waitingPayments, supplierPayments]);
+  const registerBills = useMemo(() => markUnsent(withWaiting(decorateBills(allBills, {
     suppliers: suppliers || [],
     payments: supplierPayments || [],
     deltas,
     productById,
     homeStateCode: String(businessProfile?.gst_no || '').slice(0, 2),
     today,
-  }), [allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today]);
+  }), waitsOn, waitingPayments), unsent), [waitsOn, waitingPayments, allBills, suppliers, supplierPayments, deltas, productById, businessProfile, today, unsent]);
 
   // Professional, self-contained printable purchase voucher (own CSS — the
   // print window has none of the app's styles).
@@ -176,52 +214,153 @@ const PurchasesPage = () => {
   // bar. The money is spread oldest bill first, and within a bill oldest line
   // first, never past what a line owes; each slice is recorded against its own
   // purchase row by settle_purchase_payment, so balances move on the server.
+  // One that is still in this computer's queue is never among them (lib/register markUnsent).
   const openPay = (bills) => {
-    const list = [...bills].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (paySent.current) return;
+    const list = bills.filter((b) => !b.notSent).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (!list.length) return;
     const total = list.reduce((s2, b) => s2 + b.total, 0);
     const paid = list.reduce((s2, b) => s2 + b.paid, 0);
+    const waiting = list.reduce((s2, b) => s2 + (b.waitingPay || 0), 0);   // already paid from here, and not sent yet
+    payNo.current += 1;
+    setPaySubmitting(false); setPayLooking(false);
     setPayTarget({
       id: list[0].id,
       bills: list,
       lines: list.flatMap(b => b.lines),
+      opened: list.flatMap(b => b.lines),   // as they were when the person opened it
       supplier_id: list[0].supplier_id,
       supplier_name: list[0].supplier_name,
       total_amount: total,
       paid_amount: paid,
+      waiting,
     });
-    setPayAmount((Math.round((total - paid) * 100) / 100).toFixed(2));
+    setPayAmount((Math.round((total - paid - waiting) * 100) / 100).toFixed(2)); setPayTyped(false);
     setPayMethod('CASH');
     setPayDate(todayISOInAppTZ());
   };
 
+  // Cancelled, also while an earlier payment is being looked up: this one is not sent any more.
+  const cancelPay = () => { if (paySent.current) return; payNo.current += 1; setPaySubmitting(false); setPayLooking(false); setPayTarget(null); };
+
+  // After a payment without a plain yes its bill is read again before it is paid again.
+  const { lineAfter, payLine, hold: holdBills, onTheWay, checkPaid, askLost, isHeld, reading: payReading } = usePayCheck({
+    tenantId: currentTenantId, purchases, bills: registerBills, payPurchase, refetch: refetchPurchases, notify: addNotification, unnotify: removeNotification,
+    // A dialog opened meanwhile holds the figures from before: start it again.
+    onRead: (ids) => {
+      if (!payTarget?.bills.some((b) => b.lines.some((l) => ids.includes(l.id)))) return;
+      const now = registerBills.filter((b) => payTarget.bills.some((x) => x.id === b.id) && b.due > 0.005);
+      if (now.length) openPay(now); else setPayTarget(null);
+    },
+  });
+  // A payment of Edit bill or "Paid now" failed on this line. Without an answer the words say that the bill is
+  // being read again: they go once it is read, or that payment is settled.
+  const sayPayFailed = (f, line, sentAs, bill) => {
+    const shown = addNotification(f.text, 'error', 0);
+    if (f.maySaved && sentAs) noticeOf(currentTenantId, { ...lineAfter(bill), about: beingRead(line), lines: [line], ids: [sentAs], takeAway: () => removeNotification?.(shown) });
+  };
+  // Opened with "look at what is paid" on the screen: its figures follow the read that this starts, and that one only.
+  // Any other dialog stays as it was opened. A typed amount is still for what was paid then (submitPay).
+  const payFollows = useReadBeforePay({
+    tenantId: currentTenantId, opened: payTarget?.id, readAgain: refetchPurchases,
+    about: payTarget ? [...payTarget.lines.map((l) => l.id), supplierKey(payTarget.supplier_id)] : [],
+  });
+  useEffect(() => {
+    if (!payFollows || !payTarget || paySubmitting) return;
+    const now = payTarget.bills.map((b) => registerBills.find((x) => x.id === b.id)).filter(Boolean);
+    if (!now.length || !differs(sumPaid(now.flatMap((b) => b.lines)), sumPaid(payTarget.lines))) return;
+    const owing = now.filter((b) => b.due > 0.005);
+    if (!owing.length) {
+      cancelPay();
+      const names = now.map((b) => billNoShort(b) || voucherNo(b));
+      addNotification(`${names.length > 1 ? 'Bills' : 'Bill'} ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} paid in full now.`, 'info');
+      return;
+    }
+    const kept = { payMethod, payDate };
+    openPay(owing);
+    setPayTarget((t) => t && { ...t, opened: payTarget.opened });
+    if (payTyped) { setPayAmount(payAmount); setPayTyped(true); }
+    setPayMethod(kept.payMethod); setPayDate(kept.payDate);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- when the list changes
+  }, [payFollows, registerBills, paySubmitting]);
+  const payHeld = !!payTarget && isHeld(payTarget.lines);
+  // So is an earlier payment to the whole supplier, made on their page: it paid bills on this list.
+  const { ask: askWhole } = useSupplierPayCheck({
+    tenantId: currentTenantId, supplierPayments, paySupplier: null, refetch: refetchPurchases, notify: addNotification,
+    nameOf: (sid) => suppliers.find((x) => x.id === sid)?.name || 'this supplier',
+    onShown: (ids) => { if (ids.includes(payTarget?.supplier_id)) cancelPay(); },
+  });
+  const payWaits = !!payTarget && onTheWay(payTarget.lines);
+  // A refused payment that is still in this computer's queue: nothing else is paid there until it is settled.
+  const refusedOn = (b) => (b ? refusedHold(waitingPayments, { supplierId: b.supplier_id, purchaseIds: (b.lines || [b]).map((l) => l.id) }, b.supplier_name || 'this supplier') : null);
+  const payRefused = refusedOn(payTarget);
+
   const submitPay = async () => {
-    if (!payTarget) return;
+    if (!payTarget || payHeld || payRefused) return;
     const amt = Number(payAmount);
     if (!(amt > 0)) { addNotification('Enter a valid amount', 'error'); return; }
     const badDate = dateProblem(payDate, { what: 'payment' });
     if (badDate) { addNotification(badDate, 'error'); return; }
-    const due = dueOf(payTarget);
+    const due = dueOf(payTarget) - (payTarget.waiting || 0);
     if (amt > due + 0.005) { addNotification(`That is more than the ${formatCurrency(due)} due`, 'error'); return; }
     // Confirm before paying a supplier — blocks the thread so a double-tap can't
     // fire two payments.
     if (!window.confirm(`Pay ${formatCurrency(amt)} to ${payTarget.supplier_name || 'supplier'} (${payMethod})?`)) return;
     setPaySubmitting(true);
-    const slices = allocatePayment(payTarget.lines || [payTarget], amt);
+    const slices = allocatePayment(asIfSent(payTarget.lines || [payTarget], waitsOn), amt);
     const planned = Math.round(slices.reduce((s2, x) => s2 + x.amount, 0) * 100) / 100;
     if (Math.abs(planned - amt) > 0.005) {
       setPaySubmitting(false);
       addNotification(`Only ${formatCurrency(planned)} of ${formatCurrency(amt)} can be placed against these bills. Nothing was recorded.`, 'error');
       return;
     }
-    let done = 0;
-    let failure = null;
-    for (const sl of slices) {
-      const { error } = await payPurchase({ supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
-      if (error) { failure = error; break; }
-      done += sl.amount;
+    const no = payNo.current;
+    const held = await holdBills(payTarget.lines, payTarget.supplier_id);
+    if (!held) {
+      setPaySubmitting(false);
+      addNotification(`Nothing was sent: ${ON_THE_WAY}.`, 'error');
+      return;
     }
-    setPaySubmitting(false);
+    setPayLooking(true);
+    const theirs = await askWhole(payTarget.supplier_id, { amount: amt, still: () => payNo.current === no });
+    if (theirs.say === 'gone') { held.letGo(); return; }
+    setPayLooking(false);
+    if (theirs.say !== 'go') { held.letGo(); setPaySubmitting(false); addNotification(theirs.words, 'error'); return; }
+    const answer = await askLost(payTarget.lines, { amount: amt, still: () => payNo.current === no, slices: slices.map((x) => ({ ...x, method: payMethod, date: payDate })) });
+    if (answer !== 'go') held.letGo();
+    if (answer === 'gone') return;
+    if (answer !== 'go') {
+      setPaySubmitting(false);
+      if (answer === 'stop') addNotification('Nothing was sent: an earlier payment here had no plain yes, and what is paid has changed or could not be read. Look at the bill again first.', 'error');
+      return;
+    }
+    // Changed since the dialog was opened (Edit bill, another tab, another device): its figures are old.
+    const seen = payTyped ? payTarget.opened : payTarget.lines;
+    const paidThen = sumPaid(seen);
+    const now = await paidOnServer(seen);
+    const paidIs = now ? sumPaid(now) : paidThen;
+    if (payNo.current !== no) { held.letGo(); return; }
+    if (differs(paidIs, paidThen)) {
+      held.letGo();
+      cancelPay();
+      refetchPurchases?.();
+      addNotification(`Nothing was sent: ${formatCurrency(paidIs)} is paid here now. It was ${formatCurrency(paidThen)} when you opened this. Look at what is still due, then pay again.`, 'error', 0);
+      return;
+    }
+    let done = 0;
+    let queued = false;
+    let failure = null;
+    let failedAs = null;
+    let failedLine = null;
+    paySent.current = true;
+    try {
+      for (const sl of slices) {
+        const { error, sentAs, queued: kept } = await payLine({ by: held.by, supplierId: payTarget.supplier_id, purchaseId: sl.purchaseId, amount: sl.amount, method: payMethod, date: payDate });
+        if (error) { failure = error; failedAs = sentAs; failedLine = sl.purchaseId; break; }
+        done += sl.amount;
+        queued = queued || !!kept;
+      }
+    } finally { held.letGo(); paySent.current = false; setPaySubmitting(false); }
     // The Cash/Bank posting is NOT done here any more.
     // trg_supplier_payments_post_ledger writes it from the payment row itself,
     // which covers every path that records one -- this button, the supplier
@@ -235,16 +374,19 @@ const PurchasesPage = () => {
       console.error('[purchases] payment failed after', done, failure);
       const outcome = classifyWrite(failure, { noun: 'payment' });
       const head = done > 0 ? `${formatCurrency(done)} of ${formatCurrency(amt)} was recorded. ` : '';
-      addNotification(outcome.maySaved
+      const shown = addNotification(outcome.maySaved
         ? `${head}${outcome.title}. It may have been recorded: check the bill's payments before paying again. (${outcome.detail})`
         : `${head}${outcome.title}: ${outcome.detail}`, 'error', outcome.maySaved ? 0 : undefined);
+      if (outcome.maySaved && failedAs) noticeOf(currentTenantId, { ...lineAfter(payTarget.bills.find((b) => b.lines.some((l) => l.id === failedLine))), ids: [failedAs], takeAway: () => removeNotification(shown) });   // until that payment is settled
       // The dialog's lines and due are now stale; close it so a retry starts
       // from the bills as they stand.
       setPayTarget(null); setPayAmount('');
+      checkPaid();
       return;
     }
-    addNotification(`Payment of ${formatCurrency(amt)} recorded`, 'success');
+    addNotification(queued ? `Payment of ${formatCurrency(amt)} saved on this computer; it will sync when you are online.` : `Payment of ${formatCurrency(amt)} recorded`, 'success');
     setPayTarget(null); setPayAmount('');
+    checkPaid();   // one of them may have been found by looking it up
   };
 
   // The WAC helper that used to live here is gone, and must not come back.
@@ -271,63 +413,40 @@ const PurchasesPage = () => {
   };
 
   // ── Multi-item purchase save ─────────────────────────────────────────────────
-  const handleSaveMultiPurchase = async ({ header, items, priceUpdates = [] }) => {
+  // items: the lines to save now. One with `again` is a payload that had no
+  // clear answer; it goes out as it was. kept: what this bill's earlier Save
+  // left saved or unanswered; waiting: those of them that went into this computer's
+  // queue. The result says it line by line, by item.key; arrived: the ids of
+  // `waiting` that the server has by now; paid: what was recorded of "Paid now"
+  // on lines already saved.
+  const handleSaveMultiPurchase = async ({ header, items, kept = [], waiting = [], priceUpdates = [] }) => {
     setAddLoading(true);
+    const mine = formNo.current;
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
+    const { supabase } = await import('../../lib/supabase');
     let failed = 0;
     let unsure = 0;     // no answer, or only the gateway's: may have saved
     let firstError = '';
     const expiryMissed = [];
+    const results = [];
 
-    // A part payment has to be spread across the bill's lines, because each
-    // product becomes its own purchases row. Fill the lines in order until the
-    // money runs out, rather than pro-rating: it keeps every figure a whole
-    // rupee and leaves a clear boundary between what is settled and what is not.
-    const billTotal = items.reduce((s2, i) => s2 + (Number(i.total_amount) || 0), 0);
-    const paidNow   = parseFloat(header.paid_now);
-    const partial   = Number.isFinite(paidNow) && paidNow > 0 && paidNow < billTotal - 0.005;
-    let paidLeft    = partial ? paidNow : 0;
+    const fresh = billPayloads({
+      header, items: items.filter((i) => !i.again), kept,
+      base: { supplier_name: supplierName, userId: currentUser?.id }, newId: () => generateRef('PUR'),
+    });
 
     for (const item of items) {
-      // Blank field: the payment type decides, exactly as before.
-      let linePaid;
-      if (partial) {
-        linePaid = Math.min(paidLeft, Number(item.total_amount) || 0);
-        paidLeft = Math.round((paidLeft - linePaid) * 100) / 100;
-      }
-      const payload = {
-        id:                generateRef('PUR'),
-        linked_product_id: item.linked_product_id,
-        supplier_id:       header.supplier_id,
-        supplier_name:     supplierName,
-        quantity:          item.quantity,
-        unit_cost:         item.unit_price,
-        total_amount:      item.total_amount,
-        // Part-paid means credit terms with money down. Marking it CASH would
-        // keep it out of payables and out of reach of the supplier's Pay flow.
-        payment_type:      partial ? 'CREDIT' : header.payment_type,
-        paid_amount:       partial ? linePaid : undefined,
-        date:              header.date,
-        notes:             header.notes,
-        bill_no:           header.bill_no || null,
-        userId:            currentUser?.id,
-        locationId:        header.location_id || null,
-        // The line's GST (computePurchaseLineTax). Sent only when the
-        // database stores it; see usePurchases.taxColumns.
-        taxParams:         item.taxParams || undefined,
-        // Price choice + round off (20270163); dropped by usePurchases
-        // unless the server has it.
-        billGst:           item.billGst || undefined,
-      };
-      const { error, queued } = await addPurchase(payload);
+      const payload = item.again || fresh.shift();
+      const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
+      results.push({ key: item.key, state, payload, queued: !!queued });
       if (queued && item.expiry_date) expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
-      if (error) {
+      if (state !== 'saved') {
         // Surface the real reason — swallowing it turned a hard DB error
         // ("function is not unique") into a bare "N item(s) failed to save".
         console.error('[purchase] save failed for', item.linked_product_id, error);
-        if (!firstError) firstError = error.message || String(error);
+        if (!firstError) firstError = error?.message || String(error);
         failed++;
-        if (mayHaveCommitted(error)) unsure++;
+        if (state === 'unsure') unsure++;
         continue;
       }
       // Expiry: process_purchase has already created this line's batch. Stamp
@@ -335,7 +454,6 @@ const PurchasesPage = () => {
       // same stock -- 13 purchases at one shop held 134 units in batches for
       // 67 bought, which skews FIFO cost and the average cost.
       if (item.expiry_date && !queued) {
-        const { supabase } = await import('../../lib/supabase');
         // Time-limited: a supabase-js call can wait on the auth session with
         // no fetch started, so nothing else bounds it (see usePurchases.add).
         const { error: expErr, count } = await withTimeLimit(supabase.from('product_batches')
@@ -346,6 +464,51 @@ const PurchasesPage = () => {
           console.error('[purchase] expiry not recorded for', payload.id, expErr);
           expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
         }
+      }
+    }
+    const arrived = await arrivedLines(supabase, waiting);
+    // Every item of the bill that is only here, also from an earlier Save.
+    const here = [...waiting.filter((p) => !arrived.includes(p.id)), ...results.filter((r) => r.queued).map((r) => r.payload)];
+    const stillHere = here.length;
+    // A line of a later Save goes on the bill the first one made.
+    const savedNow = results.filter((r) => r.state === 'saved' && !r.queued).map((r) => r.payload);
+    const savedBefore = kept.filter((p) => !items.some((i) => i.again === p));
+    if (kept.length && savedNow.length) {
+      const joinErr = await joinFirstBill([...savedBefore, ...savedNow], { client: supabase, tenantId: currentTenantId });
+      if (joinErr) {
+        console.error('[purchase] a line did not join its bill:', joinErr);
+        addNotification(`The item is saved, but it may show on the Purchases list as a bill of its own (${joinErr.message || joinErr}).`, 'error', 0);
+      }
+      // The list was read before the join, and would show the line apart.
+      refetchPurchases?.();
+    }
+    // A bill saved in parts: "Paid now" is settled once, against what was
+    // really booked, when every line is in. On the server, as Edit bill does it.
+    const wholeBill = [...savedBefore, ...results.map((r) => r.payload)];
+    let paid = [];
+    const { slices, amount, recorded } = restOfPaidNow(wholeBill, header,
+      { waited: waiting.length > 0 || results.some((r) => r.queued), desktop: isElectron() });
+    if (failed === 0 && kept.length && slices.length) {
+      if (!recorded) {
+        addNotification(`${formatCurrency(amount)} of "Paid now" is not recorded yet: ${stillHere ? 'the bill is still waiting to be sent. When it is on the server, open' : 'open'} the bill and record the payment there.`, 'error', 0);
+      } else {
+        let last = null;   // the payment sent last: the one that failed, if one did
+        const rest = await payRest(slices, {
+          payloads: wholeBill, ids: restPayIds.current, client: supabase,
+          pay: async (p) => {
+            const res = await payLine({ supplierId: header.supplier_id, method: 'CASH', date: header.date, ...p });
+            last = { line: p.purchaseId, sentAs: res.sentAs };
+            return res;
+          },
+        });
+        paid = rest.paid;
+        if (rest.error) {
+          const done = Math.round(paid.reduce((t, x) => t + x.amount, 0) * 100) / 100;
+          console.error('[purchase] the rest of "Paid now" failed after', done, rest.error);
+          const f = billPaymentFailure(rest.error, { done, amount });
+          sayPayFailed(f, last?.line, last?.sentAs, { ...header, id: last?.line, lines: slices.map((x) => ({ id: x.purchaseId })), supplier_name: suppliers.find((x) => x.id === header.supplier_id)?.name });
+        }
+        checkPaid();   // also when it ended well: a payment found by looking it up is not on the list
       }
     }
     // The money-OUT for a non-credit purchase is posted by the database, in
@@ -376,37 +539,74 @@ const PurchasesPage = () => {
       const many = expiryMissed.length > 1;
       addNotification(`Purchase saved, but the expiry date was not recorded for ${expiryMissed.join(', ')}. ${many ? 'These batches' : 'This batch'} will show no expiry; keep a note of the ${many ? 'dates' : 'date'}.`, 'error', 0); // stays until closed
     }
+    const left = mine !== formNo.current;   // the form was closed while this was being saved
+    const named = (test) => items.filter((_, n) => test(results[n]))
+      .map((i) => productNameById[i.linked_product_id] || i.linked_product_id).join(', ');
+    const onServer = kept.length - items.filter((i) => i.again).length + items.length - failed;
+    const allHere = stillHere === savedBefore.length + results.length;
+    const keptHere = `${allHere ? 'The purchase' : 'Part of the purchase'} is kept on this computer and will be sent.`;
     if (unsure > 0) {
-      // A new purchase id is made on every Save, so saving again after a
-      // line that may have gone through could book it twice: check first.
       refetchPurchases?.();
-      alert(`${unsure} item(s) could not be confirmed: the server did not answer, so they may have been saved.`
-        + (failed > unsure ? ` ${failed - unsure} more were refused.` : '')
+      alert(`${unsure} item(s) could not be confirmed (${named((r) => r.state === 'unsure')}): the server did not answer, so they may have been saved.`
+        + (failed > unsure ? ` ${failed - unsure} more were refused (${named((r) => r.state === 'refused')}).` : '')
         + `${firstError ? `\n\nReason: ${firstError}` : ''}`
-        + '\n\nCheck the Purchases list before saving again, or the bill may be booked twice.'
+        + (left ? '\n\nThis is the purchase you left while it was being saved. Check the Purchases list before entering it again.'
+          : '\n\nPress Save again on this page: an item that was saved is not booked twice. If you leave this page, check the Purchases list before entering the bill again.')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (failed > 0) {
-      alert(`${failed} item(s) failed to save.${firstError ? `\n\nReason: ${firstError}` : ''}`
+      alert(`${failed} item(s) failed to save: ${named((r) => r.state === 'refused')}.${firstError ? `\n\nReason: ${firstError}` : ''}`
+        + (left ? `\n\nThis is the purchase you left while it was being saved. ${onServer > 0 ? `${onServer} item(s) of it are saved${stillHere ? `, ${stillHere} of them only on this computer until sent` : ''}. To add the others, open the bill and use Edit bill.` : 'Nothing of it is saved: enter it again.'}`
+          : onServer > 0 ? `\n\n${onServer} item(s) of this bill are saved and marked "Saved"${stillHere ? ' or "Kept on this computer"' : ''}. Correct or remove the others and press Save again: the saved ones are not booked twice.` : '')
         + (priceUpdates.length ? '\n\nSelling prices were not changed.' : ''));
     } else if (priceFailed.length) {
-      alert(`The purchase is saved, but these selling prices were not updated:\n\n${priceFailed.join('\n')}`);
-      setShowAddModal(false);
+      alert(`${stillHere ? `${keptHere} These` : 'The purchase is saved, but these'} selling prices were not updated:\n\n${priceFailed.join('\n')}`);
+      if (!left) setShowAddModal(false);
     } else {
       if (priceUpdates.length) {
         addNotification?.(`Selling price updated for ${priceUpdates.length} item${priceUpdates.length > 1 ? 's' : ''}`, 'success');
       }
       // Let the Save button's "Saved" tick be seen before the dialog closes.
-      setTimeout(() => setShowAddModal(false), 700);
+      if (left) addNotification(!stillHere ? 'The purchase you left is saved.'
+        : allHere ? 'The purchase you left is kept on this computer and will be sent.'
+          : `The purchase you left is saved, except ${here.map((p) => productNameById[p.linked_product_id] || p.linked_product_id).join(', ')}: kept on this computer and will be sent.`, 'success');
+      else {
+        // The button says it for less than a second: said here for as long as any message.
+        // Not on the desktop app, where every purchase goes to the queue first.
+        if (stillHere && !isElectron()) addNotification(keptHere, 'info');
+        later(() => setShowAddModal(false), 700);
+      }
     }
-    return { ok: failed === 0 };
+    return { ok: failed === 0, lines: results, arrived, paid };
   };
 
+  const closeDuplicate = () => { dupNo.current += 1; setDupTarget(null); setDupSent(null); };
+  // Closed by the person. Not confirmed yet: looked up now, or by the Save still on its way.
+  const leaveDuplicate = () => {
+    closeDuplicate();
+    if (dupSent && !dupSaving.current) settleLeftDuplicate(dupSent);
+  };
+  const settleLeftDuplicate = async ({ payload, notice }) => {
+    if (notice) removeNotification?.(notice);   // it asks for a Save in a dialog that is gone
+    const { supabase } = await import('../../lib/supabase');
+    const { there, apart } = await leftDuplicate(supabase, { id: payload.id, tenantId: currentTenantId });
+    refetchPurchases?.();
+    if (apart) console.error('[purchase] duplicate not given a bill of its own:', apart);
+    if (there === null) addNotification('The duplicate you closed could not be looked up. It may have been saved. Check the Purchases list before you enter it again.', 'error', 0);
+    else if (!there) addNotification('The duplicate you closed is not on the server yet. It may still arrive: look at the Purchases list again in a minute before you enter it again.', 'error', 0);
+    else if (apart) addNotification(`The duplicate you closed was saved, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
+    else addNotification('The duplicate you closed was saved. It is on the Purchases list.', 'success');
+  };
   // Duplicate → create a brand-new purchase from a prefilled single form.
   const handleDuplicateSave = async (data) => {
+    const no = dupNo.current;
+    dupSaving.current = true;
     setAddLoading(true);
     const qty = Number(data.quantity);
     const total = Number(data.total_amount);
-    const { error } = await addPurchase({
+    // A Save without a clear answer may have booked it: the next one sends the
+    // same purchase with the same id, which the server cannot book twice.
+    const again = dupSent;
+    const payload = again?.payload || {
       id:                generateRef('PUR'),
       linked_product_id: data.linked_product_id,
       supplier_id:       data.supplier_id,
@@ -419,11 +619,31 @@ const PurchasesPage = () => {
       notes:             data.notes,
       userId:            currentUser?.id,
       locationId:        data.location_id || null,
-    });
+      ownBill:           true,
+    };
+    const { supabase } = await import('../../lib/supabase');
+    const { state, error, queued } = await saveLine(payload, { add: addPurchase, client: supabase });
+    const apart = state === 'saved' && !queued ? await ownBill(supabase, { id: payload.id, tenantId: currentTenantId }) : null;
+    dupSaving.current = false;
     setAddLoading(false);
-    if (error) { addNotification('Duplicate failed: ' + error.message, 'error'); return; }
-    addNotification('Purchase duplicated', 'success');
-    setDupTarget(null);
+    const closed = dupNo.current !== no;
+    if (again?.notice) removeNotification?.(again.notice);
+    if (!closed) setDupSent(null);
+    if (state !== 'saved') console.error('[purchase] duplicate not saved:', state, error);
+    if (state === 'unsure') {
+      if (closed) { settleLeftDuplicate({ payload }); return; }
+      refetchPurchases?.();
+      const notice = addNotification(`The purchase could not be confirmed (${error?.message || error}). It may have been saved. Press Save again: it is not booked twice. If you close this, check the Purchases list first.`, 'error', 0);
+      setDupSent({ payload, notice });
+      return;
+    }
+    if (state === 'refused') { addNotification('Duplicate failed: ' + (error?.message || error), 'error'); return; }
+    if (!queued) refetchPurchases?.();
+    if (apart) {
+      console.error('[purchase] duplicate not given a bill of its own:', apart);
+      addNotification(`Purchase duplicated, but it may stand on the list as part of another bill of this supplier (${apart.message}). Its amount and stock are right. Do not duplicate it again.`, 'error', 0);
+    } else addNotification('Purchase duplicated', 'success');
+    if (!closed) closeDuplicate();
   };
 
   // Bound each network step so a stalled request can't leave the form stuck
@@ -453,11 +673,15 @@ const PurchasesPage = () => {
     if (location.state?.editBillId) navigate(location.pathname, { replace: true, state: null });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
   }, []);
+  // Edit bill can take a payment too, and the server does not have a bill that waits here.
+  const openEdit = (b) => { if (b.notSent) addNotification(NOT_SENT, 'info'); else setEditBillTarget(b); };
   useEffect(() => {
     if (!pendingEditBill) return;
     const b = registerBills.find(x => x.id === pendingEditBill || x.lines.some(l => l.id === pendingEditBill));
-    if (b) { setPendingEditBill(null); setEditBillTarget(b); }
+    if (b) { setPendingEditBill(null); openEdit(b); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- openEdit is new on every render
   }, [pendingEditBill, registerBills]);
+  const editPaid = useRef(null);   // { bill, paid } or { bill, look }: what the person was told about what is paid on it
   const closeEdit = () => {
     setEditBillTarget(null);
     if (handBack) { const b = handBack; setHandBack(null); navigate(b.to); }
@@ -491,7 +715,7 @@ const PurchasesPage = () => {
     if (activeTab !== 'returns' || showAddModal) return undefined;
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (dialogOpen()) return;
       if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setShowAddModal(true); }
     };
     document.addEventListener('keydown', k);
@@ -501,6 +725,8 @@ const PurchasesPage = () => {
   // The bill in the side panel, looked up afresh each render so a payment or
   // an edit made from the panel shows at once. Gone (deleted): the panel shuts.
   const detailBill = useMemo(() => (detailId ? registerBills.find(b => b.id === detailId) || null : null), [detailId, registerBills]);
+  const looksAt = detailBill || editBillTarget;
+  useOpenedLines({ tenantId: currentTenantId, opened: looksAt?.id, about: (looksAt?.lines || []).map((l) => l.id), purchases, supplierPayments, readAgain: refetchPurchases });
   const detailModel = useMemo(() => {
     if (!detailBill) return null;
     const sup = (suppliers || []).find(x => x.id === detailBill.supplier_id);
@@ -547,30 +773,122 @@ const PurchasesPage = () => {
   if (purLoading || prodLoading) return <PageSkeleton cards={3} rows={8} />;
 
   // ── Edit a whole bill: a page of its own (board wpgst-05) ─────────────────────
+  const gstAnswers = { taxColumns, billGst, tenantId: currentTenantId, business: businessProfile, askGst, readProfile: reloadBusinessProfile };
   if (editBillTarget) {
+    const heading = { title: 'Edit bill', subtitle: `${billNoAll(editBillTarget) || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}` };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+      <BillFormWaits {...heading} {...gstAnswers} onCancel={closeEdit}>
+      {(known) => (
       <BillEditForm
         bill={editBillTarget}
         suppliers={suppliers}
         products={products}
         productNameById={productNameById}
-        payments={supplierPayments}
         purchases={purchases}
+        waitsOn={waitsOn}
+        refused={refusedOn(editBillTarget)}
         saving={billSaving}
         onCancel={() => { if (!billSaving) closeEdit(); }}
-        taxEnabled={taxColumns === true}
-        billGst={billGst === true}
-        business={businessProfile}
+        taxEnabled={known.taxColumns === true}
+        billGst={known.billGst === true}
+        business={known.business}
+        noProfile={known.noProfile}
+        savedCopy={known.savedCopy}
         onSaveSupplierGstin={setSupplierGstin}
-        title="Edit bill"
-        subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
+        {...heading}
         onSave={async (payload) => {
+          const linesNow = editBillTarget.lines.map((l) => (purchases || []).find((x) => x.id === l.id) || l);
           setBillSaving(true);
+          let paying = null;   // the bill, held for "Pay now" until this Save is done
+          if (payload.paidNow > 0) {
+            // "Already paid" when the amount was typed, by the form's own rule: a cash bill
+            // made Credit starts unpaid. Or what the person was told here since.
+            const paidBy = (lines) => sumPaid(linesBeforePay(lines, [], payload.paymentType));
+            const paidThen = payload.paidSeen ?? paidBy(editBillTarget.lines);
+            const told = editPaid.current?.bill === editBillTarget ? editPaid.current : null;
+            const stop = (text) => { setBillSaving(false); addNotification(`Nothing was saved: ${text}`, 'error'); return { lines: [] }; };
+            paying = await holdBills(linesNow, payload.supplierId);
+            if (!paying) {
+              return stop(`${ON_THE_WAY} and press Save again.`);
+            }
+            const kept = payload.lines.filter((l) => l.id).map((l) => linesNow.find((x) => x.id === l.id) || { id: l.id });
+            const paidIs = paidBy((await paidOnServer(kept)) || kept);
+            if (differs(paidIs, paidThen) && !told?.look && (!told || differs(paidIs, told.paid))) {
+              paying.letGo();
+              refetchPurchases?.();
+              editPaid.current = { bill: editBillTarget, paid: paidIs };
+              return stop(`${formatCurrency(paidIs)} is paid on this bill now. It was ${formatCurrency(paidThen)} when you entered the amount. Check "Pay now", then press Save again.`);
+            }
+            const held = isHeld(linesNow);
+            if (held && !payReading) checkPaid();
+            const theirs = held ? { say: 'go' } : await askWhole(editBillTarget.supplier_id, { amount: payload.paidNow });
+            if (theirs.say !== 'go') {
+              paying.letGo();
+              setBillSaving(false);
+              addNotification(theirs.words.replace('Nothing was sent', 'Nothing was saved'), 'error');
+              return { lines: [] };
+            }
+            const answer = held ? 'stop' : await askLost(linesNow, {
+              amount: payload.paidNow,
+              // a line added now may take a share of the money: which line gets what is not known yet
+              slices: payload.lines.every((l) => l.id) ? billEditPaymentSlices(payload.lines, asIfSent(linesBeforePay(linesNow, purchases, payload.paymentType), waitsOn), [], payload.paidNow).map((x) => ({ ...x, method: 'CASH', date: payload.date })) : [],
+            });
+            if (answer !== 'go') paying.letGo();
+            if (answer === 'gone') return { lines: [] };
+            if (answer !== 'go') {
+              setBillSaving(false);
+              editPaid.current = { bill: editBillTarget, look: true };   // told to check what is paid
+              addNotification(answer === 'no' ? 'Nothing was saved.'
+                : 'Nothing was saved: an earlier payment on this bill had no plain yes, so the bill is read again first. Check what is paid, then press Save again.', 'error');
+              return { lines: [] };
+            }
+          }
           // How far the save got, so a failure says what is already in
           // the books instead of claiming nothing changed.
           let stage = 'bill';
+          // What the server said about each added line; the form keeps it for
+          // the next Save, so that no line is booked twice.
+          const learned = [];
           try {
+            // An earlier Save of this form may have booked an added line and
+            // lost the answer, or saved it without joining it to the bill.
+            // Those are settled first: the line is then one of the bill's
+            // lines, and edit_purchase_bill takes it with today's figures.
+            const billId = payload.billId;
+            const { supabase } = await import('../../lib/supabase');
+            const note = (l, r) => {
+              const at = learned.findIndex((x) => x.key === l.key);
+              if (at >= 0) learned.splice(at, 1);
+              learned.push({ key: l.key, ...r });
+            };
+            const join = async (l, sent) => {
+              const error = await joinBill(supabase, { id: sent.id, billId, tenantId: currentTenantId });
+              l.id = sent.id;
+              note(l, { state: error ? 'apart' : 'saved', payload: sent });
+              if (error) throw Object.assign(error, { stage: 'join' });
+            };
+            const send = async (l, sent, again) => {
+              const { state, error, queued } = await saveLine(sent, { add: addPurchase, client: supabase });
+              if (state === 'saved') {
+                if (queued) {
+                  l.id = sent.id;
+                  note(l, { state: 'apart', payload: sent });
+                  throw Object.assign(new Error('it is waiting on this computer to be sent'), { stage: 'join' });
+                }
+                await join(l, sent);
+                return true;
+              }
+              note(l, { state, payload: sent });
+              if (state === 'unsure') throw Object.assign(new Error(error?.message || String(error)), { stage: 'unsure' });
+              if (!again) throw error;
+              return false;     // the first try saved nothing: a new line again
+            };
+            for (const l of payload.lines) {
+              if (l.sent?.state === 'unsure') await send(l, l.sent.payload, true);
+              else if (l.sent?.state === 'apart') await join(l, l.sent.payload);
+            }
+
             // Lines split on whether they already exist. edit_purchase_bill
             // refuses an id it does not know -- deliberately, because a
             // partial payload used to orphan lines on the old header -- so
@@ -591,15 +909,10 @@ const PurchasesPage = () => {
             // Added lines, after the edit. Before it, they would be part of
             // the bill the RPC then checks its payload against, and it would
             // refuse the save for lines it had just been given.
-            const billId = payload.billId;
             const supplierName = suppliers.find(s2 => s2.id === payload.supplierId)?.name || '';
-            // The ids the added lines are saved under: the payment below
-            // goes to these, not to the form's id-less lines.
-            const addedIds = [];
             for (const l of newLines) {
-              const newId = generateRef('PUR');
-              const { error: addErr } = await addPurchase({
-                id: newId,
+              await send(l, {
+                id: generateRef('PUR'),
                 linked_product_id: l.linked_product_id,
                 supplier_id: payload.supplierId,
                 supplier_name: supplierName,
@@ -613,27 +926,7 @@ const PurchasesPage = () => {
                 userId: currentUser?.id,
                 taxParams: l.taxParams || undefined,
                 billGst: l.billGst || undefined,
-              });
-              if (addErr) throw addErr;
-              addedIds.push(newId);
-
-              // The one write not inside an RPC. process_purchase does the
-              // money -- stock, batch, ledger -- but knows nothing about
-              // bills, and the row's own trigger only joins a bill created
-              // in the last ten minutes, so an older bill would get a line
-              // of its own instead. bill_id is a grouping column, not a
-              // figure; if this fails the line still exists and is visible,
-              // just under its own heading, which is recoverable in a way
-              // that losing it would not be.
-              const { supabase } = await import('../../lib/supabase');
-              const { error: joinErr } = withStatus(await supabase.from('purchases')
-                .update({ bill_id: billId })
-                .eq('id', newId).eq('tenant_id', currentTenantId));
-              if (joinErr) {
-                addNotification(
-                  `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,
-                  'error');
-              }
+              }, false);
             }
 
             // A part payment is recorded AFTER the bill saves, and as a real
@@ -644,24 +937,23 @@ const PurchasesPage = () => {
             let payNote = '';
             if (payload.paidNow > 0) {
               stage = 'payment';
-              // Against the SAVED lines (kept ids, and the ids the added
-              // lines were just saved under), oldest line first.
-              const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines, addedIds, payload.paidNow);
+              // Against the SAVED lines (an added line has its id by now),
+              // oldest line first.
+              const slices = billEditPaymentSlices(payload.lines, asIfSent(linesBeforePay(linesNow, purchases, payload.paymentType), waitsOn), [], payload.paidNow);
               let done = 0;
               for (const sl of slices) {
-                const { error: payErr } = await payPurchase({
-                  supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
+                const { error: payErr, sentAs } = await payLine({
+                  by: paying.by, supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
                   method: 'CASH', date: payload.date,
                 });
                 if (payErr) {
                   // Never swallowed, never "nothing was changed": the bill
-                  // is saved. A dropped connection may have recorded the
-                  // slice, so the bill is read again from the server.
+                  // is saved, and checkPaid reads it again.
                   console.error('[purchases] bill edit payment failed after', done, payErr);
                   const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
-                  if (f.maySaved) refetchPurchases?.();
-                  addNotification(f.text, 'error', 0);
+                  sayPayFailed(f, sl.purchaseId, sentAs, editBillTarget);
                   closeEdit();
+                  checkPaid();
                   return;
                 }
                 done = Math.round((done + sl.amount) * 100) / 100;
@@ -674,14 +966,22 @@ const PurchasesPage = () => {
 
             addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
             closeEdit();
+            checkPaid();
           } catch (e) {
-            console.error('[purchases] bill edit failed at', stage, e);
+            console.error('[purchases] bill edit failed at', e?.stage || stage, e);
+            if (e?.stage) {
+              refetchPurchases?.();
+              addNotification(e.stage === 'join'
+                ? `An added line is saved, but it has not joined this bill yet (${e.message}). Press Save again on this page: it is not booked twice. If you leave now, the line stays on the Purchases list as its own bill.`
+                : `An added line could not be confirmed (${e.message}). It may have been saved. Press Save again on this page: it is not booked twice. If you leave now, check the Purchases list before adding it again.`, 'error', 0);
+              return { lines: learned };
+            }
             const f = classifyWrite(e, { noun: stage === 'bill' ? 'bill' : 'line' });
             if (f.maySaved) {
               // A dropped connection may have saved: never "nothing was
               // changed". Read the bill again and say so.
               refetchPurchases?.();
-              addNotification(`${f.title}: ${f.detail}. It may have been saved; the bill has been read again, check it before saving again.`, 'error', 0);
+              addNotification(`${f.title}: ${f.detail}. It may have been saved; the list is being read again, check the bill before saving again.`, 'error', 0);
             } else if (stage === 'bill') {
               // The RPC is one transaction, so a refusal moved nothing.
               addNotification('Could not save the bill: ' + f.detail + ' — nothing was changed.', 'error');
@@ -690,17 +990,23 @@ const PurchasesPage = () => {
               refetchPurchases?.();
               addNotification('The bill saved, but an added line was not: ' + f.detail, 'error', 0);
             }
-          } finally { setBillSaving(false); }
+          } finally { paying?.letGo(); setBillSaving(false); }
+          return { lines: learned };
         }}
       />
+      )}
+      </BillFormWaits>
       </div>
     );
   }
 
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
+    const leaveNew = () => { setShowAddModal(false); setReorderId(null); };
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+        <BillFormWaits title="New purchase" {...gstAnswers} onCancel={leaveNew}>
+        {(known) => (
         <MultiPurchaseForm
           products={products}
           suppliers={suppliers}
@@ -710,12 +1016,15 @@ const PurchasesPage = () => {
           loading={addLoading}
           onCreateProduct={handleCreateProduct}
           initialProductId={reorderId}
-          onBack={() => { setShowAddModal(false); setReorderId(null); }}
-          taxEnabled={taxColumns === true}
-          billGst={billGst === true}
-          business={businessProfile}
+          onBack={leaveNew}
+          taxEnabled={known.taxColumns === true}
+          billGst={known.billGst === true}
+          business={known.business}
+          savedCopy={known.savedCopy}
           onSaveSupplierGstin={setSupplierGstin}
         />
+        )}
+        </BillFormWaits>
       </div>
     );
   }
@@ -749,11 +1058,12 @@ const PurchasesPage = () => {
           billKeys={reminder.billKeys}
           productById={productById}
           onClose={closeReminder}
-          onEdit={(b) => setEditBillTarget(b)}
-          onOpenBill={(b) => setDetailId(b.id)}
+          onEdit={(b) => { if (!payTarget) openEdit(b); }}
+          onOpenBill={(b) => { if (!payTarget) setDetailId(b.id); }}
         />
       )}
 
+      {activeTab === 'purchases' && !reminder && <WaitingPayments waiting={waitingPayments} suppliers={suppliers} onReadAgain={refetchPurchases} onTakeBack={takeBackPayment} />}
       {activeTab === 'purchases' && !reminder && (
         <BillRegister
           bills={registerBills}
@@ -765,9 +1075,10 @@ const PurchasesPage = () => {
           onNew={() => setShowAddModal(true)}
           onPay={(b) => openPay([b])}
           onBulkPay={(bs) => openPay(bs)}
+          paying={!!payTarget}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={openEdit}
           onHistory={lineHandlers.onHistory}
           onDuplicate={lineHandlers.onDuplicate}
           onReturn={lineHandlers.onReturn}
@@ -832,11 +1143,10 @@ const PurchasesPage = () => {
         model={detailModel}
         paymentsCount={detailPayments}
         onClose={() => setDetailId(null)}
-        onPay={(b) => openPay([b])}
         onPrint={(b) => printVoucher(b)}
-        onPayments={(b) => setPaymentsTarget(b)}
-        onEdit={(b) => setEditBillTarget(b)}
-        {...lineHandlers}
+        {...(payTarget ? NOT_WHILE_PAYING : {
+          onPay: (b) => openPay([b]), onPayments: (b) => setPaymentsTarget(b), onEdit: openEdit, ...lineHandlers,
+        })}
       />
 
 
@@ -844,7 +1154,7 @@ const PurchasesPage = () => {
           Correcting one was only possible from the Supplier Ledger, which is
           not where someone looking at a bill marked "still due" is standing. */}
       <Dialog open={!!paymentsTarget} onClose={() => setPaymentsTarget(null)} title="Payments"
-        subtitle={paymentsTarget ? `Part payments recorded against ${paymentsTarget.bill_no || voucherNo(paymentsTarget)}` : ''}>
+        subtitle={paymentsTarget ? `Part payments recorded against ${billNoAll(paymentsTarget) || voucherNo(paymentsTarget)}` : ''}>
         {paymentsTarget && (
           <BillPaymentsModal
             bill={paymentsTarget}
@@ -863,7 +1173,7 @@ const PurchasesPage = () => {
       </Dialog>
 
       {/* Duplicate Purchase — prefilled single form, saves as new */}
-      <Dialog open={!!dupTarget} onClose={() => setDupTarget(null)} width={600} title="Duplicate Purchase"
+      <Dialog open={!!dupTarget} onClose={leaveDuplicate} width={600} title="Duplicate Purchase"
         subtitle={dupTarget ? `Creates a new purchase from ${dupTarget.bill_no || voucherNo({ ...dupTarget, lines: [dupTarget] })}` : ''}>
         {dupTarget && (
           <PurchaseForm
@@ -872,24 +1182,38 @@ const PurchasesPage = () => {
             purchases={purchases}
             onSave={handleDuplicateSave}
             loading={addLoading}
-            onCancel={() => setDupTarget(null)}
-            initialData={{ ...dupTarget, date: new Date().toISOString().slice(0, 10) }}
+            onCancel={leaveDuplicate}
+            unconfirmed={!!dupSent}
+            initialData={{ ...dupTarget, date: todayISOInAppTZ() }}
           />
         )}
       </Dialog>
 
       {/* Pay one bill, or several of one supplier's bills. */}
+      <Dialog open={payHeld} onClose={cancelPay} title="Record payment" subtitle={payTarget?.supplier_name || ''} width={440}
+        footer={(
+          <>
+            <Button variant="secondary" className="!flex-none px-[18px]" onClick={cancelPay}>Cancel</Button>
+            <Button onClick={() => checkPaid()} disabled={payReading || payWaits}>{payReading || payWaits ? 'Checking…' : 'Reload and check'}</Button>
+          </>
+        )}>
+        <p data-testid="pay-held" className="text-[13px] text-body">
+          {payWaits ? 'Another payment here is still on its way. ' : 'The last payment here had no plain yes from the server. '}
+          {payWaits ? 'Paying waits for its answer.' : payReading ? 'The bill is being read again first, to say what is still due.' : 'The bill could not be read again yet. Paying waits until it is.'}
+        </p>
+      </Dialog>
       <PayBillsDialog
-        target={payTarget}
-        due={payTarget ? dueOf(payTarget) : 0}
+        target={payHeld ? null : payTarget}
+        due={payTarget ? dueOf(payTarget) - (payTarget.waiting || 0) : 0}
         overdue={(payTarget?.bills || []).reduce((s2, b) => s2 + (b.overdue || 0), 0)}
         voucherNoOf={voucherNo}
-        amount={payAmount} setAmount={setPayAmount}
+        amount={payAmount} setAmount={(v) => { setPayTyped(true); setPayAmount(v); }}
         method={payMethod} setMethod={setPayMethod}
         date={payDate} setDate={setPayDate}
         submitting={paySubmitting}
+        refused={payRefused}
         onSubmit={submitPay}
-        onClose={() => { if (!paySubmitting) setPayTarget(null); }}
+        onClose={() => { if (!paySubmitting || payLooking) cancelPay(); }}
       />
 
       <DeletePurchaseDialog target={deletePurchaseTarget} cur={businessProfile?.currencySymbol || '₹'}
@@ -905,7 +1229,7 @@ const PurchasesPage = () => {
           if (detailId && t.bill.id === detailId && f.wholeBill) setDetailId(null);
           addNotification(res?.data?.already_deleted
             ? 'That purchase was already deleted.'
-            : `${f.wholeBill ? `Bill ${t.bill.bill_no || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
+            : `${f.wholeBill ? `Bill ${billNoShort(t.bill) || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
         }} />
 
       {/* Return to Supplier */}

@@ -39,6 +39,8 @@ function mapItems(sale) {
       hsn_code: i.hsn_code || i.hsn || '---',
       qty, rate, taxRate, taxAmount,
       unit: i.unit || 'PCS',
+      // A line sold by the packet: the receipt prints the packets.
+      ...(i.sellUnitName ? { sellUnitName: i.sellUnitName, sellQty: i.sellQty, sellUnitPrice: i.sellUnitPrice } : {}),
       total: qty * rate + taxAmount,
     };
   });

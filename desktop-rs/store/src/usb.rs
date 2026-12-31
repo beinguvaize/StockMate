@@ -145,6 +145,49 @@ pub fn drives(dir: &Path) -> Vec<PathBuf> {
     others(dir, all).into_iter().filter(|p| identity(p).ok().map(|i| i.0) != system).collect()
 }
 
+/// What the screen says about a drive: its name ("SHOP BACKUP", "" = none or not readable) and
+/// the free bytes on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    pub root: PathBuf,
+    pub name: String,
+    pub free: Option<u64>,
+}
+
+#[cfg(windows)]
+pub fn about(root: &Path) -> Drive {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW};
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    let (mut label, mut free) = ([0u16; 261], 0u64);
+    let none = std::ptr::null_mut;
+    // SAFETY: `wide` ends in a zero, the buffers have the sizes given, all outlive the calls;
+    // what is not asked for is null, which both calls allow.
+    let (named, sized) = unsafe {
+        (
+            GetVolumeInformationW(wide.as_ptr(), label.as_mut_ptr(), label.len() as u32, none(), none(), none(), std::ptr::null_mut(), 0),
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()),
+        )
+    };
+    let end = label.iter().position(|c| *c == 0).unwrap_or(0);
+    let name = if named != 0 { String::from_utf16_lossy(&label[..end]) } else { String::new() };
+    Drive { root: root.to_path_buf(), name, free: (sized != 0).then_some(free) }
+}
+
+#[cfg(unix)]
+pub fn about(root: &Path) -> Drive {
+    use std::os::unix::ffi::OsStrExt;
+    let free = std::ffi::CString::new(root.as_os_str().as_bytes()).ok().and_then(|p| {
+        // SAFETY: plain numbers, for which zeros are a value; the string and the struct
+        // outlive the call.
+        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::statvfs(p.as_ptr(), &mut v) } == 0;
+        ok.then(|| v.f_bavail as u64 * v.f_frsize as u64)
+    });
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Drive { root: root.to_path_buf(), name, free }
+}
+
 fn others(dir: &Path, roots: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let own = identity(dir).ok().map(|i| i.0);
     roots.filter(|r| identity(r).is_ok_and(|i| Some(i.0) != own)).collect()

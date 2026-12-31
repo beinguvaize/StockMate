@@ -86,6 +86,12 @@ String loginErrorMessage(AuthException e) {
   }
   // A login the shop switched off (login-access bans it).
   if (isBannedError(e)) return loginOffWords;
+  // Signed up on the web and never typed the emailed code. The phone has no code
+  // screen. The words are matched only when there is no code, as on the web.
+  if (e.code == 'email_not_confirmed' ||
+      (e.code == null && e.message.toLowerCase().contains('email not confirmed'))) {
+    return 'Confirm your email first. Sign in at app.bookledger.in to get your code.';
+  }
   if (e.message.toLowerCase().contains('invalid login credentials')) {
     return 'Wrong email or password. Please try again.';
   }

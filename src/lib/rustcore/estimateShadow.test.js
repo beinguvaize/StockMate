@@ -86,9 +86,12 @@ describe('the switch', () => {
     expect(await shadowEstimate(DEMO_TENANT_ID, null, null, { storage: on, loadCore: load })).toMatchObject({ status: 'skipped' });
   });
 
-  it('New document calls it for the documents it stores as they are, not for a sale', () => {
+  it('New document calls it for what it saves; a sales invoice is counted on its own', () => {
     const src = readFileSync(fileURLToPath(new URL('../../pages/documents/CreateDocument.jsx', import.meta.url)), 'utf8');
     expect(src.match(/shadowEstimate\(/g)).toHaveLength(1);
-    expect(src).toMatch(/if \(cfg\.save === 'estimate' \|\| cfg\.save === 'manual'\) \{\n\s*shadowEstimate\(/);
+    expect(src).toMatch(/if \(cfg\.save === 'estimate' \|\| cfg\.save === 'manual'\) \{\n\s*shadowDoc\('estimate'\)/);
+    expect(src.match(/shadowDoc\('sales-invoice'\)/g)).toHaveLength(1);
+    // The invoice's total must be this rule. If it changes (#503), the check changes with it.
+    expect(src).toContain('const finalTotal = documentFinalTotal(gst, charges, billDiscount);');
   });
 });

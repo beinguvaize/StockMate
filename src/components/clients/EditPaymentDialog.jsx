@@ -5,7 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Seg } from '../documents/DocParts';
 import WriteFailure from '../invoices/WriteFailure';
-import { formatDate } from '../../lib/utils';
+import { cn, formatDate } from '../../lib/utils';
 import { dateBounds, dateProblem } from '../../lib/billDate';
 import { money } from '../../lib/clientView';
 import { EDIT_METHODS, editPatch, editProblem, mayHaveSaved, owesAfter, runPaymentWrite } from './paymentActions';
@@ -59,6 +59,8 @@ export function EditPaymentView({ target, clientName, cur, balance, canDelete, f
   const unconfirmed = mayHaveSaved(failure);
   const amt = Number(form.amount);
   const after = amt > 0 ? owesAfter(balance, target.amount, amt) : null;
+  // A name with more than 20 characters in a row breaks, so the amount stays in the card.
+  const longWord = /\S{21}/.test(clientName || '');
   const lbl = 'mb-[5px] block text-[12px] font-medium text-ink-2';
   return (
     <Dialog open onClose={busy ? () => {} : onClose} width={460} label="Edit payment"
@@ -90,8 +92,8 @@ export function EditPaymentView({ target, clientName, cur, balance, canDelete, f
       </div>
       {after !== null && (
         <div className="mt-3.5 flex items-center justify-between rounded-[10px] bg-tile px-3 py-2.5 text-[13px] text-body">
-          <span>{clientName} owes after</span>
-          <b className="font-tight text-[13.5px] font-semibold text-ink tabular-nums">
+          <span className={longWord ? 'min-w-0 pr-3' : undefined}>{clientName} owes after</span>
+          <b className={cn('font-tight text-[13.5px] font-semibold text-ink tabular-nums', longWord && 'text-right')}>
             {money(after, cur)}<small className="ml-1.5 font-sans text-[12px] font-medium text-mute">now {money(balance, cur)}</small>
           </b>
         </div>

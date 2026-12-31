@@ -3,7 +3,12 @@ import { Search, ScanBarcode, Plus } from 'lucide-react';
 import { Badge } from '../../../../components/ui/badge';
 import { formatCurrency, formatShortDateTime, cn } from '../../../../lib/utils';
 import Kbd from './Kbd';
+import { itemSquare } from './itemSquare';
 import { openReportIssue } from '../../../../lib/reportLauncher';
+
+// Only the first rows of the list carry a picture: one more box on every row made
+// a long list measurably slower to draw and to search.
+export const PICTURE_ROWS = 60;
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 
@@ -85,8 +90,16 @@ export default function ItemPane({
             {topSellers.map((p) => (
               <button key={p.id} type="button" data-card onClick={() => onAdd(p)}
                 className="m-press rounded-xl border border-line px-3 py-2 text-left hover:bg-tile min-w-0">
-                <b className="block font-tight text-[13px] font-semibold text-ink truncate">{p.name}</b>
-                <span className="font-tight text-[12.5px] font-medium text-body tabular-nums">{formatCurrency(p.sellingPrice)}</span>
+                {/* The square never costs the name a letter: it sits after the text
+                    in the markup, and when the two do not fit on one line it wraps
+                    out of this fixed height, leaving the card as it was without it. */}
+                <span data-testid="pos-top-fit" className="flex h-[43.5px] flex-row-reverse flex-wrap content-start items-center gap-x-2.5 gap-y-3 overflow-hidden">
+                  <span className="block min-w-0 flex-[1_1_auto]">
+                    <b className="block font-tight text-[13px] font-semibold text-ink truncate">{p.name}</b>
+                    <span className="font-tight text-[12.5px] font-medium text-body tabular-nums">{formatCurrency(p.sellingPrice)}</span>
+                  </span>
+                  {itemSquare(p, 'card')}
+                </span>
               </button>
             ))}
           </div>
@@ -119,22 +132,35 @@ export default function ItemPane({
               const inCart = cartQtyOf(p.id);
               const isCur = i === cursor;
               const flags = flagsOf(p);
+              const pictured = i < PICTURE_ROWS;
+              /* The square sits after the name box in the markup and wraps below it when
+                 the two do not fit, where it is cut off: its negative margin gives its own
+                 line no height, so the cell is as tall as main's name box. The name box
+                 itself is left alone, so name, code and badges measure and read as before. */
+              const withSquare = (nameBox) => (pictured ? (
+                <div data-testid="pos-row-fit" className="flex flex-row-reverse flex-wrap content-start items-start gap-x-2 overflow-hidden">
+                  {nameBox}
+                  {itemSquare(p, 'row', out)}
+                </div>
+              ) : nameBox);
               return (
                 <tr key={p.id} data-row={i} role="option" aria-selected={isCur} aria-disabled={out || undefined}
                   onClick={() => !out && onAdd(p)}
                   className={cn('group', out ? 'cursor-not-allowed' : 'cursor-pointer',
                     isCur ? 'bg-amber-soft' : inCart ? 'bg-[#FFFAF2]' : 'hover:bg-tile')}>
                   <td className={cn('px-2.5 h-11 border-b border-sep', isCur && 'shadow-[inset_3px_0_0_var(--color-amber)]')}>
-                    <div className="flex items-center gap-2 min-w-0">
-                      {inCart > 0 && (
-                        <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-pill bg-amber text-white text-[11.5px] font-semibold grid place-items-center tabular-nums">{qtyText(p, inCart)}</span>
-                      )}
-                      <b className={cn('font-tight text-[13.5px] font-semibold truncate', out ? 'text-faint' : 'text-ink')}>{p.name}</b>
-                      {p.sku && <small className="text-[12px] text-mute shrink-0 hidden xl:inline">{p.sku}</small>}
-                      {flags.expired && <Badge tone="bad">Expired {formatShortDateTime(flags.expired)}</Badge>}
-                      {!flags.expired && flags.nearExpiry && <Badge tone="warn">Expires {formatShortDateTime(flags.nearExpiry)}</Badge>}
-                      {!out && flags.isLoss && <Badge tone="bad">Below cost</Badge>}
-                    </div>
+                    {withSquare(
+                      <div className={cn('flex items-center gap-2 min-w-0', pictured && 'min-h-7 flex-[1_1_auto]')}>
+                        {inCart > 0 && (
+                          <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-pill bg-amber text-white text-[11.5px] font-semibold grid place-items-center tabular-nums">{qtyText(p, inCart)}</span>
+                        )}
+                        <b className={cn('font-tight text-[13.5px] font-semibold truncate', out ? 'text-faint' : 'text-ink')}>{p.name}</b>
+                        {p.sku && <small className="text-[12px] text-mute shrink-0 hidden xl:inline">{p.sku}</small>}
+                        {flags.expired && <Badge tone="bad">Expired {formatShortDateTime(flags.expired)}</Badge>}
+                        {!flags.expired && flags.nearExpiry && <Badge tone="warn">Expires {formatShortDateTime(flags.nearExpiry)}</Badge>}
+                        {!out && flags.isLoss && <Badge tone="bad">Below cost</Badge>}
+                      </div>,
+                    )}
                   </td>
                   <td className="px-2.5 border-b border-sep text-right tabular-nums">
                     {isSvc ? <span className="text-mute">Service</span>

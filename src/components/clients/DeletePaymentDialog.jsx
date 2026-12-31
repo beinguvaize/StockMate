@@ -79,7 +79,7 @@ export function DeletePaymentView({ target, clientName, cur, balance, busy, fail
 
 const Detail = ({ label, sub, children }) => (
   <div className="flex justify-between gap-3 border-t border-sep px-3.5 py-2.5 text-[13px] first:border-t-0">
-    <dt className="text-body">{label}</dt>
+    <dt className="min-w-0 text-body">{label}</dt>
     <dd className="m-0 text-right font-tight font-semibold text-ink tabular-nums">
       {children}
       {sub && <small className="block font-sans text-[12px] font-medium text-mute">{sub}</small>}

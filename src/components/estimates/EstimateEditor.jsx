@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
 import { lineTaxRate } from '../../lib/gstEngine';
 import { estimateEditBasis, estimateEditTotals, estimateParty, repriceLines, tierRate, WALK_IN } from '../../lib/estimateEdit';
+import { shadowEstimateEdit } from '../../lib/rustcore/savedShadow';
 import { supabase } from '../../lib/supabase';
 import { lbl, field } from '../../pages/purchases/lib/ui';
 import { amt2, rupees2, EstimateStatusPill } from './parts';
@@ -92,6 +93,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
     try {
       const { error } = await onSave(editingId, payload);
       if (error) { setSaveErr(error); return; }
+      shadowEstimateEdit(tenantId, lines, basis, edit);
       onClose();
     } catch (e) {
       setSaveErr(e || new Error('Save failed'));

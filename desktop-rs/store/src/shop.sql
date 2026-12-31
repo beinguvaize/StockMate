@@ -3,15 +3,45 @@
 -- The declared type says how a value is kept: DEC_INT = a decimal in millionths, BOOL_INT =
 -- 0 or 1, JSON_TEXT = as it came. `gen` = the whole read that saw the row last.
 -- (`sales.vehicleid`, an old twin of `vehicleId`, is left out: SQLite takes them for one name.)
+-- Data version 4 had these tables before any till was given out with them. They are made anew: a copy
+-- made then has not all columns. Everything here comes from the server again.
+DROP TABLE IF EXISTS shop_marks;
+DROP TABLE IF EXISTS shop_left_out;
+DROP TABLE IF EXISTS shop_business_profile;
+DROP TABLE IF EXISTS shop_users;
+DROP TABLE IF EXISTS shop_accounts;
+DROP TABLE IF EXISTS shop_inventory_locations;
+DROP TABLE IF EXISTS shop_products;
+DROP TABLE IF EXISTS shop_price_lists;
+DROP TABLE IF EXISTS shop_clients;
+DROP TABLE IF EXISTS shop_suppliers;
+DROP TABLE IF EXISTS shop_product_batches;
+DROP TABLE IF EXISTS shop_inventory_balances;
+DROP TABLE IF EXISTS shop_sales;
+DROP TABLE IF EXISTS shop_sale_items;
+DROP TABLE IF EXISTS shop_sales_returns;
+DROP TABLE IF EXISTS shop_sales_return_items;
+DROP TABLE IF EXISTS shop_invoices;
+DROP TABLE IF EXISTS shop_client_payments;
+DROP TABLE IF EXISTS shop_purchases;
+DROP TABLE IF EXISTS shop_purchase_returns;
+DROP TABLE IF EXISTS shop_supplier_payments;
+DROP TABLE IF EXISTS shop_expenses;
+DROP TABLE IF EXISTS shop_account_transactions;
+DROP TABLE IF EXISTS shop_day_book;
+DROP TABLE IF EXISTS shop_estimates;
+DROP TABLE IF EXISTS shop_orders;
+DROP TABLE IF EXISTS shop_movement_log;
 CREATE TABLE shop_marks (
   tbl        TEXT PRIMARY KEY,
-  -- changes after this server time are still to be read; NULL = never read to the end
+  -- complete at this server time, changes after it are still to be read; NULL = never complete
   since      TEXT,
   -- a read that has not finished goes on here (a whole one: by id only)
   cur_upd    TEXT,
   cur_id     TEXT,
   gen        INTEGER NOT NULL DEFAULT 0,
-  -- 0 = only changes, 1 = every row is being read again, 2 = what the server has no more goes
+  -- 0 = only changes, 1 = every row is being read again, 2 = what the server has no more goes,
+  -- 3 = what changed since that read began is being read
   whole      INTEGER NOT NULL DEFAULT 0,
   -- the first read: rows that are here, and all there are (NULL = the server did not say)
   seen       INTEGER NOT NULL DEFAULT 0,
@@ -19,7 +49,11 @@ CREATE TABLE shop_marks (
   -- server time when the last whole read began
   whole_unix INTEGER,
   -- the server has rows, and gives this login none
-  denied     INTEGER NOT NULL DEFAULT 0
+  denied     INTEGER NOT NULL DEFAULT 0,
+  -- 1 = the rows are of more than one time: a read goes on
+  mixed      INTEGER NOT NULL DEFAULT 0,
+  -- the columns the rows were read with (`shop::layout`). Others now: all is read again
+  layout     INTEGER NOT NULL DEFAULT 0
 );
 -- Rows with a value that cannot be kept (`gen` as in the tables): what is worked out is not complete.
 CREATE TABLE shop_left_out (tbl TEXT NOT NULL, id TEXT NOT NULL, gen INTEGER NOT NULL, why TEXT NOT NULL, PRIMARY KEY (tbl, id));

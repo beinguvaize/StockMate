@@ -6,8 +6,9 @@ import { FilterPills } from '../ui/Tabs';
 import { FigureStrip, Figure } from '../ui/FigureStrip';
 import { RowMenu, MenuItem, MenuRule } from '../ui/RowMenu';
 import { cn } from '../../lib/utils';
+import { dialogOpen } from '../../hooks/useCoversPage';
 import { FILTERS, filterCounts, visibleRows, dueBands, shortDay, billPill } from '../../lib/supplierView';
-import { Avatar, BillPill, EmptyCard, money, rupees, num2 } from './parts';
+import { Avatar, BillPill, EmptyCard, GoneNote, WaitingNote, UncheckedNote, UnplacedNote, WarnBox, money, rupees, num2 } from './parts';
 import './suppliers.css';
 
 /**
@@ -23,7 +24,7 @@ import './suppliers.css';
  * L ledger · N add supplier.
  */
 const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
-const anyDialogOpen = () => !!document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]');
+const anyDialogOpen = () => dialogOpen() || !!document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]');
 const avatarTone = (r) => (r._due?.overdue ? 'bad' : r._due?.pill?.tone === 'warn' ? 'warn' : 'neutral');
 
 function DueBar({ bands, owedTotal, cur }) {
@@ -60,7 +61,7 @@ function DueBar({ bands, owedTotal, cur }) {
 }
 
 export default function SupplierWorkspace({
-  rows = [], kpis, decorated = [], cur = '₹', loading = false,
+  rows = [], kpis, decorated = [], unplaced = [], gone = [], waiting = [], onReadAgain = null, cur = '₹', loading = false,
   canPay, canEdit, canDelete,
   onOpen, onPay, onLedger, onNewBill, onEdit, onDelete, onAdd, onBulkImport,
 }) {
@@ -82,7 +83,7 @@ export default function SupplierWorkspace({
       unpaid += r._due?.unpaidCount || 0;
       (r._due?.open || []).forEach((b) => { if (b.state === 'over') overdue += b.due; });
     });
-    return { owed, unpaid, overdue, settled: rows.filter((r) => r._payable <= 0.01).length };
+    return { owed, unpaid, overdue, settled: rows.filter((r) => r._payable <= 0.01 && !(r._waiting > 0.01)).length };
   }, [shown, rows]);
 
   // ── keys ──
@@ -137,6 +138,10 @@ export default function SupplierWorkspace({
       </FigureStrip>
 
       <DueBar bands={bands} owedTotal={k.payable || 0} cur={cur} />
+      {unplaced.length > 0 && <WarnBox className="mb-4"><UnplacedNote unplaced={unplaced} cur={cur} /></WarnBox>}
+      {gone.length > 0 && <WarnBox className="mb-4"><GoneNote gone={gone} cur={cur} /></WarnBox>}
+      {waiting.length > 0 && <WarnBox className="mb-4"><WaitingNote waiting={waiting} figure="You owe" cur={cur} /></WarnBox>}
+      {onReadAgain && <div className="mb-4"><UncheckedNote what="for unpaid bills of a supplier who is not on this list" onReadAgain={onReadAgain} /></div>}
 
       <div className="m-rise mb-3 flex flex-wrap items-center gap-2.5" style={{ '--i': 2 }}>
         <FilterPills ariaLabel="Show" value={filter} onChange={setFilter}
@@ -203,7 +208,8 @@ export default function SupplierWorkspace({
                       </td>
                       <td className={cn(td, 'text-right font-tight tabular-nums')}>{r._f.billCount || 0}</td>
                       <td className={cn(td, 'text-right font-tight text-[14px] font-semibold tabular-nums')}>
-                        {owing ? num2(r._payable) : <span className="font-sans text-[13px] font-semibold text-good-text">Settled</span>}
+                        {r._waiting > 0.01 && <small className="block font-sans text-[12px] font-medium text-amber-text">{money(r._waiting, cur)} waiting to send</small>}
+                        {owing ? num2(r._payable) : r._waiting > 0.01 ? num2(0) : <span className="font-sans text-[13px] font-semibold text-good-text">Settled</span>}
                       </td>
                       <td className={cn(td, 'w-[1%] text-right')} onClick={(e) => e.stopPropagation()}>
                         {payable ? (

@@ -99,10 +99,10 @@ export const useFinance = (tenantId, { only = null } = {}) => {
       // Supplier payments — cache-first so Day Book shows correct cash flows offline.
       if (want('supplierPayments')) readCacheThenRevalidate(
         'supplier_payments',
-        () => supabase.from('supplier_payments')
+        () => fetchAllPages(() => supabase.from('supplier_payments')
           .select('id, supplier_id, supplier_name, amount, payment_method, date, purchase_id, created_at')
           .eq('tenant_id', tenantId).is('deleted_at', null)
-          .order('date', { ascending: false }).limit(500),
+          .order('date', { ascending: false }).order('id'), { label: 'supplier_payments' }),
         mine(load.server('supplier_payments', (rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC)))),
         shared('supplierPayments'),
       ).then(mine(load.copy('supplier_payments', (rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC)))));

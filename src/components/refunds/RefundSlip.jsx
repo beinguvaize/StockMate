@@ -5,19 +5,24 @@ import { useDialogClose } from '../../hooks/useDialogClose';
 import { formatDate, formatTime } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { refundMethodLabel } from '../../lib/clientRefund';
+import { resolveBillSettings, billLabel } from '../../lib/billSettings';
 
 /**
  * A refund slip (cash-refund mockup: "Print slip"): the thermal sheet the
  * POS receipt uses -- the same portal id, print CSS, paper width setting
  * (bill_settings.paper_width) and sheet id, so the browser's print dialog and
  * the phone's /embed print pipeline treat it exactly like a receipt.
+ * What it shows follows the same switches as the bill (bill_settings): shop
+ * name, address, phone, GSTIN, date, customer, footer. The title is always
+ * REFUND SLIP; the shop's bill title is for bills.
  * `bare` renders the sheet inline (the /embed/refund route), no overlay.
  *
  *   refund   client_refunds row: id, amount, method, date, created_at, notes, return_id
  */
 export default function RefundSlip({ refund, clientName = '', business = {}, onClose, bare = false }) {
   useDialogClose(onClose, { enabled: !bare });
-  const pw = String(business?.bill_settings?.paper_width || '80') === '58' ? 58 : 80;
+  const s = resolveBillSettings(business?.bill_settings);
+  const pw = String(s.paper_width) === '58' ? 58 : 80;
   const pwPx = pw === 58 ? 219 : 302;
   useEffect(() => {
     const style = document.createElement('style');
@@ -39,15 +44,16 @@ export default function RefundSlip({ refund, clientName = '', business = {}, onC
   const time = refund.created_at ? formatTime(refund.created_at) : '';
   const sheet = (
     <div id="pos-receipt-sheet" data-testid="refund-slip"
-      style={{ width: pwPx, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12, lineHeight: 1.45, color: '#111', background: '#fff', padding: 12 }}>
-      {shop && <div style={{ textAlign: 'center', fontWeight: 700, fontSize: 14 }}>{shop}</div>}
-      {business?.address && <div style={{ textAlign: 'center' }}>{business.address}</div>}
-      {business?.phone && <div style={{ textAlign: 'center' }}>{business.phone}</div>}
+      style={{ width: pwPx, fontFamily: "'Courier New', Courier, monospace", fontSize: 12, lineHeight: 1.45, color: '#111', background: '#fff', padding: 12 }}>
+      {s.show_business_name && shop && <div style={{ textAlign: 'center', fontWeight: 700, fontSize: 14 }}>{shop}</div>}
+      {s.show_address && business?.address && <div style={{ textAlign: 'center', whiteSpace: 'pre-wrap' }}>{business.address}</div>}
+      {s.show_phone && business?.phone && <div style={{ textAlign: 'center' }}>{billLabel(s.labels, 'phone', 'Ph:')} {business.phone}</div>}
+      {s.show_gstin && business?.gst_no && <div style={{ textAlign: 'center' }}>{billLabel(s.labels, 'gstin', 'GSTIN:')} {business.gst_no}</div>}
       <div style={{ borderTop: '1px dashed #999', margin: '6px 0' }} />
       <div style={{ textAlign: 'center', fontWeight: 700, letterSpacing: 1 }}>REFUND SLIP</div>
       <div style={{ borderTop: '1px dashed #999', margin: '6px 0' }} />
-      <Row k="Date" v={`${formatDate(refund.date)}${time ? `, ${time}` : ''}`} />
-      <Row k="To" v={clientName || 'Walk-in customer'} />
+      {s.show_date && <Row k="Date" v={`${formatDate(refund.date)}${time ? `, ${time}` : ''}`} />}
+      {s.show_customer_name && <Row k="To" v={clientName || 'Walk-in customer'} />}
       <Row k="Paid with" v={refundMethodLabel(refund.method)} />
       {refund.return_id && <Row k="For return" v={`#${String(refund.return_id).split('-').pop()}`} />}
       {refund.notes && <Row k="Note" v={refund.notes} />}
@@ -60,6 +66,7 @@ export default function RefundSlip({ refund, clientName = '', business = {}, onC
       <div style={{ marginTop: 18, display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
         <span>Received by</span><span style={{ borderBottom: '1px solid #999', minWidth: 110 }} />
       </div>
+      {s.show_footer && <div style={{ textAlign: 'center', fontWeight: 700, fontSize: 11, marginTop: 12 }}>{s.footer_message}</div>}
     </div>
   );
   if (bare) return sheet;

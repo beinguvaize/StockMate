@@ -143,3 +143,11 @@ describe('Vehicles parts', () => {
     expect(render(<VanSalePage />, '/vehicles/van-sale')).toContain('Start a van sale from a trip');
   });
 });
+
+describe('a shop with two warehouses', () => {
+  it('the load screen names the one it takes from', () => {
+    const out = render(<VanLoadBuilder vehicle={vehicles[0]} warehouseItems={[{ productId: 'p1', productName: 'Item One', available: 3 }]} warehouseName="Main" onSubmit={noop} onClose={() => {}} />);
+    expect(out).toContain('from Main onto the van');
+    expect(out).toContain('3 in Main');
+  });
+});

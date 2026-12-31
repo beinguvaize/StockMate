@@ -14,6 +14,7 @@ import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
 import { caseName } from '../../lib/shopTextStyle';
 import { supabase } from '../../lib/supabase';
 import { sameIdOutcome } from '../../lib/sameIdResend';
+import { shadowExpense } from '../../lib/rustcore/savedShadow';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -61,7 +62,7 @@ const itcOf = (amount, rate) => {
 export default function ExpenseForm({
   open, editing, initial, onClose, onSaved, refetch,
   categories = [], posStores = [], sym = '₹',
-  addExpense, updateExpense, addRecurringTemplate, addExpenseCategory,
+  addExpense, updateExpense, addRecurringTemplate, addExpenseCategory, tenantId,
 }) {
   const [form, setForm] = useState(blankExpense);
   const [saving, setSaving] = useState(false);
@@ -162,6 +163,8 @@ export default function ExpenseForm({
       if (again === 'saved') error = null;
       else if (again === 'unknown') error = { message: 'It may already be saved: the expense id is taken but could not be read back.', status: 503 };
     }
+
+    if (!error) shadowExpense(tenantId, expenseData);
 
     // Repeat on a NEW expense also creates a recurring template. The expense
     // just logged covers its own date; the nightly job carries on after it.

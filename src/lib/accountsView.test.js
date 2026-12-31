@@ -65,6 +65,15 @@ describe('accountsView', () => {
     expect(emiPreview({ loan_rate: 12 }, { outstanding: 1000 }, 5).principal).toBe(0);
   });
 
+  it('shows the amount the payment will take: whole rupees, and never more than the loan owes', () => {
+    const owes = { outstanding: 50000 }; // 500 interest at 12%
+    expect(emiPreview({ loan_rate: 12 }, owes, '999999')).toEqual({ amount: 50500, interest: 500, principal: 50000, foreclose: 50500 });
+    expect(emiPreview({ loan_rate: 12 }, owes, '50500').amount).toBe(50500);
+    expect(emiPreview({ loan_rate: 12 }, owes, '8304.6')).toMatchObject({ amount: 8305, principal: 7805 });
+    for (const none of ['', '0', '0.4', '-5', 'x']) expect(emiPreview({ loan_rate: 12 }, owes, none).amount > 0).toBe(false);
+    expect(emiPreview({ loan_rate: 12 }, { outstanding: 0 }, '100').amount).toBe(0);
+  });
+
   it('picks the first bank to pay a loan from, else the first account', () => {
     expect(defaultPayFrom(accounts)).toBe('B1');
     expect(defaultPayFrom([{ id: 'C', type: 'CASH' }])).toBe('C');

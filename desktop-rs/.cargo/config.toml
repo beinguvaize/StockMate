@@ -1,0 +1,6 @@
+# Windows: the C runtime goes into the exe. Without this it needs VCRUNTIME140.dll, which a
+# new shop PC does not have, and does not start. SQLCipher, its OpenSSL and ring follow the
+# same setting. Cargo reads this file only when it is started in desktop-rs or below, and not
+# when RUSTFLAGS is set: till/build.rs stops a release build that would miss it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
