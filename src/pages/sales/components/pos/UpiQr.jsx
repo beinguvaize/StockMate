@@ -5,8 +5,12 @@ import { Button } from '../../../../components/ui/button';
 import CopyButton from '../../../../components/motion/CopyButton';
 import { formatCurrency } from '../../../../lib/utils';
 
-/** The UPI payment QR (and "Show on customer screen"): the same as before, moved. */
+/**
+ * The UPI payment QR (and "Show on customer screen"). `total` is what is asked
+ * for now (lib/posPayment upiAmount); nothing to ask, nothing to scan.
+ */
 export default function UpiQr({ accounts, paymentAccountId, businessProfile, total }) {
+  if (!(Number(total) > 0)) return null;
   // Resolve UPI ID: selected account's upi_id → global businessProfile.upi_id
   const selectedUpiAcc = paymentAccountId
     ? accounts.find(a => a.id === paymentAccountId)
