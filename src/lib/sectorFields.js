@@ -77,7 +77,9 @@ export function fieldsFor(packKeys = []) {
  * is how a blank field comes to look like a filled one.
  *
  * Unknown keys are dropped, so a stale client cannot park data under a field
- * this build no longer has, where nothing would ever read or clear it.
+ * this build no longer has, where nothing would ever read or clear it. That is
+ * for a NEW item: an edit must go through editedAttributes below, or it wipes
+ * what is already stored under a pack that is off.
  */
 export function cleanAttributes(raw = {}, packKeys = []) {
   const defs = fieldsFor(packKeys);
@@ -108,6 +110,26 @@ export function cleanAttributes(raw = {}, packKeys = []) {
   }
 
   return out;
+}
+
+/**
+ * What an EDIT writes to `attributes`, or undefined when the column must not
+ * be sent at all.
+ *
+ * `attributes` is one jsonb column, so sending it replaces everything in it.
+ * Only the fields of the packs that are on belong to this form: a key of a
+ * pack that is off, or one this build does not know, is written back as it is
+ * stored. When none of the form's own fields changed there is nothing to say,
+ * and leaving the column out also leaves a newer value on the server alone.
+ */
+export function editedAttributes(stored, form, packKeys = []) {
+  const was = stored && typeof stored === 'object' ? stored : {};
+  const before = cleanAttributes(was, packKeys);
+  const now = cleanAttributes(form || {}, packKeys);
+  const own = fieldsFor(packKeys).map((f) => f.key);
+  if (own.every((k) => before[k] === now[k])) return undefined;
+  const others = Object.fromEntries(Object.entries(was).filter(([k]) => !own.includes(k)));
+  return { ...others, ...now };
 }
 
 /**
