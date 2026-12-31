@@ -322,6 +322,22 @@ class SyncService {
     return id;
   }
 
+  bool _confirmsUpiAmount = false;
+
+  /// Whether the server's confirm_upi_sale takes an amount (20270313). Asked
+  /// with no bill id, which it refuses in its own words; a server without it
+  /// does not find the function. A yes is kept while the app is open; no
+  /// answer is a no.
+  Future<bool> canConfirmUpiAmount() async {
+    if (_confirmsUpiAmount) return true;
+    try {
+      await transport.rpc('confirm_upi_sale', {'p_id': '', 'p_amount': 1});
+    } on PostgrestException catch (e) {
+      _confirmsUpiAmount = e.code == '22023';
+    } catch (_) {/* offline: as before */}
+    return _confirmsUpiAmount;
+  }
+
   // ── Sales and send_bills_mode ───────────────────────────────────────────────
 
   /// Save a sale made on this phone. at_once: exactly [rpcOnlineOrQueue].
@@ -765,7 +781,9 @@ class SyncService {
     try {
       final p = jsonDecode(r.payload) as Map;
       if (r.action == 'update' && r.targetTable == 'sales') return p['id']?.toString();
-      if (r.action == 'rpc' && r.rpcName == 'void_sale') return p['p_id']?.toString();
+      if (r.action == 'rpc' && (r.rpcName == 'void_sale' || r.rpcName == 'confirm_upi_sale')) {
+        return p['p_id']?.toString();
+      }
     } catch (_) {}
     return null;
   }
@@ -784,7 +802,7 @@ class SyncService {
       (await _waitingSaleIds()).contains(saleId);
 
   Future<bool> _followsHeldSale(String rpcName, Map<String, dynamic> params) async {
-    if (rpcName != 'void_sale') return false;
+    if (rpcName != 'void_sale' && rpcName != 'confirm_upi_sale') return false;
     return _saleIsHeld((params['p_id'] ?? '').toString());
   }
 

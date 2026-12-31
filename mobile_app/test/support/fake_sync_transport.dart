@@ -33,6 +33,9 @@ class FakeSyncTransport implements SyncTransport {
 
   final updates = <String>[];
 
+  /// The server has confirm_upi_sale(p_id, p_amount) (20270313).
+  bool confirmsUpi = false;
+
   /// Column writes applied to sales rows: id -> fields.
   final saleFields = <String, Map<String, dynamic>>{};
 
@@ -70,6 +73,9 @@ class FakeSyncTransport implements SyncTransport {
   /// client_payments rows the SERVER wrote: id -> amount.
   final serverPaymentRows = <String, double>{};
 
+  /// confirm_upi_sale: bill -> the amount sent.
+  final confirmed = <String, num?>{};
+
   void goOnline() {
     online = true;
     _changes.add(true);
@@ -94,7 +100,15 @@ class FakeSyncTransport implements SyncTransport {
   Future<dynamic> rpc(String name, Map<String, dynamic> params) async {
     await _wire();
     final id = (params['p_id'] ?? params['p_product_id'] ?? '').toString();
+    if (name == 'confirm_upi_sale' && id.isEmpty) {
+      // the phone asking whether it is there
+      throw PostgrestException(message: '-', code: confirmsUpi ? '22023' : 'PGRST202');
+    }
     calls.add('$name:$id');
+    if (name == 'confirm_upi_sale') {
+      confirmed[id] = params['p_amount'] as num?;
+      return null;
+    }
     final msg = refuse[id];
     if (msg != null) {
       throw PostgrestException(message: msg, code: 'P0001');

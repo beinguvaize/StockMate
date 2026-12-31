@@ -39,10 +39,11 @@ const items = [
 /// A server that takes the sale and then loses or refuses one later step.
 class OddServer extends FakeSyncTransport {
   OddServer() : super(online: true);
-  bool loseVoid = false, refuseVoid = false, refuseUpdate = false;
+  bool loseVoid = false, refuseVoid = false, refuseUpdate = false, refuseConfirm = false;
 
   @override
   Future<dynamic> rpc(String name, Map<String, dynamic> params) {
+    if (name == 'confirm_upi_sale' && params['p_id'] != '' && refuseConfirm) throw const PostgrestException(message: 'Access denied', code: '42501');
     if (name == 'void_sale' && loseVoid) throw TimeoutException('no answer');
     if (name == 'void_sale' && refuseVoid) throw const PostgrestException(message: 'Access denied', code: 'P0001');
     return super.rpc(name, params);
@@ -52,6 +53,28 @@ class OddServer extends FakeSyncTransport {
   Future<void> update(String table, String id, Map<String, dynamic> fields) {
     if (refuseUpdate) throw const PostgrestException(message: 'Access denied', code: '42501');
     return super.update(table, id, fields);
+  }
+}
+
+/// Saves the sale, and the answer is lost the first time.
+class LostAnswer extends FakeSyncTransport {
+  LostAnswer() : super(online: true);
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) {
+    if (name == 'process_sale' && recorded.isEmpty) commitThenTimeout.add('${params['p_id']}');
+    return super.rpc(name, params);
+  }
+}
+
+/// The client's limit has no room for the whole bill, only for what is left.
+class OverLimit extends FakeSyncTransport {
+  OverLimit() : super(online: true);
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) {
+    if (name == 'process_sale' && params['p_paid_amount'] == null) {
+      throw const PostgrestException(message: 'CREDIT_LIMIT_EXCEEDED: over the limit', code: '23514');
+    }
+    return super.rpc(name, params);
   }
 }
 
@@ -307,6 +330,116 @@ void main() {
       await close();
     });
   }
+
+  // ── A server that can book the amount at "Payment received" (20270313) ──
+  List<String> sent(FakeSyncTransport n) => [for (final c in n.calls) c.split(':').first];
+  FakeSyncTransport newer() => FakeSyncTransport(online: true)..confirmsUpi = true;
+
+  for (final (typed, amount, received) in <(String, String, num)>[
+    ('40', '40.00', 40), ('500', '114.75', 500), ('', '114.75', 114.7487)]) {
+    testWidgets('newer server, "$typed" typed: no money before the answer, then the amount once', (t) async {
+      final (db, net, svc, close) = await ring(t, online: true, typed: typed, net: newer());
+      await pickUpi(t);
+      await slide(t);
+      final sale = net.recorded.values.single;
+      expect((sale.containsKey('p_paid_amount'), sale['p_payment_status']), (false, 'PENDING'));
+      expect(sent(net), ['process_sale']);
+      await t.tap(find.text('Payment received'));
+      await beat(t, 20);
+      expect(sent(net), ['process_sale', 'confirm_upi_sale', 'update']);
+      expect(net.confirmed.values.single!.toStringAsFixed(2), amount);
+      expect((net.saleFields.values.single['amount_received'] as num).toStringAsFixed(2), received.toStringAsFixed(2));
+      expect(net.saleFields.values.single.keys, ['amount_received']);
+      await svc.sync(force: true);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+
+    testWidgets('newer server, "$typed" typed, Mark failed: only the void', (t) async {
+      final (_, net, _, close) = await ring(t, online: true, typed: typed, net: newer());
+      await pickUpi(t);
+      await slide(t);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(sent(net), ['process_sale', 'void_sale']);
+      expect(find.text('Bill cancelled'), findsOneWidget);
+      await close();
+    });
+  }
+
+  testWidgets('newer server, 0 typed: goes as unpaid, nothing to confirm', (t) async {
+    final (_, net, _, close) = await ring(t, online: true, typed: '0', net: newer());
+    await pickUpi(t);
+    await slide(t);
+    expect(net.recorded.values.single['p_paid_amount'], 0);
+    expect(net.confirmed, isEmpty);
+    await close();
+  });
+
+  testWidgets('newer server, internet lost before the answer: the amount waits and goes once', (t) async {
+    final (db, net, svc, close) = await ring(t, online: true, typed: '40', net: newer());
+    await pickUpi(t);
+    await slide(t);
+    net.goOffline();
+    await t.tap(find.text('Payment received'));
+    await beat(t, 20);
+    expect((await owed(db)).first.rpcName, 'confirm_upi_sale');
+    net.goOnline();
+    await svc.sync(force: true);
+    await svc.sync(force: true);
+    await beat(t);
+    expect(sent(net), ['process_sale', 'confirm_upi_sale', 'update']);
+    await close();
+  });
+
+  for (final received in [true, false]) {
+    testWidgets('newer server, the sale is saved but its answer lost, then ${received ? 'received' : 'failed'}', (t) async {
+      final net = LostAnswer()..confirmsUpi = true;
+      final (db, _, svc, close) = await ring(t, online: true, typed: '40', net: net);
+      await pickUpi(t);
+      await slide(t);
+      expect(net.recorded.values.single.containsKey('p_paid_amount'), isFalse);
+      await t.tap(find.text(received ? 'Payment received' : 'Mark failed'));
+      await beat(t, 20);
+      await svc.sync(force: true);
+      await svc.sync(force: true);
+      await beat(t);
+      // The kept copy goes again and is not read: what follows it counts.
+      expect(sent(net).skip(2), received ? ['confirm_upi_sale', 'update'] : ['void_sale']);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+  }
+
+  for (final (typed, amount) in [('40', '40.00'), ('', '114.75')]) {
+    testWidgets('newer server, "$typed" typed, the whole bill is over the limit: asked again with the amount', (t) async {
+      final net = OverLimit()..confirmsUpi = true;
+      final (_, _, _, close) = await ring(t, online: true, typed: typed, net: net);
+      await pickUpi(t);
+      await slide(t);
+      expect((net.recorded.values.single['p_paid_amount'] as num).toStringAsFixed(2), amount);
+      await t.tap(find.text(typed.isEmpty ? 'Mark failed' : 'Payment received'));
+      await beat(t, 20);
+      expect(sent(net), typed.isEmpty ? ['process_sale', 'update', 'void_sale'] : ['process_sale', 'update']);
+      expect(net.confirmed, isEmpty);
+      await close();
+    });
+  }
+
+  testWidgets('newer server refuses the confirm: said, and kept for Retry', (t) async {
+    final net = OddServer()..confirmsUpi = true..refuseConfirm = true;
+    final (db, _, _, close) = await ring(t, online: true, typed: '40', net: net);
+    await pickUpi(t);
+    await slide(t);
+    await t.tap(find.text('Payment received'));
+    await beat(t, 20);
+    expect(find.text('Payment not recorded yet'), findsOneWidget);
+    final kept = await (db.select(db.syncMutations)..where((m) => m.status.equals('FAILED'))).get();
+    expect(kept.single.rpcName, 'confirm_upi_sale');
+    await t.tap(find.text('OK'));
+    await beat(t, 20);
+    await close();
+  });
 
   testWidgets('a waiting bill sent while the QR is open, then Mark failed: taken back', (t) async {
     final (db, net, svc, close) = await ring(t, online: false, typed: '40');
