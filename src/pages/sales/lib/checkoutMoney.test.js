@@ -129,7 +129,7 @@ describe('surplusLabel', () => {
   });
 
   it('does not contradict what checkout showed for the same sale', () => {
-    // SAL-04F680F6: 330 bill, 1515 handed over, CASH, client owing 2,785.
+    // A 330 bill, 1515 handed over, CASH, client owing 2,785.
     // Checkout offered "Change to return"; the invoice must not assert the
     // shop kept it, nor that it was definitely handed back.
     expect(checkoutMoney(330, '1515', 'CASH').label).toBe('Change to return');
@@ -138,7 +138,7 @@ describe('surplusLabel', () => {
 });
 
 describe('a surplus from a client who already owes', () => {
-  // The real case: NIHA STORE owes 2,785, bill 330, 1,515 handed over.
+  // The case: a customer owes 2,785, bill 330, 1,515 handed over.
   // The block said "CHANGE TO RETURN" and the button said "return 1,185",
   // then AFTER the sale a modal offered to put it against the dues — by
   // which time the cash may be counted out.

@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { buildClientStatement, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
+import { buildClientStatement, unpaidBills, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
+import { readSaleReceipts } from '../lib/saleReceipts';
+import { shadowCustomerStatement } from '../lib/rustcore/statementShadow';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
@@ -21,7 +23,8 @@ import {
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
-import WriteFailure from '../components/invoices/WriteFailure';
+import PaymentFailure from '../components/clients/PaymentFailure';
+import { checkedText, repeatText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -47,6 +50,7 @@ import {
 } from '../lib/clientRefundApi';
 import { refundToastText } from '../lib/clientRefund';
 import useOnline from '../hooks/useOnline';
+import { useLateFailure } from '../hooks/useLateFailure';
 
 /**
  * Client Account (web redesign, approved mockups clients-10, 11, 12, 18):
@@ -66,7 +70,7 @@ const ClientSettlement = () => {
   const { hasPermission, currentUser, isOwner } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, unsurePayment, checkClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
   const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
   // The balance and the bills on screen: while either is a saved copy,
   // recording, editing and deleting payments wait (lib/moneyGate). Only the
@@ -91,11 +95,25 @@ const ClientSettlement = () => {
     paymentMethod: 'CASH'
   });
   const [paymentError, setPaymentError] = useState('');
-  const [paymentFailure, setPaymentFailure] = useState(null);
+  const [failedPayment, setPaymentFailure] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  // One that may have saved is remembered when the page is left and opened
+  // again. This page's own payment on its way is not in doubt.
+  const paymentFailure = failedPayment || (!isSubmitting && unsurePayment?.(id)) || null;
+  const [checkedNote, setCheckedNote] = useState(''); // what "Check again" found
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const { here, said } = useLateFailure(addNotification, () => refetch?.());   // here: false once this client's page is left
+  // The answer came after the page was left: said as a notice, with the client's name.
+  const lateFailure = (cause, amount, { what = 'Payment', way = 'from', noun = 'payment', first = 'open their account and press "Check again" before recording it again' } = {}) => {
+    if (here.current) return;
+    const f = classifyWrite(cause, { noun });
+    addNotification(`${what} of ${money(amount, cur, { paise: 'always' })} ${way} ${client.name}: ${f.title}. ${f.maySaved
+      ? `It may have been saved: ${first}. (${f.detail})` : f.detail}`, 'error', 0);
+  };
+  // The page would have shown it; after leaving, a notice does.
+  const lateDone = (words) => { if (!here.current) addNotification(words, 'success'); };
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
   // Receipts read state: until they land (or when they cannot be read) the
@@ -243,17 +261,13 @@ const ClientSettlement = () => {
       .filter(Boolean);
     if (!saleIds.length) { setSaleReceipts([]); return; }
     let alive = true;
-    supabase
-      .from('account_transactions')
-      .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
-      .eq('tenant_id', currentTenantId)
-      .eq('ref_type', 'SALE')
-      .in('ref_id', saleIds)
-      .then(({ data, error }) => {
-        if (!alive) return;
-        if (error) { console.error('sale receipts fetch error:', error); setSaleReceipts([]); return; }
-        setSaleReceipts(data || []);
-      });
+    readSaleReceipts(supabase, currentTenantId, saleIds).then((data) => {
+      if (alive) setSaleReceipts(data);
+    }).catch((error) => {
+      if (!alive) return;
+      console.error('sale receipts fetch error:', error);
+      setSaleReceipts([]);
+    });
     return () => { alive = false; };
   }, [id, currentTenantId, sales, success]);
 
@@ -266,6 +280,12 @@ const ClientSettlement = () => {
   // ── Period window, as before: a window plus a brought-forward row ──
   const rangeStart = useMemo(() => rangeStartFor(range, today), [range, today]);
   const win = useMemo(() => ledgerWindow(statementRows, rangeStart), [statementRows, rangeStart]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
+  const statementRead = !!client && !loading && historyLoaded && refundsLoaded;
+  useEffect(() => {
+    if (statementRead) shadowCustomerStatement(currentTenantId, { client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds }, rangeStart, statementRows, win);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementRead, win]);
   const ledgerInRange = win.inRange;
   const ledgerHiddenBefore = win.hiddenBefore;
   const ledgerOpening = win.opening;
@@ -297,19 +317,7 @@ const ClientSettlement = () => {
   const ledgerTotals = { debit: win.debit, credit: win.credit, paidBack: win.paidBack || 0 };
 
   // Bills not fully paid, as today's "Unpaid" count.
-  const clientInvoices = useMemo(() => {
-    if (!client) return [];
-    const invRows = (invoices || [])
-      .filter(inv => inv.client_id === client.id && inv.payment_status !== 'PAID');
-    const invoicedSaleIds = new Set(invRows.map(i => i.sale_id).filter(Boolean));
-    const saleRows = (sales || [])
-      .filter(s => String(s.shopId) === String(client.id) || String(s.clientId) === String(client.id))
-      .filter(s => (s.paymentMethod || '').toUpperCase() !== 'CREDIT')
-      .filter(s => ['PARTIAL', 'UNPAID', 'PENDING'].includes((s.paymentStatus || s.status || '').toUpperCase()))
-      .filter(s => !invoicedSaleIds.has(s.id))
-      .filter(s => !s.deleted_at);
-    return [...invRows, ...saleRows];
-  }, [client, invoices, sales]);
+  const clientInvoices = useMemo(() => unpaidBills({ client, sales, invoices }), [client, invoices, sales]);
 
   const facts = useMemo(() => (client ? clientFacts([client], sales, paymentHistory)[client.id] : null), [client, sales, paymentHistory]);
   const summary = useMemo(() => (client ? clientSummary(sales, client.id, today) : null), [sales, client, today]);
@@ -335,8 +343,11 @@ const ClientSettlement = () => {
   const startSubmit = (e) => {
     e?.preventDefault();
     if (!client) return;
+    // The last payment may have saved: no second one until it is checked.
+    if (paymentFailure && classifyWrite(paymentFailure).maySaved) return;
     setPaymentError('');
     setPaymentFailure(null);
+    setCheckedNote('');
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
     // Explicit confirmation before money is recorded (was window.confirm).
@@ -354,16 +365,24 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.error || 'The server gave no reason.');
+        const cause = res.cause || res.error || 'The server gave no reason.';
+        setPaymentFailure(cause); lateFailure(cause, amt);
+      } else if (res?.repeatOf) {
+        const words = repeatText(res.repeatOf, cur);
+        if (!here.current) { addNotification(`${client.name}: ${words}`, 'info', 0); return; }
+        setPaymentFailure(null); setCheckedNote(words);
+        setPaymentData((d) => ({ ...d, amount: '' }));
+        refetchSales?.(); loadHistory();
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
         setSuccess(true);
-        setTimeout(() => navigate(-1), 1200);
+        lateDone(`Payment of ${money(amt, cur, { paise: 'always' })} from ${client.name} ${res?.queued ? 'saved on this computer; it will sync when you are online.' : 'recorded.'}`);
+        setTimeout(() => { if (here.current) navigate(-1); }, 1200);
       }
     } catch (err) {
       console.error('[clients] record payment failed:', err);
-      setPaymentFailure(err);
+      setPaymentFailure(err); lateFailure(err, amt);
     } finally {
       inFlight.current = false;
       setIsSubmitting(false);
@@ -451,7 +470,7 @@ const ClientSettlement = () => {
   // Delete client (W6): blocked while money is owed either way. The server
   // refuses it too (20270135), so an old screen or another device cannot.
   const clientDeleted = async (c) => {
-    const res = await deleteClient(c.id);
+    const res = await said(() => `Delete client ${c.name}`, deleteClient)(c.id);
     if (res && res.success === false) {
       const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
@@ -459,7 +478,7 @@ const ClientSettlement = () => {
     addNotification(res?.queued
       ? `${c.name} is taken off the Clients list on this computer. The server checks it at the next sync.`
       : `${c.name} was taken off the Clients list.`, 'success');
-    navigate('/clients');
+    if (here.current) navigate('/clients');
     return null;
   };
 
@@ -747,8 +766,15 @@ const ClientSettlement = () => {
             </div>
             <p className="mt-2.5 text-[12px] text-mute">Goes to the oldest bills first, as today.</p>
             {paymentError && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{paymentError}</p>}
-            <WriteFailure error={paymentFailure} noun="payment" className="mt-3"
-              onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); setPaymentFailure(null); }} />
+            <PaymentFailure error={paymentFailure} className="mt-3" onCheck={() => checkClientPayment(client.id)}
+              onChecked={(result) => {
+                setPaymentFailure(null);
+                setCheckedNote(checkedText(result, cur));
+                if (result.state === 'missing') return;
+                setPaymentData((d) => ({ ...d, amount: '' }));
+                refetchSales?.(); loadHistory();
+              }} />
+            {checkedNote && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedNote}</p>}
             {success && <p role="status" className="mt-3 rounded-[10px] bg-good-soft px-3 py-2 text-[12.5px] font-semibold text-good-text">Payment recorded.</p>}
             {confirming ? (
               <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3">
@@ -788,25 +814,30 @@ const ClientSettlement = () => {
           disappearing from the statement. Its Delete opens the same Delete
           this payment? dialog as the row menu: one delete path. */}
       <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur} balance={balance}
-        editClientPayment={editClientPayment}
+        editClientPayment={said((_id, { amount }) => `Change of a payment from ${client.name}, now ${money(amount, cur, { paise: 'always' })}`, editClientPayment)}
         onAskDelete={(t) => { setEditTarget(null); setDeleteTarget(t); }}
         onClose={() => setEditTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeletePaymentDialog target={deleteTarget} clientName={client.name} cur={cur} balance={balance}
-        deleteClientPayment={deleteClientPayment}
+        deleteClientPayment={said(() => `Delete the payment of ${money(deleteTarget?.amount, cur, { paise: 'always' })} from ${client.name}`, deleteClientPayment)}
         onClose={() => setDeleteTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeleteBillDialog sale={deleteBill} clientName={client.name} cur={cur} balance={balance}
-        deleteSale={deleteSale}
+        deleteSale={said(() => `Delete bill ${billRef(deleteBill?.id)} of ${client.name}`, deleteSale)}
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
         onDone={billDeleted} />
       {/* Cash return and refund (Web 2, Web 4, slip, toast). */}
       <PayBackCreditDialog open={payingBack} client={client} cur={cur}
         readLimit={() => readRefundLimit({ tenantId: currentTenantId, clientId: client.id })}
-        payBack={(f) => refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id })}
+        payBack={async (f) => {
+          const res = await refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id });
+          if (res?.error) lateFailure(res.error, f.amount, { what: 'Refund', way: 'to', noun: 'refund', first: 'look at their account before paying it back again' });
+          else lateDone(`Refund of ${money(f.amount, cur, { paise: 'always' })} to ${client.name} recorded.`);
+          return res;
+        }}
         findRefund={async (rid) => { const rows = await loadRefunds(); return (rows || []).find((x) => x.id === rid) || null; }}
         onClose={() => setPayingBack(false)}
         onDone={(r) => {
@@ -816,7 +847,7 @@ const ClientSettlement = () => {
           setRefundToast({ title: 'Refund paid.', text: refundToastText({ amount: r.amount, method: r.method, name: client.name }, cur), refund: r });
         }} />
       <DeleteRefundDialog refund={deletingRefund} clientName={client.name} cur={cur}
-        deleteRefund={(rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid })}
+        deleteRefund={said(() => `Delete the refund of ${money(deletingRefund?.amount, cur, { paise: 'always' })} to ${client.name}`, (rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid }))}
         onClose={() => setDeletingRefund(null)}
         onReread={async () => { await Promise.all([refetch(), loadRefunds()]); }}
         onDone={() => {
@@ -849,4 +880,11 @@ const BroughtForward = ({ date, hidden, amount, cur, td }) => (
   </tr>
 );
 
-export default ClientSettlement;
+/**
+ * Another client in the address is another page: what was typed and any open dialog
+ * belong to the client they were for.
+ */
+export default function ClientSettlementPage() {
+  const { id } = useParams();
+  return <ClientSettlement key={id} />;
+}

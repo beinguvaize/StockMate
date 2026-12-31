@@ -233,7 +233,7 @@ export component PayPanel inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: end;
-                    NumText { text: S.total; font-weight: 700; font-size: 30px; color: Tok.ink; }
+                    NumText { text: S.total; font-weight: 700; font-size: Words.big(S.total, 30px); color: Tok.ink; }
                 }
             }
             Rectangle { height: 1px; background: Tok.sep; }
@@ -384,7 +384,7 @@ export component PayPanel inherits Rectangle {
                 NumText { text: S.p-after; font-weight: 700; font-size: 24px; color: Tok.amber-deep; vertical-alignment: center; }
             }
         }
-        if S.p-state == 0: Rectangle {
+        if S.p-state == 0 || S.p-state == 3: Rectangle {
             vertical-stretch: 0;
             height: 38px;
             border-radius: 12px;
@@ -392,8 +392,8 @@ export component PayPanel inherits Rectangle {
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
-                TightText { text: @tr("No change due"); font-weight: 600; font-size: 13px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; }
-                NumText { text: S.p-change; font-weight: 600; font-size: 15px; color: Tok.mute; vertical-alignment: center; }
+                TightText { text: S.p-state == 3 ? @tr("Nothing to pay") : @tr("No change due"); font-weight: 600; font-size: 13px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; }
+                NumText { text: S.p-state == 3 ? S.p-total : S.p-change; font-weight: 600; font-size: 15px; color: Tok.mute; vertical-alignment: center; }
             }
         }
         Btn {

@@ -9,6 +9,7 @@ import 'bl_icons.dart';
 import 'bl_tokens.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 
+export 'bl_balance.dart';
 export 'bl_icons.dart';
 export 'bl_tokens.dart';
 
@@ -1203,6 +1204,9 @@ class BlField extends StatelessWidget {
   final TextCapitalization capitalization;
   final String? helper;
 
+  /// Sits at the right end of the label line ("Filled for you").
+  final Widget? tag;
+
   /// A name-like field (product, client, supplier, staff...): on leaving it
   /// the text is put in the shop's Text style, so the user sees the result
   /// before saving. Never while typing. Leave off for email, phone, GSTIN,
@@ -1226,6 +1230,7 @@ class BlField extends StatelessWidget {
     this.onChanged,
     this.capitalization = TextCapitalization.none,
     this.helper,
+    this.tag,
     this.value,
     this.onTap,
     this.cased = false,
@@ -1304,8 +1309,13 @@ class BlField extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: Bl.ink3)),
+          Row(children: [
+            Expanded(
+              child: Text(label,
+                  style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: Bl.ink3)),
+            ),
+            ?tag,
+          ]),
           const SizedBox(height: 6),
           picker
               ? Semantics(

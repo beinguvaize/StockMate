@@ -20,6 +20,8 @@ import { classifyError, OUTCOME, OUTCOME_LABEL, errorCodeInfo } from '../../../l
 export const REFUSALS = [
   ['CREDIT_LIMIT_EXCEEDED', 'Credit limit reached'],
   ['NEGATIVE_STOCK_BLOCKED', 'Not enough stock'],
+  ['PLAN_BILL_LIMIT', 'Monthly bill limit reached'],
+  ['PLAN_USER_LIMIT', 'Login limit reached'],
 ];
 
 /** The readable part of a server refusal: the sentence after its marker. */
