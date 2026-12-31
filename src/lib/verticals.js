@@ -103,8 +103,8 @@ export const DEFAULT_MODULES = {
   },
 };
 
-// Van / wholesale starts with the same switches as Retail.
-DEFAULT_MODULES.WHOLESALE = { ...DEFAULT_MODULES.RETAIL };
+// Van / wholesale: as Retail, without Manufacturing (the owner can switch it on).
+DEFAULT_MODULES.WHOLESALE = { ...DEFAULT_MODULES.RETAIL, manufacturing: false };
 
 // What a RETAIL shop sells (tenants.sells) moves some defaults. The database
 // has the same list (shop_switch_defaults, 20270312) and verticals.test.js

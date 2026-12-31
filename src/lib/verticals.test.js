@@ -176,16 +176,16 @@ describe('Van / wholesale and what a shop sells (20270312)', () => {
   const plain = JSON.parse(byType.match(/ELSE\s+'(\{[^}]+\})'/)[1]);
   const live = Object.keys(plain);
 
-  it('WHOLESALE is known, with the switches and words of Retail', () => {
+  it('WHOLESALE is known, with the words of Retail and its switches, without Manufacturing', () => {
     expect(normalizeType('wholesale')).toBe('WHOLESALE');
-    expect(resolveModules({ business_type: 'WHOLESALE' })).toEqual(DEFAULT_MODULES.RETAIL);
+    expect(resolveModules({ business_type: 'WHOLESALE' })).toEqual({ ...DEFAULT_MODULES.RETAIL, manufacturing: false });
     expect(term('WHOLESALE', 'product')).toBe('Product');
     expect(BUSINESS_TYPES).toEqual(['RETAIL', 'WHOLESALE', 'RESTAURANT', 'SERVICES']);
     expect(BUSINESS_TYPES.filter((t) => VERTICAL_META[t].soon)).toEqual(['RESTAURANT', 'SERVICES']);
   });
 
   it('the database starts every kind of shop with the same switches as this file', () => {
-    const types = { RETAIL: plain, WHOLESALE: plain, ...sets(byType) };
+    const types = { RETAIL: plain, ...sets(byType) };
     expect(Object.keys(types).sort()).toEqual(Object.keys(DEFAULT_MODULES).sort());
     for (const [type, want] of Object.entries(types)) {
       expect(Object.keys(want).sort(), type).toEqual([...live].sort());

@@ -170,6 +170,28 @@ describe('Settings: kind of business', () => {
     expect(text()).toContain('Only the owner of the shop can change this.');
   });
 
+  it('a van route is open: said in the question, and Change cannot be pressed', async () => {
+    await open(await load());
+    const message = 'A van route is still open. Finish it first, then change.';
+    srv.next = () => ({ data: answer({ type: 'RETAIL', sells: 'grocery', hide: ['vehicles'], blocked: { code: 'ROUTE_OPEN', message } }), error: null });
+    await press('Choose');
+    await press('Grocery');
+    expect(text()).toContain(`This cannot be changed yet${message}`);
+    await expect(press('Change', buttons('Change').length - 1)).rejects.toThrow('is disabled');
+    expect(srv.calls).toHaveLength(1);
+  });
+
+  it('a van route is open: the Vehicles switch stays on and says why', async () => {
+    await open(await load());
+    srv.next = () => ({ data: null, error: { code: '22023', hint: 'ROUTE_OPEN', message: 'A van route is still open. Finish it first, then change.' } });
+    const el = all().find((n) => n.getAttribute?.('aria-label') === 'Vehicles & routes');
+    const p = el[Object.keys(el).find((k) => k.startsWith('__reactProps'))];
+    await act(async () => { (p.onClick || p.onChange)({ target: { checked: false }, preventDefault() {}, stopPropagation() {} }); });
+    await settle();
+    expect(shop.isModuleOn('vehicles')).toBe(true);
+    expect(text()).toContain('A van route is still open. Finish it first, then change.');
+  });
+
   it('viewing another shop: refused here, nothing is sent for the wrong shop', async () => {
     await open(await load());
     sessionStorage.setItem('nexus_impersonating', 'true');

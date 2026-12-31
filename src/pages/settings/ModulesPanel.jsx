@@ -195,10 +195,11 @@ export default function ModulesPanel() {
         subtitle={`${currentTenant?.name || 'Your shop'} is a ${now} now.`}
         footer={<>
           <Button variant="secondary" disabled={kind.busy} onClick={() => { setPlan(null); kind.clear(); }}>Keep as it is</Button>
-          <Button onClick={change} disabled={kind.busy}>{kind.busy ? 'Changing…' : 'Change'}</Button>
+          <Button onClick={change} disabled={kind.busy || !!plan?.blocked}>{kind.busy ? 'Changing…' : 'Change'}</Button>
         </>}>
         {plan && (
           <>
+            {plan.blocked && <Line icon={Lock} tone="text-amber-text" title="This cannot be changed yet">{plan.blocked.message}</Line>}
             {plan.show.length > 0 && <Line icon={Eye} tone="text-good-text" title="Will show">{plan.show.map(withPlan).join(', ')}</Line>}
             {plan.hide.length > 0 && <Line icon={EyeOff} tone="text-mute" title="Will hide">{plan.hide.map(nameOf).join(', ')}</Line>}
             {!plan.show.length && !plan.hide.length && <Line icon={Eye} tone="text-mute" title="The menu stays the same">Nothing is shown or hidden by this change.</Line>}
