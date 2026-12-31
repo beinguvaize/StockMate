@@ -18,7 +18,7 @@ const INV = {
 vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }) }) }) } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1', currentTenant: { plan: 'PRO' }, businessProfile: { name: 'Test Shop', gst_no: '29AAAAA0000A1Z5', state: 'Karnataka' } }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {} }) }));
-vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV, { ...INV, id: 'INV-T10', status: 'CANCELLED' }], salesReturns: [], loading: false, recordInvoicePayment: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
+vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV, { ...INV, id: 'INV-T10', status: 'CANCELLED' }, { ...INV, id: 'INV-T11', status: 'CANCELLED', payment_status: 'PAID', paid_amount: 1180 }], salesReturns: [], loading: false, recordInvoicePayment: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'C1', name: 'Test Client', state: 'Karnataka', outstanding_balance: 680 }], users: [] }) }));
 
 globalThis.React = React;
@@ -55,6 +55,14 @@ describe('invoice detail renders', () => {
     const t = render('INV-T10');
     expect(t).toContain('More actions');
     expect(t).not.toContain('Issue credit note');
+  });
+  it.each([['part paid', 'INV-T10'], ['paid', 'INV-T11']])('cancelled, %s: no Share, no due date in the header, nothing said to be collected', (_, id) => {
+    const live = render('INV-T9');
+    for (const w of [' Share ', '· due ']) expect(live).toContain(w);
+    const t = render(id);
+    for (const w of [' Share ', '· due ', '42%', '100%']) expect(t).not.toContain(w);
+    expect(t).toContain('Collected —');
+    expect(t).toContain('Print');
   });
   it('says so when the invoice is not there', () => {
     expect(render('NOPE')).toContain('This invoice is not here');

@@ -264,12 +264,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
         'Generated · ${invoice.irn?.substring(0, invoice.irn!.length.clamp(0, 16)) ?? ''}…',
       'PENDING' => 'Queued for NIC',
       'PROCESSING' => 'Worker processing…',
-      'FAILED' => 'Failed. Retry available',
+      'FAILED' => invoice.isVoided ? 'Failed' : 'Failed. Retry available',
       _ => 'Not generated',
     };
-    final irnCanRun = irnStatus == 'NONE' ||
-        irnStatus == 'FAILED' ||
-        irnStatus == 'NOT_APPLICABLE';
+    final irnCanRun = !invoice.isVoided &&
+        const ['NONE', 'FAILED', 'NOT_APPLICABLE'].contains(irnStatus);
 
     // Nothing goes back, and no tax invoice is made, on a voided bill.
     final canReturn = !invoice.isVoided && invoice.items != null && invoice.items!.isNotEmpty;
