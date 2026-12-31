@@ -1,3 +1,5 @@
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,10 +59,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   ];
 
   // Tabs the current user may see — filtered by the shared RBAC matrix.
-  List<_NavTab> _visibleTabs(TenantContext? ctx) {
+  List<_NavTab> _visibleTabs(TenantContext? ctx, {bool openRoute = false}) {
     return _allTabs.where((t) =>
         t.feature == '__menu__' ||
-        (shopShows(ctx?.tenant, t.feature) &&
+        ((shopShows(ctx?.tenant, t.feature) || (openRoute && t.feature == 'logistics')) &&
             canAccess(t.feature,
                 roles: ctx?.roles ?? [], plan: ctx?.plan ?? 'FREE', permissions: ctx?.permissions))
     ).toList();
@@ -72,7 +74,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   List<_NavTab> _currentTabs() {
-    return _visibleTabs(ref.read(tenantContextProvider).value);
+    final ctx = ref.read(tenantContextProvider).value;
+    return _visibleTabs(ctx,
+        openRoute: !shopShows(ctx?.tenant, 'logistics') && ref.read(activeRouteProvider).valueOrNull != null);
   }
 
   /// Every tab change goes through here so the back history sees it.
@@ -107,7 +111,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final ctx = ref.watch(tenantContextProvider).value;
-    final tabs = _visibleTabs(ctx);
+    final tabs = _visibleTabs(ctx, openRoute: openRouteKeepsMyRoute(ref, ctx?.tenant));
     final selIdx = _indexIn(tabs);
     final currentFeature = tabs.isEmpty ? '' : tabs[selIdx].feature;
 

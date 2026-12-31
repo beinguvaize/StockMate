@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
@@ -50,6 +52,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
   // Re-fetch everything the screen shows. The period summaries follow
   // recentSalesProvider, so invalidating it refreshes them too.
   Future<void> _refresh() async {
+    unawaited(rereadShopKind(ref));
     // Counts as this phone's refresh: the next timed one is a full
     // interval away, and the header says "Updated just now".
     try {

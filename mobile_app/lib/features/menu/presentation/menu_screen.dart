@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show signOutWithBillCheck;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
@@ -190,8 +192,9 @@ class MenuScreen extends ConsumerWidget {
             final name =
                 ctx?.userProfile.name ?? ctx?.userProfile.email ?? 'User';
 
+            final openRoute = openRouteKeepsMyRoute(ref, ctx?.tenant);
             final visible = _modules
-                .where((m) => shopShows(ctx?.tenant, m.feature) && menuTileVisible(
+                .where((m) => (shopShows(ctx?.tenant, m.feature) || (m.alwaysShow && openRoute)) && menuTileVisible(
                       feature: m.feature,
                       alwaysShow: m.alwaysShow,
                       roles: roles,
@@ -485,6 +488,7 @@ class _ModuleTile extends StatelessWidget {
 /// Manual Force Sync from the More menu. Flushes the offline queue and reports
 /// the result. sync() is idempotent + guarded + timed-out, so it's always safe.
 Future<void> _forceSyncFromMenu(BuildContext context, WidgetRef ref) async {
+  unawaited(rereadShopKind(ref));
   final messenger = ScaffoldMessenger.of(context);
   final svc = ref.read(syncServiceProvider);
   final conn = await Connectivity().checkConnectivity();

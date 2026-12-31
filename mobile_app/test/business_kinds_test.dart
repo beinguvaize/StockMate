@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/update/distribution.dart';
+import 'package:mobile_app/features/logistics/data/models/route.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -15,7 +17,8 @@ Tenant _tenant([Map<String, dynamic> more = const {}]) => Tenant.fromMap({
       'id': 't', 'name': 'Anjali Stores', 'slug': 'a', 'plan': 'PRO', 'status': 'ACTIVE', ...more,
     });
 
-TenantContext _ctx(Tenant t, {String role = 'OWNER'}) => TenantContext(
+TenantContext _ctx(Tenant t, {String role = 'OWNER', bool fromServer = true}) => TenantContext(
+    fromServer: fromServer,
     userProfile: UserProfile(id: 'u', email: 'a@example.com', name: 'A', roles: [role], tenantId: 't'), tenant: t);
 
 /// The switches this file's web side declares, read from its source.
@@ -36,8 +39,8 @@ void main() {
         expect(web.keys.toSet(), kSwitchKeys.toSet(), reason: type);
         expect(defaultSwitches(type, null), web, reason: type);
       }
-      expect(js, contains('DEFAULT_MODULES.WHOLESALE = { ...DEFAULT_MODULES.RETAIL };'));
-      expect(defaultSwitches('WHOLESALE', 'grocery'), defaultSwitches('RETAIL', null));
+      expect(js, contains('DEFAULT_MODULES.WHOLESALE = { ...DEFAULT_MODULES.RETAIL, manufacturing: false };'));
+      expect(defaultSwitches('WHOLESALE', 'grocery'), {...defaultSwitches('RETAIL', null), 'manufacturing': false});
     });
 
     test('what a shop sells', () {
@@ -82,10 +85,40 @@ void main() {
     });
   });
 
+  testWidgets('My Route stays while the driver has an open route', (tester) async {
+    Future<void> with_(Tenant t, bool open) async {
+      await tester.pumpWidget(ProviderScope(
+        key: UniqueKey(),
+        overrides: [
+          activeRouteProvider.overrideWith((ref) => Stream.value(
+              open ? LogisticRoute.fromJson({'id': 'r', 'status': 'ACTIVE'}) : null)),
+        ],
+        child: MaterialApp(
+            home: Consumer(builder: (_, ref, __) => Text('${openRouteKeepsMyRoute(ref, t)}'))),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    final grocer = _tenant({'business_type': 'RETAIL', 'sells': 'grocery', 'modules': <String, dynamic>{}});
+    await with_(grocer, true);
+    expect(find.text('true'), findsOneWidget);
+    await with_(grocer, false);
+    expect(find.text('false'), findsOneWidget);
+    for (final f in ['dashboard/presentation/dashboard_screen', 'menu/presentation/menu_screen']) {
+      expect(File('lib/features/$f.dart').readAsStringSync(), contains('openRouteKeepsMyRoute(ref, ctx?.tenant)'), reason: f);
+    }
+  });
+
   group('Settings', () {
+    late WidgetRef phone;
     final calls = <(String, String?, bool)>[];
     Object? fail;
     var play = false;
+    var fromServer = true;
+    var rowFail = false;
+    var reads = 0;
+    Map<String, String>? blocked;
+    Tenant? row;
     var needsPlan = <String>[];
 
     Future<Map<String, dynamic>> server(String type, String? sells, bool apply) async {
@@ -95,26 +128,50 @@ void main() {
         'applied': apply, 'type': type, 'sells': sells,
         'show': ['vehicles'], 'hide': ['supermarket'], 'stay': ['inventory'],
         'set_by_owner': ['payroll'], 'needs_plan': needsPlan, 'modules': {'payroll': false},
+        if (blocked != null) 'blocked': blocked,
       };
     }
 
     Future<void> open(WidgetTester tester, Tenant t, {String role = 'OWNER'}) async {
       calls.clear();
+      reads = 0;
       tester.view.physicalSize = const Size(1200, 3000);
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          tenantContextProvider.overrideWith((ref) async => _ctx(t, role: role)),
+          // `row` is what the server holds; a reload of the shop reads it.
+          tenantContextProvider.overrideWith((ref) async {
+            reads++;
+            return _ctx(row ?? t, role: role, fromServer: fromServer);
+          }),
+          readShopRowProvider.overrideWithValue(() async {
+            if (rowFail) throw const SocketException('no network');
+            final r = row ?? t;
+            return {
+              'id': r.id, 'name': r.name, 'slug': r.slug, 'plan': r.plan, 'status': r.status,
+              'business_type': r.businessType, 'sells': r.sells, 'modules': r.modules,
+            };
+          }),
           changeKindProvider.overrideWithValue(server),
           playBuildProvider.overrideWithValue(play),
         ],
-        child: const MaterialApp(home: Scaffold(body: BusinessKindSection())),
+        child: MaterialApp(
+            home: Scaffold(
+                body: Consumer(builder: (context, ref, _) {
+          phone = ref;
+          return const BusinessKindSection();
+        }))),
       ));
       await tester.pumpAndSettle();
     }
 
     Tenant grocery() => _tenant({'business_type': 'RETAIL', 'sells': 'grocery', 'modules': <String, dynamic>{}});
+
+    Future<void> refresh(WidgetTester tester) async {
+      await rereadShopKind(phone);
+      await tester.pumpAndSettle();
+    }
 
     Future<void> toVan(WidgetTester tester) async {
       await tester.tap(find.text('Kind of business'));
@@ -128,6 +185,10 @@ void main() {
     setUp(() {
       fail = null;
       play = false;
+      fromServer = true;
+      rowFail = false;
+      blocked = null;
+      row = null;
       needsPlan = [];
     });
 
@@ -213,6 +274,86 @@ void main() {
       await tester.tap(find.text('Change'));
       await tester.pumpAndSettle();
       expect(find.textContaining('may or may not have changed'), findsOneWidget);
+    });
+
+    testWidgets('changing back after a lost answer compares with the shop as it is now', (tester) async {
+      await open(tester, grocery());
+      await toVan(tester);
+      row = _tenant({'business_type': 'WHOLESALE', 'sells': null, 'modules': <String, dynamic>{}});
+      fail = const SocketException('Connection reset');
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      fail = null;
+      // Both sheets are still open: close the confirm sheet, then choose Shop.
+      await tester.tap(find.text('Keep as it is'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shop'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(calls.last.$1, 'RETAIL');
+      expect(find.text('Anjali Stores is a Van / wholesale now.'), findsOneWidget);
+    });
+
+    testWidgets('changed on the web while the confirm sheet is open: asked again', (tester) async {
+      await open(tester, grocery());
+      await toVan(tester);
+      row = _tenant({'business_type': 'RETAIL', 'sells': 'hardware', 'modules': <String, dynamic>{}});
+      await refresh(tester);
+      expect(find.text('Anjali Stores is a Shop, Hardware now.'), findsOneWidget);
+      expect(calls, [('WHOLESALE', null, false), ('WHOLESALE', null, false)]);
+    });
+
+    testWidgets('an open van route: the server\'s words, before the button', (tester) async {
+      blocked = {'code': 'ROUTE_OPEN', 'message': 'A van route is still open. Finish it first, then change.'};
+      await open(tester, grocery());
+      await toVan(tester);
+      expect(find.text('A van route is still open. Finish it first, then change.'), findsOneWidget);
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      expect(calls, [('WHOLESALE', null, false)]);
+    });
+
+    testWidgets('a route opened in between: the refusal in the server\'s words', (tester) async {
+      await open(tester, grocery());
+      await toVan(tester);
+      fail = const PostgrestException(
+          message: 'A van route is still open. Finish it first, then change.', code: '22023', hint: 'ROUTE_OPEN');
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      expect(find.text('A van route is still open. Finish it first, then change.'), findsOneWidget);
+    });
+
+    testWidgets('the saved copy is not shown as checked', (tester) async {
+      fromServer = false;
+      await open(tester, grocery());
+      expect(find.text('Shop, Grocery · not checked yet'), findsOneWidget);
+    });
+
+    testWidgets('the ordinary refresh reads the shop again; a failed read disturbs nothing', (tester) async {
+      await open(tester, grocery());
+      await refresh(tester);
+      expect(reads, 1, reason: 'same kind: the shop is not loaded again');
+      rowFail = true;
+      await refresh(tester);
+      expect(reads, 1);
+      rowFail = false;
+      row = _tenant({'business_type': 'WHOLESALE', 'sells': null, 'modules': <String, dynamic>{}});
+      await refresh(tester);
+      expect(reads, 2);
+      expect(find.text('Van / wholesale'), findsOneWidget);
+    });
+
+    testWidgets('a Restaurant is told it cannot be chosen again', (tester) async {
+      await open(tester, _tenant({'business_type': 'RESTAURANT', 'sells': null, 'modules': <String, dynamic>{}}));
+      await tester.tap(find.text('Kind of business'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shop'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Restaurant cannot be chosen again'), findsOneWidget);
+      expect(find.textContaining('change back'), findsNothing);
     });
 
     for (final d in Distribution.values) {

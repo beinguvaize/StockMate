@@ -1,5 +1,6 @@
 // The kind of shop (20270312): which pages it shows. The defaults are the
 // web's src/lib/verticals.js; test/business_kinds_test.dart compares the two.
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 
 /// The switches that do something (set_shop_switch takes these).
@@ -27,7 +28,7 @@ const _retail = {
 
 final _byType = {
   'RETAIL': _retail,
-  'WHOLESALE': _retail,
+  'WHOLESALE': {..._retail, 'manufacturing': false},
   'RESTAURANT': {
     ..._retail, 'vehicles': false, 'kot': true, 'recipe_deduct': true,
   },
@@ -65,6 +66,16 @@ bool shopShows(Tenant? t, String feature) {
   if (t.businessType != 'RETAIL' && t.businessType != 'WHOLESALE') return true;
   return defaultSwitches(t.businessType, t.sells)[key] ?? true;
 }
+
+/// Kinds no shop can choose yet: leaving one is for good, for now.
+bool canChooseAgain(String type) => type != 'RESTAURANT' && type != 'SERVICES';
+
+/// Whether two rows of the same shop would show different pages or names.
+bool sameKind(Tenant a, Tenant b) =>
+    a.knowsKinds == b.knowsKinds &&
+    a.businessType == b.businessType &&
+    a.sells == b.sells &&
+    mapEquals(a.modules, b.modules);
 
 /// "Shop, Grocery", "Van / wholesale".
 String kindName(String type, String? sells) => switch (type) {
