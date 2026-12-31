@@ -15,7 +15,9 @@ import {
 
 const Login = () => {
   // The register page's "Forgot password" opens this page on that form.
-  const { state: opened } = useLocation();
+  // Read once: the entry is emptied below.
+  const location = useLocation();
+  const [opened] = useState(() => location.state);
   const [credentials, setCredentials] = useState({ email: opened?.email || '', password: ''});
   // Typing a password blind on a phone keyboard at a counter is how people
   // get locked out. Default hidden; revealing is the user's choice.
@@ -31,6 +33,15 @@ const Login = () => {
   const { login, logout, loading, currentUser } = useAuth();
   const navigate = useNavigate();
   const [googleLoading, setGoogleLoading] = useState(false);
+
+  // The email handed over must not stay in the browser's history: on a shared
+  // computer Back would show it to the next person, and a reload would jump to
+  // the reset form again. What was read above stays on screen.
+  useEffect(() => {
+    if (!location.state) return;
+    const { pathname, search, hash } = location;
+    navigate({ pathname, search, hash }, { replace: true, state: null });
+  }, []);
 
   // Already signed in (e.g. clicked "Sign In" on the landing page in a new
   // tab while a session exists) → don't show the form; hand off to

@@ -2422,7 +2422,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         context,
         upiId: upiId,
         merchantName: merchant,
-        amount: _total,
+        amount: _netTotal,
         invoiceNo: 'PREVIEW',
         // Preview only — hide the "Payment Received" confirm button so
         // staff don't mistake this for completing the sale.
