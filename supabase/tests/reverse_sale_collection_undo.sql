@@ -11,6 +11,11 @@ DECLARE
   v_def text;
 BEGIN
   PERFORM set_config('lock_timeout', '10s', true);
+  -- 20270233 rewrote edit_sale lines this undo swaps back: undo it first.
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+              AND proname = 'edit_sale' AND prosrc LIKE '%20270233%') THEN
+    RAISE EXCEPTION 'undo 20270230: undo 20270233 (receipt_money_respreads) first';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.account_transactions WHERE reverses_id IS NOT NULL) THEN
     RAISE EXCEPTION 'undo 20270230: reversal rows exist; undoing would lose their link';
   END IF;
