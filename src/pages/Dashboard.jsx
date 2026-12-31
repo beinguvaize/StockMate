@@ -61,6 +61,7 @@ import { formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils'
 import { realtimeEnabled } from '../lib/realtime';
 import useGoneSupplierBills from '../hooks/useGoneSupplierBills';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
+import useDeskOwedKnown from '../hooks/useDeskOwedKnown';
 import { decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import { GoneNote, WarnBox } from '../components/suppliers/parts';
 import {
@@ -566,12 +567,14 @@ const Dashboard = () => {
  // "You owe": the supplier ledger's closing balance (lib/supplierOwed), the
  // same figure the Suppliers list and each supplier's ledger show.
  // Desktop works it out from its cached lists; the web reads the same
- // figure from get_supplier_owed. null on the web until it answers.
+ // figure from get_supplier_owed. null until it answers (web), or while a list
+ // it is worked out from has not come yet (desktop): never 0 for "not known".
+ const deskKnown = useDeskOwedKnown(deskTenant, { purchases: deskPurchases, suppliers, purchaseReturns, supplierPayments, loading: deskPurLoading }, online);
  const deskOwed = useMemo(
-   () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments }) : null),
-   [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments, waitingPayments]);
+   () => (desk && deskKnown === 'known' ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments }) : null),
+   [desk, deskKnown, suppliers, deskPurchases, purchaseReturns, supplierPayments, waitingPayments]);
  const owed = desk ? deskOwed : (serverBalances.owed || savedOwed?.value || null);
- const owedError = desk ? deskPurError : serverBalances.owedError;
+ const owedError = desk ? (deskPurError || (deskKnown === 'failed' ? 'not read yet' : null)) : serverBalances.owedError;
  const owing = owed ? owed.owing : [];
 
  // Unpaid bills of a supplier no longer listed are not in "You owe": said on
