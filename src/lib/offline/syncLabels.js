@@ -18,6 +18,32 @@ export function failedLabel(failed, failedBills) {
 }
 
 /**
+ * How long a row may wait before the control says so. The app sends 3 s after
+ * the last row was queued, and a bill is two or three requests; three bills
+ * 2 s apart are sent within this time.
+ */
+export const SEND_SOON_MS = 8000;
+
+/**
+ * The rows a browser queues before it tries the server: a bill's own, and a
+ * payment on an invoice. It queues any other row only after a try got no answer.
+ */
+const QUEUED_FIRST = new Set(['process_sale', 'sales', 'settle_client_payment', 'settle_sale_payment']);
+
+/**
+ * Of this shop's rows, those on their way in the ordinary way: queued a moment
+ * ago and not tried yet. `until`: when the oldest of them has waited too long
+ * (0: none). `desktop`: the desktop app queues every kind of row first.
+ */
+export function sendingSoon(rows, { desktop = false, now = Date.now() } = {}) {
+  const times = (rows || [])
+    .filter((r) => (desktop || QUEUED_FIRST.has(r.table)) && !r.attempts && r.status !== 'FAILED')
+    .map((r) => Date.parse(r.createdAt))
+    .filter((t) => t <= now && now - t < SEND_SOON_MS);
+  return { count: times.length, until: times.length ? Math.min(...times) + SEND_SOON_MS : 0 };
+}
+
+/**
  * Changes still waiting to go, refused ones left out.
  *
  * OfflineContext's pendingCount is this shop's whole outbox (outboxSummary
@@ -49,10 +75,13 @@ export function waitingToSend(pendingCount, failedCount) {
  * deadline is far, amber at GRACE_WARN_DAYS or fewer. Plain "Offline" only
  * when there is no grace window (a browser, or no saved sign-in yet).
  *
+ * `sendingSoonCount` (sendingSoon) of the waiting rows were queued a moment ago:
+ * online, with nothing else waiting, they do not turn it amber. `waiting` has them.
+ *
  * `grace` is useOfflineGrace's window (or null); `graceNear` is the same
  * window when it is close enough to warn about (graceNearlyUp), else null.
  */
-export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, grace = null, graceNear = null, pendingBills = 0 }) {
+export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, grace = null, graceNear = null, pendingBills = 0, sendingSoonCount = 0 }) {
   const notSent = failedLabel(failedCount, failedBills);
   const waiting = waitingToSend(pendingCount, failedCount);
   const g = grace || graceNear;
@@ -61,7 +90,7 @@ export function syncControlView({ online, syncing, pendingCount, failedCount = 0
   if (notSent) { tone = 'bad'; label = notSent; }
   else if (!online && g) { tone = graceNear ? 'grace' : 'off'; label = `Offline, ${daysLeftWords(g.daysLeft)}`; }
   else if (!online) { tone = 'off'; label = 'Offline'; }
-  else if (waiting > 0) { tone = 'wait'; label = `${waiting > 99 ? '99+' : waiting} to send`; }
+  else if (waiting > sendingSoonCount) { tone = 'wait'; label = `${waiting > 99 ? '99+' : waiting} to send`; }
   else if (syncing) { tone = 'busy'; label = 'Syncing'; }
   // Offline with bills kept on this computer: say how many are waiting
   // (POS redesign, 8 Dec: "Offline · 3 bills waiting to send").

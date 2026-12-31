@@ -1,0 +1,171 @@
+CREATE OR REPLACE FUNCTION public.settle_sale_payment(p_sale_id text, p_amount numeric, p_tenant_id uuid, p_method text DEFAULT NULL::text, p_date date DEFAULT NULL::date, p_op_id text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- credit_part_payment_is_a_payment (20270101)
+-- settle_sale_payment_resend_guard (20270104)
+DECLARE
+  v_sale   record;
+  v_total  numeric;
+  v_paid   numeric;
+  v_status text;
+  v_method text := NULLIF(UPPER(TRIM(COALESCE(p_method, ''))), '');
+  v_when   date := COALESCE(p_date, (now() AT TIME ZONE 'Asia/Kolkata')::date);
+  v_take   numeric := 0;
+  v_pay_id text;
+  v_credit boolean;
+  v_dup    boolean := false;
+BEGIN
+  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied';
+  END IF;
+  IF p_amount IS NULL OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'Payment amount must be positive';
+  END IF;
+  IF v_method IN ('CREDIT', 'CREDIT_SALE', 'UDHAAR') THEN
+    RAISE EXCEPTION 'Choose how the money was paid (Cash, UPI or Bank). "%" is not a payment method.', p_method
+      USING ERRCODE = '22023';
+  END IF;
+  IF v_method IS NOT NULL AND v_method NOT IN ('CASH', 'UPI', 'BANK', 'CARD') THEN
+    RAISE EXCEPTION 'Unknown payment method "%". Use Cash, UPI or Bank.', p_method
+      USING ERRCODE = '22023';
+  END IF;
+
+  -- Resend guard. One op id per payment the cashier made: the first call
+  -- claims it, a retry or a replay of the same id writes nothing. A call
+  -- that fails rolls its claim back with everything else, so a refused
+  -- payment can be sent again under the same id.
+  IF p_op_id IS NOT NULL THEN
+    INSERT INTO public.processed_ops (fn, op_id, tenant_id)
+    VALUES ('settle_sale_payment', p_tenant_id::text || ':' || p_op_id, p_tenant_id)
+    ON CONFLICT DO NOTHING;
+    v_dup := NOT FOUND;
+  END IF;
+
+  SELECT * INTO v_sale
+    FROM public.sales
+   WHERE id = p_sale_id AND tenant_id = p_tenant_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Sale % not found for tenant %', p_sale_id, p_tenant_id;
+  END IF;
+
+  v_total := ROUND(COALESCE(v_sale."totalAmount", 0)::numeric, 2);
+
+  v_credit := v_sale."paymentMethod" = 'CREDIT'
+     AND v_sale."shopId" IS NOT NULL
+     AND v_sale.deleted_at IS NULL
+     AND v_sale.voided_at IS NULL
+     AND EXISTS (SELECT 1 FROM public.clients c
+                  WHERE c.id = v_sale."shopId" AND c.tenant_id = p_tenant_id);
+
+  -- A resend: the bill as it stands now, and what the first call recorded.
+  IF v_dup THEN
+    v_paid := ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
+    IF v_credit THEN
+      v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10);
+      SELECT cp.amount INTO v_take
+        FROM public.client_payments cp
+       WHERE cp.id = v_pay_id AND cp.tenant_id = p_tenant_id;
+      IF NOT FOUND THEN
+        v_take := 0;
+        v_pay_id := NULL;
+      END IF;
+      RETURN jsonb_build_object(
+        'sale_id',     p_sale_id,
+        'paid_amount', v_paid,
+        'outstanding', v_total - v_paid,
+        'status',      v_sale."paymentStatus",
+        'method',      v_method,
+        'recorded',    v_take,
+        'payment_id',  v_pay_id,
+        'duplicate',   true
+      );
+    END IF;
+    RETURN jsonb_build_object(
+      'sale_id',     p_sale_id,
+      'paid_amount', v_paid,
+      'outstanding', v_total - v_paid,
+      'status',      v_sale."paymentStatus",
+      'method',      v_method,
+      'duplicate',   true
+    );
+  END IF;
+
+  -- A live credit bill of a real client: the money is a client payment. The
+  -- replay its trigger runs is the only writer of a credit bill's paid amount
+  -- (oldest bill first), so a direct write here would be wiped by the next
+  -- payment. Capped at what this bill still owes, as before.
+  IF v_credit THEN
+    v_take := LEAST(ROUND(p_amount::numeric, 2),
+                    GREATEST(0, v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)));
+    IF v_take > 0 THEN
+      -- From the op id when there is one, so the same payment always gets
+      -- the same id; random otherwise, as before.
+      v_pay_id := 'CP-' || p_sale_id || '-' ||
+                  CASE WHEN p_op_id IS NOT NULL
+                       THEN substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10)
+                       ELSE substr(md5(gen_random_uuid()::text), 1, 10) END;
+      INSERT INTO public.client_payments
+        (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by)
+      VALUES
+        (v_pay_id, p_tenant_id, v_sale."shopId", v_take, v_when::text,
+         COALESCE(v_method, 'CASH'), 'Payment on bill ' || p_sale_id, (auth.uid())::text);
+
+      UPDATE public.sales
+         SET "lastPaymentDate" = v_when::text
+       WHERE id = p_sale_id AND tenant_id = p_tenant_id;
+    END IF;
+
+    SELECT ROUND(COALESCE("paidAmount", 0)::numeric, 2), "paymentStatus"
+      INTO v_paid, v_status
+      FROM public.sales
+     WHERE id = p_sale_id AND tenant_id = p_tenant_id;
+
+    RETURN jsonb_build_object(
+      'sale_id',     p_sale_id,
+      'paid_amount', v_paid,
+      'outstanding', v_total - v_paid,
+      'status',      v_status,
+      'method',      v_method,
+      'recorded',    v_take,
+      'payment_id',  v_pay_id
+    );
+  END IF;
+
+  v_paid  := ROUND((COALESCE(v_sale."paidAmount", 0) + p_amount)::numeric, 2);
+  IF v_paid > v_total THEN
+    v_paid := v_total;
+  END IF;
+
+  v_status := CASE
+    WHEN v_paid >= v_total THEN 'PAID'
+    WHEN v_paid > 0        THEN 'PARTIAL'
+    ELSE 'UNPAID'
+  END;
+
+  PERFORM set_config('app.collection_method', COALESCE(v_method, ''), true);
+
+  UPDATE public.sales
+     SET "paidAmount"      = v_paid,
+         "paymentStatus"   = v_status,
+         "lastPaymentDate" = v_when::text
+   WHERE id = p_sale_id AND tenant_id = p_tenant_id;
+
+  PERFORM set_config('app.collection_method', '', true);
+
+  UPDATE public.invoices
+     SET payment_status = v_status, paid_amount = v_paid
+   WHERE id = 'INV-' || p_sale_id AND tenant_id = p_tenant_id;
+
+  RETURN jsonb_build_object(
+    'sale_id',     p_sale_id,
+    'paid_amount', v_paid,
+    'outstanding', v_total - v_paid,
+    'status',      v_status,
+    'method',      v_method
+  );
+END;
+$function$

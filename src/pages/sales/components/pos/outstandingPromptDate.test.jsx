@@ -22,12 +22,25 @@ afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi
 
 const buttons = (n, out = []) => { if (n.nodeName === 'BUTTON') out.push(n); for (const c of n.childNodes || []) buttons(c, out); return out; };
 const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
-const openAt = async (iso) => {
+const openAt = async (iso, onClose = () => {}) => {
   vi.setSystemTime(new Date(iso));
-  await act(async () => { root.render(<OutstandingPromptModal clientId="c1" clientName="Kaveri Caterers" outstanding={500} excess={0} paymentMethod="CASH" currency="₹" onRecordPayment={record} onClose={() => {}} />); });
+  await act(async () => { root.render(<OutstandingPromptModal clientId="c1" clientName="Kaveri Caterers" outstanding={500} excess={0} paymentMethod="CASH" currency="₹" onRecordPayment={record} onClose={onClose} />); });
 };
 const collect = () => act(async () => { await props(buttons(dom.document.body).find((b) => b.textContent.trim().startsWith('Collect ₹'))).onClick({ preventDefault() {}, stopPropagation() {} }); });
 const datedOn = () => record.mock.calls.at(-1)[2];
+
+describe('POS older dues: closed a moment after it is recorded', () => {
+  it.each([[false, 1], [true, 0]])('taken off the screen before that: %s', async (gone, times) => {
+    const onClose = vi.fn();
+    record.mockResolvedValue({ success: true });
+    await openAt('2026-12-10T12:00:00+05:30', onClose);
+    await collect();
+    expect(onClose).not.toHaveBeenCalled();
+    if (gone) await act(async () => root.render(null));
+    await act(async () => { vi.advanceTimersByTime(750); });
+    expect(onClose).toHaveBeenCalledTimes(times);
+  });
+});
 
 describe('POS older dues: the day on the payment', () => {
   it('the tests run on the shop clock', () => { expect(process.env.TZ).toBe('Asia/Kolkata'); });

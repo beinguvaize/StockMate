@@ -7,7 +7,7 @@ import { useLinkedRange } from '../../lib/linkedRange';
 import { DollarSign, Tag, Info, Calendar, Activity, Truck } from 'lucide-react';
 
 const ExpensesReport = () => {
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   // An Ask answer links here with ?from&to: open on those dates and say so.
   const linked = useLinkedRange();

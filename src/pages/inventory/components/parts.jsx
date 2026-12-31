@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Check, Minus, ChevronDown } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { initials, avatarTone } from '../../../lib/inventoryView';
@@ -23,12 +23,14 @@ const SIZES = {
   lg: 'h-[72px] w-[72px] rounded-[14px] text-[18px]',
 };
 
-/** The product's photo when it has one, otherwise its initials on a tint keyed by category. */
+/** The product's photo when it has one and it loads, otherwise its initials on a tint keyed by category. */
 export function ProductAvatar({ product, name, size = 'sm', className }) {
   const label = name ?? product?.name ?? '';
   const img = product?.image;
-  if (img) {
-    return <img src={img} alt="" aria-hidden="true" className={cn('shrink-0 object-cover', SIZES[size], className)} />;
+  // The photo that did not load (offline, deleted file): initials instead of a broken picture.
+  const [failed, setFailed] = useState(null);
+  if (img && failed !== img) {
+    return <img src={img} alt="" aria-hidden="true" onError={() => setFailed(img)} className={cn('shrink-0 object-cover', SIZES[size], className)} />;
   }
   return (
     <span aria-hidden="true"

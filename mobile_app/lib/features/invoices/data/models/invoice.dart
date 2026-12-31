@@ -13,12 +13,15 @@ class Invoice {
   final double paidAmount;    // amount already paid (partial or full)
   /// Bill-level discount in money, when the source sale carried one.
   final double discount;
-  /// The source sale was made by the GST-after-the-order-discount rule.
-  final bool gstAfterDiscount;
+  /// The source sale was made by the GST-after-the-order-discount rule. Null
+  /// when not known.
+  final bool? gstAfterDiscount;
   /// Actual tender, when recorded. Null on historical sales and on
   /// anything rung from a phone older than v1.5.73.
   final double? amountReceived;
   final String paymentStatus; // 'PAID' | 'PARTIAL' | 'UNPAID'
+  /// invoices.status: 'CANCELLED' once its bill is voided.
+  final String? status;
   final double? taxableAmount;
   final double? cgstAmount;
   final double? sgstAmount;
@@ -60,9 +63,10 @@ class Invoice {
     this.grandTotal = 0,
     this.paidAmount = 0,
     this.discount = 0,
-    this.gstAfterDiscount = false,
+    this.gstAfterDiscount,
     this.amountReceived,
     this.paymentStatus = 'UNPAID',
+    this.status,
     this.taxableAmount,
     this.cgstAmount,
     this.sgstAmount,
@@ -162,6 +166,7 @@ class Invoice {
       paidAmount:    toNum(j['paid_amount']),
       amountReceived: j['amount_received'] != null ? toNum(j['amount_received']) : null,
       paymentStatus: (j['payment_status'] as String? ?? 'UNPAID').toUpperCase(),
+      status:        j['status'] as String?,
       taxableAmount: j['taxable_amount'] != null ? toNum(j['taxable_amount']) : null,
       cgstAmount:    j['cgst_amount']    != null ? toNum(j['cgst_amount'])    : null,
       sgstAmount:    j['sgst_amount']    != null ? toNum(j['sgst_amount'])    : null,

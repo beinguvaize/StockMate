@@ -66,6 +66,7 @@ DECLARE
   d date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
   k text; ok text[] := '{}'; q record; p text; v text; a text; b text; sq text; pid text; i int := 0; n int; s0 text;
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   PERFORM set_config('lock_timeout', '10s', true);
   k := 'PR' || tag || '-';
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'rules ' || tag, 'pr-' || tag), (t2, 'rules other ' || tag, 'pr2-' || tag);

@@ -40,6 +40,8 @@ export function RowMenu({ label, children, width = 236, trigger }) {
       window.removeEventListener('resize', close);
     };
   }, [pos, close]);
+  // Chosen: the focus goes to the menu's button first, so a dialog the choice opens gives it back there.
+  const choose = useCallback(() => { btnRef.current?.focus?.({ preventScroll: true }); setPos(null); }, []);
   const toggle = () => {
     if (pos) { close(); return; }
     const r = btnRef.current.getBoundingClientRect();
@@ -48,6 +50,8 @@ export function RowMenu({ label, children, width = 236, trigger }) {
   };
   return (
     <>
+      {/* The ref is handed on, not read: toggle reads it on a click. */}
+      {/* eslint-disable-next-line react-hooks/refs */}
       {trigger ? trigger({ ref: btnRef, onClick: toggle, open: !!pos }) : (
         <button ref={btnRef} type="button" onClick={toggle} aria-label={label} title="More" aria-haspopup="menu" aria-expanded={!!pos}
           className="m-press inline-grid place-items-center w-8 h-7 rounded-xl text-mute hover:bg-well hover:text-ink font-tight text-[15px] font-bold tracking-[2px]">
@@ -57,7 +61,9 @@ export function RowMenu({ label, children, width = 236, trigger }) {
       {pos && createPortal(
         <div ref={menuRef} role="menu" aria-label={label} style={{ position: 'fixed', width, ...pos }}
           className="m-dialog z-[170] rounded-xl bg-surface p-1.5 text-left shadow-[0_0_0_1px_rgba(17,20,24,0.06),0_18px_40px_-14px_rgba(17,20,24,0.35)]">
-          {children(close)}
+          {/* The ref is read on a click, not here. */}
+          {/* eslint-disable-next-line react-hooks/refs */}
+          {children(choose)}
         </div>,
         document.body,
       )}

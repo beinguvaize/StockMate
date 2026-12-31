@@ -4,24 +4,35 @@
  * Built for a dual-monitor POS: the cashier opens this in a popup and
  * drags it to the customer-facing screen. The customer scans and pays.
  *
- * Stateless + auth-free: everything it needs comes from the query
- * string, so it renders instantly and never touches Supabase.
- *   ?pa=<upi-vpa>&pn=<merchant>&am=<amount>&tn=<note>&cur=<symbol>
+ * No sign-in and no Supabase: everything it shows is sent to it by the till
+ * window that opened it (pages/sales/lib/payQrWindow). The address carries no
+ * amount, and nothing is drawn until the till answers.
  *
  * The cashier still confirms receipt on the main screen (the QR here
  * is display-only — it cannot mark a sale paid).
  */
-import React from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
 const PayQrScreen = () => {
-  const [p] = useSearchParams();
-  const pa  = p.get('pa') || '';
-  const pn  = p.get('pn') || 'Merchant';
-  const am  = p.get('am') || '0';
-  const tn  = p.get('tn') || '';
-  const cur = p.get('cur') || '₹';
+  // Only what the till has sent: an address can be old, so it says nothing.
+  const [told, setTold] = useState(null);
+  useEffect(() => {
+    const till = window.opener;
+    if (!till) return undefined;
+    const hear = (e) => {
+      if (e.origin !== window.location.origin || e.data?.type !== 'payqr') return;
+      // A till that is reloading or closing has no source left (Chrome): it may
+      // only take the amount away.
+      if (e.source !== till && !(e.source === null && Number(e.data.am) === 0)) return;
+      setTold((was) => ({ ...was, ...e.data }));
+    };
+    window.addEventListener('message', hear);
+    till.postMessage({ type: 'payqr-ready' }, window.location.origin);
+    return () => window.removeEventListener('message', hear);
+  }, []);
+
+  const { pa = '', pn = 'Merchant', am = '0', tn = '', cur = '₹' } = told || {};
 
   const amount = Number(am) || 0;
   const upiUri =
@@ -29,6 +40,17 @@ const PayQrScreen = () => {
     `&pn=${encodeURIComponent(pn)}` +
     `&am=${amount.toFixed(2)}&cu=INR` +
     (tn ? `&tn=${encodeURIComponent(tn)}` : '');
+
+  if (!told) return <div style={{ minHeight: '100vh', background: '#fff' }} />;
+
+  if (!(amount > 0)) {
+    return (
+      <div style={{ display: 'flex', minHeight: '100vh', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, background: '#fff', fontFamily: 'system-ui' }}>
+        <div style={{ fontSize: 28, fontWeight: 800, color: '#111827' }}>{pn}</div>
+        <div style={{ fontSize: 16, color: '#6b7280' }}>Nothing to pay right now</div>
+      </div>
+    );
+  }
 
   if (!pa) {
     return (

@@ -7,7 +7,9 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
   // src/lib/rustcore/pkg is wasm-pack output, checked in as generated (see its README).
-  globalIgnores(['dist', 'src/lib/rustcore/pkg']),
+  // mobile_app/build is left by `flutter test`/`flutter build`: it holds other
+  // packages' scripts, which CI's clean checkout never sees.
+  globalIgnores(['dist', 'src/lib/rustcore/pkg', 'mobile_app/build']),
   {
     files: ['**/*.{js,jsx}'],
     plugins: { react },
