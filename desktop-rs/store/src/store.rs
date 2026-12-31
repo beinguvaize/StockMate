@@ -27,7 +27,7 @@ use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
 use crate::bill::{Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
-use crate::receipt::{DocKind, DocLine, Receipt, Shop};
+use crate::receipt::{DocKind, DocLine, Receipt, Shop, SlipCustomer};
 use crate::pieces::Pieces;
 use crate::sample;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
@@ -874,6 +874,13 @@ DELETE FROM sync_marks WHERE tbl = 'products';
 -- '' = not a weight, or not written down (a line from before).
 ALTER TABLE held_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
 ALTER TABLE bill_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+"#,
+    ),
+    (
+        14,
+        r#"
+-- What the shop chose for its slip was not kept: the shop's row is read once more.
+DELETE FROM sync_marks WHERE tbl = 'business_profile';
 "#,
     ),
 ];
@@ -2372,9 +2379,32 @@ impl SqlStore {
     pub fn supervisor_for_pin(&self, pin: &str) -> Option<Cashier> {
         self.cashiers.iter().find(|(c, p)| !self.has_shop() && c.role == Role::Owner && p == pin).map(|c| c.0.clone())
     }
-    fn customer_name(&self, id: Option<i64>) -> Option<String> {
+    /// The customer as the slip names them. What they owe is what the server said last; None while something
+    /// that changes it waits here to be sent (a paper with a wrong balance is worse than one with none).
+    fn slip_customer(&self, id: Option<i64>) -> Option<SlipCustomer> {
         let id = id?;
-        self.conn.query_row("SELECT name FROM customers WHERE id = ?1", [id], |r| r.get::<_, String>(0)).optional().ok().flatten()
+        let (name, gstin, owes, from_server) = self
+            .conn
+            .query_row("SELECT name, gstin, owes, from_server FROM customers WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)))
+            .optional()
+            .ok()
+            .flatten()?;
+        let waits = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox o JOIN bills b ON b.id = CASE o.kind WHEN 'sale' THEN o.op_id ELSE o.ref_id END
+              WHERE o.kind IN ('sale', 'void', 'return') AND o.state NOT IN ('sent', 'cancelled') AND b.customer_id = ?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        );
+        Some(SlipCustomer { name, gstin, owes: (from_server && matches!(waits, Ok(false))).then_some(owes) })
+    }
+}
+
+/// What a part of one is called on the slip: 0.25 of a kilo is 250 g. '' = it has no smaller unit.
+fn small_unit(unit: &str) -> &'static str {
+    match Unit::of(unit) {
+        Some(Unit::Kg) => "g",
+        Some(Unit::Litre) => "ml",
+        _ => "",
     }
 }
 
@@ -2389,13 +2419,7 @@ pub(crate) fn method_of(code: &str) -> Method {
 
 impl SqlStore {
     pub(crate) fn shop_details(&self) -> Shop {
-        Shop {
-            name: TillStore::shop_name(self),
-            address: self.setting("shop_address").unwrap_or_default(),
-            phone: self.setting("shop_phone").unwrap_or_default(),
-            upi_id: self.setting("shop_upi_id").unwrap_or_default(),
-            footer: self.setting("receipt_footer").unwrap_or_default(),
-        }
+        crate::slip_shop::shop(TillStore::shop_name(self), |k| self.setting(k))
     }
 
     pub(crate) fn bill_receipt_inner(&self, bill_id: &str) -> Option<Receipt> {
@@ -2412,9 +2436,9 @@ impl SqlStore {
             .flatten()?;
         let (number, at, off, cashier, cust, gross, discount, tax, total, change, status, mode) = h;
         // the stored line amount, as saved (never qty x rate again)
-        let mut st = self.conn.prepare_cached("SELECT name, qty_milli, rate, amount FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no").ok()?;
+        let mut st = self.conn.prepare_cached("SELECT name, qty_milli, rate, amount, tax_bp, unit FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no").ok()?;
         let lines: Vec<DocLine> = st
-            .query_map([bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)? }))
+            .query_map([bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)?, tax_bp: r.get(4)?, small: small_unit(&r.get::<_, String>(5)?) }))
             .ok()?
             .filter_map(Result::ok)
             .collect();
@@ -2424,7 +2448,7 @@ impl SqlStore {
             at: Stamp::from_unix(at, off),
             counter: TillStore::till_name(self),
             cashier: self.cashier_name(cashier),
-            customer: self.customer_name(cust),
+            customer: self.slip_customer(cust),
             mode: TaxMode::parse(&mode),
             lines,
             gross,
@@ -2434,6 +2458,7 @@ impl SqlStore {
             payments: self.payments(bill_id),
             change,
             voided: status == "void",
+            again: false,
             shop: self.shop_details(),
         })
     }
@@ -2455,12 +2480,12 @@ impl SqlStore {
         let mut st = self
             .conn
             .prepare_cached(
-                "SELECT l.name, rl.qty_milli, l.rate, rl.amount FROM return_lines rl JOIN bill_lines l ON l.bill_id = ?2 AND l.line_no = rl.line_no
+                "SELECT l.name, rl.qty_milli, l.rate, rl.amount, l.tax_bp, l.unit FROM return_lines rl JOIN bill_lines l ON l.bill_id = ?2 AND l.line_no = rl.line_no
                  WHERE rl.return_id = ?1 ORDER BY rl.line_no",
             )
             .ok()?;
         let lines: Vec<DocLine> = st
-            .query_map(params![return_id, bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)? }))
+            .query_map(params![return_id, bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)?, tax_bp: r.get(4)?, small: small_unit(&r.get::<_, String>(5)?) }))
             .ok()?
             .filter_map(Result::ok)
             .collect();
@@ -2470,7 +2495,7 @@ impl SqlStore {
             at: Stamp::from_unix(at, off),
             counter: TillStore::till_name(self),
             cashier: self.cashier_name(cashier),
-            customer: self.customer_name(cust),
+            customer: self.slip_customer(cust),
             mode: TaxMode::parse(&mode),
             lines,
             gross: amount,
@@ -2480,6 +2505,7 @@ impl SqlStore {
             payments: vec![],
             change: 0,
             voided: false,
+            again: false,
             shop: self.shop_details(),
         })
     }
@@ -2948,7 +2974,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4", "14 662f78dde429cbe1"],
             "make a new data version instead"
         );
     }

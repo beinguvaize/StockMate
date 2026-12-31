@@ -4,29 +4,25 @@
 //! the return) was saved: the stored line amounts, the stored gross / discount / GST /
 //! total, the stored payments and change. Nothing here works a bill figure out again.
 //!
-//! The layout follows the web's slip printed right after a POS sale (the counter's
-//! Print receipt / Ctrl+P: `src/pages/sales/components/CashBillPrint.jsx` with
-//! `src/pages/sales/lib/slipSnapshot.js`, "classic" design), section by section:
+//! The layout is the shop's one receipt design (the web's `src/components/invoice/POSReceipt.jsx`), block by
+//! block, with the shop's own switches, title, labels and footer (`Shop`):
 //!
-//!   SHOP NAME / address / Tel: phone
-//!   ---------------------------------
-//!   CASH BILL  (or CREDIT BILL when part is owed)
-//!   Bill #number                 date
-//!   Cust: name or Walk-in    Pay: CASH
-//!   ---------------------------------
-//!   ITEM               QTY  RATE   AMT
-//!   ---------------------------------
-//!   name, then qty / rate / amount per line
-//!   ---------------------------------
-//!   Items / Qty, Subtotal, Discount, GST (+) or Incl. GST, TOTAL, Paid, Balance due
-//!   ---------------------------------
-//!   footer text / "This is a cash bill. Not a tax invoice." / UPI: id
+//!   SHOP NAME / address / Ph: / GSTIN:
+//!   title
+//!   #number                      date
+//!   Bill To: / GSTIN: / Pay:
+//!   ITEM               QT  RATE   AMT
+//!   name and GST rate, then quantity / rate / amount per line
+//!   Items / Qty, Subtotal, Discount, CGST, SGST
+//!   TOTAL
+//!   Bill amount, Paid on this bill, Still due on this bill, the customer's account
+//!   *** PAID *** or *** PAYMENT DUE *** or *** VOIDED ***
+//!   Counter, Cashier, how it was paid, the change      <- the till's own block
+//!   footer / UPI / Balance Due / terms
 //!
-//! What the till adds, because its brief asks for it and the web slip has no place for
-//! it (each is listed in the report): the time next to the date (the web's other
-//! receipt, POSReceipt, prints it the same way), a "Counter · Cashier" line, one row
-//! per method for a split payment, and "Cash received / Change returned" (POSReceipt's
-//! wording). A return prints a slip in the same frame (the web prints none).
+//! As on the web there are two of it. The slip right after the sale has "Pay:" and "Items / Qty", and leaves
+//! out the customer's account and the shop's terms; a reprint (`Receipt::again`) is the other way round.
+//! `title` says what each is called. The web's logo, barcode and pay QR are pictures: this has none.
 //!
 //! Words come from the screens' translations (`ui/receipt.slint`, `@tr`); [`Words`]
 //! holds them, with the English source text as the default.
@@ -35,17 +31,68 @@ use crate::bill::{format_qty, TaxMode};
 use crate::clock::Stamp;
 use crate::money::Currency;
 use crate::method::Method;
+use std::collections::BTreeMap;
 
-/// The shop's details as the web's slip prints them (business profile).
+/// The parts of the slip that a shop can switch off, as the web names them (`bill_settings`). Not here:
+/// `show_barcode` (a picture) and `show_customer_phone` (the till keeps its last 4 digits only).
+pub const SWITCHES: [&str; 15] = [
+    "show_business_name",
+    "show_address",
+    "show_phone",
+    "show_gstin",
+    "show_bill_no",
+    "show_date",
+    "show_customer_name",
+    "show_customer_gstin",
+    "show_tax_breakdown",
+    "show_discount",
+    "show_party_balance",
+    "show_payment_status",
+    "show_footer",
+    "show_upi",
+    "show_terms",
+];
+
+/// The shop's details and what it chose for its slip. A shop that chose nothing prints everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shop {
     pub name: String,
     pub address: String,
     pub phone: String,
     pub upi_id: String,
-    /// The web's receipt footer text (print settings `docTexts.rcptFooter`); empty =
-    /// the web's default ("Thank you! Visit again.").
+    pub gstin: String,
+    /// The GST registration as the web keeps it: REGULAR, COMPOSITION, UNREGISTERED, or empty.
+    pub gst_type: String,
+    pub terms: String,
+    /// The shop's own title for a bill; empty: it never set one.
+    pub title: String,
+    /// The shop's own footer; empty: the words of the design.
     pub footer: String,
+    /// The footer typed for the slip after a sale, before the design had its own.
+    pub old_footer: String,
+    /// Those of [`SWITCHES`] that are off.
+    pub off: Vec<String>,
+    /// The shop's own words for billTo, phone, gstin, subtotal, total and upi.
+    pub labels: BTreeMap<String, String>,
+}
+
+impl Shop {
+    fn shows(&self, switch: &str) -> bool {
+        debug_assert!(SWITCHES.contains(&switch), "{switch}");
+        !self.off.iter().any(|o| o == switch)
+    }
+    fn label<'a>(&'a self, key: &str, word: &'a str) -> &'a str {
+        self.labels.get(key).map_or(word, String::as_str)
+    }
+}
+
+/// A named customer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlipCustomer {
+    pub name: String,
+    pub gstin: String,
+    /// All that they owe the shop (below zero: an advance). None: the till cannot say.
+    pub owes: Option<i64>,
 }
 
 /// Thermal paper width.
@@ -96,6 +143,10 @@ pub struct DocLine {
     pub rate: i64,
     /// The stored line amount (a return: the stored refund for this line).
     pub amount: i64,
+    /// GST rate in basis points.
+    pub tax_bp: u32,
+    /// "g" or "ml" for goods sold by the kilo or the litre, else empty.
+    pub small: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +166,7 @@ pub struct Receipt {
     pub counter: String,
     pub cashier: String,
     /// None: walk-in.
-    pub customer: Option<String>,
+    pub customer: Option<SlipCustomer>,
     pub mode: TaxMode,
     pub lines: Vec<DocLine>,
     /// The stored figures (a return: gross = total = the stored refund, no GST stored).
@@ -127,6 +178,8 @@ pub struct Receipt {
     pub payments: Vec<(Method, i64)>,
     pub change: i64,
     pub voided: bool,
+    /// Not the slip handed over with the goods: printed again later, or looked at.
+    pub again: bool,
     pub shop: Shop,
 }
 
@@ -154,8 +207,10 @@ pub struct Words {
     pub bill_no: String,
     pub return_no: String,
     pub against: String,
-    pub cust: String,
-    pub walk_in: String,
+    /// A label of the design; the shop can have its own.
+    pub bill_to: String,
+    pub ph: String,
+    pub gstin: String,
     pub pay: String,
     pub refund_by: String,
     pub cashier: String,
@@ -166,19 +221,27 @@ pub struct Words {
     pub items_qty: String,
     pub subtotal: String,
     pub discount: String,
-    /// "{}" = the tax label (GST): an EXCLUSIVE bill's tax, added.
-    pub tax_added: String,
-    /// "Incl. {}": an INCLUSIVE bill's tax, shown for information.
+    /// "Incl. {}": tax that is in the prices, shown and not added.
     pub tax_incl: String,
+    pub round_off: String,
     pub total: String,
     pub refund_total: String,
+    pub bill_amount: String,
+    pub paid_on_bill: String,
+    pub still_due: String,
+    pub older_due: String,
+    pub owe_now: String,
+    pub advance: String,
+    pub advance_note: String,
+    pub status_paid: String,
+    pub status_due: String,
+    /// "Paid: {}", "{}" = each way and its amount.
     pub paid: String,
-    pub balance_due: String,
     pub cash_received: String,
-    pub change_returned: String,
+    pub change: String,
+    pub balance_due: String,
     pub footer_cash: String,
     pub footer_credit: String,
-    pub tel: String,
     pub upi: String,
     pub thanks: String,
     pub voided: String,
@@ -238,34 +301,43 @@ impl Words {
             cash_bill: s("Cash Bill"),
             credit_bill: s("Credit Bill"),
             return_slip: s("Return"),
-            bill_no: s("Bill #{}"),
+            bill_no: s("#{}"),
             return_no: s("Return #{}"),
             against: s("Against bill #{}"),
-            cust: s("Cust: {}"),
-            walk_in: s("Walk-in"),
+            bill_to: s("Bill To:"),
+            ph: s("Ph:"),
+            gstin: s("GSTIN:"),
             pay: s("Pay: {}"),
             refund_by: s("Refund: {}"),
             cashier: s("Cashier: {}"),
             item: s("Item"),
-            qty: s("Qty"),
+            qty: s("Qt"),
             rate: s("Rate"),
             amt: s("Amt"),
             items_qty: s("Items / Qty"),
             subtotal: s("Subtotal"),
             discount: s("Discount"),
-            tax_added: s("{}"),
             tax_incl: s("Incl. {}"),
+            round_off: s("Round Off"),
             total: s("TOTAL"),
             refund_total: s("REFUND"),
-            paid: s("Paid"),
-            balance_due: s("Balance due"),
-            cash_received: s("Cash received"),
-            change_returned: s("Change returned"),
+            bill_amount: s("Bill amount"),
+            paid_on_bill: s("Paid on this bill"),
+            still_due: s("Still due on this bill"),
+            older_due: s("Older bills still due"),
+            owe_now: s("YOU OWE NOW"),
+            advance: s("ADVANCE WITH US"),
+            advance_note: s("(we will use it on your next bill)"),
+            status_paid: s("*** PAID ***"),
+            status_due: s("*** PAYMENT DUE ***"),
+            paid: s("Paid: {}"),
+            cash_received: s("Cash received {}"),
+            change: s("Change {}"),
+            balance_due: s("Balance Due: {}"),
             footer_cash: s("This is a cash bill. Not a tax invoice."),
             footer_credit: s("Not a tax invoice."),
-            tel: s("Tel: {}"),
-            upi: s("UPI: {}"),
-            thanks: s("Thank you! Visit again."),
+            upi: s("UPI:"),
+            thanks: s("Thank You for Your Business!"),
             voided: s("*** VOIDED ***"),
             test_title: s("Printer test"),
             test_paper: s("Paper: {} mm"),
@@ -357,118 +429,223 @@ fn pair(left: impl Into<String>, right: impl Into<String>) -> Row {
     Row::Pair { left: left.into(), right: right.into(), bold: false, size: Size::Normal }
 }
 
-/// The receipt as rows, in the web slip's order. `tax_label` is "GST" (or "VAT").
-pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row> {
-    let mut out = Vec::new();
-    let money = |m: i64| cur.format(m);
-    // ---- shop
-    if !r.shop.name.trim().is_empty() {
-        out.push(Row::Center { text: r.shop.name.trim().to_uppercase(), bold: true, size: Size::Large });
+fn center(text: impl Into<String>, bold: bool) -> Row {
+    Row::Center { text: text.into(), bold, size: Size::Normal }
+}
+
+fn bold_pair(left: impl Into<String>, right: impl Into<String>) -> Row {
+    Row::Pair { left: left.into(), right: right.into(), bold: true, size: Size::Normal }
+}
+
+/// The shop's own title for its bills, for a reprint. None: the till's own words, "Cash Bill" or "Credit Bill".
+/// The web prints TAX INVOICE for a shop that set none, whatever its GST registration. The till does not:
+/// which words fit which registration (`shop.gst_type`) waits for the owner's tax adviser, and goes here.
+fn own_title(shop: &Shop) -> Option<&str> {
+    Some(shop.title.trim()).filter(|t| !t.is_empty())
+}
+
+/// What the slip is called, and the line that says what it is not.
+fn title<'a>(r: &'a Receipt, w: &'a Words) -> (&'a str, Option<&'a str>) {
+    match r.kind {
+        DocKind::Return { .. } => (&w.return_slip, Some(&w.footer_credit)),
+        DocKind::Sale => match own_title(&r.shop).filter(|_| r.again) {
+            Some(own) => (own, None),
+            None if r.fully_paid() => (&w.cash_bill, Some(&w.footer_cash)),
+            None => (&w.credit_bill, Some(&w.footer_credit)),
+        },
     }
-    if !r.shop.address.trim().is_empty() {
-        for part in r.shop.address.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            out.push(Row::Center { text: part.to_string(), bold: false, size: Size::Normal });
+}
+
+/// Subtotal, discount and tax, so that they add up to the total (the web's `receiptTotals.js`; the till works
+/// GST out after the discount). A row that the shop switched off is in the subtotal.
+fn totals(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row> {
+    let num = |m: i64| cur.format_number(m);
+    let shows = |k: &str| r.shop.shows(k);
+    let tax = if shows("show_tax_breakdown") && r.mode != TaxMode::None { r.tax } else { 0 };
+    // GST that is in the prices is taken out of the subtotal, or with a discount shown beside it
+    let beside = r.mode == TaxMode::Inclusive && r.discount > 0;
+    let added = if beside { 0 } else { tax };
+    let discount = if shows("show_discount") { r.discount } else { 0 };
+    let all = r.gross + if r.mode == TaxMode::Exclusive { r.tax } else { 0 };
+    let subtotal = all - added - (r.discount - discount);
+    let mut out = vec![pair(r.shop.label("subtotal", &w.subtotal), num(subtotal))];
+    if discount > 0 {
+        out.push(pair(w.discount.clone(), format!("- {}", num(discount))));
+    }
+    if tax > 0 {
+        let name = |t: &str| if beside { fill(&w.tax_incl, t) } else { t.to_string() };
+        if tax_label == "GST" {
+            // the odd paisa is on CGST
+            out.push(pair(name("CGST"), num(tax - tax / 2)));
+            out.push(pair(name("SGST"), num(tax / 2)));
+        } else {
+            out.push(pair(name(tax_label), num(tax)));
         }
     }
-    if !r.shop.phone.trim().is_empty() {
-        out.push(Row::Center { text: fill(&w.tel, r.shop.phone.trim()), bold: false, size: Size::Normal });
+    let rest = r.total - (subtotal - discount + added);
+    if rest != 0 {
+        out.push(pair(w.round_off.clone(), num(rest)));
     }
-    out.push(Row::Rule);
-    // ---- title and meta
-    let title = match r.kind {
-        DocKind::Sale if r.fully_paid() => &w.cash_bill,
-        DocKind::Sale => &w.credit_bill,
-        DocKind::Return { .. } => &w.return_slip,
+    out
+}
+
+/// The shop's terms as the design prints them: two lines, and nothing of a payment that is due when nothing is.
+fn terms(raw: &str, owes_nothing: bool) -> String {
+    let two = raw.split('\n').take(2).collect::<Vec<_>>().join("\n");
+    if !owes_nothing {
+        return two;
+    }
+    let due = |s: &str| {
+        let words: Vec<String> = s.to_lowercase().split_whitespace().map(String::from).collect();
+        words.windows(2).any(|p| p[0].ends_with("payment") && p[1].starts_with("due"))
     };
-    out.push(Row::Center { text: title.to_uppercase(), bold: true, size: Size::Normal });
-    if r.voided {
-        out.push(Row::Center { text: w.voided.clone(), bold: true, size: Size::Normal });
+    let kept: Vec<&str> = two.split('.').map(str::trim).filter(|s| !s.is_empty() && !due(s)).collect();
+    if kept.is_empty() { String::new() } else { kept.join(". ") + "." }
+}
+
+/// The receipt as rows. `tax_label` is "GST" (or "VAT").
+pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    let (shop, sale) = (&r.shop, r.kind == DocKind::Sale);
+    let num = |m: i64| cur.format_number(m);
+    let shows = |switch: &str, text: &str| shop.shows(switch) && !text.trim().is_empty();
+    let labelled = |key: &str, word: &str, text: &str| format!("{} {}", shop.label(key, word), text.trim());
+    // ---- shop
+    if shows("show_business_name", &shop.name) {
+        out.push(Row::Center { text: shop.name.trim().to_uppercase(), bold: true, size: Size::Large });
     }
+    if shows("show_address", &shop.address) {
+        out.extend(shop.address.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| center(l, false)));
+    }
+    if shows("show_phone", &shop.phone) {
+        out.push(center(labelled("phone", &w.ph, &shop.phone), false));
+    }
+    if shows("show_gstin", &shop.gstin) {
+        out.push(center(labelled("gstin", &w.gstin, &shop.gstin), false));
+    }
+    if !out.is_empty() {
+        out.push(Row::Rule);
+    }
+    // ---- title and meta
+    let (name, notice) = title(r, w);
+    out.push(center(name.to_uppercase(), true));
+    out.push(Row::Rule);
     let no = match r.kind {
+        DocKind::Sale if !shop.shows("show_bill_no") => String::new(),
         DocKind::Sale => fill(&w.bill_no, &r.number),
         DocKind::Return { .. } => fill(&w.return_no, &r.number),
     };
-    out.push(pair(no, format!("{} \u{b7} {}", date_text(&r.at, w), time_text(&r.at, w))));
-    out.push(pair(r.counter.clone(), fill(&w.cashier, &r.cashier)));
+    let when = if shop.shows("show_date") { format!("{} \u{b7} {}", date_text(&r.at, w), time_text(&r.at, w)) } else { String::new() };
+    if !no.is_empty() || !when.is_empty() {
+        out.push(pair(no, when));
+    }
     if let DocKind::Return { bill_number, .. } = &r.kind {
         out.push(pair(fill(&w.against, bill_number), ""));
     }
-    let cust = fill(&w.cust, r.customer.as_deref().unwrap_or(&w.walk_in));
-    let pay = match &r.kind {
+    if let Some(c) = &r.customer {
+        if shows("show_customer_name", &c.name) {
+            out.push(pair(labelled("billTo", &w.bill_to, &c.name), ""));
+        }
+        if shows("show_customer_gstin", &c.gstin) {
+            out.push(pair(labelled("gstin", &w.gstin, &c.gstin), ""));
+        }
+    }
+    match &r.kind {
         DocKind::Sale => {
-            let mut methods: Vec<Method> = Vec::new();
+            let mut ways: Vec<&str> = Vec::new();
             for (m, _) in &r.payments {
-                if !methods.contains(m) {
-                    methods.push(*m);
+                if !ways.contains(&w.method(*m)) {
+                    ways.push(w.method(*m));
                 }
             }
-            let names: Vec<&str> = methods.iter().map(|m| w.method(*m)).collect();
             // a free bill has no payment
-            if names.is_empty() { String::new() } else { fill(&w.pay, &names.join(" + ")) }
+            if !r.again && !ways.is_empty() {
+                out.push(pair(fill(&w.pay, &ways.join(" + ")), ""));
+            }
         }
-        DocKind::Return { method, .. } => fill(&w.refund_by, w.method(*method)),
-    };
-    out.push(pair(cust, pay));
+        DocKind::Return { method, .. } => out.push(pair(fill(&w.refund_by, w.method(*method)), "")),
+    }
     out.push(Row::Rule);
     // ---- items
     out.push(Row::Head { item: w.item.to_uppercase(), qty: w.qty.to_uppercase(), rate: w.rate.to_uppercase(), amt: w.amt.to_uppercase() });
     out.push(Row::Rule);
-    let mut qty_sum = 0i64;
     for l in &r.lines {
-        qty_sum += l.qty;
-        out.push(Row::Item { name: l.name.clone(), qty: format_qty(l.qty), rate: cur.format_number(l.rate), amount: cur.format_number(l.amount) });
+        let mut name = l.name.clone();
+        if !l.small.is_empty() && l.qty < 1_000 {
+            name += &format!(" \u{b7} {} {}", l.qty, l.small); // thousandths of a kilo are grams
+        }
+        if sale && r.mode != TaxMode::None && l.tax_bp > 0 {
+            name += &format!(" \u{b7} {tax_label} {}%", format_qty(i64::from(l.tax_bp) * 10));
+        }
+        out.push(Row::Item { name, qty: format_qty(l.qty), rate: num(l.rate), amount: num(l.amount) });
     }
     out.push(Row::Rule);
-    // ---- totals (slipRows order: discount first, as GST is worked out after it)
-    out.push(pair(w.items_qty.clone(), format!("{} / {}", r.lines.len(), format_qty(qty_sum))));
-    match r.kind {
-        DocKind::Sale => {
-            out.push(pair(w.subtotal.clone(), money(r.gross)));
-            if r.discount > 0 {
-                out.push(pair(w.discount.clone(), format!("- {}", money(r.discount))));
+    if !r.again || !sale {
+        out.push(pair(w.items_qty.clone(), format!("{} / {}", r.lines.len(), format_qty(r.lines.iter().map(|l| l.qty).sum()))));
+    }
+    // ---- money
+    let due = r.total - r.paid();
+    let account = r.customer.as_ref().and_then(|c| c.owes).filter(|_| r.again);
+    if sale {
+        out.extend(totals(r, w, cur, tax_label));
+    }
+    out.push(Row::Rule);
+    let word = if sale { shop.label("total", &w.total) } else { &w.refund_total };
+    out.push(Row::Pair { left: word.to_string(), right: cur.format(r.total), bold: true, size: Size::Tall });
+    out.push(Row::Rule);
+    if sale && !r.voided {
+        out.push(pair(w.bill_amount.clone(), num(r.total)));
+        out.push(pair(w.paid_on_bill.clone(), num(r.paid())));
+        if due > 0 {
+            out.push(bold_pair(w.still_due.clone(), num(due)));
+        }
+        if let Some(owes) = account.filter(|_| shop.shows("show_party_balance")) {
+            if owes > due {
+                out.push(pair(w.older_due.clone(), num(owes - due)));
             }
-            if r.tax > 0 {
-                match r.mode {
-                    TaxMode::Exclusive => out.push(pair(fill(&w.tax_added, tax_label), format!("+ {}", money(r.tax)))),
-                    TaxMode::Inclusive => out.push(pair(fill(&w.tax_incl, tax_label), money(r.tax))),
-                    TaxMode::None => {}
-                }
-            }
-            out.push(Row::Rule);
-            out.push(Row::Pair { left: w.total.clone(), right: money(r.total), bold: true, size: Size::Tall });
-            let paid = r.paid();
-            if paid < r.total {
-                out.push(pair(w.paid.clone(), money(paid)));
-                out.push(Row::Pair { left: w.balance_due.clone(), right: money(r.total - paid), bold: true, size: Size::Normal });
-            }
-            // the till's additions: one row per method for a split, and the change
-            if r.payments.len() > 1 {
-                for (m, a) in &r.payments {
-                    out.push(pair(w.method(*m).to_string(), money(*a)));
-                }
-            }
-            if r.change > 0 {
-                let cash: i64 = r.payments.iter().filter(|p| p.0 == Method::Cash).map(|p| p.1).sum();
-                out.push(pair(w.cash_received.clone(), money(cash + r.change)));
-                out.push(pair(w.change_returned.clone(), money(r.change)));
+            out.push(bold_pair(if owes < 0 { w.advance.clone() } else { w.owe_now.clone() }, num(owes.abs())));
+            if owes < 0 {
+                out.push(center(w.advance_note.clone(), false));
             }
         }
-        DocKind::Return { .. } => {
-            out.push(Row::Rule);
-            out.push(Row::Pair { left: w.refund_total.clone(), right: money(r.total), bold: true, size: Size::Tall });
-        }
+        out.push(Row::Rule);
+    }
+    // a voided bill says so whatever the shop switched off
+    if sale && (r.voided || shop.shows("show_payment_status")) {
+        let status = if r.voided { &w.voided } else if due <= 0 { &w.status_paid } else { &w.status_due };
+        out.push(center(status.clone(), true));
+        out.push(Row::Rule);
+    }
+    // ---- the till's own
+    out.push(pair(r.counter.clone(), fill(&w.cashier, &r.cashier)));
+    let paid: Vec<String> = r.payments.iter().filter(|p| p.0 != Method::Credit).map(|(m, a)| format!("{} {}", w.method(*m), num(*a))).collect();
+    if paid.len() > 1 || (r.again && !paid.is_empty()) {
+        out.push(pair(fill(&w.paid, &paid.join(" + ")), ""));
+    }
+    if r.change > 0 {
+        let cash: i64 = r.payments.iter().filter(|p| p.0 == Method::Cash).map(|p| p.1).sum();
+        out.push(pair(fill(&w.cash_received, &num(cash + r.change)), fill(&w.change, &num(r.change))));
     }
     // ---- footer
-    out.push(Row::Rule);
-    let thanks = if r.shop.footer.trim().is_empty() { w.thanks.clone() } else { r.shop.footer.trim().to_string() };
-    out.push(Row::Center { text: thanks, bold: true, size: Size::Normal });
-    let legal = match r.kind {
-        DocKind::Sale if r.fully_paid() => &w.footer_cash,
-        _ => &w.footer_credit,
-    };
-    out.push(Row::Center { text: legal.clone(), bold: false, size: Size::Normal });
-    if !r.shop.upi_id.trim().is_empty() && matches!(r.kind, DocKind::Sale) {
-        out.push(Row::Center { text: fill(&w.upi, r.shop.upi_id.trim()), bold: false, size: Size::Normal });
+    let mut foot = Vec::new();
+    if shop.shows("show_footer") {
+        let own = [&shop.footer, if r.again { &shop.footer } else { &shop.old_footer }].into_iter().map(|f| f.trim()).find(|f| !f.is_empty());
+        foot.push(center(own.unwrap_or(&w.thanks), true));
+    }
+    foot.extend(notice.map(|n| center(n, false)));
+    if sale && shows("show_upi", &shop.upi_id) {
+        foot.push(center(labelled("upi", &w.upi, &shop.upi_id), false));
+        if due > 0 && !r.voided {
+            foot.push(center(fill(&w.balance_due, &cur.format(due)), false));
+        }
+    }
+    if sale && r.again && shows("show_terms", &shop.terms) {
+        let owes_nothing = due <= 0 && account.unwrap_or(0) <= 0;
+        foot.extend(terms(&shop.terms, owes_nothing).lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| center(l, false)));
+    }
+    if !foot.is_empty() {
+        out.push(Row::Rule);
+        out.append(&mut foot);
     }
     out
 }
@@ -666,7 +843,7 @@ fn right(s: &str, w: usize) -> String {
     format!("{}{s}", " ".repeat(w.saturating_sub(width(s))))
 }
 
-fn center(s: &str, w: usize) -> String {
+fn centred(s: &str, w: usize) -> String {
     format!("{}{s}", " ".repeat(w.saturating_sub(width(s)) / 2))
 }
 
@@ -697,7 +874,7 @@ pub fn text_lines(rows: &[Row], cols: usize) -> Vec<TLine> {
             Row::Center { text, bold, size } => {
                 let w = if *size == Size::Large { cols / 2 } else { cols };
                 for l in wrap(text, w) {
-                    push(center(&l, w), *bold, *size);
+                    push(centred(&l, w), *bold, *size);
                 }
             }
             Row::Pair { left, right: r, bold, size } => {
@@ -795,7 +972,7 @@ pub fn sample_shop() -> Shop {
         address: "12/345 Market Road, Kozhikode 673001".into(),
         phone: "98470 12345".into(),
         upi_id: "demokirana@okaxis".into(),
-        footer: String::new(),
+        ..Shop::default()
     }
 }
 
@@ -811,7 +988,7 @@ pub mod tests_support {
     }
 
     pub fn line(name: &str, qty: i64, rate: i64, amount: i64) -> DocLine {
-        DocLine { name: name.into(), qty, rate, amount }
+        DocLine { name: name.into(), qty, rate, amount, tax_bp: 500, small: "" }
     }
 
     pub fn sample_of(kind: DocKind, mode: TaxMode) -> Receipt {
@@ -831,6 +1008,7 @@ pub mod tests_support {
             payments: vec![(Method::Cash, 72_000)],
             change: 3_000,
             voided: false,
+            again: false,
             shop: sample_shop(),
         }
     }
@@ -864,7 +1042,8 @@ mod tests {
             r.gross = r.total * 2;
             r.discount = r.total / 3;
             r.payments = vec![(Method::Upi, r.total / 2), (Method::Cash, r.total - r.total / 2)];
-            r.customer = Some("Radha Stores and General Merchants Kozhikode".into());
+            r.customer = Some(SlipCustomer { name: "Radha Stores and General Merchants Kozhikode".into(), gstin: "32ABCDE1234F1Z5".into(), owes: Some(r.total * 3) });
+            r.again = case % 2 == 0;
             for cols in [32, 48] {
                 for t in lines_of(&r, cols) {
                     let w = if t.size == Size::Large { cols / 2 } else { cols };
@@ -885,11 +1064,12 @@ mod tests {
             // TOTAL is the stored total, to the paisa, ending at the last column
             let total = find("TOTAL");
             assert!(total.ends_with("Rs.720.00") && total.chars().count() == cols, "{total:?}");
-            assert!(find("Subtotal").ends_with("Rs.727.63"));
-            assert!(find("Discount").ends_with("- Rs.7.63"));
-            assert!(find("Incl. GST").ends_with("Rs.34.29"));
-            assert!(find("Cash received").ends_with("Rs.750.00"));
-            assert!(find("Change returned").ends_with("Rs.30.00"));
+            assert!(find("Subtotal").ends_with(" 727.63"));
+            assert!(find("Discount").ends_with("- 7.63"));
+            // the odd paisa is on CGST
+            assert!(find("Incl. CGST").ends_with(" 17.15") && find("Incl. SGST").ends_with(" 17.14"));
+            assert!(find("Cash received 750.00").chars().count() <= cols);
+            assert!(lines.iter().any(|l| l.text.ends_with("Change 30.00")), "{lines:?}");
             // the stored line amount (2,263 paise for 0.5 kg), not qty x rate again
             assert!(lines.iter().any(|l| l.text.ends_with("0.5     45.25     22.63") || l.text.ends_with("0.5    45.25     22.63") || (l.text.contains("0.5") && l.text.ends_with("22.63"))), "{lines:?}");
             for l in &lines {
@@ -902,7 +1082,9 @@ mod tests {
     fn every_tax_mode_prints_the_web_rows() {
         let r = sample(DocKind::Sale, TaxMode::Exclusive);
         let t: Vec<String> = lines_of(&r, 48).into_iter().map(|l| l.text).collect();
-        assert!(t.iter().any(|l| l.starts_with("GST") && l.ends_with("+ Rs.34.29")), "{t:?}");
+        assert!(t.iter().any(|l| l.starts_with("CGST") && l.ends_with(" 17.15")), "{t:?}");
+        // these figures are not those of a bill with GST on top: what is over gets a name, never hidden
+        assert!(t.iter().any(|l| l.starts_with("Round Off")), "{t:?}");
         let r = sample(DocKind::Sale, TaxMode::None);
         let t: Vec<String> = lines_of(&r, 48).into_iter().map(|l| l.text).collect();
         assert!(!t.iter().any(|l| l.contains("GST")), "NONE prints no GST row: {t:?}");
@@ -921,24 +1103,26 @@ mod tests {
         for cols in [32, 48] {
             let t: Vec<String> = lines_of(&r, cols).into_iter().map(|l| l.text).collect();
             assert!(t.iter().any(|l| l.starts_with("TOTAL") && l.ends_with("Rs.0.00")), "{t:?}");
-            for none in ["Pay:", "Paid", "Balance due", "Cash received", "Change returned", "Incl. GST"] {
+            for none in ["Pay:", "Paid:", "Still due", "Balance Due", "Cash received", "Change", "CGST"] {
                 assert!(!t.iter().any(|l| l.contains(none)), "{none}: {t:?}");
             }
+            assert!(t.iter().any(|l| l.trim() == "*** PAID ***"), "{t:?}");
         }
     }
 
     #[test]
     fn credit_bill_shows_paid_and_balance() {
         let mut r = sample(DocKind::Sale, TaxMode::Inclusive);
-        r.customer = Some("Ramesh K.".into());
+        r.customer = Some(SlipCustomer { name: "Ramesh K.".into(), ..Default::default() });
         r.payments = vec![(Method::Cash, 20_000), (Method::Credit, 52_000)];
         r.change = 0;
         let t: Vec<String> = lines_of(&r, 32).into_iter().map(|l| l.text).collect();
         assert!(t.iter().any(|l| l.trim() == "CREDIT BILL"));
-        assert!(t.iter().any(|l| l.starts_with("Paid") && l.ends_with("Rs.200.00")));
-        assert!(t.iter().any(|l| l.starts_with("Balance due") && l.ends_with("Rs.520.00")));
+        assert!(t.iter().any(|l| l.starts_with("Paid on this bill") && l.ends_with(" 200.00")));
+        assert!(t.iter().any(|l| l.starts_with("Still due on this bill") && l.ends_with(" 520.00")));
         assert!(t.iter().any(|l| l.trim() == "Not a tax invoice."));
         assert!(t.iter().any(|l| l.contains("Pay: CASH + CREDIT")));
+        assert!(t.iter().any(|l| l.trim() == "Balance Due: Rs.520.00"));
     }
 
     #[test]
