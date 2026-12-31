@@ -21,7 +21,7 @@ beforeEach(async () => {
   dom = installMiniDom();
   globalThis.React = React;
   ({ act } = await import('react'));
-  saved = []; packOn = true;
+  saved = []; answers = []; packOn = true;
 });
 afterEach(async () => { await act(async () => root?.unmount()); root = null; dom.cleanup(); });
 
@@ -34,15 +34,21 @@ const input = (label) => {
 };
 const type = (label, value) => act(async () => { props(input(label)).onChange({ target: { value } }); });
 
+// What the next saves answer, in order; {} once they run out.
+let answers;
 async function open(editingProduct) {
   const { default: AddItemModal } = await import('./AddItemModal');
   const { createRoot } = await import('react-dom/client');
   root = createRoot(dom.container);
-  await act(async () => {
-    root.render(<AddItemModal isOpen onClose={() => {}} onSave={async (row) => { saved.push(row); return {}; }} editingProduct={editingProduct}
+  const onSave = async (row) => { saved.push(row); const a = answers.shift() || {}; if (a.throws) throw a.throws; return a; };
+  const show = async (isOpen) => act(async () => {
+    root.render(<AddItemModal isOpen={isOpen} onClose={() => {}} onSave={onSave} editingProduct={editingProduct}
       tenantId="t1" productCategories={[{ name: 'Parts' }]} existingBarcodes={new Set()} onSeeBarcode={() => {}} />);
   });
+  await show(true);
+  return show;
 }
+const press = () => act(async () => { await props(find((n) => n.nodeName === 'FORM')).onSubmit({ preventDefault() {} }); });
 const save = async () => {
   await act(async () => { await props(find((n) => n.nodeName === 'FORM')).onSubmit({ preventDefault() {} }); });
   expect(saved, dom.document.body.textContent).toHaveLength(1);
@@ -97,6 +103,61 @@ describe('editing an item', () => {
       expect(await save()).not.toHaveProperty('attributes');
       await act(async () => root.unmount());
     }
+  });
+});
+
+describe('after a save was tried in this form', () => {
+  const lost = { throws: new TypeError('Failed to fetch') };
+  const refused = { error: { message: 'duplicate key value', code: '23505' } };
+
+  it('an unconfirmed save, then the old value typed back: the old value is sent', async () => {
+    answers = [lost];
+    await open(item(STORED));
+    await type('Part number', 'MF-999');
+    await press();
+    await type('Part number', STORED.part_no);
+    await press();
+    expect(saved).toHaveLength(2);
+    expect(saved[1].attributes).toEqual(STORED);
+  });
+
+  it('a field that was empty, filled, not confirmed, then emptied again: it is cleared', async () => {
+    answers = [lost];
+    await open(item({}));
+    await type('Part number', 'MF-999');
+    await press();
+    await type('Part number', '');
+    await press();
+    expect(saved[1].attributes).toEqual({});
+  });
+
+  it('a refused save, then a retry: the column goes with what the form holds', async () => {
+    answers = [refused];
+    await open(item(STORED));
+    await type('Name', 'Oil filter, new');
+    await press();
+    expect(saved[0]).not.toHaveProperty('attributes');
+    await press();
+    expect(saved[1].attributes).toEqual(STORED);
+  });
+
+  it('closed and opened again: starts fresh', async () => {
+    answers = [refused];
+    const show = await open(item(STORED));
+    await press();
+    await show(false);
+    await show(true);
+    await press();
+    expect(saved[1]).not.toHaveProperty('attributes');
+  });
+
+  it('pack off: never sent, however often it is tried', async () => {
+    packOn = false;
+    answers = [refused];
+    await open(item(STORED));
+    await press();
+    await press();
+    expect(saved[1]).not.toHaveProperty('attributes');
   });
 });
 

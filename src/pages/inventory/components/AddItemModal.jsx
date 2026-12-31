@@ -116,6 +116,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   const [writeError, setWriteError]   = useState(null);   // what the save itself hit
   const [leaving, setLeaving]         = useState(false);  // "See it" would drop what was typed
   const blankRef = useRef(null);
+  const savedOnceRef = useRef(false);   // a save has gone out from this open form
   const formRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -139,6 +140,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   }, [tenantId]);
 
   useEffect(() => {
+    savedOnceRef.current = false;
     if (editingProduct) {
       setFormData({
         ...editingProduct,
@@ -285,7 +287,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       if (editingProduct) {
         // Turning a pack off stops SAVING its fields and leaves what is
         // already on the item untouched (editedAttributes).
-        const kept = editedAttributes(editingProduct.attributes, formData.attributes, activePacks);
+        const kept = editedAttributes(editingProduct.attributes, formData.attributes, activePacks, savedOnceRef.current);
         if (kept) parsedData.attributes = kept; else delete parsedData.attributes;
       }
 
@@ -298,6 +300,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       // An edit never sends stock or cost: the database owns both (see
       // editFieldsFor). Create keeps its opening figures exactly as before.
       const row = editingProduct ? editFieldsFor(parsedData) : parsedData;
+      savedOnceRef.current = true;
       const result = await withTimeout(onSave(row), 15000);
       if (result?.error) {
         setWriteError(result.error);
