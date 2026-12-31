@@ -83,15 +83,47 @@ bool isLaterCollection(Map<String, dynamic> r) =>
 
 /// A voided bill. void_sale leaves the row (deleted_at empty) with its
 /// statuses VOIDED, so a read that filters only deleted_at still returns it.
+/// voided_at decides too: a late write can put paymentStatus back to PENDING.
 bool isVoidedBill(Map<String, dynamic> s) =>
+    (s['voided_at'] ?? '').toString().isNotEmpty ||
+    (s['status'] ?? '').toString().toUpperCase() == 'VOIDED' ||
     (s['paymentStatus'] ?? '').toString().toUpperCase() == 'VOIDED';
+
+/// The same as a filter for the server.
+const voidedBillFilter = 'voided_at.not.is.null,status.eq.VOIDED,paymentStatus.eq.VOIDED';
+
+/// A bill read from this phone's queue: not sent, or sent and not read back.
+bool isQueuedBill(Map<String, dynamic> s) => const ['pending', 'synced'].contains(s['_sync']);
+
+/// Money taken on queued CREDIT bills of a client, as the client payments
+/// process_sale makes of it (CASH, its id is CP- and the bill's). Not a walk-in's: the
+/// server puts that in no cash book ([walkInCreditCounterMoney]).
+List<Map<String, dynamic>> queuedCreditPayments(List<Map<String, dynamic>> sales) => [
+      for (final s in sales)
+        if (isQueuedBill(s) &&
+            (s['paymentMethod'] ?? '').toString().toUpperCase() == 'CREDIT' &&
+            !const ['', 'WALKIN'].contains((s['shopId'] ?? '').toString().toUpperCase()) &&
+            offlineSaleTakings(s) > 0)
+          {
+            'id': 'CP-${s['id']}',
+            'amount': offlineSaleTakings(s),
+            'payment_method': 'CASH',
+            'notes': s['_sync'] == 'pending' ? 'Not synced yet' : null,
+            'client_id': s['shopId'],
+            'created_at': s['created_at'],
+          },
+    ];
 
 /// When the cash book could not be read (offline): what a non-credit bill
 /// put in the drawer, from the bill alone. The old rule (its whole total),
 /// less whatever receipts put on it, which the receipts' own day counts.
+///
+/// A bill of this phone's own queue ('_sync') carries what was taken for it:
+/// that, up to the total, as process_sale records it (Sale._statusShown).
 double offlineSaleTakings(Map<String, dynamic> s) {
   if (isVoidedBill(s)) return 0;
   final total = _num(s['totalAmount']);
+  if (isQueuedBill(s)) return addUp([_num(s['paidAmount']).clamp(0, total).toDouble()]);
   final receipt = _num(s['receipt_paid']);
   if (receipt <= 0) return total;
   final own = addUp([_num(s['paidAmount']), -receipt]);

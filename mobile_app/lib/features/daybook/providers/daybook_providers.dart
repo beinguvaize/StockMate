@@ -1,13 +1,13 @@
-import 'dart:convert';
-
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
+import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
-import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:uuid/uuid.dart';
 
@@ -42,14 +42,40 @@ bool dayAlreadyClosed(Object e) => e is PostgrestException && e.hint == 'DAY_CLO
 
 /// Refused because the opening or an entry of the day changed after it was read.
 bool dayReadIsOld(Object e) =>
-    e is DayNotChecked ||
     e is PostgrestException && (e.hint == 'OPENING_CHANGED' || e.hint == 'DAY_CHANGED');
 
-/// The day could not be checked against the server when it was read, so a close
-/// was not sent.
-class DayNotChecked implements Exception {
-  const DayNotChecked();
+/// A write that was stopped, in the words the page shows.
+class DayNotSaved implements Exception {
+  const DayNotSaved(this.words);
+  final String words;
+  @override
+  String toString() => words;
 }
+
+const _alreadyClosed = DayNotSaved('This day is already closed. Nothing was changed.');
+
+/// The server refused a close: another device closed the day first.
+const _closedElsewhere =
+    DayNotSaved('This day was already closed on another device. Nothing was changed.');
+
+/// A close got no answer, and asking again got none either.
+const _notConfirmed = DayNotSaved('Could not confirm that the day was closed. '
+    'Check your internet and close it again: it is closed only once.');
+
+/// What a close is made from: the day as the server has it, and the line on
+/// entries it refused.
+typedef DayToClose = ({DayBookLedger ledger, String? refused});
+
+/// The figures a close saves.
+Map<String, double> closingFigures(DayBookLedger ledger) => {
+      'p_opening': ledger.openingBal,
+      'p_closing': ledger.closingBal,
+      'p_total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
+      'p_total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
+    };
+
+/// One request to save_day_book and the id it was sent with.
+typedef _Try = ({Map<String, dynamic> request, String opId});
 
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
@@ -58,25 +84,34 @@ class DaybookMutations extends AsyncNotifier<void> {
 
   /// The last request the server has not confirmed. The same request pressed
   /// again carries the same id, so it is written once; a changed one is new.
-  ({String key, String opId})? _lastTry;
+  _Try? _lastTry;
+
+  /// A close whose answer was lost: it may have been saved.
+  _Try? _lostClose;
 
   Future<void> _save(Map<String, dynamic> request) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) throw StateError('no shop is open');
     final full = {'p_tenant_id': ctx.tenantId, ...request};
-    final key = jsonEncode(full);
     final again = _lastTry;
-    final opId = again != null && again.key == key ? again.opId : const Uuid().v4();
-    _lastTry = (key: key, opId: opId);
+    final now = again != null && mapEquals(again.request, full)
+        ? again
+        : (request: full, opId: const Uuid().v4());
+    _lastTry = now;
+    final date = '${request['p_date']}';
     try {
-      await _repo.saveDay(full, opId: opId);
+      await _repo.saveDay(full, opId: now.opId);
       _lastTry = null;
-    } on PostgrestException catch (e) {
+      if (_lostClose?.opId == now.opId) _lostClose = null;
+    } catch (e) {
       // Closed or changed on another device: the page must show it.
-      if (dayAlreadyClosed(e) || dayReadIsOld(e)) _readAgain('${request['p_date']}');
+      if (dayAlreadyClosed(e) || dayReadIsOld(e)) _readAgain(date);
+      if (request['p_action'] == 'CLOSE' && classifyError(e).outcome == ErrorOutcome.mayHaveSaved) {
+        _lostClose = now;
+      }
       rethrow;
     }
-    _readAgain('${request['p_date']}');
+    _readAgain(date);
   }
 
   /// The list, and the day with its rows and its stamp.
@@ -97,23 +132,71 @@ class DaybookMutations extends AsyncNotifier<void> {
         'p_closing': closingBal, 'p_physical': physical,
       });
 
-  /// [physicalCash] null uses the count saved on the day, unless
-  /// [countCleared] says the person took it out.
+  /// Whether the close whose answer was lost closed [date]. The day is closed
+  /// by it or by another device; the same request sent again tells which, and
+  /// writes nothing when it was saved.
+  Future<bool> _lostCloseWasSaved(String tenantId, String date) async {
+    final lost = _lostClose;
+    if (lost == null || lost.request['p_tenant_id'] != tenantId || lost.request['p_date'] != date) {
+      return false;
+    }
+    try {
+      if (!((await _repo.readDay(tenantId, date))?.isClosed ?? false)) return false;
+      await _repo.saveDay(lost.request, opId: lost.opId);
+    } catch (e) {
+      if (!dayAlreadyClosed(e)) throw _notConfirmed;
+      _lostClose = null;
+      return false;
+    }
+    _lostClose = null;
+    _readAgain(date);
+    return true;
+  }
+
+  /// The day as the server has it now, for a close; null when an earlier try to
+  /// close it turns out to have been saved. What this phone still owes is sent
+  /// first, whatever the send setting. Throws when a money entry could not be
+  /// delivered, or any part of the day could not be read: figures of a saved
+  /// copy never close a day.
+  Future<DayToClose?> readForClose(String date) async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) throw StateError('no tenant');
+    if (await _lostCloseWasSaved(ctx.tenantId, date)) return null;
+    if (await _repo.stillOwed(ctx.tenantId) != null) {
+      await ref.read(syncServiceProvider).sync(force: true);
+      final owed = await _repo.stillOwed(ctx.tenantId);
+      if (owed != null) {
+        throw DayNotSaved('Not on the server yet: $owed. The day was not closed. '
+            'Check your internet and close it again.');
+      }
+    }
+    _readAgain(date);
+    final ledger = await ref.read(dayLedgerProvider(date).future);
+    if (ledger.fromCache || ledger.dayUnknown || ledger.stamp == null) {
+      throw StateError('$date was not read in full');
+    }
+    if (ledger.isLocked) throw _alreadyClosed;
+    return (ledger: ledger, refused: await _repo.refusedEntries(ctx.tenantId, date));
+  }
+
+  /// Closes the day with the figures of [ledger]. The server refuses it when
+  /// the opening, the count or an entry changed since [ledger] was read, and
+  /// posts the counted difference to the cash book. [physicalCash] null uses
+  /// the count saved on the day, unless [countCleared] says the person took it
+  /// out.
   Future<void> closeDay({
     required String date, required DayBookLedger ledger, double? physicalCash,
     bool countCleared = false,
   }) async {
-    if (ledger.stamp == null) {
-      _readAgain(date);
-      throw const DayNotChecked();
-    }
-    await _save({
-        'p_action': 'CLOSE', 'p_date': date, 'p_opening': ledger.openingBal,
-        'p_closing': ledger.closingBal, 'p_physical': physicalCash,
-        'p_total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
-        'p_total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
-        'p_seen': ledger.stamp, 'p_count_cleared': countCleared,
+    try {
+      await _save({
+        'p_action': 'CLOSE', 'p_date': date, ...closingFigures(ledger),
+        'p_physical': physicalCash, 'p_count_cleared': countCleared, 'p_seen': ledger.stamp,
       });
+    } on PostgrestException catch (e) {
+      if (dayAlreadyClosed(e)) throw _closedElsewhere;
+      rethrow;
+    }
   }
 }
 

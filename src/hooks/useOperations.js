@@ -14,6 +14,7 @@ import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { withStatus } from '../lib/serverReach';
 import { todayISOInAppTZ } from '../lib/utils';
+import { isCancelledInvoice } from '../lib/invoiceList';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
@@ -89,7 +90,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
           supabase.from('invoices')
             // tenant_id is fetched because mine() filters on it. Without it every
             // row compares undefined and the delivery list comes back empty.
-            .select('id, tenant_id, invoice_number, client_name, client_id, grand_total, paid_amount, payment_status, items, delivery_status, delivery_required, vehicle_route_id, delivery_address, delivery_zone, delivery_date, delivery_notes, delivery_fee, created_at')
+            .select('id, tenant_id, invoice_number, client_name, client_id, grand_total, paid_amount, payment_status, status, items, delivery_status, delivery_required, vehicle_route_id, delivery_address, delivery_zone, delivery_date, delivery_notes, delivery_fee, created_at')
             .is('deleted_at', null)   // a deleted invoice is not a delivery
             .eq('tenant_id', tenantId)
             .eq('delivery_required', true)
@@ -105,7 +106,8 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       // Same predicate the query carried: a delivery still to be made.
       const invData = mine(invRes.data)
         .filter(i => i.delivery_required === true &&
-                     ['PENDING', 'IN_TRANSIT'].includes(i.delivery_status))
+                     ['PENDING', 'IN_TRANSIT'].includes(i.delivery_status) &&
+                     !isCancelledInvoice(i))   // its bill was voided: nothing to deliver
         .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
       const stData  = mine(stRes.data)
         .sort((a, b) => (Number(a.sequence) || 0) - (Number(b.sequence) || 0));
@@ -352,18 +354,28 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, reasons,
     });
 
+  // Said without the server's own words: they can read as "may have moved"
+  // (transferOutcome), and here nothing was sent.
+  const placeNotRead = (whose, err) => {
+    console.error(`[van stock] the ${whose} stock place could not be read`, err);
+    return { success: false, transferred: 0, errors: [`The ${whose} stock place could not be read, so nothing was moved. Try again.`] };
+  };
+
   // ── Load Van (Warehouse → Vehicle inventory transfer) ─────────────────
   // items: [{ productId, quantity }]
   // Returns { success, transferred, errors }
   const loadVan = async (vehicleId, items) => {
     // 1. Ensure vehicle has an inventory_locations row (create if missing)
-    let { data: locRows } = await supabase
+    const readVanPlace = () => supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
       .eq('reference_id', vehicleId);
+    const { data: locRows, error: locReadErr } = await readVanPlace();
 
+    // Not read is not "has none": a second place would split the van's stock in two.
+    if (locReadErr) return placeNotRead("van's", locReadErr);
     let vehicleLocId = locRows?.[0]?.id;
 
     if (!vehicleLocId) {
@@ -372,19 +384,28 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
         .insert({ type: 'VEHICLE', reference_id: vehicleId, name: `Van – ${vehicleId}`, tenant_id: tenantId })
         .select('id')
         .single());
-      if (locErr) return { success: false, transferred: 0, errors: [locErr.message] };
-      vehicleLocId = newLoc.id;
+      if (locErr?.hint === 'VAN_PLACE_EXISTS') {   // made elsewhere since the read above (20270281): use that one
+        const { data: madeRows, error: madeErr } = await readVanPlace();
+        if (madeErr || !madeRows?.[0]) return placeNotRead("van's", madeErr);
+        vehicleLocId = madeRows[0].id;
+      } else if (locErr) {
+        return { success: false, transferred: 0, errors: [locErr.message] };
+      } else {
+        vehicleLocId = newLoc.id;
+      }
     }
 
     // 2. Find warehouse location (MAIN-WH or first WAREHOUSE type)
-    let { data: whRows } = await supabase
+    let { data: whRows, error: whReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'WAREHOUSE')
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
 
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
@@ -406,23 +427,26 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   // Reverse of loadVan. items: [{ productId, quantity }]
   const unloadVan = async (vehicleId, items) => {
     // 1. Vehicle location
-    const { data: locRows } = await supabase
+    const { data: locRows, error: locReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
       .eq('reference_id', vehicleId);
+    if (locReadErr) return placeNotRead("van's", locReadErr);
     const vehicleLocId = locRows?.[0]?.id;
     if (!vehicleLocId) return { success: false, transferred: 0, errors: ['Vehicle has no stock location'] };
 
     // 2. Warehouse location
-    const { data: whRows } = await supabase
+    const { data: whRows, error: whReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'WAREHOUSE')
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 

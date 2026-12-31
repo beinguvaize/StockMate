@@ -13,8 +13,9 @@ class Invoice {
   final double paidAmount;    // amount already paid (partial or full)
   /// Bill-level discount in money, when the source sale carried one.
   final double discount;
-  /// The source sale was made by the GST-after-the-order-discount rule.
-  final bool gstAfterDiscount;
+  /// The source sale was made by the GST-after-the-order-discount rule. Null
+  /// when not known.
+  final bool? gstAfterDiscount;
   /// Actual tender, when recorded. Null on historical sales and on
   /// anything rung from a phone older than v1.5.73.
   final double? amountReceived;
@@ -62,7 +63,7 @@ class Invoice {
     this.grandTotal = 0,
     this.paidAmount = 0,
     this.discount = 0,
-    this.gstAfterDiscount = false,
+    this.gstAfterDiscount,
     this.amountReceived,
     this.paymentStatus = 'UNPAID',
     this.status,
@@ -89,8 +90,12 @@ class Invoice {
     this.fulfillmentStatus,
   });
 
-  /// Amount still owed — matches web's outstandingOf(inv)
-  double get outstanding => (grandTotal - paidAmount).clamp(0, double.infinity);
+  /// Its bill was voided: nothing is owed on it and no payment is taken.
+  bool get isVoided => [status, paymentStatus].any((s) =>
+      const ['CANCELLED', 'VOID', 'VOIDED'].contains((s ?? '').toUpperCase()));
+
+  /// Amount still owed — matches web's outstandingOf(inv). Nothing on a voided bill.
+  double get outstanding => isVoided ? 0 : (grandTotal - paidAmount).clamp(0, double.infinity);
 
   /// True when this view-adapter represents a POS sale, not a real GST invoice.
   bool get isSaleSource => id.startsWith('SAL-');
@@ -138,7 +143,7 @@ class Invoice {
       discount:      s.discount ?? 0.0,
       gstAfterDiscount: s.gstAfterDiscount,
       amountReceived: s.amountReceived,
-      paymentStatus: s.paymentStatus?.toUpperCase() ?? 'UNPAID',
+      paymentStatus: s.isVoided ? 'VOIDED' : s.paymentStatus?.toUpperCase() ?? 'UNPAID',
       taxableAmount: taxable,
       igstAmount:    taxAmt > 0 ? taxAmt : null,
       paymentMethod: s.paymentMethod,

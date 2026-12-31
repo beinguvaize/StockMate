@@ -8,28 +8,36 @@
  * invoices are overdue). No money is written from here.
  */
 import { parseLocalDate } from './utils';
+import { isWaitingInvoice } from './waitingInvoice';
+import { asText } from './csvText';
 
 export const isPaidStatus = (s) => s === 'PAID';
 
+/** Its bill was voided (the server cancels the invoice with it): nothing is owed on it. */
+export const isCancelledInvoice = (inv) => [inv?.status, inv?.payment_status]
+  .some((s) => ['CANCELLED', 'VOID', 'VOIDED'].includes(String(s || '').toUpperCase()));
+
 /** This bill's balance: total less what was paid on it, never below zero. */
-export const invoiceOutstanding = (inv) => (inv?.invoice_only ? 0
+export const invoiceOutstanding = (inv) => (inv?.invoice_only || isCancelledInvoice(inv) ? 0
   : Math.max(0, (Number(inv?.grand_total) || 0) - (Number(inv?.paid_amount) || 0)));
 
 /**
- * PAID / PARTIAL / OVERDUE / UNPAID, exactly as the page decided it before:
- * paid wins, then part paid, then a due date that has passed, else pending.
+ * CANCELLED / PAID / PARTIAL / OVERDUE / UNPAID: cancelled wins, also over
+ * paid (the void took the money back), then paid, then part paid, then a due
+ * date that has passed, else pending. The phone's invoiceStatusOf is the same.
  * An "Invoice only" row (lib/invoiceOnly) keeps no payment: INVOICE_ONLY.
  */
 export function resolveInvoiceStatus(inv, now = new Date()) {
   if (inv?.invoice_only) return 'INVOICE_ONLY';
+  if (isCancelledInvoice(inv)) return 'CANCELLED';
   if (isPaidStatus(inv?.payment_status)) return 'PAID';
   if (inv?.payment_status === 'PARTIAL') return 'PARTIAL';
   if (inv?.due_date && parseLocalDate(inv.due_date) < now) return 'OVERDUE';
   return 'UNPAID';
 }
 
-export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue', INVOICE_ONLY: 'No payment kept' };
-export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad', INVOICE_ONLY: 'neutral' };
+export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue', INVOICE_ONLY: 'No payment kept', CANCELLED: 'Cancelled' };
+export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad', INVOICE_ONLY: 'neutral', CANCELLED: 'neutral' };
 
 export const DELIVERY_LABEL = { DELIVERED: 'Delivered', IN_TRANSIT: 'In transit' };
 export const deliveryPill = (inv) => {
@@ -63,29 +71,35 @@ export function inInvoiceDateRange(inv, dateFilter, customRange = {}, today) {
  * The figures at the top, plus the counts the filter pills show. "Invoice
  * only" rows are left out of every money figure (they keep no payment) and
  * counted on their own: onlyAmt / onlyCt. `allCt` is every row in the window.
+ * A cancelled one is in none of the figures; only `allCt`, the rows of the
+ * list, has it.
  */
 export function summarizeInvoices(invoices = [], inRange = () => true, now = new Date()) {
   let revenue = 0, paidAmt = 0, paidCt = 0, unpaidCt = 0, unpaidAmt = 0, overdue = 0, overdueCt = 0;
-  let onlyAmt = 0, onlyCt = 0;
+  let onlyAmt = 0, onlyCt = 0, cancelledCt = 0;
   for (const inv of invoices) {
     if (!inRange(inv)) continue;
     const gt = Number(inv.grand_total) || 0;
     if (inv.invoice_only) { onlyAmt += gt; onlyCt++; continue; }
-    revenue += gt;
     const st = resolveInvoiceStatus(inv, now);
+    if (st === 'CANCELLED') { cancelledCt++; continue; }
+    revenue += gt;
     if (st === 'PAID') { paidAmt += gt; paidCt++; continue; }
     unpaidCt++;
     unpaidAmt += invoiceOutstanding(inv);
     if (st === 'OVERDUE') { overdue += invoiceOutstanding(inv); overdueCt++; }
   }
   const count = paidCt + unpaidCt;
-  return { revenue, paidAmt, paidCt, unpaidCt, unpaidAmt, overdue, overdueCt, count, onlyAmt, onlyCt, allCt: count + onlyCt };
+  return { revenue, paidAmt, paidCt, unpaidCt, unpaidAmt, overdue, overdueCt, count, onlyAmt, onlyCt, allCt: count + cancelledCt + onlyCt };
 }
 
 /**
  * The rows the table shows: in the window, of the chosen status, matching the
  * search on invoice number or client name. Newest invoice date first, then
- * invoice number descending, so same-day rows keep one order everywhere.
+ * invoice number descending (10000 above 9999), so same-day rows keep one
+ * order everywhere. The phone sorts the same way: data/invoice_order.dart.
+ * One that waits to be sent has no number yet: it stands at the top of its day,
+ * the last made first. Two that have come from the server are never compared so.
  */
 export function filterInvoices(invoices = [], { inRange = () => true, status = 'ALL', query = '', clientName = (i) => i.client_name || '', now = new Date() } = {}) {
   const q = String(query || '').trim().toLowerCase();
@@ -101,7 +115,11 @@ export function filterInvoices(invoices = [], { inRange = () => true, status = '
       const ad = a.invoice_date || '';
       const bd = b.invoice_date || '';
       if (ad !== bd) return bd.localeCompare(ad);
-      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''));
+      const aw = isWaitingInvoice(a);
+      const bw = isWaitingInvoice(b);
+      if (aw !== bw) return aw ? -1 : 1;
+      if (aw) return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+      return String(b.invoice_number || '').localeCompare(String(a.invoice_number || ''), undefined, { numeric: true });
     });
 }
 
@@ -125,8 +143,8 @@ export function pageOf(rows = [], page = 0, size = 50) {
 export const invoiceCsvRows = (rows = [], clientName = (i) => i.client_name || '', now = new Date()) =>
   rows.map((inv) => ({
     date: inv.invoice_date,
-    invoice: inv.invoice_number,
-    client: clientName(inv) || '',
+    invoice: asText(inv.invoice_number),
+    client: asText(clientName(inv) || ''),
     taxable: inv.taxable_amount ?? '',
     grand_total: inv.grand_total ?? 0,
     paid_amount: inv.paid_amount ?? 0,

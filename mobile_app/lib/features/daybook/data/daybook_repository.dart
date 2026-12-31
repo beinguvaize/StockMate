@@ -5,6 +5,7 @@ import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
+import 'day_close_queue.dart';
 
 /// How many day_book rows the list holds.
 const dayBookListSize = 60;
@@ -24,6 +25,9 @@ class DaybookRepository {
       final data = await _client.from('day_book')
           .select()
           .eq('tenant_id', tenantId)
+          // The web keeps one more row per store; the phone's day is the
+          // all-stores one, which is also the row it writes.
+          .eq('location_id', allStoresLocationId)
           .isFilter('deleted_at', null)
           .order('date', ascending: false)
           .limit(dayBookListSize);
@@ -32,7 +36,10 @@ class DaybookRepository {
       if (_db == null) rethrow;
       debugPrint('[daybook] list online failed, using Drift cache: $e');
       final rows = await cachedDayBook(_db, tenantId);
-      return rows.map(DayBookRecord.fromMap).toList();
+      return rows
+          .where((r) => (r['location_id'] ?? allStoresLocationId) == allStoresLocationId)
+          .map(DayBookRecord.fromMap)
+          .toList();
     }
   }
 
@@ -52,6 +59,13 @@ class DaybookRepository {
     }
   }
 
+  /// Money entries of this phone not delivered yet, in words; null for none.
+  Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
+
+  /// The line on entries of [date] the server refused; null for none.
+  Future<String?> refusedEntries(String tenantId, String date) async =>
+      _db == null ? null : refusedLine(_db, tenantId, date);
+
   /// The server's row for [date]; null when the day has none. Throws when it
   /// cannot be read.
   Future<DayBookRecord?> readDay(String tenantId, String date) async {
@@ -65,6 +79,7 @@ class DaybookRepository {
   Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
     final rows = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
+        .eq('location_id', allStoresLocationId)
         .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
@@ -102,7 +117,11 @@ class DaybookRepository {
         debugPrint('[daybook] the day before $date could not be read: $e');
       }
     }
-    final prevClosing = prev?.closingBalance;
+    // A close posts the counted difference to the cash book, so the next day
+    // starts from what was counted: from the closing it would be posted again.
+    final count = prev != null && prev.isClosed ? prev.physicalCash : null;
+    final prevClosing = count ?? prev?.closingBalance;
+    final prevCounted = count != null && count != prev?.closingBalance;
 
     // Fetch all transactions for this date in parallel.
     List<Map<String, dynamic>> sales, expenses, collections, purchases;
@@ -119,7 +138,7 @@ class DaybookRepository {
     var servedFromCache = rowUnread;
     try {
       final results = await Future.wait([
-        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
+        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, status, voided_at, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('expenses').select('id, amount, category, note, payment_method, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
@@ -195,7 +214,7 @@ class DaybookRepository {
                 rpcName: 'settle_client_payment', includeSynced: servedFromCache))
             .where((o) => o.state != UnsyncedState.refused && o.date == date);
         final haveIds = {for (final c in collections) c['id']};
-        final extra = <Map<String, dynamic>>[];
+        final extra = queuedCreditPayments(sales).where((p) => !haveIds.contains(p['id'])).toList();
         for (final op in payOps) {
           if (haveIds.contains(op.opId)) continue;
           extra.add({
@@ -228,6 +247,7 @@ class DaybookRepository {
       rec: rec,
       hasOpening: hasOpening,
       prevClosing: prevClosing,
+      prevCounted: prevCounted,
       sales: sales,
       expenses: expenses,
       collections: collections,
@@ -253,7 +273,7 @@ class DaybookRepository {
             .from('sales')
             .select('id')
             .eq('tenant_id', tenantId)
-            .eq('paymentStatus', 'VOIDED')
+            .or(voidedBillFilter)
             .inFilter('id', ids.sublist(i, i + perRead > ids.length ? ids.length : i + perRead));
         found.addAll((data as List).map((s) => '${(s as Map)['id']}'));
       }
@@ -285,6 +305,7 @@ DayBookLedger computeDayBookLedger({
   required DayBookRecord? rec,
   required bool hasOpening,
   required double? prevClosing,
+  bool prevCounted = false,
   required List<Map<String, dynamic>> sales,
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
@@ -649,7 +670,7 @@ DayBookLedger computeDayBookLedger({
     hasOpening: hasOpening,
     savedPhysicalCash: rec?.physicalCash,
     savedVariance: rec?.variance,
-    prevClosing: prevClosing,
+    prevClosing: prevClosing, prevCounted: prevCounted,
     entries: entries,
   );
 }

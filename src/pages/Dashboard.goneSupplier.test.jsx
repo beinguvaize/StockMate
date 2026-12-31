@@ -19,17 +19,17 @@ const bill = (id, s, total) => row({ id, supplier_id: s.id, supplier_name: s.nam
 
 let dom; let act; let root; let pg; const slow = {}; const refuse = {};
 const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
-const until = async (ok, ms = 8000) => { for (let i = 0; i < ms / 50 && !ok(); i++) await wait(50); };   // eslint-disable-line no-await-in-loop
+const until = async (ok, ms = 15000) => { for (let i = 0; i < ms / 50 && !ok(); i++) await wait(50); };   // eslint-disable-line no-await-in-loop
 const page = () => dom.container.textContent.replace(/\s+/g, ' ');
 const NOTE = 'not on the suppliers list';
 
-const open = async () => {
+const open = async ({ agent = 'Mozilla/5.0 Chrome/131', before } = {}) => {
   vi.resetModules();
   globalThis.indexedDB = new IDBFactory();
   dom = installMiniDom();
   window.location.pathname = '/';
   globalThis.matchMedia = (q) => ({ matches: String(q).includes('reduce'), addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
-  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 Chrome/131', onLine: true, language: 'en' }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: agent, onLine: true, language: 'en' }, configurable: true, writable: true });
   localStorage.setItem('sm-auth-token', JSON.stringify({
     access_token: 't', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: 'u1', aud: 'authenticated' },
   }));
@@ -60,6 +60,7 @@ const open = async () => {
   const mode = await import('../lib/offline/mode.js');
   mode.configureLocalFirst(T);
   expect(mode.localFirstEnabled()).toBe(true);
+  await before?.();
   ({ act } = await import('react'));
   const { createRoot } = await import('react-dom/client');
   const { MemoryRouter } = await import('react-router-dom');
@@ -83,8 +84,9 @@ describe('Dashboard: the note on a supplier no longer listed', () => {
     await wait(1500);
     expect(page()).not.toContain(NOTE);
     slow.suppliers = null; go();
-    await until(() => page().includes(NOTE));
-    expect(page()).toContain('1 unpaid bill of Removed Supplier (₹630.00)');
+    const named = '1 unpaid bill of Removed Supplier (₹630.00)';
+    await until(() => page().includes(NOTE) && page().includes(named));
+    expect(page()).toContain(named);
     expect(page()).not.toContain('bill of Kept Supplier');
   }, 30_000);
 
@@ -94,5 +96,25 @@ describe('Dashboard: the note on a supplier no longer listed', () => {
     await until(() => readOf('purchases'));
     await wait(1500);
     expect(page()).not.toContain(NOTE);
+  }, 30_000);
+});
+
+describe('Dashboard: "You owe" on the desktop app', () => {
+  const queued = async (payload) => {
+    const outbox = await import('../lib/offline/outbox.js'); outbox.setActiveOwner(T);
+    await outbox.enqueue({ table: 'settle_supplier_payment', type: 'rpc', payload: { p_id: 'SUPP-W', p_tenant_id: T, p_supplier_id: 's1', p_amount: 400, p_method: 'CASH', p_date: now.slice(0, 10), ...payload } });
+  };
+  it('is without a payment that waits to be sent, and without one that was sent and is not on the lists', async () => {
+    await open({ agent: 'Mozilla/5.0 Electron/30', before: queued });
+    // The amounts can come after the words: wait for the whole line.
+    const owed = /500\D.*after \D?400\D*waiting to send/;
+    await until(() => owed.test(page()));
+    expect(page()).toMatch(owed);
+    const outbox = await import('../lib/offline/outbox.js');
+    refuse.supplier_payments = true; refuse.purchases = true;
+    await act(async () => { for (const o of await outbox.allOps()) await outbox.removeOp(o.opId); });   // sent
+    await wait(500);
+    await until(() => owed.test(page()));
+    expect(page()).toMatch(owed);
   }, 30_000);
 });

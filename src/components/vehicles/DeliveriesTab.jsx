@@ -11,6 +11,7 @@ import {
   dayMon, ymdOf, plural, stockOnBoard,
 } from '../../lib/vehiclesView';
 import { getAppTimezone } from '../../lib/utils';
+import { useStopInvoiceNumbers } from './useStopInvoiceNumbers';
 import { VehicleIcon, Plate, DotPill, Pill, Zp, Empty, Foot, Bar } from './parts';
 
 /** Deliveries tab (vehicles-01 to 04): Pending, Active trips, History. */
@@ -22,6 +23,8 @@ export default function DeliveriesTab({
   const [zone, setZone] = useState('ALL');
   const [openInv, setOpenInv] = useState(null);
   const [openTrip, setOpenTrip] = useState(null);
+
+  const numberOf = useStopInvoiceNumbers(openTrip ? stopsOf(routeStops, openTrip) : [], deliveryInvoices);
 
   const zones = zonePills(pending);
   const zoneOn = zones.some((z) => z.key === zone) ? zone : 'ALL';
@@ -158,7 +161,6 @@ export default function DeliveriesTab({
                   const done = s.status !== 'PENDING';
                   const del = s.status === 'DELIVERED';
                   const no = s.status === 'NO_SALE';
-                  const inv = deliveryInvoices.find((d) => d.id === s.invoice_id);
                   const busy = busyStop === s.id;
                   return (
                     <div key={s.id} className="relative grid grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-3 py-[9px]">
@@ -170,7 +172,7 @@ export default function DeliveriesTab({
                       </span>
                       <div className="min-w-0">
                         <b className="block truncate font-tight text-[13.5px] font-semibold">{s.client_name || 'Client'}</b>
-                        {s.invoice_id && <small className="text-[12px] text-mute tabular-nums">{inv ? invoiceNo(inv) : s.invoice_id}{no ? ' · goes back to Pending' : ''}</small>}
+                        {s.invoice_id && <small className="text-[12px] text-mute tabular-nums">{numberOf[s.invoice_id] || 'Invoice'}{no ? ' · goes back to Pending' : ''}</small>}
                       </div>
                       <div className="flex items-center gap-1.5">
                         {s.cash_collected > 0 && <span className="mr-1 font-tight text-[12.5px] font-semibold text-good-text tabular-nums">{money(s.cash_collected, sym)} collected</span>}

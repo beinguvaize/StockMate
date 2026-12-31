@@ -27,6 +27,27 @@ describe('status, as the page always decided it', () => {
   });
 });
 
+describe('an invoice whose bill was voided', () => {
+  const gone = (o) => inv({ status: 'CANCELLED', due_date: '2026-11-01', ...o });
+  it('is not due, not overdue and not collectable', () => {
+    for (const g of [gone({}), gone({ payment_status: 'PARTIAL', paid_amount: 400 }), gone({ status: 'VOIDED' })]) {
+      expect(resolveInvoiceStatus(g, NOW)).toBe('CANCELLED');
+      expect(invoiceOutstanding(g)).toBe(0);
+      expect(paymentCheck(g, '100').ok).toBe(false);
+    }
+    expect(STATUS_LABEL.CANCELLED).toBe('Cancelled');
+  });
+  it('is in no unpaid or overdue figure, nor billed or counted; the list still has it', () => {
+    const s = summarizeInvoices([inv({}), gone({})], () => true, NOW);
+    expect([s.unpaidCt, s.unpaidAmt, s.overdue, s.overdueCt]).toEqual([1, 1000, 0, 0]);
+    expect([s.revenue, s.count, s.allCt]).toEqual([1000, 1, 2]);
+  });
+  it('one that was paid reads Cancelled, and a live one is as before', () => {
+    expect(resolveInvoiceStatus(gone({ payment_status: 'PAID' }), NOW)).toBe('CANCELLED');
+    expect(resolveInvoiceStatus(inv({ status: 'ISSUED', due_date: '2026-11-01' }), NOW)).toBe('OVERDUE');
+  });
+});
+
 describe('date windows', () => {
   it('today, 7 and 30 days, custom', () => {
     const a = inv({ invoice_date: '2026-11-27' });
@@ -83,6 +104,29 @@ describe('filter, search and order', () => {
     const [r] = invoiceCsvRows([rows[2]], (i) => i.client_name, NOW);
     expect(Object.keys(r)).toEqual(['date', 'invoice', 'client', 'taxable', 'grand_total', 'paid_amount', 'outstanding', 'status']);
     expect(r.outstanding).toBe(1000);
+  });
+});
+
+describe('same day, by number', () => {
+  it('one that waits to be sent has no number: at the top of its day, the last made first; the others keep their order', () => {
+    const numbered = [['INV/2', '2026-11-24'], ['INV/10', '2026-11-24'], ['INV/9', '2026-11-23'], ['INV/11', '2026-11-25'], ['', '2026-11-24'], ['INV/1', '2026-11-24']]
+      .map(([invoice_number, invoice_date], i) => ({ id: `I${i}`, sale_id: `S${i}`, invoice_number, invoice_date, created_at: `2026-11-2${i}T10:00:00Z` }));
+    const waiting = [['A', '08'], ['B', '12'], ['C', '10']].map(([s, h]) => ({ id: `INV-${s}`, sale_id: s, invoice_number: null, invoice_date: '2026-11-24', created_at: `2026-11-24T${h}:00:00Z` }));
+    const ids = (list) => filterInvoices(list).map((r) => r.id); const alone = ids(numbered);
+    for (const list of [[...waiting, ...numbered], [...numbered, ...waiting], [waiting[1], numbered[4], numbered[1], waiting[0], numbered[3], numbered[0], numbered[2], waiting[2], numbered[5]]]) {
+      expect(ids(list)).toEqual(['I3', 'INV-B', 'INV-C', 'INV-A', 'I1', 'I0', 'I5', 'I4', 'I2']);
+      expect(ids(list).filter((id) => /^I\d/.test(id))).toEqual(alone);
+    }
+  });
+  const order = (...n) => filterInvoices(n.map((invoice_number, i) => ({ id: `I${i}`, invoice_number, invoice_date: '2026-11-24' }))).map((r) => r.invoice_number);
+  it('10000 stands above 9999, with and without zeros in front', () => {
+    expect(order('INV/26-27/9999', 'INV/26-27/10001', 'INV/26-27/0002', 'INV/26-27/10000'))
+      .toEqual(['INV/26-27/10001', 'INV/26-27/10000', 'INV/26-27/9999', 'INV/26-27/0002']);
+  });
+  it('the date still comes first, and a row without a number comes last', () => {
+    expect(filterInvoices([
+      { id: 'a', invoice_number: 'INV-10000', invoice_date: '2026-11-23' }, { id: 'b', invoice_number: null, invoice_date: '2026-11-24' },
+      { id: 'c', invoice_number: 'INV-2', invoice_date: '2026-11-24' }]).map((r) => r.id)).toEqual(['c', 'b', 'a']);
   });
 });
 

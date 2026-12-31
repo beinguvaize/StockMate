@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,6 +83,10 @@ class _Saves extends Fake implements DaybookRepository {
   final requests = <Map<String, dynamic>>[];
   String? refuse;
   @override
+  Future<String?> stillOwed(String tenantId) async => null;
+  @override
+  Future<String?> refusedEntries(String tenantId, String date) async => null;
+  @override
   Future<void> saveDay(Map<String, dynamic> request, {required String opId}) async {
     requests.add(request);
     if (refuse != null) throw PostgrestException(message: 'refused', code: 'P0001', hint: refuse);
@@ -163,7 +168,7 @@ void main() {
     } catch (e) {
       failure = e;
     }
-    expect(dayBookFailureWords(failure!), 'This day is already closed. Nothing was changed.');
+    expect(dayBookFailureWords(failure!), 'This day was already closed on another device. Nothing was changed.');
     await c.read(dayBookListProvider.future);
     expect([s.posted, s.listReads], [0, 2]);
   });
@@ -203,22 +208,29 @@ void main() {
     });
   }
 
-  test('the day could not be checked when it was read: no close is sent', () async {
-    final s = Server();
-    final (_, book) = shop(s);
-    final unchecked = computeDayBookLedger(
-      date: day, openingBal: 1000, isLocked: false, rec: null, hasOpening: true,
-      prevClosing: null, sales: const [], expenses: const [], collections: const [],
-      purchases: const [], saleLedger: const [], refunds: const [],
-    );
-    Object? failure;
-    try {
-      await book.closeDay(date: day, ledger: unchecked, physicalCash: 990);
-    } catch (e) {
-      failure = e;
+  test('no internet: an opening and a count are refused in plain words, and nothing is kept to send later', () async {
+    final client = SupabaseClient('http://standin.localhost', 'standin-key',
+        httpClient: MockClient((r) async => throw const SocketException('Failed host lookup: standin.localhost')));
+    addTearDown(client.dispose);
+    final c = ProviderContainer(overrides: [
+      tenantContextProvider.overrideWith((ref) async => _owner),
+      daybookRepositoryProvider.overrideWithValue(DaybookRepository(client)),
+    ]);
+    addTearDown(c.dispose);
+    final book = c.read(daybookMutationsProvider.notifier);
+    for (final save in [
+      () => book.saveOpening(date: day, amount: 5),
+      () => book.savePhysicalCash(date: day, physical: 5, closingBal: 5, openingBal: 5),
+    ]) {
+      Object? failure;
+      try {
+        await save();
+      } catch (e) {
+        failure = e;
+      }
+      expect(dayBookFailureWords(failure!),
+          'Your phone is offline. The day was not sent, so nothing changed in the books. Connect to the internet and try again. (NET-01)');
     }
-    expect(dayBookFailureWords(failure!), 'This day could not be checked, so it was not closed. Close it again.');
-    expect(s.requests, isEmpty);
   });
 
   test('the day is asked for before its rows are read, and again after a save', () async {

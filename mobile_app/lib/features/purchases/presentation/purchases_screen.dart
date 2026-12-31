@@ -14,7 +14,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
-import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
@@ -27,10 +26,11 @@ import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
-    show tenantProfileProvider;
+    show tenantProfileProvider, wholeTenantProfile;
 import 'package:mobile_app/features/purchases/data/bill_read.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
+import 'package:mobile_app/features/purchases/data/purchase_expiry.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
@@ -687,7 +687,7 @@ class _AddPurchaseSheet extends ConsumerStatefulWidget {
 
 class _PurchaseLine {
   String? productId;
-  DateTime? expiryDate; // optional — creates a dated batch for expiry tracking
+  DateTime? expiryDate; // optional — the date on this line's batch
   String? scannedName; // item name read off a scanned bill (hint for picking)
   double? scannedTaxRate; // GST % from the bill (used by create-from-scan)
   // GST % for this line as printed on the bill; null = not recorded.
@@ -705,17 +705,10 @@ class _PurchaseLine {
   // which the server's own key recognises as already saved (not bought twice).
   // A line whose figures changed is a new purchase and gets a new id.
   final ActionId opId = ActionId('PUR');
-  String? _batchFor;
-  String? _batchId;
 
-  /// The expiry batch row for purchase [purchaseId]; the same one on a resend.
-  String batchIdFor(String purchaseId) {
-    if (_batchFor != purchaseId || _batchId == null) {
-      _batchFor = purchaseId;
-      _batchId = const Uuid().v4();
-    }
-    return _batchId!;
-  }
+  // The purchase whose batch an earlier Save dated: if the date is then taken
+  // off the line, the next Save takes it off the batch too.
+  String? datedFor;
 
   void dispose() {
     qtyCtrl.dispose();
@@ -1187,7 +1180,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
     Map<String, dynamic>? profile;
     try {
-      profile = await ref.read(tenantProfileProvider.future);
+      profile = await wholeTenantProfile(ref);
     } catch (e) {
       debugPrint('[purchases] shop profile not read, GST fields off: $e');
     }
@@ -1336,6 +1329,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       // network and falls back to the local queue on transient failure.
       final svc = ref.read(syncServiceProvider);
       int queuedCount = 0;
+      final undated = <String>[];
 
       // Money down on a credit bill, spread across the lines oldest-first --
       // the same allocation the web form uses, so a bill entered on either
@@ -1389,25 +1383,20 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final id = line.opId.forAction(jsonEncode(params));
         params['p_id'] = id;
         line.opId.markSent();
-        final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
-        if (queued) queuedCount++;
-
-        // Expiry tracking: dated batch per line when an expiry was set.
-        if (line.expiryDate != null) {
-          final exp = line.expiryDate!;
-          await svc.upsertOnlineOrQueue('product_batches', {
-            'id': line.batchIdFor(id),
-            'tenant_id': widget.tenantId,
-            'product_id': line.productId,
-            'purchase_id': id,
-            'supplier_id': _supplierId,
-            'received_date': dateStr,
-            'unit_cost': line.unitCost ?? 0,
-            'qty_received': line.qtyVal,
-            'qty_remaining': line.qtyVal,
-            'expiry_date':
-                '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
-          });
+        // process_purchase makes the line's batch; the expiry date goes on
+        // that one (purchase_expiry.dart), never on a second batch.
+        final exp = line.expiryDate;
+        final setExpiry = exp != null || line.datedFor == id;
+        if (exp != null) line.datedFor = id;
+        final sent = await sendPurchaseLine(svc, params,
+            setExpiry: setExpiry,
+            expiryDate: exp == null
+                ? null
+                : '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}');
+        if (sent.queued) queuedCount++;
+        if (sent.expiryError != null) {
+          undated.add(_products.firstWhere((p) => p['id'] == line.productId,
+              orElse: () => const {'name': 'one item'})['name']?.toString() ?? 'one item');
         }
       }
 
@@ -1417,11 +1406,13 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final n = validLines.length;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(queuedCount > 0
+            content: Text('${queuedCount > 0
                 ? '$n item${n == 1 ? '' : 's'} saved · $queuedCount queued offline'
-                : '$n item${n == 1 ? '' : 's'} saved'),
-            backgroundColor: AppColors.secondary,
+                : '$n item${n == 1 ? '' : 's'} saved'}'
+                '${undated.isEmpty ? '' : '. The expiry date was not saved for ${undated.join(', ')}. Do not enter the purchase again.'}'),
+            backgroundColor: undated.isEmpty ? AppColors.secondary : AppColors.danger,
             behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: undated.isEmpty ? 4 : 9),
           ),
         );
       }

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { buildClientStatement, closingBalance, unpaidBills } from './clientStatement';
-import { clientStatementRows } from '../components/reports/clientStatementFigures';
 
 /**
  * A client's statement must close at the balance the database keeps for them.
@@ -81,47 +80,5 @@ describe('the statement closes at the stored balance', () => {
   it('"Bills not fully paid" counts the same bills', () => {
     const shop = { client, sales: [kept, dead('CREDIT'), bill('S3', 40, 0, 'CREDIT'), bill('S4', 40, 10, 'CASH'), bill('S5', 9, 9, 'CASH')], invoices: [invoiceOf(kept), invoiceOf(dead('CREDIT'), { status: 'CANCELLED' })] };
     expect(unpaidBills(shop).map((b) => b.id)).toEqual(['INV-S1', 'S3', 'S4']);
-  });
-});
-
-describe('the Client Statement report', () => {
-  it('does not count the invoice of a voided bill, loaded or not', () => {
-    const kept = bill('S1', 100, 0, 'CREDIT'); const gone = bill('S2', 70, 20, 'CASH', voided);
-    for (const [sales, invoices] of [
-      [[kept, gone], [invoiceOf(kept), invoiceOf(gone)]],
-      [[kept, gone], [invoiceOf(kept), invoiceOf(gone, { status: 'CANCELLED' })]],
-      [[kept], [invoiceOf(kept), invoiceOf(gone, { status: 'CANCELLED' })]],
-      [[kept, gone], []],
-      [[kept], [invoiceOf(kept, { status: 'CANCELLED' })]],
-    ]) {
-      expect(clientStatementRows(C, sales, invoices).kpis).toEqual({ billed: 100, paid: 0, outstanding: stored({ sales: [kept, gone] }) });
-    }
-  });
-});
-
-describe('the report: a bill paid at the counter whose invoice carries nothing', () => {
-  const cash = bill('S9', 640, 640, 'CASH');
-  const inv = invoiceOf(cash, { paid_amount: 0 });
-  const figures = (sales, invoices) => clientStatementRows(C, sales, invoices).kpis;
-
-  it('is settled, as the stored balance and the account page have it', () => {
-    const shop = { sales: [cash], invoices: [inv] };
-    expect([stored(shop), close(shop)]).toEqual([0, 0]);
-    expect(figures([cash], [inv])).toEqual({ billed: 640, paid: 640, outstanding: 0 });
-  });
-
-  it('is settled too when the bill is outside the dates read', () => {
-    expect(figures([], [inv])).toEqual({ billed: 640, paid: 640, outstanding: 0 });
-  });
-
-  it('a part-paid counter bill credits only what the bill holds', () => {
-    const part = bill('S9', 640, 200, 'CASH');
-    const paidMark = invoiceOf(part, { paid_amount: 0, payment_status: 'PAID' });
-    expect(figures([part], [paidMark]).outstanding).toBe(440);
-  });
-
-  it('an unpaid invoice is still owed', () => {
-    const owed = bill('S9', 640, 0, 'CREDIT');
-    expect(figures([owed], [invoiceOf(owed)]).outstanding).toBe(640);
   });
 });

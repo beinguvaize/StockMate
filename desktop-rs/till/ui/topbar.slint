@@ -101,20 +101,49 @@ component Device inherits Rectangle {
     }
 }
 
+// What is sent and what waits. `short`: without the word "waiting".
+component SyncText inherits Text {
+    in property <bool> short;
+    text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("No bills waiting to send"))
+        : S.sync-state == 1 ? (short ? @tr("{n} bill to send" | "{n} bills to send" % S.sync-waiting) : @tr("{n} bill waiting to send" | "{n} bills waiting to send" % S.sync-waiting))
+        : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
+        : S.sync-state == 3 ? (short ? @tr("Checking · {}", S.sync-waiting) : @tr("Checking · {} waiting", S.sync-waiting))
+        : short ? @tr("Needs owner · {}", S.sync-waiting) : @tr("Needs owner · {} waiting", S.sync-waiting);
+    font-family: S.sync-state == 0 ? Tok.font-num : Tok.font-tight-num;
+    font-weight: S.sync-state == 0 ? 500 : 600;
+    font-size: 12.5px;
+    letter-spacing: S.sync-state == 0 ? -0.125px : -0.25px;
+    vertical-alignment: center;
+}
+
 export component TopBar inherits Rectangle {
     // which tab is lit: 0 billing, 1 held, 3 close shift; -1 none
     in property <int> active: 0;
     in property <bool> tabs: true;
     height: Tok.topbar-h;
     // Everything here must fit, or the end of the bar is pushed out of the window. The words beside
-    // the printer and the drawer stand there if there is room (else only their red icons); the
-    // shift's figures if there is room beside those (Close shift has them too).
+    // the printer and the drawer come first: for them give way, in this order and only as long as
+    // they stand there, the shift's figures (Close shift has them too), the seller's name (the menu
+    // under it, Ctrl U, has it) and the word "waiting". Too narrow even so: only their red icons.
+    // `room` is what is left with the name and with "waiting".
     // 82 = two icons and the space around them, 41 = the backup drive's; 28 + 3 * 16 = the bar's own
-    property <length> room: self.width - 28px - 48px - left.preferred-width - 82px - (S.bk-on ? 41px : 0px) - tail.preferred-width;
+    property <length> room: self.width - 28px - 48px - left.preferred-width - 82px - (S.bk-on ? 41px : 0px) - self.tail-w;
     property <bool> drive-words: S.bk-on && (S.bk-alarm || !S.bk-chosen) && !S.printer-bad && !S.drawer-bad;
     no-backup := TightText { x: 0; visible: false; text: @tr("No backup"); font-weight: 600; font-size: 12px; }
     property <length> words: printer.words-w + drawer.words-w + (self.drive-words ? no-backup.preferred-width + 5px : 0px);
-    property <bool> with-words: self.words <= self.room;
+    // the end of the bar with everything in it: what it takes, drawn or not
+    long-sync := SyncText { x: 0; visible: false; }
+    short-sync := SyncText { x: 0; visible: false; short: true; }
+    till := TightText { x: 0; visible: false; text: S.till-name; font-weight: 600; font-size: 12.5px; }
+    seller := TightText { x: 0; visible: false; text: "· " + S.cashier-name; font-weight: 500; font-size: 12.5px; }
+    property <length> name-w: S.cashier-name == "" ? 0px : min(seller.preferred-width, 130px) + 6px;
+    property <length> waiting-w: S.screen == 4 ? 0px : long-sync.preferred-width - short-sync.preferred-width;
+    property <length> sync-w: S.screen == 4 ? 0px : long-sync.preferred-width + (S.sync-state == 0 ? 34px : S.sync-state == 2 || S.sync-state == 3 ? 37px : 32px);
+    property <length> pill-w: S.cashier-name == "" ? 0px : min(till.preferred-width, 130px) + self.name-w + 43px;
+    property <length> tail-w: self.sync-w + self.pill-w + (S.screen != 4 && S.cashier-name != "" ? 8px : 0px);
+    property <bool> with-words: self.words <= self.room + self.name-w + self.waiting-w;
+    property <bool> with-name: !self.with-words || self.words == 0px || self.words <= self.room;
+    property <bool> with-waiting: !self.with-words || self.words == 0px || self.words <= self.room + self.name-w;
     property <bool> with-shift: S.shift-open && shift.preferred-width + (self.with-words ? self.words : 0px) <= self.room;
     HorizontalLayout {
         // the x takes the row out of the bar's own size
@@ -177,7 +206,7 @@ export component TopBar inherits Rectangle {
             // red when the shop has no good backup, also with no place chosen; the words only
             // while there is room for them
             if S.bk-on: VerticalLayout { alignment: center; Device { no-room: !root.with-words; icon: Icons.drive; which: 2; bad: S.bk-alarm || !S.bk-chosen; problem: root.drive-words ? no-backup.text : ""; } }
-            tail := HorizontalLayout {
+            HorizontalLayout {
             spacing: 8px;
             // not on the blocked screen: its figures would come from a stand-in store
             if S.screen != 4: VerticalLayout {
@@ -186,6 +215,8 @@ export component TopBar inherits Rectangle {
                 // amber-soft / amber-text + amber dot; busy (sending, checking) = amber-soft /
                 // amber-text with a turning-arrows mark; needs owner = red-soft / red-text + dot.
                 sync := Rectangle {
+                    // a PC that was never linked, and cannot be now: no green sign
+                    visible: !S.si-dead;
                     property <bool> quiet: S.sync-state == 0;
                     property <bool> bad: S.sync-state == 4;
                     property <bool> busy: S.sync-state == 2 || S.sync-state == 3;
@@ -198,6 +229,7 @@ export component TopBar inherits Rectangle {
                     // all sent: a green wash that settles to quiet (Rust holds S.sync-done 400 ms)
                     property <float> done-a: S.sync-done ? 1 : 0;
                     animate done-a { duration: S.sync-done ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+                    TouchArea { enabled: S.sync-to; clicked => { S.pick("sync", 0); } mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; }
                     if self.done-a > 0: Rectangle { border-radius: parent.border-radius; background: Tok.green-soft; opacity: sync.done-a; }
                     // sending: a turning arc (rotation is not drawn by the software renderer, so
                     // the arc's end points are computed). Reads the animation clock only while
@@ -226,19 +258,7 @@ export component TopBar inherits Rectangle {
                                     + " A 9 9 0 1 1 " + (12 + 9 * cos(sync.turn + 270deg)) + " " + (12 + 9 * sin(sync.turn + 270deg));
                             }
                         }
-                        Text {
-                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("Nothing waiting to send"))
-                                : S.sync-state == 1 ? @tr("{n} bill waiting to send" | "{n} bills waiting to send" % S.sync-waiting)
-                                : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
-                                : S.sync-state == 3 ? @tr("Checking · {} waiting", S.sync-waiting)
-                                : @tr("Needs owner · {} waiting", S.sync-waiting);
-                            font-family: sync.quiet ? Tok.font-num : Tok.font-tight-num;
-                            font-weight: sync.quiet ? 500 : 600;
-                            font-size: 12.5px;
-                            letter-spacing: sync.quiet ? -0.125px : -0.25px;
-                            color: sync.fg;
-                            vertical-alignment: center;
-                        }
+                        SyncText { short: !root.with-waiting; color: sync.fg; }
                     }
                 }
             }
@@ -255,7 +275,7 @@ export component TopBar inherits Rectangle {
                         padding-right: 12px;
                         spacing: 6px;
                         TightText { max-width: 130px; overflow: elide; text: S.till-name; color: #fff; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
-                        TightText { max-width: 130px; overflow: elide; text: "· " + S.cashier-name; color: #fff; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
+                        if root.with-name: TightText { max-width: 130px; overflow: elide; text: "· " + S.cashier-name; color: #fff; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
                         VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 13px; stroke: #FFFFFF99; } }
                     }
                 }

@@ -21,6 +21,8 @@ pub struct BackupView {
     /// A place is chosen.
     pub chosen: bool,
     pub running: bool,
+    /// How often one ended: see [`crate::autobackup::Status`].
+    pub ended: u64,
     /// When there was last a good copy that held everything.
     pub done: Option<i64>,
     /// The last try failed.
@@ -50,11 +52,15 @@ fn midnights(from: i64, to: i64, offset_minutes: i64) -> i64 {
     (day(to) - day(from)).max(0)
 }
 
-/// Is it time to tell the cashier? Not for a failed "Back up now" on a day that has its copy,
-/// and not for what passes by itself.
-pub fn alarm(now: &Stamp, at: u32, done: Option<i64>, fail: Option<&BackupFail>, offset_minutes: i64) -> bool {
-    let passes = matches!(fail, None | Some(BackupFail::Busy | BackupFail::Stopped));
-    (!passes && due(now, at, done)) || done.is_some_and(|d| midnights(d, now.unix, offset_minutes) >= 2)
+/// Is it time to tell the cashier? `fail`: the last try failed, and when it began. Not for a
+/// failed "Back up now" on a day that has its copy, also not in the evening before the copy that
+/// is due then was tried; and not for what passes by itself.
+pub fn alarm(now: &Stamp, at: u32, done: Option<i64>, fail: Option<(i64, &BackupFail)>, offset_minutes: i64) -> bool {
+    let missed = match fail {
+        None | Some((_, BackupFail::Busy | BackupFail::Stopped)) => false,
+        Some((tried, _)) => due(&Stamp::from_unix(tried, offset_minutes), at, done) && due(now, at, done),
+    };
+    missed || done.is_some_and(|d| midnights(d, now.unix, offset_minutes) >= 2)
 }
 
 enum Job {
@@ -88,12 +94,18 @@ impl Backups {
     }
 
     pub fn with_drives(dir: &Path, key: KeySource, plan: Plan, offset_minutes: i64, drives: Drives) -> Backups {
-        let mut host = Host::new(dir.to_path_buf(), key.clone(), offset_minutes);
+        let host = Host::new(dir.to_path_buf(), key, offset_minutes);
+        Backups::with_host(host, plan, offset_minutes, drives)
+    }
+
+    /// `host`: its clock says when a copy is due. Its drives are `drives`, too.
+    pub fn with_host(mut host: Host, plan: Plan, offset_minutes: i64, drives: Drives) -> Backups {
+        let (dir, key) = (host.dir.clone(), host.key.clone());
         let of_host = drives.clone();
         host.drives = Box::new(move || of_host());
         let (jobs, work) = channel::<Job>();
         let seen: Arc<Mutex<Seen>> = Arc::default();
-        let (to, dir) = (seen.clone(), dir.to_path_buf());
+        let to = seen.clone();
         let helper = std::thread::Builder::new().name("till-backup-drives".into()).spawn(move || {
             for job in work {
                 match job {
@@ -130,12 +142,12 @@ impl Backups {
             }
             // one place: choosing another drive takes the place of the first
             Ok(a) => if let Some(s) = a.status().into_iter().next() {
-                v.running = s.running;
+                (v.running, v.ended) = (s.running, s.ended);
                 v.done = s.done.map(|d| d.unix);
                 v.fail = s.last.and_then(Result::err);
                 v.good = s.good.map(|g| g.made);
                 v.days = v.done.map_or(0, |d| midnights(d, now.unix, self.offset_minutes));
-                v.alarm = alarm(now, plan.at, v.done, v.fail.as_ref(), self.offset_minutes);
+                v.alarm = alarm(now, plan.at, v.done, s.tried.zip(v.fail.as_ref()), self.offset_minutes);
             },
         }
         v
@@ -204,16 +216,35 @@ mod tests {
     #[test]
     fn the_cashier_is_told_when_a_due_copy_fails() {
         let done = Some(on(20, 21, 30).unix);
-        let gone = Some(&BackupFail::NoDrive);
+        let gone = |tried: Stamp| Some((tried.unix, &BackupFail::NoDrive));
         // the evening's copy is there: a failed "Back up now" the next noon is not alarming
-        assert!(!alarm(&on(21, 12, 0), AT, done, gone, 330));
-        assert!(alarm(&on(21, 21, 30), AT, done, gone, 330));
+        assert!(!alarm(&on(21, 12, 0), AT, done, gone(on(21, 12, 0)), 330));
+        assert!(alarm(&on(21, 21, 30), AT, done, gone(on(21, 21, 30)), 330));
         // never a copy, and the first one fails
-        assert!(alarm(&on(21, 12, 0), AT, None, gone, 330));
+        assert!(alarm(&on(21, 12, 0), AT, None, gone(on(21, 12, 0)), 330));
         // what passes by itself, and what has not failed yet
-        assert!(!alarm(&on(21, 21, 30), AT, done, Some(&BackupFail::Busy), 330));
-        assert!(!alarm(&on(21, 21, 30), AT, done, Some(&BackupFail::Stopped), 330));
-        assert!(!alarm(&on(21, 21, 30), AT, done, None, 330));
+        let now = on(21, 21, 30);
+        assert!(!alarm(&now, AT, done, Some((now.unix, &BackupFail::Busy)), 330));
+        assert!(!alarm(&now, AT, done, Some((now.unix, &BackupFail::Stopped)), 330));
+        assert!(!alarm(&now, AT, done, None, 330));
+    }
+
+    #[test]
+    fn what_failed_before_a_copy_was_due_is_no_alarm_once_it_is() {
+        let done = Some(on(20, 21, 30).unix);
+        let gone = |tried: Stamp| Some((tried.unix, &BackupFail::NoDrive));
+        for tried in [on(21, 12, 0), on(21, 21, 29)] {
+            for now in [on(21, 21, 30), on(21, 21, 45), on(21, 23, 59)] {
+                assert!(!alarm(&now, AT, done, gone(tried), 330));
+            }
+            // but two days without a copy are never silent
+            assert!(alarm(&on(22, 0, 0), AT, done, gone(tried), 330));
+        }
+        // missed since the evening: the next evening it does not stop until the next try
+        assert!(alarm(&on(21, 21, 30), AT, Some(on(20, 8, 0).unix), gone(on(21, 21, 29)), 330));
+        assert!(alarm(&on(21, 21, 30), AT, None, gone(on(21, 21, 29)), 330));
+        // the clock ran ahead, the evening's try failed, and the clock was put right
+        assert!(!alarm(&on(21, 12, 0), AT, done, gone(on(21, 21, 30)), 330));
     }
 
     #[test]
@@ -221,7 +252,7 @@ mod tests {
         let done = Some(on(20, 21, 30).unix);
         assert!(!alarm(&on(21, 23, 59), AT, done, None, 330));
         for fail in [None, Some(&BackupFail::Busy), Some(&BackupFail::Full)] {
-            assert!(alarm(&on(22, 0, 0), AT, done, fail, 330));
+            assert!(alarm(&on(22, 0, 0), AT, done, fail.map(|f| (on(21, 21, 30).unix, f)), 330));
         }
     }
 

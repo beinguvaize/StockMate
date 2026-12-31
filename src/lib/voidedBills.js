@@ -7,6 +7,8 @@
  * Read straight from the server, never through the offline cache: caching
  * these few columns would replace the cached bill with them.
  */
+import { VOIDED_BILL_FILTER } from './dayBook';
+
 const PER_READ = 100; // keeps the request address short
 
 /** Bill ids the day's cash-book rows name that the day's sales do not. */
@@ -23,7 +25,7 @@ export async function readVoidedBillIds(client, tenantId, ids = []) {
     for (let i = 0; i < ids.length; i += PER_READ) {
       const { data, error } = await client
         .from('sales').select('id, tenant_id, paymentStatus')
-        .eq('tenant_id', tenantId).eq('paymentStatus', 'VOIDED')
+        .eq('tenant_id', tenantId).or(VOIDED_BILL_FILTER)
         .in('id', ids.slice(i, i + PER_READ));
       if (error) throw error;
       found.push(...(data || []).map((s) => String(s.id)));

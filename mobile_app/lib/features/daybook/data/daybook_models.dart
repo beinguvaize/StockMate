@@ -108,6 +108,9 @@ class DayBookLedger {
   final double? savedPhysicalCash;
   final double? savedVariance;
   final double? prevClosing;
+
+  /// [prevClosing] is the cash counted that night, not the closing of the book.
+  final bool prevCounted;
   final List<DayBookEntry> entries;
 
   /// True when the figures came from the local cache because the server could
@@ -148,6 +151,7 @@ class DayBookLedger {
     this.savedPhysicalCash,
     this.savedVariance,
     this.prevClosing,
+    this.prevCounted = false,
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,

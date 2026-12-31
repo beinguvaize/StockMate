@@ -86,11 +86,74 @@ fn what_does_not_fit_is_told() {
     let p = pdf(&[label("Rice", "കടല")], &j).unwrap();
     assert!(p.problems[0].contains("cannot be a barcode"), "{:?}", p.problems);
     let mut big = j.clone();
+    // 14 points are the most, as on the web
     big.looks.name = Look { on: true, size: 30.0, bold: true };
-    assert!(pdf(&[label("Rice", "1234")], &big).unwrap().problems[0].contains("no room for the barcode"));
+    assert_eq!(pdf(&[label("Rice", "1234")], &big).unwrap().problems, Vec::<String>::new());
     big.looks.price.size = 60.0;
-    assert!(pdf(&[label("Rice", "1234")], &big).unwrap().problems[0].contains("too high"));
+    assert!(pdf(&[label("Rice", "1234")], &big).unwrap().problems[0].contains("no room for the barcode"));
+    (big.looks.shop.size, big.looks.code) = (14.0, Look { on: true, size: 14.0, bold: true });
+    assert!(pdf(&[label("Rice", "1234")], &big).unwrap_err().contains("too high for the label. The label is not printed"));
     assert!(pdf(&[label("Rice 米", "1234")], &j).unwrap().problems[0].contains("米"));
+}
+
+#[test]
+fn a_line_break_in_a_name_is_printed_as_a_space() {
+    for (name, shown) in [("Rice\n5 kg", "Rice 5 kg"), ("Rice\r\n\r\n5\u{0}\tkg", "Rice 5 kg"), ("Rice\u{2028}5\u{b}kg", "Rice 5 kg")] {
+        let mut l = label(name, "1234");
+        l.code = "SKU\n1".into();
+        let mut j = job("T50");
+        j.looks.code.on = true;
+        let p = pdf(&[l], &j).unwrap();
+        assert!(p.text[0].contains(shown) && p.text[0].contains("SKU 1"), "{:?}", p.text);
+        assert_eq!(p.problems, ["name", "code"].map(|w| format!("{shown}: the {w} has a line break in it. It is printed in one line.")));
+    }
+    let mut j = job("T50");
+    j.shop = "Sample\nStore".into();
+    let p = pdf(&[label("Rice", "1234")], &j).unwrap();
+    assert!(p.text[0].contains("Sample Store") && p.problems.len() == 1 && p.problems[0].contains("shop's name"), "{:?}", p.problems);
+}
+
+#[test]
+fn a_price_is_never_cut() {
+    let mut j = job("T38");
+    j.looks.price.size = 14.0;
+    let mut dear = label("Gold", "1234");
+    dear.price = Some(Price::Mrp(99_99_99_99_999_00));
+    let p = pdf(std::slice::from_ref(&dear), &j).unwrap();
+    keep("dear", &p);
+    assert!(p.text[0].contains("MRP ₹99,99,99,99,999.00") && !p.text[0].contains('…'), "{:?}", p.text);
+    // so narrow that it would be too small to read: the others come, this one does not
+    j.sheet = Sheet { page: (15_000, 25_000), label: (15_000, 25_000), ..j.sheet };
+    let mut cheap = label("Tea", "");
+    cheap.price = Some(Price::Ours { paise: 10_00, with_tax: true });
+    dear.barcode.clear();
+    let p = pdf(&[dear.clone(), cheap], &j).unwrap();
+    assert_eq!((p.pages, p.problems.len()), (1, 1));
+    assert!(p.text[0].contains("₹10.00") && p.problems[0].starts_with("Gold: the price MRP ₹99,99,99,99,999.00 is too wide"), "{:?} {:?}", p.text, p.problems);
+    assert!(pdf(&[dear], &j).unwrap_err().contains("not printed"));
+}
+
+#[test]
+fn a_shift_that_pushes_something_off_the_paper() {
+    let mut j = job("T38");
+    let l = [label("Rice", "1234")];
+    j.shift = (500, 500);
+    assert_eq!(pdf(&l, &j).unwrap().problems, Vec::<String>::new());
+    for far in [(0, 15_000), (0, -20_000), (25_000, 0), (-25_000, 0)] {
+        j.shift = far;
+        assert!(pdf(&l, &j).unwrap_err().contains("pushes the price"), "{far:?}");
+    }
+    // without a price it is only told, once
+    j.shift = (0, 15_000);
+    let two = Label { price: None, copies: 2, ..l[0].clone() };
+    let p = pdf(&[two], &j).unwrap();
+    assert_eq!((p.pages, p.problems), (2, vec!["Rice: the shift for the printer pushes a part of the label over the edge of the paper.".to_string()]));
+    // on a sheet only the labels at the edge are pushed off
+    let mut j = job("A4_40");
+    j.shift = (0, 25_000);
+    assert_eq!(pdf(&l, &j).unwrap().problems, Vec::<String>::new());
+    j.skip = 39;
+    assert!(pdf(&l, &j).is_err());
 }
 
 #[test]

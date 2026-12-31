@@ -9,6 +9,8 @@ let owner = true;
 let plan = 'PRO';
 let me = { name: 'Test Owner', email: 'owner@example.test', roles: ['OWNER'] };
 
+// WhatsApp sign-in is switched off (lib/whatsappSignIn); Account is held here with it on.
+vi.mock('../../lib/whatsappSignIn', () => ({ WHATSAPP_SIGN_IN_ON: true }));
 vi.mock('../../lib/supabase', () => ({ supabase: { auth: { getUser: async () => ({ data: {} }) } }, uploadProductImage: async () => ({}) }));
 vi.mock('../../lib/askClient', () => ({ callAsk: async () => ({}), setAskEnabled: async () => ({}) }));
 vi.mock('../../context/AuthContext', () => ({

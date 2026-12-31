@@ -202,7 +202,7 @@ export function EditQtyDialog({ open, onClose, card, setProducedQty, onSaved, on
         {bad && <p role="alert" className="mt-1.5 text-[12.5px] text-bad-text">{bad}</p>}
       </div>
       <Note tone="n" icon={Info}>
-        Changes the number to make only. The materials on this draft stay as they are (for {qtyText(planned)}), so redo the build if the materials should change too.
+        The materials on this draft change to match the new number.
       </Note>
       <FailNote fail={fail} onReread={reread} rereading={rereading} />
     </MfgDialog>

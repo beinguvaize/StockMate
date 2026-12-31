@@ -134,7 +134,8 @@ fn write(w: &mut Worksheet, s: &Sheet, name: &str) -> Result<(), XlsxError> {
     Ok(())
 }
 
-/// One sheet as CSV, as the web writes it: with the mark that makes Excel read it as UTF-8.
+/// One sheet as CSV, as the web writes it: with the mark that makes Excel read it as UTF-8. Different
+/// from there: every text that could be a formula is made harmless, and control signs are left out.
 pub fn csv(s: &Sheet) -> Result<Vec<u8>, String> {
     check(s)?;
     let line = |cells: Vec<String>| cells.join(",") + "\n";
@@ -158,15 +159,18 @@ fn csv_cell(c: &Cell) -> String {
 }
 
 /// Excel runs a text in a CSV that begins like a formula. A customer can call themselves that, so it
-/// gets a ' in front. Phone numbers (+91 ...) and "-" stay.
+/// gets a ' in front. So does a phone number (+91 ...), which Excel would make a sum or a number of;
+/// a "-" alone stays. Only texts: a figure below zero comes from a number cell and stays a number.
 fn quoted(t: &str) -> String {
-    let mut after = t.trim_start().chars();
-    let formula = match after.next() {
-        Some('=' | '@') => true,
-        Some('+' | '-') => t.chars().any(|c| c.is_alphabetic() || c == '('),
+    let t: String = t.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+    // signs that nobody sees do not hide the first one
+    let seen = t.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'));
+    let formula = match seen.chars().next() {
+        Some('=' | '@' | '＝' | '＠') => true,
+        Some('+' | '-' | '＋' | '－') => seen.chars().nth(1).is_some(),
         _ => false,
     };
-    let t = if formula { format!("'{t}") } else { t.to_string() };
+    let t = if formula { format!("'{t}") } else { t };
     if t.contains([',', '"', '\n', '\r']) || t.trim() != t { format!("\"{}\"", t.replace('"', "\"\"")) } else { t }
 }
 

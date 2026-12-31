@@ -30,10 +30,33 @@ fn a_csv_as_the_webs() {
         out,
         "\u{feff}Date,Customer,Barcode,Qty,Amount,Bills\n\
          2026-12-24,\"Ram & Sons, \"\"Retail\"\"\",0012345,1.25,1234567.89,3\n\
-         2026-12-24,\"'=HYPERLINK(\"\"http://x\"\")\",+91 98000 00000,5,-0.10,\n\
+         2026-12-24,\"'=HYPERLINK(\"\"http://x\"\")\",'+91 98000 00000,5,-0.10,\n\
          ,\"സുധ\nരണ്ടാം വരി\",\" x\",0.000001,999999999999.99,0\n\
          Total,,,,100.00,3\n"
     );
+}
+
+#[test]
+fn a_text_in_a_csv_is_never_a_formula() {
+    let one = |c: Cell| {
+        let s = Sheet { name: "x".into(), columns: vec![Column { title: "t".into(), width: 0 }], rows: vec![vec![c]], total: None };
+        String::from_utf8(csv(&s).unwrap()).unwrap().strip_prefix("\u{feff}t\n").unwrap().trim_end_matches('\n').to_string()
+    };
+    for t in ["-2+3", "+919800000000", "+91 98000 00000", "=1+1", "@SUM(1)", "-A1", "+1", "＝1+1", "\u{200b}=1+1"] {
+        assert_eq!(one(text(t)), format!("'{t}"));
+    }
+    assert_eq!(one(text("\u{0}=1+1")), "'=1+1");
+    assert_eq!(one(text("\t=1+1")), "'\t=1+1");
+    for t in ["-", "Ram - Sons", "12-A", "a=b", "9800000000"] {
+        assert_eq!(one(text(t)), t);
+    }
+    // figures are figures, also below zero
+    assert_eq!(one(Cell::Money(-250_00)), "-250.00");
+    assert_eq!(one(Cell::Micro(-1_500_000)), "-1.5");
+    assert_eq!(one(Cell::Count(-3)), "-3");
+    // control signs go, a line break stays inside the quotes
+    assert_eq!(one(text("A\u{0}s\u{7}h\u{1b}a\u{7f}")), "Asha");
+    assert_eq!(one(text("a\r\nb\rc")), "\"a\nb\nc\"");
 }
 
 #[test]

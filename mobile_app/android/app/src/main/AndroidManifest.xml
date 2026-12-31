@@ -10,6 +10,9 @@
     <!-- Biometric unlock on login screen (Face/Touch/Fingerprint + PIN fallback). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <!-- A second copy of the screen brings the first one forward, also from
+         another app's task (MainActivity.kt). Normal permission, no question. -->
+    <uses-permission android:name="android.permission.REORDER_TASKS"/>
     <application
         android:label="bookledger"
         android:name="${applicationName}"
@@ -35,6 +38,16 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Google sign-in comes back here (login_screen.dart redirectTo).
+                 supabase_flutter takes the session from the link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="com.ledgrpro.app" android:host="login-callback"/>
+            </intent-filter>
+            <!-- The link is for supabase_flutter (app_links), not a Flutter page. -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

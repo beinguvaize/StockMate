@@ -39,6 +39,8 @@ function mapItems(sale) {
       hsn_code: i.hsn_code || i.hsn || '---',
       qty, rate, taxRate, taxAmount,
       unit: i.unit || 'PCS',
+      // A line sold by the packet: the receipt prints the packets.
+      ...(i.sellUnitName ? { sellUnitName: i.sellUnitName, sellQty: i.sellQty, sellUnitPrice: i.sellUnitPrice } : {}),
       total: qty * rate + taxAmount,
     };
   });
@@ -75,10 +77,13 @@ export function saleToInvoice(sale) {
     client_id: sale.shopId || sale.clientId || null,
     // A COMPLETED sale is paid. Collapsing everything non-PAID to UNPAID hid
     // that, and hid VOIDED too — a voided sale's receipt printed "PAYMENT DUE"
-    // and a scan-to-pay QR for money that had been cancelled.
-    payment_status: String(sale.status || '').toUpperCase() === 'COMPLETED'
-      ? 'PAID'
-      : String(sale.paymentStatus || 'UNPAID').toUpperCase(),
+    // and a scan-to-pay QR for money that had been cancelled. Any one of the
+    // three says a bill is voided: a late write can put a status back.
+    payment_status: sale.voided_at || [sale.status, sale.paymentStatus].some((s) => String(s || '').toUpperCase() === 'VOIDED')
+      ? 'VOIDED'
+      : String(sale.status || '').toUpperCase() === 'COMPLETED'
+        ? 'PAID'
+        : String(sale.paymentStatus || 'UNPAID').toUpperCase(),
     round_off: 0,
     // The bill discount and the rule its total was worked out by. Without
     // these the receipt read no discount (it looks for discount_total) and
