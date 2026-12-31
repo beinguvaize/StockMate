@@ -36,7 +36,7 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         authEventsProvider.overrideWithValue(events.stream),
-        returnLinksProvider.overrideWithValue(links.stream),
+        returnLinksProvider.overrideWithValue(() => links.stream),
         googleTriedProvider.overrideWithValue(tried),
       ],
       child: const MaterialApp(home: LoginScreen()),

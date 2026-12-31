@@ -51,7 +51,8 @@ class MainActivity : FlutterFragmentActivity() {
         }
         // Another app's task: REORDER_TASKS. Watched, as it may not be on top there.
         manager.moveTaskToFront(older.taskId, 0)
-        waitFor(older, 20)
+        // Up to 5 s: a slow phone must not lose an open bill.
+        waitFor(older, 50)
     }
 
     private fun waitFor(older: MainActivity, tries: Int) {

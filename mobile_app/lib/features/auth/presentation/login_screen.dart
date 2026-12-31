@@ -29,13 +29,15 @@ final authEventsProvider = Provider<Stream<AuthState>>((_) => supabase.auth.onAu
 const kGoogleFailed = 'Google sign-in did not work. Try again, or sign in with your email and password.';
 const kGoogleNoInternet = 'No internet, so Google sign-in could not finish. Check your connection and try again.';
 
-/// Links that open the app, the one that started it first.
-final returnLinksProvider = Provider<Stream<Uri>>((_) async* {
-  final links = AppLinks();
-  final first = await links.getLatestLink();
-  if (first != null) yield first;
-  yield* links.uriLinkStream;
-});
+/// Links that open the app, the latest one first. A new stream for every
+/// sign-in screen: the screen is made again after each sign-out, and one
+/// stream can be listened to only once.
+final returnLinksProvider = Provider<Stream<Uri> Function()>((_) => () async* {
+      final links = AppLinks();
+      final first = await links.getLatestLink();
+      if (first != null) yield first;
+      yield* links.uriLinkStream;
+    });
 
 /// That Google sign-in was tried, kept on disk: the app may be closed while
 /// the browser is open. It counts for a few minutes.
@@ -87,25 +89,39 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   // The link that started the app is read again by every new sign-in screen.
   static String? _seenLink;
 
+  /// Words about a failed Google return. Nothing here may stop the sign-in
+  /// screen from opening.
+  void _listenForGoogle() {
+    try {
+      _authErrors = ref.read(authEventsProvider).listen((event) {
+        if (event.session != null) _forgetGoogle();
+      }, onError: (Object e) async {
+        // Only the answer to a sign-in that was tried: a foreign link, or an old
+        // sign-in that could not be renewed, says nothing.
+        if (e is! AuthException || !await _googleWasTried()) return;
+        _googleFailed(e, e is AuthRetryableFetchException ? kGoogleNoInternet : kGoogleFailed);
+      });
+    } catch (e) {
+      debugPrint('[login] no sign-in events: $e');
+    }
+    try {
+      var first = true;
+      _links = ref.read(returnLinksProvider)().listen((link) async {
+        final old = first && '$link' == _seenLink;
+        first = false;
+        _seenLink = '$link';
+        if (old || !refusedInQuery(link) || !await _googleWasTried()) return;
+        _googleFailed(link.queryParameters['error'] ?? 'refused', kGoogleFailed);
+      }, onError: (Object e) => debugPrint('[login] links: $e'));
+    } catch (e) {
+      debugPrint('[login] no return links: $e');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _authErrors = ref.read(authEventsProvider).listen((event) {
-      if (event.session != null) _forgetGoogle();
-    }, onError: (Object e) async {
-      // Only the answer to a sign-in that was tried: a foreign link, or an old
-      // sign-in that could not be renewed, says nothing.
-      if (e is! AuthException || !await _googleWasTried()) return;
-      _googleFailed(e, e is AuthRetryableFetchException ? kGoogleNoInternet : kGoogleFailed);
-    });
-    var first = true;
-    _links = ref.read(returnLinksProvider).listen((link) async {
-      final old = first && '$link' == _seenLink;
-      first = false;
-      _seenLink = '$link';
-      if (old || !refusedInQuery(link) || !await _googleWasTried()) return;
-      _googleFailed(link.queryParameters['error'] ?? 'refused', kGoogleFailed);
-    }, onError: (Object e) => debugPrint('[login] links: $e'));
+    _listenForGoogle();
     _restoreRemembered();
     _initBiometric();
   }
