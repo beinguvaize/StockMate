@@ -15,7 +15,7 @@ import { TAX_SLABS, TAX_SLABS_WITH_CESS, UNITS } from '../../../lib/constants';
 import { uploadProductImage, listTenantProductImages } from '../../../lib/supabase';
 import { shrinkImageFile } from '../../../lib/imageShrink';
 import { useTenant } from '../../../context/TenantContext';
-import { PACK_KEYS, fieldsFor, cleanAttributes, validateAttributes } from '../../../lib/sectorFields';
+import { PACK_KEYS, fieldsFor, cleanAttributes, editedAttributes, validateAttributes } from '../../../lib/sectorFields';
 import { LookStatus, LookCard, FilledTag, Suggestion } from './BarcodeFill';
 import { useBarcodeFill } from '../../../hooks/useBarcodeFill';
 import { lookupIsLive, stillOurs } from '../../../lib/catalogLookup';
@@ -279,11 +279,15 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         duration_min: Number(formData.duration_min) || null,
         track_serial: isService ? false : !!formData.track_serial,
         // Only keys the enabled packs declare, coerced, with blanks omitted
-        // rather than stored as ''. A pack that is switched off contributes
-        // nothing -- but note this also means turning a pack off stops SAVING
-        // its fields while leaving whatever is already on the row untouched.
+        // rather than stored as ''.
         attributes: cleanAttributes(formData.attributes, activePacks),
       };
+      if (editingProduct) {
+        // Turning a pack off stops SAVING its fields and leaves what is
+        // already on the item untouched (editedAttributes).
+        const kept = editedAttributes(editingProduct.attributes, formData.attributes, activePacks);
+        if (kept) parsedData.attributes = kept; else delete parsedData.attributes;
+      }
 
       // Bound the save so a stalled request can't leave the button stuck on
       // "Saving…" forever — fail fast with a retry message instead.
