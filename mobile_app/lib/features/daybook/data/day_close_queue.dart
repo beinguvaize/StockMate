@@ -67,14 +67,33 @@ const _refusable = {
   'expenses': (amount: 'amount', cashIn: false),
 };
 
+/// The cash a refused entry put in the drawer: a cash collection, or what was
+/// taken on a bill as process_sale records it (offlineSaleTakings): on a cash
+/// bill, and on a credit bill of a client. 0 for UPI and for money that went out.
+double _cashIn(String kind, Map<String, dynamic> p) {
+  double n(String key) => (p[key] as num?)?.toDouble() ?? 0;
+  String upper(String key) => '${p[key] ?? 'CASH'}'.toUpperCase();
+  if (kind == 'settle_client_payment') return upper('p_method') == 'CASH' ? n('p_amount') : 0;
+  if (kind != 'process_sale') return 0;
+  final method = upper('p_payment_method');
+  final client = p['p_shop_id'] != null && !const ['', 'WALKIN'].contains(upper('p_shop_id'));
+  if (method != 'CASH' && !(method == 'CREDIT' && client)) return 0;
+  final total = n('p_total_amount');
+  final paid = p['p_paid_amount'] == null ? (p['p_payment_status'] == 'PAID' ? total : 0) : n('p_paid_amount');
+  return paid <= 0 ? 0 : (paid > total ? total : paid.toDouble());
+}
+
 /// The dialog's line on entries of [date] the server refused, each kind by
-/// name with its count and total; null when there are none.
+/// name with its count and total; null when there are none. Cash of theirs that
+/// came in is not to be counted: the next day starts from the count, and the
+/// entry made again on it would bring the same cash a second time.
 Future<String?> refusedLine(AppDatabase db, String tenantId, String date) async {
   final jobs = await (db.select(db.syncMutations)
         ..where((t) => t.status.equals(JobStatus.failed))
         ..orderBy([(t) => OrderingTerm(expression: t.id)]))
       .get();
   final amounts = <String, List<double>>{};
+  final cashTaken = <double>[];
   for (final j in jobs) {
     final kind = j.rpcName ?? j.targetTable;
     final rule = _refusable[kind];
@@ -84,6 +103,7 @@ Future<String?> refusedLine(AppDatabase db, String tenantId, String date) async 
     if (shop != null && shop != tenantId) continue;
     if ('${p['p_date'] ?? p['date']}'.split('T').first != date) continue;
     (amounts[kind] ??= []).add((p[rule.amount] as num?)?.toDouble() ?? 0);
+    cashTaken.add(_cashIn(kind, p));
   }
   if (amounts.isEmpty) return null;
   final parts = [
@@ -94,7 +114,10 @@ Future<String?> refusedLine(AppDatabase db, String tenantId, String date) async 
   final list = parts.length == 1 ? parts.single : '${parts.take(parts.length - 1).join(', ')} and ${parts.last}';
   final cashIn = {for (final kind in amounts.keys) _refusable[kind]!.cashIn};
   final cash = cashIn.length > 1 ? 'have moved' : cashIn.single ? 'be in the drawer' : 'have left the drawer';
+  final taken = addUp(cashTaken);
+  final whole = taken == taken.roundToDouble();
+  final dont = taken > 0 ? ' Do not count the ${whole ? Money.inr(taken) : Money.inrExact(taken)} taken in cash.' : '';
   return amounts.length == 1 && amounts.values.single.length == 1
-      ? 'The server refused $list. It is not in these figures, but its cash may $cash.'
-      : 'The server refused $list. They are not in these figures, but their cash may $cash.';
+      ? 'The server refused $list. It is not in these figures, but its cash may $cash.$dont'
+      : 'The server refused $list. They are not in these figures, but their cash may $cash.$dont';
 }
