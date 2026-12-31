@@ -206,14 +206,27 @@ describe('cash of the bills left out is not to be counted', () => {
     expect(button(LOCK)).toBeTruthy();
     expect(text()).toContain(words);
   });
-  it('refused: nothing about the next day, it may never arrive', async () => {
+  const RETRY = 'Retry what was refused before you close. If you close now, do not count the ';
+  it('refused: retried first, or not counted and entered again the next day; here and where the cash is counted', async () => {
     await bill('B1'); await refuse('B1'); await press(CLOSE);
-    expect(text()).toContain('Do not count the ₹300.00 cash taken on the bill left out.');
+    const words = `${RETRY}₹300.00 cash taken on the bill left out. The next day, enter it again and do not retry the old one.`;
+    expect(text()).toContain(words);
     expect(text()).not.toContain('opening.');
+    await press(/Close anyway/);
+    expect(text()).toContain(words);
+  });
+  it('two refused', async () => {
+    await bill('B1'); await bill('B2'); await refuse('B1'); await refuse('B2'); await press(CLOSE);
+    expect(text()).toContain(`${RETRY}₹600.00 cash taken on the bills left out. The next day, enter them again and do not retry the old ones.`);
+  });
+  it('refused, paid by UPI: no line', async () => {
+    await bill('B1', { p_payment_method: 'UPI' }); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain('1 bill refused');
+    expect(text()).not.toContain('Retry what');
   });
   it('both: only the waiting part goes to the next opening', async () => {
     await bill('B1'); await bill('B2', { p_paid_amount: 50 }); await refuse('B2'); await press(CLOSE);
-    expect(text()).toContain("Do not count the ₹350.00 cash taken on the bills left out. Add only ₹300.00, from what is waiting, to the next day's opening.");
+    expect(text()).toContain("do not count the ₹350.00 cash taken on the bills left out. Add only ₹300.00, from what is waiting, to the next day's opening. The next day, enter what was refused again and do not retry the old one.");
   });
   it.each([
     ['UPI', { p_payment_method: 'UPI' }],
@@ -250,8 +263,10 @@ describe('a change to a bill the server already has', () => {
     for (const w of ['1 change to a bill has not reached the server', '1 change to a bill is waiting', 'the changed bill keeps its old amount', 'Do not count the ₹150.00 cash added by the change left out.']) expect(text()).toContain(w);
     expect(button(LOCK)).toBeUndefined();
   });
-  it('refused: named', async () => {
+  it('refused: named; made again, it is posted on the day of the bill, so its cash goes with the next opening', async () => {
     await change('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain("Retry what was refused before you close. If you close now, do not count the ₹150.00 cash added by the change left out. If you make the refused change again, add its ₹150.00 to the next day's opening.");
+    expect(text()).not.toContain('enter');
     expect(text()).toContain('1 change to a bill was refused');
     expect(text()).toContain('To see why a change was refused');
   });
@@ -337,9 +352,9 @@ describe('money collected that is still here', () => {
     expect(text()).toContain('1 collection waiting₹200.00');
     expect(text()).not.toContain('count');
   });
-  it('refused: nothing about the next day', async () => {
+  it('refused: retried first, or entered again the next day', async () => {
     await collect('P1'); await fail('settle_client_payment'); await press(CLOSE);
-    for (const w of ['1 collection refused₹200.00', 'Do not count the ₹200.00 cash of the collection left out.', 'To see why a collection was refused']) expect(text()).toContain(w);
+    for (const w of ['1 collection refused₹200.00', 'Retry what was refused before you close. If you close now, do not count the ₹200.00 cash of the collection left out. The next day, enter it again and do not retry the old one.', 'To see why a collection was refused']) expect(text()).toContain(w);
     expect(text()).not.toContain('opening.');
   });
   it('on a bill the server refused: the server will refuse it too', async () => {
@@ -375,6 +390,33 @@ describe('money collected that is still here', () => {
     it('a cash bill of the day: its cash is not to be counted', async () => {
       await arrive('B1'); await reload(); await walkIn('B1'); await press(CLOSE);
       expect(text()).toContain('Do not count the ₹200.00 cash of the collection left out.');
+    });
+    describe('with a change to the same bill, which can have the same money in it', () => {
+      const SEND = 'Press Send now before you count the cash.';
+      it.each([
+        ['a bill the server has', async () => { await arrive('B1'); await reload(); }],
+        ['a bill that waits too', () => bill('B1')],
+      ])('%s: no amount, press Send now first', async (_, put) => {
+        await put(); await walkIn('B1'); await change('B1', { p_paid_amount: 500 }); await press(CLOSE);
+        expect(text()).toContain(SEND);
+        expect(text()).not.toContain('not count');
+      });
+      it('one of them refused: the same, the other waits', async () => {
+        await arrive('B1'); await reload(); await walkIn('B1'); await change('B1', { p_paid_amount: 500 }); await fail('settle_sale_payment'); await press(CLOSE);
+        expect(text()).toContain(SEND);
+      });
+      it('both refused: Send now would not help; the money is named once', async () => {
+        await arrive('B1'); await reload(); await walkIn('B1'); await change('B1', { p_paid_amount: 500 }); await fail('settle_sale_payment'); await fail('edit_sale'); await press(CLOSE);
+        expect(text()).toContain('do not count the ₹200.00 cash of what is left out.');
+      });
+      it('the change leaves the received amount: the collection is named', async () => {
+        await arrive('B1'); await reload(); await walkIn('B1'); await change('B1', { p_paid_amount: null }); await press(CLOSE);
+        expect(text()).toContain('Do not count the ₹200.00 cash of what is left out.');
+      });
+      it('a change to another bill: both are named', async () => {
+        await arrive('B1'); await arrive('B2'); await reload(); await walkIn('B1'); await change('B2'); await press(CLOSE);
+        expect(text()).toContain('Do not count the ₹350.00 cash of what is left out.');
+      });
     });
     it('an older bill, known from the copy in this browser', async () => {
       const { putRecords } = await import('../lib/offline/cache');

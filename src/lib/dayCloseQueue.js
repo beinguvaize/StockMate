@@ -47,9 +47,11 @@ const billsOf = (p) => [p.p_sale_id, ...(p.p_bills || [])].filter(Boolean).map((
  *   refused  { count, total, taken }  bills the server refused for good (FAILED)
  *   changes  { waiting, refused }     how many bills already there have one
  *   collections { waiting, refused }  each { count, total }
- *   cash     { waiting, refused, of } cash in the drawer that is not in the
- *            day's figures; null when there is none; { unclear: true } when
- *            something that waits moves cash in a way no one amount says
+ *   cash     { waiting, refused, count, changed, of } cash in the drawer that is
+ *            not in the day's figures: of what waits, of the refused bills and
+ *            collections (how many), of the refused changes; null when there is
+ *            none; { unclear: true } when something that waits moves cash in a
+ *            way no one amount says
  *
  * A bill counts when it is of the day and may be of the store (one that names
  * no store may be), and `onServer` (the day's bills the page has read) does not
@@ -69,6 +71,8 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
   // Changed before it was sent: what is sent last counts.
   const lastSent = (id) => (edits.get(id) || []).filter((o) => o.status !== 'FAILED').at(-1);
 
+  // Bills with a change that moves cash: a collection on one can be in it already.
+  const changedCash = new Set();
   const bills = [];
   for (const op of ops) {
     if (op.table !== 'process_sale' || rows.has(op.payload.p_id)) continue;
@@ -77,21 +81,26 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
     if (day(p.p_date) !== date || elsewhere(op.payload.p_location_id)) continue;
     const total = Number(p.p_total_amount) || 0;
     const paid = taken(total, p.p_paid_amount ?? (p.p_payment_status === 'PAID' ? total : 0));
-    bills.push({ id: p.p_id, refused: op.status === 'FAILED', total, taken: paid, cash: cashOfNew(p, paid) });
+    const cash = cashOfNew(p, paid);
+    if (p !== op.payload && cash) changedCash.add(p.p_id);
+    bills.push({ id: p.p_id, refused: op.status === 'FAILED', total, taken: paid, cash });
   }
   const changes = [];
   for (const [id, list] of edits) {
     const op = lastSent(id) || list.at(-1);
     const row = rows.get(id);
     if ((!row && day(op.payload.p_date) !== date) || elsewhere(row?.location_id)) continue;
-    changes.push({ id: `change ${id}`, refused: op.status === 'FAILED', total: Number(op.payload.p_total_amount) || 0, cash: cashOfChange(op.payload, row, date) });
+    const cash = cashOfChange(op.payload, row, date);
+    if (cash) changedCash.add(id);
+    changes.push({ id: `change ${id}`, change: true, refused: op.status === 'FAILED', total: Number(op.payload.p_total_amount) || 0, cash });
   }
-  const collections = await collectionsNotSent(mine, { date, rows, payments, receipts, elsewhere });
+  const collections = await collectionsNotSent(mine, { date, rows, payments, receipts, elsewhere, changedCash });
 
   const all = [...bills, ...changes, ...collections];
   const waits = all.filter((b) => !b.refused);
-  const waitingCash = addUp(...waits.map((b) => b.cash || 0));
-  const refusedCash = addUp(...all.filter((b) => b.refused).map((b) => b.cash || 0));
+  const cashOf = (list) => addUp(...list.map((b) => b.cash || 0));
+  const again = all.filter((b) => b.refused && !b.change && b.cash);
+  const cash = { waiting: cashOf(waits), refused: cashOf(again), count: again.length, changed: cashOf(changes.filter((b) => b.refused)) };
   const one = (n, word) => `${word}${n === 1 ? '' : 's'}`;
   const of = collections.length
     ? (bills.length || changes.length ? 'of what is left out' : `of the ${one(collections.length, 'collection')} left out`)
@@ -102,7 +111,8 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
     waiting: part(bills.filter((b) => !b.refused)), refused: part(bills.filter((b) => b.refused)),
     changes: { waiting: changes.filter((b) => !b.refused).length, refused: changes.filter((b) => b.refused).length },
     collections: { waiting: sum(collections.filter((b) => !b.refused)), refused: sum(collections.filter((b) => b.refused)) },
-    cash: waits.some((b) => b.cash === null) ? { unclear: true } : waitingCash + refusedCash > 0 ? { waiting: waitingCash, refused: refusedCash, of } : null,
+    cash: waits.some((b) => b.cash === null) || (waits.length && all.some((b) => b.both)) ? { unclear: true }
+      : cash.waiting + cash.refused + cash.changed > 0 ? { ...cash, of } : null,
   };
 }
 
@@ -114,9 +124,11 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
  * The server posts no cash for a CREDIT bill of no client, so its bill is looked
  * up, in the queue, on the page, then in this browser's copy. The bill not found,
  * or a receipt of the same amount on it already there (an answer may have been
- * lost, and a receipt does not say which collection it is of): cash null.
+ * lost, and a receipt does not say which collection it is of): cash null. So is
+ * one on a bill with a change that moves cash (`both`): the change's amount can
+ * have the collection in it, and the server posts that money once.
  */
-async function collectionsNotSent(ops, { date, rows, payments, receipts, elsewhere }) {
+async function collectionsNotSent(ops, { date, rows, payments, receipts, elsewhere, changedCash }) {
   const there = new Set(payments.map((c) => c.id));
   // Taken back before it was sent: nothing is left of it.
   for (const op of ops) if (op.table === 'delete_client_payment' && op.status !== 'FAILED') there.add(op.payload.p_payment_id);
@@ -144,7 +156,8 @@ async function collectionsNotSent(ops, { date, rows, payments, receipts, elsewhe
     }
     // The server refuses money on a bill it has refused.
     const refused = status === 'FAILED' || billsOf(p).some((id) => billOps.get(id)?.status === 'FAILED' && !rows.has(id));
-    out.push({ id: `collection ${p.p_id || p.p_op_id}`, refused, total: amount, cash });
+    const both = !!cash && billsOf(p).some((id) => changedCash.has(id));
+    out.push({ id: `collection ${p.p_id || p.p_op_id}`, refused, total: amount, cash: both ? null : cash, both });
   }
   return out;
 }
