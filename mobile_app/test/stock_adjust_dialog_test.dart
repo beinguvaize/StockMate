@@ -143,6 +143,54 @@ void main() {
     await close(t);
   });
 
+  testWidgets('on -3, plus sends +1', (t) async {
+    serverStock = null;
+    await open(t, -3);
+    await t.tap(find.bySemanticsLabel('One more'));
+    await t.pump();
+    await apply(t);
+    expect(await sent(), [1.0]);
+    expect(await onPhone(), -2);
+    await close(t);
+  });
+
+  testWidgets('on -3, minus sends -1', (t) async {
+    serverStock = null;
+    await open(t, -3);
+    await t.tap(find.bySemanticsLabel('One less'));
+    await t.pump();
+    await apply(t);
+    expect(await sent(), [-1.0]);
+    expect(await onPhone(), -4);
+    await close(t);
+  });
+
+  testWidgets('from -3 up to 0, minus still takes a plus back', (t) async {
+    serverStock = null;
+    await open(t, -3);
+    for (var i = 0; i < 3; i++) {
+      await t.tap(find.bySemanticsLabel('One more'));
+      await t.pump();
+    }
+    await t.tap(find.bySemanticsLabel('One less'));
+    await t.pump();
+    await apply(t);
+    expect(await sent(), [2.0]);
+    expect(await onPhone(), -1);
+    await close(t);
+  });
+
+  testWidgets('minus never sends a part of one', (t) async {
+    serverStock = null;
+    await open(t, 0.5);
+    await t.tap(find.bySemanticsLabel('One less'));
+    await t.pump();
+    await apply(t); // Apply stays off: nothing was changed
+    expect(await sent(), isEmpty);
+    expect(await onPhone(), 0.5);
+    await close(t);
+  });
+
   testWidgets('a typed count is worked out from the server, not this phone',
       (t) async {
     serverStock = 6.25; // another device has sold since this phone's copy

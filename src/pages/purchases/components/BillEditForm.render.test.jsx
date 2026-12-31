@@ -73,7 +73,7 @@ describe('bill edit: board 05', () => {
     expect(s.shown({ total_amount: 945.4, taxable_amount: 900, tax_rate: 5, prices_include_gst: false, round_off: 0.4 })).toBe('900');
     expect(s.shown({ total_amount: 100.4, prices_include_gst: true, round_off: 0.4 })).toBe('100');
     expect(editStartState([{ total_amount: 50 }], kl).basis).toBe(true);
-    expect(editStartState([{ total_amount: 50, tax_rate: 5 }], kl).basis).toBe(false);
+    expect(editStartState([{ total_amount: 50, tax_rate: 5 }], kl).basis).toBe(true);
   });
   it('an older server: amounts as saved, no price choice', () => {
     const s = editStartState([{ total_amount: 945.4, taxable_amount: 900, prices_include_gst: false, round_off: 0.4 }], kl, false);

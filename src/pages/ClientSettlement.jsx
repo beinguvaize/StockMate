@@ -24,7 +24,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
 import PaymentFailure from '../components/clients/PaymentFailure';
-import { checkedText } from '../lib/clientPaymentCheck';
+import { checkedText, repeatText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -50,6 +50,7 @@ import {
 } from '../lib/clientRefundApi';
 import { refundToastText } from '../lib/clientRefund';
 import useOnline from '../hooks/useOnline';
+import { useLateFailure } from '../hooks/useLateFailure';
 
 /**
  * Client Account (web redesign, approved mockups clients-10, 11, 12, 18):
@@ -103,6 +104,16 @@ const ClientSettlement = () => {
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const inFlight = useRef(false);
+  const { here, said } = useLateFailure(addNotification, () => refetch?.());   // here: false once this client's page is left
+  // The answer came after the page was left: said as a notice, with the client's name.
+  const lateFailure = (cause, amount, { what = 'Payment', way = 'from', noun = 'payment', first = 'open their account and press "Check again" before recording it again' } = {}) => {
+    if (here.current) return;
+    const f = classifyWrite(cause, { noun });
+    addNotification(`${what} of ${money(amount, cur, { paise: 'always' })} ${way} ${client.name}: ${f.title}. ${f.maySaved
+      ? `It may have been saved: ${first}. (${f.detail})` : f.detail}`, 'error', 0);
+  };
+  // The page would have shown it; after leaving, a notice does.
+  const lateDone = (words) => { if (!here.current) addNotification(words, 'success'); };
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
   // Receipts read state: until they land (or when they cannot be read) the
@@ -354,16 +365,24 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.cause || res.error || 'The server gave no reason.');
+        const cause = res.cause || res.error || 'The server gave no reason.';
+        setPaymentFailure(cause); lateFailure(cause, amt);
+      } else if (res?.repeatOf) {
+        const words = repeatText(res.repeatOf, cur);
+        if (!here.current) { addNotification(`${client.name}: ${words}`, 'info', 0); return; }
+        setPaymentFailure(null); setCheckedNote(words);
+        setPaymentData((d) => ({ ...d, amount: '' }));
+        refetchSales?.(); loadHistory();
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
         setSuccess(true);
-        setTimeout(() => navigate(-1), 1200);
+        lateDone(`Payment of ${money(amt, cur, { paise: 'always' })} from ${client.name} ${res?.queued ? 'saved on this computer; it will sync when you are online.' : 'recorded.'}`);
+        setTimeout(() => { if (here.current) navigate(-1); }, 1200);
       }
     } catch (err) {
       console.error('[clients] record payment failed:', err);
-      setPaymentFailure(err);
+      setPaymentFailure(err); lateFailure(err, amt);
     } finally {
       inFlight.current = false;
       setIsSubmitting(false);
@@ -451,7 +470,7 @@ const ClientSettlement = () => {
   // Delete client (W6): blocked while money is owed either way. The server
   // refuses it too (20270135), so an old screen or another device cannot.
   const clientDeleted = async (c) => {
-    const res = await deleteClient(c.id);
+    const res = await said(() => `Delete client ${c.name}`, deleteClient)(c.id);
     if (res && res.success === false) {
       const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
@@ -459,7 +478,7 @@ const ClientSettlement = () => {
     addNotification(res?.queued
       ? `${c.name} is taken off the Clients list on this computer. The server checks it at the next sync.`
       : `${c.name} was taken off the Clients list.`, 'success');
-    navigate('/clients');
+    if (here.current) navigate('/clients');
     return null;
   };
 
@@ -795,25 +814,30 @@ const ClientSettlement = () => {
           disappearing from the statement. Its Delete opens the same Delete
           this payment? dialog as the row menu: one delete path. */}
       <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur} balance={balance}
-        editClientPayment={editClientPayment}
+        editClientPayment={said((_id, { amount }) => `Change of a payment from ${client.name}, now ${money(amount, cur, { paise: 'always' })}`, editClientPayment)}
         onAskDelete={(t) => { setEditTarget(null); setDeleteTarget(t); }}
         onClose={() => setEditTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeletePaymentDialog target={deleteTarget} clientName={client.name} cur={cur} balance={balance}
-        deleteClientPayment={deleteClientPayment}
+        deleteClientPayment={said(() => `Delete the payment of ${money(deleteTarget?.amount, cur, { paise: 'always' })} from ${client.name}`, deleteClientPayment)}
         onClose={() => setDeleteTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
       <DeleteBillDialog sale={deleteBill} clientName={client.name} cur={cur} balance={balance}
-        deleteSale={deleteSale}
+        deleteSale={said(() => `Delete bill ${billRef(deleteBill?.id)} of ${client.name}`, deleteSale)}
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
         onDone={billDeleted} />
       {/* Cash return and refund (Web 2, Web 4, slip, toast). */}
       <PayBackCreditDialog open={payingBack} client={client} cur={cur}
         readLimit={() => readRefundLimit({ tenantId: currentTenantId, clientId: client.id })}
-        payBack={(f) => refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id })}
+        payBack={async (f) => {
+          const res = await refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id });
+          if (res?.error) lateFailure(res.error, f.amount, { what: 'Refund', way: 'to', noun: 'refund', first: 'look at their account before paying it back again' });
+          else lateDone(`Refund of ${money(f.amount, cur, { paise: 'always' })} to ${client.name} recorded.`);
+          return res;
+        }}
         findRefund={async (rid) => { const rows = await loadRefunds(); return (rows || []).find((x) => x.id === rid) || null; }}
         onClose={() => setPayingBack(false)}
         onDone={(r) => {
@@ -823,7 +847,7 @@ const ClientSettlement = () => {
           setRefundToast({ title: 'Refund paid.', text: refundToastText({ amount: r.amount, method: r.method, name: client.name }, cur), refund: r });
         }} />
       <DeleteRefundDialog refund={deletingRefund} clientName={client.name} cur={cur}
-        deleteRefund={(rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid })}
+        deleteRefund={said(() => `Delete the refund of ${money(deletingRefund?.amount, cur, { paise: 'always' })} to ${client.name}`, (rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid }))}
         onClose={() => setDeletingRefund(null)}
         onReread={async () => { await Promise.all([refetch(), loadRefunds()]); }}
         onDone={() => {
@@ -856,4 +880,11 @@ const BroughtForward = ({ date, hidden, amount, cur, td }) => (
   </tr>
 );
 
-export default ClientSettlement;
+/**
+ * Another client in the address is another page: what was typed and any open dialog
+ * belong to the client they were for.
+ */
+export default function ClientSettlementPage() {
+  const { id } = useParams();
+  return <ClientSettlement key={id} />;
+}

@@ -5,7 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Seg } from '../documents/DocParts';
 import PaymentFailure from './PaymentFailure';
-import { checkedText } from '../../lib/clientPaymentCheck';
+import { checkedText, repeatText } from '../../lib/clientPaymentCheck';
 import { classifyWrite } from '../../lib/serverReach';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { money } from '../../lib/clientView';
@@ -71,6 +71,7 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
     try {
       const res = await recordClientPayment(client.id, amt, date, notes, [], method);
       if (res?.success === false) { setFailure(res.cause || res.error || 'The server gave no reason.'); return; }
+      if (res?.repeatOf) { setAmount(''); setChecked(repeatText(res.repeatOf, cur)); onReread?.(); return; }
       onDone?.({ amount: amt, method, queued: !!res?.queued });
     } catch (err) {
       console.error('[clients] collect payment failed:', err);

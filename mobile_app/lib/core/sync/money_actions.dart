@@ -15,6 +15,7 @@
 //             committed. "May have gone through. Check ... before trying
 //             again." Never "Not saved".
 
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -23,7 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show PostgrestException, AuthException;
+    show PostgrestException, AuthException, CountOption;
 
 /// Said when a write's outcome is not known.
 String mayHaveGoneThrough([String where = 'the statement']) =>
@@ -285,30 +286,36 @@ class SupabaseMoneyActions implements MoneyActionsApi {
 
   @override
   Future<double> supplierOwed(String tenantId, String supplierId) async {
-    final bills = await supabase
-        .from('purchases')
-        .select('total_amount, paid_amount')
-        .eq('tenant_id', tenantId)
-        .eq('supplier_id', supplierId)
-        .isFilter('deleted_at', null)
-        .limit(10000)
-        .timeout(_t);
+    final bills = await readAllRows(
+        'purchases',
+        (from, to) => supabase
+            .from('purchases')
+            .select('total_amount, paid_amount')
+            .eq('tenant_id', tenantId)
+            .eq('supplier_id', supplierId)
+            .isFilter('deleted_at', null)
+            .order('id')
+            .range(from, to)
+            .timeout(_t));
     var owed = 0.0;
-    for (final r in (bills as List)) {
+    for (final r in bills) {
       final d = ((r['total_amount'] as num?)?.toDouble() ?? 0) -
           ((r['paid_amount'] as num?)?.toDouble() ?? 0);
       if (d > 0) owed += d;
     }
-    final adv = await supabase
-        .from('supplier_payments')
-        .select('amount')
-        .eq('tenant_id', tenantId)
-        .eq('supplier_id', supplierId)
-        .isFilter('deleted_at', null)
-        .isFilter('purchase_id', null)
-        .limit(10000)
-        .timeout(_t);
-    for (final r in (adv as List)) {
+    final adv = await readAllRows(
+        'supplier payments',
+        (from, to) => supabase
+            .from('supplier_payments')
+            .select('amount')
+            .eq('tenant_id', tenantId)
+            .eq('supplier_id', supplierId)
+            .isFilter('deleted_at', null)
+            .isFilter('purchase_id', null)
+            .order('id')
+            .range(from, to)
+            .timeout(_t));
+    for (final r in adv) {
       owed -= (r['amount'] as num?)?.toDouble() ?? 0;
     }
     return owed;
@@ -364,17 +371,24 @@ class SupabaseMoneyActions implements MoneyActionsApi {
   @override
   Future<({int count, String? last})> clientBillsKept(
       String tenantId, String clientId) async {
-    final rows = await supabase
+    // The server counts: rows asked for stop at 1,000 an answer.
+    final count = await supabase
+        .from('sales')
+        .count(CountOption.exact)
+        .eq('tenant_id', tenantId)
+        .eq('shopId', clientId)
+        .isFilter('deleted_at', null)
+        .timeout(_t);
+    final newest = await supabase
         .from('sales')
         .select('date')
         .eq('tenant_id', tenantId)
         .eq('shopId', clientId)
         .isFilter('deleted_at', null)
         .order('date', ascending: false)
-        .limit(10000)
+        .limit(1)
         .timeout(_t);
-    final l = (rows as List).cast<Map<String, dynamic>>();
-    return (count: l.length, last: l.isEmpty ? null : l.first['date']?.toString());
+    return (count: count, last: newest.isEmpty ? null : newest.first['date']?.toString());
   }
 
   @override

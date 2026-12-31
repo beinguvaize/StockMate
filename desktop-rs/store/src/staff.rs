@@ -289,6 +289,32 @@ pub fn check_owner(s: &mut SqlStore, id: u32, pin: &str, at: Stamp) -> Res<()> {
     owner(s, By::Owner { id, pin }, at).map(drop)
 }
 
+/// Is this the PIN of one of the owners? Where nobody is signed in and only a PIN is typed. A wrong one
+/// counts for every owner; the right one of one owner counts for none of the others.
+pub fn check_any_owner(s: &mut SqlStore, pin: &str, at: Stamp) -> Res<u32> {
+    let owners: Vec<Row> = all(s.conn())?.into_iter().filter(|r| r.s.on && r.s.rights.owner() && r.pin.is_some()).collect();
+    let (mut open, mut wait) = (Vec::new(), None::<i64>);
+    for r in owners {
+        match count_try(s, Counter::Of(r.s.id), at) {
+            Ok(tried) => open.push((r, tried)),
+            // left out, and not said: or a right PIN would show itself during the wait
+            Err(StaffFail::Wait { seconds }) => wait = Some(wait.map_or(seconds, |w| w.min(seconds))),
+            Err(e) => return Err(e),
+        }
+    }
+    // the page is open as long as one of them has tries left
+    let Some(left) = open.iter().map(|o| o.1.left).max() else {
+        return Err(wait.map_or(StaffFail::NoPin, |seconds| StaffFail::Wait { seconds }));
+    };
+    // all of them are looked at, so the time does not say who it was
+    let hits: Vec<bool> = open.iter().map(|(r, _)| r.pin.as_ref().is_some_and(|k| matches(k, pin))).collect();
+    let Some(hit) = hits.iter().position(|h| *h) else { return Err(StaffFail::WrongPin { left }) };
+    for (i, (r, tried)) in open.iter().enumerate() {
+        uncount(s, Counter::Of(r.s.id), tried, if i == hit { 0 } else { tried.before })?;
+    }
+    Ok(open[hit].0.s.id)
+}
+
 /// Whose PIN is it, of those who approve? For a void or "No sale", where only a PIN is typed.
 /// `asker`: who is signed in. The wrong ones count for them, so a cashier who types wrong ones on
 /// purpose stops only their own approvals. An approver can then sign in and do it themselves.
@@ -466,6 +492,8 @@ impl Counter {
 
 /// A try that is counted already.
 struct Tried {
+    /// Wrong ones in a row before it.
+    before: i64,
     /// More of them before a wait, if this one is wrong.
     left: u32,
     /// Its row in the log, if it was the last one.
@@ -503,13 +531,18 @@ fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<Tried> {
         of.set(&tx, fails, None)?;
     }
     tx.commit()?;
-    Ok(Tried { left: (TRIES - fails).max(0) as u32, last })
+    Ok(Tried { before: fails - 1, left: (TRIES - fails).max(0) as u32, last })
 }
 
 /// It was the right PIN after all. The log had to say so before, or a kill would hide a wrong one.
 fn right(s: &mut SqlStore, of: Counter, tried: &Tried) -> Res<()> {
+    uncount(s, of, tried, 0)
+}
+
+/// Takes a counted try back: `fails` wrong ones in a row are left.
+fn uncount(s: &mut SqlStore, of: Counter, tried: &Tried, fails: i64) -> Res<()> {
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-    of.set(&tx, 0, None)?;
+    of.set(&tx, fails, None)?;
     if let Some(row) = tried.last {
         tx.execute("DELETE FROM staff_log WHERE id = ?1", [row])?;
     }

@@ -92,6 +92,12 @@
      "type": "uuid",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
     }
    ],
    "triggers": [
@@ -494,6 +500,12 @@
      "type": "text",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "gst_registration_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -589,6 +601,30 @@
     {
      "name": "deleted_at",
      "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "allocated_to",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "for_sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "for_bills",
+     "type": "text[]",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
      "default": null,
      "nullable": true
     }
@@ -1436,6 +1472,12 @@
      "type": "jsonb",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "status_before_cancel",
+     "type": "text",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -1852,7 +1894,7 @@
     },
     {
      "name": "tags",
-     "type": "ARRAY",
+     "type": "text[]",
      "default": null,
      "nullable": true
     },
@@ -2388,6 +2430,18 @@
     {
      "name": "supplier_gstin",
      "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "prices_include_gst",
+     "type": "boolean",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
      "default": null,
      "nullable": true
     }
@@ -3089,6 +3143,30 @@
      "type": "timestamp with time zone",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "bill_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "receipt_paid",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "gst_after_discount",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -3217,6 +3295,12 @@
     },
     {
      "name": "cost_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "discount_share",
      "type": "numeric",
      "default": null,
      "nullable": true
@@ -3466,6 +3550,12 @@
      "type": "text",
      "default": null,
      "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
     }
    ],
    "triggers": [
@@ -3645,7 +3735,7 @@
     },
     {
      "name": "roles",
-     "type": "ARRAY",
+     "type": "text[]",
      "default": null,
      "nullable": true
     },
@@ -4653,8 +4743,142 @@
    "constraints": [],
    "captured_at": "2026-12-06",
    "note": "columns only (catalog read), so get_pl_ranged can run locally; triggers and constraints NOT captured"
+  },
+  "client_refunds": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "client_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "return_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "method",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "account_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "recorded_by",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "source",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "device_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_client_refunds_device_id BEFORE INSERT ON public.client_refunds FOR EACH ROW EXECUTE FUNCTION tg_entry_device_id()",
+    "CREATE TRIGGER trg_client_refunds_outstanding AFTER INSERT OR DELETE OR UPDATE ON public.client_refunds FOR EACH ROW EXECUTE FUNCTION _trg_client_refunds_recalc_outstanding()",
+    "CREATE TRIGGER trg_client_refunds_post_ledger AFTER INSERT OR UPDATE ON public.client_refunds FOR EACH ROW EXECUTE FUNCTION post_client_refund_to_ledger()",
+    "CREATE TRIGGER trg_gl_client_refunds AFTER INSERT OR DELETE OR UPDATE ON public.client_refunds FOR EACH ROW EXECUTE FUNCTION gl_post_client_refunds()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.client_refunds FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "def": "CHECK ((amount > (0)::numeric))",
+     "kind": "check",
+     "name": "client_refunds_amount_check"
+    },
+    {
+     "def": "FOREIGN KEY (client_id) REFERENCES clients(id)",
+     "kind": "foreign key",
+     "name": "client_refunds_client_id_fkey"
+    },
+    {
+     "def": "CHECK ((method = ANY (ARRAY['CASH'::text, 'UPI'::text, 'BANK'::text])))",
+     "kind": "check",
+     "name": "client_refunds_method_check"
+    },
+    {
+     "def": "PRIMARY KEY (id)",
+     "kind": "primary key",
+     "name": "client_refunds_pkey"
+    },
+    {
+     "def": "CHECK ((source = ANY (ARRAY['RETURN'::text, 'CREDIT'::text])))",
+     "kind": "check",
+     "name": "client_refunds_source_check"
+    },
+    {
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)",
+     "kind": "foreign key",
+     "name": "client_refunds_tenant_id_fkey"
+    }
+   ]
   }
  },
  "extra_tables_note": "_sync_tombstones, e_invoice_irn, gl_accounts, gl_journals, gl_lines added in step 1b (same capture method; gl_accounts.type and normal_balance are enum types on production, not captured). appointments added in step 4 (void_sale writes it).",
- "generated_columns_note": "sale_items.line_total and sales_return_items.line_total are GENERATED ALWAYS AS (quantity * rate) STORED (information_schema.columns.is_generated, captured step 3)."
+ "generated_columns_note": "sale_items.line_total and sales_return_items.line_total are GENERATED ALWAYS AS (quantity * rate) STORED (information_schema.columns.is_generated, captured step 3).",
+ "added_note": "client_payments.allocated_to, for_sale_id, for_bills, sales.receipt_paid (20270132), sales.bill_no (20270120, without its check), sales.gst_after_discount (20270170), sales_return_items.discount_share (20270171), purchases.prices_include_gst (20270163), invoices.status_before_cancel (20270179), device_id on sales, client_payments, purchases and supplier_payments (20270121), account_transactions.updated_at (20270122), business_profile.gst_registration_type (20270162, without its check) and the table client_refunds (20270186, 20270187) were added on 2026-12-25 from those migrations, not read on production. The md5s under verification are of the first capture, without them, and with \"ARRAY\" as the type of products.tags and users.roles: they are text[] and are written so here, so that a table can be built from this file (gl_accounts.type and normal_balance still read USER-DEFINED: the enums account_type and normal_balance). The triggers of 20270121 and 20270122 are not here. sales_returns.restock_location_id, added_batches, refund_amount and refund_mode are still missing here: the local scripts add them themselves."
 }

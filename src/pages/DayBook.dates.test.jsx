@@ -37,7 +37,6 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: () =
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹' } }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ inventoryLocations: [] }) }));
-vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [], addTxn: async () => ({}) }), accountForMethod: () => null }));
 vi.mock('../components/daybook/BankReconciliation', () => ({ default: () => null }));
 
 globalThis.React = React;

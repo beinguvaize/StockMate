@@ -109,7 +109,7 @@ pub fn products() -> Vec<Product> {
     let mut push_any = |name: String, code: String, rate: i64, tax_bp: u32, stock_milli: i64, cost: i64, loose: bool| {
         // 13-digit barcode starting 890 (India's GS1 prefix), made up from the id.
         let barcode = format!("890{:010}", 4_100_000_000u64 + id as u64 * 37);
-        v.push(Product { id, name, code, barcode, rate, tax_bp, stock: stock_milli, cost, loose });
+        v.push(Product { id, name, code, barcode, rate, tax_bp, stock: stock_milli, cost, loose, unit: loose.then_some(crate::units::Unit::Kg) });
         id += 1;
     };
     let mut push = |name: String, code: String, rate: i64, tax_bp: u32, stock: i64, cost: i64| push_any(name, code, rate, tax_bp, stock * 1000, cost, false);

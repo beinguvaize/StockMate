@@ -121,6 +121,8 @@ export default function StockAdjustModal({ product, tenantId, currentStock, onCo
       if (delta === 0) {
         setResult({ unchanged: true, stock: qtyNum });
         setDone(true);
+        // The list behind may still show the old figure: read it again.
+        onReread?.();
         return;
       }
     }

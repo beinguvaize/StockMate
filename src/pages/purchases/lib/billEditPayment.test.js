@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { notSent } from '../../../lib/paymentOnTheWay';
 import { savedBillLines, billEditPaymentSlices, billPaymentFailure } from './billEditPayment';
 
 // A bill with one saved line (500, 200 paid) and one line added in the edit.
@@ -40,6 +41,11 @@ describe('a failed payment says what is true', () => {
     expect(f.text).toMatch(/^The bill saved\. The payment was not recorded\./);
     expect(f.text).toContain('amount exceeds what is due');
     expect(f.text).not.toMatch(/nothing was changed/i);
+  });
+  it('stopped on this computer: its own words, and the server is not named', () => {
+    const f = billPaymentFailure(notSent('₹300.00 is already covered by a waiting payment').error, { amount: 300 });
+    expect(f).toMatchObject({ maySaved: false, text: expect.stringMatching(/The payment was not recorded\. Nothing was sent: ₹300\.00 is already covered/) });
+    expect(f.text).not.toMatch(/server/i);
   });
   it('a dropped connection: never "Not saved", may have been recorded, re-read', () => {
     const f = billPaymentFailure(new TypeError('Failed to fetch'), { done: 300, amount: 450 });

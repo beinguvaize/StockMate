@@ -20,10 +20,15 @@
 //!
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
+use crate::units::Unit;
+use std::collections::HashMap;
+use crate::kept::{Kept, Reading};
+use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
-use crate::bill::{refund_share, Bill, Line, TaxMode, Totals};
+use crate::bill::{Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
 use crate::receipt::{DocKind, DocLine, Receipt, Shop};
+use crate::pieces::Pieces;
 use crate::sample;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
@@ -42,6 +47,8 @@ pub struct Product {
     pub cost: i64,
     /// Loose / weighed item: sold in fractional quantities (0.5 kg).
     pub loose: bool,
+    /// What it is weighed, poured or measured in. None: none of them, or this till does not know the unit.
+    pub unit: Option<Unit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +100,7 @@ pub enum SendState {
 }
 
 impl SendState {
-    fn parse(s: &str) -> SendState {
+    pub(crate) fn parse(s: &str) -> SendState {
         match s {
             "unconfirmed" => SendState::Unconfirmed,
             "sent" => SendState::Sent,
@@ -149,10 +156,24 @@ pub struct Waiting {
     pub bills: usize,
     pub unconfirmed: usize,
     pub refused: usize,
-    /// Number of the oldest bill that is unconfirmed or refused ("" if none).
+    /// Number of the oldest refused one (`refused()` has it first, too), or with none refused of the oldest
+    /// unconfirmed one ("" if none).
     pub problem_number: String,
     /// The server's refusal code of the oldest refused item ("" if none).
     pub problem_code: String,
+}
+
+/// The open shift's sums. Voided bills are in none of them. All 0 with no open shift.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShiftTakings {
+    pub bills: usize,
+    pub sales: i64,
+    pub discounts: i64,
+    /// Taken per way of paying: [cash, upi, card, credit].
+    pub by_method: [i64; 4],
+    pub returns: usize,
+    /// Paid back per way: [cash, upi, card, credit].
+    pub refunds: [i64; 4],
 }
 
 /// An item the server refused: kept on this PC for the owner, never deleted.
@@ -195,8 +216,20 @@ impl OfflineClock {
         // Moving the clock back never adds days: count from the latest time seen.
         let seen = now.max(self.high_water_unix);
         let Some(contact) = self.last_sync_unix else { return (seen - self.install_unix).max(0) };
-        let put_right = self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now));
-        (seen - contact + if put_right { 0 } else { self.server_offset_secs }).max(0)
+        (seen - contact + if self.is_put_right(contact, now) { 0 } else { self.server_offset_secs }).max(0)
+    }
+
+    /// How far this PC's clock was ahead of the server's at the last contact (below zero: behind). 0: not known,
+    /// or put right since.
+    pub fn secs_ahead(&self, now: i64) -> i64 {
+        match self.last_sync_unix {
+            Some(contact) if !self.is_put_right(contact, now) => -self.server_offset_secs,
+            _ => 0,
+        }
+    }
+
+    fn is_put_right(&self, contact: i64, now: i64) -> bool {
+        self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now))
     }
 }
 
@@ -217,6 +250,8 @@ pub enum StoreError {
     Empty,
     /// Payments do not add up to the bill total.
     Payments,
+    /// The bill is priced in another GST way than the shop's: the server would book another total.
+    OtherGstWay,
     /// The disk is full: nothing was written.
     DiskFull,
     /// Any other database failure, with SQLite's own words.
@@ -229,6 +264,8 @@ pub enum StoreError {
     /// Line number and the quantity still returnable on it.
     TooMuch(usize, i64),
     NothingToReturn,
+    /// The money cannot go back that way ([`refund_shut`]).
+    RefundWay(Shut),
 }
 
 impl std::fmt::Display for StoreError {
@@ -237,11 +274,96 @@ impl std::fmt::Display for StoreError {
     }
 }
 
+/// Whether a return may be paid out that way. The server is not told how the money went back: it books
+/// the return of a named customer as credit on the account and any other as cash. So whatever else the
+/// till paid out would be wrong in the books. One switch each, for when `till_process_return` takes
+/// `refund_method` (migration 20270291).
+const CASH_TO_A_CUSTOMER: bool = false;
+const UPI_REFUNDS: bool = false;
+const CARD_REFUNDS: bool = false;
+
+/// Why the money cannot go back that way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shut {
+    /// Credit, and nobody to give it to.
+    NeedsCustomer = 1,
+    /// The web app can pay a named customer out.
+    FromTheWebApp = 2,
+    NotYet = 3,
+}
+
+/// One rule for the screen and for the save. `named`: the bill has a customer.
+pub fn refund_shut(m: Method, named: bool) -> Option<Shut> {
+    let open = match m {
+        Method::Credit => return (!named).then_some(Shut::NeedsCustomer),
+        Method::Cash => !named || CASH_TO_A_CUSTOMER,
+        Method::Upi => UPI_REFUNDS,
+        Method::Card => CARD_REFUNDS,
+    };
+    (!open).then_some(if named { Shut::FromTheWebApp } else { Shut::NotYet })
+}
+
+/// What return mode starts with.
+pub fn first_refund(named: bool) -> Method {
+    if refund_shut(Method::Cash, named).is_none() { Method::Cash } else { Method::Credit }
+}
+
 /// What can still come back on each line of a bill: sold less already returned (never
 /// below zero). `before` may be shorter than `sold` (missing = nothing returned).
 pub fn left_to_return(sold: &[i64], before: &[i64]) -> Vec<i64> {
     sold.iter().enumerate().map(|(i, s)| (s - before.get(i).copied().unwrap_or(0)).max(0)).collect()
 }
+
+/// A line of a return on the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Back {
+    /// The server's product id.
+    pub product: String,
+    /// Thousandths.
+    pub qty: i64,
+    /// The price (millionths) and the GST rate (basis points) that the server booked it at; nothing there is 0,
+    /// as the server takes it.
+    pub rate: i64,
+    pub tax_bp: i64,
+}
+
+/// The server takes a returned price for the bill's when they are half a paisa apart or less (`sale_units_back`,
+/// 20270253: 0.00501), in millionths.
+const SAME_PRICE: i64 = 5_010;
+
+/// What came back on a bill on other tills or on the web, as the server says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Elsewhere {
+    pub goods: Vec<Back>,
+    /// What the server booked for it, in paise.
+    pub given: i64,
+    /// The bill has other lines, another total or another discount on the server than on this PC: it was
+    /// edited there.
+    pub edited: bool,
+    /// The bill was voided or deleted there: goods and money are settled, nothing is paid for it.
+    pub voided: bool,
+    /// A bill without a customer here has one there: the server puts the refund on that account, so cash
+    /// from the drawer would be the same money a second time.
+    pub named: bool,
+    /// A bill of a customer here has another one there, or none: the server puts the refund on that account.
+    pub other_customer: bool,
+    /// Who the bill belongs to there, when that is not as here: None = nobody, empty = a customer whose name is
+    /// not on this PC.
+    pub holder: Option<String>,
+    /// The server said all of this: the bill itself, its lines and what came back. False: some of it is not
+    /// known (no internet, no answer in time).
+    pub checked: bool,
+}
+
+impl Elsewhere {
+    /// The server has another bill than this PC: nothing is paid for it here, whatever else is known.
+    pub fn other_bill(&self) -> bool {
+        self.voided || self.edited || self.named || self.other_customer
+    }
+}
+
+/// A line of a bill on the server: the product's id, quantity and price in millionths.
+pub type ServerLine = (String, i64, i64);
 
 /// The return limit, one rule for the screen and for the save: the first line asking for
 /// more than is left on it, with what is left. Lines asking for 0 or less are not returns.
@@ -289,6 +411,8 @@ pub trait TillStore {
     /// Whose PIN is it, of those who may approve a void or "No sale"? `asker` is signed in.
     fn check_approval(&mut self, asker: u32, pin: &str, at: Stamp) -> Result<Cashier, StaffFail>;
     fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail>;
+    /// Nobody is signed in: is it the PIN of one of the owners? Whose.
+    fn check_any_owner(&mut self, pin: &str, at: Stamp) -> Result<u32, StaffFail>;
     fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail>;
     fn clear_pin(&mut self, id: u32, by: By, at: Stamp) -> Result<(), StaffFail>;
     /// Minutes to wait after too many wrong PINs.
@@ -299,9 +423,18 @@ pub trait TillStore {
 
     fn product_count(&self) -> usize;
     fn product(&self, id: u32) -> Option<Product>;
+    /// The shop's GST way and these products as they are priced in it, read in one moment. A product
+    /// that the shop has deleted is there too.
+    fn priced(&self, ids: &[u32]) -> (TaxMode, Vec<Option<Product>>);
     /// Every typed word starts a word of the name or code; if nothing matches, the text
     /// anywhere in the name. Returns up to `limit` products and the total that match.
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
+    /// The same, with the loose items first: a weight was typed.
+    fn search_weighed(&self, q: &str, limit: usize) -> (Vec<Product>, usize);
+    /// For what `search_products` finds nothing for: words begun and run together ("paroil" for "Parachute
+    /// Oil"). A near match only: nobody may take the first of them without looking.
+    /// `loose_first`: a weight was typed.
+    fn search_near(&self, q: &str, limit: usize, loose_first: bool) -> (Vec<Product>, usize);
     fn find_barcode(&self, barcode: &str) -> Option<Product>;
 
     fn customers(&self, q: &str) -> Vec<Customer>;
@@ -315,6 +448,10 @@ pub trait TillStore {
     /// Bills saved in the open shift, oldest first (voided ones included, flagged).
     fn shift_bills(&self) -> Vec<SavedBill>;
     fn shift_returns(&self) -> Vec<SavedReturn>;
+    /// (sales total, bill count) of the open shift, voided bills left out. Asked at every key.
+    fn shift_figures(&self) -> (i64, usize);
+    /// The same shift for closing it.
+    fn shift_takings(&self) -> ShiftTakings;
     /// Opening cash + cash kept on this shift's bills (not voided) - cash refunds.
     fn expected_cash(&self) -> i64;
     fn close_shift(&mut self, counted_cash: i64, note: &str, at: Stamp) -> Result<(), StoreError>;
@@ -330,14 +467,27 @@ pub trait TillStore {
     fn delete_held(&mut self, id: u64) -> Result<bool, StoreError>;
     /// The bill in progress, kept after every change so a power cut keeps the cart.
     fn save_cart(&mut self, at: Stamp, bill: &Bill) -> Result<(), StoreError>;
-    fn load_cart(&self) -> Option<Bill>;
+    fn load_cart(&mut self) -> Option<Bill>;
+    /// The product goes on the bill in progress in this unit. `first`: nothing of it is on the bill yet.
+    fn note_unit(&mut self, product_id: u32, unit: Option<Unit>, first: bool);
+    /// Is `now` still the unit in which the product is on the bill in progress? Yes too if that was not
+    /// written down.
+    fn unit_still(&self, product_id: u32, now: Option<Unit>) -> bool;
+    /// The units in which the lines of a saved bill were sold, in line order. None: not known.
+    fn sold_units(&self, bill_id: &str) -> Vec<Option<Unit>>;
 
     fn waiting(&self) -> Waiting;
     fn offline_clock(&self) -> OfflineClock;
     /// What prices mean on a new bill: the linked shop's tax mode (INCLUSIVE before).
     fn tax_mode(&self) -> TaxMode;
+    /// The shop has another GST way by now, and this till still bills in the old one: the prices for it
+    /// could not all be read yet.
+    fn gst_waits(&self) -> bool;
     /// What the server refused, oldest first ("Needs the owner").
     fn refused(&self) -> Vec<RefusedItem>;
+    /// For the sync centre. `midnight`: when today began on the shop's clock.
+    fn send_figures(&self, midnight: i64) -> Result<SendFigures, StoreError>;
+    fn send_list(&self, tab: SendTab, midnight: i64, offset_min: i64, limit: usize) -> Result<Vec<SendRow>, StoreError>;
     /// Highest waiting-list row number: changes whenever something new is to be sent.
     fn outbox_mark(&self) -> i64;
 
@@ -348,11 +498,26 @@ pub trait TillStore {
     fn find_bills(&self, q: &str, limit: usize) -> Vec<SavedBill>;
     /// Quantity already returned per line of a bill (thousandths, line order).
     fn returned_qty(&self, bill_id: &str) -> Vec<i64>;
+    /// The same with what came back elsewhere, on the lines the server takes it from: those of the product at
+    /// that price and GST rate. What fits none of them goes in the order of the bill, where lines of one price
+    /// and GST rate count as one, at the place of the first of them. Never more than was sold.
+    fn returned_with(&self, bill_id: &str, others: &[Back]) -> Vec<i64>;
+    /// The data file itself, for what is asked of it outside this trait. None: there is no file.
+    fn file(&self) -> Option<&SqlStore> {
+        None
+    }
     /// Refunded on this bill so far, all its returns on this PC (minor units).
     fn returned_amount(&self, bill_id: &str) -> i64;
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError>;
     /// `qty` per bill line (thousandths, 0 = not returned).
-    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError>;
+    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError> {
+        self.save_return_with(at, bill_id, qty, method, &Elsewhere::default())
+    }
+    /// The same, when it is known what came back elsewhere: that counts for the money, not for the limit
+    /// (`over_limit` with `returned_with` is the screen's).
+    fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError>;
+    /// What the customer gets back for `qty`, per line: the figure on the screen and the one that is saved.
+    fn refund_of(&self, bill: &SavedBill, qty: &[i64], elsewhere: &Elsewhere) -> Vec<i64>;
 
     // ---- printing (receipt.rs, printer.rs)
 
@@ -664,6 +829,53 @@ CREATE TABLE drawer_opens (
     (5, include_str!("shop.sql")),
     (6, include_str!("staff.sql")),
     (7, include_str!("staff2.sql")),
+    (8, include_str!("staff3.sql")),
+    (
+        9,
+        r#"
+-- Sent entries stay for good, and the few that wait or were refused are looked up all the
+-- time: this keeps that as quick with 200,000 entries as with 200. With the time in it, it also
+-- finds what was sent today.
+CREATE INDEX outbox_state ON outbox(state, done_unix);
+-- The few closed shifts that are sent once more; looked for in every round.
+CREATE INDEX outbox_recheck ON outbox(seq) WHERE recheck = 1;
+"#,
+    ),
+    (
+        10,
+        r#"
+-- What the prices on a held bill mean (as `bills.tax_mode`). Nobody wrote it down before, so a bill
+-- that is here now has the shop's GST way of this moment.
+ALTER TABLE held ADD COLUMN tax_mode TEXT NOT NULL DEFAULT 'INCLUSIVE';
+UPDATE held SET tax_mode = COALESCE((SELECT value FROM settings WHERE key = 'tax_mode'), 'INCLUSIVE');
+-- The product's price as the shop typed it, and whether GST is in it. `rate` is made of these for the
+-- shop's GST way, so another way changes every rate at once, without the server. NULL = not read
+-- since: all products are read once more.
+ALTER TABLE products ADD COLUMN price INTEGER;
+ALTER TABLE products ADD COLUMN price_inclusive INTEGER NOT NULL DEFAULT 0;
+DELETE FROM sync_marks WHERE tbl = 'products';
+"#,
+    ),
+    (11, include_str!("shop_gst_mode.sql")),
+    (
+        12,
+        r#"
+-- The product's unit as the shop typed it, for "100g*onion". '' = not read since: all products are read
+-- once more. The sample shop's loose items are sold by the kilo.
+ALTER TABLE products ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+UPDATE products SET unit = 'KG' WHERE loose = 1 AND server_id IS NULL;
+DELETE FROM sync_marks WHERE tbl = 'products';
+"#,
+    ),
+    (
+        13,
+        r#"
+-- The unit that a line is sold in, for "100g" typed on it: the shop can give the product another one later.
+-- '' = not a weight, or not written down (a line from before).
+ALTER TABLE held_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE bill_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+"#,
+    ),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -856,6 +1068,15 @@ fn between_steps(_n: u8) {
 #[cfg(test)]
 thread_local!(pub(crate) static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut(u8)>>> = const { std::cell::RefCell::new(None) });
 
+// Only in tests: this part of a save is over. "bill" = it is in the database, "number" = its number is in the file beside it.
+#[cfg(test)]
+thread_local!(pub(crate) static PART: std::cell::RefCell<Option<Box<dyn FnMut(&'static str)>>> = const { std::cell::RefCell::new(None) });
+
+#[cfg(test)]
+fn part_over(what: &'static str) {
+    PART.with_borrow_mut(|f| f.iter_mut().for_each(|f| f(what)));
+}
+
 pub struct SqlStore {
     /// Reads only, to hold the `-wal` in place while it is folded in (`new_generation`). In
     /// every connection of the till itself, so that each folds in what it writes. Before `conn`: SQLite's last fold is for the one that
@@ -866,9 +1087,14 @@ pub struct SqlStore {
     fold_at: i64,
     /// The server link's connection: lets the cashier's write first (`turn`).
     bills_first: bool,
+    /// Product -> the unit it is on the bill in progress in; None: in two. (`Line` has no place for it.)
+    on_bill: HashMap<u32, Option<Unit>>,
     cashiers: Vec<(Cashier, String)>,
     /// See [`TillStore::set_biller`].
     biller: Option<u32>,
+    figures: Kept<(i64, usize)>,
+    takings: Kept<ShiftTakings>,
+    waits: Kept<Waiting>,
     /// The numbers kept outside the database. None in memory, or when it cannot be used.
     pub(crate) last_bill: Option<crate::lastbill::LastBill>,
     /// Why `last_bill` cannot be used.
@@ -903,6 +1129,15 @@ fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// Setting: see `TillStore::gst_waits`.
+pub const GST_WAITS: &str = "gst_waits";
+
+/// "1": the server settles the roundings of a bill with the return that brings back the last of it
+/// (20270295). It is seen by the column `sales.gst_mode`, which came with that. Not the setting of the
+/// shop's copy for that column (`server_has`): a "no" there also means "not asked for a day", and a "yes"
+/// has all bills read again.
+pub const SERVER_CLOSES: &str = "server_closes_returns";
+
 /// JSON string literal (payloads are built by hand; no serde in the till).
 fn js(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
@@ -931,7 +1166,7 @@ impl SqlStore {
     pub fn from_connection(mut conn: Connection) -> SqlStore {
         // cannot fail: it only registers two functions
         let _ = crate::turn::set(&mut conn, false);
-        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), biller: None, last_bill: None, no_last_bill: None, problem: None, open_here: None }
+        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, on_bill: HashMap::new(), cashiers: sample::cashiers(), biller: None, figures: Kept::default(), takings: Kept::default(), waits: Kept::default(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -1042,10 +1277,14 @@ impl SqlStore {
     /// database too. The bill is saved by now, so a failure is told, not returned: "not
     /// saved" would make the cashier bill it twice.
     fn number_issued(&mut self, series: &str, fy: &str, n: i64) {
+        #[cfg(test)]
+        part_over("bill");
         chaos_pause();
         if let Some(e) = self.last_bill.as_mut().map_or_else(|| self.no_last_bill.clone(), |l| l.add(series, fy, n).err().map(|e| e.to_string())) {
             self.problem = Some(last_bill_problem(&e));
         }
+        #[cfg(test)]
+        part_over("number");
         self.fold_in_when_long();
     }
 
@@ -1059,10 +1298,10 @@ impl SqlStore {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         {
             let mut ins = tx
-                .prepare("INSERT INTO products (id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")
+                .prepare("INSERT INTO products (id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")
                 .map_err(db_err)?;
             for p in sample::products() {
-                ins.execute(params![p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock, p.cost, p.loose]).map_err(db_err)?;
+                ins.execute(params![p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock, p.cost, p.loose, p.unit.map_or("", |_| "KG")]).map_err(db_err)?;
             }
             let mut ins = tx.prepare("INSERT INTO customers (id, uid, name, phone_last4, gstin, owes) VALUES (?1,?2,?3,?4,?5,?6)").map_err(db_err)?;
             for c in sample::customers() {
@@ -1083,8 +1322,50 @@ impl SqlStore {
         Ok(true)
     }
 
+    /// Is this return one that this PC took?
+    pub fn own_return(&self, return_id: &str) -> bool {
+        self.conn.query_row("SELECT 1 FROM returns WHERE id = ?1", [return_id], |_| Ok(())).is_ok()
+    }
+
     pub fn setting(&self, key: &str) -> Option<String> {
         self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    /// Are the server's lines of this bill, in its order, other ones than those this PC sent? None: not
+    /// known. No lines: the server does not have the bill, or does not say; and a product without the server's id.
+    pub fn other_lines(&self, bill_id: &str, server: &[ServerLine]) -> Option<bool> {
+        let read = || -> rusqlite::Result<Vec<ServerLine>> {
+            let mut st = self.conn.prepare_cached("SELECT COALESCE(l.product_sid, p.server_id), l.qty_milli, l.rate FROM bill_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.bill_id = ?1 ORDER BY l.line_no")?;
+            let rows = st.query_map([bill_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? * 1_000, r.get::<_, i64>(2)? * 10_000)))?;
+            rows.collect()
+        };
+        let own = read().ok().filter(|own| !own.is_empty() && !server.is_empty())?;
+        Some(own != server)
+    }
+
+    /// Has the server another total or discount (millionths of a rupee) for this bill than this PC? A return
+    /// changes neither there. A bill that this PC does not have: not known.
+    pub fn other_money(&self, bill_id: &str, total: i64, discount: i64) -> bool {
+        let own = self.conn.query_row("SELECT total, discount FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)));
+        own.is_ok_and(|(t, d)| (t * 10_000, d * 10_000) != (total, discount))
+    }
+
+    /// The name of a customer of this PC, by the id that the server knows them by.
+    pub fn name_of(&self, uid: &str) -> Option<String> {
+        self.conn.query_row("SELECT name FROM customers WHERE uid = ?1", [uid], |r| r.get(0)).ok()
+    }
+
+    /// The customer that the server has on this bill (None: nobody), against the one of this PC. The first is
+    /// `Elsewhere::named`, the second `Elsewhere::other_customer`. A bill that this PC does not have: neither.
+    pub fn customer_there(&self, bill_id: &str, there: Option<&str>) -> (bool, bool) {
+        let own = self.conn.query_row("SELECT b.customer_id IS NULL, c.uid FROM bills b LEFT JOIN customers c ON c.id = b.customer_id WHERE b.id = ?1", [bill_id], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
+        });
+        match own {
+            Ok((true, _)) => (there.is_some(), false),
+            Ok((false, Some(uid))) => (false, !there.is_some_and(|t| t.eq_ignore_ascii_case(&uid))),
+            _ => (false, false),
+        }
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
@@ -1137,10 +1418,46 @@ impl SqlStore {
             stock: r.get(6)?,
             cost: r.get(7)?,
             loose: r.get(8)?,
+            unit: Unit::of(&r.get::<_, String>(9)?),
         })
     }
 
-    const PRODUCT_COLS: &'static str = "p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock_milli, p.cost, p.loose";
+    const PRODUCT_COLS: &'static str = "p.id, p.name, p.code, p.barcode, p.rate, p.tax_bp, p.stock_milli, p.cost, p.loose, p.unit";
+
+    /// `first`: what the rows are ordered by before anything else.
+    fn search(&self, q: &str, limit: usize, first: &str) -> (Vec<Product>, usize) {
+        let words: Vec<&str> = q.split_whitespace().collect();
+        if words.is_empty() {
+            return (vec![], 0);
+        }
+        let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
+        // 1. every word starts a word of the name or code (Indic-safe tokenizer)
+        let prefix = words.iter().map(|w| format!("{}*", quote(w))).collect::<Vec<_>>().join(" ");
+        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0", [&prefix], |r| r.get(0)).unwrap_or(0);
+        if total > 0 {
+            let rows = self.products_by(&format!("JOIN products_fts f ON f.rowid = p.id WHERE products_fts MATCH ?1 AND p.deleted = 0 ORDER BY {first}f.rank, p.id LIMIT ?2"), &[&prefix, &(limit as i64)]);
+            return (rows, total as usize);
+        }
+        let needle = q.trim();
+        // 2. anywhere in the name (trigram index, 3+ code points)
+        if needle.chars().count() >= 3 {
+            let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_tri JOIN products p ON p.id = products_tri.rowid WHERE products_tri MATCH ?1 AND p.deleted = 0", [quote(needle)], |r| r.get(0)).unwrap_or(0);
+            if total > 0 {
+                let rows = self.products_by(&format!("JOIN products_tri t ON t.rowid = p.id WHERE products_tri MATCH ?1 AND p.deleted = 0 ORDER BY {first}p.id LIMIT ?2"), &[&quote(needle), &(limit as i64)]);
+                return (rows, total as usize);
+            }
+        }
+        // 3. short text: a scan of names, codes and the start of barcodes
+        let esc = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let any = format!("%{esc}%");
+        let start = format!("{esc}%");
+        let total: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM products WHERE deleted = 0 AND (name LIKE ?1 ESCAPE '\\' OR code LIKE ?1 ESCAPE '\\' OR barcode LIKE ?2 ESCAPE '\\')", params![any, start], |r| r.get(0))
+            .unwrap_or(0);
+        let rows = self.products_by(&format!("WHERE p.deleted = 0 AND (p.name LIKE ?1 ESCAPE '\\' OR p.code LIKE ?1 ESCAPE '\\' OR p.barcode LIKE ?2 ESCAPE '\\') ORDER BY {first}p.id LIMIT ?3"), &[&any, &start, &(limit as i64)]);
+        (rows, total as usize)
+    }
 
     fn products_by(&self, sql_tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Product> {
         let sql = format!("SELECT {} FROM products p {sql_tail}", Self::PRODUCT_COLS);
@@ -1218,44 +1535,44 @@ impl SqlStore {
         let Ok(mut st) = self.conn.prepare_cached("SELECT method, amount FROM bill_payments WHERE bill_id = ?1 ORDER BY n") else { return vec![] };
         st.query_map([bill_id], |r| {
             let m: String = r.get(0)?;
-            let m = match m.as_str() {
-                "upi" => Method::Upi,
-                "card" => Method::Card,
-                "credit" => Method::Credit,
-                _ => Method::Cash,
-            };
-            Ok((m, r.get(1)?))
+            Ok((method_of(&m), r.get(1)?))
         })
         .map(|it| it.filter_map(Result::ok).collect())
         .unwrap_or_default()
     }
 
-    fn insert_held(tx: &rusqlite::Transaction, kind: &str, at: &Stamp, bill: &Bill) -> rusqlite::Result<i64> {
+    fn insert_held(tx: &rusqlite::Transaction, kind: &str, at: &Stamp, bill: &Bill, units: &HashMap<u32, Option<Unit>>) -> rusqlite::Result<i64> {
         tx.execute(
-            "INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![kind, at.unix, offset_of(at), bill.customer_id, bill.discount, bill.lines.len() as i64],
+            "INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count, tax_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![kind, at.unix, offset_of(at), bill.customer_id, bill.discount, bill.lines.len() as i64, bill.mode.code()],
         )?;
         let id = tx.last_insert_rowid();
-        let mut st = tx.prepare_cached("INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
+        let mut st = tx.prepare_cached("INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
         for (i, l) in bill.lines.iter().enumerate() {
             chaos_pause();
-            st.execute(params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost])?;
+            st.execute(params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, unit_word(units, l.product_id)])?;
         }
         Ok(id)
     }
 
     fn read_held(&self, kind: &str) -> Vec<HeldBill> {
-        let Ok(mut st) = self.conn.prepare_cached("SELECT id, held_unix, offset_min, customer_id, discount FROM held WHERE kind = ?1 ORDER BY id") else { return vec![] };
-        let heads: Vec<(i64, i64, i64, Option<i64>, i64)> =
-            st.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default();
+        let Ok(mut st) = self.conn.prepare_cached("SELECT id, held_unix, offset_min, customer_id, discount, tax_mode FROM held WHERE kind = ?1 ORDER BY id") else { return vec![] };
+        let heads: Vec<(i64, i64, i64, Option<i64>, i64, String)> =
+            st.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default();
         heads
             .into_iter()
-            .map(|(id, at, off, cust, discount)| HeldBill {
+            .map(|(id, at, off, cust, discount, mode)| HeldBill {
                 id: id as u64,
                 held_at: Stamp::from_unix(at, off),
-                bill: Bill { lines: self.read_lines("held_lines", "held_id", &id), discount, customer_id: opt_u32(cust), mode: self.tax_mode() },
+                bill: Bill { lines: self.read_lines("held_lines", "held_id", &id), discount, customer_id: opt_u32(cust), mode: TaxMode::parse(&mode) },
             })
             .collect()
+    }
+
+    /// `on_bill`, as it was written with a held bill or the one in progress.
+    fn held_units(&self, id: i64) -> HashMap<u32, Option<Unit>> {
+        let Ok(mut st) = self.conn.prepare_cached("SELECT product_id, unit FROM held_lines WHERE held_id = ?1 AND unit <> ''") else { return HashMap::new() };
+        st.query_map([id], |r| Ok((r.get::<_, i64>(0)? as u32, Unit::of(&r.get::<_, String>(1)?)))).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
     }
 
     fn returns_where(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<SavedReturn> {
@@ -1270,12 +1587,7 @@ impl SqlStore {
                 bill_number: r.get(3)?,
                 at: Stamp::from_unix(r.get(4)?, r.get(5)?),
                 amount: r.get(6)?,
-                method: match m.as_str() {
-                    "upi" => Method::Upi,
-                    "card" => Method::Card,
-                    "credit" => Method::Credit,
-                    _ => Method::Cash,
-                },
+                method: method_of(&m),
             })
         })
         .map(|it| it.filter_map(Result::ok).collect())
@@ -1332,6 +1644,11 @@ fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<(
     Ok(())
 }
 
+/// As a line keeps it. '?': the product is on the bill in two units, so nobody can tell this line's.
+fn unit_word(units: &HashMap<u32, Option<Unit>>, product_id: u32) -> &'static str {
+    units.get(&product_id).map_or("", |u| u.map_or("?", Unit::word))
+}
+
 impl TillStore for SqlStore {
     fn take_problem(&mut self) -> Option<String> {
         self.problem.take()
@@ -1382,6 +1699,9 @@ impl TillStore for SqlStore {
     fn check_owner(&mut self, id: u32, pin: &str, at: Stamp) -> Result<(), StaffFail> {
         staff::check_owner(self, id, pin, at)
     }
+    fn check_any_owner(&mut self, pin: &str, at: Stamp) -> Result<u32, StaffFail> {
+        staff::check_any_owner(self, pin, at)
+    }
     fn set_pin(&mut self, id: u32, pin: &str, by: By, at: Stamp) -> Result<(), StaffFail> {
         staff::set_pin(self, id, pin, by, at)
     }
@@ -1401,38 +1721,36 @@ impl TillStore for SqlStore {
     fn product(&self, id: u32) -> Option<Product> {
         self.products_by("WHERE p.id = ?1", &[&id]).pop()
     }
+    fn priced(&self, ids: &[u32]) -> (TaxMode, Vec<Option<Product>>) {
+        let _one_moment = self.conn.unchecked_transaction();
+        (self.tax_mode(), ids.iter().map(|id| self.product(*id)).collect())
+    }
     fn search_products(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
-        let words: Vec<&str> = q.split_whitespace().collect();
-        if words.is_empty() {
+        self.search(q, limit, "")
+    }
+    fn search_weighed(&self, q: &str, limit: usize) -> (Vec<Product>, usize) {
+        self.search(q, limit, "p.loose DESC, ")
+    }
+    fn search_near(&self, q: &str, limit: usize, loose_first: bool) -> (Vec<Product>, usize) {
+        let Some((pieces, query)) = Pieces::of(q).and_then(|p| p.query().map(|q| (p, q))) else { return (vec![], 0) };
+        let mut found: Vec<(bool, bool, usize, i64)> = vec![];
+        let mut read = || -> rusqlite::Result<()> {
+            let mut st = self.conn.prepare_cached("SELECT p.id, p.name, p.loose FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0")?;
+            let mut rows = st.query([&query])?;
+            while let Some(r) = rows.next()? {
+                let name = r.get_ref(1)?.as_str()?;
+                if let Some(whole_numbers) = pieces.fit(name) {
+                    found.push((loose_first && !r.get::<_, bool>(2)?, !whole_numbers, name.chars().count(), r.get(0)?));
+                }
+            }
+            Ok(())
+        };
+        if read().is_err() {
             return (vec![], 0);
         }
-        let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
-        // 1. every word starts a word of the name or code (Indic-safe tokenizer)
-        let prefix = words.iter().map(|w| format!("{}*", quote(w))).collect::<Vec<_>>().join(" ");
-        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_fts JOIN products p ON p.id = products_fts.rowid WHERE products_fts MATCH ?1 AND p.deleted = 0", [&prefix], |r| r.get(0)).unwrap_or(0);
-        if total > 0 {
-            let rows = self.products_by("JOIN products_fts f ON f.rowid = p.id WHERE products_fts MATCH ?1 AND p.deleted = 0 ORDER BY f.rank, p.id LIMIT ?2", &[&prefix, &(limit as i64)]);
-            return (rows, total as usize);
-        }
-        let needle = q.trim();
-        // 2. anywhere in the name (trigram index, 3+ code points)
-        if needle.chars().count() >= 3 {
-            let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM products_tri JOIN products p ON p.id = products_tri.rowid WHERE products_tri MATCH ?1 AND p.deleted = 0", [quote(needle)], |r| r.get(0)).unwrap_or(0);
-            if total > 0 {
-                let rows = self.products_by("JOIN products_tri t ON t.rowid = p.id WHERE products_tri MATCH ?1 AND p.deleted = 0 ORDER BY p.id LIMIT ?2", &[&quote(needle), &(limit as i64)]);
-                return (rows, total as usize);
-            }
-        }
-        // 3. short text: a scan of names, codes and the start of barcodes
-        let esc = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-        let any = format!("%{esc}%");
-        let start = format!("{esc}%");
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM products WHERE deleted = 0 AND (name LIKE ?1 ESCAPE '\\' OR code LIKE ?1 ESCAPE '\\' OR barcode LIKE ?2 ESCAPE '\\')", params![any, start], |r| r.get(0))
-            .unwrap_or(0);
-        let rows = self.products_by("WHERE p.deleted = 0 AND (p.name LIKE ?1 ESCAPE '\\' OR p.code LIKE ?1 ESCAPE '\\' OR p.barcode LIKE ?2 ESCAPE '\\') ORDER BY p.id LIMIT ?3", &[&any, &start, &(limit as i64)]);
-        (rows, total as usize)
+        // a number typed whole before one only begun, then the shortest name: it has the least that was not typed
+        found.sort_unstable();
+        (found.iter().take(limit).filter_map(|(.., id)| self.product(*id as u32)).collect(), found.len())
     }
     fn find_barcode(&self, barcode: &str) -> Option<Product> {
         self.products_by("WHERE p.barcode = ?1 AND p.deleted = 0 ORDER BY p.id LIMIT 1", &[&barcode]).pop()
@@ -1535,6 +1853,33 @@ impl TillStore for SqlStore {
             None => vec![],
         }
     }
+    fn shift_figures(&self) -> (i64, usize) {
+        self.figures.get(&self.conn, |r| {
+            r.one(
+                "SELECT COALESCE(SUM(total), 0), COUNT(*) FROM bills WHERE shift_id = (SELECT id FROM shifts WHERE closed_unix IS NULL) AND status = 'saved'",
+                &[],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+            )
+        })
+    }
+    fn shift_takings(&self) -> ShiftTakings {
+        self.takings.get(&self.conn, |r| {
+            const OPEN: &str = "(SELECT id FROM shifts WHERE closed_unix IS NULL)";
+            let sums = format!("SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(discount), 0) FROM bills WHERE shift_id = {OPEN} AND status = 'saved'");
+            let (bills, sales, discounts) = r.one(&sums, &[], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?, r.get(2)?)));
+            ShiftTakings {
+                bills,
+                sales,
+                discounts,
+                by_method: r.by_method(
+                    &format!("SELECT p.method, SUM(p.amount) FROM bills b JOIN bill_payments p ON p.bill_id = b.id WHERE b.shift_id = {OPEN} AND b.status = 'saved' GROUP BY p.method"),
+                    &[],
+                ),
+                returns: r.one(&format!("SELECT COUNT(*) FROM returns WHERE shift_id = {OPEN}"), &[], |r| r.get::<_, i64>(0)) as usize,
+                refunds: r.by_method(&format!("SELECT method, SUM(amount) FROM returns WHERE shift_id = {OPEN} GROUP BY method"), &[]),
+            }
+        })
+    }
     fn expected_cash(&self) -> i64 {
         let Some(id) = self.open_shift_id() else { return 0 };
         self.conn
@@ -1554,8 +1899,8 @@ impl TillStore for SqlStore {
         let id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute(
-            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5 WHERE id = ?1 AND closed_unix IS NULL",
-            params![id, at.unix, counted_cash, expected, note],
+            "UPDATE shifts SET closed_unix = ?2, counted_cash = ?3, expected_cash = ?4, note = ?5, closed_by = ?6 WHERE id = ?1 AND closed_unix IS NULL",
+            params![id, at.unix, counted_cash, expected, note, self.biller],
         )
         .map_err(db_err)?;
         let payload = format!("{{\"id\":{},\"closed_at\":{},\"counted_cash\":{counted_cash},\"expected_cash\":{expected},\"note\":{}}}", js(&id), at.unix, js(note));
@@ -1592,6 +1937,11 @@ impl TillStore for SqlStore {
 
         // ---- ONE transaction: number, bill, lines, stock, payments, outbox row.
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
+        // In here, so that the server link cannot change it in between.
+        let mode: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = 'tax_mode'", [], |r| r.get(0)).optional().map_err(db_err)?;
+        if mode.map(|m| TaxMode::parse(&m)).unwrap_or_default() != bill.mode {
+            return Err(StoreError::OtherGstWay);
+        }
         let n = next_number(&tx, &series, &fy).map_err(db_err)?;
         let number = format!("{series}/{fy}/{n}");
         tx.execute(
@@ -1631,9 +1981,9 @@ impl TillStore for SqlStore {
                 .map_err(db_err)?;
             let sid: Option<String> = tx.query_row("SELECT server_id FROM products WHERE id = ?1", [l.product_id], |r| r.get(0)).optional().map_err(db_err)?.flatten();
             tx.execute(
-                "INSERT INTO bill_lines (bill_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, amount, disc_share, stock_after_milli, product_sid)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-                params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, l.amount(), share, after, sid],
+                "INSERT INTO bill_lines (bill_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost, amount, disc_share, stock_after_milli, product_sid, unit)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![id, i as i64, l.product_id, l.name, l.code, l.qty, l.loose, l.rate, l.tax_bp, l.cost, l.amount(), share, after, sid, unit_word(&self.on_bill, l.product_id)],
             )
             .map_err(db_err)?;
             lines_json.push(format!(
@@ -1683,7 +2033,7 @@ impl TillStore for SqlStore {
 
     fn hold(&mut self, at: Stamp, bill: Bill) -> Result<u64, StoreError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
-        let id = Self::insert_held(&tx, "held", &at, &bill).map_err(db_err)?;
+        let id = Self::insert_held(&tx, "held", &at, &bill, &self.on_bill).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(id as u64)
@@ -1693,11 +2043,13 @@ impl TillStore for SqlStore {
     }
     fn take_held(&mut self, id: u64) -> Result<Option<HeldBill>, StoreError> {
         let Some(h) = self.read_held("held").into_iter().find(|h| h.id == id) else { return Ok(None) };
+        let units = self.held_units(id as i64);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
-        Self::insert_held(&tx, "cart", &h.held_at, &h.bill).map_err(db_err)?;
+        Self::insert_held(&tx, "cart", &h.held_at, &h.bill, &units).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE id = ?1 AND kind = 'held'", [id as i64]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.on_bill = units;
         Ok(Some(h))
     }
     fn delete_held(&mut self, id: u64) -> Result<bool, StoreError> {
@@ -1708,37 +2060,56 @@ impl TillStore for SqlStore {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
         if !bill.is_empty() || bill.customer_id.is_some() {
-            Self::insert_held(&tx, "cart", &at, bill).map_err(db_err)?;
+            Self::insert_held(&tx, "cart", &at, bill, &self.on_bill).map_err(db_err)?;
         }
         tx.commit().map_err(db_err)?;
         Ok(())
     }
-    fn load_cart(&self) -> Option<Bill> {
-        self.read_held("cart").pop().map(|h| h.bill)
+    fn load_cart(&mut self) -> Option<Bill> {
+        let h = self.read_held("cart").pop()?;
+        self.on_bill = self.held_units(h.id as i64);
+        Some(h.bill)
+    }
+    fn note_unit(&mut self, product_id: u32, unit: Option<Unit>, first: bool) {
+        if first {
+            self.on_bill.remove(&product_id);
+            if unit.is_some() {
+                self.on_bill.insert(product_id, unit);
+            }
+        } else if let Some(u) = self.on_bill.get_mut(&product_id).filter(|u| **u != unit) {
+            *u = None;
+        }
+    }
+    fn unit_still(&self, product_id: u32, now: Option<Unit>) -> bool {
+        self.on_bill.get(&product_id).is_none_or(|u| u.is_some() && *u == now)
+    }
+    fn sold_units(&self, bill_id: &str) -> Vec<Option<Unit>> {
+        let Ok(mut st) = self.conn.prepare_cached("SELECT unit FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no") else { return vec![] };
+        st.query_map([bill_id], |r| Ok(Unit::of(&r.get::<_, String>(0)?))).map(|it| it.map(|u| u.unwrap_or(None)).collect()).unwrap_or_default()
     }
 
     fn waiting(&self) -> Waiting {
-        let count = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize;
-        Waiting {
-            bills: count("SELECT COUNT(*) FROM outbox WHERE kind IN ('sale','return','void') AND state IN ('waiting','unconfirmed')"),
-            unconfirmed: count("SELECT COUNT(*) FROM outbox WHERE state = 'unconfirmed'"),
-            refused: count("SELECT COUNT(*) FROM outbox WHERE state = 'refused'"),
-            problem_number: self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o
-                       LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
-                       LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
-                      WHERE o.state IN ('refused','unconfirmed') ORDER BY o.seq LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or_default(),
-            problem_code: self.conn.query_row("SELECT COALESCE(code, '') FROM outbox WHERE state = 'refused' ORDER BY seq LIMIT 1", [], |r| r.get(0)).unwrap_or_default(),
-        }
+        let count = |r: &mut Reading, sql: &str| r.one(sql, &[], |r| r.get::<_, i64>(0)) as usize;
+        self.waits.get(&self.conn, |r| Waiting {
+            bills: count(r, "SELECT COUNT(*) FROM outbox WHERE kind IN ('sale','return','void') AND state IN ('waiting','unconfirmed')"),
+            unconfirmed: count(r, "SELECT COUNT(*) FROM outbox WHERE state = 'unconfirmed'"),
+            refused: count(r, "SELECT COUNT(*) FROM outbox WHERE state = 'refused'"),
+            problem_number: r.one(
+                "SELECT COALESCE(b.number, r.number, o.ref_id) FROM outbox o
+                   LEFT JOIN bills b ON b.id = o.ref_id AND o.kind IN ('sale','void')
+                   LEFT JOIN returns r ON r.id = o.op_id AND o.kind = 'return'
+                  WHERE o.state IN ('refused','unconfirmed') ORDER BY o.state = 'refused' DESC, o.seq LIMIT 1",
+                &[],
+                |r| r.get(0),
+            ),
+            problem_code: r.one("SELECT COALESCE(code, '') FROM outbox WHERE state = 'refused' ORDER BY seq LIMIT 1", &[], |r| r.get(0)),
+        })
     }
     fn tax_mode(&self) -> TaxMode {
         self.setting("tax_mode").map(|m| TaxMode::parse(&m)).unwrap_or_default()
+    }
+    fn gst_waits(&self) -> bool {
+        self.setting(GST_WAITS).is_some_and(|v| v == "1")
     }
     fn outbox_mark(&self) -> i64 {
         self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM outbox", [], |r| r.get(0)).unwrap_or(0)
@@ -1756,6 +2127,12 @@ impl TillStore for SqlStore {
         st.query_map([], |r| Ok(RefusedItem { seq: r.get(0)?, kind: r.get(1)?, number: r.get(2)?, code: r.get(3)?, message: r.get(4)? }))
             .map(|it| it.filter_map(Result::ok).collect())
             .unwrap_or_default()
+    }
+    fn send_figures(&self, midnight: i64) -> Result<SendFigures, StoreError> {
+        sending::figures(&self.conn, midnight).map_err(db_err)
+    }
+    fn send_list(&self, tab: SendTab, midnight: i64, offset_min: i64, limit: usize) -> Result<Vec<SendRow>, StoreError> {
+        sending::list(self, tab, midnight, offset_min, limit).map_err(db_err)
     }
     fn offline_clock(&self) -> OfflineClock {
         let install = self.setting_i64("install_unix").unwrap_or(0);
@@ -1801,6 +2178,45 @@ impl TillStore for SqlStore {
         }
         v
     }
+    fn returned_with(&self, bill_id: &str, others: &[Back]) -> Vec<i64> {
+        let mut v = self.returned_qty(bill_id);
+        type Row = (i64, Option<String>, i64, i64, i64);
+        let read = || -> rusqlite::Result<Vec<Row>> {
+            let mut st = self.conn.prepare_cached("SELECT line_no, product_sid, qty_milli, rate, tax_bp FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no")?;
+            let rows = st.query_map([bill_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            rows.collect()
+        };
+        let Ok(lines) = read() else { return v };
+        // the server's order (`sale_units_back`, `till_return_split`): it adds up the bill's lines of one price and
+        // GST rate, in the place of the first of them, and takes the returned ones by price and GST rate
+        let mut others: Vec<&Back> = others.iter().collect();
+        others.sort_by_key(|b| (b.rate, b.tax_bp));
+        // (0 = it fits, how far apart the prices are, first line of that price, line, returned line)
+        let mut fits = Vec::new();
+        for (i, (_, sid, _, rate, tax)) in lines.iter().enumerate() {
+            let first = lines.iter().position(|(_, s, _, r, t)| (s, r, t) == (sid, rate, tax)).unwrap_or(i);
+            for (j, b) in others.iter().enumerate().filter(|(_, b)| sid.as_deref() == Some(b.product.as_str())) {
+                let off = (b.rate - rate * 10_000).abs();
+                if off <= SAME_PRICE && b.tax_bp == *tax {
+                    fits.push((0, off, first, i, j));
+                }
+                fits.push((1, 0, first, i, j));
+            }
+        }
+        fits.sort_unstable();
+        let mut rest: Vec<i64> = others.iter().map(|b| b.qty.max(0)).collect();
+        for (_, _, _, i, j) in fits {
+            if let Some(x) = v.get_mut(lines[i].0 as usize) {
+                let here = rest[j].min((lines[i].2 - *x).max(0));
+                *x += here;
+                rest[j] -= here;
+            }
+        }
+        v
+    }
+    fn file(&self) -> Option<&SqlStore> {
+        Some(self)
+    }
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
         let head: Option<(String, String)> = tx.query_row("SELECT number, status FROM bills WHERE id = ?1", [bill_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
@@ -1820,33 +2236,41 @@ impl TillStore for SqlStore {
         // Contract (section 7): a bill still waiting on the PC is voided here and sent
         // as the bill followed by the void, so the server's books show both and the
         // number is used (no gap). The sale row stays on the list; the void goes behind it.
-        tx.execute("UPDATE products SET stock_milli = stock_milli + (SELECT qty_milli FROM bill_lines l WHERE l.bill_id = ?1 AND l.product_id = products.id) WHERE id IN (SELECT product_id FROM bill_lines WHERE bill_id = ?1)", [bill_id])
+        tx.execute("UPDATE products SET stock_milli = stock_milli + (SELECT SUM(l.qty_milli) FROM bill_lines l WHERE l.bill_id = ?1 AND l.product_id = products.id) WHERE id IN (SELECT product_id FROM bill_lines WHERE bill_id = ?1)", [bill_id])
             .map_err(db_err)?;
         let payload = format!("{{\"bill_id\":{},\"number\":{},\"voided_by\":{},\"at\":{},\"reason\":{}}}", js(bill_id), js(&number), by.id, at.unix, js(reason));
         tx.execute("INSERT INTO outbox (op_id, kind, ref_id, payload, created_unix) VALUES (?1, 'void', ?2, ?3, ?4)", params![new_id(), bill_id, payload, at.unix]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }
-    fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError> {
+    fn refund_of(&self, bill: &SavedBill, qty: &[i64], elsewhere: &Elsewhere) -> Vec<i64> {
+        let before = self.returned_with(&bill.id, &elsewhere.goods);
+        let all = bill.bill.lines.iter().enumerate().all(|(i, l)| before.get(i).copied().unwrap_or(0) + qty.get(i).copied().unwrap_or(0) >= l.qty);
+        let closes = all && self.setting(SERVER_CLOSES).is_some_and(|v| v == "1");
+        bill.bill.refund(qty, self.returned_amount(&bill.id) + elsewhere.given, closes)
+    }
+    fn save_return_with(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method, elsewhere: &Elsewhere) -> Result<SavedReturn, StoreError> {
         let shift_id = self.open_shift_id().ok_or(StoreError::NoShift)?;
         let bill = self.bills_where("WHERE b.id = ?1", &[&bill_id]).pop().ok_or(StoreError::NotFound)?;
-        if bill.voided {
+        if bill.voided || elsewhere.voided {
             return Err(StoreError::AlreadyVoided);
+        }
+        if let Some(why) = refund_shut(method, bill.bill.customer_id.is_some()) {
+            return Err(StoreError::RefundWay(why));
         }
         let before = self.returned_qty(bill_id);
         let sold: Vec<i64> = bill.bill.lines.iter().map(|l| l.qty).collect();
         if let Some((i, left)) = over_limit(&sold, &before, qty) {
             return Err(StoreError::TooMuch(i, left));
         }
-        let nets = bill.bill.line_nets();
+        let refunds = self.refund_of(&bill, qty, elsewhere);
         let mut lines = Vec::new();
         for (i, l) in bill.bill.lines.iter().enumerate() {
             let want = qty.get(i).copied().unwrap_or(0);
             if want <= 0 {
                 continue;
             }
-            let done = before.get(i).copied().unwrap_or(0);
-            lines.push((i, l.product_id, want, refund_share(nets[i], l.qty, done, want)));
+            lines.push((i, l.product_id, want, refunds[i]));
         }
         if lines.is_empty() {
             return Err(StoreError::NothingToReturn);
@@ -1936,7 +2360,7 @@ impl TillStore for SqlStore {
 }
 
 impl SqlStore {
-    fn cashier_name(&self, id: i64) -> String {
+    pub(crate) fn cashier_name(&self, id: i64) -> String {
         let sample = self.cashiers.iter().find(|c| c.0.id as i64 == id).map(|c| c.0.name.clone());
         sample.or_else(|| self.conn.query_row("SELECT name FROM staff WHERE id = ?1", [id], |r| r.get(0)).ok()).unwrap_or_default()
     }
@@ -1954,7 +2378,7 @@ impl SqlStore {
     }
 }
 
-fn method_of(code: &str) -> Method {
+pub(crate) fn method_of(code: &str) -> Method {
     match code {
         "upi" => Method::Upi,
         "card" => Method::Card,
@@ -2273,6 +2697,23 @@ mod tests {
         assert_eq!((q, a), (500, 2_263));
     }
 
+    /// One product on two lines (two prices): both quantities go back into stock.
+    #[test]
+    fn a_void_puts_back_every_line_of_a_product() {
+        let mut s = MemoryStore::sample();
+        open(&mut s);
+        let (one, mut two) = (line(&s, "sugar 1", MILLI), line(&s, "sugar 1", 3 * MILLI));
+        two.rate += 100;
+        let (id, had) = (one.product_id, s.product(one.product_id).unwrap().stock);
+        let b = Bill { lines: vec![one, two], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        let t = b.totals().total;
+        let saved = s.save_bill(at(), b, vec![(Method::Cash, t)], 0).unwrap();
+        assert_eq!(s.product(id).unwrap().stock, had - 4 * MILLI);
+        let owner = s.supervisor_for_pin("9999").unwrap();
+        s.void_bill(&saved.id, &owner, "wrong", at()).unwrap();
+        assert_eq!(s.product(id).unwrap().stock, had);
+    }
+
     #[test]
     fn void_only_while_waiting_and_keeps_the_number() {
         let mut s = MemoryStore::sample();
@@ -2316,10 +2757,10 @@ mod tests {
         assert_eq!(s.returned_qty(&saved.id), vec![MILLI, 0]);
         assert_eq!(s.save_return(at(), &saved.id, &[3 * MILLI, 0], Method::Cash), Err(StoreError::TooMuch(0, 2 * MILLI)));
         assert_eq!(s.save_return(at(), &saved.id, &[0, 0], Method::Cash), Err(StoreError::NothingToReturn));
-        let r2 = s.save_return(at(), &saved.id, &[2 * MILLI, MILLI], Method::Upi).unwrap();
+        let r2 = s.save_return(at(), &saved.id, &[2 * MILLI, MILLI], Method::Cash).unwrap();
         // everything returned: the refunds add up to exactly what was paid
         assert_eq!(r1.amount + r2.amount, t);
-        assert_eq!(s.expected_cash(), 100_000 + t - r1.amount);
+        assert_eq!(s.expected_cash(), 100_000, "all of it went back out of the drawer");
         assert_eq!(s.shift_returns().len(), 2);
         // a bill with a return cannot be voided
         let owner = s.supervisor_for_pin("9999").unwrap();
@@ -2329,6 +2770,18 @@ mod tests {
         assert_eq!(s.returned_amount(&saved.id), t);
         assert_eq!(s.find_bills("1", 50).iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![saved.id.clone()]);
         assert!(s.find_bills("11", 50).is_empty(), "the last part must match whole");
+    }
+
+    /// 2.00 paid for three: one at a time they would be 0.67 each, 2.01 in all.
+    #[test]
+    fn a_bill_in_parts_never_gives_back_more_than_was_paid() {
+        let mut s = MemoryStore::sample();
+        open(&mut s);
+        let l = Line { rate: 100, ..line(&s, "sugar 1", 3 * MILLI) };
+        let saved = s.save_bill(at(), Bill { lines: vec![l], discount: 100, customer_id: None, mode: TaxMode::Inclusive }, vec![(Method::Cash, 200)], 0).unwrap();
+        let back: Vec<i64> = (0..3).map(|_| s.save_return(at(), &saved.id, &[MILLI], Method::Cash).unwrap().amount).collect();
+        assert_eq!((back, s.returned_amount(&saved.id), s.expected_cash()), (vec![67, 67, 66], 200, 100_000));
+        assert!(integrity_problems(&s.conn).is_empty(), "{:?}", integrity_problems(&s.conn));
     }
 
     /// One limit rule for the screen and the save: sold less returned before, per line.
@@ -2418,6 +2871,71 @@ mod tests {
         assert_eq!(offset_of(&Stamp::civil(2026, 1, 1, 0, 0, 240)), 240);
     }
 
+    #[test]
+    fn version_10_gives_the_bills_of_that_moment_the_shops_gst_way_and_reads_all_prices_again() {
+        for (setting, mode) in [(Some("EXCLUSIVE"), TaxMode::Exclusive), (Some("NONE"), TaxMode::None), (None, TaxMode::Inclusive)] {
+            let mut c = Connection::open_in_memory().unwrap();
+            prepare_to(&mut c, 9).unwrap();
+            if let Some(m) = setting {
+                c.execute("INSERT INTO settings (key, value) VALUES ('tax_mode', ?1)", [m]).unwrap();
+            }
+            c.execute_batch(
+                "INSERT INTO products (id, server_id, name, rate, tax_bp) VALUES (7, 'p7', 'Rice', 10000, 1800);
+                 INSERT INTO held (kind, held_unix, offset_min, customer_id, discount, line_count) VALUES ('held', 100, 330, NULL, 500, 1), ('cart', 200, 330, NULL, 0, 1);
+                 INSERT INTO held_lines (held_id, line_no, product_id, name, code, qty_milli, loose, rate, tax_bp, cost) SELECT id, 0, 7, 'Rice', '', 1000, 0, 10000, 1800, 0 FROM held;
+                 INSERT INTO sync_marks (tbl, since) VALUES ('products', 'x'), ('clients', 'x')",
+            )
+            .unwrap();
+            prepare(&mut c).unwrap();
+            let mut s = SqlStore::from_connection(c);
+            let want = |discount| Bill { lines: vec![Line { product_id: 7, name: "Rice".into(), code: String::new(), qty: MILLI, loose: false, rate: 10_000, tax_bp: 1_800, cost: 0 }], discount, customer_id: None, mode };
+            assert_eq!(s.held().into_iter().map(|h| h.bill).collect::<Vec<_>>(), [want(500)], "{setting:?}");
+            assert_eq!(s.load_cart(), Some(want(0)));
+            let marks: Vec<String> = s.conn().prepare("SELECT tbl FROM sync_marks").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            assert_eq!(marks, ["clients"]);
+            // from now on a bill keeps its own, whatever the shop does
+            let other = Bill { mode: TaxMode::None, ..want(1) };
+            s.hold(at(), other.clone()).unwrap();
+            s.save_cart(at(), &other).unwrap();
+            s.set_setting("tax_mode", "INCLUSIVE").unwrap();
+            assert_eq!((s.load_cart(), s.held().last().map(|h| h.bill.mode)), (Some(other), Some(TaxMode::None)));
+        }
+    }
+
+    /// A till that has its products already reads them all once more, for their units. Until then it knows none.
+    #[test]
+    fn version_12_reads_all_products_again_for_their_units() {
+        let mut c = Connection::open_in_memory().unwrap();
+        prepare_to(&mut c, 11).unwrap();
+        c.execute_batch(
+            "INSERT INTO products (id, server_id, name, rate, tax_bp, loose) VALUES (7, 'p7', 'Rice', 10000, 0, 1), (8, NULL, 'Onion', 4000, 0, 1), (9, NULL, 'Soap', 4000, 0, 0);
+             INSERT INTO sync_marks (tbl, since) VALUES ('products', 'x'), ('clients', 'x')",
+        )
+        .unwrap();
+        prepare(&mut c).unwrap();
+        let s = SqlStore::from_connection(c);
+        assert_eq!([7, 8, 9].map(|id| s.product(id).map(|p| (p.loose, p.unit)).unwrap()), [(true, None), (true, Some(Unit::Kg)), (false, None)]);
+        let marks: Vec<String> = s.conn().prepare("SELECT tbl FROM sync_marks").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(marks, ["clients"]);
+    }
+
+    /// The first version knew no other way than prices with GST in them, so that is what its bills are,
+    /// not the way the shop has now. (It could not send: a file with such bills is not linked to a shop.)
+    #[test]
+    fn a_bill_of_data_version_1_has_the_only_way_there_was() {
+        let mut c = Connection::open_in_memory().unwrap();
+        prepare_to(&mut c, 1).unwrap();
+        c.execute_batch(
+            "INSERT INTO settings (key, value) VALUES ('tax_mode', 'NONE');
+             INSERT INTO shifts (id, cashier_id, opened_unix, offset_min, opening_cash, count_skipped) VALUES ('s', 1, 100, 330, 0, 0);
+             INSERT INTO bills (id, number, series, fy, n, shift_id, cashier_id, at_unix, offset_min, line_count, pay_count, gross, discount, total, taxable, tax, change_given)
+               VALUES ('b', 'C1/26-27/1', 'C1', '26-27', 1, 's', 1, 100, 330, 1, 1, 11800, 0, 11800, 10000, 1800, 0)",
+        )
+        .unwrap();
+        prepare(&mut c).unwrap();
+        assert_eq!(c.query_row("SELECT tax_mode FROM bills", [], |r| r.get::<_, String>(0)).unwrap(), "INCLUSIVE");
+    }
+
     /// A till that has a data version never runs its SQL again: a change to it would reach new tills
     /// only. So a version that is here stays as it is, and every change (a new column of the copy
     /// too) is a new version, with its own line here.
@@ -2430,7 +2948,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4"],
             "make a new data version instead"
         );
     }

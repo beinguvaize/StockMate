@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const bill_totals: (a: number, b: number, c: number) => void;
 export const customer_statement: (a: number, b: number, c: number) => void;
+export const day_book: (a: number, b: number, c: number) => void;
 export const estimate_totals: (a: number, b: number, c: number) => void;
 export const gstr1: (a: number, b: number, c: number) => void;
 export const gstr3b: (a: number, b: number, c: number) => void;
