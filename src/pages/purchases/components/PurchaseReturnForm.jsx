@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
+import { dateBounds, dateProblem } from '../../../lib/billDate';
 import { lbl, hint, field, footRow } from '../lib/ui';
 
 const PurchaseReturnForm = ({ purchase, product, supplier, warehouses = [], onSave, loading, onCancel }) => {
@@ -24,6 +25,8 @@ const PurchaseReturnForm = ({ purchase, product, supplier, warehouses = [], onSa
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const badDate = dateProblem(formData.date, { what: 'return' });
+    if (badDate) { alert(badDate); return; }
     const q = parseFloat(formData.quantity);
     if (isNaN(q) || q <= 0) return;
     if (q > maxQty) {
@@ -72,7 +75,7 @@ const PurchaseReturnForm = ({ purchase, product, supplier, warehouses = [], onSa
         </label>
         <label className="block">
           <span className={lbl}>Date</span>
-          <input required type="date" className={field} value={formData.date}
+          <input required type="date" className={field} value={formData.date} {...dateBounds()}
             onChange={e => setFormData(f => ({ ...f, date: e.target.value }))} />
         </label>
         {warehouses.length > 0 && (
