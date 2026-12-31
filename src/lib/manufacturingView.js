@@ -205,6 +205,17 @@ export const isQty = (v) => Number(v) > 0;
 export const canSaveBom = ({ finishedId, outputQty, rows = [] }) =>
   !!finishedId && Number(outputQty) > 0 && rows.some((r) => r.productId && Number(r.quantity) > 0);
 
+/**
+ * What the box says when the server refuses to complete a build. "Already
+ * completed" (a second press, another device) is not "still a draft".
+ */
+export function completeRefusal(detail) {
+  const already = /already completed/i.test(String(detail || ''));
+  return already
+    ? { already, title: 'Build already completed', text: 'It was completed before, here or on another device. Nothing more was taken out of stock.' }
+    : { already, title: 'Build not completed', text: 'Nothing was taken out of stock and the build is still a draft.' };
+}
+
 /** The toast after a build completes (same words as before). */
 export function completedText({ unitCost, planned, actual, money = (v) => String(v) }) {
   const loss = lossOf(planned, actual);

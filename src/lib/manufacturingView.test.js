@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   mfgWords, qtyText, unitSuffix, statusPill, orderCards, bomCards, buildMaterials, buildRollup,
-  shortages, shortNotice, draftEstimate, lossOf, canSaveBom, completedText, ordersFoot, bomsFoot,
+  shortages, shortNotice, draftEstimate, lossOf, canSaveBom, completedText, completeRefusal, ordersFoot, bomsFoot,
 } from './manufacturingView';
 
 const money = (v) => `₹${(Number(v) || 0).toFixed(2)}`;
@@ -160,5 +160,15 @@ describe('canSaveBom and footers', () => {
   it('counts the list', () => {
     expect(ordersFoot(3)).toBe('3 production orders · newest first · completed ones are the production history');
     expect(bomsFoot(1, mfgWords('Recipe', 'Recipes'))).toBe('1 recipe · to change one, delete it and make it again');
+  });
+});
+
+describe('completeRefusal', () => {
+  it('says "still a draft" for a shortage, not for an order already completed', () => {
+    expect(completeRefusal('Not enough stock in Main: Nuts needs 12 and has 5 there')).toMatchObject({ already: false, title: 'Build not completed' });
+    const r = completeRefusal('Order already completed');
+    expect(r).toMatchObject({ already: true, title: 'Build already completed' });
+    expect(r.text).not.toContain('draft');
+    expect(completeRefusal().already).toBe(false);
   });
 });

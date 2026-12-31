@@ -152,11 +152,13 @@ export function useManufacturing(tenantId) {
     }
   };
 
-  // Wastage/yield: set the actual produced qty before completing.
+  // Wastage/yield: set the actual produced qty before completing. Never on a
+  // completed order: another device may have completed it meanwhile, and its
+  // cost and stock are for the quantity it had then.
   const setProducedQty = async (id, qty) => {
     try {
       const { error } = withStatus(await supabase.from('production_orders')
-        .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId));
+        .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId).neq('status', 'COMPLETED'));
       if (!error) await fetchAll();
       return { error };
     } catch (e) {
