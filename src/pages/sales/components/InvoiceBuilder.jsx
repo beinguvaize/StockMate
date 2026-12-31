@@ -30,6 +30,7 @@ import { useCoreDrive } from '../../../lib/rustcore/useCoreDrive';
 import { resolvePaid, owedAfterBill, toAccount, amountChips } from '../lib/posPayment';
 import { posKeyAction, isPrintableKey } from '../lib/posKeys';
 import { posSaveFailure } from '../lib/posSaveFailure';
+import { paymentsOnEdit } from '../lib/paymentsOnEdit';
 import ModifierSheet from './pos/ModifierSheet';
 import OutstandingPromptModal from './pos/OutstandingPromptModal';
 import ClientPicker from './pos/ClientPicker';
@@ -1277,6 +1278,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             editBill={editBill}
             tiles={tiles}
             method={paymentMethod}
+            methodNote={editId ? paymentsOnEdit(editMeta, selectedClientId, paymentMethod) : ''}
             onMethod={chooseTile}
             subAccounts={subGroup}
             paymentAccountId={paymentAccountId}
