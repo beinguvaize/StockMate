@@ -5,6 +5,7 @@
 
 pub mod ageing;
 pub mod bill;
+pub mod books;
 pub mod clock;
 pub mod day_book;
 pub mod estimate;
