@@ -1,5 +1,4 @@
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
-import 'package:mobile_app/core/sync/sync_modes.dart' show SendBillsMode;
 import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException, JobStatus, SyncService;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
@@ -779,10 +778,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // timeout may already have committed -- the replay guard makes the
       // resend a no-op -- so a queued sale is "saved on this phone", never
       // "not saved". A server refusal is thrown and shown below.
-      // Kept after a try with internet: the server may have it, only the answer
-      // was lost. Then a change of the kept copy alone could go unread.
-      final tried = sync.sendBillsMode == SendBillsMode.atOnce && await sync.transport.isOnline();
       saleSent = true;
+      // No connection before and after: the bill cannot have left this phone.
+      final lineBefore = await sync.transport.isOnline();
       bool queued;
       try {
         queued = await sync.sendSale(rpcParams);
@@ -796,6 +794,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         queued = await sync.sendSale(rpcParams);
       }
       final moneySent = rpcParams.containsKey('p_paid_amount');
+      final noLine = !lineBefore && !await sync.transport.isOnline();
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
 
@@ -871,14 +870,24 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // When the sale is still sitting in the outbox unsent, the cleanest
       // fix is to edit that job before it goes: mark it PAID, or withdraw it
       // so it is never sent at all. If the worker already took it, or the
-      // server may have it, the follow-up goes through the outbox behind it (FIFO), so it can never
-      // reach the server before the sale it changes. Both follow-ups are
+      // server may have it, the follow-up goes through the outbox behind it
+      // (FIFO), so it can never reach the server before the sale it changes.
+      // The follow-ups are
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
       final upiStatus = !upiShort ? 'PAID' : upiPays > 0 ? 'PARTIAL' : 'UNPAID';
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
+        // The kept copy alone is changed or withdrawn only when the server
+        // cannot have the bill: it was never tried (it waits for the next send,
+        // or there was no connection), or the server refused it. A try may have
+        // been saved with its answer lost, and the copy is then not read again:
+        // it stays queued, under the same id, and what follows goes behind it.
+        final neverSaved = job != null &&
+            (job.status == JobStatus.failed ||
+                (job.attempts == 0 &&
+                    (noLine || job.targetTable == SyncService.kWaitingSaleTable)));
         if (upiConfirmed == true) {
           final amended = job != null &&
               await sync.amendPendingJob(job.id, {
@@ -886,7 +895,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                 'p_paid_amount': upiPays,
               });
           // Both write nothing more on a bill that has the money already.
-          final behind = !amended || tried;
+          final behind = !amended || !neverSaved;
           if (behind && upiWaits) {
             await _confirmUpiBill(sync, saleId, upiPays);
           } else if (behind && !moneySent) {
@@ -900,7 +909,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           }
         } else {
           upiVoided = true;
-          final withdrawn = job != null && !tried &&
+          final withdrawn = neverSaved &&
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
           final cancel = withdrawn
               ? (state: JobStatus.success, reason: '', amountKept: false)
