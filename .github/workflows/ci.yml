@@ -89,6 +89,16 @@ jobs:
         run: flutter test
         working-directory: mobile_app
 
+      # The run above is the GitHub APK. A Play build words the update advice
+      # differently, and only a run with the define checks it. One test is left
+      # out by name: it asserts there is no define at all.
+      - name: flutter test (Play build)
+        run: >-
+          flutter test test/error_codes_test.dart test/distribution_test.dart
+          --dart-define=DISTRIBUTION=play
+          --name '^(?!.*a plain build)'
+        working-directory: mobile_app
+
   functions:
     name: Edge functions — type-check
     # Nothing else ever type-checks supabase/functions: vitest strips the
