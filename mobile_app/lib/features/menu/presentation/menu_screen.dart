@@ -19,6 +19,7 @@ import 'package:mobile_app/features/accounts/presentation/accounts_screen.dart';
 import 'package:mobile_app/features/estimates/presentation/estimates_screen.dart';
 import 'package:mobile_app/features/cash_collection/presentation/cash_collection_screen.dart';
 import 'package:mobile_app/features/manufacturing/presentation/manufacturing_screen.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 /// One tile of the Modules grid.
 typedef _Module = ({
@@ -405,13 +406,17 @@ class _ModuleTile extends StatelessWidget {
     final needs = requiredPlanFor(m.feature);
     const dim = Color(0xFFA8ADB4);
     return BlTap(
-      label: locked
-          ? '${m.label}, needs the ${_planName(needs)} plan'
-          : m.label,
+      label: !locked
+          ? m.label
+          : isPlayBuild
+              ? '${m.label}, not in your plan'
+              : '${m.label}, needs the ${_planName(needs)} plan',
       onTap: locked
           ? () => ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Upgrade to $needs to unlock this feature'),
+                content: Text(isPlayBuild
+                    ? 'Your plan does not include this.'
+                    : 'Upgrade to $needs to unlock this feature'),
                 behavior: SnackBarBehavior.floating,
               ),
             )
@@ -454,7 +459,7 @@ class _ModuleTile extends StatelessWidget {
               ],
             ),
           ),
-          if (locked)
+          if (locked && !isPlayBuild)
             Positioned(
               top: 7,
               right: 7,

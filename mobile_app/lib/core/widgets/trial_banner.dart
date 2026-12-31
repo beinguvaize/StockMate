@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/widgets/app_button.dart';
 import 'package:lucide_icons/lucide_icons.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 class TrialBanner extends StatelessWidget {
   final int daysLeft;
@@ -41,7 +42,7 @@ class TrialBanner extends StatelessWidget {
                         ? 'Trial expires today. '
                         : '$daysLeft ${daysLeft == 1 ? 'day' : 'days'} left in trial. ',
                   ),
-                  const TextSpan(
+                  if (!isPlayBuild) const TextSpan(
                     text: 'Upgrade now →',
                     style: TextStyle(
                       color: AppColors.warning,
@@ -55,7 +56,7 @@ class TrialBanner extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          AppTappable(
+          if (!isPlayBuild) AppTappable(
             ripple: false,
             onTap: onUpgrade,
             child: const Icon(LucideIcons.arrowRight, color: AppColors.warning, size: 18),

@@ -122,13 +122,19 @@ const List<ErrorCodeInfo> kErrorCatalogue = [
       'Check the printer or the app you shared to, then try again.'),
 ];
 
+const _playAdvice = {
+  'SRV-03': 'Update the app from the Play Store, then try again.',
+  'PLAN-01': 'Your plan does not include more bills this month. Bills already made are kept.',
+  'PLAN-02': 'Your plan does not include another login. Switch off a login first.',
+};
+
 /// The catalogue as one build words it. A Play build has no Update screen:
-/// Google Play delivers its updates (core/update/distribution.dart).
+/// Google Play delivers its updates (core/update/distribution.dart). Nor may
+/// it ask anyone to upgrade.
 List<ErrorCodeInfo> errorCatalogueFor(Distribution d) => [
       for (final c in kErrorCatalogue)
-        if (d == Distribution.play && c.code == 'SRV-03')
-          ErrorCodeInfo(c.code, c.title, c.outcome,
-              'Update the app from the Play Store, then try again.')
+        if (d == Distribution.play && _playAdvice.containsKey(c.code))
+          ErrorCodeInfo(c.code, c.title, c.outcome, _playAdvice[c.code]!)
         else
           c,
     ];

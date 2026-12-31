@@ -6,6 +6,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/logistics/presentation/widgets/vehicle_picture.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 const _grey = Color(0xFF7A8088);
 
@@ -223,10 +224,13 @@ class _FleetMapScreenState extends ConsumerState<FleetMapScreen> {
                             BlGroupHeader('Last seen',
                                 trailing: '${_vans.length}'),
                             if (_vans.isEmpty)
-                              const BlEmpty(
+                              BlEmpty(
                                 icon:
                                     '<path d="M12 21s7-6.200 7-11a7 7 0 10-14 0c0 4.800 7 11 7 11z"/><circle cx="12" cy="10" r="2.500"/>',
                                 title: 'No vehicle places yet',
+                                message: isPlayBuild
+                                    ? 'This version of the app does not record vehicle places.'
+                                    : null,
                               ),
                             for (final v in _vans)
                               Semantics(

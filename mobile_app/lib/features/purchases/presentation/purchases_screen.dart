@@ -35,6 +35,7 @@ import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -2445,8 +2446,10 @@ class _UpgradeBanner extends StatelessWidget {
   Widget build(BuildContext context) => Center(
         child: BlEmpty(
           icon: BlIcons.lock,
-          title: 'Upgrade required',
-          message: '$feature needs the PRO plan or above.',
+          title: isPlayBuild ? 'Not in your plan' : 'Upgrade required',
+          message: isPlayBuild
+              ? 'Your plan does not include $feature.'
+              : '$feature needs the PRO plan or above.',
         ),
       );
 }

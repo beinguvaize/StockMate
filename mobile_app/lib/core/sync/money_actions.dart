@@ -15,6 +15,7 @@
 //             committed. "May have gone through. Check ... before trying
 //             again." Never "Not saved".
 
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'dart:async';
 
@@ -40,7 +41,8 @@ String serverReason(Object e) {
       : e is AuthException
           ? e.message
           : e.toString();
-  msg = msg.replaceFirst(RegExp(r'^[A-Z][A-Z0-9_]{3,}:\s*'), '').trim();
+  // Before the marker is cut: it is what marks a plan refusal.
+  msg = withoutUpgradeAsk(msg).replaceFirst(RegExp(r'^[A-Z][A-Z0-9_]{3,}:\s*'), '').trim();
   return msg.isEmpty ? 'No reason was given.' : msg;
 }
 

@@ -20,6 +20,7 @@ import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart
 import 'package:mobile_app/features/reports/presentation/reports_screen.dart';
 import 'package:mobile_app/features/sales/presentation/sales_screen.dart';
 import 'package:mobile_app/features/settings/presentation/settings_screen.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 // Nav item model
 class _NavItem {
@@ -206,7 +207,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                           return Tooltip(
                             message: accessible
                                 ? ''
-                                : 'Upgrade to ${requiredPlan(item.feature)} to unlock',
+                                : isPlayBuild
+                                    ? 'Your plan does not include this.'
+                                    : 'Upgrade to ${requiredPlan(item.feature)} to unlock',
                             child: Padding(
                               padding: const EdgeInsets.only(bottom: 4),
                               child: Material(
@@ -455,7 +458,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          Text(
+                          if (!isPlayBuild) Text(
                             'Upgrade now →',
                             style: TextStyle(
                               color: Colors.amber.shade900,
@@ -527,26 +530,30 @@ class _LockedScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           Text(
-            '${feature[0].toUpperCase()}${feature.substring(1)} requires $plan plan',
+            isPlayBuild
+                ? 'Your plan does not include ${feature[0].toUpperCase()}${feature.substring(1)}.'
+                : '${feature[0].toUpperCase()}${feature.substring(1)} requires $plan plan',
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
-          const SizedBox(height: 8),
-          const Text(
-            'Upgrade your plan to unlock this feature.',
-            style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
-          ),
-          const SizedBox(height: 24),
-          OutlinedButton.icon(
-            onPressed: () {},
-            icon: const Icon(LucideIcons.mail, size: 16),
-            label: const Text('Contact support to upgrade'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.inkPrimary,
-              side: const BorderSide(color: AppColors.inkSecondary),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              shape: StadiumBorder(),
+          if (!isPlayBuild) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Upgrade your plan to unlock this feature.',
+              style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
             ),
-          ),
+            const SizedBox(height: 24),
+            OutlinedButton.icon(
+              onPressed: () {},
+              icon: const Icon(LucideIcons.mail, size: 16),
+              label: const Text('Contact support to upgrade'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.inkPrimary,
+                side: const BorderSide(color: AppColors.inkSecondary),
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                shape: StadiumBorder(),
+              ),
+            ),
+          ],
         ],
       ),
     );

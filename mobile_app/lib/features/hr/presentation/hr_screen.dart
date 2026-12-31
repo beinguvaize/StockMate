@@ -12,6 +12,7 @@ import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/run_payroll_screen.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 const _grey = Color(0xFF7A8088);
 const _paidGreen = Color(0xFF17663A);
@@ -103,9 +104,9 @@ class PayrollPlanNote extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Payroll is on the $name plan', style: Bl.tight(14, w: FontWeight.w600)),
+                Text(isPlayBuild ? 'Your plan does not include payroll' : 'Payroll is on the $name plan', style: Bl.tight(14, w: FontWeight.w600)),
                 const SizedBox(height: 2),
-                Text('Past pay stays here to read. New pay runs and changes need $name.',
+                Text(isPlayBuild ? 'Past pay stays here to read.' : 'Past pay stays here to read. New pay runs and changes need $name.',
                     style: Bl.inter(12, c: _grey)),
               ],
             ),
