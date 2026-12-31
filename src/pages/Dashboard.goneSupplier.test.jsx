@@ -126,7 +126,7 @@ describe('Dashboard: "You owe" on the desktop app', () => {
     expect(tile()).not.toMatch(/\d/);
     expect(page()).not.toMatch(/no supplier bills yet|nothing owed|You don't owe any supplier/);
   };
-  for (const list of ['purchases', 'suppliers', 'supplier_payments']) {
+  for (const list of ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments']) {
     it(`nothing kept on this computer and ${list} slow to come: not known yet, never 0 or a part of it`, async () => {
       let go; slow[list] = new Promise((r) => { go = r; });
       await open(DESK);

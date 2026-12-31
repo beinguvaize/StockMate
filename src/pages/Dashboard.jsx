@@ -61,7 +61,7 @@ import { formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils'
 import { realtimeEnabled } from '../lib/realtime';
 import useGoneSupplierBills from '../hooks/useGoneSupplierBills';
 import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
-import useDeskOwedKnown from '../hooks/useDeskOwedKnown';
+import useDeskOwedKnown, { useDeskListKnown, useWholeCopy } from '../hooks/useDeskOwedKnown';
 import { decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import { GoneNote, WarnBox } from '../components/suppliers/parts';
 import {
@@ -216,8 +216,10 @@ const LoadFailed = ({ what, onRetry, reason, className = 'min-h-[150px]' }) => (
   </div>
 );
 // `reason`: the server's own words, when a server figure failed.
-const FailedSub = ({ reason }) => (
-  <span className="text-bad-text" title={reason || undefined}>Could not load{reason ? `: ${reason}` : ''}</span>
+const FailedSub = ({ reason, onRetry }) => (
+  <span className="text-bad-text" title={reason || undefined}>Could not load{reason ? `: ${reason}` : ''}
+    {onRetry && <button type="button" onClick={(e) => { e.stopPropagation(); onRetry(); }}
+      className="ml-1.5 font-tight font-semibold underline underline-offset-2">Try again</button>}</span>
 );
 
 // Section heading over a row of figures: "FOR THE PERIOD  Today, compared with yesterday".
@@ -319,7 +321,7 @@ const Dashboard = () => {
   const { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading, freshness: deskPurFresh } = usePurchases(deskTenant);
   // Desktop: only the two lists this page reads.
   const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
-  const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
+  const { accounts, balances: accountBalances, error: accountsError, accountsUnread, unsettled: accountsUnsettled, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
 
   // Suppliers are not read here: You owe comes from the server (web) or from
   // usePurchases' own suppliers (desktop).
@@ -332,6 +334,13 @@ const Dashboard = () => {
   const clientsAns = useListAnswer('clients', currentTenantId, clients, { loading: peopleLoading, freshness: peopleFresh, online });
   const staffAns = useListAnswer('employees', currentTenantId, employees, { loading: peopleLoading, freshness: peopleFresh, online });
   const usersAns = useListAnswer('users', currentTenantId, users, { loading: peopleLoading, freshness: peopleFresh, online });
+  // Desktop: is each list behind a card known yet (hooks/useDeskOwedKnown)?
+  // Until it is, the card shows no figure: an empty list is not ₹0.
+  const whole = useWholeCopy(deskTenant, salesLoading || deskFinLoading || deskPurLoading || peopleLoading);
+  const salesKnown = useDeskListKnown('sales', deskTenant, sales, { loading: salesLoading, online, whole });
+  const expensesKnown = useDeskListKnown('expenses', deskTenant, deskExpenses, { loading: deskFinLoading, online, whole });
+  const purchasesKnown = useDeskListKnown('purchases', deskTenant, deskPurchases, { loading: deskPurLoading, online, whole });
+  const clientsKnown = useDeskListKnown('clients', deskTenant, clients, { loading: peopleLoading, online, whole });
   // Server-side KPI aggregation via Supabase RPC (replaces 7 client-side filters).
   // Shared with the side menu's low-stock count and the notifications
   // (useDashboardKpis), so all three read one answer and cannot disagree.
@@ -468,8 +477,24 @@ const Dashboard = () => {
 
   // The internet came back: what the server has not answered is asked again by
   // itself. The lists go through the same limited lane (lib/readLane).
+  const deskAskedAt = useRef(0);
   useOnReconnect(() => {
-    if (desk) return;
+    // Desktop: only what could not be read. One return of the internet can
+    // call this twice, before the first read has begun: asked once.
+    if (desk) {
+      if (Date.now() - deskAskedAt.current < 2000) return;
+      deskAskedAt.current = Date.now();
+      if (salesKnown === 'failed') refetchSales();
+      if (expensesKnown === 'failed') refetchFinance();
+      if (purchasesKnown === 'failed' || deskKnown === 'failed' || purError) refetchPurchases();
+      if (clientsKnown === 'failed' || peopleError) refetchPeople();
+      if (kpiError) fetchKpis();
+      if (plError) refetchPl();
+      if (priorPlError) refetchPriorPl();
+      // A ledger that failed is read again by useAccounts itself.
+      if (accountsUnread && !ledgerError && !ledgerLoading) refetchAccounts();
+      return;
+    }
     if (salesAns !== 'answered' || salesError) refetchSales();
     if (productsAns !== 'answered' || invError) refetchInventory();
     if ([clientsAns, staffAns, usersAns].some((a) => a !== 'answered') || peopleError) refetchPeople();
@@ -540,17 +565,18 @@ const Dashboard = () => {
  // Desktop sums the accounts over a ledger read from the server; the web asks
  // get_account_balances. Either way a miss is a state, never a figure: no
  // fallback to the Day Book's closing balance, no ₹0.
- const deskCashError = ledgerError || (accountsError && !(accounts || []).length ? accountsError : null);
+ const deskCashError = ledgerError || (!(accounts || []).length
+   ? accountsError || (whole ? null : accountsUnread) : null);
  const cashState = desk
    ? readState({ error: deskCashError, loading: ledgerLoading, online })
    : readState({ error: serverBalances.cashError ? { message: serverBalances.cashError } : null, online });
  const cashMissing = unavailable(cashState) || cashState === 'getting';
  const deskCashBalance = useMemo(() => {
-   if (!desk || deskCashError) return null;
+   if (!desk || deskCashError || accountsUnsettled) return null;
    return (accounts || [])
      .filter(a => a.type !== 'LOAN')
      .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
- }, [desk, deskCashError, accounts, accountBalances]);
+ }, [desk, deskCashError, accountsUnsettled, accounts, accountBalances]);
  const currentCashBalance = desk ? deskCashBalance : (serverBalances.cash ? serverBalances.cash.value : null);
  const cashRefilled = useRefill(cashState, WORDS.cash.label);
  const retryCash = desk ? refetchAccounts : refetchBalances;
@@ -569,7 +595,7 @@ const Dashboard = () => {
  // Desktop works it out from its cached lists; the web reads the same
  // figure from get_supplier_owed. null until it answers (web), or while a list
  // it is worked out from has not come yet (desktop): never 0 for "not known".
- const deskKnown = useDeskOwedKnown(deskTenant, { purchases: deskPurchases, suppliers, purchaseReturns, supplierPayments, loading: deskPurLoading }, online);
+ const deskKnown = useDeskOwedKnown(deskTenant, { purchases: deskPurchases, suppliers, purchaseReturns, supplierPayments, loading: deskPurLoading }, { online, whole });
  const deskOwed = useMemo(
    () => (desk && deskKnown === 'known' ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments, waitingPayments }) : null),
    [desk, deskKnown, suppliers, deskPurchases, purchaseReturns, supplierPayments, waitingPayments]);
@@ -764,19 +790,23 @@ const Dashboard = () => {
  // Web: this device's bills are not today's figure until the server has said
  // so, and an empty list still loading is not ₹0. A dash until then.
  const salesUnknown = !desk && ((datePreset === 'Today' && !kpiError) || (salesAns !== 'answered' && !hasAnySale));
- const salesValue = useKpi ? (kpiNow.today_sales ?? rangeSales) : (salesUnknown ? null : rangeSales);
- const expensesValue = useKpi ? (kpiNow.today_expenses ?? rangeExpenses) : rangeExpenses;
- const purchasesValue = useKpi ? (kpiNow.today_purchases ?? rangePurchases) : rangePurchases;
+ // Desktop: the lists under today's cards (hooks/useDeskOwedKnown).
+ const notKnown = (k) => desk && k !== 'known';
+ const salesValue = useKpi ? (kpiNow.today_sales ?? rangeSales) : (salesUnknown || notKnown(salesKnown) ? null : rangeSales);
+ const expensesValue = useKpi ? (kpiNow.today_expenses ?? rangeExpenses) : notKnown(expensesKnown) ? null : rangeExpenses;
+ const purchasesValue = useKpi ? (kpiNow.today_purchases ?? rangePurchases) : notKnown(purchasesKnown) ? null : rangePurchases;
  const plNow = pl || savedPl?.value || null;
  const profitValue = plNow ? Number(plNow.gross_profit || 0) : null;
  const priorProfit = priorPl ? Number(priorPl.gross_profit || 0) : null;
 
+ const deskFailed = (k) => desk && !useKpi && k === 'failed';
  const periodFigures = [
    { key: 'sales', label: `Sales ${rangeWord}`, to: '/sales', count: true,
-     value: salesError && !useKpi ? null : salesValue, failed: (salesError || (salesAns === 'failed' && !hasAnySale)) && !useKpi,
+     value: salesError && !useKpi ? null : salesValue, failed: ((salesError || (salesAns === 'failed' && !hasAnySale)) && !useKpi) || deskFailed(salesKnown),
+     onRetry: desk ? refetchSales : undefined,
      tag: kpiTag || (!desk && !useKpi && (kpiFellBack || salesAns === 'failed') ? NOT_FROM_SERVER : null),
-     sub: !hasAnySale && salesAns !== 'answered' ? null : compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
-     cap: hasAnySale || salesAns !== 'answered' ? 'all bills, cash and credit' : 'your first sale shows here' },
+     sub: (!hasAnySale && salesAns !== 'answered') || notKnown(salesKnown) ? null : compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
+     cap: hasAnySale || salesAns !== 'answered' || notKnown(salesKnown) ? 'all bills, cash and credit' : 'your first sale shows here' },
    { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports?tab=BUSINESS',
      value: plError ? null : profitValue, failed: !!plError, tag: pl ? oldTag(plAt, plLoading, false) : tagFor(savedPl),
      sub: plError || profitValue === null ? null
@@ -785,12 +815,12 @@ const Dashboard = () => {
        : compareSub({ kind: 'income', pct: priorProfit === null ? null : deltaPct(profitValue, priorProfit), failed: !!priorPlError }),
      cap: 'Sales minus cost of goods' },
    { key: 'expenses', label: `Expenses ${rangeWord}`, to: '/expenses',
-     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
-     sub: compareSub({ kind: 'cost', pct: finError ? null : deltaPct(rangeExpenses, priorExpenses), failed: !!finError }),
+     value: finError && !useKpi ? null : expensesValue, failed: (!!finError && !useKpi) || deskFailed(expensesKnown), onRetry: desk ? refetchFinance : undefined, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
+     sub: notKnown(expensesKnown) ? null : compareSub({ kind: 'cost', pct: finError ? null : deltaPct(rangeExpenses, priorExpenses), failed: !!finError }),
      cap: 'shop running costs' },
    { key: 'purchases', label: `Purchases ${rangeWord}`, to: '/purchases',
-     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
-     sub: compareSub({ kind: 'neutral', pct: purError ? null : deltaPct(rangePurchases, priorPurchases), failed: !!purError }),
+     value: purError && !useKpi ? null : purchasesValue, failed: (!!purError && !useKpi) || deskFailed(purchasesKnown), onRetry: desk ? refetchPurchases : undefined, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
+     sub: notKnown(purchasesKnown) ? null : compareSub({ kind: 'neutral', pct: purError ? null : deltaPct(rangePurchases, priorPurchases), failed: !!purError }),
      cap: 'stock bought' },
  ];
 
@@ -799,9 +829,9 @@ const Dashboard = () => {
  // clients not deleted). The web shows only the server figure (a dash until
  // it answers); the desktop falls back to its cached clients when offline.
  const owedToYou = desk
-   ? (kpiData ? (kpiData.outstanding_collections ?? totalOutstanding) : totalOutstanding)
+   ? (kpiData?.outstanding_collections ?? (clientsKnown === 'known' ? totalOutstanding : null))
    : (kpiData?.outstanding_collections ?? savedCollections?.value.total ?? null);
- const owedToYouFailed = desk ? (!kpiData && (!!kpiError || !!peopleError)) : (!kpiData && !!kpiError);
+ const owedToYouFailed = desk ? (!kpiData && (!!kpiError || !!peopleError || clientsKnown === 'failed')) : (!kpiData && !!kpiError);
  const balanceFigures = [
    // Clicking the tile still opens the Day Book, in every state.
    { key: 'cash', label: 'Cash balance', to: '/daybook',
@@ -811,11 +841,12 @@ const Dashboard = () => {
      onRetry: retryCash, className: cashRefilled ? 'ni-refill' : undefined,
      sub: newShop && currentCashBalance === 0 ? 'add your opening cash' : 'all cash and bank' },
    { key: 'owed-to-you', label: 'Owed to you', to: '/clients',
-     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed, tag: kpiData ? oldTag(kpiAt, kpiLoading, kpiError) : tagFor(savedCollections),
+     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed,
+     onRetry: desk ? () => { refetchPeople(); fetchKpis(); } : undefined, tag: kpiData ? oldTag(kpiAt, kpiLoading, kpiError) : tagFor(savedCollections),
      sub: debtorCount ? `from ${plural(debtorCount, 'client')}` : clientsAns !== 'answered' ? null : (newShop ? 'no credit sales yet' : 'nobody owes you') },
    { key: 'you-owe', label: 'You owe', to: '/suppliers',
      value: owedError || !owed ? null : owed.total, failed: !!owedError,
-     reason: desk ? null : serverBalances.owedError, tag: tagFor(savedOwed),
+     reason: desk ? null : serverBalances.owedError, onRetry: desk ? refetchPurchases : undefined, tag: tagFor(savedOwed),
      sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}${owed.waiting > 0 ? `, after ${fmtMoney(owed.waiting)} waiting to send` : ''}` : owed.waiting > 0 ? `after ${fmtMoney(owed.waiting)} waiting to send` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
    { key: 'salary', label: 'Salary pending', to: '/payroll',
      value: staffDue.error ? null : salariesPending, failed: !!staffDue.error,
@@ -830,7 +861,7 @@ const Dashboard = () => {
        ? '—'
        : m.count ? <CountUp value={Math.round(m.value)} format={(n) => fmtMoney(n)} /> : fmtMoney(m.value)}
      sub={m.ni ? (m.ni === 'getting' ? m.sub : <NeedsInternetSub state={m.ni} text={m.niText} error={m.niError} onRetry={m.onRetry} />)
-       : m.failed ? <FailedSub reason={m.reason} /> : m.tag && m.value != null ? <SavedTag f={m.tag} /> : m.sub}
+       : m.failed ? <FailedSub reason={m.reason} onRetry={m.onRetry} /> : m.tag && m.value != null ? <SavedTag f={m.tag} /> : m.sub}
      cap={m.cap} />
  );
 
