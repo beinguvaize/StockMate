@@ -881,13 +881,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                 'p_paid_amount': upiPays,
               });
           // With an amount typed, process_sale has already set the paid figure
-          // and the status from it, as for cash. Writing them again would put
-          // a second amount in the cash book.
+          // and the status from it, as for cash. confirm_upi_sale marks the
+          // whole bill paid: never for a bill that is part paid.
           if (!amended && paidAmt == null) {
-            await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
-                  'paymentStatus': 'PAID',
-                  'paidAmount': netTotal,
-                }), 'mark UPI bill paid');
+            // The server marks it paid as the bill's own UPI money
+            // (confirm_upi_sale, 20270226). A direct sales update was booked
+            // as a later 'Collection on sale'. Safe to resend: a second
+            // confirm writes nothing.
+            await _followUp(() => sync.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': saleId}),
+                'mark UPI bill paid');
           }
         } else {
           upiVoided = true;

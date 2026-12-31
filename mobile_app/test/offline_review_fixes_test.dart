@@ -356,6 +356,43 @@ void main() {
       expect(await svc.failedCount(), 0);
     });
 
+    test('UPI confirmed after the bill reached the server: confirm_upi_sale, never a sales update', () async {
+      net.goOnline();
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      expect(await svc.findPendingRpc('process_sale', 'SAL-U'), isNull);
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isFalse);
+      expect(net.calls, ['process_sale:SAL-U', 'confirm_upi_sale:SAL-U']);
+      expect(net.updates, isEmpty);
+    });
+
+    test('UPI confirmed offline: queued, sent after the sale, once', () async {
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      net.goOnline();
+      await svc.sync();
+      net.goOffline();
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isTrue);
+      net.goOnline();
+      await svc.sync();
+      expect(net.calls, ['process_sale:SAL-U', 'confirm_upi_sale:SAL-U']);
+      expect(await svc.pendingCount(), 0);
+    });
+
+    test('UPI confirm of a refused sale waits behind it', () async {
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      await refuseOnReplay('SAL-U');
+      net.calls.clear();
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isTrue);
+      expect(net.calls, isEmpty);
+      await svc.discardJob(1);
+      expect((await jobs(db)).map((j) => j.status), everyElement(JobStatus.discarded));
+    });
+
+    test('the screen confirms UPI through the server function', () {
+      final src = File('lib/features/sales/presentation/add_sale_screen.dart').readAsStringSync();
+      expect(src, contains("sync.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': saleId})"));
+      expect(src, isNot(contains("updateOnlineOrQueue('sales', saleId, {\n                  'paymentStatus': 'PAID'")));
+    });
+
     test('refused sale + UPI not received + Retry results in no sale', () async {
       await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
       await svc.updateOnlineOrQueue('sales', 'SAL-U', {'amount_received': 0});
