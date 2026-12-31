@@ -25,6 +25,7 @@ import OrderPanel from '../components/orders/OrderPanel';
 import { ConvertOrderDialog, CancelOrderDialog, DeleteOrderDialog } from '../components/orders/OrderDialogs';
 import { StagePill, Tag, SquareBtn, STAGE_DOT } from '../components/orders/parts';
 import { rupees, failWords } from '../components/estimates/parts';
+import { withStatus } from '../lib/serverReach';
 
 const ROW_GRID = 'md:grid md:grid-cols-[200px_minmax(0,1fr)_120px_128px_116px_minmax(200px,auto)] md:gap-3 md:items-center';
 
@@ -121,11 +122,11 @@ const Orders = () => {
 
   const toggleDelivery = async (order) => {
     const newVal = !order._delivery_required;
-    const { error } = await supabase.rpc('set_invoice_delivery', {
+    const { error } = withStatus(await supabase.rpc('set_invoice_delivery', {
       p_invoice_id: order.id,
       p_required: newVal,
       p_tenant_id: currentTenantId || undefined,
-    });
+    }));
     if (error) { console.error('toggleDelivery error:', error); addNotification(failWords(error, 'delivery flag'), 'error', 9000); }
     else refetchInvoices();
   };

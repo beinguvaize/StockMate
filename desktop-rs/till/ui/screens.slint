@@ -1,12 +1,12 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
 import { PayPanel, PayWords } from "paypanel.slint";
 
 // White card used by the sign-in and open-shift screens (card.jsx: 14px corners,
 // 1px hairline, no shadow).
-component Card inherits Rectangle {
+export component Card inherits Rectangle {
     background: Tok.surface;
     border-radius: Tok.r-big;
     border-width: 1px;
@@ -14,7 +14,7 @@ component Card inherits Rectangle {
 }
 
 // Label over a sign-in box (AuthParts AuthField: 13px Inter 500 ink-2, 6px above the box).
-component FieldLabel inherits UiText {
+export component FieldLabel inherits UiText {
     font-size: 13px;
     font-weight: 500;
     color: Tok.ink2;
@@ -29,7 +29,7 @@ export component Pane inherits Rectangle {
     clip: true;
 }
 
-component ErrorLine inherits UiText {
+export component ErrorLine inherits UiText {
     in property <int> code;
     text: Words.msg(code, S.msg-arg);
     visible: code != 0;
@@ -46,6 +46,8 @@ component ErrorLine inherits UiText {
 // ------------------------------------------------------------------ 1 sign in
 
 export component SignInScreen inherits Rectangle {
+    // a linked till where nobody has a PIN yet: there is nothing to type here
+    property <bool> nobody: S.staff-real && S.cashier-count == 0;
     VerticalLayout {
         alignment: center;
         spacing: 14px;
@@ -54,8 +56,9 @@ export component SignInScreen inherits Rectangle {
             Card {
                 width: 460px;
                 VerticalLayout {
-                    padding-top: 30px;
-                    padding-bottom: 30px;
+                    // many people, and a small window
+                    padding-top: S.cashier-cols > 1 ? 18px : 30px;
+                    padding-bottom: self.padding-top;
                     padding-left: 32px;
                     padding-right: 32px;
                     spacing: 0;
@@ -69,68 +72,107 @@ export component SignInScreen inherits Rectangle {
                         VerticalLayout {
                             padding: 10px;
                             padding-left: 12px;
-                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; }
+                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; overflow: elide; }
                             UiText { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
                         }
                     }
                     Rectangle { height: 14px; }
                     Eyebrow { text: @tr("Who is billing").to-uppercase(); }
                     Rectangle { height: 8px; }
-                    VerticalLayout {
-                        spacing: 6px;
+                    if S.staff-real && S.cashier-count == 0: UiText {
+                        text: S.can-shop-sign-in
+                            ? @tr("Nobody has a PIN on this PC yet. The owner signs in once with their bookledger password and sets the PINs.")
+                            : @tr("Nobody has a PIN on this PC yet. The owner has to sign in once, and that needs the internet.");
+                        font-size: 14px;
+                        color: Tok.ink2;
+                        wrap: word-wrap;
+                    }
+                    // up to three people under each other, more in two columns
+                    Rectangle {
+                        property <int> rows: ceil(S.cashiers.length / S.cashier-cols);
+                        property <length> w: (396px - (S.cashier-cols - 1) * 6px) / S.cashier-cols;
+                        height: max(0px, self.rows * 52px - 6px);
                         for c[i] in S.cashiers: Rectangle {
                             property <bool> on: i == S.cashier-sel;
+                            x: mod(i, S.cashier-cols) * (parent.w + 6px);
+                            y: floor(i / S.cashier-cols) * 52px;
+                            width: parent.w;
                             height: 46px;
                             border-radius: Tok.r-card;
                             border-width: on ? 2px : 1px;
                             border-color: on ? Tok.amber : Tok.line;
                             background: on ? Tok.amber-tint : Tok.surface;
-                            TouchArea { clicked => { S.pick("cashier", i); } mouse-cursor: pointer; }
+                            TouchArea { clicked => { S.pick("cashier", S.cashier-first + i); } mouse-cursor: pointer; }
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 10px;
                                 VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
-                                TightText { text: c.name; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
+                                // in two columns the name has the room of the role too, and a second line;
+                                // what is longer is cut at its END: the first name tells who it is
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    TightText { text: c.name; font-weight: 600; font-size: S.cashier-cols > 1 ? 13px : 14px; color: Tok.ink; max-height: 34px; wrap: S.cashier-cols > 1 ? word-wrap : no-wrap; overflow: elide; }
+                                }
+                                if S.cashier-cols == 1: UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; Kbd { text: i + 1; } }
                             }
                         }
                     }
-                    Rectangle { height: 14px; }
-                    Eyebrow { text: @tr("PIN").to-uppercase(); }
-                    Rectangle { height: 8px; }
-                    // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
-                    Rectangle {
-                      height: 56px;
-                      HorizontalLayout {
-                        x: S.shake-x;
-                        animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
-                        spacing: 10px;
-                        alignment: start;
-                        for k in 4: Rectangle {
-                            width: 56px;
-                            height: 56px;
-                            border-radius: Tok.r-big;
-                            border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
-                            border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
-                            if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                    if S.cashier-count > S.cashiers.length: UiText { height: 20px; vertical-alignment: bottom; text: @tr("{} to {} of {} people · ↑ ↓ for the others", S.cashier-first + 1, S.cashier-first + S.cashiers.length, S.cashier-count); font-size: 12px; color: Tok.mute; }
+                    if !root.nobody: VerticalLayout {
+                        Rectangle { height: 14px; }
+                        Eyebrow { text: @tr("PIN").to-uppercase(); }
+                        Rectangle { height: 8px; }
+                        // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
+                        Rectangle {
+                          height: 56px;
+                          HorizontalLayout {
+                            x: S.shake-x;
+                            animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
+                            spacing: 10px;
+                            alignment: start;
+                            for k in S.pin-boxes: Rectangle {
+                                // eight of them fit too
+                                width: min(56px, (396px - (S.pin-boxes - 1) * 10px) / S.pin-boxes);
+                                height: 56px;
+                                border-radius: Tok.r-big;
+                                border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
+                                border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
+                                if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                            }
+                          }
                         }
-                      }
                     }
                     Rectangle { height: S.msg != 0 ? 10px : 0; }
                     ErrorLine { code: S.msg; }
-                    Rectangle { height: 22px; }
+                    if S.staff-real && S.can-shop-sign-in && !root.nobody: VerticalLayout {
+                        padding-top: 10px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; Kbd { text: "F8"; } }
+                            f8 := TouchArea {
+                                width: f8-text.preferred-width;
+                                mouse-cursor: pointer;
+                                clicked => { S.press("F8"); }
+                                f8-text := UiText { text: @tr("No PIN yet, or forgotten? Sign in with your password"); font-size: 12.5px; color: f8.has-hover ? Tok.ink : Tok.body; }
+                            }
+                        }
+                    }
+                    Rectangle { height: S.staff-real ? 16px : 22px; }
                     Btn {
-                        text: @tr("Open till");
-                        key: @tr("Enter");
+                        text: root.nobody ? @tr("Sign in with your password") : @tr("Open till");
+                        key: root.nobody ? "F8" : @tr("Enter");
                         size: 3;
                         radius: Tok.r-auth;
-                        clicked => { S.press("Enter"); }
+                        disabled: root.nobody && !S.can-shop-sign-in;
+                        clicked => { S.press(root.nobody ? "F8" : "Enter"); }
                     }
-                    Rectangle { height: 14px; }
-                    UiText {
-                        text: @tr("PIN is checked on this PC, so the till opens without internet.");
+                    if S.cashier-cols == 1 || S.msg == 0: Rectangle { height: 14px; }
+                    if S.cashier-cols == 1 || S.msg == 0: UiText {
+                        text: root.nobody ? @tr("After that everybody uses their PIN, also without internet.") : @tr("PIN is checked on this PC, so the till opens without internet.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -151,6 +193,31 @@ export component SignInScreen inherits Rectangle {
     }
 }
 
+// The password of the shop's sign-in, as dots.
+export component PasswordBox inherits Rectangle {
+    height: 46px;
+    border-radius: Tok.r-card;
+    background: Tok.surface;
+    border-width: S.si-field == 1 ? 2px : 1px;
+    border-color: S.si-field == 1 ? Tok.ink : Tok.line;
+    TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 5px;
+        alignment: start;
+        if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 14.5px; color: Tok.mute; vertical-alignment: center; }
+        for i in min(S.si-pass-len, 36): VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
+        }
+        if S.si-field == 1: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 1.5px; height: 15px; background: Tok.ink; }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 5 shop sign-in
 // Once per PC: the owner signs the till in to the shop. Typed on the keyboard like every
 // other screen (the till's key handler owns the keys). The password shows as dots and is
@@ -158,7 +225,27 @@ export component SignInScreen inherits Rectangle {
 // credential store.
 
 export component ShopSignInScreen inherits Rectangle {
-    VerticalLayout {
+    // setting up, and the network part did not start: nothing can be typed here, and no bill is made
+    if S.si-dead: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 480px;
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 12px;
+                    HorizontalLayout { alignment: start; Wordmark { big: true; } }
+                    TightText { text: S.si-linked ? @tr("The setup cannot go on now") : @tr("This PC cannot be linked now"); font-weight: 600; font-size: 28px; color: Tok.ink; wrap: word-wrap; }
+                    UiText { text: S.si-linked ? @tr("The part of the till that talks to bookledger did not start. It checks your password, and that is needed before PINs can be set.") : @tr("The part of the till that talks to bookledger did not start. Without your shop on this PC no bill can be made."); font-size: 14px; color: Tok.body; wrap: word-wrap; }
+                    UiText { text: @tr("Close the till and start it again. If this page comes back, call bookledger support."); font-size: 14px; font-weight: 600; color: Tok.ink; wrap: word-wrap; }
+                    // the system's own words, not translated
+                    UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+    if !S.si-dead: VerticalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: center;
@@ -172,10 +259,12 @@ export component ShopSignInScreen inherits Rectangle {
                     spacing: 0;
                     HorizontalLayout { alignment: start; Wordmark { big: true; } }
                     Rectangle { height: 14px; }
-                    TightText { text: S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-weight: 600; font-size: 28px; color: Tok.ink; }
+                    TightText { text: S.si-confirm ? @tr("Sign in for a PIN") : S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-weight: 600; font-size: 28px; color: Tok.ink; }
                     Rectangle { height: 6px; }
                     UiText {
-                        text: S.si-relink
+                        text: S.si-confirm
+                            ? @tr("Use your own bookledger sign-in. An owner can set everybody’s PIN, the others only their own. This needs the internet.")
+                            : S.si-relink
                             ? @tr("The server ended this PC's sign-in. Bills keep waiting on this PC and send after you sign in.")
                             : @tr("Use the shop owner's bookledger sign-in. This is needed once on this PC.");
                         font-size: 14px;
@@ -189,32 +278,27 @@ export component ShopSignInScreen inherits Rectangle {
                     Rectangle { height: 14px; }
                     FieldLabel { text: @tr("Password"); }
                     Rectangle { height: 6px; }
-                    Rectangle {
-                        height: 46px;
-                        border-radius: Tok.r-card;
-                        background: Tok.surface;
-                        border-width: S.si-field == 1 ? 2px : 1px;
-                        border-color: S.si-field == 1 ? Tok.ink : Tok.line;
-                        TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            spacing: 5px;
-                            alignment: start;
-                            if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 14.5px; color: Tok.mute; vertical-alignment: center; }
-                            for i in min(S.si-pass-len, 36): VerticalLayout {
-                                alignment: center;
-                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
-                            }
-                            if S.si-field == 1: VerticalLayout {
-                                alignment: center;
-                                Rectangle { width: 1.5px; height: 15px; background: Tok.ink; }
-                            }
-                        }
-                    }
+                    PasswordBox { }
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
                     if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
-                    if S.si-error != "": UiText { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    if S.si-error != "" && S.si-why != 8: UiText {
+                        text: S.si-why == 1 ? @tr("The email or password is wrong.")
+                            : S.si-why == 2 ? @tr("The server did not answer. Check the internet and try again.")
+                            : S.si-why == 3 ? @tr("The server cannot check it right now. Try again in a few minutes.")
+                            : S.si-why == 4 ? @tr("Too many tries. Wait a few minutes and try again.")
+                            : S.si-why == 5 ? @tr("This email is not confirmed yet. Open the link that was sent to it, then sign in here.")
+                            : S.si-why == 6 ? @tr("This sign-in is switched off. Ask the shop's owner.")
+                            : S.si-why == 7 ? @tr("The sign-in was right, but this PC could not keep it. Try again. If it stays like this, call bookledger support.")
+                            : S.si-why == 0 ? @tr("The sign-in did not work. Try again. If it stays like this, call bookledger support.")
+                            : S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error;
+                        font-size: 13px;
+                        color: Tok.red-text;
+                        wrap: word-wrap;
+                    }
+                    // the server's or the system's own words, not translated
+                    if S.si-error != "" && S.si-why >= 0 && S.si-why != 1: UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                    Rectangle { height: S.msg != 0 && !S.si-busy ? 12px : 0; }
+                    ErrorLine { code: S.si-busy ? 0 : S.msg; }
                     Rectangle { height: 22px; }
                     Btn {
                         text: S.si-field == 0 ? @tr("Next") : @tr("Sign in");
@@ -225,7 +309,7 @@ export component ShopSignInScreen inherits Rectangle {
                     }
                     Rectangle { height: 14px; }
                     UiText {
-                        text: S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
+                        text: S.setup != 0 && S.setup != 1 ? "" : S.si-confirm ? @tr("Esc goes back. The till stays signed in to the shop.") : S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
                         horizontal-alignment: center;
@@ -320,7 +404,9 @@ export component OpenShiftScreen inherits Rectangle {
                         TightText { text: @tr("Opening cash"); font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
                         NumText { text: S.opening-total; font-weight: 600; font-size: 28px; color: Tok.ink; }
                     }
-                    if S.open-diff-kind != 0: od := HorizontalLayout {
+                    if S.msg != 0: Rectangle { height: 6px; }
+                    ErrorLine { code: S.msg; }
+                    if S.msg == 0 && S.open-diff-kind != 0: od := HorizontalLayout {
                         padding-top: 6px;
                         spacing: 6px;
                         property <color> fg: S.open-diff-kind == 1 ? Tok.green-text : Tok.amber-deep;
@@ -349,20 +435,23 @@ export component OpenShiftScreen inherits Rectangle {
 
 component Banner inherits Rectangle {
     // 1 offline, 2 sending, 3 checking, 4 refused, 5 no contact 24 h+,
-    // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out
+    // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out,
+    // 10 no daily backup, 13 clock wrong at the last contact, 14 very many bills waiting for the internet
     in property <int> kind;
     // arrival (spec 5.6): 0 -> 1 as the banner arrives; the text slides in 6 px. Its height
     // is instant: animating it would slide the whole cart under the cashier.
     in property <float> reveal: 1;
     property <bool> stop: kind == 6 || kind == 8;
+    // these lines hide the one that counts the days without a contact: near the limit they say them, in fewer words of their own
+    property <bool> days: S.banner-near && (kind == 4 || kind == 7 || kind == 9 || kind == 12);
     height: 38px;
     opacity: root.reveal;
     border-radius: Tok.r-card;
-    background: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    background: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
     animate background { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     border-width: kind == 3 ? 1px : 0;
     border-color: Tok.line;
-    property <color> fg: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    property <color> fg: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
     animate fg { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     HorizontalLayout {
         x: (1 - root.reveal) * -6px;
@@ -371,7 +460,7 @@ component Banner inherits Rectangle {
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 || kind == 14 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 || kind == 13 ? Icons.clock : Icons.alert; }
         }
         UiText {
             horizontal-stretch: 1;
@@ -379,18 +468,23 @@ component Banner inherits Rectangle {
             font-size: 13.5px;
             color: root.fg;
             overflow: elide;
-            text: kind == 1 ? @tr("Working offline — {} bills waiting to send. Billing carries on; they send by themselves when the internet is back.", S.sync-waiting)
+            text: kind == 1 ? Words.offline(S.sync-waiting)
                 : kind == 2 ? @tr("Back online — sending bills: {} of {} sent.", S.sync-sent, S.sync-waiting)
-                : kind == 3 ? @tr("{} is not confirmed yet — checking with the server. The bill is on this PC; don't bill it again.", S.problem-bill)
-                : kind == 4 ? @tr("{} was refused by the server (code {}). It stays on this PC. Needs the owner.", S.problem-bill, S.problem-code)
-                : kind == 5 ? @tr("No contact with the server since {}. Billing carries on; {} bills are safe on this PC.", Words.day-time(S.banner-day, S.banner-mon, S.banner-time), S.sync-waiting)
+                : kind == 3 ? @tr("{} is not confirmed yet. It is on this PC; don't bill it again.", S.problem-bill)
+                : kind == 4 ? (root.days ? @tr("{} was refused by the server. Needs the owner.", S.problem-bill) : @tr("{} was refused by the server. It stays on this PC. Needs the owner.", S.problem-bill))
+                : kind == 5 ? Words.no-contact(S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time))
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
-                : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
-                : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
+                : kind == 13 ? Words.clock-wrong(S.banner-ahead)
+                : kind == 14 ? (S.banner-days == 0 ? @tr("{} bills are waiting to send. Connect to the internet soon. Billing carries on.", S.sync-waiting) : @tr("{} bills wait, no contact since {}. Connect to the internet soon. Billing carries on.", S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time)))
+                : kind == 10 ? (!S.bk-ever ? @tr("There is no backup yet. Billing carries on. Please tell the owner.") : S.bk-days >= 2 ? @tr("No backup for {} days. Billing carries on. Please tell the owner.", S.bk-days) : @tr("The daily backup did not work. Billing carries on. Please tell the owner."))
+                : kind == 12 ? (root.days ? @tr("GST setting changed, new prices not here yet. Bills made now may need the owner's check.") : @tr("The shop's GST setting has changed, but the new prices are not here yet. Bills made now may need the owner's check."))
+                : kind == 11 ? @tr("This PC was taken out of the shop: no new bills. Not sent: {}. Do not delete anything. Call bookledger support.", S.taken-left)
+                : kind == 9 ? (root.days ? Words.signed-out-near(S.sync-waiting) : Words.signed-out(S.sync-waiting))
+                : @tr("New bills are stopped: the clock is behind the last bill. Fix the date and time. If right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-        if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 5 || (kind == 14 && S.banner-days > 0): UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 2: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -413,15 +507,21 @@ component Banner inherits Rectangle {
         if kind == 3: HorizontalLayout {
             spacing: 6px;
             UiText { text: @tr("Checking…"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
-            UiText { text: @tr("see bill"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl Shift S"); } }
+            UiText { text: @tr("see why"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        }
+        if kind == 10: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl Shift B"); } }
+            UiText { text: @tr("see why"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
         if kind == 4: HorizontalLayout {
             spacing: 6px;
             UiText { text: @tr("Ref {}", S.problem-ref); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
+            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl Shift S"); } }
             UiText { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
+        if root.days: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
     }
 }
 
@@ -598,11 +698,11 @@ export component BillingScreen inherits Rectangle {
                                         UiText { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
                                         if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
                                         if l.below-zero: Rectangle { horizontal-stretch: 1; }
-                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0: VerticalLayout {
+                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0 && S.qe-msg != 4: VerticalLayout {
                                             alignment: center;
                                             Pill {
                                                 kind: 2;
-                                                text: S.qe-msg == 1 ? @tr("Whole numbers only") : S.qe-msg == 2 ? @tr("0 is not a quantity: Del removes the line") : @tr("Type a quantity (weighed items: up to 3 decimals)");
+                                                text: S.qe-msg == 1 ? @tr("Whole numbers only") : S.qe-msg == 2 ? @tr("0 is not a quantity: Del removes the line") : @tr("Not a quantity");
                                             }
                                         }
                                     }
@@ -610,12 +710,13 @@ export component BillingScreen inherits Rectangle {
                                     Rectangle {
                                         width: Col.qty;
                                         property <bool> editing: S.qe-active && S.qe-line == i;
-                                        if !editing: NumText { x: 0; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing && l.small != "": UiNumText { x: 0; y: parent.height / 2 + 2px; width: parent.width; height: 14px; text: l.small; font-size: 11px; color: Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing: NumText { x: 0; y: l.small != "" ? -7px : 0px; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                         if !editing: TouchArea { enabled: !root.locked; clicked => { S.pick("line-qty", i); } mouse-cursor: root.locked ? default : text; }
                                         if editing: Rectangle {
-                                            x: 8px;
+                                            x: parent.width - self.width; // "1.250 kg" needs more than the column
                                             y: (parent.height - 30px) / 2;
-                                            width: parent.width - 8px;
+                                            width: max(parent.width - 8px, typed.preferred-width + 20px);
                                             height: 30px;
                                             border-radius: Tok.r-input;
                                             background: Tok.surface;
@@ -635,7 +736,7 @@ export component BillingScreen inherits Rectangle {
                                                         height: 20px;
                                                         background: S.qe-fresh ? Tok.amber-select : transparent;
                                                         border-radius: 3px;
-                                                        HorizontalLayout { NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
+                                                        HorizontalLayout { typed := NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
                                                     }
                                                 }
                                                 if !S.qe-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
@@ -657,8 +758,7 @@ export component BillingScreen inherits Rectangle {
                     spacing: 10px;
                     Rectangle { height: 1px; background: Tok.sep; }
                     // paying: the payment keys
-                    if root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if root.locked: HintRow {
                         HorizontalLayout {
                             spacing: 4px;
                             VerticalLayout { alignment: center; Kbd { text: @tr("Alt 1"); } }
@@ -671,8 +771,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         if root.lines-above > 0: Hint { key: "PgUp"; label: @tr("{} lines above", root.lines-above); }
                     }
-                    if !root.locked: HorizontalLayout {
-                        spacing: 16px;
+                    if !root.locked: HintRow {
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
                         Hint { key: "Tab"; label: @tr("qty"); }
@@ -768,9 +867,11 @@ export component BillingScreen inherits Rectangle {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 16px;
-                        Hint { key: "↑ ↓"; label: @tr("move"); }
-                        Hint { key: @tr("Enter"); label: @tr("add 1"); }
-                        Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
+                        property <bool> near: S.drop-cur == -1 && S.drop.length > 0;
+                        if near: TightText { text: Words.msg(113, ""); font-weight: 600; font-size: 12.5px; color: Tok.ink; vertical-alignment: center; }
+                        if !near: Hint { key: "↑ ↓"; label: @tr("move"); }
+                        if !near: Hint { key: @tr("Enter"); label: S.drop-adds == "" ? @tr("add 1") : @tr("add {}", S.drop-adds); }
+                        if !near && S.drop-adds == "": Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
                         Hint { key: @tr("Esc"); label: @tr("close"); }
                         Rectangle { horizontal-stretch: 1; }
                         UiText { text: @tr("{} of {} items", S.drop-total, S.catalog-size); font-size: 12px; color: Tok.body; vertical-alignment: center; }
@@ -881,7 +982,7 @@ export component BillingScreen inherits Rectangle {
                         if S.tax-split: SumRow { label: @tr("CGST"); value: S.tax-a; }
                         if S.tax-split: SumRow { label: @tr("SGST"); value: S.tax-b; }
                         if !S.tax-split: SumRow { label: S.tax-label; value: S.tax-total; }
-                        UiText { text: @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
+                        if S.bill-way != 2: UiText { text: S.bill-way == 1 ? @tr("{} is added to the prices.", S.tax-label) : @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
                     }
                 }
                 // device notes
@@ -921,7 +1022,7 @@ export component BillingScreen inherits Rectangle {
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.amber-deep; } }
                             UiText {
                                 horizontal-stretch: 1;
-                                text: @tr("Did not print: {}. Reprint from F9 (Ctrl P on the bill).", S.printer-missed);
+                                text: S.printer-missed-more > 0 ? @tr("Did not print: {} and {} more. Reprint from F9 (Ctrl P on the bill).", S.printer-missed, S.printer-missed-more) : @tr("Did not print: {}. Reprint from F9 (Ctrl P on the bill).", S.printer-missed);
                                 font-size: 12.5px;
                                 color: Tok.amber-deep;
                                 wrap: word-wrap;
@@ -966,11 +1067,15 @@ export component BillingScreen inherits Rectangle {
                             property <float> t: S.flash-on ? 1 : 0;
                             animate t { duration: S.flash-on ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
                             if self.t > 0: Rectangle { x: -6px; width: parent.width + 12px; border-radius: 6px; background: Tok.amber-soft; opacity: parent.t; }
-                            HorizontalLayout { NumText { text: S.total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; } }
+                            HorizontalLayout { NumText { text: S.total; font-weight: 600; font-size: Words.big(S.total, Tok.fs-total); color: Tok.ink; } }
                         }
                     }
                     // BillPane: lg button, 52px, 14px corners, 15px, px-5
-                    Btn {
+                    take := Btn {
+                        // for the window test: the pane cuts off what does not fit
+                        property <length> ends: self.absolute-position.y + self.height;
+                        init => { S.pay-ends = self.ends; }
+                        changed ends => { S.pay-ends = self.ends; }
                         text: @tr("Take payment");
                         value: S.bill-empty ? "" : S.total;
                         key: "F10";
@@ -1212,9 +1317,9 @@ export component BlockedScreen inherits Rectangle {
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
-                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
+                        VerticalLayout { alignment: center; Icon { commands: S.block-kind == 13 ? Icons.clock : Icons.lock; size: 20px; stroke: S.block-kind == 13 ? Tok.ink2 : Tok.red-text; } }
                         TightText {
-                            text: S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            text: S.block-kind == 13 ? @tr("Checking this till's data") : S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 14 ? @tr("The till is still closing") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
@@ -1224,23 +1329,78 @@ export component BlockedScreen inherits Rectangle {
                         wrap: word-wrap;
                         font-size: 15px;
                         color: Tok.ink2;
-                        text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
-                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file. Nothing was changed, and the till will not start a new, empty file over it.")
+                        text: S.block-kind == 13 ? @tr("The till checks its data before billing starts. After a power cut or a sudden stop this can take from a few seconds to a minute. Please wait, and do not switch off this PC.")
+                            : S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
+                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file, or the data file is damaged. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 14 ? @tr("The till was closed a moment ago and is still finishing with its data, for example a check after a power cut. Close this window, wait a moment, then start the till again. Nothing was changed.")
                             : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
+                            : S.block-kind == 6 ? @tr("The data on this PC was last used by a newer version of the bookledger till, so this older version did not open it. No data was changed. Install the newer bookledger till on this PC, then start it. Do not delete the data file.")
+                            : S.block-kind == 7 ? @tr("The till could not tell which version of bookledger wrote its data file, so it did not open it. No data was changed.")
+                            : S.block-kind == 8 && S.block-unsure ? @tr("The data file is empty but this till may have been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 8 ? @tr("The data file is empty but this till has been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 9 && S.block-unsure ? @tr("The data file is missing but this till may have been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 9 ? @tr("The data file is missing but this till has been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 10 ? @tr("The till's data files do not belong together, or they are damaged. An older or another copy may have been put beside newer bills. Opening them could damage the data. Nothing was changed.")
+                            : S.block-kind == 11 ? @tr("Data is missing: this till has given out a number that is not in its data. Billing could give the same bill numbers again, so the till has stopped. Nothing was changed. The shop owner must decide what to do, with bookledger support.")
+                            : S.block-kind == 12 ? @tr("The till's record of its last bill was missing, and was made again from the data. If the data on this PC is an older copy, the till would give the same bill numbers again. Look at the last bill this till printed.")
                             : S.block-kind == 3 ? @tr("This PC's safe store (Windows Credential Manager) could not be used, so the till cannot unlock its data. Nothing was changed.")
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
-                    // not for "already open": nothing is wrong with the data
-                    if S.block-kind != 5: Rectangle {
+                    // not for "already open" or "out of date": nothing is wrong with the data
+                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12 && S.block-kind != 13 && S.block-kind != 14: Rectangle {
                         background: Tok.red-soft;
                         border-radius: Tok.r-card;
                         VerticalLayout {
                             padding: 12px;
-                            UiText { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
+                            UiText { text: S.block-kind >= 8 ? @tr("Do not delete anything. Call bookledger support before doing anything else on this PC.") : @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
                         }
                     }
-                    UiText {
-                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                    if S.block-kind != 13: UiText {
+                        text: S.block-kind == 5 || S.block-kind == 14 ? @tr("Data folder: {}", S.block-detail) : S.block-kind <= 2 || S.block-kind >= 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : @tr("Reason: {}", S.block-detail);
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
+                    if S.block-kind == 12: UiText {
+                        text: @tr("Last number in this data: {}", S.block-has);
+                        wrap: word-wrap;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Tok.ink;
+                    }
+                    if S.block-kind == 12: UiText {
+                        text: @tr("If the paper shows a higher number, do not go on. Close the till and call bookledger support.");
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Tok.red-text;
+                    }
+                    if S.block-kind == 12 && S.block-problem != "": UiText {
+                        text: @tr("Your answer was not saved on this PC: {}. Press F10 again. If this stays, call bookledger support.", S.block-problem);
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        color: Tok.red-text;
+                    }
+                    if S.block-kind == 12: HorizontalLayout {
+                        alignment: end;
+                        Btn { text: @tr("The paper shows no higher number"); key: "F10"; size: 3; clicked => { S.press("F10"); } }
+                    }
+                    if S.block-kind == 11: UiText {
+                        text: S.block-has == "" ? @tr("The last number recorded is {}. There is none in this data.", S.block-printed)
+                            : S.block-has == "?" ? @tr("The last number recorded is {}. The last one in this data cannot be read.", S.block-printed)
+                            : @tr("The last number recorded is {0}. The data ends at {1}.", S.block-printed, S.block-has);
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        color: Tok.ink;
+                    }
+                    if S.block-kind == 2: UiText {
+                        text: @tr("For support: first ask if this is a new or reset PC, or if the data file was copied here from another PC. Then its key is not on this PC and the file may be fine. If not, the file may be damaged.");
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
+                    if (S.block-kind == 8 || S.block-kind == 9) && S.block-unsure: UiText {
+                        text: @tr("For support: this PC holds the till's key, but no record that its first setup finished. Either the till was used and its data is gone, or an older version was stopped during its very first start and the till was never used.");
                         wrap: word-wrap;
                         font-size: 12.5px;
                         color: Tok.mute;

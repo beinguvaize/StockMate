@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
@@ -6,6 +7,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/ap_aging_screen.dart';
 import 'package:mobile_app/features/reports/presentation/ar_aging_screen.dart';
@@ -25,7 +27,7 @@ class _ReportSummary {
   final double totalCogs;
   final double totalExpenses;
   final double totalPurchases;
-  final double totalReturns;
+  final double? totalReturns; // null: could not be read
   final double netProfit;
 
   const _ReportSummary({
@@ -50,49 +52,66 @@ final _reportSummaryProvider = FutureProvider.family<_ReportSummary,
 
   // The four reads do not depend on each other, so they go out together.
   // One after another they took over five seconds on a slow connection.
-  final salesF = supabase
-      .from('sales')
-      .select('totalAmount, totalCogs').isFilter('deleted_at', null)
-      .eq('tenant_id', tenantId)
-      .gte('date', start)
-      .lte('date', end);
+  // Each is read to the end (the server answers 1,000 rows a request).
+  final salesF = readAllRows(
+      'bills',
+      (first, last) => supabase
+          .from('sales')
+          .select('totalAmount, totalCogs').isFilter('deleted_at', null)
+          .eq('tenant_id', tenantId)
+          .gte('date', start)
+          .lte('date', end)
+          .order('id', ascending: true)
+          .range(first, last));
 
-  final expensesF = supabase
-      .from('expenses')
-      .select('amount').isFilter('deleted_at', null)
-      .eq('tenant_id', tenantId)
-      .gte('date', start)
-      .lte('date', end);
+  final expensesF = readAllRows(
+      'expenses',
+      (first, last) => supabase
+          .from('expenses')
+          .select('amount').isFilter('deleted_at', null)
+          .eq('tenant_id', tenantId)
+          .gte('date', start)
+          .lte('date', end)
+          .order('id', ascending: true)
+          .range(first, last));
 
-  final purchasesF = supabase
-      .from('purchases')
-      .select('total_amount').isFilter('deleted_at', null)
-      .eq('tenant_id', tenantId)
-      .gte('date', start)
-      .lte('date', end);
-
-  // Shown as a line, never part of the headline, so a failure here must not
-  // take the whole report down with it.
-  final returnsF = () async {
-    try {
-      final returnsData = await supabase
-          .from('sales_returns')
+  final purchasesF = readAllRows(
+      'purchases',
+      (first, last) => supabase
+          .from('purchases')
           .select('total_amount').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId)
           .gte('date', start)
-          .lte('date', end);
+          .lte('date', end)
+          .order('id', ascending: true)
+          .range(first, last));
+
+  // Shown as a line, never part of the headline, so a failure here must not
+  // take the whole report down with it: the line says it could not be read.
+  final returnsF = () async {
+    try {
+      final returnsData = await readAllRows(
+          'returns',
+          (first, last) => supabase
+              .from('sales_returns')
+              .select('total_amount').isFilter('deleted_at', null)
+              .eq('tenant_id', tenantId)
+              .gte('date', start)
+              .lte('date', end)
+              .order('id', ascending: true)
+              .range(first, last));
       var total = 0.0;
-      for (final row in returnsData as List) {
+      for (final row in returnsData) {
         total += (row['total_amount'] as num? ?? 0).toDouble();
       }
       return total;
     } catch (e) {
       debugPrint('[reports] returns total failed: $e');
-      return 0.0;
+      return null;
     }
   }();
 
-  final loaded = await Future.wait<dynamic>([salesF, expensesF, purchasesF]);
+  final loaded = await Future.wait([salesF, expensesF, purchasesF]);
   final salesData = loaded[0];
   final expensesData = loaded[1];
   final purchasesData = loaded[2];
@@ -100,16 +119,16 @@ final _reportSummaryProvider = FutureProvider.family<_ReportSummary,
 
   double totalSales = 0;
   double totalCogs = 0;
-  for (final row in salesData as List) {
+  for (final row in salesData) {
     totalSales += (row['totalAmount'] as num? ?? 0).toDouble();
     totalCogs += (row['totalCogs'] as num? ?? 0).toDouble();
   }
   double totalExpenses = 0;
-  for (final row in expensesData as List) {
+  for (final row in expensesData) {
     totalExpenses += (row['amount'] as num? ?? 0).toDouble();
   }
   double totalPurchases = 0;
-  for (final row in purchasesData as List) {
+  for (final row in purchasesData) {
     totalPurchases += (row['total_amount'] as num? ?? 0).toDouble();
   }
 
@@ -288,7 +307,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         icon: BlIcons.lock,
                         title: 'Upgrade required',
                         message:
-                            'Reports are available on the PRO plan and above.',
+                            'Reports are available on the Growth plan and above.',
                       ),
                     );
                   }
@@ -322,7 +341,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           t +
                           ((p['stock'] as num?)?.toDouble() ?? 0) *
                               ((p['costPrice'] as num?)?.toDouble() ?? 0));
-                  final now = DateTime.now();
+                  final now = shopNow();
                   // The month the GST screens open on.
                   final gstMonth = '${reportMonths[now.month - 1]} ${now.year}';
 
@@ -446,9 +465,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     '− ${Money.inr(s.totalExpenses)}'),
                                 // Shown, not subtracted: see the note on
                                 // netProfit above.
-                                if (s.totalReturns > 0)
+                                if (s.totalReturns == null)
+                                  _line('Returns · could not be read', '—',
+                                      muted: true)
+                                else if (s.totalReturns! > 0)
                                   _line('Returns · not taken off profit',
-                                      Money.inr(s.totalReturns),
+                                      Money.inr(s.totalReturns!),
                                       muted: true),
                                 _line(
                                     loss ? 'Net loss' : 'Net profit',
@@ -486,6 +508,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             const ApAgingScreen(),
                             color: const Color(0xFFB86A0A)),
                       ]),
+                      if (supplierOwedNote(derived) != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                          child: Text(supplierOwedNote(derived)!,
+                              style: Bl.inter(12, c: Bl.redDeep)),
+                        ),
                       _tiles('Stock & GST', [
                         _tile(BlIcons.box, 'Inventory',
                             stockValue == null ? null : Money.inr(stockValue),

@@ -13,7 +13,7 @@ declare
   v_row_id text;
   r record;
 begin
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 

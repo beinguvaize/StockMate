@@ -254,14 +254,24 @@ describe('Dashboard on open', () => {
     // tax probe are gone; in their place the period's expenses and purchases
     // (windowed), the 10 newest expenses, and the two balance RPCs. The
     // three expiry reads are one. Fewer requests, and far fewer rows.
-    expect(reqs).toHaveLength(24);
+    // 26: two narrow reads behind the first figures say which unpaid bills
+    // belong to no listed supplier (supplier ids and names, and only those
+    // bills' rows).
+    expect(reqs).toHaveLength(26);
     // None of the whole-business reads is made.
-    for (const gone of ['GET account_transactions', 'GET accounts', 'GET supplier_payments', 'GET purchase_returns', 'GET day_book', 'GET suppliers']) {
+    for (const gone of ['GET account_transactions', 'GET accounts', 'GET supplier_payments', 'GET purchase_returns', 'GET day_book', 'GET suppliers?deleted_at']) {
       expect(reqs.some((r) => r.startsWith(gone))).toBe(false);
     }
     expect(reqs.filter((r) => r.startsWith('GET product_batches'))).toHaveLength(1);
     // Nothing is asked twice.
     expect(new Set(reqs).size).toBe(reqs.length);
+    // The figures at the top are asked before any whole list (lib/readLane).
+    const firstList = reqs.findIndex((r) => /offset=0/.test(r) && !/&or=/.test(r));
+    for (const rpc of ['get_dashboard_kpis', 'get_pl_ranged', 'get_account_balances', 'get_supplier_owed']) {
+      const i = reqs.indexOf(`POST rpc/${rpc}`);
+      expect(i).toBeGreaterThanOrEqual(0);
+      expect(i).toBeLessThan(firstList);
+    }
   });
 });
 
@@ -273,6 +283,7 @@ describe('Dashboard on open', () => {
 describe('Dashboard, then Inventory, then back to the tab', () => {
   it('asks the server less with the shared store, for the same screens', async () => {
     const { syncReadScope } = await import('../lib/readStore.js');
+    const { __resetDashboardKpis } = await import('../hooks/useDashboardKpis.js');
     // The Inventory page's own reads, mounted as the page mounts them (the page
     // itself needs <select> layout miniDom does not have): its data hook, its
     // price lists, and the last purchase rates (pages/inventory/index.jsx).
@@ -293,6 +304,7 @@ describe('Dashboard, then Inventory, then back to the tab', () => {
       await act(async () => { root.render(null); });
       syncReadScope(null, null);                       // nothing held
       if (scoped) syncReadScope('u1', T);
+      __resetDashboardKpis();                          // a first open, not a quick return
       pg.reset();
       await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
       await settle();
@@ -336,8 +348,10 @@ describe('Dashboard, then Inventory, then back to the tab', () => {
     // read is kept for a while per shop by lib/expiryAtRisk; the first run
     // here still had it from the test above.)
     const noExpiry = (xs) => xs.filter((r) => !r.startsWith('GET product_batches?expiry_date'));
-    expect(noExpiry(after.dashboard)).toEqual(noExpiry(before.dashboard));
-    expect(after.dashboard).toHaveLength(24);
+    // Compared as sets: the page's figures go first and the lists follow in turn
+    // (lib/readLane), so the order depends on when the figures answered.
+    expect(noExpiry(after.dashboard).sort()).toEqual(noExpiry(before.dashboard).sort());
+    expect(after.dashboard).toHaveLength(26);
     // Opening Inventory reuses products, balances, locations and categories
     // the Dashboard just read: none of those four is asked again.
     for (const t of ['GET products?', 'GET inventory_balances?', 'GET inventory_locations?', 'GET product_categories?']) {

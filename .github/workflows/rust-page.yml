@@ -1,0 +1,68 @@
+name: rust-page
+
+# Builds and tests the A4 invoice PDF (desktop-rs/page) and the files for Excel and Tally
+# (desktop-rs/export) on Windows. Apart from the till's own
+# workflow, which is long already; the till does not use these crates yet.
+on:
+  push:
+    branches: ['main', 'rust/invoice-pdf']
+    paths:
+      - 'desktop-rs/page/**'
+      - 'desktop-rs/export/**'
+      - 'desktop-rs/core/src/money.rs'
+      - 'desktop-rs/print/**'
+      - 'desktop-rs/Cargo.lock'
+      - 'src/lib/printSettings.js'
+      - '.github/workflows/rust-page.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+      PAGE_OUT: ${{ github.workspace }}/pdfs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      - name: The four designs against the words of the web, long and odd invoices
+        run: |
+          New-Item -ItemType Directory -Force $env:PAGE_OUT | Out-Null
+          cargo test --release --locked -p bookledger-page -- --nocapture
+
+      - name: What a printer is asked for, and what it could not print
+        run: cargo test --release --locked -p bookledger-print --lib -- pages
+
+      # A real printer driver of Windows, one that writes a file: read back and laid over our drawing.
+      - name: Pages through a Windows printer driver
+        run: |
+          if (-not (Get-Printer -Name "Microsoft Print to PDF" -ErrorAction SilentlyContinue)) {
+            Enable-WindowsOptionalFeature -Online -NoRestart -FeatureName Printing-PrintToPDFServices-Features | Out-Null
+          }
+          Get-Printer | Format-Table Name, DriverName, PortName -AutoSize
+          cargo test --release --locked -p bookledger-page --test printed -- --include-ignored --nocapture --test-threads=1
+
+      - name: Files for Excel and Tally
+        run: cargo test --release --locked -p bookledger-export -- --nocapture
+
+      # Made-up sample data only. Also when a test failed: then one wants to see them.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: invoice-pdfs
+          path: pdfs
+          retention-days: 7

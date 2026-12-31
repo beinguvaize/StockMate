@@ -62,6 +62,18 @@ describe('plan cards', () => {
       expect(TENANCY_PLANS[p.id].price.replace('/yr', '')).toBe(p.price);
     }
   });
+  it('bill and seat numbers come from tenancy.js PLANS (Growth 300 bills, 1 user; Pro unlimited, 3 users)', () => {
+    const all = (id) => JSON.stringify(SETUP_PLANS.find((p) => p.id === id));
+    expect(all('GROWTH')).toContain('300 bills a month');
+    expect(all('GROWTH')).toContain('"1 user"');
+    expect(all('PRO')).toContain('Unlimited bills, 3 users');
+    expect(all('ENTERPRISE')).toContain('Unlimited users');
+    for (const p of SETUP_PLANS.filter((x) => x.id !== 'ENTERPRISE')) { // Enterprise says "All Pro features"
+      const t = TENANCY_PLANS[p.id];
+      expect(JSON.stringify(p)).toContain(t.maxInvoices < 0 ? 'Unlimited bills' : `${t.maxInvoices} bills a month`);
+    }
+    expect(welcomeIncludes('PRO').items).toContain('Unlimited bills');
+  });
   it('names a plan, old STARTER rows aside', () => {
     expect(planLabel('growth')).toBe('Growth');
     expect(planLabel('nonsense')).toBe('Free');
@@ -70,7 +82,7 @@ describe('plan cards', () => {
 
 describe('welcome card', () => {
   it('lists the plan the shop is on, STARTER read as Growth', () => {
-    expect(welcomeIncludes('GROWTH').items).toContain('1,000 invoices a month');
+    expect(welcomeIncludes('GROWTH').items).toContain('300 bills a month');
     expect(welcomeIncludes('STARTER')).toBe(welcomeIncludes('GROWTH'));
     expect(welcomeIncludes('ENTERPRISE').more).toBeNull();
     expect(welcomeIncludes(undefined)).toBe(welcomeIncludes('FREE'));

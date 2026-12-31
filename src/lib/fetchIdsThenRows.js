@@ -26,6 +26,7 @@
  * simply absent, as it would be from a read started a moment later.
  */
 import { fetchAllPages } from './fetchAllPages.js';
+import { listReadStarted } from './listAnswers.js';
 
 /**
  * Longest `in.(...)` list, in URL characters, per request. Proxies in front of
@@ -64,13 +65,33 @@ export function chunkIdsForUrl(ids, { budget = ID_URL_BUDGET, max = MAX_IDS_PER_
  *                                   ORDERED as the list should be, without .range()
  * @param {(ids: string[]) => object} p.readRows  a builder for the full rows of those ids,
  *                                   with NO order clause
+ * @param {(idRows: object[]) => Promise<Map<string, object>>} [p.held]  rows already here and proven
+ *                                   current by what `listIds` read; not asked for again
  * @param {string} [p.label]
  * @param {{ limit: number, read: (n: number) => object, compare: Function }} [p.small]
  * @returns {Promise<{ data: object[], error: any, complete: boolean }>}  fetchAllPages' shape
  */
-export async function fetchIdsThenRows({
+export async function fetchIdsThenRows(p) {
+  // Reported as one read (lib/listAnswers): answered only when both steps are.
+  let finished = null;
+  const listIds = () => {
+    const query = p.listIds();
+    if (!finished) finished = listReadStarted(query);
+    return query;
+  };
+  try {
+    const res = await readBoth({ ...p, listIds });
+    finished?.(res.error ? null : res.data);
+    return res;
+  } catch (err) {
+    finished?.(null);
+    throw err;
+  }
+}
+
+async function readBoth({
   listIds, readRows, label = 'rows', concurrency = BATCH_CONCURRENCY, budget, max, ceiling,
-  small = null,
+  small = null, held = null,
 }) {
   // Optional one-request path for reads that are usually small (a period on
   // the Dashboard): the full rows with NO order and a limit one past
@@ -84,15 +105,15 @@ export async function fetchIdsThenRows({
     const got = Array.isArray(res?.data) ? res.data : [];
     if (got.length <= small.limit) return { data: got.slice().sort(small.compare), error: null, complete: true };
   }
-  const idRes = await fetchAllPages(listIds, { label: `${label} (ids)`, ceiling });
+  const idRes = await fetchAllPages(listIds, { label: `${label} (ids)`, ceiling, part: true });
   if (idRes.error) return { data: [], error: idRes.error, complete: false };
   const ids = [];
   const seen = new Set();
   for (const r of idRes.data) {
     if (r?.id != null && !seen.has(r.id)) { seen.add(r.id); ids.push(r.id); }
   }
-  const batches = chunkIdsForUrl(ids, { budget, max });
-  const byId = new Map();
+  const byId = new Map(held ? await held(idRes.data) : []);
+  const batches = chunkIdsForUrl(ids.filter((id) => !byId.has(id)), { budget, max });
   let failed = null;
   let next = 0;
   const worker = async () => {
