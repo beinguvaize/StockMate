@@ -745,7 +745,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // "not saved". A server refusal is thrown and shown below.
       final sync = ref.read(syncServiceProvider);
       saleSent = true;
+      // No connection before and after: the bill cannot have left this phone.
+      final lineBefore = await sync.transport.isOnline();
       final queued = await sync.sendSale(rpcParams);
+      final noLine = !lineBefore && !await sync.transport.isOnline();
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
 
@@ -846,7 +849,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           }
         } else {
           upiVoided = true;
-          final withdrawn = job != null &&
+          // Withdrawn only when the server cannot have the bill: it was never
+          // tried (it waits for the next send, or there was no connection), or
+          // the server refused it. A try may have been saved with its answer
+          // lost; then the bill stays queued, under the same id, and the
+          // cancelling goes behind it.
+          final neverSaved = job != null &&
+              (job.status == JobStatus.failed ||
+                  (job.attempts == 0 &&
+                      (noLine || job.targetTable == SyncService.kWaitingSaleTable)));
+          final withdrawn = neverSaved &&
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
           final cancel = withdrawn
               ? (state: JobStatus.success, reason: '', amountKept: false)

@@ -36,6 +36,21 @@ const items = [
   {'id': 'P2', 'tenant_id': 'T1', 'name': 'Rice', 'sku': 'R-1', 'sellingPrice': 33.35, 'stock': 100, 'taxRate': 5},
 ];
 
+/// Saves the sale, but the answer is lost and the line stays down.
+class LostAnswer extends FakeSyncTransport {
+  LostAnswer() : super(online: true);
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) async {
+    if (name != 'process_sale' || recorded.isNotEmpty) return super.rpc(name, params);
+    commitThenTimeout.add('${params['p_id']}');
+    try {
+      return await super.rpc(name, params);
+    } finally {
+      goOffline();
+    }
+  }
+}
+
 /// A server that takes the sale and then loses or refuses one later step.
 class OddServer extends FakeSyncTransport {
   OddServer() : super(online: true);
@@ -304,6 +319,74 @@ void main() {
       await beat(t);
       expect(net.calls.map((c) => c.split(':').first).toSet(), {'process_sale', 'update', 'void_sale'});
       expect(net.calls.length, 3);
+      await close();
+    });
+  }
+
+  for (final typed in ['40', '']) {
+    for (final killed in [false, true]) {
+      testWidgets('"$typed" typed, the sale is saved but its answer lost, line down, Mark failed'
+          '${killed ? ', app closed' : ''}: cancelled when the line is back', (t) async {
+        final (db, net, svc, close) = await ring(t, online: true, typed: typed, net: LostAnswer());
+        await pickUpi(t);
+        await slide(t);
+        expect(net.recorded.length, 1);
+        await t.tap(find.text('Mark failed'));
+        await beat(t, 20);
+        expect(find.text('Bill not cancelled yet'), findsOneWidget);
+        expect((await owed(db)).map((m) => m.rpcName ?? m.action),
+            ['process_sale', if (typed.isNotEmpty) 'update', 'void_sale']);
+        var now = svc;
+        if (killed) {
+          svc.dispose();
+          now = SyncService(db, transport: net, autoStart: false);
+        }
+        net.goOnline();
+        await now.sync(force: true);
+        await now.sync(force: true);
+        await beat(t);
+        expect(net.calls.map((c) => c.split(':').first),
+            ['process_sale', 'process_sale', if (typed.isNotEmpty) 'update', 'void_sale']);
+        expect(net.recorded.length, 1);
+        expect(await owed(db), isEmpty);
+        if (killed) now.dispose();
+        await close();
+      });
+    }
+
+    testWidgets('"$typed" typed, no line from the start, Mark failed: nothing is ever sent', (t) async {
+      final (db, net, svc, close) = await ring(t, online: false, typed: typed);
+      await pickUpi(t);
+      await slide(t);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(find.text('Bill cancelled'), findsOneWidget);
+      net.goOnline();
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.calls, isEmpty);
+      expect(await owed(db), isEmpty);
+      await close();
+    });
+
+    testWidgets('"$typed" typed, no line, then a resend whose answer is lost, Mark failed: cancelled later', (t) async {
+      final net = LostAnswer()..online = false;
+      final (db, _, svc, close) = await ring(t, online: true, typed: typed, net: net);
+      await pickUpi(t);
+      await slide(t);
+      net.goOnline();
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.recorded.length, 1);
+      await t.tap(find.text('Mark failed'));
+      await beat(t, 20);
+      expect(find.text('Bill not cancelled yet'), findsOneWidget);
+      net.goOnline();
+      await svc.sync(force: true);
+      await svc.sync(force: true);
+      await beat(t);
+      expect(net.calls.last, startsWith('void_sale'));
+      expect(await owed(db), isEmpty);
       await close();
     });
   }
