@@ -17,7 +17,7 @@ DayBookLedger day({
   List<Map<String, dynamic>> rows(String k, List<double> l, Map<String, dynamic> Function(double) f) =>
       [for (final (i, v) in l.indexed) {'id': '$k$i', 'created_at': at, ...f(v)}];
   return computeDayBookLedger(
-    date: '2026-12-17', openingBal: opening, isLocked: false, rec: null, hasOpening: true, prevClosing: null,
+    date: '2026-12-17', openingBal: opening, isLocked: false, rec: null, hasOpening: true,
     sales: rows('S', credit, (v) => {'totalAmount': v, 'paymentMethod': 'CREDIT'}),
     saleLedger: [
       ...rows('C', tillCash, (v) => {'ref_id': 'OLD', 'amount': v, 'direction': 'IN', 'mode': 'CASH', 'note': 'POS sale'}),
@@ -26,6 +26,9 @@ DayBookLedger day({
     collections: rows('P', collected, (v) => {'amount': v, 'payment_method': 'CASH'}),
     expenses: rows('E', spent, (v) => {'amount': v, 'payment_method': 'CASH'}),
     purchases: rows('B', bought, (v) => {'total_amount': v, 'payment_type': 'CASH'}),
+    purchaseLedger: [
+      for (final (i, v) in bought.indexed) {'id': 'X$i', 'ref_id': 'B$i', 'amount': v, 'direction': 'OUT', 'mode': 'CASH'},
+    ],
     supplierPayments: rows('Y', suppliers, (v) => {'amount': v, 'payment_method': 'CASH'}),
     refunds: rows('R', refunded, (v) => {'amount': v, 'method': 'CASH'}),
   );

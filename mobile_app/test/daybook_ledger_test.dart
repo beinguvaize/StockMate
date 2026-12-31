@@ -18,7 +18,10 @@ DayBookLedger day({
       isLocked: false,
       rec: null,
       hasOpening: true,
-      prevClosing: null,
+      purchaseLedger: [
+        for (final p in purchases)
+          {'id': 'A-${p['id']}', 'ref_id': p['id'], 'direction': 'OUT', 'amount': p['total_amount'], 'mode': p['payment_type']},
+      ],
       sales: sales,
       expenses: expenses,
       collections: collections,
@@ -169,7 +172,7 @@ void main() {
 
   test('cash book unreadable: a voided bill puts nothing in the drawer', () {
     final l = computeDayBookLedger(
-      date: '2026-12-17', openingBal: 0, isLocked: false, rec: null, hasOpening: true, prevClosing: null,
+      date: '2026-12-17', openingBal: 0, isLocked: false, rec: null, hasOpening: true, purchaseLedger: null,
       sales: [
         {'id': 'SAL-1', 'totalAmount': 500, 'paymentMethod': 'CASH', 'paymentStatus': 'VOIDED',
          'created_at': '2026-12-17T09:00:00Z'},

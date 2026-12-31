@@ -1,0 +1,1265 @@
+{
+ "about": "Day Book: the opening carried into a day nobody opened, and the cash paid for purchases. Read by the web (src/lib/dayBookCarry.test.js) and the phone (mobile_app/test/daybook_carry_test.dart), so both work it out alike. `lines` are [amount shown, running balance].",
+ "carry": [
+  {
+   "name": "the day between was never opened: its sale is carried",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB1",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX3",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL2",
+      "amount": 500,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1500,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "the day between was opened and not closed",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB4",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     },
+     {
+      "id": "DB5",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX7",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL6",
+      "amount": 500,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1500,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "the close was counted short: the count, not the closing",
+   "date": "2026-12-02",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB8",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 980,
+      "is_closed": true
+     }
+    ]
+   },
+   "expect": {
+    "opening": 980,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": false
+   }
+  },
+  {
+   "name": "counted short, and a day since",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB9",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 980,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX11",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL10",
+      "amount": 500,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1480,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "the close was not counted: its closing",
+   "date": "2026-12-02",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB12",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": null,
+      "is_closed": true
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1000,
+    "from": "2026-12-01",
+    "counted": false,
+    "moved": false
+   }
+  },
+  {
+   "name": "nothing moved cash since: the last count as it is",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB13",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX15",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL14",
+      "amount": 300,
+      "mode": "UPI",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1000,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": false
+   }
+  },
+  {
+   "name": "every kind of movement, over two days",
+   "date": "2026-12-04",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB16",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX18",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL17",
+      "amount": 500,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     },
+     {
+      "id": "ATX20",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL19",
+      "amount": 300,
+      "mode": "UPI",
+      "direction": "IN",
+      "note": "POS sale"
+     },
+     {
+      "id": "ATX26",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR25",
+      "amount": 40,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     },
+     {
+      "id": "ATX28",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR27",
+      "amount": 60,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     },
+     {
+      "id": "ATX30",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR29",
+      "amount": 70,
+      "mode": "UPI",
+      "direction": "OUT",
+      "note": ""
+     },
+     {
+      "id": "ATX34",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "CLIENT_REFUND",
+      "ref_id": "RF33",
+      "amount": 15,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     },
+     {
+      "id": "ATX36",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "CLIENT_REFUND",
+      "ref_id": "RF35",
+      "amount": 45,
+      "mode": "UPI",
+      "direction": "OUT",
+      "note": ""
+     }
+    ],
+    "client_payments": [
+     {
+      "id": "CP21",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "amount": 200,
+      "payment_method": "CASH",
+      "notes": null,
+      "client_id": "C1"
+     },
+     {
+      "id": "CP22",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "amount": 90,
+      "payment_method": "UPI",
+      "notes": null,
+      "client_id": "C1"
+     }
+    ],
+    "expenses": [
+     {
+      "id": "EXP23",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "amount": 120,
+      "payment_method": "CASH",
+      "category": "Tea",
+      "note": null
+     },
+     {
+      "id": "EXP24",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "amount": 30,
+      "payment_method": "UPI",
+      "category": "Tea",
+      "note": null
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR25",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 40,
+      "payment_type": "CREDIT"
+     },
+     {
+      "id": "PUR27",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 60,
+      "paid_amount": 60,
+      "payment_type": "CASH"
+     },
+     {
+      "id": "PUR29",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 70,
+      "paid_amount": 70,
+      "payment_type": "UPI"
+     }
+    ],
+    "supplier_payments": [
+     {
+      "id": "SP31",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "amount": 25,
+      "payment_method": "CASH",
+      "purchase_id": null,
+      "supplier_name": null
+     },
+     {
+      "id": "SP32",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "amount": 10,
+      "payment_method": "CREDIT_NOTE",
+      "purchase_id": null,
+      "supplier_name": null
+     }
+    ],
+    "client_refunds": [
+     {
+      "id": "RF33",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "client_id": null,
+      "return_id": null,
+      "amount": 15,
+      "method": "CASH",
+      "notes": null
+     },
+     {
+      "id": "RF35",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "deleted_at": null,
+      "client_id": null,
+      "return_id": null,
+      "amount": 45,
+      "method": "UPI",
+      "notes": null
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1440,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "the closed day and the day itself are not in it",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB37",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX39",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL38",
+      "amount": 700,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     },
+     {
+      "id": "ATX41",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL40",
+      "amount": 100,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     },
+     {
+      "id": "ATX43",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL42",
+      "amount": 50,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1100,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "the last closed day, not an older one",
+   "date": "2026-12-04",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB44",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 0,
+      "closing_balance": 400,
+      "physical_cash": 400,
+      "is_closed": true
+     },
+     {
+      "id": "DB45",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 400,
+      "closing_balance": 1200,
+      "physical_cash": 1200,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX47",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL46",
+      "amount": 50,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1250,
+    "from": "2026-12-02",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "a store's own close is another drawer",
+   "date": "2026-12-04",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB48",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 900,
+      "closing_balance": 1000,
+      "physical_cash": 1000,
+      "is_closed": true
+     },
+     {
+      "id": "DB49",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "S1",
+      "opening_balance": 0,
+      "closing_balance": 40,
+      "physical_cash": 40,
+      "is_closed": true
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX51",
+      "tenant_id": "T1",
+      "date": "2026-12-03",
+      "created_at": "2026-12-03T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL50",
+      "amount": 50,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": {
+    "opening": 1050,
+    "from": "2026-12-01",
+    "counted": true,
+    "moved": true
+   }
+  },
+  {
+   "name": "never closed: nothing is offered",
+   "date": "2026-12-03",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB52",
+      "tenant_id": "T1",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX54",
+      "tenant_id": "T1",
+      "date": "2026-12-02",
+      "created_at": "2026-12-02T09:00:00Z",
+      "ref_type": "SALE",
+      "ref_id": "SAL53",
+      "amount": 500,
+      "mode": "CASH",
+      "direction": "IN",
+      "note": "POS sale"
+     }
+    ]
+   },
+   "expect": null
+  }
+ ],
+ "days": [
+  {
+   "name": "a credit purchase of 100, 40 paid now",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB57",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR55",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 40,
+      "payment_type": "CREDIT"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX56",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR55",
+      "amount": 40,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 960,
+    "cashPurchases": 40,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      1000
+     ],
+     [
+      40,
+      960
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a credit purchase, nothing paid now",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB59",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR58",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 0,
+      "payment_type": "CREDIT"
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "cashPurchases": 0,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      1000
+     ]
+    ]
+   }
+  },
+  {
+   "name": "its total edited to 30, below what was paid",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB62",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR60",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 30,
+      "paid_amount": 40,
+      "payment_type": "CREDIT"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX61",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR60",
+      "amount": 30,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 970,
+    "cashPurchases": 30,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      30,
+      1000
+     ],
+     [
+      30,
+      970
+     ]
+    ]
+   }
+  },
+  {
+   "name": "deleted: its cash is back",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB63",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "cashPurchases": 0,
+    "bankPurchases": 0,
+    "lines": []
+   }
+  },
+  {
+   "name": "25 more paid the same day: a supplier payment, counted once",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB67",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR64",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 65,
+      "payment_type": "CREDIT"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX65",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR64",
+      "amount": 40,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ],
+    "supplier_payments": [
+     {
+      "id": "SP66",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T11:00:00Z",
+      "deleted_at": null,
+      "amount": 25,
+      "payment_method": "CASH",
+      "purchase_id": "PUR64",
+      "supplier_name": null
+     }
+    ]
+   },
+   "expect": {
+    "closing": 935,
+    "cashPurchases": 40,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      1000
+     ],
+     [
+      40,
+      960
+     ],
+     [
+      25,
+      935
+     ]
+    ]
+   }
+  },
+  {
+   "name": "the rest was paid on another day: only the 40 is of this day",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB70",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR68",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 100,
+      "payment_type": "CREDIT"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX69",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR68",
+      "amount": 40,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 960,
+    "cashPurchases": 40,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      1000
+     ],
+     [
+      40,
+      960
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a cash purchase of 100, 40 paid",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB73",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR71",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 40,
+      "payment_type": "CASH"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX72",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR71",
+      "amount": 40,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 960,
+    "cashPurchases": 40,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      40,
+      960
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a cash purchase paid in full",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB76",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR74",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 100,
+      "payment_type": "CASH"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX75",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR74",
+      "amount": 100,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 900,
+    "cashPurchases": 100,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      900
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a UPI purchase does not leave the drawer",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB79",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR77",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 100,
+      "payment_type": "UPI"
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX78",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": "PUR77",
+      "amount": 100,
+      "mode": "UPI",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "cashPurchases": 0,
+    "bankPurchases": 100,
+    "lines": [
+     [
+      100,
+      1000
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a cash purchase with no cash-book row: shown, moves nothing",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB81",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "purchases": [
+     {
+      "id": "PUR80",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "total_amount": 100,
+      "paid_amount": 100,
+      "payment_type": "CASH"
+     }
+    ]
+   },
+   "expect": {
+    "closing": 1000,
+    "cashPurchases": 0,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      100,
+      1000
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a purchase row of the cash book with no purchase of the day",
+   "date": "2026-12-05",
+   "rows": {
+    "day_book": [
+     {
+      "id": "DB83",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "deleted_at": null,
+      "location_id": "00000000-0000-0000-0000-000000000000",
+      "opening_balance": 1000,
+      "closing_balance": 0,
+      "physical_cash": null,
+      "is_closed": false
+     }
+    ],
+    "account_transactions": [
+     {
+      "id": "ATX82",
+      "tenant_id": "T1",
+      "date": "2026-12-05",
+      "created_at": "2026-12-05T09:00:00Z",
+      "ref_type": "PURCHASE",
+      "ref_id": null,
+      "amount": 75,
+      "mode": "CASH",
+      "direction": "OUT",
+      "note": ""
+     }
+    ]
+   },
+   "expect": {
+    "closing": 925,
+    "cashPurchases": 75,
+    "bankPurchases": 0,
+    "lines": [
+     [
+      75,
+      925
+     ]
+    ]
+   }
+  }
+ ]
+}
