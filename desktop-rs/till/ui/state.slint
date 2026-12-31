@@ -8,7 +8,8 @@ export struct CashierRow { name: string, initial: string, owner: bool }
 export struct PersonRow { name: string, initial: string, owner: bool, has-pin: bool, least: int }
 export struct CountRow { label: string, value: string, amount: string, coins: bool }
 // below-zero: this line takes this till's stock figure below zero (marked, never blocked)
-export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
+// small: the weight under a quantity below 1 ("200 g"), or ""
+export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool, small: string }
 // stock-kind: 0 in stock (stock = count), 1 low (stock = count left), 2 out of stock
 export struct DropRow { pre: string, hit: string, post: string, code: string, stock: string, stock-kind: int, tax: string, price: string }
 export struct SplitRow { method: int, amount: string, taking: bool }
@@ -28,13 +29,20 @@ export struct DriveRow { name: string, letter: string, free: string }
 // one backup copy; min = minutes after midnight
 export struct CopyRow { day: int, mon: int, min: int, bill: string, size: string, good: bool }
 
+// a moment: when = 0 today, 1 yesterday, 2 before, -1 never; min = minutes after midnight
+export struct MomentRow { when: int, day: int, mon: int, min: int }
+// one entry of the waiting list. kind: 0 bill, 1 void, 2 return, 3 shift opened, 4 shift closed,
+// 5 customer; state as in BillRow, 9 held back by a refused one; holds: how many a refused one
+// holds back; why: ui.rs refusal
+export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, booked: string, credit: bool, state: int, holds: int, why: int, detail: string }
+
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs, 8 setup, 9 sync centre
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
-    // 14 switch person, 15 user menu, 16 change my PIN
+    // 14 switch person, 15 user menu, 16 change my PIN, 17 new GST, 18 a bill's receipt
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
     // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
@@ -64,19 +72,22 @@ export global S {
     in property <bool> sync-ever;          // the till has reached the server at least once
     in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
+    in property <bool> sync-to;            // a click on it opens the sync centre
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
     // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop),
     // 9 signed out, 10 no daily backup
-    in property <int> banner;
+    in property <int> banner;              // 11 taken out of the shop, 12 prices for the new GST way not read yet
+    in property <string> taken-left;       // ... and so many entries are only on this PC
     in property <int> banner-days;
     in property <int> banner-plan;
+    in property <bool> banner-near;       // most of the days are used: 4, 7, 9 and 12 say them, too
     in property <int> banner-day;
     in property <int> banner-mon;
     in property <string> banner-time;
+    in property <int> banner-ahead;        // 13 this PC's clock was wrong at the last contact: seconds ahead, below 0 behind
     in property <int> sync-sent: 9;
     in property <string> last-sent: "10:58";
     in property <string> problem-bill;
-    in property <string> problem-code: "SALE-STOCK-02";
     in property <string> problem-ref: "7Q4-KD2";
     // shop sign-in (screen 5)
     in property <string> si-email;
@@ -84,9 +95,17 @@ export global S {
     in property <int> si-field;
     in property <bool> si-busy;
     in property <string> si-error;     // the server's or the OS's words
+    in property <int> si-why: -1;      // a sign-in that did not work: `SignInNo`; -1 = it is not that
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
     in property <bool> si-confirm;     // only for a PIN: the till stays signed in
+    in property <bool> si-dead;            // setting up, and the network part did not start
+    in property <bool> si-linked;          // ... after the first step: the PINs wait for it
     in property <bool> si-refused;     // linking refused (another shop, series ...)
+    // taking this PC out of the shop (screen 10): 0 for the sign-in, 1 asking, 2 not known yet,
+    // 3 the same and nobody is signed in, 4 the network part did not start, 5 it is out
+    in property <int> to-page;
+    in property <int> to-why;          // why it was not done, see takeout.slint
+    in property <string> to-words;     // the server's or the OS's words
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
     // printing: a printer is set (the pay button says "Save and print"); why the last
@@ -96,7 +115,8 @@ export global S {
     in property <int> printer-fault;
     in property <string> printer-detail;
     in property <string> printer-job;      // the bill that did not print (Ctrl P)
-    in property <string> printer-missed;   // earlier bills that did not print (F9)
+    in property <string> printer-missed;   // earlier bills that did not print (F9): three of them
+    in property <int> printer-missed-more; // and how many more
     in property <int> drawer-fault;
     in property <string> drawer-detail;
     in property <string> tax-label: "GST";
@@ -145,6 +165,19 @@ export global S {
     in property <bool> ask-open;           // the owner's PIN opens the list
     in property <int> ask-len;
 
+    // ---- first start: 0 none, 1 sign in, 2 the shop's data, 3 PINs, 4 printer, 5 backup, 6 ready
+    in property <int> setup;
+    in property <bool> su-people;
+    in property <bool> su-items;
+    in property <bool> su-online;
+    in property <string> su-problem;   // the server's or the OS's words
+    in property <bool> su-dead;            // the network part did not start
+    in property <bool> su-tested;
+    in property <int> su-products;
+    in property <string> su-names;
+    in property <string> su-printer;
+    in property <bool> su-no-owner;
+
     // ---- open shift
     in property <[CountRow]> counts;
     in property <int> count-sel;
@@ -156,11 +189,14 @@ export global S {
 
     // ---- billing
     in-out property <string> search-text;
+    in property <bool> searching;          // something other than spaces is in it: the keys are the box's
     in property <string> bill-no;
     in property <[CartRow]> lines;
     in property <int> cart-cur;
     // inline quantity edit (Tab): the line, what is typed, selected (typing replaces),
-    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity
+    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity,
+    // 4 a weight that this item cannot have (the toast says why)
+    in-out property <length> pay-ends;     // where "Take payment" ends, for the window test
     in property <bool> qe-active;
     in property <int> qe-line;
     in property <string> qe-text;
@@ -185,8 +221,9 @@ export global S {
     in property <bool> bill-empty: true;
     in property <bool> drop-open;
     in property <[DropRow]> drop;
-    in property <int> drop-cur;
+    in property <int> drop-cur;            // -1: near matches, and none is picked yet
     in property <int> drop-total;
+    in property <string> drop-adds;        // the typed weight ("100 g"), "" when none is typed
     in property <int> catalog-size;
 
     // ---- qty / rate dialog
@@ -216,7 +253,8 @@ export global S {
     in property <[string]> p-tile-sub;
     in property <[string]> p-chips;       // [exact, round 1, round 2]
     // result block: 0 no change due, 1 change to give (p-change, customer gave p-gave),
-    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it)
+    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it),
+    // 3 nothing to pay (a free bill)
     in property <int> p-state;
     in property <string> p-gave;
     in property <string> p-take;
@@ -271,11 +309,22 @@ export global S {
     in property <[BillRow]> b-rows;
     in property <int> b-cur;
     in property <string> b-query;          // bill number typed or scanned
+    // the receipt looked at (dialog 18), 1 px per dot: its parts from the top down (SlipPaper), and the whole
+    in property <[image]> b-slip;
+    in property <int> b-slip-w;
+    in property <int> b-slip-h;
+    in property <int> b-slip-step;         // Up and Down there, counted
     in property <string> v-number;
     in property <string> v-total;
     in property <int> v-pin-len;
     in property <string> v-reason;
     in property <int> v-field;
+    // the shop's GST way has changed (dialog 17)
+    in property <string> g-old;
+    in property <string> g-new;
+    in property <string> g-discount;       // "" none
+    in property <int> g-way;               // 0 in the price, 1 on top of it, 2 no GST
+    in property <int> bill-way;            // the open bill: 0 GST in the price, 1 on top, 2 none
     // return mode: the bill
     in property <string> r-number;
     in property <int> r-bill-day;
@@ -293,14 +342,28 @@ export global S {
     in property <bool> r-fresh;
     in property <int> r-bad: -1;           // the red line (more than is left), -1 none
     in property <int> r-method;
+    in property <[int]> r-shut;            // for each method why it is off, 0 = it is not
     in property <string> r-total;
     in property <bool> r-can-pay;
+    in property <bool> r-stopped;          // another bill on the server: this page takes nothing, Esc leaves it
+    in property <bool> r-holder-other;     // the server has another customer on the bill, or none
+    in property <bool> r-holder-none;
+    in property <string> r-holder;         // their name; empty when it is not on this PC
+    in property <bool> r-warned;           // the open question said "not checked" at some time: that line's place stays
+    in property <bool> r-checked;          // and by now the server has said all of it
+    in property <bool> r-not-checked;      // the server did not say how the bill is there now
+    in property <string> r-was;            // the amount the open question asked first, "" = the same
+    in property <bool> r-early;            // an Enter came too soon and was not taken
     in property <int> r-items;             // lines coming back
-    in property <int> r-units;
-    in property <string> r-back-list;      // "Sugar 1 kg × 1, ..."
+    in property <string> r-units;          // their quantities added up (2.5), as on the slip
+    in property <string> r-back-list;      // "Sugar 1 kg × 1, ...": the first ones, as many as fit
+    in property <int> r-back-more;         // lines coming back that the list does not name
     in property <string> r-drawer-now;
     in property <string> r-drawer-after;
     in property <bool> r-kick;             // the drawer opens on pay out
+    in property <int> r-owed;              // the refund goes off the customer's dues: 0 no, 1 all of it, 2 r-off of it
+    in property <string> r-off;
+    in property <string> r-kept;           // and the rest is credit
     // return saved (dialog 13)
     in property <string> rd-number;
     in property <string> rd-bill;
@@ -310,7 +373,9 @@ export global S {
     in property <string> rd-drawer;
     in property <int> rd-net;              // 0 online, 1 no internet now, 2 not linked
     in property <bool> rd-has-slip;
-    in property <image> rd-slip;
+    in property <[image]> rd-slip;
+    in property <int> rd-slip-w: 1;
+    in property <int> rd-slip-h;
 
     // ---- printer settings (dialog 10). kind: 0 none, 1 Windows printer, 2 network, 3 folder
     // fields: 0 kind, 1 printer, 2 address, 3 port, 4 folder, 5 paper, 6 print as,
@@ -366,6 +431,23 @@ export global S {
     in property <string> ns-reason;
     in property <int> ns-field;
 
+    // ---- sync centre (screen 9)
+    in property <int> sy-line;             // 0 good, 1 no contact, 2 busy, 3 stopped, 4 signed out
+    in property <string> sy-line-detail;
+    in property <MomentRow> sy-next;       // tries again by itself
+    in property <bool> sy-busy;            // sending now
+    in property <int> sy-tab;              // 0 waiting, 1 need the owner, 2 sent today
+    in property <int> sy-cur;
+    in property <string> sy-unread;        // why the list could not be read
+    in property <int> sy-waiting;
+    in property <int> sy-refused;
+    in property <int> sy-sent;
+    in property <MomentRow> sy-last-sent;
+    in property <MomentRow> sy-last-read;
+    in property <string> sy-products;
+    in property <string> sy-customers;
+    in property <[SendRow]> sy-rows;
+
     // ---- toast
     in property <bool> toast;
     in property <int> toast-kind;          // 0 bill saved, 1 message, 2 good news
@@ -408,6 +490,41 @@ export global S {
 }
 
 export global Words {
+    // 90 minutes, 3 hours, 20 days: never "1 hour", which could be nearly two
+    pure function long(secs: int) -> string {
+        return secs >= 172800 ? @tr("{} days", floor(secs / 86400)) : secs >= 7200 ? @tr("{} hours", floor(secs / 3600)) : @tr("{} minutes", floor(secs / 60));
+    }
+    public pure function clock-wrong(ahead: int) -> string {
+        return ahead > 0
+            ? @tr("This PC's clock was {} ahead at the last contact. Bills get a wrong time. Correct it while the internet is on.", long(ahead))
+            : @tr("This PC's clock was {} behind at the last contact. Bills get a wrong time. Correct it while the internet is on.", long(-ahead));
+    }
+    // lines over the bill that count what waits here. None: said without a figure, as in the top bar
+    public pure function offline(n: int) -> string {
+        return @tr("Working offline. Billing carries on. {n} bill will send by itself when the internet is back." | "Working offline. Billing carries on. {n} bills will send by themselves when the internet is back." % n);
+    }
+    public pure function no-contact(n: int, since: string) -> string {
+        return n == 0 ? @tr("No contact with the server since {}. Billing carries on.", since)
+            : @tr("No contact with the server since {}. Billing carries on; {n} bill is safe on this PC." | "No contact with the server since {}. Billing carries on; {n} bills are safe on this PC." % n, since);
+    }
+    public pure function signed-out(n: int) -> string {
+        return n == 0 ? @tr("Signed out of the shop — no bills are waiting here. The owner signs in again with F8 on the cashier screen.")
+            : @tr("Signed out of the shop — {n} bill is waiting here, safe. The owner signs in again with F8 on the cashier screen." | "Signed out of the shop — {n} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen." % n);
+    }
+    // the same with the days used beside it
+    public pure function signed-out-near(n: int) -> string {
+        return n == 0 ? @tr("Signed out — no bills wait here. The owner signs in again with F8 on the cashier screen.")
+            : @tr("Signed out — {n} bill waits here, safe. The owner signs in again with F8 on the cashier screen." | "Signed out — {n} bills wait here, safe. The owner signs in again with F8 on the cashier screen." % n);
+    }
+    // the question before the pay-out: what is not known of the bill, and what is
+    public pure function r-unchecked-words() -> string {
+        return S.r-cust == "" ? @tr("This bill may have been changed or cancelled, or its items may be back already.")
+            : @tr("{} may not be the customer on this bill any more. The bill may also have been changed or cancelled, or its items may be back already.", S.r-cust);
+    }
+    public pure function r-checked-words() -> string {
+        return S.r-cust == "" ? @tr("Its items and total there are as sold here. What came back elsewhere is already counted.")
+            : @tr("Its customer, items and total there are as sold here. What came back elsewhere is already counted.");
+    }
     // A key as its cap shows it: Rust names keys ("Enter", "Ctrl+P"), caps are
     // translated. F-keys are not translated.
     public pure function cap(id: string) -> string {
@@ -465,6 +582,10 @@ export global Words {
         return @tr("Waiting");
     }
     // Short words for the top-bar pill.
+    // a figure of a crore and more is set smaller, or it touches what is beside it
+    public pure function big(figure: string, size: length) -> length {
+        return figure.character-count > 13 ? size * 0.75 : size;
+    }
     public pure function print-fault(code: int) -> string {
         if (code == 2) { return @tr("Printer offline"); }
         if (code == 3) { return @tr("Printer not answering"); }
@@ -519,6 +640,24 @@ export global Words {
         if (code == 41) { return @tr("No bills on this PC yet."); }
         if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
+        if (code == 97) { return @tr("Refund the money from the web app. Here it goes on the customer's account."); }
+        if (code == 99) { return @tr("The total is below zero, and the till cannot save such a bill. Make the discount smaller."); }
+        if (code == 100) { return @tr("The shop's GST setting has changed. New bills have the new prices."); }
+        if (code == 102) { return @tr("Asking the shop what has come back already. Press Enter again in a moment."); }
+        if (code == 103) { return @tr("The shop has this bill with other items or another amount than this PC. Nothing is paid here. Take the return in the web app."); }
+        if (code == 104) { return @tr("This bill was voided in the web app or on another till, so nothing is paid back for it. If the customer did not get the money, ask the owner."); }
+        if (code == 105) { return @tr("This bill was given a customer in the web app. Do not pay cash here: take the return in the web app, where the money goes to that customer's account."); }
+        if (code == 107) { return @tr("The customer on this bill was changed or taken off in the web app. Nothing is returned here: take the return in the web app, so that the money goes to the right account."); }
+        if (code == 108) { return @tr("{} is sold by litre. Type ml or l.", arg); }
+        if (code == 109) { return @tr("{} is sold by kilo. Type g or kg.", arg); }
+        if (code == 110) { return @tr("The smallest weight is 1 g."); }
+        if (code == 111) { return @tr("The smallest amount is 1 ml."); }
+        if (code == 112) { return @tr("The till has no weight unit for {}. Type a number, like 0.5.", arg); }
+        if (code == 113) { return @tr("No exact match. ↓ to pick a near match."); }
+        if (code == 114) { return @tr("The shop changed the unit of {}. Take it off the bill (Del) and add it again.", arg); }
+        if (code == 115) { return @tr("Not a quantity"); }
+        if (code == 101) { return @tr("Press Del again to cancel this bill."); }
+        if (code == 98) { return @tr("UPI and card refunds are not possible yet."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
         if (code == 45) { return @tr("Refused items will be sent to the server again."); }
         if (code == 47) { return @tr("Printer settings saved."); }
@@ -530,6 +669,7 @@ export global Words {
         if (code == 53) { return @tr("Type a folder for the print files."); }
         if (code == 54) { return @tr("Test slip sent. The top bar shows if it did not reach the printer."); }
         if (code == 55) { return @tr("Bill {} is saved, but its receipt could not be read back. Reprint it from F9.", arg); }
+        if (code == 106) { return @tr("The items of bill {} could not be read, so there is no receipt to show or print. The bill itself is on record.", arg); }
         if (code == 56) { return @tr("Type why the drawer is being opened."); }
         if (code == 57) { return @tr("Everything on this bill has come back already."); }
         if (code == 58) { return @tr("Printing return slip {}.", arg); }
@@ -552,7 +692,17 @@ export global Words {
         if (code == 83) { return @tr("Too many wrong PINs. {} An owner can sign in (Ctrl L) and do it.", wait(arg.to-float())); }
         if (code == 84) { return @tr("Closed: nothing was typed for some minutes."); }
         if (code == 85) { return @tr("No owner has a PIN on this PC yet."); }
+        if (code == 86) { return @tr("The owner needs a PIN first. Cancelling a bill and the staff PINs ask for it."); }
+        if (code == 87) { return @tr("Set a PIN first. Nobody can bill on this PC without one."); }
+        if (code == 88) { return @tr("Choose a printer, or press F4 to do this later."); }
+        if (code == 89) { return @tr("The drawer was told to open. If it stayed closed, try the other pin of its cable."); }
+        if (code == 90) { return @tr("Print a test first (F5), so you know that receipts will come out. Or press F4 to do this later."); }
+        if (code == 93) { return @tr("The test receipt is still on its way to the printer. Wait a moment."); }
+        if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
+        if (code == 95) { return @tr("That came from a barcode scanner. Type the PIN on the keyboard."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
+        if (code == 96) { return arg == "0" ? @tr("This PC was taken out of the shop, so no new bills can be made on it. Call bookledger support.") : @tr("This PC was taken out of the shop, so no new bills can be made on it. Entries that are only on this PC: {}. Do not delete anything. Call bookledger support.", arg); }
+        if (code == 91) { return @tr("It is sent to the server again."); }
         return "";
     }
     pure function tries(left: int) -> string {

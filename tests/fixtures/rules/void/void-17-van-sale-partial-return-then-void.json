@@ -327,5 +327,9 @@
       }
     }
   },
-  "derivation": "Return: B1 17 + 2 = 19, consumption 1, warehouse 12. Void: B1 20; van 7 + (3 - 2) = 8."
+  "derivation": "Return: B1 17 + 2 = 19, consumption 1, warehouse 12. Void: B1 20; van 7 + (3 - 2) = 8.",
+  "superseded_by": [
+    "void-28-van-sale-partial-return-goes-back-on-the-van"
+  ],
+  "superseded_note": "20270198: a return of a van sale now goes back on the van."
 }

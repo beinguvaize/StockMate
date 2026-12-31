@@ -381,5 +381,5 @@ fn make(d: Value, mut problems: Vec<String>) -> Result<Pdf, String> {
     let words = |e: &[typst::diag::SourceDiagnostic]| e.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; ");
     let doc = made.output.map_err(|e| words(&e))?;
     let bytes = typst_pdf::pdf(&doc, &typst_pdf::PdfOptions::default()).map_err(|e| words(&e))?;
-    Ok(Pdf { bytes, pages: doc.pages().len(), text: doc.pages().iter().map(|p| text_of(&p.frame)).collect(), problems })
+    Ok(Pdf { bytes, pages: doc.pages().len(), text: doc.pages().iter().map(|p| text_of(&p.frame)).collect(), problems, doc })
 }

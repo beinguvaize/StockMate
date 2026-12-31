@@ -1,10 +1,28 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import PremiumReportView from './PremiumReportView';
 import { Scale, CheckCircle2, AlertTriangle, Receipt, Landmark } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { withStatus } from '../../lib/serverReach';
+import { useReadTogether } from './reportRefresh';
+
+const rowsOf = (data) => data.map(acc => {
+   const balance = Number(acc.balance) || 0;
+   const normal = acc.normal_balance;
+
+   const debit = normal === 'DEBIT' ? Math.max(balance, 0) : Math.max(-balance, 0);
+   const credit = normal === 'CREDIT' ? Math.max(balance, 0) : Math.max(-balance, 0);
+
+   return {
+      code: acc.code,
+      name: acc.name,
+      type: acc.type,
+      category: acc.category,
+      debit: round2(debit),
+      credit: round2(credit)
+   };
+});
 
 /**
  * Trial Balance Report
@@ -20,32 +38,29 @@ const TrialBalanceReport = () => {
   const [failure, setFailure] = useState(null);
   const [attempt, setAttempt] = useState(0);
 
+  const ask = async () => withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const { data, error } = await ask();
+    if (error || !data) throw error || new Error('Could not load the account balances');
+    return () => { turn.current += 1; setRows(rowsOf(data)); setFailure(null); setLoading(false); };
+  }, !!failure);
+
   useEffect(() => {
     const fetchGL = async () => {
       if (!currentTenantId) return;
+      const mine = ++turn.current;
       setLoading(true);
       setFailure(null);
       
-      const { data, error } = withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
+      alone();
+      const { data, error } = await ask();
+      if (mine !== turn.current) return;
       
       if (!error && data) {
-         const mappedRows = data.map(acc => {
-            const balance = Number(acc.balance) || 0;
-            const normal = acc.normal_balance;
-            
-            const debit = normal === 'DEBIT' ? Math.max(balance, 0) : Math.max(-balance, 0);
-            const credit = normal === 'CREDIT' ? Math.max(balance, 0) : Math.max(-balance, 0);
-            
-            return {
-               code: acc.code,
-               name: acc.name,
-               type: acc.type,
-               category: acc.category,
-               debit: round2(debit),
-               credit: round2(credit)
-            };
-         });
-         setRows(mappedRows);
+         setRows(rowsOf(data));
       } else {
          console.error("Failed to fetch GL balances:", error);
          setFailure(error?.message || 'Could not load the account balances');

@@ -23,8 +23,10 @@ import { rankTopSelling } from '../../../lib/topSelling';
 import { countsAsSale } from '../../../lib/daySales';
 import { ymdOf } from '../../../lib/dashboardFigures';
 import { voidedMeanwhile } from '../../../lib/documentLedger';
+import { billShortfall } from '../../../lib/paymentShortfall';
 import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
+import { asText, csvCell } from '../../../lib/csvText';
 
 // Payment method -> how it reads under the client name.
 const PAY_LABEL = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI', BANK: 'Bank', CREDIT: 'Credit' };
@@ -45,6 +47,10 @@ const statusOf = (sale) => {
   const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
   return isVoidStatus(status) || countsAsSale(sale) ? status : 'VOIDED';
 };
+
+/** Voided itself. statusOf also reads a refunded bill as voided. */
+const isVoidedBill = (sale) => !!sale.voided_at
+  || [sale.paymentStatus, sale.status].some((s) => String(s ?? '').toUpperCase() === 'VOIDED');
 
 /** What the badge of a bill that does not count says, in the Dashboard's words. */
 const voidLabel = (sale) => {
@@ -73,14 +79,9 @@ const formatTime = (isoOrDate) => {
 const downloadCSV = (rows, filename) => {
   if (!rows.length) return;
   const headers = Object.keys(rows[0]);
-  const esc = (v) => {
-    if (v == null) return '';
-    const s = String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
   const csv = [
     headers.join(','),
-    ...rows.map(r => headers.map(h => esc(r[h])).join(','))
+    ...rows.map(r => headers.map(h => csvCell(r[h])).join(','))
   ].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -283,9 +284,9 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     const rows = sortedSales.map(s => ({
       date: s.date || '',
       time: formatTime(s.created_at),
-      invoice: shortRef(s.id),
-      client: getClientName(s),
-      cashier: getCashier(s) || '',
+      invoice: asText(shortRef(s.id)),
+      client: asText(getClientName(s)),
+      cashier: asText(getCashier(s) || ''),
       items: itemCount(s),
       subtotal: s.subtotal ?? '',
       tax: s.tax ?? '',
@@ -295,7 +296,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       amount_received: s.amount_received ?? '',
       outstanding: outstandingOf(s),
       status: getStatus(s),
-      payment_method: s.paymentMethod || '',
+      payment_method: asText(s.paymentMethod || ''),
     }));
     downloadCSV(rows, `sales_${todayISOInAppTZ()}.csv`);
   };
@@ -308,8 +309,10 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
-    const { error } = await onSettle(detailSale.id, amt);
+    const { error, answer } = await onSettle(detailSale.id, amt);
     if (error) return alert('Settle failed: ' + error.message);
+    const short = billShortfall(answer, amt, { paid: detailSale.paidAmount, total: detailSale.totalAmount });
+    if (short) alert(short);
     setSettleInput('');
     setDetailSale(null);
   };
@@ -357,7 +360,8 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
       ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
       retWhy:   onReturn ? returnHeldReason(sale) : '',
-      convert:  !!onConvertToInvoice,
+      // Not on a voided bill, unless only to say that it has one.
+      convert:  !!onConvertToInvoice && (!isVoidedBill(sale) || !!sale.invoice_id),
       converted: !!sale.invoice_id,
     };
   };

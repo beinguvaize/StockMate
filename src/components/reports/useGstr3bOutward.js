@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
+import { useReadTogether } from './reportRefresh';
 
 /**
  * GST return figures straight from the server, one rule for web and phone:
@@ -43,19 +44,29 @@ function useGstRead(read, label, from, to) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [nonce, setNonce] = useState(0);
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const ask = () => read((fn, args) => supabase.rpc(fn, args), currentTenantId, from, to);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId || !from || !to) return null;
+    const next = await ask();
+    return () => { turn.current += 1; setData(next); setError(null); setLoading(false); };
+  }, !!error);
 
   useEffect(() => {
     if (!currentTenantId || !from || !to) return undefined;
     let dead = false;
+    const mine = ++turn.current;
     setLoading(true);
-    read((fn, args) => supabase.rpc(fn, args), currentTenantId, from, to)
+    alone();
+    ask()
       .then((o) => {
-        if (dead) return;
+        if (dead || mine !== turn.current) return;
         setData(o);
         setError(null);
         setLoading(false);
       }, (err) => {
-        if (dead) return;
+        if (dead || mine !== turn.current) return;
         console.error(`[gst] ${label} failed:`, err?.message || err, err);
         setData(null);
         setError(err?.message || 'Read failed');
