@@ -84,6 +84,9 @@
 .m-modern .duebar i{display:block;font:600 8.5px "Inter Tight",sans-serif;font-style:normal;letter-spacing:.09em;text-transform:uppercase;color:#4b5158;margin-bottom:4px}
 .m-modern .duebar b{font:600 13px "Inter Tight",sans-serif;color:#111418}
 .m-modern .duebar div:first-child b{font-size:26px;letter-spacing:-.02em;line-height:1}
+/* a cancelled invoice: only its number and date are left */
+.m-modern .duebar.gone{grid-template-columns:1fr 1fr}
+.m-modern .duebar.gone div:first-child b{font-size:13px;letter-spacing:normal;line-height:inherit}
 .m-modern .parties{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:16px;margin:18px 0 22px;font-size:10px;color:#2E343B}
 .m-modern .items.line th,.m-bold .items th,.m-compact .items th{font:600 8.5px "Inter Tight",sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#4b5158;padding:0 6px 7px;border-bottom:1.5px solid #111418;white-space:nowrap}
 .m-modern .items.line td{padding:8px 6px;border-bottom:1px solid #E3E3E1;font-size:10.5px}
