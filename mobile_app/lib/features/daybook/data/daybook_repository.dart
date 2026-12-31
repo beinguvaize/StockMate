@@ -6,6 +6,7 @@ import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
+import 'day_close_queue.dart';
 
 /// How many day_book rows the list holds.
 const dayBookListSize = 60;
@@ -25,6 +26,9 @@ class DaybookRepository {
       final data = await _client.from('day_book')
           .select()
           .eq('tenant_id', tenantId)
+          // The web keeps one more row per store; the phone's day is the
+          // all-stores one, which is also the row it writes.
+          .eq('location_id', allStoresLocationId)
           .isFilter('deleted_at', null)
           .order('date', ascending: false)
           .limit(dayBookListSize);
@@ -33,9 +37,19 @@ class DaybookRepository {
       if (_db == null) rethrow;
       debugPrint('[daybook] list online failed, using Drift cache: $e');
       final rows = await cachedDayBook(_db, tenantId);
-      return rows.map(DayBookRecord.fromMap).toList();
+      return rows
+          .where((r) => (r['location_id'] ?? allStoresLocationId) == allStoresLocationId)
+          .map(DayBookRecord.fromMap)
+          .toList();
     }
   }
+
+  /// Money entries of this phone not delivered yet, in words; null for none.
+  Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
+
+  /// The line on bills of [date] the server refused; null for none.
+  Future<String?> refusedBills(String tenantId, String date) async =>
+      _db == null ? null : refusedBillsLine(_db, tenantId, date);
 
   /// The server's row for [date]; null when the day has none. Throws when it
   /// cannot be read.
@@ -50,6 +64,7 @@ class DaybookRepository {
   Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
     final rows = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
+        .eq('location_id', allStoresLocationId)
         .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
