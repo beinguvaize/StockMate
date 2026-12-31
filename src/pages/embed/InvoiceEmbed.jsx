@@ -11,6 +11,7 @@ import { useParams } from 'react-router-dom';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { supabase } from '../../lib/supabase';
 import { withSaleDiscount } from '../../lib/invoiceBillDiscount';
+import { invoiceForEmbed } from '../../lib/invoiceForEmbed';
 
 const InvoiceEmbed = () => {
   const { invoiceId } = useParams();
@@ -75,12 +76,11 @@ const InvoiceEmbed = () => {
     let cancelled = false;
     (async () => {
       try {
-        const { data: invoice, error: iErr } = await supabase
-          // A deleted invoice must not still print. This route is a public URL
-          // the phone loads to render a document; without the filter a cancelled
-          // invoice stayed shareable and printable forever.
-          .from('invoices').select('*').is('deleted_at', null).eq('id', invoiceId).maybeSingle();
-        if (iErr) throw iErr;
+        // A deleted invoice must not still print. This route is a public URL
+        // the phone loads to render a document; without that rule a cancelled
+        // invoice stayed shareable and printable forever. An automatic invoice
+        // a GST invoice replaced shows the GST invoice.
+        const invoice = await invoiceForEmbed(supabase, invoiceId);
         if (!invoice) throw new Error('Invoice not found');
 
         const [bizRes, cliRes, saleRes] = await Promise.all([

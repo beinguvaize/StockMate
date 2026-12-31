@@ -13,6 +13,8 @@
  * Returns:
  *   invoiceCount    number   bills this calendar month (India), counter + invoices
  *   userCount       number   active logins
+ *   userCountKnown / billCountKnown  bool  false: the count beside it was not
+ *                            read (or not made: no bill limit), so its 0 is not a 0
  *   maxInvoices     number   monthly bill cap (-1 = unlimited)
  *   maxUsers        number   login cap (-1 = unlimited)
  *   billsWarning    bool     80% or more of the month's bills used
@@ -97,6 +99,8 @@ export const usePlanLimits = () => {
     maxUsers:        l.maxUsers,
     invoiceCount:    l.invoiceCount,
     userCount:       l.userCount,
+    userCountKnown:  typeof usage?.users_active === 'number',
+    billCountKnown:  typeof usage?.bills_used === 'number',
     billsWarning:    l.billsWarning,
     enforced:        l.enforced,
     overLimitAccepted: l.overLimitAccepted,

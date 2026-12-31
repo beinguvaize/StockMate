@@ -4,6 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { money } from '../../lib/clientView';
 import { duplicateWords } from '../../lib/duplicateClient';
+import { cn } from '../../lib/utils';
 import { ClientAvatar } from './parts';
 
 /**
@@ -34,6 +35,9 @@ export default function DuplicateClientDialog({ matches, action = 'open', cur = 
   const more = matches.length - shown.length;
   const pickLabel = (c) => (action === 'use' ? `Use ${c.name} on this bill` : `Open ${c.name}`);
 
+  // A label too long for the card on a phone is cut with "…"; a shorter one stays whole.
+  const cut = one && pickLabel(matches[0].client).length > 18 ? 'min-w-0' : '';
+
   return (
     <Dialog open={open} onClose={onClose} width={520} label={words.title}
       header={(
@@ -46,10 +50,10 @@ export default function DuplicateClientDialog({ matches, action = 'open', cur = 
         </div>
       )}
       footer={(
-        <div className="flex items-center gap-2.5">
+        <div className={cn('flex items-center gap-2.5', cut)}>
           <p className="flex-1 text-[12px] font-medium leading-[1.45] text-body">{words.fine}</p>
           <Button variant="secondary" onClick={onAddAnyway}>Add anyway</Button>
-          {one && <Button onClick={() => onPick(matches[0].client)}>{pickLabel(matches[0].client)}</Button>}
+          {one && <Button className={cut} onClick={() => onPick(matches[0].client)}><span className="truncate">{pickLabel(matches[0].client)}</span></Button>}
         </div>
       )}>
       <div className="rounded-[12px] border border-line bg-surface px-3.5" data-testid="duplicate-client-list">

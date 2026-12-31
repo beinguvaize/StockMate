@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -181,6 +182,15 @@ void main() {
       expect(find.text(SyncStrings.askOwner), findsOneWidget);
       expect(find.byType(SyncModeSheet), findsNothing);
     });
+  });
+
+  testUi('Credits: the whole Open Food Facts line shows, never cut off', (tester) async {
+    await pump(tester, const SettingsScreen(), base(owner));
+    final credit = find.text(
+        'Some product names come from Open Food Facts (openfoodfacts.org), under the Open Database Licence.');
+    expect(credit, findsOneWidget);
+    expect(find.text('Product names'), findsOneWidget);
+    expect(tester.renderObject<RenderParagraph>(find.descendant(of: credit, matching: find.byType(RichText))).didExceedMaxLines, isFalse);
   });
 
   group('Sync sheet (sync-02, sync-03)', () {

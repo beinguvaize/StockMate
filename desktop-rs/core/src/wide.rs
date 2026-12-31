@@ -82,6 +82,11 @@ impl Dec {
         &self.mant * pow10(e - self.dp)
     }
 
+    /// Whether this price of `per` pieces is under 10^digits for one.
+    pub fn under(&self, digits: u32, per: u32) -> bool {
+        self.mant < pow10(digits + self.dp) * per
+    }
+
     /// Rounded half away from zero to 4 decimals, in 10^-4 rupee (for `rate_e4` only).
     pub fn rounded_e4(&self) -> i64 {
         if self.dp <= 4 {

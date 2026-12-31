@@ -1,9 +1,8 @@
 -- The Razorpay plan map
 -- ============================================================================
 --
--- One row per (plan, mode). `create-subscription` reads it to turn a plan KEY
--- from the browser into a Razorpay plan id, which is the whole reason a client
--- cannot ask to be billed Rs 1 for PRO by editing the request body.
+-- One row per (plan, mode). The database reads it to turn the Razorpay plan id
+-- of a subscription event back into the shop's plan.
 --
 -- NOT A MIGRATION, and deliberately not one. The ids below belong to one
 -- Razorpay account; a migration carrying them would try to install this
@@ -89,7 +88,7 @@ BEGIN
   ) d;
 
   IF v_dupes > 0 THEN
-    RAISE EXCEPTION '% plan/mode pairs map to more than one Razorpay plan; create-subscription picks one at random', v_dupes;
+    RAISE EXCEPTION '% plan/mode pairs map to more than one Razorpay plan', v_dupes;
   END IF;
 END
 $dupes$;

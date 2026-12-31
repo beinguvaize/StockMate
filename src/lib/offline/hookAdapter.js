@@ -26,6 +26,7 @@ import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
 import { neverStored } from './tiers.js';
 import { readList, noteLocalEdit } from './listSeal.js';
+import { startListRead, noteReadBack } from './listOrder.js';
 import { ONLINE_READ_TIMEOUT_MS, offlineError, timeoutError } from '../needsInternet.js';
 
 /**
@@ -143,26 +144,33 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
   // Fire-and-forget revalidation. If offline or the query fails we keep
   // the cached snapshot — never blank the UI.
   (async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    // Reads overlap: an answer never undoes a later one, nor a row read back
+    // since it was asked (listOrder.js).
+    const turn = startListRead(table, opts);
     try {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       // The whole list, or proof that the copy already is it (listSeal.js).
       const res = await readList({ table, query: queryFn, opts, scope: readStore.scope });
       if (res?.error) throw res.error;
-      const rows = Array.isArray(res?.data) ? res.data : [];
-      if (res.store.length) {
-        try { await putRecords(table, res.store); } catch (_) {}
+      const { late, store } = turn.answered(Array.isArray(res?.data) ? res.data : [], res.store);
+      if (store.length) {
+        try { await putRecords(table, store); } catch (_) {}
       }
-      res.seal().catch((err) => console.warn(`[hookAdapter] ${table}: not sealed:`, err?.message || err));
+      if (!late) res.seal().catch((err) => console.warn(`[hookAdapter] ${table}: not sealed:`, err?.message || err));
       if (typeof onRefresh === 'function') {
         // Put back anything still waiting in the outbox, so a local sale is not
         // erased from the screen by a refresh that happened before it synced.
-        let merged = rows;
         const pending = await pendingIds();
         const sentMeanwhile = await newBefore;
-        if (pending.size || sentMeanwhile.size) {
+        const waiting = pending.size || sentMeanwhile.size;
+        // Read again: a bill saved since this read began is not in `cached`.
+        const copyNow = new Map((waiting ? await getRecords(table) : []).map((r) => [r?.id, r]));
+        // Taken last, with nothing awaited after it: it is what is newest now.
+        const rows = turn.toShow();
+        if (!rows) return;
+        let merged = rows;
+        if (waiting) {
           const onServer = new Set(rows.map((r) => r?.id));
-          // Read again: a bill saved since this read began is not in `cached`.
-          const copyNow = new Map((await getRecords(table)).map((r) => [r?.id, r]));
           const known = new Map([...cached.map((r) => [r?.id, r]), ...copyNow]);
           // Already sent: only if this device still has it. A bill voided since
           // was taken out of the copy.
@@ -176,6 +184,8 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
       // Network or RLS error → keep the cache. Don't surface — UI already
       // rendered the cached rows.
       console.warn(`[hookAdapter] ${table} revalidate failed:`, err?.message || err);
+    } finally {
+      turn.end();
     }
   })();
 
@@ -488,6 +498,7 @@ export async function upsertCachedRow(table, row) {
  */
 export async function upsertCachedRows(table, rows = []) {
   if (!localFirstEnabled() || !rows?.length) return;
+  noteReadBack(table, rows.filter((r) => r?.id).map((row) => ({ id: row.id, row })));
   try { await putRecords(table, rows.filter((r) => r?.id)); } catch (err) {
     console.warn(`[hookAdapter] cache merge for ${table} failed:`, err?.message || err);
   }
@@ -495,6 +506,7 @@ export async function upsertCachedRows(table, rows = []) {
 
 export async function removeCachedRows(table, ids = []) {
   if (!localFirstEnabled() || !ids?.length) return;
+  noteReadBack(table, ids.map((id) => ({ id, row: null })));
   try {
     for (const id of ids) await removeRecord(table, id);
   } catch (err) {

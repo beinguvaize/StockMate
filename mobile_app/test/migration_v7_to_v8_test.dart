@@ -60,7 +60,7 @@ void main() {
     final db = AppDatabase.connect(NativeDatabase(file));
     addTearDown(db.close);
     final v = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(v.data['user_version'], 8);
+    expect(v.data['user_version'], db.schemaVersion);
 
     final sale = await db.select(db.sales).getSingle();
     expect(sale.paidAmount, 200);

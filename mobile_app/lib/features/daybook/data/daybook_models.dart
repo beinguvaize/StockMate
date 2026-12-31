@@ -1,3 +1,5 @@
+import 'day_book_rules.dart';
+
 enum MethodKind { cash, bank, credit, other }
 
 MethodKind methodKindFromString(String? s) {
@@ -33,8 +35,9 @@ class DayBookRecord {
     id: m['id'] as String,
     tenantId: (m['tenant_id'] ?? '') as String,
     date: (m['date'] ?? '') as String,
-    openingBalance: (m['opening_balance'] as num?)?.toDouble() ?? 0,
-    closingBalance: (m['closing_balance'] as num?)?.toDouble() ?? 0,
+    // A figure saved before sums were in whole paise reads as its paise value.
+    openingBalance: addUp([(m['opening_balance'] as num?)?.toDouble() ?? 0]),
+    closingBalance: addUp([(m['closing_balance'] as num?)?.toDouble() ?? 0]),
     totalSales: (m['total_sales'] as num?)?.toDouble() ?? 0,
     totalExpenses: (m['total_expenses'] as num?)?.toDouble() ?? 0,
     physicalCash: (m['physical_cash'] as num?)?.toDouble(),
@@ -57,12 +60,14 @@ class DayBookEntry {
   final double amount;
   final DateTime createdAt;
   double runningBalance;
+  /// The line belongs to a voided bill: shown as "Voided". A label only.
+  final bool voided;
 
   DayBookEntry({
     required this.id, required this.type, required this.category,
     required this.title, this.note, required this.method,
     required this.methodLabel, required this.amount,
-    required this.createdAt, this.runningBalance = 0,
+    required this.createdAt, this.runningBalance = 0, this.voided = false,
   });
 }
 
@@ -79,6 +84,9 @@ class DayBookLedger {
   final double totalExpenses;
   final double cashPurchPaid;
   final double bankPurchPaid;
+  /// Money paid to suppliers, part of [totalPurchPaid].
+  final double cashSupPay;
+  final double bankSupPay;
   final double totalPurchPaid;
   final double cashOut;
 
@@ -114,6 +122,10 @@ class DayBookLedger {
   /// drawer), but the screen says how many so nobody mistakes them for books.
   final int unsyncedEntries;
 
+  /// True when this day's own day_book row could not be read: it may already
+  /// be open or closed, so neither is offered and no opening is shown.
+  final bool dayUnknown;
+
   DayBookLedger({
     required this.date,
     required this.openingBal,
@@ -121,6 +133,7 @@ class DayBookLedger {
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
     this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
+    this.cashSupPay = 0, this.bankSupPay = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
     this.cashRefunds = 0, this.bankRefunds = 0, this.refundsRead = true,
     this.cashReversed = 0, this.bankReversed = 0,
@@ -134,6 +147,7 @@ class DayBookLedger {
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,
+    this.dayUnknown = false,
   });
 
   int get txCount => entries.length;

@@ -69,9 +69,9 @@ export function reportText(stats, diffs, { appVersion = 'dev', switchOn = false,
   out.push(`Made ${now}. App version ${appVersion}. Counting since ${s.since || 'nothing counted yet'}.`);
   out.push(`Switch on in this browser: ${switchOn ? 'yes' : 'no'}.`);
   out.push('');
-  out.push(`${pad('Place', 12)}${padL('compared', 9)}${padL('same', 7)}${padL('different', 10)}${padL('skipped', 9)}${padL('core err', 9)}${padL('failed', 7)}`);
+  out.push(`${pad('Place', 12)}${padL('compared', 9)}${padL('same', 7)}${padL('skipped', 9)}${padL('different', 10)}${padL('core err', 9)}${padL('failed', 7)}`);
   for (const r of s.rows) {
-    out.push(`${pad(r.where, 12)}${padL(r.compared, 9)}${padL(r.same, 7)}${padL(r.different, 10)}${padL(r.skipped, 9)}${padL(r.coreError, 9)}${padL(r.failed, 7)}`);
+    out.push(`${pad(r.where, 12)}${padL(r.compared, 9)}${padL(r.same, 7)}${padL(r.skipped, 9)}${padL(r.different, 10)}${padL(r.coreError, 9)}${padL(r.failed, 7)}`);
   }
   out.push('');
   out.push(`Drive (stage 3a, POS screen): driven by core ${s.drive.driven}, fell back to web ${s.drive.fellBack}.`);

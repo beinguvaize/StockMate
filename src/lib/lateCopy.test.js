@@ -24,7 +24,7 @@ const invoice = (n) => row({ id: `INV-S${n}`, sale_id: `S${n}`, client_id: 'C1',
 const client = (balance, n) => row({ id: 'C1', name: 'One', outstanding_balance: String(balance), updated_at: at(n) });
 const upTo = (n, make) => Array.from({ length: n }, (_, i) => make(i + 1));
 
-let dom; let pg; let latency; let cache; let outbox; let hook; let eng; let createSalesStore;
+let dom; let pg; let held; let answered; let cache; let outbox; let hook; let eng; let createSalesStore;
 
 beforeAll(async () => {
   dom = installMiniDom();
@@ -35,7 +35,11 @@ beforeAll(async () => {
   vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co'); vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
   globalThis.fetch = async (input, init) => {
     const res = await pg.fetch(input, init);   // the answer is worked out now, and arrives later
-    if (latency && !String(input?.url || input).includes('/rpc/')) await wait(latency);
+    const url = String(input?.url || input);
+    if (!url.includes('/rpc/')) {
+      answered.add(new URL(url).pathname.split('/').pop());
+      if (held) await held;
+    }
     return res;
   };
   const mode = await import('./offline/mode.js');
@@ -48,7 +52,7 @@ beforeAll(async () => {
 afterAll(() => { dom.cleanup(); vi.unstubAllEnvs(); });
 
 beforeEach(async () => {
-  latency = 0; for (const k of Object.keys(slow)) delete slow[k];
+  held = null; answered = new Set(); for (const k of Object.keys(slow)) delete slow[k];
   await cache.clearAll();
   for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);   // eslint-disable-line no-await-in-loop
   pg = fakePostgrest({
@@ -70,10 +74,25 @@ const open = (opts = {}) => {
 };
 const ids = (rows) => rows.map((r) => r.id).sort();
 const FIVE = ['S1', 'S2', 'S3', 'S4', 'S5'];
-const saveOffline = async (id) => {
+// As the page saves: queued, kept on the device, then put on screen (useSales).
+const saveOffline = async (id, store) => {
+  const saved = row({ id, totalAmount: 250, items: [], created_at: at(80) });
   await hook.queueFirst([{ table: 'process_sale', type: 'rpc', payload: { p_id: id, p_tenant_id: T } }], 'sale');
-  await hook.upsertCachedRow('sales', row({ id, totalAmount: 250, items: [], created_at: at(80) }));
+  await hook.upsertCachedRow('sales', saved);
+  store?.patchLocal('sales', [saved]);
 };
+/** Keeps the server's answers back until the returned function is called. */
+const holdAnswers = () => {
+  let release;
+  held = new Promise((r) => { release = r; });
+  return () => { held = null; release(); };
+};
+/** The server has worked out its answer for the bills (it has not arrived). */
+const billsAsked = () => vi.waitFor(() => expect(answered.has('sales')).toBe(true), { timeout: 5000 });
+/** The server's list is on screen: S4 and S5 are only there. */
+const listArrived = (store) => vi.waitFor(() => expect(ids(store.state.sales)).toEqual(expect.arrayContaining(['S4', 'S5'])), { timeout: 5000 });
+// What the list does once it is on screen has no signal of its own.
+const settle = () => wait(100);
 
 describe("the device's copy arrives after the server's rows", () => {
   it.each(['sales', 'clients', 'invoices', 'sales_returns'])('a slow copy of %s puts nothing old back on screen', async (table) => {
@@ -95,11 +114,12 @@ describe("the device's copy arrives after the server's rows", () => {
   });
 
   it('a copy that is on time is shown first, as before', async () => {
-    latency = 100;
+    const release = holdAnswers();
     const store = open();
     await store.loadAll();
     expect(ids(store.state.sales)).toEqual(['S1', 'S2', 'S3']);
-    await wait(300);
+    release();
+    await listArrived(store);
     expect(ids(store.state.sales)).toEqual(FIVE);
   });
 });
@@ -114,20 +134,27 @@ describe("this device's own bills stay on screen, once", () => {
     expect(ids(store.state.sales)).toEqual(['Q1', ...FIVE]);
   });
 
-  it('saved while the server was answering', async () => {
-    latency = 80;
+  // Without the store: only the fresh read of the device's copy can put the bill
+  // on screen. With it, as the page saves: it must not show twice.
+  it.each([['from the copy alone', false], ['already on screen', true]])('saved while the server was answering, %s', async (_, onScreen) => {
+    const release = holdAnswers();
     const store = open();
-    await store.loadAll(); await saveOffline('Q2'); await wait(300);
+    await store.loadAll(); await billsAsked();
+    await saveOffline('Q2', onScreen ? store : undefined);
+    release();
+    await listArrived(store); await settle();
     expect(shows(store, 'Q2')).toBe(1);
     expect((await outbox.allOps())).toHaveLength(1);
   });
 
   it('sent while the server was answering', async () => {
-    await saveOffline('Q3'); latency = 80;
+    await saveOffline('Q3');
+    const release = holdAnswers();
     const store = open();
-    await store.loadAll();
+    await store.loadAll(); await billsAsked();
     expect(await eng.pushOutbox()).toEqual({ sent: 1, skipped: 0 });
-    await wait(300);
+    release();
+    await listArrived(store); await settle();
     expect(shows(store, 'Q3')).toBe(1);
     expect(pg.requests.filter((r) => r.table === 'rpc/process_sale')).toHaveLength(1);
     await store.loadAll(); await wait(300);
@@ -135,25 +162,36 @@ describe("this device's own bills stay on screen, once", () => {
   });
 
   it('sent, then voided, while the Dashboard list was being read: it stays gone', async () => {
-    await saveOffline('Q4'); latency = 80;
+    await saveOffline('Q4');
+    const release = holdAnswers();
     const store = open({ lean: true });
-    await store.loadAll();
+    await store.loadAll(); await billsAsked();
     await eng.pushOutbox();
     Object.assign(pg.db.sales.find((s) => s.id === 'Q4'), { deleted_at: at(95), updated_at: at(95) });
     await hook.removeCachedRows('sales', ['Q4']);   // what a void does to this device's copy
-    await wait(300);
+    release();
+    await listArrived(store); await settle();
     expect(ids(store.state.sales)).toEqual(FIVE);
   });
 });
 
 describe.each(['expenses', 'estimates'])('%s changed here while the list is being read', (table) => {
-  const read = () => new Promise((resolve) => {
-    hook.readCacheThenRevalidate(table, async () => {
-      const data = pg.db[table].filter((r) => !r.deleted_at).map((r) => ({ ...r }));
-      await wait(80);
-      return { data, error: null };
-    }, (rows) => resolve(ids(rows)));
-  });
+  // The server's answer is worked out when asked and held until release().
+  const read = async () => {
+    let release; let asked;
+    const answer = new Promise((r) => { release = r; });
+    const started = new Promise((r) => { asked = r; });
+    const shown = new Promise((resolve) => {
+      hook.readCacheThenRevalidate(table, async () => {
+        const data = pg.db[table].filter((r) => !r.deleted_at).map((r) => ({ ...r }));
+        asked();
+        await answer;
+        return { data, error: null };
+      }, (rows) => resolve(ids(rows)));
+    });
+    await started;
+    return { shown, release };
+  };
   beforeEach(async () => {
     pg.db[table] = [row({ id: 'E1', updated_at: at(1) }), row({ id: 'E2', updated_at: at(2) })];
     await cache.putRecords(table, pg.db[table]);
@@ -162,8 +200,9 @@ describe.each(['expenses', 'estimates'])('%s changed here while the list is bein
   it('a deleted one stays gone when its delete is sent meanwhile', async () => {
     await hook.queueFirst({ table, type: 'delete', payload: { id: 'E1' } }, 'delete');
     pg.db[table][0].deleted_at = at(3);              // the server has just taken the delete
-    const shown = read(); await wait(20);
+    const { shown, release } = await read();
     for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);   // eslint-disable-line no-await-in-loop
+    release();
     expect(await shown).toEqual(['E2']);
   });
 
@@ -171,24 +210,27 @@ describe.each(['expenses', 'estimates'])('%s changed here while the list is bein
     await cache.putRecords(table, [row({ id: 'N1' })]);
     await hook.queueFirst({ table, type: 'insert', payload: row({ id: 'N1' }) }, 'add');
     await hook.queueFirst({ table, type: 'delete', payload: { id: 'N1' } }, 'delete');
-    const shown = read(); await wait(20);
+    const { shown, release } = await read();
     for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);   // eslint-disable-line no-await-in-loop
+    release();
     expect(await shown).toEqual(['E1', 'E2']);
   });
 
   it('a changed one that is gone from the server is not put back', async () => {
     await hook.queueFirst({ table, type: 'update', payload: { id: 'E1', note: 'x' } }, 'edit');
     pg.db[table][0].deleted_at = at(3);
-    const shown = read(); await wait(20);
+    const { shown, release } = await read();
     for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);   // eslint-disable-line no-await-in-loop
+    release();
     expect(await shown).toEqual(['E2']);
   });
 
   it('a new one sent meanwhile stays on screen', async () => {
     await cache.putRecords(table, [row({ id: 'N2' })]);
     await hook.queueFirst({ table, type: 'insert', payload: row({ id: 'N2' }) }, 'add');
-    const shown = read(); await wait(20);
+    const { shown, release } = await read();
     for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);   // eslint-disable-line no-await-in-loop
+    release();
     expect(await shown).toEqual(['E1', 'E2', 'N2']);
   });
 });

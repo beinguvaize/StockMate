@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { supabase } from '../../lib/supabase';
@@ -7,6 +7,33 @@ import { todayISOInAppTZ } from '../../lib/utils';
 import ReportFrame from './ReportFrame';
 import { ReportTitle, ErrorBlock, Banner, Figures, FigureTile, ReportBox, LoadingRows } from './frame';
 import { withStatus } from '../../lib/serverReach';
+import { useReadTogether } from './reportRefresh';
+
+const sheetOf = (data) => {
+  const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
+  let netIncome = 0;
+  data.forEach(acc => {
+    const code = acc.code; const bal = Number(acc.balance) || 0;
+    if (code === '1000') t.cash = bal;
+    if (code === '1100') t.accountsReceivable = bal;
+    if (code === '1200') t.inventory = bal;
+    if (code === '1250') t.inputGst = bal;
+    if (code === '1500') t.fixedAssets = bal;
+    if (code === '2000') t.accountsPayable = bal;
+    if (code === '2100') t.accruedPayroll = bal;
+    if (code === '2200') t.taxPayable = bal;
+    if (code === '3000') t.ownerEquity = bal;
+    if (code === '3100') t.retainedEarnings = bal;
+    if (acc.type === 'ASSET') t.totalAssets += bal;
+    if (acc.type === 'LIABILITY') t.totalLiabilities += bal;
+    if (acc.type === 'EQUITY') t.totalEquity += bal;
+    if (acc.type === 'REVENUE') netIncome += bal;
+    if (acc.type === 'EXPENSE') netIncome -= bal;
+  });
+  t.retainedEarnings += netIncome;
+  t.totalEquity += netIncome;
+  return t;
+};
 
 /**
  * Balance Sheet — classical vertical statement (Assets = Liabilities + Equity),
@@ -26,36 +53,27 @@ const BalanceSheetReport = () => {
   const [failure, setFailure] = useState(null);
   const [attempt, setAttempt] = useState(0);
 
+  const ask = async () => withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const { data, error } = await ask();
+    if (error || !data) throw error || new Error('Could not load the ledger balances');
+    return () => { turn.current += 1; setGl(sheetOf(data)); setFailure(null); setLoading(false); };
+  }, !!failure);
+
   useEffect(() => {
     const fetchGL = async () => {
       if (!currentTenantId) return;
+      const mine = ++turn.current;
       setLoading(true);
       setFailure(null);
-      const { data, error } = withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
+      alone();
+      const { data, error } = await ask();
+      if (mine !== turn.current) return;
       if (!error && data) {
-        const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
-        let netIncome = 0;
-        data.forEach(acc => {
-          const code = acc.code; const bal = Number(acc.balance) || 0;
-          if (code === '1000') t.cash = bal;
-          if (code === '1100') t.accountsReceivable = bal;
-          if (code === '1200') t.inventory = bal;
-          if (code === '1250') t.inputGst = bal;
-          if (code === '1500') t.fixedAssets = bal;
-          if (code === '2000') t.accountsPayable = bal;
-          if (code === '2100') t.accruedPayroll = bal;
-          if (code === '2200') t.taxPayable = bal;
-          if (code === '3000') t.ownerEquity = bal;
-          if (code === '3100') t.retainedEarnings = bal;
-          if (acc.type === 'ASSET') t.totalAssets += bal;
-          if (acc.type === 'LIABILITY') t.totalLiabilities += bal;
-          if (acc.type === 'EQUITY') t.totalEquity += bal;
-          if (acc.type === 'REVENUE') netIncome += bal;
-          if (acc.type === 'EXPENSE') netIncome -= bal;
-        });
-        t.retainedEarnings += netIncome;
-        t.totalEquity += netIncome;
-        setGl(t);
+        setGl(sheetOf(data));
       } else if (error) {
         console.error('[balance-sheet] get_gl_balances failed', error);
         setFailure(error.message || 'Could not load the ledger balances');

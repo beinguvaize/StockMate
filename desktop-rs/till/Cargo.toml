@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "bookledger-till"
 path = "src/main.rs"
 
+# The exe for shops has no console window:
+#   cargo rustc --release --locked -p bookledger-till --bin bookledger-till -- --cfg no_console
+# Every other build has one, also a plain `cargo build --release` (the test builds).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(no_console)"] }
+
 [dependencies]
 # Screen-free logic (money, bill maths, clock, receipt model), shared with the browser.
 bookledger-core = { path = "../core" }
@@ -28,9 +34,11 @@ bookledger-sync = { path = "../sync" }
 # unstable-winit-030: raw key filter so Alt+1..4 route by physical key.
 slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012", "unstable-winit-030"] }
 png = "0.17"
+# What the till says about its own faults; the till writes it down (`till/src/logfile.rs`).
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 bookledger-core = { path = "../core", features = ["test-support"] }
