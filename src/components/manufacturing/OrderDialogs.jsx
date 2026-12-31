@@ -5,7 +5,7 @@ import { Input } from '../ui/input';
 import { Label } from '../suppliers/parts';
 import MfgDialog, { Note } from './MfgDialog';
 import { FailNote } from './NewBomDialog';
-import { draftEstimate, lossOf, qtyText, isQty } from '../../lib/manufacturingView';
+import { completeRefusal, draftEstimate, lossOf, qtyText, isQty } from '../../lib/manufacturingView';
 import { classifyWrite } from '../../lib/serverReach';
 
 /**
@@ -74,17 +74,20 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
 
   // ── Rejected: the server's reason, in full (mockup 09) ───────────────
   if (fail && !fail.maySaved) {
+    const refusal = completeRefusal(fail.detail);
     return (
       <MfgDialog open={open} onClose={onClose} width={500} icon={AlertCircle} tone="bad"
-        title="Build not completed" subtitle={`${card.name} · ${qtyText(planned)} planned`}
+        title={refusal.title} subtitle={`${card.name} · ${qtyText(planned)} planned`}
         footer={(
           <>
-            <Button variant="secondary" onClick={onClose}>Close</Button>
-            <Button onClick={() => { onClose(); onEditQty?.(); }}>Edit quantity</Button>
+            <Button variant="secondary" onClick={onClose} disabled={rereading}>Close</Button>
+            {refusal.already
+              ? <Button onClick={reread} disabled={rereading}>{rereading ? 'Checking…' : 'Show it'}</Button>
+              : <Button onClick={() => { onClose(); onEditQty?.(); }}>Edit quantity</Button>}
           </>
         )}>
         <Note tone="r" icon={AlertCircle} title={fail.detail}>
-          Nothing was taken out of stock and the build is still a draft.
+          {refusal.text}
         </Note>
       </MfgDialog>
     );
@@ -139,7 +142,7 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
         )}
       </div>
       <p className="mt-3 text-[12px] text-mute">
-        The final unit cost comes from the batches the materials are taken from, and shows on the order once done.
+        The final unit cost comes from the batches the materials are taken from (their cost price for stock no batch covers), and shows on the order once done.
         {isQty(actual) ? ` ${qtyText(actual)} ${card.name} are added to stock.` : ''}
       </p>
     </MfgDialog>

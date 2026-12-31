@@ -113,14 +113,48 @@ export function bomCards({ boms = [], bomComponents = [], products = [] }) {
   });
 }
 
+// Where the server puts the stock of a shop with no warehouse, if it has that place.
+const SHARED_PLACE = '00000000-0000-0000-0000-000000000001';
+
+/**
+ * What a build can use of each product, as complete_production_order counts
+ * it: the stock in the main store (the oldest warehouse that is not deleted,
+ * and the shared place unless that is one of the shop's own). The rest is
+ * `elsewhere`: a build never takes from a second warehouse or a van. A shop
+ * whose only warehouse is deleted still builds from that one; the page does
+ * not load deleted places, so it is the place that is not in `locations`.
+ * Null while no stock rows are loaded.
+ */
+export function mainStoreStock(balances = [], locations = []) {
+  if (!balances?.length) return null;
+  const time = (l) => (l.created_at ? Date.parse(l.created_at) : Infinity);
+  const live = (locations || []).filter((l) => !l.deleted_at);
+  const main = live.filter((l) => l.type === 'WAREHOUSE')
+    .reduce((a, l) => (!a || time(l) < time(a) ? l : a), null);
+  const sharedIsOwn = (locations || []).some((l) => l.id === SHARED_PLACE);
+  const by = new Map();
+  for (const b of balances) {
+    const at = by.get(b.product_id) || { here: 0, elsewhere: 0 };
+    const here = (main ? b.location_id === main.id : !live.some((l) => l.id === b.location_id)) || (b.location_id === SHARED_PLACE && !sharedIsOwn);
+    at[here ? 'here' : 'elsewhere'] += n(b.quantity);
+    by.set(b.product_id, at);
+  }
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  return {
+    name: main?.name || 'the main store',
+    of: (id) => { const at = by.get(id); return { here: r6(at?.here || 0), elsewhere: r6(at?.elsewhere || 0) }; },
+  };
+}
+
 /**
  * The materials a build of `qty` uses, scaled from the bill of materials by
  * qty / output_qty. A component given in the material's second unit is turned
  * into base units with its conversion factor. Unchanged from the build dialog
  * before the redesign: these quantities are what the draft saves as
  * qty_consumed, and the cost is the cost-price estimate.
+ * `store` is mainStoreStock(): what a build can take, not the total stock.
  */
-export function buildMaterials({ bom, qty, bomComponents = [], products = [] }) {
+export function buildMaterials({ bom, qty, bomComponents = [], products = [], store = null }) {
   if (!bom) return [];
   const factor = Number(qty) > 0 ? Number(qty) / Number(bom.output_qty || 1) : 0;
   return (bomComponents || [])
@@ -131,13 +165,15 @@ export function buildMaterials({ bom, qty, bomComponents = [], products = [] }) 
         ? Number(raw.conversion_factor) : 1;
       const quantity = +(c.quantity * cf * factor).toFixed(3); // base units needed
       const unitCost = Number(raw?.costPrice) || 0;
-      const available = Number(raw?.stock) || 0;
+      const at = store?.of(c.raw_product_id);
+      const available = at ? at.here : Number(raw?.stock) || 0;
       return {
         productId: c.raw_product_id,
         quantity,
         unit: raw?.unit || '',
         cost: +(unitCost * quantity).toFixed(2),
         available,
+        elsewhere: at?.elsewhere || 0,
         short: available < quantity,
       };
     });
@@ -159,19 +195,21 @@ export function shortages(materials = [], products = []) {
     name: productName(products, m.productId),
     need: Math.round((m.quantity - m.available) * 1000) / 1000,
     unit: m.unit,
+    elsewhere: m.elsewhere || 0,
   }));
 }
 
 const joinAnd = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
 /** The red notice under a build that is short (mockup 05), or null. */
-export function shortNotice(short = []) {
+export function shortNotice(short = [], place = 'the main store') {
   if (!short.length) return null;
+  const more = (s) => `${s.name} (need ${qtyText(s.need)}${unitSuffix(s.unit)} more)`;
+  const move = short.some((s) => s.elsewhere > 0)
+    ? ` A build takes from ${place} only: move what is in your other places there first (Inventory, Transfer stock).` : '';
   return {
     title: `Not enough stock for ${short.length} material${short.length === 1 ? '' : 's'}.`,
-    text: `You can still save the draft, but Complete will fail until you restock ${joinAnd(
-      short.map((s) => `${s.name} (need ${qtyText(s.need)}${unitSuffix(s.unit)} more)`),
-    )}.`,
+    text: `You can still save the draft, but Complete will fail until you restock ${joinAnd(short.map(more))}.${move}`,
   };
 }
 
@@ -204,6 +242,17 @@ export const isQty = (v) => Number(v) > 0;
 /** Save is allowed once a product, an output and one material are set. */
 export const canSaveBom = ({ finishedId, outputQty, rows = [] }) =>
   !!finishedId && Number(outputQty) > 0 && rows.some((r) => r.productId && Number(r.quantity) > 0);
+
+/**
+ * What the box says when the server refuses to complete a build. "Already
+ * completed" (a second press, another device) is not "still a draft".
+ */
+export function completeRefusal(detail) {
+  const already = /already completed/i.test(String(detail || ''));
+  return already
+    ? { already, title: 'Build already completed', text: 'It was completed before, here or on another device. Nothing more was taken out of stock.' }
+    : { already, title: 'Build not completed', text: 'Nothing was taken out of stock and the build is still a draft.' };
+}
 
 /** The toast after a build completes (same words as before). */
 export function completedText({ unitCost, planned, actual, money = (v) => String(v) }) {
