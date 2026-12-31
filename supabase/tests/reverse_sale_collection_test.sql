@@ -2,7 +2,7 @@
 -- Reverse a wrong later collection (20270230)
 -- ==============================================================
 -- One DO block ending in RAISE EXCEPTION: always rolls back. DEV only.
--- Needs 20270225, 20270227, 20270228, 20270229, 20270230.
+-- Needs 20270225, 20270227, 20270228, 20270229, 20270230, 20270233 (case k).
 --   h  reason required; cashier refused
 --   a  partial reversal: OUT row, paid, status, GL, P&L, nightly audit, audit_log
 --   b  resend by op id
@@ -211,12 +211,13 @@ BEGIN
   PERFORM pg_temp.eqt('k0', (SELECT format('%s %s | %s', "paidAmount"::numeric(12,2), receipt_paid::numeric(12,2), pg_temp.rows(k || 'K'))
       FROM public.sales WHERE id = k || 'K'), '600.00 500.00 | 2026-12-11 CASH 100.00 Collection on sale');
   PERFORM pg_temp.eqt('k1 sentence', pg_temp.try_sql(format(
-      'SELECT public.edit_sale(p_id => %L, p_items => %L::jsonb, p_total_amount => 300, p_payment_method => %L, p_payment_status => %L, p_paid_amount => 300, p_date => %L, p_shop_id => %L, p_user_id => %L, p_tenant_id => %L)',
+      'SELECT public.edit_sale(p_id => %L, p_items => %L::jsonb, p_total_amount => 50, p_payment_method => %L, p_payment_status => %L, p_paid_amount => 50, p_date => %L, p_shop_id => %L, p_user_id => %L, p_tenant_id => %L)',
       k || 'K', '[]', 'CASH', 'PAID', '2026-12-10', k || 'CL2', u, t)),
-    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: ' || chr(8377) || '600.00 was collected on this bill later, more than the new total '
-    || chr(8377) || '300.00. Reverse ' || chr(8377) || '100.00 of that collection first (Reverse collection on this bill) and take '
-    || chr(8377) || '200.00 of client receipt money off this bill (change the receipt), then edit.');
-  ok := ok || 'k: receipt 500 + collection 100, edit to 300: asks to reverse 100 (not 300) and names the 200 receipt money'::text;
+    -- 20270233: the floor is the collection only; receipt money re-spreads
+    -- (receipt_money_respreads_test.sql), so the sentence names only the collection.
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: ' || chr(8377) || '100.00 was collected on this bill later, more than the new total '
+    || chr(8377) || '50.00. Reverse ' || chr(8377) || '50.00 of that collection first (Reverse collection on this bill), then edit.');
+  ok := ok || 'k: receipt 500 + collection 100, edit to 50: asks to reverse 50 of the collection only (20270233)'::text;
 
   -- l: same op id on another bill; m: NaN / Infinity; n: deleted account
   PERFORM pg_temp.eqt('l1 op reused', pg_temp.rev(k || 'K', NULL, 10, 'x', 'op1'),
