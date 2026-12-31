@@ -23,13 +23,13 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
   return (
     <Dialog open={open} onClose={onCancel} title="Close Day" subtitle={dayLabel(date)} width={440}
       footer={(
-        <>
+        <div className="flex flex-wrap gap-2 [&>*]:flex-1">
           <Button variant="secondary" onClick={onCancel}>Cancel</Button>
           <Button variant="dark" className="flex-[2]!" disabled={isClosing}
             onClick={() => onConfirm(isNaN(pcNum) ? null : pcNum, note)}>
             {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Confirm &amp; Lock Day
           </Button>
-        </>
+        </div>
       )}>
       <div className="flex items-center justify-between rounded-xl bg-tile px-4 py-3.5">
         <Eyebrow>Expected Cash</Eyebrow>
@@ -41,7 +41,7 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
         <AmountField cy={cy} step="0.01" placeholder="Count cash in drawer" autoFocus
           value={pc} onChange={(e) => setPc(e.target.value)} />
       </label>
-      <UncountedCash cash={notCounted} cy={cy} className="mt-2" />
+      <UncountedCash cash={notCounted} cy={cy} counting className="mt-2" />
 
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />
       {look && !look.exact && (

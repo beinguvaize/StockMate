@@ -218,7 +218,7 @@ const DayBook = () => {
   const ask = (q) => { asking.current = q && {}; setNotSent(q); };
   const lookForBills = async () => {
     try {
-      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [] });
+      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [], payments: clientPayments || [], receipts: saleReceipts || [] });
     } catch (err) {
       console.error('[daybook] the bills waiting in this browser could not be read:', err);
       return null;
@@ -240,7 +240,7 @@ const DayBook = () => {
       if (!found || sameCash(found.cash, held.cash)) { closeHeldDay(held); return; }
       // A bill went meanwhile: the cash that was not to be counted is another.
       openClose(held, found.cash);
-      addNotification?.('A waiting bill has changed or gone, so the day was not closed. Check the cash count.', 'warning');
+      addNotification?.('Something that waited has changed or gone, so the day was not closed. Check the cash count.', 'warning');
       refetch?.();
     } else ask({ day: dayOnScreen, found, held });
   };

@@ -274,15 +274,128 @@ describe('a change to a bill the server already has', () => {
   });
   it.each([
     ['the received amount is left as it was', { p_paid_amount: null }],
-    ['to UPI', { p_payment_method: 'UPI' }],
-    ['less cash than before', { p_paid_amount: 100 }],
   ])('%s: named, no line about cash', async (_, more) => {
     await change('B1', more); await press(CLOSE);
     expect(text()).toContain('1 change to a bill is waiting');
     expect(text()).not.toContain('Do not count');
   });
+  const SEND = 'Press Send now before you count the cash.';
+  it.each([
+    ['less cash than before', { p_paid_amount: 100 }],
+    ['to UPI', { p_payment_method: 'UPI' }],
+    ['to another day', { p_date: '2020-01-01' }],
+  ])('%s: no amount, press Send now first', async (_, more) => {
+    await change('B1', more); await bill('B2'); await press(CLOSE);
+    expect(text()).toContain(SEND);
+    expect(text()).not.toContain('Do not count');
+    await press(/Close anyway/);
+    expect(text()).toContain('Cancel and press Send now before you count the cash.');
+  });
+  it('a bill of another day moved to this one: press Send now first', async () => {
+    await change('B9'); await press(CLOSE);
+    expect(text()).toContain(SEND);
+  });
+  it('the same with a UPI bill: nothing about cash', async () => {
+    await change('B9', { p_payment_method: 'UPI' }); await press(CLOSE);
+    expect(text()).toContain('1 change to a bill is waiting');
+    expect(text()).not.toContain('count');
+  });
+  it('less cash, refused by the server: Send now would not help, so it is not said', async () => {
+    await change('B1', { p_paid_amount: 100 }); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain('1 change to a bill was refused');
+    expect(text()).not.toContain('before you count');
+  });
   it('of a bill of another day: not asked', async () => {
     await change('B9', { p_date: '2020-01-01' }); await press(CLOSE);
     expect(button(LOCK)).toBeTruthy();
+  });
+});
+
+describe('money collected that is still here', () => {
+  const NEXT = "Add it to the next day's opening.";
+  const collect = (id, more) => outbox.enqueue({ table: 'settle_client_payment', type: 'rpc', payload: { p_id: id, p_tenant_id: 't1', p_client_id: 'c1', p_amount: 200, p_method: 'CASH', p_date: today, p_bills: ['OLD'], ...more } });
+  const walkIn = (bill_, more) => outbox.enqueue({ table: 'settle_sale_payment', type: 'rpc', payload: { p_sale_id: bill_, p_op_id: `op-${bill_}`, p_tenant_id: 't1', p_amount: 200, p_method: 'CASH', p_date: today, ...more } });
+  const fail = async (table) => { for (const op of await outbox.allOps()) if (op.table === table) await outbox.bumpAttempts(op.opId, { status: 'FAILED' }); };
+
+  it('a cash collection: named with its amount, its cash not to be counted, here and where it is counted', async () => {
+    await collect('P1'); await press(CLOSE);
+    for (const w of ['1 collection has not reached the server', '1 collection waiting₹200.00', 'this collection is left out.', 'What is waiting goes by itself', `Do not count the ₹200.00 cash of the collection left out. ${NEXT}`]) expect(text()).toContain(w);
+    expect(text()).not.toContain('taken)');
+    await press(/Close anyway/);
+    expect(text()).toContain('Do not count the ₹200.00 cash');
+  });
+  it('with bills: one title, one amount', async () => {
+    await bill('B1'); await bill('B2'); await collect('P1'); await press(CLOSE);
+    for (const w of ['2 bills and 1 collection have not reached the server', 'these bills and this collection are left out.', `Do not count the ₹800.00 cash of what is left out. ${NEXT}`]) expect(text()).toContain(w);
+  });
+  it('all three kinds: the title stays short', async () => {
+    await arrive('B1'); await reload(); await change('B1'); await bill('B2'); await collect('P1'); await press(CLOSE);
+    expect(text()).toContain('1 bill, 1 change and 1 collection have not reached the server');
+  });
+  it.each(['UPI', 'BANK', 'CHEQUE'])('%s: named, no line about cash', async (p_method) => {
+    await collect('P1', { p_method }); await press(CLOSE);
+    expect(text()).toContain('1 collection waiting₹200.00');
+    expect(text()).not.toContain('count');
+  });
+  it('refused: nothing about the next day', async () => {
+    await collect('P1'); await fail('settle_client_payment'); await press(CLOSE);
+    for (const w of ['1 collection refused₹200.00', 'Do not count the ₹200.00 cash of the collection left out.', 'To see why a collection was refused']) expect(text()).toContain(w);
+    expect(text()).not.toContain('opening.');
+  });
+  it('on a bill the server refused: the server will refuse it too', async () => {
+    await bill('B1'); await refuse('B1'); await collect('P1', { p_bills: ['B1'] }); await press(CLOSE);
+    expect(text()).toContain('1 collection refused');
+    expect(text()).not.toContain('opening.');
+  });
+  it.each([
+    ['another day', () => collect('P1', { p_date: '2020-01-01' })],
+    ['another shop', () => collect('P1', { p_tenant_id: 't2' })],
+    ['taken back before it was sent', async () => { await collect('P1'); await outbox.enqueue({ table: 'delete_client_payment', type: 'rpc', payload: { p_tenant_id: 't1', p_payment_id: 'P1' } }); }],
+    ['its answer was lost and the server has it', async () => { pg.db.client_payments.push({ id: 'P1', tenant_id: 't1', client_id: 'c1', amount: 200, payment_method: 'CASH', date: today, created_at: `${today}T06:00:00Z`, deleted_at: null }); await reload(); await collect('P1'); }],
+  ])('%s: not asked', async (_, put) => {
+    await put(); await press(CLOSE);
+    expect(button(LOCK)).toBeTruthy();
+  });
+  it('Send now: the close has it', async () => {
+    await collect('P1');
+    S.syncNow.mockImplementation(async () => {
+      for (const op of await outbox.allOps()) await outbox.removeOp(op.opId);
+      pg.db.client_payments.push({ id: 'P1', tenant_id: 't1', client_id: 'c1', amount: 200, payment_method: 'CASH', date: today, created_at: `${today}T06:00:00Z`, deleted_at: null }); return 'now';
+    });
+    await press(CLOSE); await press(/Send now/); await press(LOCK);
+    expect(saved()[0].p_closing).toBe(1200);
+  });
+  it('one more is made while the cash is being counted: asked first', async () => {
+    await press(CLOSE); await type('Count cash in drawer', '1200'); await collect('P1'); await press(LOCK);
+    expect(saved()).toHaveLength(0);
+    expect(text()).toContain('1 collection has not reached the server');
+  });
+
+  describe('on a bill of no client', () => {
+    it('a cash bill of the day: its cash is not to be counted', async () => {
+      await arrive('B1'); await reload(); await walkIn('B1'); await press(CLOSE);
+      expect(text()).toContain('Do not count the ₹200.00 cash of the collection left out.');
+    });
+    it('an older bill, known from the copy in this browser', async () => {
+      const { putRecords } = await import('../lib/offline/cache');
+      await putRecords('sales', [{ id: 'OLD', tenant_id: 't1', paymentMethod: 'UPI', date: '2020-01-01' }]);
+      await walkIn('OLD'); await press(CLOSE);
+      expect(text()).toContain('Do not count the ₹200.00 cash of the collection left out.');
+    });
+    it('a credit bill: the server posts no cash for it, so it is counted', async () => {
+      await bill('B1', { p_payment_method: 'CREDIT', p_paid_amount: 0 }); await walkIn('B1'); await press(CLOSE);
+      expect(text()).toContain('1 collection waiting');
+      expect(text()).not.toContain('Do not count');
+    });
+    it('its bill is not known here: press Send now first', async () => {
+      await walkIn('OLD'); await press(CLOSE);
+      expect(text()).toContain('Press Send now before you count the cash.');
+    });
+    it('a receipt of the same amount is already on the bill, so it may be there: press Send now first', async () => {
+      await arrive('B1');
+      pg.db.account_transactions.push({ ...pg.db.account_transactions[0], id: 'tx-2', amount: 200, note: 'Collection on sale' });
+      await reload(); await walkIn('B1'); await press(CLOSE);
+      expect(text()).toContain('Press Send now before you count the cash.');
+    });
   });
 });
