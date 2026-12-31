@@ -400,6 +400,21 @@ void main() {
       });
     }
 
+    for (final irn in ['NONE', 'FAILED', 'NOT_APPLICABLE']) {
+      testUi('IRN $irn: asked for on a live invoice, not on a cancelled one', (tester) async {
+        final ask = irn == 'FAILED' ? 'Retry' : 'Generate';
+        for (final (s, there) in [('ISSUED', findsWidgets), ('CANCELLED', findsNothing)]) {
+          await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: Invoice.fromJson({
+                'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': 0, 'payment_status': 'UNPAID',
+                'status': s, 'irn_status': irn, 'invoice_date': '2026-12-20',
+                'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+              })), base(owner));
+          expect(find.text('E-invoice IRN'), findsOneWidget);
+          expect(find.textContaining(ask), there, reason: s);
+        }
+      });
+    }
+
     testUi('a bill that is not waiting looks exactly as before', (tester) async {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
       expect(find.text(SyncStrings.notSentYet), findsNothing);

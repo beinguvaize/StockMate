@@ -129,7 +129,8 @@ const InvoiceDetail = ({ sales }) => {
   // no number, so nothing that prints, sends or changes it runs until the
   // sync: payment, print, share, reminder, e-Way, IRN, delivery, credit note.
   const waiting = isWaitingInvoice(inv);
-  const unpaid = status !== 'PAID' && status !== 'CANCELLED';
+  const cancelled = status === 'CANCELLED';
+  const unpaid = status !== 'PAID' && !cancelled;
   const out = invoiceOutstanding(inv);
   const total = Number(inv.grand_total) || 0;
   const items = Array.isArray(inv.items) ? inv.items : [];
@@ -139,7 +140,7 @@ const InvoiceDetail = ({ sales }) => {
   const returns = salesReturns.filter((r) => (inv.sale_id && r.sale_id === inv.sale_id) || r.invoice_id === inv.id);
   const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency })
     .filter((e) => E_INVOICING_LIVE || e.kind !== 'irn');
-  const dueLine = inv.due_date ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
+  const dueLine = inv.due_date && !cancelled ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
   const creator = inv.created_by ? (staff.find((u) => u.id === inv.created_by)?.name || null) : null;
 
   // The client's total across all their bills, when it differs from this one.
@@ -183,7 +184,7 @@ const InvoiceDetail = ({ sales }) => {
         </div>
         <div className="ml-auto mt-1 flex flex-wrap items-center gap-2">
           {unpaid && !waiting && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
-          {!waiting && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
+          {!waiting && !cancelled && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
           {!waiting && <div className="inline-flex gap-px">
             <Button variant="secondary" className="rounded-r-none pr-3" onClick={() => openPrint(view)}><Printer /> Print</Button>
             <RowMenu label="Print options" width={200} trigger={({ ref, onClick, open }) => (
@@ -219,10 +220,10 @@ const InvoiceDetail = ({ sales }) => {
             : Number(inv.paid_amount) > 0 ? 'recorded on the invoice' : 'nothing paid yet'} />
         <Kpi label="Balance due" value={formatCurrency(out)} tone={unpaid ? 'text-amber-text' : 'text-ink'} hi={unpaid}
           sub={unpaid ? (inv.due_date ? `Due ${formatDate(inv.due_date)} · ${dueWords(inv.due_date, today)}` : 'No due date') : status === 'CANCELLED' ? 'Cancelled' : 'Paid in full'} />
-        <Kpi label="Collected" value={`${Math.round(share)}%`}>
-          <div className="mt-2.5 h-1.5 overflow-hidden rounded-pill bg-well" aria-hidden="true">
+        <Kpi label="Collected" value={cancelled ? '—' : `${Math.round(share)}%`}>
+          {!cancelled && <div className="mt-2.5 h-1.5 overflow-hidden rounded-pill bg-well" aria-hidden="true">
             <i className="block h-full rounded-pill bg-good" style={{ width: `${share}%` }} />
-          </div>
+          </div>}
         </Kpi>
       </div>
 
