@@ -103,14 +103,14 @@ void main() {
       matching: find.byType(EditableText));
 
   /// Opens the form, types [values] by field label, and saves.
-  Future<void> edit(WidgetTester t, Map<String, String> values, {bool online = true, String? unit}) async {
+  Future<void> edit(WidgetTester t, Map<String, String> values, {bool online = true, String? unit, String? slab, Map<String, dynamic> moved = const {}}) async {
     t.view.physicalSize = const Size(430, 1600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     db = AppDatabase.connect(NativeDatabase.memory());
     await db.into(db.products).insert(productFromServer(onPhone));
     final product = await db.select(db.products).getSingle();
-    server = _Server(online: online);
+    server = _Server(online: online)..product = {...onServer, ...moved};
     svc = SyncService(db, transport: server, autoStart: false);
     final net = StreamController<ConnectivityResult>()..add(ConnectivityResult.wifi);
     final c = ProviderContainer(overrides: [
@@ -155,6 +155,12 @@ void main() {
     await t.tap(find.text('Next: pricing'));
     await settle(t);
     await fill();
+    if (slab != null) {
+      await t.tap(find.text('GST 5%'));
+      await settle(t);
+      await t.tap(find.text(slab));
+      await settle(t);
+    }
     await t.tap(find.text('Next: stock'));
     await settle(t);
     await fill();
@@ -197,6 +203,15 @@ void main() {
   testWidgets('every other field, changed together', (t) async {
     await edit(t, {'SKU': 'R-2', 'HSN / SAC code': ''}, unit: 'box');
     expect(server.product, serverWith({'sku': 'R-2', 'hsn_code': null, 'unit': 'box'}));
+  });
+
+  testWidgets('a tax slab picked here sends the rate and the cess together', (t) async {
+    // The phone still has 5% + no cess; the server has moved to 12% + 1% cess.
+    await edit(t, {}, slab: 'GST 18%', moved: {'cess_rate': 1.0});
+    expect(server.sent, [{'taxRate': 18.0, 'cess_rate': 0.0}]);
+    expect((server.product['taxRate'], server.product['cess_rate']), (18.0, 0.0));
+    final local = await db.select(db.products).getSingle();
+    expect((local.taxRate, local.cessRate), (18.0, 0.0));
   });
 
   testWidgets('a barcode is sent when it was changed', (t) async {

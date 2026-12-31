@@ -478,8 +478,12 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       if (typed(_costController, _shownCost)) 'costPrice': number(_costController),
       if (typed(_sellingController, _shownSelling)) 'sellingPrice': number(_sellingController),
       if (typed(_stockController, _shownStock)) 'stock': number(_stockController),
-      if (_taxRate != p.taxRate) 'taxRate': _taxRate,
-      if (_cessRate != p.cessRate) 'cess_rate': _cessRate,
+      // One choice on the form: with the rate alone, a cess the server holds
+      // and this phone does not would stay on the new rate.
+      if (_taxRate != p.taxRate || _cessRate != p.cessRate) ...{
+        'taxRate': _taxRate,
+        'cess_rate': _cessRate,
+      },
       if (typed(_hsnController, p.hsnCode)) 'hsn_code': hsn.isEmpty ? null : hsn,
       if (photoUrl != p.image) 'image': photoUrl,
     };
