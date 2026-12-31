@@ -10,7 +10,7 @@ import { useAuth } from '../context/AuthContext';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
 import { money } from '../lib/clientView';
-import { checkedText } from '../lib/clientPaymentCheck';
+import { checkedText, RECORD_AGAIN, bookedText } from '../lib/clientPaymentCheck';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Skeleton } from '../components/ui/States';
@@ -290,7 +290,7 @@ export default function CashCollection() {
           [clientId]: { id: clientId, name: client?.name || 'Client', amount: r2((had?.amount || 0) + amount), ...row },
         };
       });
-      setFound(result.duplicate ? `${client?.name || 'Client'}: this payment had already been saved by the earlier try. Nothing was saved twice.` : '');
+      setFound(result.duplicate ? `${client?.name || 'Client'}: this payment had already been saved by the earlier try. Nothing was saved twice.${result.repeatOf ? ` ${RECORD_AGAIN}${bookedText(result.repeatOf)}` : ''}` : '');
       setExpandedId(null);
     }
     return result;

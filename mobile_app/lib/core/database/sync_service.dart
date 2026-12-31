@@ -94,6 +94,22 @@ class ZeroRowsException extends PostgrestException {
       : super(message: 'No $table row $id was updated', code: 'ZERO_ROWS');
 }
 
+/// The bill being sent is a LIVE first attempt, made while the cashier waits
+/// (never a queued replay). Set only by [SyncService.rpcOnlineOrQueue]'s direct
+/// call of process_sale; [SupabaseSyncTransport.rpc] then sends the header
+/// `x-bill-online: 1`, which lets the server REFUSE a bill over the plan's
+/// monthly limit before it is handed over (migration 20270207). A replay
+/// never carries it: an offline bill was already handed over, so the server
+/// accepts it and flags it instead.
+const Object _kBillOnlineZoneKey = #bookledgerBillOnline;
+
+/// True inside a live first attempt of a bill (see [_kBillOnlineZoneKey]).
+bool isLiveBillAttempt() => Zone.current[_kBillOnlineZoneKey] == true;
+
+/// Run [send] marked as the live first attempt of a bill.
+Future<T> asLiveBillAttempt<T>(Future<T> Function() send) =>
+    runZoned(send, zoneValues: {_kBillOnlineZoneKey: true});
+
 class SupabaseSyncTransport implements SyncTransport {
   // Bounded: on a slow link fall back to the queue after 6s instead of
   // freezing the till for the platform default (60s+).
@@ -108,8 +124,12 @@ class SupabaseSyncTransport implements SyncTransport {
       Connectivity().onConnectivityChanged.map((r) => r != ConnectivityResult.none);
 
   @override
-  Future<dynamic> rpc(String name, Map<String, dynamic> params) =>
-      supabase.rpc(name, params: params).timeout(_netTimeout);
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) {
+    final call = supabase.rpc(name, params: params);
+    final Future<dynamic> sent =
+        isLiveBillAttempt() ? call.setHeader('x-bill-online', '1') : call;
+    return sent.timeout(_netTimeout);
+  }
 
   @override
   Future<void> upsert(String table, Map<String, dynamic> row) =>
@@ -603,7 +623,11 @@ class SyncService {
         try {
           // Not `onResult?.call(await ...)`: a null-aware call skips its
           // argument, and the request would never be sent.
-          final answer = await transport.rpc(name, params);
+          // Only process_sale's direct attempt says "live bill"; the replay
+          // below sends the same call without it.
+          final answer = name == 'process_sale'
+              ? await asLiveBillAttempt(() => transport.rpc(name, params))
+              : await transport.rpc(name, params);
           onResult?.call(answer);
         } catch (e) {
           // Pressing Save again for the same purchase line resends its id.

@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
@@ -44,9 +45,12 @@ class _ApAgingScreenState extends ConsumerState<ApAgingScreen> {
           if (amt <= 0) continue;
           final dateStr = p['date'] as String?;
           final billDate =
-              dateStr != null ? DateTime.tryParse(dateStr) : DateTime.now();
-          final impliedDue = (billDate ?? DateTime.now())
-              .add(const Duration(days: _defaultTermsDays));
+              dateStr != null ? DateTime.tryParse(dateStr) : shopNow();
+          final billed = billDate ?? shopNow();
+          // Thirty calendar days on.
+          final impliedDue = (billed.isUtc ? DateTime.utc : DateTime.new)(
+              billed.year, billed.month, billed.day + _defaultTermsDays,
+              billed.hour, billed.minute, billed.second);
           final daysOverdue = daysBetween(impliedDue);
           final bucket = getAgingBucket(daysOverdue);
           aged.add(AgedDoc(

@@ -14,17 +14,32 @@
 //!   key. Lines scattered by random v4 ids (what rows downloaded from the web and phone
 //!   carry) made a year GST summary 954 ms; time order made it 132 ms.
 
+pub mod autobackup;
 pub mod backup;
 pub mod clock;
 mod folder;
 pub mod instance;
+mod kept;
 pub mod lastbill;
+pub mod removal;
 pub mod secret;
 pub mod secure;
+pub mod sending;
+pub mod staff;
 pub mod store;
 mod turn;
+pub mod units;
+pub mod usb;
 
+mod pieces;
 mod sample;
+
+#[cfg(test)]
+mod entries_tests;
+#[cfg(test)]
+mod pieces_tests;
+#[cfg(test)]
+mod kept_tests;
 
 // The modules above were written inside the till and name the core's types as
 // `crate::money` etc., and print settings as `crate::printer`; these keep those paths.

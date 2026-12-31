@@ -27,6 +27,24 @@
 const num = (v) => Number(v || 0);
 const day = (v) => String(v || '').slice(0, 10);
 
+const paise = (v) => {
+  const n = Number(v) || 0;
+  return Math.sign(n) * Math.round(Math.abs(n) * 100);
+};
+/**
+ * Add rupee amounts in whole paise. Added as they are, 0.3 - 0.1 - 0.2 lands a
+ * hair below 0, and a day that ends on 0 becomes a deficit.
+ */
+export const addUp = (...rupees) => rupees.reduce((t, v) => t + paise(v), 0) / 100;
+
+/**
+ * A voided bill. void_sale leaves the row (deleted_at empty) with its
+ * statuses VOIDED, so a read that filters only deleted_at still returns it.
+ */
+export function isVoidedBill(s = {}) {
+  return String(s.paymentStatus || '').toUpperCase() === 'VOIDED';
+}
+
 /** True when the sale was written to on a later day than it was made. */
 export function settledLater(s = {}) {
   const d = day(s.date);
@@ -59,7 +77,7 @@ export function receivedOnDay(s = {}) {
 
 /** The part of a sale still owed at the end of its own day. */
 export function receivableOnDay(s = {}) {
-  return Math.max(0, num(s.totalAmount) - receivedOnDay(s));
+  return Math.max(0, addUp(s.totalAmount, -receivedOnDay(s)));
 }
 
 /**
@@ -105,15 +123,15 @@ export function carriedOpening(selectedDate, dayBookRows = [], netByDay = {}) {
   const from = day(anchor.date);
   // What was actually counted that night, falling back to the computed close.
   const start = anchor.physical_cash != null
-    ? num(anchor.physical_cash)
-    : num(anchor.closing_balance);
+    ? addUp(anchor.physical_cash)
+    : addUp(anchor.closing_balance);
 
   // Replay every day AFTER the anchor and BEFORE the target.
   let bal = start;
   Object.keys(netByDay || {})
     .filter(d => d > from && d < target)
     .sort()
-    .forEach(d => { bal += num(netByDay[d]); });
+    .forEach(d => { bal = addUp(bal, netByDay[d]); });
 
   return { opening: bal, from, counted: anchor.physical_cash != null };
 }
@@ -156,8 +174,8 @@ export function saleReceiptsByMode(rows = []) {
     // money OUT of the drawer on the day it was reversed, its own line. Netting
     // it into the day's sales showed "Cash Sales -600" and no log line.
     if (isCollectionReversal(r)) {
-      if (mode === 'CASH') cashReversed += num(r.amount);
-      else if (isBankMethod(mode)) bankReversed += num(r.amount);
+      if (mode === 'CASH') cashReversed = addUp(cashReversed, r.amount);
+      else if (isBankMethod(mode)) bankReversed = addUp(bankReversed, r.amount);
       continue;
     }
     // Any other OUT on a sale is a correction; it reduces the day's takings
@@ -165,12 +183,12 @@ export function saleReceiptsByMode(rows = []) {
     const signed = String(r.direction || 'IN').toUpperCase() === 'OUT'
       ? -num(r.amount)
       : num(r.amount);
-    if (mode === 'CASH') cash += signed;
-    else if (isBankMethod(mode)) bank += signed;
+    if (mode === 'CASH') cash = addUp(cash, signed);
+    else if (isBankMethod(mode)) bank = addUp(bank, signed);
     // Anything else (an unrecognised mode) is deliberately left out of both
     // rather than guessed into one — a drawer count must not inherit a guess.
   }
-  return { cash, bank, total: cash + bank, cashReversed, bankReversed };
+  return { cash, bank, total: addUp(cash, bank), cashReversed, bankReversed };
 }
 
 /**

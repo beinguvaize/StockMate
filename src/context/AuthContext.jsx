@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { clearReadStore } from '../lib/readStore';
 import { clearAllPending } from '../lib/unsurePayments';
 import { dropShell } from '../lib/shellCache';
-import { supabase } from '../lib/supabase';
+import { supabase, probeConnectivity } from '../lib/supabase';
 import { permits } from '../lib/rbac';
 import { askLoginState, isOffRow, missingRowUser, signInErrorWords } from '../lib/loginState';
 import { realtimeEnabled } from '../lib/realtime';
@@ -20,7 +20,28 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
     ),
   ]);
 
-const AuthContext = createContext();
+const onDesktop = () => typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+
+/** How often a desktop opened from its saved copy asks the server again. */
+const RECHECK_MS = 30000;
+
+/** Desktop: how long Sign out waits for the server before it goes on alone. */
+const SIGN_OUT_WAIT_MS = 5000;
+
+/** Remove the sign-in stored on this device. Auth's storage adapter, lock and refresh are untouched. */
+function dropStoredSignIn() {
+  try {
+    window.localStorage.removeItem('sm-auth-token');
+    window.localStorage.removeItem('sm-auth-token-code-verifier');
+  } catch (err) {
+    console.error('[auth] could not remove the stored sign-in:', err);
+  }
+}
+
+/** The server said no (not signed in, not allowed), as opposed to an error of its own. */
+const isRefusal = (err) => [401, 403].includes(Number(err?.status)) || err?.code === '42501';
+
+export const AuthContext = createContext();
 
 /**
  * Every sign-in (restored session or fresh login): tag the outbox with the
@@ -127,6 +148,24 @@ export const AuthProvider = ({ children }) => {
   // A second SIGNED_IN for the same user (Google sign-in return) is skipped,
   // so the shop-switch step and its notice run once.
   const profileStateRef = React.useRef({ uid: null, state: null });
+  // Desktop: { uid, tenantId } while the shop is open from this computer's
+  // saved copy because the server gave no answer. The state starts the
+  // re-check below; the ref is for code that runs between renders.
+  const openedOfflineRef = React.useRef(null);
+  const [openedOffline, setOpenedOffline] = useState(null);
+  const recheckRef = React.useRef(null);
+  // Desktop: { uid, dropped } from the moment this person pressed Sign out
+  // until they sign in again. A read or token refresh that was still running
+  // then must not bring them back; `dropped` = their stored sign-in was
+  // removed here, so a refresh that writes it again is undone.
+  const leftRef = React.useRef(null);
+  // The server has answered about this person: nothing rests on the saved copy.
+  const serverAnswered = React.useCallback(() => {
+    needsProfileRef.current = false;
+    openedOfflineRef.current = null;
+    setOpenedOffline(null);
+    setOfflineLock(null);
+  }, []);
   // In-place "Try again": the same steps as opening the app (set in the effect).
   const initSessionRef = React.useRef(null);
   const applyShopSignIn = async (profile) => {
@@ -141,14 +180,18 @@ export const AuthProvider = ({ children }) => {
     if (!user?.id || !tenantId) return;
     tenantIdRef.current = tenantId;
     try {
-      const { isElectron, saveBootstrap } = await import('../lib/offline/authGuard.js');
+      const { isElectron, saveBootstrap, clearBootstrap } = await import('../lib/offline/authGuard.js');
       if (!isElectron()) return;
       const { data: tenantRow, error } = await supabase
         .from('tenants').select('plan, status, trial_end_date').eq('id', tenantId).maybeSingle();
       if (error || !tenantRow) {
         console.warn('[auth] offline bootstrap not refreshed, tenant row unreadable:', error?.message || 'no row');
+        // Answered, and this person has no such shop any more: the saved copy
+        // must not open it either.
+        if (!error) await clearBootstrap();
         return;
       }
+      if (leftRef.current?.uid === user.id) return;   // signed out meanwhile
       await saveBootstrap({
         userId: user.id, email: user.email, tenantId,
         subscription: {
@@ -178,76 +221,77 @@ export const AuthProvider = ({ children }) => {
       }
     };
 
+    // Desktop, and the server gave no answer: open the person's own shop from
+    // the last good answer kept on this computer (lib/offlineOpen.js says when
+    // that is allowed). Roles are the saved ones, nothing is added to them.
+    // True when the shop is open (or its lock screen is).
+    const openOffline = async (uid) => {
+      if (openedOfflineRef.current?.uid === uid) { markProfile(uid, 'loaded'); return true; }
+      let saved;
+      try {
+        const { openFromSaved } = await import('../lib/offlineOpen.js');
+        saved = await openFromSaved(uid);
+      } catch (err) {
+        console.error('[auth] the saved copy could not be checked, so it is not used:', err);
+        return false;
+      }
+      if (!saved.profile) {
+        console.warn('[auth] no answer from the server, and not opened from the saved copy: %s', saved.reason);
+        return false;
+      }
+      await applyShopSignIn(saved.profile);
+      // Signed out, or another person signed in, meanwhile.
+      if (!stillSignedIn(uid)) { markProfile(uid, null); return true; }
+      console.info('[auth] no answer from the server: opened from the saved copy (%s)', saved.reason);
+      needsProfileRef.current = true;
+      setProfileReadFailure(null);
+      setSessionStalled(null);
+      setOfflineLock(saved.lock);
+      openedOfflineRef.current = { uid, tenantId: saved.profile.tenant_id };
+      setOpenedOffline(openedOfflineRef.current);
+      markProfile(uid, 'loaded');
+      setCurrentUser(saved.profile);
+      return true;
+    };
+
+    // Desktop: keep, or drop, what a later start without internet may use.
+    const keepForOffline = async (row) => {
+      if (onDesktop() && leftRef.current?.uid !== row.id) await (await import('../lib/offlineOpen.js')).rememberProfile(row);
+    };
+    const dropForOffline = async (uid) => {
+      if (onDesktop()) await (await import('../lib/offlineOpen.js')).forgetSavedSignIn(uid);
+    };
+
     const loadProfile = async (session) => {
       if (session?.user) {
         markProfile(session.user.id, 'loading');
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
 
-        // Desktop-only offline support: cache profile + fall back to it
-        // when network fails. Web/mobile keep the original behaviour.
-        const isDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+        const isDesktop = onDesktop();
         let profile = null;
         // Why the profile could not be read, when it could not. A gateway
-        // answer comes back as `error`, not a throw, and used to fall through
-        // to "no users row": the account looked unprovisioned during a stall.
+        // answer, and a lost connection, come back as `error`, not a throw.
         let profileReadError = null;
+        // The server gave no answer at all. Not the same as a refusal: only
+        // this may open the desktop's saved copy.
+        let noAnswer = false;
         try {
-          const res = await withTimeout(
+          const res = withStatus(await withTimeout(
             supabase.from('users').select('*').eq('id', session.user.id).maybeSingle(),
             15000, 'profile load'
-          );
+          ));
           profile = res?.data || null;
-          if (res?.error) profileReadError = res.error;
-          if (profile && isDesktop) {
-            try {
-              const { setMeta } = await import('../lib/offline/cache.js');
-              await setMeta(`cachedProfile:${session.user.id}`, profile);
-            } catch (_) {/* ignore cache write fail */}
+          if (res?.error) {
+            profileReadError = res.error;
+            if (isDesktop) noAnswer = (await import('../lib/offlineOpen.js')).gaveNoAnswer(res);
           }
         } catch (netErr) {
           profileReadError = netErr;
-          if (isDesktop) {
-            try {
-              const { getMeta } = await import('../lib/offline/cache.js');
-              profile = await getMeta(`cachedProfile:${session.user.id}`);
-              if (profile) console.info('[auth] offline → using cached profile');
-            } catch (_) {/* ignore cache read fail */}
-
-            // Offline grace + subscription gate. If the bootstrap snapshot
-            // is missing, stale, or marks the subscription as suspended, we
-            // force the user back to the login screen instead of giving
-            // unauthorised offline access to cached data.
-            try {
-              const { loadBootstrap, graceInfo, touchMaxSeen, isSubscriptionActive } =
-                await import('../lib/offline/authGuard.js');
-              const bootstrap = await loadBootstrap();
-              const hardBlock =
-                !bootstrap ||
-                bootstrap.userId !== session.user.id ||
-                !isSubscriptionActive(bootstrap);
-              if (hardBlock) {
-                console.warn('[auth] offline bootstrap/subscription gate failed → signing out');
-                await supabase.auth.signOut();
-                profile = null;
-              } else {
-                const now = Date.now();
-                const info = graceInfo(bootstrap, now, await touchMaxSeen(now));
-                if (info.expired || info.clockBack) {
-                  console.warn('[auth] offline grace over (%s) → lock screen, staying signed in',
-                    info.clockBack ? 'clock' : 'expired');
-                  setOfflineLock({
-                    reason: info.clockBack ? 'clock' : 'expired',
-                    graceDays: info.graceDays,
-                    daysOffline: Math.max(0, Math.floor((now - info.validatedAt) / 86400000)),
-                  });
-                }
-              }
-            } catch (guardErr) {
-              console.warn('[auth] offline guard failed, falling through with cached profile:', guardErr);
-            }
-          }
+          noAnswer = true;
         }
+
+        if (isDesktop && !profile && noAnswer && await openOffline(session.user.id)) return;
 
         // A removed staff member must not be able to sign in. deleteUser now
         // soft-deletes, so without this the row still loads and they keep full
@@ -255,6 +299,8 @@ export const AuthProvider = ({ children }) => {
         if (profile?.deleted_at) {
           console.warn('[auth] %s was removed from this workspace', session.user.email);
           profile = null;
+          serverAnswered();
+          await dropForOffline(session.user.id);
           // An answer, so loaded: a second SIGNED_IN must not read it again.
           markProfile(session.user.id, 'loaded');
           setCurrentUser({
@@ -270,17 +316,19 @@ export const AuthProvider = ({ children }) => {
 
         // Switched off, and its own row is still readable: same screen.
         if (!isSuperUser && isOffRow(profile)) {
+          await dropForOffline(session.user.id);
           if (!stillSignedIn(session.user.id)) { markProfile(session.user.id, null); return; }
           setProfileReadFailure(null);
-          needsProfileRef.current = false;
+          serverAnswered();
           markProfile(session.user.id, 'loaded');
           setCurrentUser(missingRowUser(session.user, 'OFF'));
           return;
         }
 
         if (profile) {
+          const openedAs = openedOfflineRef.current;
           setProfileReadFailure(null);
-          needsProfileRef.current = false;
+          serverAnswered();
           // Merge session email into profile to ensure bypass logic always has the data
           const enrichedProfile = { ...profile, email: session.user.email };
 
@@ -288,6 +336,15 @@ export const AuthProvider = ({ children }) => {
           // shop switch the old shop's cached rows are cleared, and its unsent
           // ops are KEPT and never sent under this login (shopSwitch.js).
           await applyShopSignIn(enrichedProfile);
+          // After the shop switch, which clears the previous shop's copies.
+          await keepForOffline(profile);
+
+          // Opened from the saved copy as one shop, and the server now names
+          // another: start again, so no screen stays on the old one.
+          if (openedAs?.uid === session.user.id && openedAs.tenantId !== profile.tenant_id) {
+            window.location.reload();
+            return;
+          }
 
           // Ensure bootstrap admins always have their roles in state even if DB is out of sync
           if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
@@ -310,6 +367,13 @@ export const AuthProvider = ({ children }) => {
           markProfile(session.user.id, null);
           needsProfileRef.current = true;
           setProfileReadFailure(profileReadError);
+          if (isRefusal(profileReadError)) await dropForOffline(session.user.id);
+          // Refused while open from the saved copy: the server's word counts.
+          if (openedOfflineRef.current) {
+            openedOfflineRef.current = null;
+            setOpenedOffline(null);
+            setCurrentUser(null);
+          }
         } else if (isSuperUser) {
           // A bootstrap admin is provisioned for real -- the row is written, so
           // the database agrees with what is in state.
@@ -353,6 +417,8 @@ export const AuthProvider = ({ children }) => {
             setProfileReadFailure(stateErr);
             return;
           }
+          serverAnswered();
+          if (!stateErr && state !== 'ACTIVE') await dropForOffline(session.user.id);
           console.error('[auth] signed in as %s but no readable users row (state %s)',
             session.user.email, state);
           markProfile(session.user.id, 'loaded');
@@ -378,9 +444,14 @@ export const AuthProvider = ({ children }) => {
       // Read-only look at storage; auth's own storage, lock and refresh are
       // untouched, and a refused refresh (auth removes the session) still
       // leads to Login.
-      if (!session && isRetryableAuthFailure(sessionErr) && storedSignInUserId()) {
+      const storedUid = !session && isRetryableAuthFailure(sessionErr) ? storedSignInUserId() : null;
+      if (storedUid) {
         console.error('[auth] stored sign-in could not be confirmed, the server did not answer:', sessionErr);
         needsProfileRef.current = true;
+        if (onDesktop()) {
+          authUserRef.current = storedUid;
+          if (await openOffline(storedUid)) return;
+        }
         setSessionStalled(sessionErr);
         return;
       }
@@ -420,6 +491,8 @@ export const AuthProvider = ({ children }) => {
       }, 0);
     };
 
+    recheckRef.current = loadProfileAfterStall;
+
     // A sign-in, read from the users row. Runs OUTSIDE the auth callback
     // (see the listener): auth-js awaits callbacks while it holds its lock,
     // and it emits SIGNED_IN from inside that lock on the Google sign-in
@@ -434,11 +507,11 @@ export const AuthProvider = ({ children }) => {
         markProfile(uid, 'loading');
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
-        const { data: profile, error: profileErr } = await supabase
+        const { data: profile, error: profileErr } = withStatus(await supabase
           .from('users')
           .select('*')
           .eq('id', session.user.id)
-          .maybeSingle();
+          .maybeSingle());
 
         // Signed out (login() refused a stopped shop) or another user signed
         // in while this was read: this answer is no longer anyone's.
@@ -451,6 +524,7 @@ export const AuthProvider = ({ children }) => {
           console.error('[auth] profile could not be read after sign-in:', profileErr);
           needsProfileRef.current = true;
           setProfileReadFailure(profileErr);
+          if (isRefusal(profileErr)) await dropForOffline(uid);
           return;
         }
 
@@ -461,6 +535,8 @@ export const AuthProvider = ({ children }) => {
         // the moment they signed in again.
         if (profile?.deleted_at) {
           console.warn('[auth] %s was removed from this workspace', session.user.email);
+          serverAnswered();
+          await dropForOffline(uid);
           markProfile(uid, null);
           setCurrentUser({
             id: session.user.id,
@@ -477,7 +553,8 @@ export const AuthProvider = ({ children }) => {
         if (!isSuperUser && isOffRow(profile)) {
           setProfileReadFailure(null);
           setSessionStalled(null);
-          needsProfileRef.current = false;
+          serverAnswered();
+          await dropForOffline(uid);
           markProfile(uid, null);
           setCurrentUser(missingRowUser(session.user, 'OFF'));
           return;
@@ -486,7 +563,7 @@ export const AuthProvider = ({ children }) => {
         if (profile) {
           setProfileReadFailure(null);
           setSessionStalled(null);
-          needsProfileRef.current = false;
+          serverAnswered();
           const enrichedProfile = { ...profile, email: session.user.email };
           if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
             enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
@@ -494,14 +571,14 @@ export const AuthProvider = ({ children }) => {
           // A fresh login without a reload (sign out, other shop signs in)
           // arrives here, not in initSession: same shop-switch handling.
           await applyShopSignIn(enrichedProfile);
+          await keepForOffline(profile);
           if (!stillSignedIn(uid)) { markProfile(uid, null); return; }
           setCurrentUser(enrichedProfile);
           markProfile(uid, 'loaded');
 
           // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
           // grace timer resets and subscription status is current.
-          const isDesktopEvt = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
-          if (isDesktopEvt && enrichedProfile.tenant_id) {
+          if (onDesktop() && enrichedProfile.tenant_id) {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
         } else {
@@ -518,6 +595,8 @@ export const AuthProvider = ({ children }) => {
               return;
             }
             if (state === 'OFF' || state === 'REMOVED') {
+              serverAnswered();
+              await dropForOffline(uid);
               markProfile(uid, null);
               setCurrentUser(missingRowUser(session.user, state));
               return;
@@ -539,8 +618,20 @@ export const AuthProvider = ({ children }) => {
 
     // 2. Auth state listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (leftRef.current && session?.user?.id === leftRef.current.uid) {
+        if (event === 'SIGNED_IN') leftRef.current = null;   // they are back
+        else {
+          // A refresh that was running when they signed out.
+          if (leftRef.current.dropped) dropStoredSignIn();
+          return;
+        }
+      }
       setSession(session);
-      authUserRef.current = session?.user?.id ?? null;
+      // Auth starting up without internet says "no session" while the sign-in
+      // is still stored (its token could not be refreshed). Nobody signed out.
+      if (session || event !== 'INITIAL_SESSION' || !onDesktop() || !storedSignInUserId()) {
+        authUserRef.current = session?.user?.id ?? null;
+      }
 
       if ((event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && needsProfileRef.current) {
         loadProfileAfterStall(session);
@@ -569,7 +660,7 @@ export const AuthProvider = ({ children }) => {
         setCurrentUser(null);
         setProfileReadFailure(null);
         setSessionStalled(null);
-        needsProfileRef.current = false;
+        serverAnswered();
         clearActiveOwner();
         // The web's saved copies and shop shell belong to the user who left.
         clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
@@ -578,7 +669,31 @@ export const AuthProvider = ({ children }) => {
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [serverAnswered]);
+
+  // Open from the saved copy: ask the server again as soon as it can be
+  // reached, so its answer (new roles, switched off, removed) replaces the
+  // saved one without waiting for a restart.
+  useEffect(() => {
+    if (!openedOffline) return undefined;
+    let busy = false;
+    const askAgain = async () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      try {
+        if (!(await probeConnectivity())) return;
+        const { data } = await withTimeout(supabase.auth.getSession(), 15000, 'getSession');
+        if (data?.session) recheckRef.current?.(data.session);
+      } catch (err) {
+        console.warn('[auth] asking the server again failed, will retry:', err?.message || err);
+      } finally {
+        busy = false;
+      }
+    };
+    window.addEventListener('online', askAgain);
+    const timer = setInterval(askAgain, RECHECK_MS);
+    return () => { window.removeEventListener('online', askAgain); clearInterval(timer); };
+  }, [openedOffline]);
 
   // Realtime: watch own profile row for role/permission changes made by admin
   useEffect(() => {
@@ -600,6 +715,7 @@ export const AuthProvider = ({ children }) => {
           .eq('id', currentUser.id)
           .maybeSingle();
         if (profile) {
+          if (onDesktop() && leftRef.current?.uid !== profile.id) await (await import('../lib/offlineOpen.js')).rememberProfile(profile);
           const { data: { session } } = await supabase.auth.getSession();
           const userEmail = session?.user?.email?.toLowerCase();
           const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
@@ -636,7 +752,8 @@ export const AuthProvider = ({ children }) => {
 
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     // A switched-off login is banned by login-access: say so in plain words.
-    if (error) return { success: false, error: signInErrorWords(error) };
+    // `code` tells Login an email that was never confirmed from a wrong password.
+    if (error) return { success: false, error: signInErrorWords(error), code: error.code };
 
     // Subscription gate: any sign-in (web, desktop, mobile) must hit the
     // server. If the tenant is SUSPENDED / CANCELLED / EXPIRED, sign the
@@ -702,24 +819,41 @@ export const AuthProvider = ({ children }) => {
         console.error('[auth] unsent-work check before sign-out failed:', err);
       }
     }
+    // Desktop: first of all this person can no longer open the shop from the
+    // saved copy, whatever happens to the rest (app closed, no answer).
+    const desktop = onDesktop();
+    const uid = authUserRef.current || currentUser?.id || null;
+    const drop = () => { leftRef.current = { uid, dropped: true }; dropStoredSignIn(); };
+    if (desktop) {
+      leftRef.current = { uid, dropped: false };
+      try {
+        const { forgetSavedSignIn } = await import('../lib/offlineOpen.js');
+        await withTimeout(forgetSavedSignIn(uid), SIGN_OUT_WAIT_MS, 'clearing the saved copy');
+      } catch (err) {
+        console.error('[auth] the saved copy could not be cleared before sign-out:', err);
+      }
+      // Closed or reloaded before the end: the stored sign-in goes too.
+      window.addEventListener('pagehide', drop);
+    }
     // A sign-out that fails (the server did not answer during a stall) must
     // still sign out on this device: otherwise the stored session signs the
-    // person silently back in later. Only the stored keys are removed; auth's
-    // storage adapter, lock and refresh are untouched.
+    // person silently back in later.
+    //
+    // Desktop: auth's own signOut() waits behind every sign-in check already
+    // waiting on a dead line, about 15 minutes with an expired token. So it
+    // gets a few seconds, and none when the shop was open from the saved copy
+    // (there was no server to tell).
     let signOutErr = null;
     try {
-      ({ error: signOutErr } = await supabase.auth.signOut());
+      if (desktop && openedOfflineRef.current) throw new Error('opened without the server');
+      const asked = supabase.auth.signOut();
+      ({ error: signOutErr } = await (desktop ? withTimeout(asked, SIGN_OUT_WAIT_MS, 'sign-out') : asked));
     } catch (err) {
       signOutErr = err;
     }
     if (signOutErr) {
       console.error('[auth] sign-out did not reach the server; removing the stored sign-in here:', signOutErr);
-      try {
-        window.localStorage.removeItem('sm-auth-token');
-        window.localStorage.removeItem('sm-auth-token-code-verifier');
-      } catch (err) {
-        console.error('[auth] could not remove the stored sign-in:', err);
-      }
+      if (desktop) drop(); else dropStoredSignIn();
       // No SIGNED_OUT event comes when auth's own sign-out failed.
       setSession(null);
     }
@@ -734,7 +868,7 @@ export const AuthProvider = ({ children }) => {
     setCurrentUser(null);
     setProfileReadFailure(null);
     setSessionStalled(null);
-    needsProfileRef.current = false;
+    serverAnswered();
     // Impersonation must not outlive the session that started it.
     try {
       sessionStorage.removeItem('nexus_impersonating');
@@ -745,6 +879,13 @@ export const AuthProvider = ({ children }) => {
       const { clearBootstrap, isElectron } = await import('../lib/offline/authGuard.js');
       if (isElectron()) await clearBootstrap();
     } catch (_) {/* ignore */}
+    if (desktop) {
+      // Auth may still hold a refresh of the old sign-in, and the sign-out
+      // that was given up: either could end the next person's sign-in. Start
+      // the app again, so neither is left. The pagehide step stays until then.
+      if (signOutErr) setTimeout(() => window.location.reload(), 0);
+      else window.removeEventListener('pagehide', drop);
+    }
     return { signedOut: true };
   };
 

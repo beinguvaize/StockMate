@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/amount_words.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
@@ -36,6 +38,7 @@ import 'package:printing/printing.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ─── Line item ────────────────────────────────────────────────────────────────
 // Shared with add_sale_screen.dart's checkout fallback — see core/print/pos_receipt_pdf.dart.
@@ -94,6 +97,35 @@ BillPaymentRoute billPaymentRoute(Map<String, dynamic>? saleRow) {
   return method == 'CREDIT' && client != null
       ? BillPaymentRoute.clientReceipt
       : BillPaymentRoute.server;
+}
+
+/// What the A4 the phone draws needs from the bill; the invoices table keeps
+/// neither the discount nor that it was a delivery.
+typedef A4BillFacts = ({double discount, bool? gstAfter, bool delivery});
+
+/// From what this screen already has: this row, the bill read when the
+/// screen opened, else the sales list in memory. Never a read of its own.
+/// Unknown: null, and the A4 prints as it did.
+Future<A4BillFacts?> a4FactsOf(WidgetRef ref, Invoice invoice) async {
+  if (invoice.discount > 0) {
+    return (discount: invoice.discount, gstAfter: invoice.gstAfterDiscount, delivery: false);
+  }
+  final saleId = invoice.saleId;
+  if (saleId == null) return null;
+  final listed = !ref.exists(recentSalesProvider)
+      ? null
+      : ref.read(recentSalesProvider).valueOrNull?.where((s) => s.id == saleId && s.discount != null).firstOrNull;
+  if (ref.exists(billFactsProvider(saleId))) {
+    try {
+      final f = await ref.read(billFactsProvider(saleId).future).timeout(const Duration(seconds: 8));
+      if (f != null) return (discount: f.discount, gstAfter: f.gstAfterDiscount, delivery: f.delivery);
+    } catch (e) {
+      debugPrint('[print] the bill discount is not known: $e');
+    }
+  }
+  return listed == null
+      ? null
+      : (discount: listed.discount!, gstAfter: listed.gstAfterDiscount, delivery: listed.isDelivery);
 }
 
 class InvoiceDetailScreen extends ConsumerWidget {
@@ -299,14 +331,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _share(context, profile)
+                                ? _share(context, profile, a4FactsOf(ref, invoice))
                                 : _sharePosReceipt(context, profile)),
                     BlRoundButton(_printIcon,
                         label: isInv ? 'Print invoice' : 'Print receipt',
                         onTap: waiting
                             ? null
                             : () => isInv
-                                ? _print(context, profile)
+                                ? _print(context, profile, a4FactsOf(ref, invoice))
                                 : _printPosReceipt(context, profile)),
                     // Edit bill / Delete bill, for staff who can edit sales.
                     if (billTarget != null)
@@ -666,7 +698,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _share(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _share(BuildContext context, BusinessProfile? profile,
+      Future<A4BillFacts?> facts) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -692,7 +725,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await buildA4Pdf(profile, await facts);
       await Printing.sharePdf(
           bytes: bytes,
           filename: 'invoice-${invoice.id.substring(0, 8)}.pdf');
@@ -704,7 +737,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _print(BuildContext context, BusinessProfile? profile) async {
+  Future<void> _print(BuildContext context, BusinessProfile? profile,
+      Future<A4BillFacts?> facts) async {
     // The bill on the server first (a waiting bill, or a sale queued at
     // once). Still on this phone: print from this phone, not the web layout.
     final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
@@ -728,7 +762,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ));
         }
       }
-      bytes ??= await _buildPdf(profile);
+      bytes ??= await buildA4Pdf(profile, await facts);
       // GST invoice = A4. Without an explicit format the system dialog
       // defaults to Letter, which crops the right edge of an A4 sheet.
       await Printing.layoutPdf(
@@ -1070,7 +1104,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         clientId: clientId!,
         saleId: saleId!,
         amount: amt,
-        date: DateTime.now().toIso8601String().substring(0, 10),
+        date: todayIst(),
         method: method,
         recordedBy: supabase.auth.currentUser?.id,
         onAnswer: (a) => onBill = amountOnBill(a, saleId),
@@ -1097,7 +1131,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 saleId: saleId!,
                 paidBefore: (saleRow['paidAmount'] as num?)?.toDouble() ?? 0,
                 amount: amt,
-                date: DateTime.now().toIso8601String().substring(0, 10),
+                date: todayIst(),
                 method: method,
                 sheet: sheet,
                 readPaid: () async {
@@ -1289,11 +1323,12 @@ class InvoiceDetailScreen extends ConsumerWidget {
     );
   }
 
-  Future<Uint8List> _buildPdf(BusinessProfile? biz) async {
+  /// [theme] is for tests: the fonts are otherwise fetched.
+  @visibleForTesting
+  Future<Uint8List> buildA4Pdf(BusinessProfile? biz, A4BillFacts? facts, {pw.ThemeData? theme}) async {
     // NotoSans for ₹ rupee glyph + general Unicode coverage
-    final baseFont = await PdfGoogleFonts.notoSansRegular();
-    final boldFont = await PdfGoogleFonts.notoSansBold();
-    final theme = pw.ThemeData.withFont(base: baseFont, bold: boldFont);
+    theme ??= pw.ThemeData.withFont(
+        base: await PdfGoogleFonts.notoSansRegular(), bold: await PdfGoogleFonts.notoSansBold());
 
     final pdf = pw.Document(theme: theme);
     final items = _parseItems(invoice);
@@ -1310,7 +1345,24 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final double igst = invoice.igstAmount ?? 0.0;
     final double grandTotal = invoice.grandTotal > 0 ? invoice.grandTotal : subtotal;
     final isIntraState = igst == 0;
-    final terms = biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.';
+    final billRows = facts == null
+        ? const <List<String>>[]
+        : pos_pdf.a4BillRows(items, biz?.taxMode,
+            discount: facts.discount,
+            gstAfterDiscount: facts.gstAfter,
+            delivery: facts.delivery,
+            recordedTotal: grandTotal);
+    final rows = [
+      for (final (i, it) in items.indexed) pos_pdf.a4ItemCells(i + 1, it, biz?.taxMode),
+      ...billRows,
+    ];
+    final totals = pos_pdf.a4ColumnTotals(rows);
+    final difference = pos_pdf.a4Difference(double.parse(totals.amount), grandTotal);
+    final side = pos_pdf.a4SideRows(rows, billRows,
+        subtotal: subtotal, cgst: cgst, sgst: sgst, igst: igst, recordedTotal: grandTotal);
+    final terms = pos_pdf.a4Terms(
+        biz?.invoiceTerms ?? 'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.',
+        theme.defaultTextStyle.font);
 
     // Monochrome palette (matches web)
     const ink = PdfColor.fromInt(0xFF0F172A);
@@ -1320,12 +1372,28 @@ class InvoiceDetailScreen extends ConsumerWidget {
     const lightBg = PdfColor.fromInt(0xFFF8FAFC);
 
     pdf.addPage(
-      pw.Page(
+      // The items run on to as many pages as they need, the column names on
+      // each. The boxes under them never split: one that does not fit moves to
+      // the next page whole.
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 28),
-        build: (ctx) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
+        maxPages: 20 + items.length,
+        // The last line sits in the bottom margin, so it takes no room from
+        // the bill.
+        margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 14),
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        footer: (ctx) => pw.SizedBox(
+          height: 14,
+          child: pw.Align(
+            alignment: pw.Alignment.bottomCenter,
+            child: pw.Text(
+                ctx.pagesCount > 1
+                    ? 'Document generated by bookledger  |  Invoice $invoiceNo  |  Page ${ctx.pageNumber} of ${ctx.pagesCount}'
+                    : 'Document generated by bookledger',
+                style: const pw.TextStyle(fontSize: 7, color: muted)),
+          ),
+        ),
+        build: (ctx) => [
             // ═══ TAX INVOICE header bar ═══════════════════════════
             pw.Container(
               width: double.infinity,
@@ -1502,7 +1570,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
             ),
 
             // ═══ Items table with GST columns ═════════════════════
-            pw.Table(
+            pos_pdf.A4ItemsTable(
+              // The last two items, the bill's own rows, TOTAL and what is
+              // between it and GRAND TOTAL.
+              keep: math.min(items.length, 2) + billRows.length + (difference == null ? 1 : 2),
               columnWidths: const {
                 0: pw.FixedColumnWidth(24),    // #
                 1: pw.FlexColumnWidth(2.4),    // Description
@@ -1519,6 +1590,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
               children: [
                 // Header row
                 pw.TableRow(
+                  repeat: true,
                   decoration: const pw.BoxDecoration(color: lightBg),
                   children: [
                     _th('#', center: true),
@@ -1534,25 +1606,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
                   ],
                 ),
                 // Item rows
-                ...items.asMap().entries.map((e) {
-                  final idx = e.key + 1;
-                  final it = e.value;
-                  final taxable = it.lineTotal;
-                  final taxAmt = it.taxAmount;
-                  final cgstPer = taxAmt / 2;
-                  final sgstPer = taxAmt / 2;
+                ...rows.map((c) {
                   return pw.TableRow(
                     children: [
-                      _td('$idx', center: true),
-                      _td(it.name),
-                      _td(it.sku.isEmpty ? '---' : it.sku, center: true),
-                      _td('${it.qty} ${it.unit}', center: true),
-                      _td(it.price.toStringAsFixed(2), right: true),
-                      _td(taxable.toStringAsFixed(2), right: true),
-                      _td('${it.taxRate.toStringAsFixed(0)}%', center: true),
-                      _td(cgstPer.toStringAsFixed(2), right: true),
-                      _td(sgstPer.toStringAsFixed(2), right: true),
-                      _td((taxable + taxAmt).toStringAsFixed(2), right: true, bold: true),
+                      _td(c[0], center: true),
+                      _td(c[1]),
+                      _td(c[2], center: true),
+                      _td(c[3], center: true),
+                      _td(c[4], right: true),
+                      _td(c[5], right: true),
+                      _td(c[6], center: true),
+                      _td(c[7], right: true),
+                      _td(c[8], right: true),
+                      _td(c[9], right: true, bold: true),
                     ],
                   );
                 }),
@@ -1565,25 +1631,29 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     _td(''),
                     _td(''),
                     _td('TOTAL', right: true, bold: true),
-                    _td(subtotal.toStringAsFixed(2), right: true, bold: true),
+                    _td(totals.taxable, right: true, bold: true),
                     _td(''),
-                    _td(cgst.toStringAsFixed(2), right: true, bold: true),
-                    _td(sgst.toStringAsFixed(2), right: true, bold: true),
-                    _td(grandTotal.toStringAsFixed(2), right: true, bold: true),
+                    _td(totals.cgst, right: true, bold: true),
+                    _td(totals.sgst, right: true, bold: true),
+                    _td(totals.amount, right: true, bold: true),
                   ],
                 ),
+                if (difference != null)
+                  pw.TableRow(
+                    children: [
+                      _td(''),
+                      _td(difference.name),
+                      for (var i = 0; i < 7; i++) _td(''),
+                      _td(difference.amount.toStringAsFixed(2), right: true, bold: true),
+                    ],
+                  ),
               ],
             ),
 
             // ═══ Amount in words + Totals box ═════════════════════
             pw.Container(
-              decoration: pw.BoxDecoration(
-                border: pw.Border(
-                  left: pw.BorderSide(color: ink),
-                  right: pw.BorderSide(color: ink),
-                  bottom: pw.BorderSide(color: ink),
-                ),
-              ),
+              // All four sides: this box may open a page.
+              decoration: pw.BoxDecoration(border: pw.Border.all(color: ink, width: 1)),
               child: pw.Row(
                 children: [
                   // Left: Words + HSN summary
@@ -1598,7 +1668,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             text: pw.TextSpan(children: [
                               pw.TextSpan(text: 'AMOUNT IN WORDS: ',
                                   style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink)),
-                              pw.TextSpan(text: _amountInWords(grandTotal),
+                              pw.TextSpan(text: amountInWords(grandTotal),
                                   style: const pw.TextStyle(fontSize: 9, color: ink)),
                             ]),
                           ),
@@ -1620,13 +1690,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                     _th('SGST', center: true, small: true),
                                   ],
                                 ),
-                                pw.TableRow(children: [
-                                  _td('---', center: true, small: true),
-                                  _td(subtotal.toStringAsFixed(2), center: true, small: true),
-                                  _td(items.isNotEmpty ? '${items.first.taxRate.toStringAsFixed(0)}%' : '0%', center: true, small: true),
-                                  _td(cgst.toStringAsFixed(2), center: true, small: true),
-                                  _td(sgst.toStringAsFixed(2), center: true, small: true),
-                                ]),
+                                for (final r in pos_pdf.taxSummaryByRate(items,
+                                    taxable: subtotal, cgst: cgst, sgst: sgst, taxMode: biz?.taxMode))
+                                  pw.TableRow(children: [
+                                    _td('---', center: true, small: true),
+                                    _td(r.taxable.toStringAsFixed(2), center: true, small: true),
+                                    _td('${pos_pdf.fmtRate(r.rate)}%', center: true, small: true),
+                                    _td(r.cgst.toStringAsFixed(2), center: true, small: true),
+                                    _td(r.sgst.toStringAsFixed(2), center: true, small: true),
+                                  ]),
                               ],
                             ),
                           ],
@@ -1642,41 +1714,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                         children: [
-                          pw.Row(
-                            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                            children: [
-                              pw.Text('Subtotal', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              pw.Text('Rs.${subtotal.toStringAsFixed(2)}',
-                                  style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: ink)),
-                            ],
-                          ),
-                          if (cgst > 0) ...[
-                            pw.SizedBox(height: 4),
+                          for (final (i, r) in side.indexed) ...[
+                            if (i > 0) pw.SizedBox(height: 4),
                             pw.Row(
                               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                               children: [
-                                pw.Text('CGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${cgst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              ],
-                            ),
-                          ],
-                          if (sgst > 0) ...[
-                            pw.SizedBox(height: 4),
-                            pw.Row(
-                              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                              children: [
-                                pw.Text('SGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${sgst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
-                              ],
-                            ),
-                          ],
-                          if (igst > 0) ...[
-                            pw.SizedBox(height: 4),
-                            pw.Row(
-                              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                              children: [
-                                pw.Text('IGST', style: const pw.TextStyle(fontSize: 10, color: subtle)),
-                                pw.Text('Rs.${igst.toStringAsFixed(2)}', style: const pw.TextStyle(fontSize: 10, color: ink)),
+                                pw.Text(r.name, style: pw.TextStyle(fontSize: 10, color: i == 0 ? ink : subtle)),
+                                pw.Text('Rs.${r.amount.toStringAsFixed(2)}',
+                                    style: pw.TextStyle(fontSize: 10, fontWeight: i == 0 ? pw.FontWeight.bold : null, color: ink)),
                               ],
                             ),
                           ],
@@ -1703,13 +1748,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
             // ═══ Bottom: Bank/UPI + Declaration + Signatory ══════
             pw.Container(
-              decoration: pw.BoxDecoration(
-                border: pw.Border(
-                  left: pw.BorderSide(color: ink),
-                  right: pw.BorderSide(color: ink),
-                  bottom: pw.BorderSide(color: ink),
-                ),
-              ),
+              // All four sides: this box may open a page.
+              decoration: pw.BoxDecoration(border: pw.Border.all(color: ink, width: 1)),
               child: pw.Row(
                 children: [
                   // Bank/UPI + Terms
@@ -1728,12 +1768,16 @@ class InvoiceDetailScreen extends ConsumerWidget {
                           _bankRow('Bank', 'N/A', subtle, ink),
                           _bankRow('A/C', 'N/A', subtle, ink),
                           _bankRow('IFSC', 'N/A', subtle, ink),
-                          pw.SizedBox(height: 14),
-                          pw.Text('TERMS & CONDITIONS',
-                              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
-                          pw.SizedBox(height: 4),
-                          pw.Text('1. $terms',
-                              style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
+                          if (terms != null) ...[
+                            pw.SizedBox(height: 14),
+                            pw.Text('TERMS & CONDITIONS',
+                                style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
+                            pw.SizedBox(height: 4),
+                            // This box cannot split, so it must fit one page.
+                            pw.Text(terms,
+                                maxLines: 45,
+                                style: const pw.TextStyle(fontSize: 8.5, color: ink, lineSpacing: 1.5)),
+                          ],
                         ],
                       ),
                     ),
@@ -1776,14 +1820,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-            pw.SizedBox(height: 14),
-            pw.Center(
-              child: pw.Text('Document generated by bookledger',
-                  style: const pw.TextStyle(fontSize: 7, color: muted)),
-            ),
           ],
-        ),
       ),
     );
 
@@ -1841,53 +1878,6 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ]),
         ),
       );
-
-  // Indian-format amount-in-words
-  static String _amountInWords(double n) {
-    final i = n.floor();
-    final p = ((n - i) * 100).round();
-    if (i == 0 && p == 0) return 'Zero Rupees Only';
-    final main = _intToWords(i);
-    final paise = p > 0 ? ' and ${_intToWords(p)} Paise' : '';
-    return 'Rupees $main$paise Only';
-  }
-
-  static String _intToWords(int n) {
-    if (n == 0) return 'Zero';
-    const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
-        'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
-        'Seventeen', 'Eighteen', 'Nineteen'];
-    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-
-    String twoDigits(int x) {
-      if (x < 20) return ones[x];
-      final t = x ~/ 10;
-      final o = x % 10;
-      return o == 0 ? tens[t] : '${tens[t]} ${ones[o]}';
-    }
-
-    String threeDigits(int x) {
-      final h = x ~/ 100;
-      final r = x % 100;
-      String s = '';
-      if (h > 0) s = '${ones[h]} Hundred';
-      if (r > 0) s = s.isEmpty ? twoDigits(r) : '$s ${twoDigits(r)}';
-      return s;
-    }
-
-    final crore = n ~/ 10000000;
-    final lakh = (n % 10000000) ~/ 100000;
-    final thousand = (n % 100000) ~/ 1000;
-    final rest = n % 1000;
-
-    final parts = <String>[];
-    if (crore > 0) parts.add('${threeDigits(crore)} Crore');
-    if (lakh > 0) parts.add('${threeDigits(lakh)} Lakh');
-    if (thousand > 0) parts.add('${threeDigits(thousand)} Thousand');
-    if (rest > 0) parts.add(threeDigits(rest));
-    return parts.join(' ');
-  }
-
 }
 
 // ─── Flutter Invoice Card (simple on-screen view) ────────────────────────────

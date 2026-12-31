@@ -1,17 +1,19 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
-import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider;
+import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider, supplierOwedNote;
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart' show compactRupees;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, FunctionException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
-import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
@@ -24,10 +26,11 @@ import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
-    show tenantProfileProvider;
+    show tenantProfileProvider, wholeTenantProfile;
 import 'package:mobile_app/features/purchases/data/bill_read.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
+import 'package:mobile_app/features/purchases/data/purchase_expiry.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
@@ -117,17 +120,19 @@ class Purchase {
 
 final purchasesProvider =
     FutureProvider.family<List<Purchase>, String>((ref, tenantId) async {
-  final data = await supabase
-      .from('purchases')
-      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
-          'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
-      .eq('tenant_id', tenantId)
-      .isFilter('deleted_at', null)
-      .order('date', ascending: false);
+  final data = await readAllRows(
+      'purchases',
+      (from, to) => supabase
+          .from('purchases')
+          .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
+              'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
+          .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
+          .order('date', ascending: false)
+          .order('id')
+          .range(from, to));
 
-  return (data as List)
-      .map((row) => Purchase.fromMap(row as Map<String, dynamic>))
-      .toList();
+  return data.map(Purchase.fromMap).toList();
 });
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -437,7 +442,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         final monthStart = DateTime(now.year, now.month, 1);
         final live =
             all.where((p) => p.resolvedStatus != 'CANCELLED').toList();
-        final owed = derived != null
+        final owed = derived != null && supplierOwedNote(derived) == null
             ? derived.values.fold<double>(0, (s, v) => s + (v > 0 ? v : 0))
             : live.fold<double>(0, (s, p) => s + p.due);
         final unpaid = live.where((p) => p.due > 0.5).length;
@@ -482,6 +487,12 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                 Text(_compact(owed),
                     style: Bl.tight(36,
                         w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                if (supplierOwedNote(derived) != null)
+                  Text(
+                      supplierOwedNote(derived)!.startsWith('Offline')
+                          ? 'Offline: from the bills listed here.'
+                          : 'Could not read all bills: from the bills listed here.',
+                      style: Bl.inter(12, c: Bl.redDeep)),
                 const SizedBox(height: 14),
                 Row(
                   children: [
@@ -676,7 +687,7 @@ class _AddPurchaseSheet extends ConsumerStatefulWidget {
 
 class _PurchaseLine {
   String? productId;
-  DateTime? expiryDate; // optional — creates a dated batch for expiry tracking
+  DateTime? expiryDate; // optional — the date on this line's batch
   String? scannedName; // item name read off a scanned bill (hint for picking)
   double? scannedTaxRate; // GST % from the bill (used by create-from-scan)
   // GST % for this line as printed on the bill; null = not recorded.
@@ -694,17 +705,10 @@ class _PurchaseLine {
   // which the server's own key recognises as already saved (not bought twice).
   // A line whose figures changed is a new purchase and gets a new id.
   final ActionId opId = ActionId('PUR');
-  String? _batchFor;
-  String? _batchId;
 
-  /// The expiry batch row for purchase [purchaseId]; the same one on a resend.
-  String batchIdFor(String purchaseId) {
-    if (_batchFor != purchaseId || _batchId == null) {
-      _batchFor = purchaseId;
-      _batchId = const Uuid().v4();
-    }
-    return _batchId!;
-  }
+  // The purchase whose batch an earlier Save dated: if the date is then taken
+  // off the line, the next Save takes it off the batch too.
+  String? datedFor;
 
   void dispose() {
     qtyCtrl.dispose();
@@ -734,7 +738,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   // Header
   String? _supplierId;
   String _paymentType = 'CASH';
-  DateTime _date = DateTime.now();
+  DateTime _date = shopNow();
   final _notesCtrl = TextEditingController();
   final _billNoCtrl = TextEditingController(); // supplier bill no — GSTR-2B match
   // Money down on a credit bill. The web form has had this since the start
@@ -1176,7 +1180,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
     Map<String, dynamic>? profile;
     try {
-      profile = await ref.read(tenantProfileProvider.future);
+      profile = await wholeTenantProfile(ref);
     } catch (e) {
       debugPrint('[purchases] shop profile not read, GST fields off: $e');
     }
@@ -1325,6 +1329,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       // network and falls back to the local queue on transient failure.
       final svc = ref.read(syncServiceProvider);
       int queuedCount = 0;
+      final undated = <String>[];
 
       // Money down on a credit bill, spread across the lines oldest-first --
       // the same allocation the web form uses, so a bill entered on either
@@ -1378,25 +1383,20 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final id = line.opId.forAction(jsonEncode(params));
         params['p_id'] = id;
         line.opId.markSent();
-        final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
-        if (queued) queuedCount++;
-
-        // Expiry tracking: dated batch per line when an expiry was set.
-        if (line.expiryDate != null) {
-          final exp = line.expiryDate!;
-          await svc.upsertOnlineOrQueue('product_batches', {
-            'id': line.batchIdFor(id),
-            'tenant_id': widget.tenantId,
-            'product_id': line.productId,
-            'purchase_id': id,
-            'supplier_id': _supplierId,
-            'received_date': dateStr,
-            'unit_cost': line.unitCost ?? 0,
-            'qty_received': line.qtyVal,
-            'qty_remaining': line.qtyVal,
-            'expiry_date':
-                '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}',
-          });
+        // process_purchase makes the line's batch; the expiry date goes on
+        // that one (purchase_expiry.dart), never on a second batch.
+        final exp = line.expiryDate;
+        final setExpiry = exp != null || line.datedFor == id;
+        if (exp != null) line.datedFor = id;
+        final sent = await sendPurchaseLine(svc, params,
+            setExpiry: setExpiry,
+            expiryDate: exp == null
+                ? null
+                : '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}');
+        if (sent.queued) queuedCount++;
+        if (sent.expiryError != null) {
+          undated.add(_products.firstWhere((p) => p['id'] == line.productId,
+              orElse: () => const {'name': 'one item'})['name']?.toString() ?? 'one item');
         }
       }
 
@@ -1406,11 +1406,13 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final n = validLines.length;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(queuedCount > 0
+            content: Text('${queuedCount > 0
                 ? '$n item${n == 1 ? '' : 's'} saved · $queuedCount queued offline'
-                : '$n item${n == 1 ? '' : 's'} saved'),
-            backgroundColor: AppColors.secondary,
+                : '$n item${n == 1 ? '' : 's'} saved'}'
+                '${undated.isEmpty ? '' : '. The expiry date was not saved for ${undated.join(', ')}. Do not enter the purchase again.'}'),
+            backgroundColor: undated.isEmpty ? AppColors.secondary : AppColors.danger,
             behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: undated.isEmpty ? 4 : 9),
           ),
         );
       }
@@ -2469,19 +2471,32 @@ class _ProductSearchSheet extends StatefulWidget {
 class _ProductSearchSheetState extends State<_ProductSearchSheet> {
   final _search = TextEditingController();
   late List<Map<String, dynamic>> _filtered = widget.products;
+  // Built the first time a code is looked up, and again only for a new list.
+  CodeLookup<Map<String, dynamic>>? _lookup;
+  CodeLookup<Map<String, dynamic>> get _codes => _lookup ??= CodeLookup(widget.products,
+      barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
+
+  @override
+  void didUpdateWidget(_ProductSearchSheet old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.products, widget.products)) _lookup = null;
+  }
 
   @override
   void initState() {
     super.initState();
     _search.addListener(() {
       final q = _search.text.toLowerCase();
+      // A whole code lists every product on it, by the scan's rules.
+      final onCode = q.isEmpty ? const <Map<String, dynamic>>{} : _codes.find(q).toSet();
       setState(() {
         _filtered = q.isEmpty
             ? widget.products
             : widget.products.where((p) =>
                 ('${p['name']}').toLowerCase().contains(q) ||
                 ('${p['sku'] ?? ''}').toLowerCase().contains(q) ||
-                ('${p['barcode'] ?? ''}').contains(q)).toList();
+                ('${p['barcode'] ?? ''}').contains(q) ||
+                onCode.contains(p)).toList();
       });
     });
   }
@@ -2492,8 +2507,8 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
     super.dispose();
   }
 
-  // Scan a physical product barcode -> match products.barcode (or SKU) ->
-  // select instantly. The in-aisle way to pick from a large catalog.
+  // Scan a physical product barcode -> match products.barcode, then SKU, as
+  // New sale does (core/utils/barcode.dart) -> select instantly. The in-aisle way to pick from a large catalog.
   Future<void> _scanToPick() async {
     final code = await Navigator.push<String>(
       context,
@@ -2501,12 +2516,16 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
           builder: (_) => const BarcodeScannerScreen(title: 'Scan product barcode')),
     );
     if (code == null || code.isEmpty || !mounted) return;
-    final match = widget.products.firstWhere(
-      (p) => ('${p['barcode'] ?? ''}' == code) || ('${p['sku'] ?? ''}' == code),
-      orElse: () => <String, dynamic>{},
-    );
-    if (match.isNotEmpty) {
-      widget.onSelected(match['id'] as String?);
+    final hits = _codes.find(code);
+    if (hits.length == 1) {
+      widget.onSelected(hits.single['id'] as String?);
+    } else if (hits.length > 1) {
+      // Never pick: the list shows every product on the code.
+      _search.text = code;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${hits.length} products have this code. Choose one.'),
+        behavior: SnackBarBehavior.floating,
+      ));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('No product with barcode "$code"'),

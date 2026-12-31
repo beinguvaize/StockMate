@@ -35,3 +35,44 @@ that migration) instead of re-read, and MANIFEST says so in `source`, with
 `previous_md5` and production's `prosrc_md5`. As of December 2026:
 `settle_sale_payment` (20270104), `adjust_inventory_atomic` (20270105),
 `edit_sale` (20270107). Re-capture them from production when next possible.
+
+On 2026-12-25 the bodies of the later migrations came in for nine functions of the
+sale and customer-payment path, `post_supplier_payment_to_ledger` and, new,
+`sale_order_discount_shares` (`derived_at` in MANIFEST). `prosrc_checked: true` means that
+`prosrc_md5` is the md5 of the body on production. The local tests load a file
+with `ref` (`supabase/tests/reference.sh`), which stops when such a body is another
+one; `src/lib/referenceBodies.test.js` compares the files with MANIFEST. When a
+migration that changes one of these functions goes live, change the file and its
+MANIFEST entry with it.
+
+**After every apply night** the Director runs `npm run reference:stale` on main. It prints each
+marked body that a migration changes which is not in the body's `covers` list, whatever the
+file's number, and exits with 1. Then the new body goes in, with its md5s and the file in `covers`, or `prosrc_checked` is set to false. It is not
+part of the test suite: a migration PR is merged right after its apply, before the copy is renewed.
+
+It does not see, so look by hand:
+- files in `supabase/manual`, and an old migration edited in place once its name is in `covers`;
+- a function named only in a pattern or built from pieces, such as `format('... FUNCTION public.%I', name)`;
+- a quoted schema (`"public".name`);
+- another function renamed INTO the name (only a rename away from it is seen);
+- the second and later functions of one `DROP FUNCTION a(...), b(...)`;
+- `ALTER FUNCTION ... SET` (20270205 did that), `SET SCHEMA` and `SECURITY DEFINER | INVOKER`. `SET` and
+  `SECURITY` leave the body as it was, so the mark still holds, but the saved copy's header and the
+  md5 of the whole file are then out of date. `SET SCHEMA` takes the function away from `public`.
+
+`scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
+on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
+in the `RULES-*.md` files are those of the older bodies too.
+
+**All 87 bodies were compared with production on 25 Dec 2026** (a catalog read by the Director: md5 of
+each body and of the whole definition, and the settings; no rows), and all 87 are the same. The whole
+definition is the same too, but for five files on that day:
+- `settle_supplier_payment`: this copy is redacted, so its md5s are its own. `prosrc_checked` stays
+  `false` and `ref` does not check it; `prosrc_md5_unredacted` is production's.
+- `_fifo_replay_client_payments`, `_recalc_outstanding_for_client`, `_trg_payments_recalc_outstanding`
+  and `sync_product_stock_sum` lacked the line `SET search_path TO 'public'` that 20270205 gave them.
+  They have it now.
+
+`scripts/rules-db/run.sh` builds today's functions another way as a check: the
+bodies of 5 Dec 2026 and every migration after them must give exactly the text
+of the files here, or it stops.

@@ -55,29 +55,37 @@ fn sqlstate_is_passing(code: &str) -> bool {
     code.starts_with("40") || code.starts_with("53") || code.starts_with("55") || code.starts_with("57") || code.starts_with("08")
 }
 
-/// The short reason inside a PostgREST / GoTrue error body (never the whole body: it
-/// could be an HTML page from a proxy).
+/// Said in the place of a text that may hold a secret.
+pub const HIDDEN: &str = "the answer is not shown: it may hold a password or a sign-in key";
+
+/// The server's own words in an error answer. Never the answer itself: a proxy can repeat the
+/// request in it, with the password or the sign-in key, and an answer can hold a session.
 pub fn reason(body: &str) -> String {
-    match serde_json::from_str::<Value>(body) {
-        Ok(v) => {
-            for k in ["message", "msg", "error_description", "error", "hint"] {
-                if let Some(s) = v.get(k).and_then(Value::as_str) {
-                    if !s.is_empty() {
-                        return s.chars().take(300).collect();
-                    }
-                }
-            }
-            body.chars().take(200).collect()
-        }
-        Err(_) => {
-            let t: String = body.chars().filter(|c| !c.is_control()).take(120).collect();
-            if t.trim_start().starts_with('<') {
-                "an HTML page (proxy or gateway)".into()
-            } else {
-                t
-            }
-        }
+    short(&whole_reason(body))
+}
+
+/// As much as a screen shows. What looks for a secret must look at [`whole_reason`]: a secret that is
+/// cut in two is no longer found.
+pub fn short(why: &str) -> String {
+    why.chars().take(300).collect()
+}
+
+pub fn whole_reason(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        let body = body.trim_start();
+        return if body.is_empty() { "" } else if body.starts_with('<') { "an HTML page (proxy or gateway)" } else { "an answer that is not the server's (proxy or gateway)" }.into();
+    };
+    let words = ["message", "msg", "error_description"].into_iter().filter_map(|k| v[k].as_str()).find(|s| !s.is_empty());
+    match words {
+        Some(s) if s.contains("eyJ") || s.to_ascii_lowercase().contains("bearer ") || s.contains("_token\"") => HIDDEN.into(),
+        Some(s) => s.into(),
+        None => word(&v["error"]).unwrap_or_else(|| "no reason given".into()),
     }
+}
+
+/// A code such as `invalid_credentials`; None for anything longer or freer.
+pub fn word(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).map(String::from)
 }
 
 /// Classifies the answer to a waiting-list call (an RPC or an insert).
@@ -218,6 +226,22 @@ impl Api {
         self.send(self.with_keys(rb, Some(token))).await
     }
 
+    /// `get`, and how many rows there are in all, beyond the `limit` too (None = not told).
+    pub async fn get_counted(&self, token: &str, path_and_query: &str) -> (Reply, Option<i64>) {
+        let rb = self.http.get(format!("{}/rest/v1/{path_and_query}", self.base)).header("Prefer", "count=exact");
+        match self.with_keys(rb, Some(token)).send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let total = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('/').next()).and_then(|n| n.parse().ok());
+                match resp.text().await {
+                    Ok(body) => (Reply::Http(status, body), total),
+                    Err(e) => (Reply::Lost(format!("HTTP {status}, answer cut off: {}", e.without_url())), None),
+                }
+            }
+            Err(e) => (lost_or_noconnect(e), None),
+        }
+    }
+
     /// Insert one row; a row whose id is already there is left alone (idempotent).
     pub async fn insert_ignore(&self, token: &str, table: &str, body: &str) -> Reply {
         let rb = self
@@ -235,10 +259,9 @@ impl Api {
         self.send(self.with_keys(rb, None)).await
     }
 
-    // Not called by the till; kept from before the crate split.
-    #[allow(dead_code)]
+    /// Ends the sign-in that `token` belongs to, and no other one of that person.
     pub async fn sign_out(&self, token: &str) -> Reply {
-        let rb = self.http.post(format!("{}/auth/v1/logout", self.base));
+        let rb = self.http.post(format!("{}/auth/v1/logout?scope=local", self.base));
         self.send(self.with_keys(rb, Some(token))).await
     }
 
@@ -317,10 +340,37 @@ mod tests {
         assert!(matches!(http(409, r#"{"code":"23505","message":"duplicate key"}"#), Outcome::Confirmed { duplicate: true, .. }));
     }
 
+    /// What was sent can come back: the sign-in key is in the head of every call.
+    #[test]
+    fn an_answer_is_never_shown_itself() {
+        let key = "eyJhbGciOi.J9x";
+        for body in [
+            format!("GET / Authorization: Bearer {key}"),
+            format!(r#"{{"authorization":"Bearer {key}","apikey":"{key}"}}"#),
+            format!(r#"["{key}"]"#),
+            format!(r#""{key}""#),
+            format!(r#"{{"error":"Bearer {key}"}}"#),
+            format!(r#"{{"message":"bad header {key}"}}"#),
+            format!(r#"{{"access_token":"{key}","refresh_token":"abc"}}"#),
+        ] {
+            assert!(!reason(&body).contains(key), "{body}");
+            for s in [201, 400, 401, 404, 503] {
+                // the body of a confirmed one is kept in the encrypted file, not shown
+                let said = match http(s, &body) {
+                    Outcome::Confirmed { .. } => continue,
+                    Outcome::Refused { code, message, .. } => code + &message,
+                    Outcome::NeverLeft(w) | Outcome::Retry(w) | Outcome::Auth(w) | Outcome::Stop(w) => w,
+                };
+                assert!(!said.contains(key), "{s} {body}: {said}");
+            }
+        }
+    }
+
     #[test]
     fn reasons_are_short_and_never_html() {
         assert_eq!(reason(r#"{"message":"TILL_BILL_INVALID: x"}"#), "TILL_BILL_INVALID: x");
         assert_eq!(reason("<html><body>big</body></html>"), "an HTML page (proxy or gateway)");
+        assert_eq!((reason("").as_str(), reason("{}").as_str(), reason(r#"{"error":"not_found"}"#).as_str()), ("", "no reason given", "not_found"));
         assert_eq!(reason(r#"{"error":"invalid_grant","error_description":"Invalid login credentials"}"#), "Invalid login credentials");
     }
 }

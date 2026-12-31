@@ -1,0 +1,205 @@
+// The first start: the steps on the left, beside whichever screen does the step, and the three steps
+// that have no other screen (screen 8): the shop's data, the printer, the end. Mockups setup-06 to 18.
+import { Tok } from "tokens.slint";
+import { Icon, Icons, Btn, Pill, UiText, TightText } from "components.slint";
+import { S, Words } from "state.slint";
+import { PrinterRows } from "dialogs.slint";
+
+component StepLine inherits HorizontalLayout {
+    in property <int> n;
+    in property <string> text;
+    in property <bool> later;        // gone past without doing it
+    property <bool> now: S.setup == root.n;
+    property <bool> done: S.setup > root.n && !root.later;
+    height: 40px;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: root.now ? Tok.ink : root.done ? Tok.green-soft : transparent;
+            border-width: root.now || root.done ? 0 : 1.5px;
+            border-color: root.later && S.setup > root.n ? Tok.amber : Tok.faint;
+            if root.done: Icon { commands: Icons.check; size: 12px; stroke: Tok.green-text; }
+            if !root.done: TightText { text: root.n; font-size: 12.5px; font-weight: 600; color: root.now ? Tok.surface : root.later && S.setup > root.n ? Tok.amber-deep : Tok.body; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    TightText {
+        text: root.later && S.setup > root.n ? @tr("{}, later", root.text) : root.text;
+        font-size: 14px;
+        font-weight: root.now ? 600 : 500;
+        color: root.now ? Tok.ink : Tok.body;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+export component StepBar inherits Rectangle {
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 16px;
+        padding-top: 20px;
+        padding-bottom: 24px;
+        StepLine { n: 1; text: @tr("Sign in and link this PC"); }
+        StepLine { n: 2; text: @tr("Bring in the shop’s data"); }
+        StepLine { n: 3; text: @tr("Staff PINs"); }
+        StepLine { n: 4; text: @tr("Receipt printer"); later: !S.printer-set; }
+        StepLine { n: 5; text: @tr("Backup place"); later: !S.bk-chosen; }
+        Rectangle { vertical-stretch: 1; }
+        if !(S.screen == 10 && S.to-page == 5): UiText { text: @tr("If you close the till now, it comes back at this step."); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+    }
+}
+
+component Head inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    spacing: 6px;
+    TightText { text: root.title; font-size: 26px; font-weight: 600; color: Tok.ink; overflow: elide; }
+    UiText { text: root.text; font-size: 14px; color: Tok.body; wrap: word-wrap; }
+}
+
+component Lines inherits Rectangle {
+    border-radius: Tok.r-big;
+    border-width: 1px;
+    border-color: Tok.line;
+    VerticalLayout { padding-left: 16px; padding-right: 16px; @children }
+}
+
+component Line inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <int> state;         // 0 waits, 1 done, 2 left for later
+    in property <string> key;
+    in property <bool> last;
+    height: 44px;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            width: 16px;
+            if root.state == 1: Icon { commands: Icons.check; size: 14px; stroke: Tok.green-text; }
+            if root.state == 0: Icon { commands: Icons.clock; size: 14px; stroke: Tok.body; }
+            if root.state == 2: Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Tok.amber; }
+        }
+        TightText { width: 190px; text: root.label; font-size: 13.5px; font-weight: 600; color: Tok.ink; vertical-alignment: center; }
+        UiText { horizontal-stretch: 1; text: root.value; font-size: 13.5px; color: Tok.body; vertical-alignment: center; overflow: elide; }
+        if root.key != "": VerticalLayout { alignment: center; Btn { text: @tr("Choose"); key: root.key; kind: 1; size: 1; clicked => { S.press(root.key); } } }
+    }
+    if !root.last: Rectangle { y: parent.height - 1px; height: 1px; background: Tok.sep; }
+}
+
+component DataStep inherits VerticalLayout {
+    alignment: start;
+    spacing: 20px;
+    property <bool> here: S.su-people && S.su-items;
+    Head {
+        title: !root.here ? @tr("Bringing in your shop") : S.shop-name != "" ? S.shop-name : @tr("Your shop is here");
+        text: root.here ? @tr("This PC now belongs to this shop, and every bill made on it goes there.") : @tr("This takes a moment. After it, this PC can bill without the internet.");
+    }
+    Lines {
+        Line { label: @tr("Staff and permissions"); state: S.su-people ? 1 : 0; value: S.su-people ? @tr("Done") : @tr("Coming"); }
+        Line { label: @tr("Products and customers"); state: S.su-items ? 1 : 0; value: S.su-items ? @tr("Done") : @tr("Coming"); last: true; }
+    }
+    if root.here: UiText { text: @tr("Not the right shop? Then do not go on: F9 takes this PC out of it again. After the first bill that is not possible any more."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+    if S.su-problem != "" && !root.here: Rectangle {
+        background: Tok.amber-soft;
+        border-radius: Tok.r-big;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 4px;
+            TightText { text: S.su-online ? @tr("The shop’s data did not come") : @tr("No answer from the server"); font-size: 14px; font-weight: 600; color: Tok.ink; }
+            UiText { text: S.su-dead ? @tr("Close the till and start it again.") : S.su-online ? @tr("It is tried again by itself.") : @tr("Check the Wi-Fi or the cable. It is tried again by itself."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+            // the system's own words, not translated
+            UiText { text: @tr("For support: {}", S.su-problem); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+        }
+    }
+}
+
+component PrinterStep inherits VerticalLayout {
+    alignment: start;
+    spacing: 14px;
+    Head { title: @tr("Which printer prints the receipts?"); text: @tr("Bills are always saved first. A printer problem never stops a sale."); }
+    PrinterRows { }
+    if S.printer-bad || S.drawer-bad: Rectangle {
+        background: Tok.red-soft;
+        border-radius: Tok.r-big;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            TightText { text: S.printer-bad ? Words.print-fault(S.printer-fault) : @tr("The drawer did not open"); font-size: 14px; font-weight: 600; color: Tok.ink; }
+            UiText { text: S.printer-bad ? S.printer-detail : S.drawer-detail; font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+        }
+    }
+    if S.msg != 0 && !S.printer-bad && !S.drawer-bad: UiText {
+        property <bool> good: S.msg == 54 || S.msg == 89;
+        text: S.msg == 54 ? @tr("A test receipt was sent. If nothing came out, check the paper, the power and the cable, then print it again.") : Words.msg(S.msg, S.msg-arg);
+        font-size: 13.5px;
+        color: self.good ? Tok.ink : Tok.red-text;
+        wrap: word-wrap;
+    }
+}
+
+component ReadyStep inherits VerticalLayout {
+    alignment: start;
+    spacing: 20px;
+    Head { title: @tr("This PC is ready"); text: S.shop-name; }
+    Lines {
+        Line { label: @tr("Shop’s data"); state: 1; value: @tr("{n} product" | "{n} products" % S.su-products); }
+        Line { label: @tr("Staff PINs"); state: 1; value: S.su-names; }
+        Line { label: @tr("Receipt printer"); state: S.printer-set ? 1 : 2; value: S.printer-set ? S.su-printer : @tr("Not chosen yet"); key: S.printer-set ? "" : "F6"; }
+        Line {
+            label: @tr("Backup place");
+            state: S.bk-chosen ? 1 : 2;
+            value: S.bk-chosen ? (S.bk-drive.name != "" ? @tr("USB drive “{}”", S.bk-drive.name) : @tr("USB drive")) : S.bk-state == 6 ? @tr("Not possible on this PC now") : @tr("Not chosen yet");
+            key: S.bk-chosen || S.bk-state == 6 ? "" : "F3";
+            last: true;
+        }
+    }
+    if S.su-no-owner: UiText { text: @tr("No owner has a PIN on this PC. What needs an owner’s PIN, such as cancelling a bill, waits until an owner signs in here (F8)."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+    if !S.printer-set || !S.bk-chosen: UiText { text: @tr("What is left can be done later: Ctrl Shift P for the printer, Ctrl Shift B for the backup."); font-size: 13.5px; color: Tok.body; wrap: word-wrap; }
+}
+
+export component SetupScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        Rectangle {
+            background: Tok.surface;
+            border-radius: Tok.r-card;
+            border-width: 1px;
+            border-color: Tok.line;
+            clip: true;
+            VerticalLayout {
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    padding-top: S.setup == 4 ? 20px : 32px;
+                    alignment: center;
+                    if S.setup == 2: DataStep { width: 600px; }
+                    if S.setup == 4: PrinterStep { width: 600px; }
+                    if S.setup == 6: ReadyStep { width: 600px; }
+                }
+                Rectangle { height: 1px; background: Tok.line; }
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    alignment: end;
+                    if S.setup == 6 || (S.setup == 2 && S.su-people && S.su-items): Btn { text: @tr("Take this PC out of the shop"); key: "F9"; kind: 1; clicked => { S.press("F9"); } }
+                    if S.setup == 2 && !(S.su-people && S.su-items): Btn { text: @tr("Try now"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }
+                    if S.setup == 2 && S.su-people && S.su-items: Btn { text: @tr("Continue"); key: "F10"; clicked => { S.press("F10"); } }
+                    if S.setup == 4: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; clicked => { S.press("F4"); } }
+                    if S.setup == 4: Btn { text: @tr("Look again"); key: "F3"; kind: 1; clicked => { S.press("F3"); } }
+                    if S.setup == 4 && S.pf-kind != 0: Btn { text: S.su-tested ? @tr("Print test again") : @tr("Print test"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }
+                    if S.setup == 4 && S.pf-kind != 0 && S.pf-drawer: Btn { text: @tr("Open drawer"); key: "F6"; kind: 1; clicked => { S.press("F6"); } }
+                    if S.setup == 4: Btn { text: @tr("Continue"); key: "F10"; disabled: S.pf-kind == 0; clicked => { S.press("F10"); } }
+                    if S.setup == 6: Btn { text: @tr("Start billing"); key: "F1"; clicked => { S.press("F1"); } }
+                }
+            }
+        }
+    }
+}

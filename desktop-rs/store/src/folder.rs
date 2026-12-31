@@ -8,14 +8,14 @@ use std::time::SystemTime;
 /// What the system calls this file or folder, whatever path led to it: a link, a mapped
 /// drive, `\\localhost\C$`, or macOS's `/System/Volumes/Data`, which `canonicalize` keeps.
 #[cfg(unix)]
-fn identity(p: &Path) -> Result<(u64, u64)> {
+pub(crate) fn identity(p: &Path) -> Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(p)?;
     Ok((m.dev(), m.ino()))
 }
 
 #[cfg(windows)]
-fn identity(p: &Path) -> Result<(u64, u64)> {
+pub(crate) fn identity(p: &Path) -> Result<(u64, u64)> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS};
     let f = std::fs::File::options().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p)?;

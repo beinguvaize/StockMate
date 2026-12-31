@@ -11,6 +11,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('keydown', () => { lastInput = 'key'; }, true);
 }
 
+// The previous text is kept in a ref and read while drawing, on purpose: held
+// in state it would outlive the next redraw and change when a digit rolls.
+/* eslint-disable react-hooks/refs */
 export default function RollingNumber({ text, className = '' }) {
   const prev = useRef(null);
   const first = prev.current === null;
@@ -26,3 +29,4 @@ export default function RollingNumber({ text, className = '' }) {
     </span>
   );
 }
+/* eslint-enable react-hooks/refs */

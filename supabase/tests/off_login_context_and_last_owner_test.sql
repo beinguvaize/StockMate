@@ -78,6 +78,7 @@ DECLARE
   j jsonb; err text; n int; r record;
   ok text[] := '{}';
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   a := pg_temp.mkshop('A' || tag, 1);
   b := pg_temp.mkshop('B' || tag, 2);
   c := pg_temp.mkshop('C' || tag, 1);

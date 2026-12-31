@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart';
@@ -108,7 +109,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   }
 
   ({String? from, String? to}) get _range {
-    final r = periodRange(_period, DateTime.now());
+    final r = periodRange(_period, shopNow());
     return (
       from: r.from == null ? null : ymd(r.from!),
       to: r.to == null ? null : ymd(r.to!),
@@ -123,17 +124,6 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   static bool _isCredit(Sale s) {
     final st = (s.paymentStatus ?? '').toUpperCase();
     return st == 'PENDING' || st == 'UNPAID' || st == 'PARTIAL';
-  }
-
-  static double _due(Sale s) {
-    final d = (s.totalAmount ?? 0) - (s.paidAmount ?? 0);
-    return d > 0 ? d : 0;
-  }
-
-  /// Owes money and is a real bill: the rule the Collect strip always used.
-  static bool _owes(Sale s) {
-    final st = (s.paymentStatus ?? '').toUpperCase();
-    return st != 'PAID' && st != 'VOIDED' && st != 'FAILED' && _due(s) > 0;
   }
 
   @override
@@ -157,36 +147,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
     final sales = salesAsync.valueOrNull;
     final serverSummary = ref.watch(salesPeriodSummaryProvider(range)).valueOrNull;
 
-    // Totals: the server's, over every sale in the period, plus bills still
-    // queued on this phone (the server does not have those yet).
-    double total = 0, due = 0;
-    int bills = 0, creditBills = 0;
-    if (serverSummary != null) {
-      total = (serverSummary['total'] as num?)?.toDouble() ?? 0;
-      bills = (serverSummary['bills'] as num?)?.toInt() ?? 0;
-      due = (serverSummary['due'] as num?)?.toDouble() ?? 0;
-      creditBills = (serverSummary['credit_bills'] as num?)?.toInt() ?? 0;
-      for (final s in sales ?? const <Sale>[]) {
-        if (s.syncState == 'pending') {
-          total += s.totalAmount ?? 0;
-          bills++;
-          if (_owes(s)) {
-            due += _due(s);
-            creditBills++;
-          }
-        }
-      }
-    } else {
-      for (final s in sales ?? const <Sale>[]) {
-        if (s.syncState == 'refused') continue;
-        total += s.totalAmount ?? 0;
-        bills++;
-        if (_owes(s)) {
-          due += _due(s);
-          creditBills++;
-        }
-      }
-    }
+    final totals = salesTotals(sales ?? const <Sale>[], serverSummary);
 
     final all = sales ?? const <Sale>[];
     final shown = all.where((s) {
@@ -201,7 +162,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
       });
     }
 
-    final groups = groupByDay(shown, DateTime.now());
+    final groups = groupByDay(shown, shopNow());
     final clientById = <String, String>{};
     final clients = ref.watch(clientsProvider).valueOrNull;
     if (clients != null) {
@@ -233,10 +194,10 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
             delegate: _PinnedHeader(
               height: returnsOpen ? 152 : 194,
               child: _SummaryHeader(
-                total: total,
-                bills: bills,
-                due: due,
-                creditBills: creditBills,
+                total: totals.total,
+                bills: totals.bills,
+                due: totals.due,
+                creditBills: totals.creditBills,
                 period: _period,
                 onPeriod: (p) => setState(() {
                   _period = p;
@@ -298,8 +259,8 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
                 return _SaleRow(
                   sale: sale,
                   name: _name(sale, clientById),
-                  owes: _owes(sale) && !sale.isUnsynced,
-                  due: _due(sale),
+                  owes: saleOwes(sale) && !sale.isUnsynced,
+                  due: saleDue(sale),
                   onHeld: _holdHintDone,
                 );
               },

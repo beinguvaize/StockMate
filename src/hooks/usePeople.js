@@ -9,10 +9,13 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
-import { useFreshness, useReadOwner } from './useFreshness';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import useRefetchOnFocus from './useRefetchOnFocus';
 import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
 import { withTimeLimit } from '../lib/writeOutcome';
-import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment } from '../lib/clientPaymentCheck';
+import { pendingPayment, keepPending, clearPending, unsurePayment, checkPayment, amountsTried, RECORD_AGAIN, bookedText } from '../lib/clientPaymentCheck';
+import { clientPaymentWay } from '../lib/paidWay';
+import { keepSending } from '../lib/unsurePayments';
 
 const EMPTY = Object.freeze([]);
 // A balance that could not be read after a payment is asked for again this often.
@@ -127,6 +130,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     initialLoadDone.current = false;
     fetchRef.current?.({ reuse: true });
   }, [tenantId]);
+
+  // Back to the tab after idle, as the other lists do: a collection taken
+  // elsewhere moves a client's balance.
+  const peopleKeyStr = peopleKeys.join('|');
+  const onFocus = useCallback(() => focusRefresh(tenantId, peopleKeyStr.split('|'), fetchPeopleData), [tenantId, peopleKeyStr, fetchPeopleData]);
+  useRefetchOnFocus(onFocus);
 
   // Recording, editing or deleting a payment waits while a balance on screen
   // is a saved copy (lib/moneyGate.js). Screens show the hold; this is the backstop.
@@ -513,7 +522,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         queuedPayment = q.queued;
       }
       if (queuedPayment) {
-        clearPending(tenantId, clientId);
+        if (prior) clearPending(tenantId, clientId, prior.id);
         // Optimistic: reflect the collection on the client's balance locally —
         // BOTH React state and the IDB cache, otherwise an app reload/offline
         // read serves the stale cached balance and the number "jumps back".
@@ -528,6 +537,10 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         return { success: true, queued: true };
       }
       const payId = prior?.id || newId;
+      const earlier = amountsTried(prior);
+      const sent = { id: payId, amount: Number(amount), method: paymentMethod, date, tried: earlier };
+      // Known to every tab from before it leaves until the server has answered.
+      const refused = keepSending(tenantId, clientId, sent);
       try {
         setLoading(true);
 
@@ -549,25 +562,30 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           ...billsParam,
         });
         if (rpcErr) throw Object.assign(new Error(rpcErr.message || 'Settlement failed'), { cause: rpcErr });
-        clearPending(tenantId, clientId);
+        clearPending(tenantId, clientId, payId);
         // Not held up by a slow read: the payment is in, the row follows.
         await withTimeLimit(refreshBalance(clientId, { first: true }), 2000).catch(() => {});
         // Then everyone else's, not waited for: another device may have taken
         // money from another client since this list was read.
         fetchPeopleData();
-        if (answer?.duplicate) {
+        const saved = answer?.duplicate ? Number(answer.payment_row_amount) || 0 : null;
+        // The browser itself may send a call twice when the connection is cut. The amount on
+        // the server is this one and no earlier try had it: it is this payment, recorded.
+        const thisOne = saved === Number(amount) && !earlier.includes(saved);
+        if (answer?.duplicate && !thisOne) {
           // The earlier try had saved after all; this one wrote nothing.
-          const saved = Number(answer.payment_row_amount) || 0;
-          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true };
+          const way = prior && saved ? await clientPaymentWay(payId) : null;   // the first to arrive decided it
+          if (saved === Number(amount) && samePayment) return { success: true, duplicate: true, repeatOf: prior ? (way ? { amount: saved, ...way } : saved) : null };
           return {
             success: false, duplicate: true,
             error: saved
-              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. Look at the balance, then record it if it is still needed.`
-              : 'The earlier payment was saved and has been deleted since, so this one was not recorded. Look at the balance, then record it if it is still needed.',
+              ? `The earlier payment of ${saved} had already been saved, so this one was not recorded. ${RECORD_AGAIN}${bookedText(way)}`
+              : 'The earlier payment was saved and has been deleted since, so this one was not recorded. If it is still needed, record it again now.',
           };
         }
         // clients.outstanding_balance is recomputed by DB triggers, never here.
-        return { success: true };
+        // `answer`: which bills the server put the money on, and what is left.
+        return { success: true, answer };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
         // `error` stays the words other screens print. `cause` is the error
@@ -575,7 +593,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         // and without the status it reads as "Not saved" when it may have saved.
         const cause = err.cause || err;
         if (classifyWrite(cause).maySaved) {
-          keepPending(tenantId, clientId, { id: payId, amount: Number(amount), method: paymentMethod, date, error: cause });
+          keepPending(tenantId, clientId, { ...sent, error: cause });
+        } else {
+          refused();
         }
         return { success: false, error: err.message, cause };
       } finally {

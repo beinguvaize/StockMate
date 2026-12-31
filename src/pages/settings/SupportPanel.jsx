@@ -27,6 +27,8 @@ export function SupportPanel() {
           <FormRow label="Sync diagnostics" hint="Changes waiting to upload, and any that failed.">
             <Link to="/sync-diagnostics" className={out}><Activity aria-hidden="true" />Open</Link>
           </FormRow>
+          {/* TODO(lawyer): wording to be confirmed. The phone says the same (Settings, Credits). */}
+          <FormRow label="Credits" text>Some product names come from Open Food Facts (openfoodfacts.org), under the Open Database Licence.</FormRow>
         </SCard>
       </Stack>
     </div>

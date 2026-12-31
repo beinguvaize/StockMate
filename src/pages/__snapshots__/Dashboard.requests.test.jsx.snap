@@ -26,8 +26,10 @@ exports[`Dashboard on open > shows exactly these figures, from these requests > 
   "GET sales_returns?deleted_at=is.null&limit=1000&offset=0&order=date.desc&tenant_id=eq.shop-a",
   "GET employees?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
   "GET users?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
+  "GET suppliers?limit=1000&offset=0&order=id.asc&tenant_id=eq.shop-a",
   "POST rpc/backup_status",
   "GET banners?order=sort.asc",
+  "GET purchases?deleted_at=is.null&limit=1000&offset=0&or=(and(supplier_id.is.null,supplier_name.not.is.null))&order=id.asc&tenant_id=eq.shop-a",
 ]
 `;
 
@@ -57,8 +59,10 @@ exports[`Dashboard, then Inventory, then back to the tab > asks the server less 
       "GET sales_returns?deleted_at=is.null&limit=1000&offset=0&order=date.desc&tenant_id=eq.shop-a",
       "GET employees?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
       "GET users?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
+      "GET suppliers?limit=1000&offset=0&order=id.asc&tenant_id=eq.shop-a",
       "POST rpc/backup_status",
       "GET banners?order=sort.asc",
+      "GET purchases?deleted_at=is.null&limit=1000&offset=0&or=(and(supplier_id.is.null,supplier_name.not.is.null))&order=id.asc&tenant_id=eq.shop-a",
     ],
     "inventory": [
       "GET product_batches?limit=1000&offset=0&order=received_date.desc,id.asc&tenant_id=eq.shop-a",
@@ -101,8 +105,10 @@ exports[`Dashboard, then Inventory, then back to the tab > asks the server less 
       "GET sales_returns?deleted_at=is.null&limit=1000&offset=0&order=date.desc&tenant_id=eq.shop-a",
       "GET employees?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
       "GET users?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",
+      "GET suppliers?limit=1000&offset=0&order=id.asc&tenant_id=eq.shop-a",
       "POST rpc/backup_status",
       "GET banners?order=sort.asc",
+      "GET purchases?deleted_at=is.null&limit=1000&offset=0&or=(and(supplier_id.is.null,supplier_name.not.is.null))&order=id.asc&tenant_id=eq.shop-a",
     ],
     "inventory": [
       "GET product_categories?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",

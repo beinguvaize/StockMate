@@ -500,13 +500,14 @@ class _AppDrawer extends ConsumerWidget {
     final roles = tenant?.roles ?? [];
     final plan = tenant?.plan ?? 'FREE';
     final permissions = tenant?.permissions;
+    final kept = payrollKeptFor(tenant, ref.watch(payrollKeptProvider).valueOrNull);
     // Filter drawer by RBAC — drop items and empty sections the user can't access.
     final sections = _sections
         .map((s) => _DrawerSection(
               label: s.label,
               items: s.items
-                  .where((i) => canAccess(i.feature,
-                      roles: roles, plan: plan, permissions: permissions))
+                  .where((i) => canOpen(i.feature,
+                      roles: roles, plan: plan, permissions: permissions, payrollKept: kept))
                   .toList(),
             ))
         .where((s) => s.items.isNotEmpty)

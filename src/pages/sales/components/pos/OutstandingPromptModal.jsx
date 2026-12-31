@@ -7,8 +7,9 @@ import Dialog from '../../../../components/ui/Dialog';
 import SaveButton, { useSaveStatus } from '../../../../components/motion/SaveButton';
 import FieldError from '../../../../components/motion/FieldError';
 import PaymentFailure from '../../../../components/clients/PaymentFailure';
-import { checkedText } from '../../../../lib/clientPaymentCheck';
+import { checkedText, repeatText } from '../../../../lib/clientPaymentCheck';
 import { classifyWrite } from '../../../../lib/serverReach';
+import { useLater } from '../../../../hooks/useLater';
 
 // ─── Outstanding Collection Prompt ───────────────────────────────────────────
 // Opened from the saved step's "collect older dues" row when the client has an unpaid balance.
@@ -25,13 +26,16 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
   // until the server has been asked whether it did.
   const [unsure, setUnsure]           = useState(() => unsurePayment?.(clientId) || null);
   const [checked, setChecked]         = useState(null); // the server's answer
+  const [repeat, setRepeat]           = useState('');   // the server only repeated an earlier payment
   const settled = !!checked && checked.state !== 'missing';
   const collectState = useSaveStatus();
+  const [later] = useLater();
   const fmt   = (v) => `${currency}${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const collect = async (amount) => {
     if (unsure || settled) return;
     setChecked(null);
+    setRepeat('');
     if (!amount || amount <= 0) { onClose(); return; }
     setBusy(true);
     setCollectErr('');
@@ -49,8 +53,9 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
       collectState.fail();
       return;
     }
+    if (r?.repeatOf) { setRepeat(repeatText(r.repeatOf, currency)); collectState.fail(); return; }
     collectState.ok();
-    setTimeout(onClose, 700);
+    later(onClose, 700);
   };
 
   const mayHaveSaved = (
@@ -58,6 +63,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
       <PaymentFailure error={unsure} className="mt-3" onCheck={onCheck && (() => onCheck(clientId))}
         onChecked={(result) => { setUnsure(null); setChecked(result); }} />
       {checked && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedText(checked, currency)}</p>}
+      {repeat && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{repeat}</p>}
     </>
   );
 

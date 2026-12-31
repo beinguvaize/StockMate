@@ -747,16 +747,22 @@ class DashTodayBox extends StatelessWidget {
             DashRow(
               lead: DashRow.icon(_file),
               title: 'Expenses today',
-              sub: _n(m.expenseCount, 'entry', 'entries'),
-              trailing: DashRow.amount(Money.inr(m.todayExpenses)),
+              sub: m.expensesRead
+                  ? _n(m.expenseCount, 'entry', 'entries')
+                  : 'Could not read',
+              trailing: DashRow.amount(
+                  m.expensesRead ? Money.inr(m.todayExpenses) : '—'),
               chevron: onExpenses != null,
               onTap: onExpenses,
             ),
             DashRow(
               lead: DashRow.icon(BlIcons.box),
               title: 'Purchases today',
-              sub: _n(m.purchaseCount, 'purchase', 'purchases'),
-              trailing: DashRow.amount(Money.inr(m.todayPurchases)),
+              sub: m.purchasesRead
+                  ? _n(m.purchaseCount, 'purchase', 'purchases')
+                  : 'Could not read',
+              trailing: DashRow.amount(
+                  m.purchasesRead ? Money.inr(m.todayPurchases) : '—'),
               chevron: onPurchases != null,
               onTap: onPurchases,
             ),
