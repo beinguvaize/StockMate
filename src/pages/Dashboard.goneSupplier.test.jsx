@@ -23,7 +23,7 @@ const until = async (ok, ms = 15000) => { for (let i = 0; i < ms / 50 && !ok(); 
 const page = () => dom.container.textContent.replace(/\s+/g, ' ');
 const NOTE = 'not on the suppliers list';
 
-const open = async ({ agent = 'Mozilla/5.0 Chrome/131', before } = {}) => {
+const open = async ({ agent = 'Mozilla/5.0 Chrome/131', before, rows } = {}) => {
   vi.resetModules();
   globalThis.indexedDB = new IDBFactory();
   dom = installMiniDom();
@@ -34,7 +34,7 @@ const open = async ({ agent = 'Mozilla/5.0 Chrome/131', before } = {}) => {
     access_token: 't', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: 'u1', aud: 'authenticated' },
   }));
   vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co'); vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
-  pg = fakePostgrest({ suppliers: [kept, removed], purchases: [bill('p1', kept, 900), bill('p2', removed, 630)] });
+  pg = fakePostgrest(rows || { suppliers: [kept, removed], purchases: [bill('p1', kept, 900), bill('p2', removed, 630)] });
   globalThis.fetch = async (...a) => {
     const table = String(a[0]?.url || a[0]).match(/\/rest\/v1\/(\w+)/)?.[1];
     if ((a[1]?.method || 'GET') === 'GET') {
@@ -116,5 +116,51 @@ describe('Dashboard: "You owe" on the desktop app', () => {
     await wait(500);
     await until(() => owed.test(page()));
     expect(page()).toMatch(owed);
+  }, 30_000);
+
+  // The one-time download was skipped, or has not brought the lists yet.
+  const DESK = { agent: 'Mozilla/5.0 Electron/30' };
+  const tile = () => { const t = page(); const a = t.indexOf('You owe'); return t.slice(a, t.indexOf('Salary pending', a)); };
+  const most = () => { const t = page(); return t.slice(t.indexOf('You owe most')); };
+  const saysNothing = () => {
+    expect(tile()).not.toMatch(/\d/);
+    expect(page()).not.toMatch(/no supplier bills yet|nothing owed|You don't owe any supplier/);
+  };
+  for (const list of ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments']) {
+    it(`nothing kept on this computer and ${list} slow to come: not known yet, never 0 or a part of it`, async () => {
+      let go; slow[list] = new Promise((r) => { go = r; });
+      await open(DESK);
+      await until(() => readOf('sales'));
+      for (let i = 0; i < 30; i += 1) { await wait(50); saysNothing(); }   // eslint-disable-line no-await-in-loop
+      slow[list] = null; go();
+      await until(() => /900/.test(tile()));
+      expect(tile()).toMatch(/900.*to 1 supplier/);
+      expect(most()).toContain('Kept Supplier');
+    }, 30_000);
+  }
+
+  it('the server says there are none: 0', async () => {
+    await open({ ...DESK, rows: { suppliers: [], purchases: [] } });
+    await until(() => /0/.test(tile()));
+    expect(tile()).toMatch(/₹\s?0/);
+    expect(most()).toContain("You don't owe any supplier");
+  }, 30_000);
+
+  it('refused with nothing kept: said, with no figure', async () => {
+    refuse.purchases = true;
+    await open(DESK);
+    await until(() => /could not|couldn't|did not load/i.test(most()));
+    saysNothing();
+    expect(most()).toMatch(/could not|couldn't|did not load/i);
+  }, 30_000);
+
+  it('the whole copy is on this computer and there is no answer: the copy, 0 when it has none', async () => {
+    for (const t of ['purchases', 'suppliers', 'purchase_returns', 'supplier_payments']) refuse[t] = true;
+    await open({ ...DESK, before: async () => {
+      const cache = await import('../lib/offline/cache.js');
+      await cache.setMeta('bulkSyncCompletedAt', now);
+    } });
+    await until(() => /0/.test(tile()));
+    expect(tile()).toMatch(/₹\s?0/);
   }, 30_000);
 });
