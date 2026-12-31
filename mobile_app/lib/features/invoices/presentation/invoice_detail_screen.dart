@@ -431,13 +431,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             children: [
                               Expanded(
                                 child: Text(
-                                    'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
+                                    invoice.isVoided
+                                        ? 'Paid ₹${_fmtAmount(paid)}'
+                                        : 'Paid ₹${_fmtAmount(paid)} · balance ₹${_fmtAmount(invoice.outstanding)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: Bl.inter(12, w: FontWeight.w500)),
                               ),
                               Text(
-                                  invoice.dueDate != null && !isPaid
+                                  invoice.dueDate != null && canPay
                                       ? 'Due ${_fmtDate(invoice.dueDate)}'
                                       : _fmtDate(invoice.invoiceDate),
                                   style: Bl.inter(12, w: FontWeight.w500)),
