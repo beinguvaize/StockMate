@@ -48,7 +48,7 @@ void main() {
       child: MaterialApp(
           home: ValueListenableBuilder(
               valueListenable: signedIn,
-              builder: (_, bool inside, __) => inside ? const Scaffold(body: Text('inside')) : const LoginScreen())),
+              builder: (_, bool inside, _) => inside ? const Scaffold(body: Text('inside')) : const LoginScreen())),
     ));
     Future<void> settle() async {
       await tester.pump();
