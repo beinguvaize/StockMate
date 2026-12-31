@@ -48,6 +48,7 @@ import { editToastMessage } from './lib/saleSaveOutcome';
 import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
+import ReverseCollectionProvider from '../../components/sales/ReverseCollectionProvider';
 import { convertWithCustomer } from './lib/convertCustomer';
 import { useHandedClient } from './lib/useHandedClient';
 import HandedClientWait from './components/HandedClientWait';
@@ -274,7 +275,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment, refetch: refetchPeople } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -470,6 +471,9 @@ const SalesPage = () => {
   ];
 
   return (
+    <ReverseCollectionProvider tenantId={currentTenantId} userId={currentUser?.id} sales={sales} clients={clients}
+      editSaleId={editingSale?.id || null} cur={businessProfile?.currencySymbol || '₹'}
+      refetchSales={refetchSales} refetchPeople={refetchPeople} addNotification={addNotification}>
     <div className="flex flex-col">
       <TopBarSlot>{todayFigures}</TopBarSlot>
       <div className="hidden sm:flex md:hidden mb-3">{todayFigures}</div>
@@ -591,6 +595,7 @@ const SalesPage = () => {
           </>
         ) : activeTab === 'history' ? (
           <InvoiceList
+            tenantId={currentTenantId}
             sales={sales}
             clients={clients}
             staff={staff}
@@ -740,6 +745,7 @@ const SalesPage = () => {
         />
       )}
     </div>
+    </ReverseCollectionProvider>
   );
 };
 
