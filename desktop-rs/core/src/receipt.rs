@@ -22,6 +22,8 @@
 //!
 //! As on the web there are two of it. The slip right after the sale has "Pay:" and "Items / Qty", and leaves
 //! out the customer's account and the shop's terms; a reprint (`Receipt::again`) is the other way round.
+//! What a reprint says is due is what can still be due: the bill may have been paid at the office since, and
+//! only the customer's balance, when the till has it fresh, tells ([`Due`]).
 //! `title` says what each is called. The web's logo, barcode and pay QR are pictures: this has none.
 //!
 //! Words come from the screens' translations (`ui/receipt.slint`, `@tr`); [`Words`]
@@ -229,6 +231,9 @@ pub struct Words {
     pub bill_amount: String,
     pub paid_on_bill: String,
     pub still_due: String,
+    /// A reprint that cannot say what is still due: these two are of the day of the sale, and stay true.
+    pub paid_then: String,
+    pub due_then: String,
     pub older_due: String,
     pub owe_now: String,
     pub advance: String,
@@ -324,6 +329,8 @@ impl Words {
             bill_amount: s("Bill amount"),
             paid_on_bill: s("Paid on this bill"),
             still_due: s("Still due on this bill"),
+            paid_then: s("Paid at the counter"),
+            due_then: s("Due at the time of sale"),
             older_due: s("Older bills still due"),
             owe_now: s("YOU OWE NOW"),
             advance: s("ADVANCE WITH US"),
@@ -489,6 +496,29 @@ fn totals(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row> {
     out
 }
 
+/// What a slip can say of the part that was not paid at the counter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// Nothing was left to pay.
+    Nothing,
+    /// Not paid, as far as the till knows: the slip of the sale, or a balance that has room for it.
+    Still,
+    /// A reprint, and what the customer owes is not known now.
+    Then,
+    /// The customer owes less than this: some of it was paid since. Their balance says it.
+    PaidSince,
+}
+
+fn due_of(r: &Receipt, due: i64, account: Option<i64>) -> Due {
+    match account {
+        _ if due <= 0 => Due::Nothing,
+        _ if !r.again => Due::Still,
+        None => Due::Then,
+        Some(owes) if owes < due => Due::PaidSince,
+        Some(_) => Due::Still,
+    }
+}
+
 /// The shop's terms as the design prints them: two lines, and nothing of a payment that is due when nothing is.
 fn terms(raw: &str, owes_nothing: bool) -> String {
     let two = raw.split('\n').take(2).collect::<Vec<_>>().join("\n");
@@ -586,6 +616,7 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
     // ---- money
     let due = r.total - r.paid();
     let account = r.customer.as_ref().and_then(|c| c.owes).filter(|_| r.again);
+    let left = due_of(r, due, account);
     if sale {
         out.extend(totals(r, w, cur, tax_label));
     }
@@ -595,9 +626,12 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
     out.push(Row::Rule);
     if sale && !r.voided {
         out.push(pair(w.bill_amount.clone(), num(r.total)));
-        out.push(pair(w.paid_on_bill.clone(), num(r.paid())));
-        if due > 0 {
-            out.push(bold_pair(w.still_due.clone(), num(due)));
+        let paid = if matches!(left, Due::Then | Due::PaidSince) { &w.paid_then } else { &w.paid_on_bill };
+        out.push(pair(paid.clone(), num(r.paid())));
+        match left {
+            Due::Still => out.push(bold_pair(w.still_due.clone(), num(due))),
+            Due::Then => out.push(pair(w.due_then.clone(), num(due))),
+            Due::Nothing | Due::PaidSince => {}
         }
         if let Some(owes) = account.filter(|_| shop.shows("show_party_balance")) {
             if owes > due {
@@ -611,8 +645,14 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
         out.push(Row::Rule);
     }
     // a voided bill says so whatever the shop switched off
-    if sale && (r.voided || shop.shows("show_payment_status")) {
-        let status = if r.voided { &w.voided } else if due <= 0 { &w.status_paid } else { &w.status_due };
+    let status = match left {
+        _ if r.voided => Some(&w.voided),
+        _ if !shop.shows("show_payment_status") => None,
+        Due::Nothing => Some(&w.status_paid),
+        Due::Still => Some(&w.status_due),
+        Due::Then | Due::PaidSince => None,
+    };
+    if let Some(status) = status.filter(|_| sale) {
         out.push(center(status.clone(), true));
         out.push(Row::Rule);
     }
@@ -635,12 +675,12 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
     foot.extend(notice.map(|n| center(n, false)));
     if sale && shows("show_upi", &shop.upi_id) {
         foot.push(center(labelled("upi", &w.upi, &shop.upi_id), false));
-        if due > 0 && !r.voided {
+        if left == Due::Still && !r.voided {
             foot.push(center(fill(&w.balance_due, &cur.format(due)), false));
         }
     }
     if sale && r.again && shows("show_terms", &shop.terms) {
-        let owes_nothing = due <= 0 && account.unwrap_or(0) <= 0;
+        let owes_nothing = account.unwrap_or(due) <= 0;
         foot.extend(terms(&shop.terms, owes_nothing).lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| center(l, false)));
     }
     if !foot.is_empty() {
@@ -1123,6 +1163,49 @@ mod tests {
         assert!(t.iter().any(|l| l.trim() == "Not a tax invoice."));
         assert!(t.iter().any(|l| l.contains("Pay: CASH + CREDIT")));
         assert!(t.iter().any(|l| l.trim() == "Balance Due: Rs.520.00"));
+    }
+
+    /// A bill on credit printed again. What it says is due is of the day of the sale: it may have been paid at
+    /// the office since. Only the customer's balance, when the till has it fresh, can say more.
+    #[test]
+    fn a_reprint_says_due_only_what_can_still_be_due() {
+        let due_rows = ["Still due on this bill", "Due at the time of sale", "Older bills still due", "YOU OWE NOW", "ADVANCE WITH US", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"];
+        let mut r = sample(DocKind::Sale, TaxMode::Inclusive);
+        (r.payments, r.change) = (vec![(Method::Cash, 20_000), (Method::Credit, 52_000)], 0);
+        (r.shop.upi_id, r.shop.terms) = ("shop@upi".into(), "Payment due in 7 days. No returns.".into());
+        let said = |r: &Receipt, cols: usize| -> Vec<String> { lines_of(r, cols).into_iter().map(|l| l.text.split_whitespace().collect::<Vec<_>>().join(" ")).collect() };
+        for (again, owes, want, paid, terms) in [
+            (false, None, vec!["Still due on this bill 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", false),
+            (false, Some(0), vec!["Still due on this bill 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", false),
+            (true, None, vec!["Due at the time of sale 520.00"], "Paid at the counter 200.00", true),
+            (true, Some(60_000), vec!["Still due on this bill 520.00", "Older bills still due 80.00", "YOU OWE NOW 600.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", true),
+            (true, Some(52_000), vec!["Still due on this bill 520.00", "YOU OWE NOW 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", true),
+            (true, Some(51_999), vec!["YOU OWE NOW 519.99"], "Paid at the counter 200.00", true),
+            (true, Some(0), vec!["YOU OWE NOW 0.00"], "Paid at the counter 200.00", false),
+            (true, Some(-5_000), vec!["ADVANCE WITH US 50.00"], "Paid at the counter 200.00", false),
+        ] {
+            r.again = again;
+            r.customer = Some(SlipCustomer { name: "Ramesh K.".into(), owes, ..Default::default() });
+            for cols in [32, 48] {
+                let t = said(&r, cols);
+                let got: Vec<&str> = t.iter().map(String::as_str).filter(|l| due_rows.iter().any(|d| l.starts_with(d))).collect();
+                assert_eq!(got, want, "again {again}, owes {owes:?}");
+                assert_eq!(t.iter().filter(|l| l.starts_with("Paid ")).collect::<Vec<_>>(), [paid], "again {again}, owes {owes:?}");
+                assert!(!t.contains(&"*** PAID ***".into()));
+                assert_eq!(t.iter().any(|l| l.contains("Payment due in 7 days")), terms, "again {again}, owes {owes:?}: {t:?}");
+            }
+        }
+        // the shop shows no balance: it is not printed, and the bill does not say what is no longer so
+        r.shop.off = vec!["show_party_balance".into()];
+        r.customer.as_mut().unwrap().owes = Some(0);
+        assert!(!said(&r, 48).iter().any(|l| due_rows.iter().any(|d| l.starts_with(d))));
+        // paid at the counter: that stays so
+        (r.shop.off, r.payments) = (vec![], vec![(Method::Cash, 72_000)]);
+        for owes in [None, Some(0), Some(9_000)] {
+            r.customer.as_mut().unwrap().owes = owes;
+            let t = said(&r, 48);
+            assert!(t.contains(&"Paid on this bill 720.00".into()) && t.contains(&"*** PAID ***".into()), "{t:?}");
+        }
     }
 
     #[test]

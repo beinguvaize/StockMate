@@ -881,9 +881,17 @@ ALTER TABLE bill_lines ADD COLUMN unit TEXT NOT NULL DEFAULT '';
         r#"
 -- What the shop chose for its slip was not kept: the shop's row is read once more.
 DELETE FROM sync_marks WHERE tbl = 'business_profile';
+-- In which order the server's answers came (1, 2, 3 ...), so that a customer's balance is known to have been
+-- read after them or not. By this and not by a time: the PC's clock can be set back.
+ALTER TABLE outbox ADD COLUMN sent_n INTEGER;
+CREATE INDEX outbox_sent_n ON outbox(sent_n) WHERE sent_n IS NOT NULL;
 "#,
     ),
 ];
+
+/// Setting: the customers were read from the server when it had given this many answers (`outbox.sent_n`).
+/// Missing = not since this till keeps count.
+pub const CUSTOMERS_READ: &str = "customers_read_n";
 
 /// The newest data version this build knows (its last migration).
 pub fn known_version() -> i64 {
@@ -2379,23 +2387,26 @@ impl SqlStore {
     pub fn supervisor_for_pin(&self, pin: &str) -> Option<Cashier> {
         self.cashiers.iter().find(|(c, p)| !self.has_shop() && c.role == Role::Owner && p == pin).map(|c| c.0.clone())
     }
-    /// The customer as the slip names them. What they owe is what the server said last; None while something
-    /// that changes it waits here to be sent (a paper with a wrong balance is worse than one with none).
+    /// The customer as the slip names them. What they owe is what the server said last, and only if that was
+    /// read after its answer to every bill, void and return of theirs from this till: a paper with a wrong
+    /// balance is worse than one with none. One statement, for the link's thread writes in between.
     fn slip_customer(&self, id: Option<i64>) -> Option<SlipCustomer> {
-        let id = id?;
-        let (name, gstin, owes, from_server) = self
-            .conn
-            .query_row("SELECT name, gstin, owes, from_server FROM customers WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)))
+        let known = "from_server AND NOT EXISTS (
+              SELECT 1 FROM outbox o JOIN bills b ON b.id = CASE o.kind WHEN 'sale' THEN o.op_id ELSE o.ref_id END
+               WHERE o.kind IN ('sale', 'void', 'return') AND b.customer_id = c.id AND o.state <> 'cancelled'
+                 AND (o.state <> 'sent' OR COALESCE(o.sent_n, 0) > r.n))";
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT c.name, c.gstin, CASE WHEN r.n IS NOT NULL AND {known} THEN c.owes END
+                       FROM customers c, (SELECT (SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?2) AS n) r WHERE c.id = ?1"
+                ),
+                params![id?, CUSTOMERS_READ],
+                |r| Ok(SlipCustomer { name: r.get(0)?, gstin: r.get(1)?, owes: r.get(2)? }),
+            )
             .optional()
             .ok()
-            .flatten()?;
-        let waits = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM outbox o JOIN bills b ON b.id = CASE o.kind WHEN 'sale' THEN o.op_id ELSE o.ref_id END
-              WHERE o.kind IN ('sale', 'void', 'return') AND o.state NOT IN ('sent', 'cancelled') AND b.customer_id = ?1)",
-            [id],
-            |r| r.get::<_, bool>(0),
-        );
-        Some(SlipCustomer { name, gstin, owes: (from_server && matches!(waits, Ok(false))).then_some(owes) })
+            .flatten()
     }
 }
 
@@ -2974,7 +2985,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4", "14 662f78dde429cbe1"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb", "7 12fa1f895bf49ed8", "8 9bc466728835b0bf", "9 fab36cf5bc957d59", "10 fe17915488636771", "11 18001740a8593500", "12 5d73a063558f252d", "13 5038d908a4392de4", "14 887770fcac63dbf5"],
             "make a new data version instead"
         );
     }

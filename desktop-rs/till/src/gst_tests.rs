@@ -50,6 +50,9 @@ impl Shop {
     pub(super) fn online(&self) -> SyncHandle {
         crate::sync::start(test_spec(&self.dir, &self.m.url, fast_knobs()).unwrap()).unwrap()
     }
+    pub(super) fn spec(&self) -> crate::sync::Spec {
+        test_spec(&self.dir, &self.m.url, fast_knobs()).unwrap()
+    }
     /// The same without the copy of the shop's bills: what is changed there is seen in the server's answer only.
     pub(super) fn online_without_the_copy(&self) -> SyncHandle {
         crate::sync::start(test_spec(&self.dir, &self.m.url, crate::sync::Knobs { shop_copy: false, timeout: Duration::from_secs(10), ..fast_knobs() }).unwrap()).unwrap()
@@ -62,6 +65,7 @@ impl Shop {
                 "ALTER TABLE held DROP COLUMN tax_mode; ALTER TABLE products DROP COLUMN price; ALTER TABLE products DROP COLUMN price_inclusive; ALTER TABLE products DROP COLUMN unit;
                  ALTER TABLE held_lines DROP COLUMN unit; ALTER TABLE bill_lines DROP COLUMN unit;
                  ALTER TABLE shop_sales DROP COLUMN gst_mode;
+                 DROP INDEX outbox_sent_n; ALTER TABLE outbox DROP COLUMN sent_n;
                  DELETE FROM schema_migrations WHERE version >= 10; INSERT OR REPLACE INTO sync_marks (tbl, since) VALUES ('products', '2100-01-01T00:00:00Z')",
             )
             .unwrap();

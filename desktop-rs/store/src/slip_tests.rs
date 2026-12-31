@@ -53,6 +53,7 @@ fn saved(c: &Value) -> (SqlStore, String) {
         s.void_bill(&id, &owner, "wrong", when).unwrap();
     }
     s.conn().execute("UPDATE outbox SET state = 'sent'", []).unwrap();
+    s.set_setting(crate::store::CUSTOMERS_READ, "0").unwrap();
     (s, id)
 }
 
@@ -171,6 +172,18 @@ fn no_balance_is_printed_that_the_till_cannot_know() {
     assert!(!owes(&s), "a return waits");
     s.conn().execute("UPDATE outbox SET state = 'sent'", []).unwrap();
     assert!(owes(&s));
+    // sent by the count of the link, and the customers read before or after that; by nothing at all in a file of before
+    let kinds = ["return", "void"].into_iter().flat_map(|k| {
+        [("NULL", "", false), ("NULL", "0", true), ("7", "6", false), ("7", "", false), ("7", "7", true), ("7", "9", true)].map(|c| (k, c))
+    });
+    for (kind, (sent, read, known)) in kinds {
+        s.conn().execute(&format!("UPDATE outbox SET kind = '{kind}', sent_n = {sent} WHERE kind IN ('return', 'void')"), []).unwrap();
+        s.conn().execute("DELETE FROM settings WHERE key = ?1", [crate::store::CUSTOMERS_READ]).unwrap();
+        if !read.is_empty() {
+            s.set_setting(crate::store::CUSTOMERS_READ, read).unwrap();
+        }
+        assert_eq!(owes(&s), known, "{kind}: sent {sent}, read {read:?}");
+    }
     s.conn().execute("UPDATE customers SET from_server = 0", []).unwrap();
     assert!(!owes(&s), "a customer that the server never told of");
 }

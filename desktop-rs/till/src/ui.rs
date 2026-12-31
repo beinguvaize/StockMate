@@ -1229,6 +1229,8 @@ pub fn receipt_words(win: &TillWindow) -> crate::receipt::Words {
         bill_amount: g.get_bill_amount().into(),
         paid_on_bill: g.get_paid_on_bill().into(),
         still_due: g.get_still_due().into(),
+        paid_then: g.get_paid_then().into(),
+        due_then: g.get_due_then().into(),
         older_due: g.get_older_due().into(),
         owe_now: g.get_owe_now().into(),
         advance: g.get_advance().into(),
