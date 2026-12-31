@@ -2,7 +2,7 @@
  * The Sales history's revenue comparison (web redesign, sales-09).
  *
  * Which earlier sales the Revenue figure is compared with. The figure itself
- * and the rule for a bill counting (failed bills left out) stay in
+ * and the rule for a bill counting (voided bills left out) stay in
  * InvoiceList; this file only picks the earlier window.
  *
  *   Today          the same weekday last week, up to the same time of day

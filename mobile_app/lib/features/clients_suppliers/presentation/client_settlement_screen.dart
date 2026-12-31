@@ -544,7 +544,8 @@ class _ClientSettlementScreenState
     final online = onlineKnown ?? true;
     final failure = _failure?.result.outcome;
     final waitingForNet = _failure?.result.code == 'NET-01' && !online;
-    final sales = ref.watch(recentSalesProvider).valueOrNull ?? const <Sale>[];
+    final salesRead = ref.watch(clientSalesProvider(client.id));
+    final sales = salesRead.valueOrNull ?? const <Sale>[];
     final unpaid = _unpaidInvoices(
         ref.watch(invoicesProvider).valueOrNull ?? const <Invoice>[], sales);
     // Same count and age the Clients list shows for this client.
@@ -591,13 +592,20 @@ class _ClientSettlementScreenState
                                         Bl.tight(15, w: FontWeight.w600)),
                                 const SizedBox(height: 1),
                                 Text(
-                                    billCount == 0
+                                    salesRead.hasError
+                                        ? 'Bills could not be read. Try again.'
+                                        : billCount == 0
                                         ? 'No unpaid bills listed'
                                         : '$billCount unpaid bill${billCount == 1 ? '' : 's'} · oldest $oldest days',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: Bl.inter(12.5,
                                         c: const Color(0xFF7A8088))),
+                                if (billsShortNote(salesRead.valueOrNull) !=
+                                    null)
+                                  Text(billsShortNote(salesRead.valueOrNull)!,
+                                      style:
+                                          Bl.inter(11.5, c: Bl.redDeep)),
                               ],
                             ),
                           ),

@@ -12,6 +12,7 @@
  * browser in another timezone gets the same windows.
  */
 import { getAppTimezone } from './utils';
+import { asText, csvCell } from './csvText';
 
 const pad = (n) => String(n).padStart(2, '0');
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -223,20 +224,19 @@ export const shortAmount = (n) => {
 /** The CSV rows the page has always exported, for the rows shown. */
 export const csvRows = (rows) => rows.map((e) => ({
   Date: (e.date || '').split('T')[0],
-  Description: e.note || '',
-  Category: e.category || 'Other',
-  PaidVia: e.payment_method || 'CASH',
+  Description: asText(e.note || ''),
+  Category: asText(e.category || 'Other'),
+  PaidVia: asText(e.payment_method || 'CASH'),
   Amount: amountOf(e),
   GST_Rate: e.gst_rate ?? '',
   ITC_Amount: parseFloat(e.gst_amount) || 0,
-  Vendor_GSTIN: e.vendor_gstin || '',
+  Vendor_GSTIN: asText(e.vendor_gstin || ''),
 }));
 
 export function toCsv(rows) {
   if (!rows.length) return '';
   const headers = Object.keys(rows[0]);
-  const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  return [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r[h])).join(','))].join('\n');
+  return [headers.join(','), ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))].join('\n');
 }
 
 // ── Category colours ─────────────────────────────────────────────────────

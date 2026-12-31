@@ -1,11 +1,16 @@
 // bookledger till: main window (see src/app.rs for behaviour).
 import { Tok, Motion, Ease } from "tokens.slint";
 import { Toast } from "components.slint";
+import { PeopleScreen, SwitchDialog, UserMenu, ChangePinDialog } from "people.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
-import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
-import { ReturnScreen, ReturnConfirmDialog } from "returnmode.slint";
+import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, ReceiptDialog, VoidDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
+import { BackupScreen } from "backups.slint";
+import { TakeOutScreen } from "takeout.slint";
+import { StepBar, SetupScreen } from "setup.slint";
+import { SyncScreen } from "sync.slint";
+import { ReturnScreen, ReturnConfirmDialog, NewGstDialog } from "returnmode.slint";
 import { RcptWords } from "receipt.slint";
 import { PayWords } from "paypanel.slint";
 
@@ -85,10 +90,39 @@ export component TillWindow inherits Window {
         }
     }
 
+    // the key that is held now and where it was pressed; "": none, or not in this window
+    property <string> down-key;
+    property <int> down-screen;
+    property <int> down-dialog;
+    property <bool> down-qty;
+    property <bool> down-typed;
+    property <bool> focused: sink.has-focus || billing.search-focused;
+    changed focused => { if (!root.focused) { root.down-key = ""; } }
+
     keys := FocusScope {
         // Runs BEFORE the focused child (the search box). The till decides; a key it does
         // not use goes on to the search box to be typed.
         capture-key-pressed(e) => {
+            // first start: a key held a moment too long must not go past the next page as well
+            if (S.setup != 0 && e.repeat && e.text != Key.Backspace && e.text != Key.UpArrow && e.text != Key.DownArrow) { return accept; }
+            // a held key counts only on the page (or in the box) where it was pressed: that page may have closed
+            // or another one opened since, by this key or by itself. And only if it was pressed in the till: held
+            // in another window until the till got its place, it comes here as repeats alone
+            if (!e.repeat) {
+                root.down-key = e.text;
+                root.down-screen = S.screen;
+                root.down-dialog = S.dialog;
+                root.down-qty = S.qe-active;
+                root.down-typed = S.searching;
+            } else if (e.text != root.down-key || S.screen != root.down-screen || S.dialog != root.down-dialog || S.qe-active != root.down-qty
+                || (e.text == Key.Delete && root.down-typed && !S.searching)) {
+                return accept;
+            }
+            // F5 and a letter with Ctrl act once for one press: they print
+            if (e.repeat && ((e.modifiers.control && !e.modifiers.alt && e.text != Key.Backspace && e.text != Key.Delete && e.text != Key.LeftArrow && e.text != Key.RightArrow) || e.text == Key.F5)) { return accept; }
+            // and where the same page asks for a second press, it must be let go first: Enter anywhere (a part
+            // payment); Delete where "press Delete again" is asked (held bills, new GST, People)
+            if (e.repeat && (e.text == Key.Return || (e.text == Key.Delete && (S.dialog == 3 || S.dialog == 17 || S.screen == 7)))) { return accept; }
             // paying: PgUp / PgDn scroll the locked bill (the view only)
             if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {
                 if (e.text == Key.PageUp) { billing.page(-1); return accept; }
@@ -97,6 +131,10 @@ export component TillWindow inherits Window {
             if (S.key(e.text, e.modifiers.alt, e.modifiers.control, e.modifiers.shift)) {
                 return accept;
             }
+            return reject;
+        }
+        capture-key-released(e) => {
+            if (e.text == root.down-key) { root.down-key = ""; }
             return reject;
         }
 
@@ -108,7 +146,7 @@ export component TillWindow inherits Window {
         VerticalLayout {
             TopBar {
                 tabs: S.screen == 2 || S.screen == 3;
-                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : (S.dialog >= 7 && S.dialog <= 9) || S.dialog == 12 || S.dialog == 13 ? 2 : S.screen == 2 ? 0 : -1;
+                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : (S.dialog >= 7 && S.dialog <= 9) || S.dialog == 12 || S.dialog == 13 || S.dialog == 18 ? 2 : S.screen == 2 ? 0 : -1;
             }
             Rectangle {
                 vertical-stretch: 1;
@@ -122,7 +160,15 @@ export component TillWindow inherits Window {
                     if root.ret-up: ReturnScreen { }
                     if S.screen == 3: CloseShiftScreen { }
                     if S.screen == 4: BlockedScreen { }
-                    if S.screen == 5: ShopSignInScreen { }
+                    // the first start has its steps on the left
+                    property <length> side: S.setup != 0 ? 264px : 0px;
+                    if S.setup != 0: StepBar { x: 0; width: stage.side; }
+                    if S.screen == 5: ShopSignInScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 6: BackupScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 7: PeopleScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 9: SyncScreen { }
+                    if S.screen == 8: SetupScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 10: TakeOutScreen { x: stage.side; width: parent.width - self.x; }
                 }
             }
         }
@@ -149,9 +195,14 @@ export component TillWindow inherits Window {
             if S.dialog == 6: AboutDialog { }
             if S.screen == 2 && S.dialog == 7: BillsDialog { }
             if S.screen == 2 && S.dialog == 8: VoidDialog { }
+            if S.screen == 2 && S.dialog == 18: ReceiptDialog { }
             if S.screen == 2 && S.dialog == 10: PrinterDialog { }
             if S.screen == 2 && S.dialog == 11: NoSaleDialog { }
             if S.screen == 2 && S.dialog == 12: ReturnConfirmDialog { }
+            if S.screen == 2 && S.dialog == 14: SwitchDialog { }
+            if S.screen == 2 && S.dialog == 15: UserMenu { }
+            if S.screen == 2 && S.dialog == 16: ChangePinDialog { }
+            if S.screen == 2 && S.dialog == 17: NewGstDialog { }
         }
 
         // NotificationStack: bottom right, 24px from the edges. Lives all the time so it
@@ -161,10 +212,11 @@ export component TillWindow inherits Window {
             animate a { duration: S.toast ? Motion.toast-in : Motion.toast-out; easing: Ease.out; enabled: Motion.on; }
             level: self.a;
             shown: S.toast;
-            tick: S.toast-kind == 0;
+            tick: S.toast-kind != 1;
             x: parent.width - self.width - 24px;
-            y: parent.height - self.height - 24px + (1 - self.a) * (S.toast ? 16px : 8px);
-                good: S.toast-kind == 0;
+            // above the footer of the list of PINs, which has "Done" there
+            y: parent.height - self.height - (S.screen == 7 || S.screen == 8 ? 88px : 24px) + (1 - self.a) * (S.toast ? 16px : 8px);
+                good: S.toast-kind != 1;
                 text: S.toast-kind == 0
                     ? (S.toast-has-change
                         ? @tr("{} saved · {} · change {}", S.toast-bill, S.toast-total, S.toast-change)

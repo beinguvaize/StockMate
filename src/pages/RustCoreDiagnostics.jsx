@@ -139,7 +139,7 @@ const RustCoreDiagnostics = () => {
           <thead>
             <tr className="text-left text-[11px] text-muted-foreground">
               <th className="py-1 pr-3">Place</th><th className="py-1 pr-3 text-right">Compared</th><th className="py-1 pr-3 text-right">Same</th>
-              <th className="py-1 pr-3 text-right">Different</th><th className="py-1 pr-3 text-right">Skipped</th>
+              <th className="py-1 pr-3 text-right">Skipped</th><th className="py-1 pr-3 text-right">Different</th>
               <th className="py-1 pr-3 text-right">Core errors</th><th className="py-1 text-right">Failed</th>
             </tr>
           </thead>
@@ -147,8 +147,8 @@ const RustCoreDiagnostics = () => {
             {s.rows.map((r) => (
               <tr key={r.where} className="border-t border-black/5">
                 <td className="py-1 pr-3 font-bold">{r.where}</td><td className="py-1 pr-3 text-right">{r.compared}</td>
-                <td className="py-1 pr-3 text-right">{r.same}</td><td className="py-1 pr-3 text-right">{r.different}</td>
-                <td className="py-1 pr-3 text-right">{r.skipped}</td><td className="py-1 pr-3 text-right">{r.coreError}</td>
+                <td className="py-1 pr-3 text-right">{r.same}</td><td className={`py-1 pr-3 text-right ${r.skipped ? 'font-bold text-amber-800' : ''}`}>{r.skipped}</td>
+                <td className="py-1 pr-3 text-right">{r.different}</td><td className="py-1 pr-3 text-right">{r.coreError}</td>
                 <td className="py-1 text-right">{r.failed}</td>
               </tr>
             ))}

@@ -1,3 +1,4 @@
+import { formatDay } from '../../lib/formatDay';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ChevronUp, ChevronDown, Columns, Search,
@@ -62,9 +63,7 @@ const ReportTable = ({
   };
   const formatDate = (dateStr) => {
     if (!dateStr) return '—';
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return dateStr;
-    return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    return formatDay(dateStr) || dateStr;
   };
   const formatNumber = (val) => {
     if (val === 0 || val === null || val === undefined) return '—';

@@ -134,6 +134,13 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     try {
       await action();
       return true;
+    } on DayAlreadyClosed catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('$e'), behavior: SnackBarBehavior.floating));
+      }
+      ref.invalidate(dayBookListProvider);
+      return false;
     } catch (e) {
       debugPrint('[daybook] write failed: $e');
       if (mounted) {
@@ -548,6 +555,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             _kv('Bank purchases · not from the drawer',
                 Money.inr(ledger.bankPurchPaid),
                 muted: true),
+            if (ledger.cashSupPay > 0)
+              _kv('Paid to suppliers in cash', Money.inr(ledger.cashSupPay)),
+            if (ledger.bankSupPay > 0)
+              _kv('UPI / bank to suppliers · not from the drawer',
+                  Money.inr(ledger.bankSupPay),
+                  muted: true),
             _kv('Refunds paid in cash', Money.inr(ledger.cashRefunds)),
             _kv('UPI / bank refunds · not from the drawer',
                 Money.inr(ledger.bankRefunds),
@@ -685,7 +698,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ),
             if (saved)
               Text('saved', style: Bl.inter(12, w: FontWeight.w500, c: tone))
-            else if (counted != null && !ledger.isLocked)
+            // Not on a day that is not completely read: the difference saved
+            // would be against a short or long closing.
+            else if (counted != null && !ledger.isLocked && !ledger.fromCache)
               BlTap(
                 onTap: _busy
                     ? null
@@ -780,10 +795,20 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(e.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Bl.tight(14.5, w: FontWeight.w600)),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(e.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Bl.tight(14.5, w: FontWeight.w600)),
+                    ),
+                    if (e.voided) ...const [
+                      SizedBox(width: 6),
+                      BlPill('Voided', tone: BlPillTone.warn),
+                    ],
+                  ],
+                ),
                 const SizedBox(height: 1),
                 Text(
                     [
@@ -791,7 +816,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                       method,
                       if ((e.note ?? '').trim().isNotEmpty) e.note!.trim(),
                     ].join(' · '),
-                    maxLines: 1,
+                    // A voided line keeps its "Paid x of y" in view.
+                    maxLines: e.voided ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: Bl.inter(12, c: _grey)),
               ],
@@ -842,8 +868,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     }
 
     final showForm =
-        ledger != null && !ledger.isLocked && (!ledger.hasOpening || _editingOpening);
+        ledger != null && !ledger.dayUnknown && !ledger.isLocked && (!ledger.hasOpening || _editingOpening);
     final canClose = ledger != null &&
+        !ledger.dayUnknown &&
         !showForm &&
         !ledger.isLocked &&
         ledger.hasOpening &&
@@ -951,7 +978,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           ],
                         ),
                       ),
-                    if (showForm)
+                    if (ledger.dayUnknown)
+                      _notice('Could not check this day',
+                          'Its opening cash could not be read, so no balance is shown. Check your internet and open the day again.')
+                    else if (showForm)
                       ..._openingForm(ledger, selectedDate)
                     else ...[
                       ..._summary(ledger),

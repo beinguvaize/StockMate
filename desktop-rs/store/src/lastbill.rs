@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const LAST_BILL_FILE: &str = "last-bill";
-const NEW_FILE: &str = "last-bill.new";
+pub(crate) const NEW_FILE: &str = "last-bill.new";
 const HEADER: &str = "bookledger last numbers 1";
 /// Longer than this, the file is written afresh at the start of the till.
 const LINES: usize = 5_000;

@@ -121,7 +121,7 @@ describe('dynamic-service: retry after a login left unfinished', () => {
     expect(src).toMatch(/app_metadata: \{ pending_login_tenant: targetTenantId \}/);
     const i = src.indexOf('isAlreadyRegistered(authError.message)');
     expect(i).toBeGreaterThan(0);
-    const branch = src.slice(i, src.indexOf('const userId: string = authData.user.id'));
+    const branch = src.slice(i, src.indexOf('const userId: string = authData.user!.id'));
     expect(branch).toContain('auth_login_by_email');
     expect(branch).toContain('unfinishedLoginAction(found, targetTenantId)');
     expect(branch).toContain('deleteUser(found.id)');

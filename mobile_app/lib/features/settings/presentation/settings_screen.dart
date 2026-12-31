@@ -1,12 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show pendingSyncCountProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
+import 'package:mobile_app/features/settings/data/bill_settings_store.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:mobile_app/features/settings/data/profile_memory.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
@@ -31,7 +34,9 @@ final _failedSyncCountProvider = StreamProvider<int>(
 /// "Settings" (canvas): the shop's profile, app switches and what a bill
 /// shows.
 class SettingsScreen extends ConsumerStatefulWidget {
-  const SettingsScreen({super.key});
+  /// Where the business profile is saved; the server unless a test stands in.
+  final BillSettingsStore? store;
+  const SettingsScreen({super.key, this.store});
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -40,20 +45,24 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _pushNotificationsEnabled = false;
 
+  @override
+  void initState() {
+    super.initState();
+    // The last read failed: read again now that the screen is opened.
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (ref.read(profileMemoryProvider).missed(tenantId, ProfileCopy.settings)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(businessProfileProvider);
+      });
+    }
+  }
+
   void _openEditProfile(BusinessProfile profile) {
     showBlSheet<void>(
       context: context,
       builder: (_) => _EditBusinessProfileSheet(
         profile: profile,
-        onSaved: () {
-          ref.invalidate(businessProfileProvider);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Business profile updated.'),
-              behavior: SnackBarBehavior.floating,
-            ));
-          }
-        },
+        store: widget.store,
       ),
     );
   }
@@ -85,6 +94,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           {required String icon,
           required String title,
           String? sub,
+          int subLines = 2,
           Widget? trailing,
           VoidCallback? onTap,
           String? badge,
@@ -139,7 +149,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 if (sub != null) ...[
                   const SizedBox(height: 1),
                   Text(sub,
-                      maxLines: 2,
+                      maxLines: subLines,
                       overflow: TextOverflow.ellipsis,
                       style: Bl.inter(12, c: _grey)),
                 ],
@@ -390,6 +400,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                     ]),
+                  _group('Credits', [
+                    _row(
+                      icon:
+                          '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
+                      title: 'Product names',
+                      // TODO(lawyer): confirm this wording. The same line is on
+                      // the web (SupportPanel.jsx).
+                      sub:
+                          'Some product names come from Open Food Facts (openfoodfacts.org), under the Open Database Licence.',
+                      // Room for large text: a credit must never be cut off.
+                      subLines: 8,
+                      last: true,
+                    ),
+                  ]),
+                  // GitHub APK only: in the Play build, Play updates the app.
+                  if (AutoUpdater.instance.enabled)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
                     child: BlButton('Check for updates',
@@ -435,9 +461,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 // ── Edit business profile ────────────────────────────────────────────────────
 class _EditBusinessProfileSheet extends ConsumerStatefulWidget {
   final BusinessProfile profile;
-  final VoidCallback onSaved;
-  const _EditBusinessProfileSheet(
-      {required this.profile, required this.onSaved});
+  final BillSettingsStore? store;
+  const _EditBusinessProfileSheet({required this.profile, this.store});
 
   @override
   ConsumerState<_EditBusinessProfileSheet> createState() =>
@@ -458,8 +483,17 @@ class _EditBusinessProfileSheetState
   late final _currencyCtrl =
       TextEditingController(text: widget.profile.currency ?? '');
 
+  late final _store = widget.store ?? BillSettingsStore.server();
   bool _isSaving = false;
   String? _error;
+
+  /// The address field sets its own capitals when it is left; only typing
+  /// counts as a change.
+  bool _addressTyped = false;
+
+  /// Columns of a save the server may have taken: what this sheet opened with
+  /// may no longer be what it holds.
+  final Set<String> _maybeSaved = {};
 
   @override
   void dispose() {
@@ -477,8 +511,32 @@ class _EditBusinessProfileSheetState
   }
 
   Future<void> _save() async {
+    // A second tap can come before the button has been drawn as busy.
+    if (_isSaving) return;
     if (_nameCtrl.text.trim().isEmpty) {
       setState(() => _error = 'Business name is required.');
+      return;
+    }
+
+    // Only what was changed in this sheet. The other fields may be older than
+    // what the server has by now, and sending them would put that back.
+    final opened = widget.profile;
+    String? orNull(String? s) => s == null || s.trim().isEmpty ? null : s.trim();
+    final address = orNull(_addressCtrl.text);
+    final columns = <String, dynamic>{
+      for (final (column, now, before) in [
+        ('name', _nameCtrl.text, opened.name),
+        ('gst_no', _gstinCtrl.text, opened.gstNo),
+        ('phone', _phoneCtrl.text, opened.phone),
+        ('email', _emailCtrl.text, opened.email),
+        ('currency', _currencyCtrl.text, opened.currency),
+      ])
+        if (orNull(now) != orNull(before) || _maybeSaved.contains(column)) column: orNull(now),
+      if ((_addressTyped && address != orNull(opened.address)) || _maybeSaved.contains('address'))
+        'address': address == null ? null : caseName(address),
+    };
+    if (columns.isEmpty) {
+      setState(() => _error = 'Nothing was changed, so there is nothing to save.');
       return;
     }
     setState(() {
@@ -486,45 +544,74 @@ class _EditBusinessProfileSheetState
       _error = null;
     });
 
+    // Taken before the wait: the sheet can be swiped away while it saves, and
+    // how the save ended is said all the same.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    void say(String text) {
+      if (!messenger.mounted) return;
+      messenger.showSnackBar(SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 6),
+      ));
+    }
+
+    // The shop these fields were filled from, which must still be the open one.
+    final shop = widget.profile.id;
+    bool stillOpen() => shop == container.read(tenantContextProvider).valueOrNull?.tenantId;
+    // Named, so that a save still out from a sheet closed earlier is the older.
+    final started = container.read(profileMemoryProvider).startRead(shop);
+    final Map<String, dynamic> row;
     try {
-      final tenantCtx = ref.read(tenantContextProvider).valueOrNull;
-      final tenantId = tenantCtx?.tenantId;
-
-      final updates = <String, dynamic>{
-        'name': _nameCtrl.text.trim(),
-        'gst_no': _gstinCtrl.text.trim().isEmpty ? null : _gstinCtrl.text.trim(),
-        'address': _addressCtrl.text.trim().isEmpty ? null : caseName(_addressCtrl.text.trim()),
-        'phone': _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
-        'email': _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-        'currency': _currencyCtrl.text.trim().isEmpty ? null : _currencyCtrl.text.trim(),
-      };
-
-      if (tenantId != null && tenantId.isNotEmpty) {
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('tenant_id', tenantId);
-      } else {
-        // Fallback: update by record id
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('id', widget.profile.id);
+      if (shop.isEmpty || !stillOpen()) {
+        throw StateError('Not saved: this is not the shop open now. Close this and open it again.');
       }
-
-      if (mounted) {
-        Navigator.of(context).pop();
-        widget.onSaved();
-      }
+      row = await _store.setProfile(shop, columns);
     } catch (e) {
       debugPrint('[settings] profile save failed: $e');
-      if (mounted) {
-        setState(() => _error =
-            'May not have saved. Check the profile before trying again. ($e)');
+      final said = switch (e) {
+        MayHaveSaved() => 'No answer came back, so it may or may not have saved. Check the profile before trying again.',
+        StateError(:final message) => message,
+        TimeoutException(:final message?) => message,
+        _ => 'It may or may not have saved. Check the profile before trying again.',
+      };
+      if (e is MayHaveSaved || (e is! StateError && e is! TimeoutException)) _maybeSaved.addAll(columns.keys);
+      if (mounted && route?.isActive != false) {
+        setState(() {
+          _error = said;
+          _isSaving = false;
+        });
+      } else {
+        say(said);
       }
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
+      // Only here is it unknown what the server has.
+      if (e is MayHaveSaved && stillOpen()) await refreshProfilesWithOneRead(container, shop);
+      return;
     }
+
+    // Phone storage only: a fault there must not hold a finished save, or call
+    // it unsaved.
+    try {
+      await container
+          .read(profileMemoryProvider)
+          .confirm(shop, {
+            for (final MapEntry(:key, :value) in columns.entries) key: row.containsKey(key) ? row[key] : value,
+          }, sentAt: started)
+          .timeout(const Duration(seconds: 3));
+    } catch (e) {
+      debugPrint('[settings] saved, but not in the copy on this phone: $e');
+    }
+    // This sheet only: one swiped away is still here while it slides out, and
+    // a pop would then close Settings.
+    if (route != null && route.isActive) {
+      route.isCurrent ? navigator.pop() : navigator.removeRoute(route);
+    }
+    say('Business profile updated.');
+    // Settings and the slip show the row that came back.
+    if (stillOpen()) await showProfileRow(container, shop, row, started);
   }
 
   @override
@@ -551,6 +638,7 @@ class _EditBusinessProfileSheetState
           label: 'Address',
           hint: 'Street, City, State',
           controller: _addressCtrl,
+          onChanged: (text) => _addressTyped |= text != caseName(widget.profile.address ?? ''),
           capitalization: TextCapitalization.words,
         ),
         Row(

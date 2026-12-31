@@ -81,6 +81,16 @@ describe('tabs and filters', () => {
     expect(filterRegister(bills, { terms: ['CASH'] }).map((b) => b.bill_id)).toEqual(['C']);
     expect(filterRegister(bills, { q: 'cover', productNameOf: (p) => (p === 'cv' ? '10*13 Cover PKT' : 'Plate') }).map((b) => b.bill_id).sort()).toEqual(['B', 'C']);
   });
+
+  it('finds a bill by the number on any of its lines, once, whole and with its total', () => {
+    const joined = decorateBills(groupPurchasesIntoBills([
+      row('e1', 'E', '2026-10-20', 'mak', 'CREDIT', 'fp', 1, 40, 0, { bill_no: 'INV 1' }), row('e2', 'E', '2026-10-20', 'mak', 'CREDIT', 'cv', 1, 60.5, 0, { bill_no: 'INV 2' }),
+      row('f1', 'F', '2026-10-21', 'mak', 'CREDIT', 'fp', 1, 10), row('f2', 'F', '2026-10-21', 'mak', 'CREDIT', 'cv', 1, 5, 0, { bill_no: 'INV 3' }),
+    ]), { suppliers, today: TODAY });
+    const found = (q) => filterRegister(joined, { q }).map((b) => [b.bill_id, b.lines.length, b.total]);
+    expect(found('INV 1')).toEqual([['E', 2, 100.5]]); expect(found(' inv 2')).toEqual([['E', 2, 100.5]]);
+    expect(found('inv 3')).toEqual([['F', 2, 15]]); expect(found('inv')).toHaveLength(2); expect(found('inv 4')).toEqual([]);
+  });
 });
 
 describe('bands', () => {

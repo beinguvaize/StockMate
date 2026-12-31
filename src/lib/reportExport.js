@@ -8,6 +8,8 @@
  *                    print-ready by design)
  */
 
+import { asTextUnlessBelowZero } from './csvText';
+
 // --- CSV helpers ---
 
 /**
@@ -34,7 +36,7 @@ const cellForCSV = (column, row) => {
   // If there's a primitive raw value, use it directly.
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
-    return raw;
+    return asTextUnlessBelowZero(raw);
   }
   // Objects / arrays → JSON so at least the value is inspectable.
   try { return JSON.stringify(raw); } catch { return String(raw); }
@@ -57,7 +59,8 @@ export const buildCSV = ({ columns = [], data = [], totals = null }) => {
       .map((col, idx) => {
         if (idx === 0) return escapeCSV('TOTAL');
         const v = totals[col.key];
-        return v === undefined ? '' : escapeCSV(v);
+        if (v === undefined) return '';
+        return escapeCSV(col.type === 'currency' || col.type === 'number' ? v : asTextUnlessBelowZero(v));
       })
       .join(',');
     footer = '\n' + totalsRow;
