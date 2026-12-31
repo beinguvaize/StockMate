@@ -25,6 +25,8 @@
 --
 -- Apply after 20270309 (every shop has a warehouse). Without it a shop with no
 -- warehouse is told to make one, where before its item was saved.
+-- Safe as long as no warehouse of the shop is closed: adjust_inventory_atomic picks the
+-- warehouse and does not look at deleted_at, so the stock could be entered in a closed one.
 -- process_sale, consume_fifo and every other function: not touched. No rows
 -- change: nothing is filled in for items already there.
 -- Run twice, the second run changes nothing.
