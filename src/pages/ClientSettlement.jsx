@@ -16,6 +16,7 @@ import DeleteBillDialog from '../components/sales/DeleteBillDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
+import { dateBounds, dateProblem } from '../lib/billDate';
 import { classifyWrite } from '../lib/serverReach';
 import {
   money, clientFacts, clientSummary, daysSince, ageWords, creditWords, rangeStartFor, ledgerWindow,
@@ -350,6 +351,8 @@ const ClientSettlement = () => {
     setCheckedNote('');
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
+    const badDate = dateProblem(paymentData.date, { what: 'payment' });
+    if (badDate) { setPaymentError(badDate); return; }
     // Explicit confirmation before money is recorded (was window.confirm).
     setConfirming(true);
   };
@@ -358,6 +361,8 @@ const ClientSettlement = () => {
     if (!client || inFlight.current) return;
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); setConfirming(false); return; }
+    const badDate = dateProblem(paymentData.date, { what: 'payment' });
+    if (badDate) { setPaymentError(badDate); setConfirming(false); return; }
     inFlight.current = true;
     setIsSubmitting(true);
     try {
@@ -624,7 +629,7 @@ const ClientSettlement = () => {
                           </div>
                         </td>
                         <td className={cn(td, 'text-right tabular-nums')}>{r.debit > 0 ? money(r.debit, cur) : <span className="text-faint">none</span>}</td>
-                        <td className={cn(td, 'text-right tabular-nums text-good-text')}>{r.credit > 0 ? money(r.credit, cur) : <span className="text-faint">none</span>}</td>
+                        <td className={cn(td, 'text-right tabular-nums', r.credit < 0 ? 'font-semibold text-out' : 'text-good-text')}>{r.credit !== 0 && r.credit != null ? money(r.credit, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right tabular-nums', r.paidBack > 0 && 'font-semibold text-out')}>{r.paidBack > 0 ? money(r.paidBack, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right font-tight font-semibold tabular-nums', rowKind !== 'ALL' && 'text-mute')}>
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}
@@ -734,7 +739,7 @@ const ClientSettlement = () => {
             <div className="mt-3 grid gap-3">
               <label className="block">
                 <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Date</span>
-                <Input required type="date" value={paymentData.date} disabled={confirming}
+                <Input required type="date" value={paymentData.date} {...dateBounds()} disabled={confirming}
                   onChange={e => setPaymentData({ ...paymentData, date: e.target.value })} />
               </label>
               <div>

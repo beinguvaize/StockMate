@@ -87,6 +87,12 @@ describe('Payment in on a cash, UPI or bank bill', () => {
     expect(payments()[0][1].p_date).toBe('2026-12-10');
   });
 
+  it('a date that is not real: refused, nothing sent', async () => {
+    await settle({ amount: 300, date: '0002-12-10' });
+    expect(payments()).toEqual([]);
+    expect(text()).toContain('The payment date is not a real date');
+  });
+
   it('more than the bill\'s balance: says where each rupee went', async () => {
     state.answer = () => ({ data: { allocated: 450, unallocated: 50, payment_row_amount: 500, on_bills: [{ sale_id: 'S1', amount: 300 }, { sale_id: 'S2', amount: 150 }] }, error: null });
     await settle({ amount: 500 });

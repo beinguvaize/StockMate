@@ -301,7 +301,8 @@ BEGIN
   -- walk-in: the old path
   PERFORM pg_temp.sell(k || 'W1', NULL, 100, 'CASH', 40, '2026-11-01');
   r := public.settle_sale_payment(k || 'W1', 60, t, 'CASH', DATE '2026-11-03');
-  PERFORM pg_temp.eqt('l walk-in', format('%s %s %s', r->>'paid_amount', r->>'status', r ? 'recorded'), '100.00 PAID f');
+  PERFORM pg_temp.eqt('l walk-in', format('%s %s %s', r->>'paid_amount', r->>'status', COALESCE(r->>'recorded', 'none')), '100.00 PAID '
+    || CASE WHEN (SELECT prosrc LIKE '%20270240%' FROM pg_proc WHERE oid = 'public.settle_sale_payment'::regproc) THEN '60.00' ELSE 'none' END);  -- 20270240 answers it
   PERFORM pg_temp.bill(k || 'W1', 100, 'PAID', 0, 100);
   ok := ok || 'l: Record payment 70 on the NEWER card bill -> lands on that bill (pinned), method CARD; a 2nd 100 capped at 30; walk-in bill: old path (sale cash rows 100)'::text;
 
@@ -330,15 +331,16 @@ BEGIN
     p_payment_status => 'PARTIAL', p_paid_amount => 80, p_date => '2026-11-02', p_shop_id => cN, p_user_id => u, p_tenant_id => t);
   PERFORM pg_temp.bill(k || 'N1', 80, 'PARTIAL', 50, 30);
   PERFORM pg_temp.client(cN, 20, 50, 1);
-  -- the total cut below what is paid: edit_sale caps paidAmount at 60 and the
-  -- bill's own (counter) part gives way, exactly as it does today for an old
-  -- collection (post_sale_to_ledger reposts what the edit leaves). The
-  -- receipt stays on the bill. Documented, not changed here.
+  -- the total cut below what is paid: since 20270233 the bill's own (counter)
+  -- money stays (it was really taken at the till) and the receipt gives way:
+  -- 30 of it stays on the bill, 20 re-spreads (no other open bill: the
+  -- client's advance). Before, the counter part gave way (30 -> 10) and 20 of
+  -- till cash left the cash book.
   PERFORM public.edit_sale(p_id => k || 'N1', p_items => '[]'::jsonb, p_total_amount => 60, p_payment_method => 'CASH',
     p_payment_status => 'PAID', p_paid_amount => 80, p_date => '2026-11-02', p_shop_id => cN, p_user_id => u, p_tenant_id => t);
-  PERFORM pg_temp.bill(k || 'N1', 60, 'PAID', 50, 10);
-  PERFORM pg_temp.client(cN, 0, 50, 1);
-  ok := ok || 'n: edit_sale on a bill 100 (30 counter + 50 receipt): date moved -> cash book still 30; total cut to 60 -> counter part 10 (as today), receipt 50 stays, owes 0'::text;
+  PERFORM pg_temp.bill(k || 'N1', 60, 'PAID', 30, 30);
+  PERFORM pg_temp.client(cN, -20, 50, 1);
+  ok := ok || 'n: edit_sale on a bill 100 (30 counter + 50 receipt): date moved -> cash book still 30; total cut to 60 -> counter 30 stays, receipt 50 -> 30, 20 is advance (owes -20) (20270233)'::text;
 
   -- o. restore guard
   PERFORM set_config('app.restoring', 'on', true);
@@ -359,9 +361,9 @@ BEGIN
     FROM public.gl_lines l JOIN public.gl_accounts ga ON ga.id = l.account_id
    WHERE l.tenant_id = t AND ga.code = '1000';
   PERFORM pg_temp.eq('z cash book = GL cash', v, v2);
-  -- money in the cash book: counter 40+30+10+40 (B1,F1,N1 after its cut,W1) + W1 later 60
+  -- money in the cash book: counter 40+30+30+40 (B1,F1,N1 kept by 20270233,W1) + W1 later 60
   -- + receipts A100 B150 C150 D250 E100 G100 H100 I60 J100 K(20+100+60) L(70+30) M500 N50
-  PERFORM pg_temp.eq('z money received', v, 40 + 30 + 10 + 40 + 60
+  PERFORM pg_temp.eq('z money received', v, 40 + 30 + 30 + 40 + 60
     + 100 + 150 + 150 + 250 + 100 + 100 + 100 + 60 + 100 + 180 + 100 + 500 + 50);
   PERFORM pg_temp.eq('z audit_sale_ledger', (SELECT count(*) FROM public.audit_sale_ledger(t)), 0);
   SELECT count(*) INTO n FROM public.clients c

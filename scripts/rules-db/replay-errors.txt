@@ -100,3 +100,5 @@
 20270221_route_reconcile_cancelled_and_item: function "public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)" does not exist
 20270246_orders_create_order: 20270246: orders or price_lists is missing; nothing changed
 20270247_off_login_own_row: 20270247: users.tenant_select is not the policy expected ((,,,))
+20270306_production_order_costs: 20270306: complete_production_order is not the body this was written against (md5 <NULL>); nothing changed
+20270306_production_order_costs: 20270306: set_production_order_qty is not the body this was written against (md5 <NULL>); nothing changed

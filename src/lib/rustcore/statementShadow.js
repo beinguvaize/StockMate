@@ -62,7 +62,9 @@ export function toCoreCustomer({ client, ...read }, from = null) {
     for (const t of saleReceipts || []) {
       const id = String(t?.ref_id);
       if (!place.has(id) || upper(t.ref_type || 'SALE') !== 'SALE') continue;
-      taken.set(id, [...(taken.get(id) || []), dayOf(t.date), money(t.amount)]);
+      // OUT is money taken back off the bill (20270230): a minus, as on the page.
+      const amount = money(t.amount);
+      taken.set(id, [...(taken.get(id) || []), dayOf(t.date), upper(t.direction) === 'OUT' ? -amount : amount]);
     }
     const input = {
       from: from ? dayOf(from) : 0,

@@ -44,9 +44,12 @@ import { billBlocks, billRef } from '../../lib/billDelete';
 import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
-import { editFailureMessage } from './lib/saleSaveOutcome';
+import { editToastMessage } from './lib/saleSaveOutcome';
+import { receiptMoveLine, ownReducedLine, paidKeptLine } from './lib/receiptMoveLine';
+import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
+import ReverseCollectionProvider from '../../components/sales/ReverseCollectionProvider';
 import { convertWithCustomer } from './lib/convertCustomer';
 import { useHandedClient } from './lib/useHandedClient';
 import HandedClientWait from './components/HandedClientWait';
@@ -273,7 +276,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment, refetch: refetchPeople } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -350,7 +353,26 @@ const SalesPage = () => {
   }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
-    if (result?.error) { addNotification(editFailureMessage(result), 'error'); return result; }
+    // The payment step shows the error card (InvoiceBuilder); a toast only
+    // when there is no card for it, so a refusal is said once.
+    const toast = editToastMessage(result, posSaveFailure);
+    if (toast) addNotification(toast, 'error');
+    // Client receipt money the lower total no longer holds (20270233): say
+    // where it went. Needs edit_sale's answer on the result (`respread`);
+    // useSales.editSale does not pass it on yet, so this stays quiet until it does.
+    const moved = !result?.error && receiptMoveLine(result?.respread, {
+      clientName: clients.find(c => c.id === result?.respread?.client_id)?.name,
+      cur: businessProfile?.currencySymbol || '₹',
+    });
+    if (moved) addNotification(moved, 'info');
+    const back = !result?.error && ownReducedLine(result?.respread, { cur: businessProfile?.currencySymbol || '₹' });
+    if (back) addNotification(back, 'info');
+    // A credit bill's paid comes from the client's payments (20270236).
+    const kept = !result?.error && paidKeptLine(result?.respread, {
+      clientName: clients.find(c => c.id === result?.respread?.client_id)?.name,
+      cur: businessProfile?.currencySymbol || '₹',
+    });
+    if (kept) addNotification(kept, 'info');
     return result;
   };
 
@@ -466,6 +488,9 @@ const SalesPage = () => {
   ];
 
   return (
+    <ReverseCollectionProvider tenantId={currentTenantId} userId={currentUser?.id} sales={sales} clients={clients}
+      editSaleId={editingSale?.id || null} cur={businessProfile?.currencySymbol || '₹'}
+      refetchSales={refetchSales} refetchPeople={refetchPeople} addNotification={addNotification}>
     <div className="flex flex-col">
       <TopBarSlot>{todayFigures}</TopBarSlot>
       <div className="hidden sm:flex md:hidden mb-3">{todayFigures}</div>
@@ -587,6 +612,7 @@ const SalesPage = () => {
           </>
         ) : activeTab === 'history' ? (
           <InvoiceList
+            tenantId={currentTenantId}
             sales={sales}
             clients={clients}
             staff={staff}
@@ -736,6 +762,7 @@ const SalesPage = () => {
         />
       )}
     </div>
+    </ReverseCollectionProvider>
   );
 };
 

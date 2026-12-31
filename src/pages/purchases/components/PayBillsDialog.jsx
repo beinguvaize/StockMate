@@ -6,6 +6,7 @@ import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { formatCurrency, formatDate } from '../../../lib/utils';
 import { billNoAll, billNoShort } from '../../../lib/billNumbers';
+import { dateBounds } from '../../../lib/billDate';
 
 const METHODS = [
   { value: 'CASH', label: 'Cash', icon: Banknote },
@@ -84,7 +85,7 @@ export default function PayBillsDialog({
           </OptionGroup>
 
           <label className={lbl} htmlFor="pay-date">Date</label>
-          <Input id="pay-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input id="pay-date" type="date" value={date} {...dateBounds()} onChange={(e) => setDate(e.target.value)} />
         </div>
       )}
     </Dialog>

@@ -52,6 +52,28 @@ class LostAnswer extends FakeSyncTransport {
   }
 }
 
+/// Keeps what the bill is paid, as the server does: the figure that came with the
+/// sale, and all of the bill after confirm_upi_sale (20270226).
+class ConfirmingServer extends FakeSyncTransport {
+  ConfirmingServer() : super(online: true);
+  num paid = 0, _total = 0;
+  String get status => paid >= _total ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID';
+
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> params) async {
+    final answer = await super.rpc(name, params);
+    if (name == 'process_sale') {
+      _total = params['p_total_amount'] as num;
+      paid = (params['p_paid_amount'] ?? 0) as num;
+    }
+    if (name == 'confirm_upi_sale') {
+      paid = _total;
+      (saleFields['${params['p_id']}'] ??= {}).addAll({'paymentStatus': 'PAID', 'paidAmount': _total});
+    }
+    return answer;
+  }
+}
+
 /// A server that takes the sale and then loses or refuses one later step.
 class OddServer extends FakeSyncTransport {
   OddServer() : super(online: true);
@@ -263,7 +285,8 @@ void main() {
 
   for (final online in [true, false]) {
     testWidgets('${online ? 'online' : 'offline'}, a bill of 0: no QR, paid', (t) async {
-      final (_, net, svc, close) = await ring(t, online: online, typed: '', free: true);
+      final (_, net, svc, close) = await ring(t,
+          online: online, typed: '', free: true, net: ConfirmingServer()..online = online);
       expect(await pickUpi(t), isNull);
       await slide(t);
       expect(asked(t), isNull);
@@ -557,15 +580,38 @@ void main() {
     await close();
   });
 
-  testWidgets('the field left blank is unchanged: paid in full once confirmed', (t) async {
-    final (_, net, _, close) = await ring(t, online: true, typed: '');
+  testWidgets('the field left blank: the server is asked once to mark the whole bill paid', (t) async {
+    final net = ConfirmingServer();
+    final (_, _, _, close) = await ring(t, online: true, typed: '', net: net);
     expect(await pickUpi(t), '114.75');
     await slide(t);
     await t.tap(find.text('Payment received'));
     await beat(t, 20);
     expect(net.recorded.values.single.containsKey('p_paid_amount'), isFalse);
-    final after = net.saleFields.values.single;
-    expect((after['paymentStatus'], (after['paidAmount'] as num).toStringAsFixed(2)), ('PAID', '114.75'));
+    // The last one is the amount handed over, which is not money in the book.
+    expect(net.calls.map((c) => c.split(':').first), ['process_sale', 'confirm_upi_sale', 'update']);
+    expect(net.saleFields.values.single.keys.toSet(), {'paymentStatus', 'paidAmount', 'amount_received'});
+    expect((net.status, net.paid.toStringAsFixed(2)), ('PAID', '114.75'));
     await close();
   });
+
+  // confirm_upi_sale (20270226) knows no amount: it marks the whole bill paid.
+  // A bill that is part paid must never get there, or the rest that the client
+  // owes is booked as money received.
+  for (final online in [true, false]) {
+    testWidgets('${online ? 'online' : 'offline'}, 40 received on 114.75: the bill stays part paid, 74.75 is still due', (t) async {
+      final net = ConfirmingServer()..online = online;
+      final (_, _, svc, close) = await ring(t, online: online, typed: '40', net: net);
+      await pickUpi(t);
+      await slide(t);
+      await t.tap(find.text('Payment received'));
+      await beat(t, 20);
+      net.goOnline();
+      await svc.sync(force: true);
+      await beat(t);
+      expect((net.status, net.paid.toStringAsFixed(2)), ('PARTIAL', '40.00'));
+      expect(net.calls.where((c) => c.startsWith('confirm_upi_sale')), isEmpty);
+      await close();
+    });
+  }
 }

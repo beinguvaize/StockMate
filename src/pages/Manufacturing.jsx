@@ -30,7 +30,7 @@ export default function Manufacturing() {
   const words = mfgWords(t('recipe'), t('recipes'));
   const sym = businessProfile?.currencySymbol || '₹';
   const money = (v) => moneyFmt(v, sym);
-  const { products = [] } = useInventory(currentTenantId);
+  const { products = [], inventoryBalances, inventoryLocations } = useInventory(currentTenantId);
   const { addNotification } = useNotifications();
   const mfg = useManufacturing(currentTenantId);
   const {
@@ -123,7 +123,8 @@ export default function Manufacturing() {
         createBom={createBom} onReread={refetch}
         onSaved={() => addNotification(`${words.one} saved`, 'success')} />
 
-      <NewBuildDialog open={dlg?.kind === 'build'} onClose={close} products={products} boms={boms} bomComponents={bomComponents}
+      <NewBuildDialog open={dlg?.kind === 'build'} onClose={close} products={products}
+        balances={inventoryBalances} locations={inventoryLocations} boms={boms} bomComponents={bomComponents}
         words={words} money={money} createProductionOrder={createProductionOrder} onReread={refetch}
         onSaved={() => addNotification('Build created (draft)', 'success')} />
 

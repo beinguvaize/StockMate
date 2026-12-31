@@ -3,11 +3,11 @@ import { readSaleReceipts } from './saleReceipts';
 
 /** A server that answers late, and says how many requests it had at the same time. */
 function server({ failOn = 0 } = {}) {
-  const seen = { asked: 0, now: 0, most: 0, ids: [] };
+  const seen = { asked: 0, now: 0, most: 0, ids: [], columns: '' };
   const from = () => {
     let ids = [];
     const q = {
-      select: () => q, eq: () => q, order: () => q, in: (_c, v) => { ids = v; return q; },
+      select: (c) => { seen.columns = c; return q; }, eq: () => q, order: () => q, in: (_c, v) => { ids = v; return q; },
       range: async () => {
         const n = ++seen.asked; seen.now += 1; seen.most = Math.max(seen.most, seen.now); seen.ids.push(...ids);
         await new Promise((r) => { setTimeout(r, (n % 3) * 2); });
@@ -37,6 +37,12 @@ describe('the cash book rows of many bills', () => {
     await new Promise((r) => { setTimeout(r, 30); });
     expect(seen.asked).toBe(sent);
     expect(sent).toBeLessThan(12);
+  });
+
+  it('which way the money went is read: a collection taken back is OUT', async () => {
+    const { seen, client } = server();
+    await readSaleReceipts(client, 'T1', ids.slice(0, 1));
+    expect(seen.columns.split(', ')).toContain('direction');
   });
 
   it('no bills: nothing is asked', async () => {

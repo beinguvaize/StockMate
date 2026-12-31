@@ -13,15 +13,23 @@ void main() {
     expect(refusedBusy(Exception('Connection closed')), false);
   });
 
+  String say(List<VanLineResult> r, {int units = 0}) => vanLoadWords(r, units: units, vehicle: 'Van 1');
+  const busy = (line: VanLine.busy, text: 'deadlock detected');
+
   test('all busy: plain words and the code, never the database text', () {
-    final one = vanLoadFailureWords([(clean: true, text: 'Deduct P1: $deadlock')]);
-    expect(one, '1 product did not move: the server was busy. Load it again. (SRV-02)');
-    expect(vanLoadFailureWords([(clean: true, text: 'a'), (clean: true, text: 'b')]),
-        '2 products did not move: the server was busy. Load them again. (SRV-02)');
+    expect(say([busy]), '1 product did not move: the server was busy. Load it again. (SRV-02)');
+    expect(say([busy, busy]), '2 products did not move: the server was busy. Load them again. (SRV-02)');
   });
 
-  test('one that is not sure keeps the careful words and its own reason', () {
-    expect(vanLoadFailureWords([(clean: true, text: 'busy one'), (clean: false, text: 'Add P2: no answer')]),
-        '2 products may not have moved. Check the van stock before loading again. (Add P2: no answer)');
+  test('moved, refused and not confirmed are told apart, each with its reason', () {
+    expect(say([(line: VanLine.moved, text: '')], units: 3), 'Loaded 3 units onto Van 1.');
+    expect(
+        say([
+          (line: VanLine.moved, text: ''),
+          (line: VanLine.refused, text: 'Rice has 2 at the source and this moves 5'),
+          (line: VanLine.unsure, text: 'no answer'),
+        ], units: 3),
+        'Loaded 3 units onto Van 1. 1 product did not move. (Rice has 2 at the source and this moves 5) '
+        '1 product could not be confirmed. Load the same number again: what already moved is not moved twice. (no answer)');
   });
 }
