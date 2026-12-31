@@ -122,7 +122,7 @@ export function cleanAttributes(raw = {}, packKeys = []) {
  * stored. When none of the form's own fields changed there is nothing to say,
  * and leaving the column out also leaves a newer value on the server alone.
  *
- * `tried` says a save has already gone out from this form. It may have reached
+ * `tried` says a save carrying this column has already gone out from this form. It may have reached
  * the server even though it was not confirmed, so "same as when the form
  * opened" no longer means "same as stored", and the column is sent.
  */

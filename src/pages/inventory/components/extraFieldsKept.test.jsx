@@ -131,23 +131,36 @@ describe('after a save was tried in this form', () => {
     expect(saved[1].attributes).toEqual({});
   });
 
-  it('a refused save, then a retry: the column goes with what the form holds', async () => {
+  it('a refused save that did not carry the column: the retry still does not send it', async () => {
     answers = [refused];
     await open(item(STORED));
     await type('Name', 'Oil filter, new');
     await press();
+    await press();
+    // Another device may have changed the part number since: leave it alone.
     expect(saved[0]).not.toHaveProperty('attributes');
+    expect(saved[1]).not.toHaveProperty('attributes');
+  });
+
+  it('a refused save that carried the column, then the old value: it is sent', async () => {
+    answers = [refused];
+    await open(item(STORED));
+    await type('Part number', 'MF-999');
+    await press();
+    await type('Part number', STORED.part_no);
     await press();
     expect(saved[1].attributes).toEqual(STORED);
   });
 
   it('closed and opened again: starts fresh', async () => {
-    answers = [refused];
+    answers = [lost];
     const show = await open(item(STORED));
+    await type('Part number', 'MF-999');
     await press();
     await show(false);
     await show(true);
     await press();
+    expect(saved[0]).toHaveProperty('attributes');
     expect(saved[1]).not.toHaveProperty('attributes');
   });
 
