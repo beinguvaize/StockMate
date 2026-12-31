@@ -183,6 +183,15 @@ class CartItem {
 
 // ─── POS Screen ───────────────────────────────────────────────────────────────
 
+/// What the customer pays now by UPI: the amount typed when it is less than
+/// the bill, to the paisa, otherwise the bill.
+double upiAmount(double bill, double? typed) {
+  if (typed == null) return bill;
+  double paisa(double v) => double.parse(v.toStringAsFixed(2));
+  final t = paisa(typed < 0 ? 0 : typed);
+  return t < paisa(bill) ? t : bill;
+}
+
 class AddSaleScreen extends ConsumerStatefulWidget {
   /// When set, stock is sourced from this vehicle's inventory location (Van Sale).
   /// When null, stock is sourced from warehouse (POS Sale).
@@ -615,7 +624,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // recomputes paymentStatus and pushes any unpaid balance to the
       // client's outstanding ledger. Cash > total is treated as "change
       // given" by the RPC (caps at total, doesn't store change).
-      final paidAmt = paidAmountOverride;
+      // UPI: a smaller amount goes to the paisa, the figure the QR asks for.
+      final upiPays = paymentMethod == 'UPI' ? upiAmount(netTotal, paidAmountOverride) : netTotal;
+      final upiShort = upiPays < netTotal;
+      final paidAmt = upiShort ? upiPays : paidAmountOverride;
 
       final rpcParams = <String, dynamic>{
         'p_id':              saleId,
@@ -687,7 +699,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // for the cashier to confirm whether the payment landed. The sale
       // was inserted as PENDING; we flip it to PAID only on confirmation.
       bool? upiConfirmed;
-      if (paymentMethod == 'UPI') {
+      if (paymentMethod == 'UPI' && upiPays <= 0) {
+        // Nothing is paid by UPI (0 typed, or a bill of 0): nothing to wait for.
+        upiConfirmed = true;
+      } else if (paymentMethod == 'UPI') {
         try {
           final profile = await ref.read(tenantProfileProvider.future);
           final upiId    = profile?['upi_id'] as String?;
@@ -699,7 +714,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
               context,
               upiId: upiId,
               merchantName: merchant,
-              amount: netTotal,
+              amount: upiPays,
               invoiceNo: saleId,
               currencySymbol: symbol,
             );
@@ -721,7 +736,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       // Resolve the PENDING UPI sale.
-      //   Received → PAID, paidAmount = total.
+      //   Received → PAID, paidAmount = total; with a smaller amount typed,
+      //   PARTIAL (0: UNPAID) and that amount.
       //   Not received → the sale must not count.
       // When the sale is still sitting in the outbox unsent, the cleanest
       // fix is to edit that job before it goes: mark it PAID, or withdraw it
@@ -731,15 +747,19 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
+      final upiStatus = !upiShort ? 'PAID' : upiPays > 0 ? 'PARTIAL' : 'UNPAID';
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
         if (upiConfirmed == true) {
           final amended = job != null &&
               await sync.amendPendingJob(job.id, {
-                'p_payment_status': 'PAID',
-                'p_paid_amount': netTotal,
+                'p_payment_status': upiStatus,
+                'p_paid_amount': upiPays,
               });
-          if (!amended) {
+          // With an amount typed, process_sale has already set the paid figure
+          // and the status from it, as for cash. Writing them again would put
+          // a second amount in the cash book.
+          if (!amended && paidAmt == null) {
             await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
                   'paymentStatus': 'PAID',
                   'paidAmount': netTotal,
@@ -766,7 +786,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // paid in full. Queued behind the sale when offline (it used to be
       // dropped), so it lands after the row it updates.
       if (!upiVoided) {
-        final tendered = paidAmountOverride ??
+        final tendered = paidAmt ??
             (paymentMethod == 'CREDIT_SALE' ||
                     (paymentMethod == 'UPI' && upiConfirmed != true)
                 ? 0.0
@@ -776,7 +796,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       if (!mounted) return;
-      final tendered    = paidAmountOverride ?? netTotal;
+      final tendered    = paidAmt ?? netTotal;
       final excessAmt   = (tendered - netTotal).clamp(0.0, double.infinity);
       final outstanding = (_selectedClient?.outstandingBalance ?? 0.0);
       await _SaleSuccessSheet.show(
@@ -788,14 +808,14 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           'shopId': _selectedClient?.id,
           if (_selectedClient != null) 'customerInfo': {'name': _selectedClient!.name},
           'paymentMethod': pm,
-          'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? 'PAID' : ps,
+          'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? upiStatus : ps,
           'totalAmount': netTotal,
           'discount': discountAmt,
           'gst_after_discount': totals.gstAfterDiscount,
           'paidAmount': paymentMethod == 'CREDIT_SALE'
               ? (paidAmt ?? 0.0).clamp(0.0, netTotal)
-              : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : netTotal),
-          'amount_received': paidAmountOverride,
+              : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : upiPays),
+          'amount_received': paidAmt,
           'date': dateStr,
           'items': payloadItems,
           'created_at': now.toUtc().toIso8601String(),
@@ -2412,6 +2432,8 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
       final merchant = (profile?['businessName'] as String?) ??
                        (profile?['name'] as String?) ?? 'Merchant';
       if (!mounted) return;
+      final pays = upiAmount(_netTotal, _effectivePaid);
+      if (pays <= 0) return; // nothing to scan for
       if (upiId == null || upiId.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Add a UPI ID in Settings to show a payment QR.'),
@@ -2422,7 +2444,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         context,
         upiId: upiId,
         merchantName: merchant,
-        amount: _total,
+        amount: pays,
         invoiceNo: 'PREVIEW',
         // Preview only — hide the "Payment Received" confirm button so
         // staff don't mistake this for completing the sale.

@@ -121,13 +121,17 @@ export function cleanAttributes(raw = {}, packKeys = []) {
  * pack that is off, or one this build does not know, is written back as it is
  * stored. When none of the form's own fields changed there is nothing to say,
  * and leaving the column out also leaves a newer value on the server alone.
+ *
+ * `tried` says a save carrying this column has already gone out from this form. It may have reached
+ * the server even though it was not confirmed, so "same as when the form
+ * opened" no longer means "same as stored", and the column is sent.
  */
-export function editedAttributes(stored, form, packKeys = []) {
+export function editedAttributes(stored, form, packKeys = [], tried = false) {
   const was = stored && typeof stored === 'object' ? stored : {};
   const before = cleanAttributes(was, packKeys);
   const now = cleanAttributes(form || {}, packKeys);
   const own = fieldsFor(packKeys).map((f) => f.key);
-  if (own.every((k) => before[k] === now[k])) return undefined;
+  if (!own.length || (!tried && own.every((k) => before[k] === now[k]))) return undefined;
   const others = Object.fromEntries(Object.entries(was).filter(([k]) => !own.includes(k)));
   return { ...others, ...now };
 }

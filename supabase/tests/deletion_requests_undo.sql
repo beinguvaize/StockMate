@@ -5,6 +5,9 @@ BEGIN;
 -- Dropping the tables needs tenants to itself for a moment, and while it waits
 -- every read of tenants waits behind it. It gives up instead: run it again.
 SET LOCAL lock_timeout = '2s';
+-- Nobody asks while the undo looks: a request made after its count was dropped
+-- with the table.
+LOCK TABLE public.deletion_requests IN ACCESS EXCLUSIVE MODE;
 DO $u$
 DECLARE f record; v_src text; v_n int;
 BEGIN

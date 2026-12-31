@@ -3,7 +3,7 @@
 # Never on Supabase. usage: sh deletion_requests_local.sh [port]
 #   1. deletion_requests_test.sql   2. two connections: two owners ask for the shop at once, two owners
 #   ask for their own login at once, eight codes at once   3. the undo refuses while a request waits,
-#   gives up soon on a busy tenants table, gives back what was there, and the migration applies again
+#   waits for one being made, gives up soon on a busy tenants table, gives back what was there, and the migration applies again
 set -eu
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 HERE=$(cd "$(dirname "$0")" && pwd); PORT=${1:-54373}
@@ -61,6 +61,11 @@ echo "ok 2  two owners at once: one request; both leaving at once: one may; eigh
 q -f "$U" > "$out" 2>&1 && die "the undo ran over a waiting request"
 grep -q 'not taken back; nothing changed' "$out" || die "$(cat "$out")"
 q -c "DELETE FROM public.deletion_requests" -c "DELETE FROM public.deletion_codes"
+# a request being made as the undo starts: it waits for it, and then refuses
+q -c "BEGIN" -c "SELECT public._deletion_ask('$A', 'SHOP', 'Two owners', gen_random_uuid(), 'APP')" -c "SELECT pg_sleep(1.5)" -c "COMMIT" > /dev/null & one=$!
+sleep 0.5; q -f "$U" > "$out" 2>&1 && die "the undo dropped a request made as it started"
+grep -q 'not taken back; nothing changed' "$out" || die "$(cat "$out")"
+wait $one; q -c "DELETE FROM public.deletion_requests"
 # a busy tenants table: the undo gives up soon and does not hold the shop's reads up
 q -c "BEGIN" -c "SELECT count(*) FROM public.tenants" -c "SELECT pg_sleep(6)" -c "COMMIT" > /dev/null & one=$!
 sleep 1; q -f "$U" > "$out" 2>&1 && die "the undo did not give up"

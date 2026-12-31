@@ -97,7 +97,9 @@ const SaaSLogin = () => {
             <AuthInput id="reg-login-email" type="email" placeholder="you@business.com" required autoFocus={emailFocus} bad={!!error}
               value={email} onChange={e => setEmail(e.target.value)} />
           </AuthField>
-          <AuthField label="Password" htmlFor="reg-login-password">
+          <AuthField label="Password" htmlFor="reg-login-password"
+            // Password reset lives on the sign-in page.
+            action={<AuthLink className="text-[12.5px]" onClick={() => navigate('/login', { state: { mode: 'forgot', email } })}>Forgot password?</AuthLink>}>
             <PasswordInput id="reg-login-password" placeholder="Password" required bad={!!error}
               value={password} onChange={e => setPassword(e.target.value)} />
           </AuthField>
