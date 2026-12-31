@@ -330,13 +330,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    BlRoundButton(_shareIcon,
-                        label: isInv ? 'Share invoice' : 'Share receipt',
-                        onTap: waiting
-                            ? null
-                            : () => isInv
-                                ? _share(context, profile, a4FactsOf(ref, invoice))
-                                : _sharePosReceipt(context, profile)),
+                    // A cancelled invoice is not sent to anyone (as on the web).
+                    if (!isInv || !invoice.isVoided)
+                      BlRoundButton(_shareIcon,
+                          label: isInv ? 'Share invoice' : 'Share receipt',
+                          onTap: waiting
+                              ? null
+                              : () => isInv
+                                  ? _share(context, profile, a4FactsOf(ref, invoice))
+                                  : _sharePosReceipt(context, profile)),
                     BlRoundButton(_printIcon,
                         label: isInv ? 'Print invoice' : 'Print receipt',
                         onTap: waiting
@@ -617,7 +619,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                     if (isInv)
                       _linkRow('Counter receipt', 'Print the small receipt',
                           onTap: () => _printPosReceipt(context, profile)),
-                    if (isInv)
+                    if (isInv && !invoice.isVoided)
                       _linkRow('Share receipt', 'Send the small receipt',
                           onTap: () => _sharePosReceipt(context, profile)),
                   ]),

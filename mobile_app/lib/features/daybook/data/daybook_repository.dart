@@ -47,9 +47,9 @@ class DaybookRepository {
   /// Money entries of this phone not delivered yet, in words; null for none.
   Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
 
-  /// The line on bills of [date] the server refused; null for none.
-  Future<String?> refusedBills(String tenantId, String date) async =>
-      _db == null ? null : refusedBillsLine(_db, tenantId, date);
+  /// The line on entries of [date] the server refused; null for none.
+  Future<String?> refusedEntries(String tenantId, String date) async =>
+      _db == null ? null : refusedLine(_db, tenantId, date);
 
   /// The server's row for [date]; null when the day has none. Throws when it
   /// cannot be read.
