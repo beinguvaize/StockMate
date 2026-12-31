@@ -84,8 +84,9 @@ describe('Dashboard: the note on a supplier no longer listed', () => {
     await wait(1500);
     expect(page()).not.toContain(NOTE);
     slow.suppliers = null; go();
-    await until(() => page().includes(NOTE));
-    expect(page()).toContain('1 unpaid bill of Removed Supplier (₹630.00)');
+    const named = '1 unpaid bill of Removed Supplier (₹630.00)';
+    await until(() => page().includes(NOTE) && page().includes(named));
+    expect(page()).toContain(named);
     expect(page()).not.toContain('bill of Kept Supplier');
   }, 30_000);
 
@@ -105,12 +106,15 @@ describe('Dashboard: "You owe" on the desktop app', () => {
   };
   it('is without a payment that waits to be sent, and without one that was sent and is not on the lists', async () => {
     await open({ agent: 'Mozilla/5.0 Electron/30', before: queued });
-    await until(() => page().includes('waiting to send'));
-    expect(page()).toMatch(/500\D.*after \D?400\D*waiting to send/);
+    // The amounts can come after the words: wait for the whole line.
+    const owed = /500\D.*after \D?400\D*waiting to send/;
+    await until(() => owed.test(page()));
+    expect(page()).toMatch(owed);
     const outbox = await import('../lib/offline/outbox.js');
     refuse.supplier_payments = true; refuse.purchases = true;
     await act(async () => { for (const o of await outbox.allOps()) await outbox.removeOp(o.opId); });   // sent
     await wait(500);
-    expect(page()).toMatch(/500\D.*after \D?400\D*waiting to send/);
+    await until(() => owed.test(page()));
+    expect(page()).toMatch(owed);
   }, 30_000);
 });
