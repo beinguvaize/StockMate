@@ -71,6 +71,21 @@ class DayBookEntry {
   });
 }
 
+/// The cash carried into a day nobody opened (the web's carriedOpening,
+/// src/lib/dayBook.js): the last CLOSED day's count, or its closing when nobody
+/// counted, plus what every day since put into the drawer and took out of it.
+class CarriedOpening {
+  final double opening;
+
+  /// The closed day it starts from, and whether that day's cash was counted.
+  final String from;
+  final bool counted;
+
+  /// The days since changed the figure.
+  final bool moved;
+  const CarriedOpening({required this.opening, required this.from, required this.counted, required this.moved});
+}
+
 class DayBookLedger {
   final String date;
   final double openingBal;
@@ -107,10 +122,10 @@ class DayBookLedger {
   final bool hasOpening;
   final double? savedPhysicalCash;
   final double? savedVariance;
-  final double? prevClosing;
 
-  /// [prevClosing] is the cash counted that night, not the closing of the book.
-  final bool prevCounted;
+  /// What a day nobody opened starts with; null when no day before it was
+  /// closed, or it could not be worked out.
+  final CarriedOpening? carried;
   final List<DayBookEntry> entries;
 
   /// True when the figures came from the local cache because the server could
@@ -150,8 +165,7 @@ class DayBookLedger {
     required this.hasOpening,
     this.savedPhysicalCash,
     this.savedVariance,
-    this.prevClosing,
-    this.prevCounted = false,
+    this.carried,
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,

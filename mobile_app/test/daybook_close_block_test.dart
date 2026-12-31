@@ -49,7 +49,7 @@ Future<DayBookLedger> cachedDay() async => computeDayBookLedger(
       isLocked: false,
       rec: null,
       hasOpening: true,
-      prevClosing: null,
+      purchaseLedger: const [],
       sales: const [],
       expenses: const [],
       collections: const [],

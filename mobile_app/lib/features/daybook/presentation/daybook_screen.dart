@@ -64,6 +64,13 @@ String dayBookDateLabel(String iso, {bool year = true}) {
   return '${_dow[d.weekday - 1]}, ${d.day} ${_mon[d.month - 1]}${year ? ' ${d.year}' : ''}';
 }
 
+/// The opening offered, in words: (what to press, where it comes from).
+(String, String) _carriedWords(CarriedOpening c) {
+  final from = '${c.counted ? 'count' : 'closing'} on ${dayBookDateLabel(c.from)}';
+  if (c.moved) return ('Use the cash carried forward', 'From the $from, plus every day since');
+  return c.counted ? ('Use the last count', 'The $from') : ('Use the last closing', 'The $from');
+}
+
 String _clock(DateTime dt) {
   final l = dt.toLocal();
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
@@ -436,18 +443,18 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ],
           ),
         ),
-        if (ledger.prevClosing != null) ...[
+        if (ledger.carried case final carried?) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
             child: Semantics(
               button: true,
               label:
-                  "Use the last ${ledger.prevCounted ? 'cash count' : 'closing balance'}, ${dayBookMoney(ledger.prevClosing!)}",
+                  '${_carriedWords(carried).$1}, ${dayBookMoney(carried.opening)}. ${_carriedWords(carried).$2}',
               excludeSemantics: true,
               child: BlTap(
                 onTap: _busy
                     ? null
-                    : () => _saveOpening(date, ledger.prevClosing!),
+                    : () => _saveOpening(date, carried.opening),
                 child: CustomPaint(
                   foregroundPainter: _DashedBorder(),
                   child: Container(
@@ -472,17 +479,17 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(ledger.prevCounted ? 'Use the last count' : "Use yesterday's closing",
+                              Text(_carriedWords(carried).$1,
                                   style:
                                       Bl.tight(14.5, w: FontWeight.w600)),
                               const SizedBox(height: 1),
-                              Text(ledger.prevCounted ? 'Counted at the close' : 'Carried from the day before',
+                              Text(_carriedWords(carried).$2,
                                   style: Bl.inter(12,
                                       c: const Color(0xFF7A6A4E))),
                             ],
                           ),
                         ),
-                        Text(dayBookMoney(ledger.prevClosing!),
+                        Text(dayBookMoney(carried.opening),
                             style: Bl.tight(17,
                                 w: FontWeight.w700, c: _amberText)),
                       ],

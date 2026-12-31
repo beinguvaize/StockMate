@@ -76,13 +76,118 @@ class DaybookRepository {
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
   }
 
-  Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
-    final rows = await _client.from('day_book').select()
+  /// Every row of a read: the server answers 1,000 at a time.
+  Future<List<Map<String, dynamic>>> _all(
+      PostgrestFilterBuilder<List<Map<String, dynamic>>> Function() query) async {
+    const page = 1000;
+    final all = <Map<String, dynamic>>[];
+    while (true) {
+      final rows = await query().order('id').range(all.length, all.length + page - 1);
+      all.addAll(rows);
+      if (rows.length < page) return all;
+    }
+  }
+
+  /// This phone's undelivered sales and collections of the days [on] picks.
+  /// Refused ones are left out: they are not in the books.
+  Future<({List<UnsyncedOp> sales, List<UnsyncedOp> payments})> _queued(
+      String tenantId, bool Function(String date) on, {bool includeSynced = false}) async {
+    bool wanted(UnsyncedOp o) => o.state != UnsyncedState.refused && on(o.date ?? '');
+    return (
+      sales: (await unsyncedOps(_db!, tenantId, includeSynced: includeSynced)).where(wanted).toList(),
+      payments: (await unsyncedOps(_db, tenantId,
+              rpcName: 'settle_client_payment', includeSynced: includeSynced))
+          .where(wanted)
+          .toList(),
+    );
+  }
+
+  /// [collections] with this phone's undelivered ones, and those process_sale
+  /// will make of the queued credit bills in [sales].
+  List<Map<String, dynamic>> _withQueued(List<Map<String, dynamic>> collections,
+      List<Map<String, dynamic>> sales, List<UnsyncedOp> payments) {
+    final have = {for (final c in collections) c['id']};
+    return [
+      ...collections,
+      ...queuedCreditPayments(sales).where((p) => !have.contains(p['id'])),
+      for (final op in payments)
+        if (!have.contains(op.opId))
+          {
+            'id': op.opId,
+            'amount': op.payload['p_amount'],
+            'payment_method': op.payload['p_method'],
+            'notes': op.state == UnsyncedState.pending ? 'Not synced yet' : null,
+            'client_id': op.payload['p_client_id'],
+            'created_at': op.createdAt.toUtc().toIso8601String(),
+          },
+    ];
+  }
+
+  /// An older server has no client_refunds table: no refunds exist.
+  static bool _noRefundsTable(Object e) =>
+      e is PostgrestException && (e.code == '42P01' || e.code == 'PGRST205');
+
+  /// The cash [date] starts with when nobody opened it. Not the row before it:
+  /// a day nobody closed keeps a closing of 0, and one nobody opened has no row
+  /// at all, while both moved cash. Throws when a day since cannot be read.
+  Future<CarriedOpening?> _carriedInto(String tenantId, String date) async {
+    final closed = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
         .eq('location_id', allStoresLocationId)
+        .eq('is_closed', true)
         .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
-    return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
+    if (closed.isEmpty) return null;
+    final last = DayBookRecord.fromMap(closed.first);
+    final from = last.date;
+    final start = addUp([last.physicalCash ?? last.closingBalance]);
+    CarriedOpening carried(double opening) => CarriedOpening(
+        opening: opening, from: from, counted: last.physicalCash != null, moved: opening != start);
+
+    final next = DateTime.parse('${from}T00:00:00Z').add(const Duration(days: 1));
+    if (next.toIso8601String().substring(0, 10).compareTo(date) >= 0) return carried(start);
+
+    bool between(String d) => d.compareTo(from) > 0 && d.compareTo(date) < 0;
+    // The queue first: what is delivered meanwhile is then in both, and counted
+    // once, not in neither.
+    final queue = _db == null ? null : await _queued(tenantId, between);
+    Future<List<Map<String, dynamic>>> read(String table, String columns,
+            [PostgrestFilterBuilder<List<Map<String, dynamic>>> Function(
+                    PostgrestFilterBuilder<List<Map<String, dynamic>>>)?
+                only]) async =>
+        [
+          for (final r in await _all(() {
+            final q = _client.from(table).select('id, date, $columns')
+                .eq('tenant_id', tenantId).gt('date', from).lt('date', date);
+            return only == null ? q.isFilter('deleted_at', null) : only(q);
+          }))
+            if (between('${r['date']}'.split('T').first)) r
+        ];
+    final (expenses, collections, supplierPayments, refunds, cashBook) = await (
+      read('expenses', 'amount, payment_method'),
+      read('client_payments', 'amount, payment_method'),
+      read('supplier_payments', 'amount, payment_method'),
+      read('client_refunds', 'amount, method').catchError(
+          (Object _) => <Map<String, dynamic>>[], test: _noRefundsTable),
+      read('account_transactions', 'amount, mode, direction, ref_type, ref_id, note',
+          (q) => q.inFilter('ref_type', const ['SALE', 'PURCHASE'])),
+    ).wait;
+    // The bills themselves are not read: their money is in the cash book. Only
+    // this phone's queued ones, unless the cash book has them already.
+    final booked = {for (final r in cashBook) if (r['ref_type'] == 'SALE') '${r['ref_id']}'};
+    final sales = overlayUnsyncedSales(const [],
+        [for (final o in queue?.sales ?? const <UnsyncedOp>[]) if (!booked.contains(o.opId)) o]);
+    return carried(computeDayBookLedger(
+      date: date, openingBal: start, isLocked: false, rec: null, hasOpening: false,
+      sales: sales,
+      expenses: expenses,
+      collections: _withQueued(collections, sales, queue?.payments ?? const []),
+      purchases: const [],
+      supplierPayments: supplierPayments,
+      saleLedger: [for (final r in cashBook) if (r['ref_type'] == 'SALE') r],
+      purchaseLedger: [for (final r in cashBook) if (r['ref_type'] == 'PURCHASE') r],
+      refunds: refunds,
+    ).closingBal);
   }
 
   Future<DayBookLedger> buildLedger({
@@ -107,21 +212,13 @@ class DaybookRepository {
     final openingBal = rec?.openingBalance ?? 0.0;
     final isLocked = rec?.isClosed ?? false;
 
-    // prevClosing: most recent day_book before this date
-    final sorted = [...dayBookList]..sort((a, b) => b.date.compareTo(a.date));
-    var prev = sorted.where((r) => r.date.compareTo(date) < 0).firstOrNull;
-    if (prev == null && dayBookList.length >= dayBookListSize) {
-      try {
-        prev = await _dayBefore(tenantId, date);
-      } catch (e) {
-        debugPrint('[daybook] the day before $date could not be read: $e');
-      }
-    }
-    // A close posts the counted difference to the cash book, so the next day
-    // starts from what was counted: from the closing it would be posted again.
-    final count = prev != null && prev.isClosed ? prev.physicalCash : null;
-    final prevClosing = count ?? prev?.closingBalance;
-    final prevCounted = count != null && count != prev?.closingBalance;
+    // Only for a day known to have no row, as on the web.
+    final carrying = hasOpening || dayUnknown
+        ? Future<CarriedOpening?>.value()
+        : _carriedInto(tenantId, date).catchError((Object e) {
+            debugPrint('[daybook] the cash carried into $date could not be worked out: $e');
+            return null;
+          });
 
     // Fetch all transactions for this date in parallel.
     List<Map<String, dynamic>> sales, expenses, collections, purchases;
@@ -131,6 +228,8 @@ class DaybookRepository {
     // The day's sale money from the cash book (day_book_rules.dart). Null
     // when it could not be read: the bills alone decide, as before.
     List<Map<String, dynamic>>? saleLedger;
+    // What was paid for purchases at the counter, from the cash book too.
+    List<Map<String, dynamic>>? purchaseLedger;
     // Money paid back that day (client_refunds). Read from the server only:
     // never synced to the phone. Null when it could not be read, and the
     // screen then says the day's cash out may be missing refunds.
@@ -155,13 +254,14 @@ class DaybookRepository {
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
       supplierPayments = (results[4] as List).cast<Map<String, dynamic>>();
       try {
-        saleLedger = ((await _client
-                .from('account_transactions')
-                .select('id, amount, mode, direction, ref_id, date, note, created_at')
-                .eq('tenant_id', tenantId)
-                .eq('ref_type', 'SALE')
-                .eq('date', date)) as List)
-            .cast<Map<String, dynamic>>();
+        final cashBook = await _all(() => _client
+            .from('account_transactions')
+            .select('id, amount, mode, direction, ref_type, ref_id, date, note, created_at')
+            .eq('tenant_id', tenantId)
+            .inFilter('ref_type', const ['SALE', 'PURCHASE'])
+            .eq('date', date));
+        saleLedger = [for (final r in cashBook) if (r['ref_type'] == 'SALE') r];
+        purchaseLedger = [for (final r in cashBook) if (r['ref_type'] == 'PURCHASE') r];
       } catch (e) {
         debugPrint('[daybook] cash book unreadable, using the bills: $e');
       }
@@ -174,10 +274,7 @@ class DaybookRepository {
                 .isFilter('deleted_at', null)) as List)
             .cast<Map<String, dynamic>>();
       } catch (e) {
-        // An older server has no client_refunds table: no refunds exist.
-        final missing = e is PostgrestException &&
-            (e.code == '42P01' || e.code == 'PGRST205');
-        if (missing) refunds = const [];
+        if (_noRefundsTable(e)) refunds = const [];
         debugPrint('[daybook] refunds unreadable: $e');
       }
     } catch (e) {
@@ -200,34 +297,18 @@ class DaybookRepository {
     var unsynced = 0;
     if (_db != null) {
       try {
-        final saleOps = (await unsyncedOps(_db, tenantId, includeSynced: servedFromCache))
-            .where((o) => o.state != UnsyncedState.refused && o.date == date)
-            .toList();
-        sales = overlayUnsyncedSales(sales, saleOps)
+        final queue = await _queued(tenantId, (d) => d == date, includeSynced: servedFromCache);
+        sales = overlayUnsyncedSales(sales, queue.sales)
             .map((r) => r['_sync'] == 'pending'
                 ? {...r, '_note': 'Not synced yet'}
                 : r)
             .toList();
         unsynced += sales.where((r) => r['_sync'] == 'pending').length;
 
-        final payOps = (await unsyncedOps(_db, tenantId,
-                rpcName: 'settle_client_payment', includeSynced: servedFromCache))
-            .where((o) => o.state != UnsyncedState.refused && o.date == date);
         final haveIds = {for (final c in collections) c['id']};
-        final extra = queuedCreditPayments(sales).where((p) => !haveIds.contains(p['id'])).toList();
-        for (final op in payOps) {
-          if (haveIds.contains(op.opId)) continue;
-          extra.add({
-            'id': op.opId,
-            'amount': op.payload['p_amount'],
-            'payment_method': op.payload['p_method'],
-            'notes': op.state == UnsyncedState.pending ? 'Not synced yet' : null,
-            'client_id': op.payload['p_client_id'],
-            'created_at': op.createdAt.toUtc().toIso8601String(),
-          });
-          if (op.state == UnsyncedState.pending) unsynced++;
-        }
-        collections = [...collections, ...extra];
+        unsynced += queue.payments
+            .where((o) => o.state == UnsyncedState.pending && !haveIds.contains(o.opId)).length;
+        collections = _withQueued(collections, sales, queue.payments);
       } catch (e) {
         debugPrint('[daybook] outbox overlay failed: $e');
       }
@@ -246,14 +327,14 @@ class DaybookRepository {
       isLocked: isLocked,
       rec: rec,
       hasOpening: hasOpening,
-      prevClosing: prevClosing,
-      prevCounted: prevCounted,
+      carried: await carrying,
       sales: sales,
       expenses: expenses,
       collections: collections,
       purchases: purchases,
       supplierPayments: supplierPayments,
       saleLedger: saleLedger,
+      purchaseLedger: purchaseLedger,
       refunds: refunds,
       servedFromCache: servedFromCache,
       unsynced: unsynced,
@@ -304,14 +385,14 @@ DayBookLedger computeDayBookLedger({
   required bool isLocked,
   required DayBookRecord? rec,
   required bool hasOpening,
-  required double? prevClosing,
-  bool prevCounted = false,
+  CarriedOpening? carried,
   required List<Map<String, dynamic>> sales,
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
   required List<Map<String, dynamic>> purchases,
   List<Map<String, dynamic>> supplierPayments = const [],
   required List<Map<String, dynamic>>? saleLedger,
+  required List<Map<String, dynamic>>? purchaseLedger,
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
   int unsynced = 0,
@@ -389,13 +470,19 @@ DayBookLedger computeDayBookLedger({
     if (m == 'CASH') cashExpenses = addUp([cashExpenses, amt]);
   }
 
-  // The web's rule (dayBookView.js): a purchase is cash or bank by its payment
-  // type, and one on credit is neither.
+  // The web's rule (dayBookView.js): cash or bank by how it was paid.
+  // What was paid is read from the cash book: the purchase itself says only its
+  // total, and a credit purchase with a part paid now took that part out of the
+  // drawer. Offline the cash book is not here, and the purchase alone decides.
   double cashPurchPaid = 0, bankPurchPaid = 0;
-  for (final p in purchases) {
-    final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-    if (_isCash(p['payment_type'])) { cashPurchPaid = addUp([cashPurchPaid, amt]); }
-    else if (isBankMethod(p['payment_type'] as String?)) { bankPurchPaid = addUp([bankPurchPaid, amt]); }
+  void paidFor(dynamic method, double amt) {
+    if (_isCash(method)) { cashPurchPaid = addUp([cashPurchPaid, amt]); }
+    else if (isBankMethod('$method')) { bankPurchPaid = addUp([bankPurchPaid, amt]); }
+  }
+  if (purchaseLedger != null) {
+    for (final r in purchaseLedger) { paidFor(r['mode'], purchaseRowPaid(r)); }
+  } else {
+    for (final p in purchases) { paidFor(p['payment_type'], _amount(p['total_amount'])); }
   }
 
   // Money paid to suppliers: cash, else bank.
@@ -591,18 +678,47 @@ DayBookLedger computeDayBookLedger({
     ), bankMethods.contains(pm) ? 0 : ((p['amount'] as num?)?.toDouble() ?? 0));
   }
 
-  for (final p in purchases) {
+  void addPurchase(Map<String, dynamic> row, double amount, dynamic method,
+      {String title = 'Purchase Payment', String? note, String suffix = '', required bool moves}) {
     add(DayBookEntry(
-      id: p['id'] as String? ?? '',
+      id: '${row['id'] ?? ''}$suffix',
       type: EntryType.expense,
       category: 'Purchase',
-      title: 'Purchase Payment',
-      note: null,
-      method: methodKindFromString(p['payment_type'] as String?),
-      methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
-      amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
-      createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-    ), _isCash(p['payment_type']) ? -((p['total_amount'] as num?)?.toDouble() ?? 0) : 0);
+      title: title,
+      note: note,
+      method: methodKindFromString(method as String?),
+      methodLabel: (method ?? 'CASH').toUpperCase(),
+      amount: amount,
+      createdAt: DateTime.tryParse('${row['created_at'] ?? ''}') ?? DateTime.now(),
+    ), moves && _isCash(method) ? -amount : 0);
+  }
+
+  final purchaseIds = {for (final p in purchases) '${p['id']}'};
+  for (final p in purchases) {
+    final total = _amount(p['total_amount']);
+    final type = p['payment_type'];
+    final credit = '${type ?? ''}'.toUpperCase() == 'CREDIT';
+    final rows = [
+      for (final r in purchaseLedger ?? const <Map<String, dynamic>>[]) if ('${r['ref_id']}' == '${p['id']}') r
+    ];
+    final paid = addUp(rows.map(purchaseRowPaid));
+    if (credit || purchaseLedger == null) {
+      addPurchase(p, total, type, moves: !credit);
+      if (paid.abs() > 0.004) {
+        addPurchase(p, paid, rows.first['mode'], title: 'Paid on credit purchase', suffix: '-paid', moves: true);
+      }
+    } else if (rows.isEmpty) {
+      // Nothing in the cash book for it: shown, marked, and moves nothing.
+      addPurchase(p, total, type, note: 'not in the cash book', moves: false);
+    } else {
+      addPurchase(p, paid, rows.first['mode'], moves: true,
+          note: total - paid > 0.004 ? 'Paid ${dayBookMoney(paid)} of ${dayBookMoney(total)}' : null);
+    }
+  }
+  // Purchase money of the day that no purchase of the day explains.
+  for (final r in purchaseLedger ?? const <Map<String, dynamic>>[]) {
+    if (purchaseIds.contains('${r['ref_id']}')) continue;
+    addPurchase(r, purchaseRowPaid(r), r['mode'], note: r['note'] as String?, moves: true);
   }
 
   for (final p in supplierPayments) {
@@ -648,9 +764,9 @@ DayBookLedger computeDayBookLedger({
 
   return DayBookLedger(
     dayUnknown: dayUnknown,
-    // A day whose sale cash book or refunds could not be read is not complete
+    // A day whose cash book or refunds could not be read is not complete
     // either: the same state, so it cannot be closed.
-    fromCache: servedFromCache || saleLedger == null || refunds == null,
+    fromCache: servedFromCache || saleLedger == null || purchaseLedger == null || refunds == null,
     unsyncedEntries: unsynced,
     stamp: stamp,
     date: date,
@@ -670,7 +786,7 @@ DayBookLedger computeDayBookLedger({
     hasOpening: hasOpening,
     savedPhysicalCash: rec?.physicalCash,
     savedVariance: rec?.variance,
-    prevClosing: prevClosing, prevCounted: prevCounted,
+    carried: carried,
     entries: entries,
   );
 }

@@ -118,7 +118,7 @@ void main() {
 
   final ledger = computeDayBookLedger(
     date: day, openingBal: 1000, isLocked: false, rec: null, hasOpening: true,
-    prevClosing: null, sales: const [], expenses: const [], collections: const [],
+    purchaseLedger: const [], sales: const [], expenses: const [], collections: const [],
     purchases: const [], saleLedger: const [], refunds: const [], stamp: 'S1',
   );
 
@@ -318,7 +318,7 @@ void main() {
             id: 'D', tenantId: 'T1', date: day, openingBalance: opening,
             closingBalance: 0, totalSales: 0, totalExpenses: 0,
             physicalCash: counted, isClosed: false),
-        prevClosing: null, sales: const [], expenses: const [], collections: const [],
+        purchaseLedger: const [], sales: const [], expenses: const [], collections: const [],
         purchases: const [], saleLedger: const [], refunds: const [], stamp: 'S1',
       );
 

@@ -100,16 +100,10 @@ void main() {
     return repo.buildLedger(tenantId: 'T1', date: date, dayBookList: list);
   }
 
-  test('a day older than the list has its opening, its lock and the closing before it', () async {
+  test('a day older than the list has its opening and its lock', () async {
     final l = await ledger('2026-01-11');
     expect(l.openingBal, 10);
     expect(l.isLocked, isTrue);
-    expect(l.prevClosing, 10);
-  });
-
-  test('the oldest day in the list has the closing before it', () async {
-    final l = await ledger(book[40]['date'] as String);
-    expect(l.prevClosing, 40);
   });
 
   test('a day whose row cannot be read is not offered for opening or closing', () async {

@@ -27,6 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'shop_sync_settings_test.dart' show ctxFor;
+import 'support/asked_for.dart';
 import 'support/fake_sync_transport.dart';
 
 final _day = todayIst();
@@ -75,7 +76,7 @@ class _Server extends FakeSyncTransport {
     if (method == 'CREDIT') {
       add('client_payments', {'id': 'CP-$id', 'amount': paid, 'payment_method': 'CASH', 'client_id': client});
     } else {
-      add('account_transactions', {'id': 'ATX-$id', 'ref_id': id, 'amount': paid, 'mode': method, 'direction': 'IN'});
+      add('account_transactions', {'id': 'ATX-$id', 'ref_id': id, 'amount': paid, 'mode': method, 'direction': 'IN', 'ref_type': 'SALE'});
     }
   }
 
@@ -86,7 +87,14 @@ class _Server extends FakeSyncTransport {
       add('client_payments', {'id': p['p_id'], 'amount': p['p_amount'], 'payment_method': p['p_method'], 'client_id': p['p_client_id']});
     }
     if (name == 'process_purchase') {
-      add('purchases', {'id': p['p_id'], 'total_amount': p['p_total_amount'], 'payment_type': p['p_payment_type']});
+      final total = p['p_total_amount'] as num, credit = p['p_payment_type'] == 'CREDIT';
+      add('purchases', {'id': p['p_id'], 'total_amount': total, 'payment_type': p['p_payment_type']});
+      final paid = (p['p_paid_amount'] as num?) ?? (credit ? 0 : total); // post_purchase_to_ledger
+      if (paid > 0) {
+        add('account_transactions', {
+          'id': 'ATX-${p['p_id']}', 'ref_id': p['p_id'], 'amount': paid, 'mode': credit ? 'CASH' : p['p_payment_type'], 'direction': 'OUT', 'ref_type': 'PURCHASE',
+        });
+      }
     }
     if (name != 'process_sale') return null;
     final total = p['p_total_amount'] as num;
@@ -151,15 +159,10 @@ class _Server extends FakeSyncTransport {
       }
       return hint == null ? json({}) : json({'message': 'refused', 'code': 'P0001', 'hint': hint}, 400);
     }
-    final q = r.url.queryParameters;
-    final rows = [
+    return json(askedFor(r, [
       for (final row in tables[table] ?? const <Map<String, dynamic>>[])
-        if (table != 'day_book' ||
-            ((q['location_id'] == null || q['location_id'] == 'eq.${row['location_id'] ?? allStoresLocationId}') &&
-                (q['date'] == null || q['date'] == 'eq.${row['date']}' || q['date']!.startsWith('lt.'))))
-          row
-    ];
-    return json(rows);
+        if (table == 'day_book') {...row, 'location_id': row['location_id'] ?? allStoresLocationId} else row
+    ]));
   }
 }
 
@@ -472,15 +475,14 @@ void main() {
     expect(server.saved, isEmpty);
   });
 
-  for (final (what, counted, closed, amount, words) in [
-    ('counted short', 980, true, '₹980', 'Use the last count'),
-    ('counted and balanced', 1000, true, '₹1,000', "Use yesterday's closing"),
-    ('not counted', null, true, '₹1,000', "Use yesterday's closing"),
-    ('counted, not closed: nothing was posted', 980, false, '₹1,000', "Use yesterday's closing"),
+  for (final (what, counted, amount, words) in [
+    ('counted short', 980, '₹980', 'Use the last count'),
+    ('counted and balanced', 1000, '₹1,000', 'Use the last count'),
+    ('not counted', null, '₹1,000', 'Use the last closing'),
   ]) {
     check('the opening offered after a day $what: $words, $amount', (t) async {
       server.tables['day_book'] = [
-        {'id': 'Y', 'tenant_id': 'T1', 'date': '2020-01-02', 'opening_balance': 0, 'closing_balance': 1000, 'physical_cash': counted, 'is_closed': closed},
+        {'id': 'Y', 'tenant_id': 'T1', 'date': '2020-01-02', 'opening_balance': 0, 'closing_balance': 1000, 'physical_cash': counted, 'is_closed': true},
       ];
       await open(t, []);
       expect(find.text(words), findsOneWidget);
@@ -623,6 +625,7 @@ void main() {
       'a UPI collection': ('settle_client_payment', collection('CP-1', 250)..['p_method'] = 'UPI', none),
       'a cash purchase': ('process_purchase', purchase, paid('₹400')),
       'a purchase on credit': ('process_purchase', {...purchase, 'p_payment_type': 'CREDIT'}, none),
+      'a purchase on credit, 40 of it paid now': ('process_purchase', {...purchase, 'p_payment_type': 'CREDIT', 'p_paid_amount': 40}, paid('₹40')),
       'a supplier payment': ('settle_purchase_payment', supplier, paid('₹150')),
       'a supplier payment by bank': ('settle_purchase_payment', {...supplier, 'p_method': 'BANK'}, none),
       'an expense': ('expenses', expense, paid('₹90')),
@@ -688,10 +691,10 @@ void main() {
   });
 
   for (final cached in [false, true]) {
-    test("yesterday's closing is the all-stores one, ${cached ? 'also from the saved copy' : 'not a store\'s'}", () async {
+    test('the opening offered is of the all-stores drawer; ${cached ? 'none when the server cannot be asked' : 'not a store\'s'}', () async {
       final rows = [
-        {'id': 'ST', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': 'S1', 'opening_balance': 0, 'closing_balance': 40},
-        {'id': 'Y', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': allStoresLocationId, 'opening_balance': 0, 'closing_balance': 700},
+        {'id': 'ST', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': 'S1', 'opening_balance': 0, 'closing_balance': 40, 'is_closed': true},
+        {'id': 'Y', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': allStoresLocationId, 'opening_balance': 0, 'closing_balance': 700, 'is_closed': true},
       ];
       server.tables['day_book'] = rows;
       if (cached) {
@@ -703,7 +706,7 @@ void main() {
       final repo = DaybookRepository(client, db);
       final list = await repo.fetchDayBookList('T1');
       final day = await repo.buildLedger(tenantId: 'T1', date: _day, dayBookList: list);
-      expect(day.prevClosing, 700);
+      expect(day.carried?.opening, cached ? null : 700);
       outbox.dispose();
     });
   }

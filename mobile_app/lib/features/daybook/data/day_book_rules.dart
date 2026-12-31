@@ -81,6 +81,13 @@ bool isLaterCollection(Map<String, dynamic> r) =>
   return (cash: cash, bank: bank, cashReversed: cashRev, bankReversed: bankRev);
 }
 
+/// What a purchase's cash-book row (ref_type PURCHASE) says was paid at the
+/// counter: OUT is paid, an IN gives it back. On a credit purchase it is the
+/// part paid now. Money paid to the supplier later is not in it: that is a
+/// supplier payment, with its own row.
+double purchaseRowPaid(Map<String, dynamic> r) =>
+    (r['direction'] ?? 'OUT').toString().toUpperCase() == 'IN' ? -_num(r['amount']) : _num(r['amount']);
+
 /// A voided bill. void_sale leaves the row (deleted_at empty) with its
 /// statuses VOIDED, so a read that filters only deleted_at still returns it.
 /// voided_at decides too: a late write can put paymentStatus back to PENDING.

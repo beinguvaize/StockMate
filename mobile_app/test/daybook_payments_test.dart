@@ -46,6 +46,13 @@ Future<DayBookLedger> day({
         ? purchases
         : table == 'supplier_payments'
             ? supplierPayments
+            : table == 'account_transactions'
+            // As post_purchase_to_ledger posts them: nothing for one on credit.
+            ? [
+                for (final p in purchases)
+                  if (p['payment_type'] != 'CREDIT')
+                    {'id': 'A-${p['id']}', 'ref_type': 'PURCHASE', 'ref_id': p['id'], 'direction': 'OUT', 'amount': p['total_amount'], 'mode': p['payment_type']},
+              ]
             : table == 'day_book'
                 ? [{'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000}]
                 : <Map<String, dynamic>>[];
