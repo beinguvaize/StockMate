@@ -36,7 +36,8 @@ const SEL_SUPPLIERPAY = 'id, tenant_id, deleted_at, date, amount, payment_method
 // carries one row per payment event with its own date, so it is the only
 // source that answers "what came in today". Restricted to ref_type=SALE:
 // client payments reach the drawer through their own table below, and reading
-// both would count them twice.
+// both would count them twice. Two more reads take the same columns: money paid
+// back (CLIENT_REFUND) and money paid for purchases at the counter (PURCHASE).
 // ref_type is selected because it is FILTERED on: fetchWithCache replays the
 // query's filters against cached rows, so a column it filters by but does not
 // select silently matches nothing offline (selectFilterAgreement.test.js).
@@ -45,7 +46,7 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 // What is shown until the day on screen has been read.
 const UNREAD = {
   key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
-  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {}, seen: null, no: 0,
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], purchaseMoney: [], gap: {}, seen: null, no: 0,
 };
 
 // The server's short text for a day's entries as they are now (20270269), or
@@ -71,6 +72,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   //   saleReceipts: ledger rows for sales, by day received.
   //   clientRefunds: money paid back to customers (cash return and refund),
   //   the cash-book rows the refund trigger posts, ref_type CLIENT_REFUND.
+  //   purchaseMoney: what was paid for purchases at the counter, ref_type PURCHASE.
   //   gap: money rows of the days between the drawer's last count and this
   //   day, so a carried opening adds every one of them.
   const [read, setRead]                       = useState(UNREAD);
@@ -170,13 +172,15 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           read(4, 'supplier_payments', () => supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null)),
           read(5, 'account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE')),
           read(6, 'account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'CLIENT_REFUND')),
+          read(7, 'account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'PURCHASE')),
         ]);
         const k = keep(test);
-        const rowsOf = ([sRes, eRes, pRes, cpRes, spRes, stRes, rfRes]) => ({
+        const rowsOf = ([sRes, eRes, pRes, cpRes, spRes, stRes, rfRes, pmRes]) => ({
           sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
           clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
           saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
           clientRefunds: keepTxn(test)(rfRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'CLIENT_REFUND'),
+          purchaseMoney: keepTxn(test)(pmRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'PURCHASE'),
         });
         const failed = answers.find((r) => r?.error);
         if (!failed) return { ...rowsOf(answers), error: null, late: null };
@@ -217,6 +221,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           sales: day.sales, expenses: day.expenses, purchases: day.purchases,
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
+          purchaseMoney: day.purchaseMoney,
           gap: between, seen, no: mine,
         }));
         // Not awaited: the page does not wait for a label.
@@ -280,14 +285,6 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   const getDayBookForDate = (date, locationId = ALL_STORES) =>
     dayBook.find(d => d.date === date && (d.location_id || ALL_STORES) === (locationId || ALL_STORES));
 
-  const getPrevDayBook = (date, locationId = ALL_STORES) => {
-    const loc = locationId || ALL_STORES;
-    return [...dayBook]
-      .filter(d => (d.location_id || ALL_STORES) === loc)
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .find(d => d.date < date) || null;
-  };
-
   // One id per thing pressed: pressed again unchanged while the first try is
   // unconfirmed, it is the same request, and the server writes it once.
   const lastTry = useRef(null);
@@ -347,6 +344,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     sales: mineNow.sales, expenses: mineNow.expenses, purchases: mineNow.purchases,
     clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
     saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
+    purchaseMoney: mineNow.purchaseMoney,
     dayBook, gap: mineNow.gap,
     voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
@@ -354,6 +352,6 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     unread,
     readSinceSave,
     refetch: fetchDay,
-    saveDayBook, getDayBookForDate, getPrevDayBook,
+    saveDayBook, getDayBookForDate,
   };
 }

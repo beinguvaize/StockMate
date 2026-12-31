@@ -76,7 +76,7 @@ const answer = async (date) => {
   await act(async () => { mine.forEach((h) => h.resolve()); });
   await settle();
 };
-const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPayments', 'saleReceipts', 'clientRefunds'];
+const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPayments', 'saleReceipts', 'clientRefunds', 'purchaseMoney'];
 /** The days whose rows are on screen, over every list and the gap. */
 const onScreen = () => [...new Set(LISTS.flatMap((k) => [...seen.data[k], ...(seen.data.gap[k] || [])]).map((r) => r.id.split('@')[1].replace('between:', '')))];
 

@@ -32,20 +32,19 @@ const KINDS = [
   ['saleReceipts', 2, -1, [...CASH, ...UNSAID], BANK, OTHER],
   ['clientPayments', 3, 1, CASH, BANK, [...OTHER, ...UNSAID]],
   ['expenses', 4, -1, [...CASH, ...UNSAID], [...BANK, ...OTHER], null],
-  ['purchases', 5, -1, [...CASH, ...UNSAID], BANK, OTHER],
+  ['purchaseMoney', 5, -1, [...CASH, ...UNSAID], BANK, OTHER],
   ['supplierPayments', 6, -1, [...CASH, ...UNSAID], [...BANK, ...OTHER], null],
   ['clientRefunds', 7, -1, [...CASH, ...UNSAID], [...BANK, ...OTHER], null],
 ];
 const PER_STORE = ['saleReceipts', 'expenses'];
-const LISTS = ['sales', 'expenses', 'clientPayments', 'purchases', 'supplierPayments', 'saleReceipts', 'clientRefunds'];
+const LISTS = ['sales', 'expenses', 'clientPayments', 'purchaseMoney', 'supplierPayments', 'saleReceipts', 'clientRefunds'];
 const lists = () => Object.fromEntries(LISTS.map((k) => [k, []]));
 
 function writeRow(r, n, kind, day, amount, how, store) {
   const [, at] = KINDS[kind];
   const row = { id: `secret-${n}`, date: date(day), location_id: store, created_at: `${date(day)}T${10 + (n % 10)}:00:00+05:30`, note: 'secret' };
-  if (at === 5) return { ...row, total_amount: amount, payment_type: how };
   if (at === 3 || at === 4 || at === 6) return { ...row, amount, payment_method: how };
-  if (at === 7) return { ...row, amount, mode: how, direction: pick(r, ['OUT', undefined]) };
+  if (at === 5 || at === 7) return { ...row, amount, mode: how, direction: pick(r, ['OUT', undefined]) };
   return { ...row, amount, mode: how, direction: at ? 'OUT' : pick(r, ['IN', undefined]), note: at === 2 ? 'Collection reversed' : pick(r, ['Sale secret', 'Collection secret', null]) };
 }
 

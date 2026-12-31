@@ -55,7 +55,7 @@ describe('a Day Book day is exact to the paisa', () => {
     const carried = day({ dayBook: [closed], gap: { expenses: [cash('g1', 0.1, '2026-11-21'), cash('g2', 0.2, '2026-11-21')] } });
     expect([carried.openingBal, carried.carried.opening, carried.closingBal]).toEqual([0, 0, 0]);
     const saved = { id: 'DB', date: D, is_closed: true, opening_balance: HAIR, closing_balance: HAIR, total_sales: 0.1 + 0.2, total_expenses: 0.3 };
-    expect(day({ record: saved, prevRecord: saved })).toMatchObject({ openingBal: 0, closingBal: 0, prevClosing: null });
+    expect(day({ record: saved })).toMatchObject({ openingBal: 0, closingBal: 0 });
     expect(historyRows([saved])[0]).toMatchObject({ opening: 0, closing: 0, sales: 0.3, net: 0 });
     expect(historySummary([saved])).toMatchObject({ totalSales: 0.3, net: 0 });
   });

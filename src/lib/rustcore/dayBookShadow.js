@@ -15,7 +15,7 @@
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
 import { ALL_STORES } from '../dayBookView';
-import { isBankMethod, isCollectionReversal, isVoidedBill, settledLater } from '../dayBook';
+import { isBankMethod, isCollectionReversal, isVoidedBill, purchaseRowPaid, settledLater } from '../dayBook';
 
 const MOST = 20000; // rows the core takes
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
@@ -49,7 +49,7 @@ export function toCoreDay({ selectedDate, storeFilter = ALL_STORES, record, dayB
       ...all('saleReceipts').filter(here).map(row(saleMoney, 'mode')),
       ...all('clientPayments').map(row(() => 3, 'payment_method')),
       ...all('expenses').filter(here).map(row(() => 4, 'payment_method')),
-      ...all('purchases').map(row(() => 5, 'payment_type', 'total_amount')),
+      ...all('purchaseMoney').map((r) => ({ ...r, amount: purchaseRowPaid(r) })).map(row(() => 5, 'mode')),
       ...all('supplierPayments').map(row(() => 6, 'payment_method')),
       ...all('clientRefunds').filter((r) => isOut(r, 'OUT')).map(row(() => 7, 'mode')),
     ],

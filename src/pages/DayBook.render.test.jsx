@@ -29,7 +29,6 @@ const data = (over = {}) => {
     saleReceipts: [{ id: 't1', date: today, direction: 'IN', amount: 1240, mode: 'CASH', ref_type: 'SALE' }],
     dayBook, loading: false, refetch() {}, saveDayBook: async () => ({ error: null }),
     getDayBookForDate: (d) => dayBook.find((r) => r.date === d),
-    getPrevDayBook: () => null,
     ...over,
   };
 };

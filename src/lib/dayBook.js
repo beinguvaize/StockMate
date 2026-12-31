@@ -138,7 +138,7 @@ export function carriedOpening(selectedDate, dayBookRows = [], netByDay = {}) {
     .sort()
     .forEach(d => { bal = addUp(bal, netByDay[d]); });
 
-  return { opening: bal, from, counted: anchor.physical_cash != null };
+  return { opening: bal, from, counted: anchor.physical_cash != null, moved: bal !== start };
 }
 
 /**
@@ -195,6 +195,14 @@ export function saleReceiptsByMode(rows = []) {
   }
   return { cash, bank, total: addUp(cash, bank), cashReversed, bankReversed };
 }
+
+/**
+ * What a purchase's cash-book row (ref_type PURCHASE) says was paid at the
+ * counter: OUT is paid, an IN gives it back. On a credit purchase it is the
+ * part paid now. Money paid to the supplier later is not in it: that is a
+ * supplier payment, with its own row.
+ */
+export const purchaseRowPaid = (r = {}) => (String(r.direction || 'OUT').toUpperCase() === 'IN' ? -num(r.amount) : num(r.amount));
 
 /**
  * A reversing row written by reverse_sale_collection (20270230): an OUT on a

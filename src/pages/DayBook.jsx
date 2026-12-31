@@ -24,7 +24,7 @@ import BillsNotSentDialog from '../components/daybook/BillsNotSentDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
 import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
-  ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
+  ALL_STORES, buildDayLedger, carriedLabel, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
@@ -48,8 +48,8 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
-    loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, getPrevDayBook, refetch,
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
+    loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
@@ -69,17 +69,16 @@ const DayBook = () => {
   const [failure,        setFailure]       = useState(null); // { error, noun }
 
   const record = getDayBookForDate(selectedDate, storeFilter);
-  const prevRecord = getPrevDayBook(selectedDate, storeFilter);
   const ledger = useMemo(() => buildDayLedger({
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
-    selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
-  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook,
+    selectedDate, storeFilter, record, gap, voidedBillIds,
+  }), [sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
 
   // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
   const dayRead = !dbLoading && !unread;
   React.useEffect(() => {
     if (dayRead) shadowDayBook(currentTenantId, {
-      sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      sales, expenses, clientPayments, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook,
       selectedDate, storeFilter, record, gap,
     }, ledger);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,11 +151,11 @@ const DayBook = () => {
     setOpeningInput('');
   };
 
-  const handleUseYesterdayClosing = async () => {
-    if (!canEdit || !ledger.prevClosing) return;
+  const handleUseCarried = async () => {
+    if (!canEdit || !ledger.carried) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.prevClosing });
+    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.carried.opening });
     if (error) fail('opening balance', error);
     setIsSaving(false);
   };
@@ -476,13 +475,13 @@ const DayBook = () => {
                   {ledger.carried && !ledger.hasOpening && (
                     <Banner tone="amber" className="mb-0.5">
                       <Eyebrow className="text-amber-text">Carried forward</Eyebrow><br />
-                      {money(ledger.openingBal, cy)} — from the {ledger.carried.counted ? 'count' : 'closing'} on {dayLabel(ledger.carried.from)}, plus every day since.<br />
+                      {money(ledger.openingBal, cy)} — from the {ledger.carried.counted ? 'count' : 'closing'} on {dayLabel(ledger.carried.from)}{ledger.carried.moved ? ', plus every day since' : ''}.<br />
                       <small className="opacity-85">Nobody opened this day. Enter the counted amount to make it a real opening.</small>
                     </Banner>
                   )}
-                  {ledger.prevClosing !== null && !ledger.hasOpening && (
-                    <Button variant="outline" size="sm" className="w-full" onClick={handleUseYesterdayClosing} disabled={isSaving}>
-                      <ChevronRight /> Use prev. closing ({money(ledger.prevClosing, cy)})
+                  {ledger.carried && !ledger.hasOpening && (
+                    <Button variant="outline" size="sm" className="w-full" onClick={handleUseCarried} disabled={isSaving}>
+                      <ChevronRight /> {carriedLabel(ledger.carried)} ({money(ledger.carried.opening, cy)})
                     </Button>
                   )}
                   <AmountField cy={cy} placeholder="Enter opening amount" aria-label="Opening amount"
