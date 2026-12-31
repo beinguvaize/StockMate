@@ -11,6 +11,7 @@ import {
   Zap, Database, Globe, RefreshCcw, Mail, Settings, X, LogIn, ShieldAlert, Hash, LayoutDashboard, LogOut
 } from 'lucide-react';
 import ErrorDiagnosticsPanel from '../../components/admin/ErrorDiagnosticsPanel';
+import RustCheckPanel from '../../components/admin/RustCheckPanel';
 import BugReportsAdmin from '../../components/admin/BugReportsAdmin';
 import { withStatus } from '../../lib/serverReach';
 
@@ -486,6 +487,7 @@ const SuperAdminPortal = () => {
         ) : (
           <div className="lg:col-span-3">
             <ErrorDiagnosticsPanel />
+            <RustCheckPanel />
           </div>
         )}
       </div>
