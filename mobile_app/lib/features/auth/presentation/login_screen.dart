@@ -373,7 +373,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           Padding(
                             padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
                             child: Text(
-                                'Signed up with Google or WhatsApp? Set a password at '
+                                'Use Google or WhatsApp to sign in? Set a password at '
                                 'app.bookledger.in with "Forgot password?".',
                                 textAlign: TextAlign.center,
                                 style: Bl.inter(12.5, c: const Color(0xFF9AA0A6), h: 1.45)),

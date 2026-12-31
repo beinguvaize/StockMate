@@ -14,7 +14,10 @@ import 'package:mobile_app/features/auth/presentation/login_screen.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart' show unsyncedSaleCountProvider;
 import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/core/errors/error_report.dart';
+import 'package:mobile_app/core/widgets/banner_carousel.dart';
 import 'package:mobile_app/core/location/location_service.dart';
 import 'package:mobile_app/core/update/distribution.dart';
 import 'package:mobile_app/core/widgets/trial_banner.dart';
@@ -131,7 +134,7 @@ void main() {
       expect(find.text('Google'), findsNothing);
       expect(find.text('WhatsApp'), findsNothing);
       expect(find.text('Sign in'), findsWidgets);
-      expect(_screen(tester), contains('Signed up with Google or WhatsApp? Set a password at app.bookledger.in'));
+      expect(_screen(tester), contains('Use Google or WhatsApp to sign in? Set a password at app.bookledger.in'));
     });
 
     testWidgets('sign-in: the APK keeps both', (tester) async {
@@ -230,6 +233,78 @@ void main() {
       expect(r.reason, endsWith('Upgrade the plan to make more bills this month.'));
       expect(r.whatToDo, contains('Upgrade the plan in Settings'));
     });
+  });
+
+  group('database banners', () {
+    Future<void> banners(WidgetTester tester) async {
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          bannersProvider.overrideWith((ref) async => [
+                {'title': 'Upgrade to Pro', 'subtitle': 'Rs 499'}
+              ]),
+        ],
+        child: const MaterialApp(home: Scaffold(body: BannerCarousel())),
+      ));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    testWidgets('Play shows none', (tester) async {
+      debugDistribution = Distribution.play;
+      await banners(tester);
+      expect(find.text('Upgrade to Pro'), findsNothing);
+    });
+
+    testWidgets('the APK shows them', (tester) async {
+      debugDistribution = Distribution.github;
+      await banners(tester);
+      expect(find.text('Upgrade to Pro'), findsOneWidget);
+    });
+  });
+
+  group('details for support', () {
+    const bill = 'PostgrestException(message: PLAN_BILL_LIMIT: This shop has made 50 of its 50 bills '
+        'for Dec 2026 on the Free plan. Upgrade the plan to make more bills this month., code: P0001, '
+        'details: Forbidden)';
+    ErrorReport report() => ErrorReport(
+          result: classifyQueued(QueuedState.refused, bill),
+          reference: 'K7QM4XRT',
+          at: DateTime.utc(2026, 11, 27),
+          screen: 'Sales on this phone',
+          action: 'Send queued sale',
+          appVersion: '1.0 (1)',
+          platform: 'android',
+          tenantId: 't',
+          userId: null,
+          raw: bill,
+        );
+
+    testWidgets('Play: no upgrade sentence shown or copied; code and reference stay', (tester) async {
+      debugDistribution = Distribution.play;
+      final r = report();
+      await _show(tester, Scaffold(body: ErrorDetailsSheet(report: r)));
+      final raw = tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+      for (final text in [raw, r.copyText(), _screen(tester)]) {
+        expect(text, isNot(matches(_pay)));
+      }
+      expect(raw, contains('PLAN_BILL_LIMIT'));
+      expect(raw, contains('code: P0001'));
+      expect(r.copyText(), contains('K7QM4XRT'));
+      expect(r.copyText(), contains(r.result.chip));
+    });
+
+    test('APK: as the server wrote it', () {
+      debugDistribution = Distribution.github;
+      expect(report().copyText(), contains('Upgrade the plan to make more bills this month.'));
+    });
+  });
+
+  test('the Play manifest takes the location service out', () {
+    final xml = File('android/app/src/play/AndroidManifest.xml').readAsStringSync();
+    expect(
+        RegExp(r'<service\s+android:name="com\.baseflow\.geolocator\.GeolocatorLocationService"\s+tools:node="remove"')
+            .hasMatch(xml),
+        isTrue);
   });
 
   group('location', () {

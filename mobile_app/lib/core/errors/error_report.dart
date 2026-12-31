@@ -8,6 +8,7 @@
 import 'dart:math';
 
 import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 
 /// No 0/O/1/I, so a reference read aloud over the phone cannot be misheard.
 const kReferenceAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -95,7 +96,7 @@ class ErrorReport {
     required this.userId,
     required String raw,
   })  : at = at.toUtc(),
-        raw = scrubRaw(raw);
+        raw = scrubRaw(withoutUpgradeAsk(raw));
 
   String get actionLabel => '$screen / $action';
 

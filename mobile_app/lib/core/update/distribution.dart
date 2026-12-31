@@ -40,3 +40,9 @@ Distribution? debugDistribution;
 /// True in the Google Play build. It may not lead anyone to pay outside Play,
 /// and it records no location.
 bool get isPlayBuild => (debugDistribution ?? kDistribution) == Distribution.play;
+
+/// A server's plan refusal ends by asking for an upgrade: that sentence is
+/// left out in the Play build. The rest, codes included, stays.
+String withoutUpgradeAsk(String s) => isPlayBuild && s.contains('PLAN_')
+    ? s.replaceAll(RegExp(r'\s*\bUpgrade\b[^.]*\.'), '')
+    : s;

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../theme/typography.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/dimens.dart';
@@ -51,6 +52,8 @@ class _BannerCarouselState extends ConsumerState<BannerCarousel> {
 
   @override
   Widget build(BuildContext context) {
+    // Their words come from the database and may sell a plan: not in Play.
+    if (isPlayBuild) return const SizedBox.shrink();
     final bannersAsync = ref.watch(bannersProvider);
     return bannersAsync.when(
       loading: () => const SizedBox.shrink(),
