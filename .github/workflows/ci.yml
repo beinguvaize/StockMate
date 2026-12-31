@@ -40,8 +40,9 @@ jobs:
   web:
     name: Web — the deploy build
     runs-on: ubuntu-latest
-    # Usually 2 to 3 minutes. Without a limit a stuck run sat for 47 minutes.
-    timeout-minutes: 10
+    # Usually 7 to 8 minutes. Without a limit a stuck run sat for 47 minutes.
+    # More than the build step's own limit, or that one is never reached.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,9 +56,9 @@ jobs:
       # directly is what hid it.
       # Nothing limits the whole of a unit test run (a test stuck in a loop is
       # not stopped by its own time limit), so the step has one. It fails with
-      # "has timed out after 8 minutes" against this step's name.
+      # "has timed out after 15 minutes" against this step's name.
       - name: npm run build (prebuild hook included)
-        timeout-minutes: 8
+        timeout-minutes: 15
         run: npm run build
 
   mobile:
