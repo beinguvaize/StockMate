@@ -55,11 +55,14 @@ it raises an exception naming the specific assertion that broke.
 | `tighten_caller_check_on_sale_functions_test.sql` | Sale, purchase and order functions check the caller's shop (20270209): a login or shop outside the caller's own is refused and nothing is written; own sales, a same-shop login named (till, queued replay), a platform admin and own edits are kept. Undo: `tighten_caller_check_on_sale_functions_undo.sql`. |
 | `revoke_client_execute_on_audit_functions_test.sql` | Who may execute five SECURITY DEFINER functions (20270211): audit_outstanding_drift and sync_client_outstanding_balance are service-role only (a staff login and anon get permission denied, the nightly audit's service role still runs); anon loses create_order, settle_purchase_payment and resolve_price while the shop's own signed-in owner keeps them; catalog check of the grants. Undo: `revoke_client_execute_on_audit_functions_undo.sql`. |
 | `record_production_functions_test.sh` | 20270199-20270203 record production's functions: re-applied as a no-op, a drifted body refused, an absent one created; 20270203 drops DEV's stray trigger-form `recompute_client_outstanding()` only when unused and refuses when a trigger fires it. DEV only (linked folder). Undo of 20270203's DEV drop: `record_recompute_client_outstanding_undo.sql` |
+| `shop_warehouse_local.sh` | Every shop has a warehouse (20270309): before, a new shop's first item is refused and a purchase adds no stock; after, item, purchase and sale use one place; shops of today get one, deleted ones not; stands aside in a restore; a failure never stops a sign-up and is recorded; a first sale at the same moment. On the copy of `scripts/rules-db/replay.sh`, never Supabase. Undo: `shop_warehouse_undo.sql`; before and after the apply: `shop_warehouse_check.sql` (read-only) |
 
 ## Conventions
 
 - Tests must be idempotent and side-effect-free (use `ROLLBACK`).
 - Tests must NOT depend on fixture data the app creates — use
   `SET LOCAL request.jwt.claims` with a known-existing user id.
+- A new row in `tenants` brings its own Main Warehouse (20270309). A test that makes its
+  own first place sets `app.restoring` to `on` around that insert.
 - On assertion failure, `RAISE EXCEPTION` with the expected vs. actual
   values so a failed run is self-documenting.
