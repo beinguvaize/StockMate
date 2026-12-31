@@ -80,6 +80,12 @@ void main() {
       expect(gradle, contains('src/play/AndroidManifest.xml'));
     });
 
+    test('R8 shrinks the Play bundle only', () {
+      final gradle = File('android/app/build.gradle.kts').readAsStringSync();
+      expect(gradle, contains('isMinifyEnabled = isPlayBuild'));
+      expect(File('android/app/proguard-rules.pro').readAsStringSync(), contains('LineNumberTable'));
+    });
+
     test('the GitHub APK keeps its install permission in the main manifest', () {
       final xml = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
       expect(xml, contains('android.permission.REQUEST_INSTALL_PACKAGES'));
