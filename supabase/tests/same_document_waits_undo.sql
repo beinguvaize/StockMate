@@ -3,7 +3,8 @@
 -- whole file in one transaction. Every body goes back byte for byte (md5). Refuses anything else.
 -- The second part is supabase/tests/stock_rows_in_one_order_2_undo.sql, word for word.
 --
--- THE ONE ORDER to undo the set: this file (20270274 and 20270272), then
+-- THE ONE ORDER to undo the set: whatever went in later (20270282, 20270279, 20270277 among them;
+-- refused while one of these is in), this file (20270274 and 20270272), then
 -- stock_rows_in_one_order_undo.sql (20270265), then first_stock_at_once_undo.sql (20270262).
 
 SET LOCAL lock_timeout = '10s';
@@ -16,6 +17,10 @@ DECLARE
   v_src  text;
   v_meta text;
 BEGIN
+  -- 20270279 stands on the locks taken here
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND position('one_invoice_per_bill (20270279)' IN prosrc) > 0) THEN
+    RAISE EXCEPTION '20270279 is still in: undo it first; nothing changed';
+  END IF;
   IF position('stock_rows_in_one_order (20270272)' IN (SELECT prosrc FROM pg_proc WHERE oid = to_regproc('public.process_purchase'))) = 0 THEN
     RAISE NOTICE '20270274 and 20270272 are undone already';
     RETURN;

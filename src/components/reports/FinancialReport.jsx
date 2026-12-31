@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts';
@@ -13,6 +13,7 @@ import { useLinkedRange } from '../../lib/linkedRange';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { inPageOrder } from '../../lib/pageOrder';
 import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
+import { useReadTogether } from './reportRefresh';
 
 
 // Date-range presets. Indian financial year runs Apr 1 → Mar 31.
@@ -70,56 +71,59 @@ const FinancialReport = () => {
     setPreset(id); setRange({ from: p.from, to: p.to });
   };
 
-  useEffect(() => {
-    let cancelled = false;
+  // The statement: this period, the one it is compared with and the expenses.
+  const readStatement = async () => {
     const expenseQuery = (options) => supabase.from('expenses').select('amount, category, date', options)
       .eq('tenant_id', currentTenantId).is('deleted_at', null)
       .gte('date', range.from).lte('date', range.to);
-    const readExpenses = () => fetchAllPages(() => inPageOrder(expenseQuery(), 'expenses'), { label: 'expenses', ceiling: REPORT_CEILING });
-    const run = async () => {
-      if (!currentTenantId) return;
-      setLoading(true);
-      setFailure(null);
-      const pr = compareRange(range.from, range.to, basis);
-      const [curRes, priorRes, expRes] = await Promise.all([
-        supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: range.from, p_to: range.to }),
-        supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: pr.from, p_to: pr.to }),
-        readExpenses(),
-      ]);
-      if (cancelled) return;
-      // Part of the expenses is not an answer: say so, show no total.
-      if (!expRes.complete && expRes.data.length) {
-        setShort(shortMessage('expenses', expRes.data.length, await countRows((o) => expenseQuery(o))));
-        expRes.data = [];
-      } else setShort(null);
-      const readErr = curRes.error || priorRes.error || expRes.error;
-      if (readErr) console.error('[pl] read failed', readErr);
-      setFailure(readErr ? (readErr.message || 'Could not load the profit and loss') : null);
-      setPl(Array.isArray(curRes.data) ? curRes.data[0] : curRes.data);
-      setPrior(Array.isArray(priorRes.data) ? priorRes.data[0] : priorRes.data);
-      const map = {};
-      (expRes.data || []).forEach(e => {
-        const c = e.category || 'Other';
-        map[c] = (map[c] || 0) + Number(e.amount || 0);
-      });
-      setExpCats(Object.entries(map).map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount));
-      setLoading(false);
+    const pr = compareRange(range.from, range.to, basis);
+    const [curRes, priorRes, expRes] = await Promise.all([
+      supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: range.from, p_to: range.to }),
+      supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: pr.from, p_to: pr.to }),
+      fetchAllPages(() => inPageOrder(expenseQuery(), 'expenses'), { label: 'expenses', ceiling: REPORT_CEILING }),
+    ]);
+    // Part of the expenses is not an answer: say so, show no total.
+    const problem = !expRes.complete && expRes.data.length
+      ? shortMessage('expenses', expRes.data.length, await countRows((o) => expenseQuery(o))) : null;
+    const map = {};
+    (problem ? [] : expRes.data || []).forEach(e => {
+      const c = e.category || 'Other';
+      map[c] = (map[c] || 0) + Number(e.amount || 0);
+    });
+    return {
+      problem,
+      error: curRes.error || priorRes.error || expRes.error,
+      pl: Array.isArray(curRes.data) ? curRes.data[0] : curRes.data,
+      prior: Array.isArray(priorRes.data) ? priorRes.data[0] : priorRes.data,
+      expCats: Object.entries(map).map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount),
+    };
+  };
+  const showStatement = (s) => {
+    setShort(s.problem);
+    if (s.error) console.error('[pl] read failed', s.error);
+    setFailure(s.error ? (s.error.message || 'Could not load the profit and loss') : null);
+    setPl(s.pl);
+    setPrior(s.prior);
+    setExpCats(s.expCats);
+    setLoading(false);
+  };
 
-      // Trailing 6 months of margin trend, ending at the selected range's month.
-      const anchor = new Date(range.to);
-      const months = Array.from({ length: 6 }).map((_, i) => {
-        const d = new Date(anchor.getFullYear(), anchor.getMonth() - (5 - i), 1);
-        return {
-          label: d.toLocaleString('default', { month: 'short' }),
-          from: iso(new Date(d.getFullYear(), d.getMonth(), 1)),
-          to: iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)),
-        };
-      });
-      const results = await Promise.all(months.map(mo =>
-        supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: mo.from, p_to: mo.to })));
-      if (cancelled) return;
-      setTrendFailed(results.some((r) => r.error));
-      setMonthly(months.map((mo, i) => {
+  // Trailing 6 months of margin trend, ending at the selected range's month.
+  const readTrend = async () => {
+    const anchor = new Date(range.to);
+    const months = Array.from({ length: 6 }).map((_, i) => {
+      const d = new Date(anchor.getFullYear(), anchor.getMonth() - (5 - i), 1);
+      return {
+        label: d.toLocaleString('default', { month: 'short' }),
+        from: iso(new Date(d.getFullYear(), d.getMonth(), 1)),
+        to: iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)),
+      };
+    });
+    const results = await Promise.all(months.map(mo =>
+      supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: mo.from, p_to: mo.to })));
+    return {
+      error: results.find((r) => r.error)?.error || null,
+      monthly: months.map((mo, i) => {
         const row = Array.isArray(results[i].data) ? results[i].data[0] : results[i].data;
         const r = Number(row?.revenue_net || 0);
         return {
@@ -127,10 +131,40 @@ const FinancialReport = () => {
           gross: r > 0 ? +(Number(row?.gross_profit || 0) / r * 100).toFixed(1) : 0,
           net: r > 0 ? +(Number(row?.net_profit || 0) / r * 100).toFixed(1) : 0,
         };
-      }));
+      }),
+    };
+  };
+  const showTrend = (t) => { setTrendFailed(!!t.error); setMonthly(t.monthly); };
+
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const [statement, trend] = await Promise.all([readStatement(), readTrend()]);
+    if (statement.problem) throw new Error(statement.problem);
+    if (statement.error || trend.error) throw statement.error || trend.error;
+    return () => { turn.current += 1; showStatement(statement); showTrend(trend); };
+  }, !!failure || !!short);
+
+  useEffect(() => {
+    let cancelled = false;
+    const mine = ++turn.current;
+    const old = () => cancelled || mine !== turn.current;
+    const run = async () => {
+      if (!currentTenantId) return;
+      setLoading(true);
+      setFailure(null);
+      alone();
+      const statement = await readStatement();
+      if (old()) return;
+      showStatement(statement);
+      const trend = await readTrend();
+      if (old()) return;
+      showTrend(trend);
     };
     run();
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTenantId, range.from, range.to, basis, attempt]);
 
   const m = {

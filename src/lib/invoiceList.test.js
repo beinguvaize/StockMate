@@ -86,6 +86,29 @@ describe('filter, search and order', () => {
   });
 });
 
+describe('same day, by number', () => {
+  it('one that waits to be sent has no number: at the top of its day, the last made first; the others keep their order', () => {
+    const numbered = [['INV/2', '2026-11-24'], ['INV/10', '2026-11-24'], ['INV/9', '2026-11-23'], ['INV/11', '2026-11-25'], ['', '2026-11-24'], ['INV/1', '2026-11-24']]
+      .map(([invoice_number, invoice_date], i) => ({ id: `I${i}`, sale_id: `S${i}`, invoice_number, invoice_date, created_at: `2026-11-2${i}T10:00:00Z` }));
+    const waiting = [['A', '08'], ['B', '12'], ['C', '10']].map(([s, h]) => ({ id: `INV-${s}`, sale_id: s, invoice_number: null, invoice_date: '2026-11-24', created_at: `2026-11-24T${h}:00:00Z` }));
+    const ids = (list) => filterInvoices(list).map((r) => r.id); const alone = ids(numbered);
+    for (const list of [[...waiting, ...numbered], [...numbered, ...waiting], [waiting[1], numbered[4], numbered[1], waiting[0], numbered[3], numbered[0], numbered[2], waiting[2], numbered[5]]]) {
+      expect(ids(list)).toEqual(['I3', 'INV-B', 'INV-C', 'INV-A', 'I1', 'I0', 'I5', 'I4', 'I2']);
+      expect(ids(list).filter((id) => /^I\d/.test(id))).toEqual(alone);
+    }
+  });
+  const order = (...n) => filterInvoices(n.map((invoice_number, i) => ({ id: `I${i}`, invoice_number, invoice_date: '2026-11-24' }))).map((r) => r.invoice_number);
+  it('10000 stands above 9999, with and without zeros in front', () => {
+    expect(order('INV/26-27/9999', 'INV/26-27/10001', 'INV/26-27/0002', 'INV/26-27/10000'))
+      .toEqual(['INV/26-27/10001', 'INV/26-27/10000', 'INV/26-27/9999', 'INV/26-27/0002']);
+  });
+  it('the date still comes first, and a row without a number comes last', () => {
+    expect(filterInvoices([
+      { id: 'a', invoice_number: 'INV-10000', invoice_date: '2026-11-23' }, { id: 'b', invoice_number: null, invoice_date: '2026-11-24' },
+      { id: 'c', invoice_number: 'INV-2', invoice_date: '2026-11-24' }]).map((r) => r.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
 describe('paging', () => {
   const rows = Array.from({ length: 120 }, (_, i) => ({ id: i }));
   it('pages of fifty with the words under the table', () => {

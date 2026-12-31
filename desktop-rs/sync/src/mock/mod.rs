@@ -166,8 +166,15 @@ pub struct Sale {
     pub voided: bool,
     pub sold: HashMap<String, i64>,
     pub returned: HashMap<String, i64>,
+    /// The same by the bill's lines (`reference::split`), for a server with 20270253.
+    returned_at: HashMap<usize, i64>,
     pub body: Value,
     pub flags: Vec<String>,
+    tenant: String,
+    total: i64,
+    /// The shop's GST way when the bill came: a server with 20270295 keeps it with the bill.
+    way: String,
+    voided_at: String,
 }
 
 pub type Before = Box<dyn FnMut(&mut State, &str) + Send>;
@@ -183,7 +190,7 @@ pub struct State {
     next_family: u64,
     pub tax_mode: String,
     pub offline_days: i64,
-    devices: HashMap<String, (String, String, String)>, // id -> prefix, label, tenant
+    devices: HashMap<String, (String, Option<String>, String)>, // `place` -> prefix, label, tenant
     pub sales: HashMap<String, Sale>,
     bill_nos: HashMap<String, String>,
     pub returns: HashMap<String, String>,
@@ -196,6 +203,8 @@ pub struct State {
     /// `sync_deletions` gives at most this many (0 = 2000).
     pub most_deletions: usize,
     pub restored_at: Option<String>,
+    /// If set: every call of a function and every new customer, with its answer (user, function, body).
+    pub heard: Option<Vec<(String, String, Value, (u16, Value))>>,
     /// Called before a request of a signed-in user is answered: what others do in between.
     pub before: Option<Before>,
     /// This login reads nothing any more, as one that was switched off.
@@ -204,6 +213,24 @@ pub struct State {
     pub hidden: HashSet<String>,
     /// Every read of this table fails.
     pub broken: Option<&'static str>,
+    /// Every read of this table is answered so many milliseconds late.
+    pub late: Option<(&'static str, u64)>,
+    /// The server has 20270295: `sales.gst_mode` is there, a return goes by the GST way of its bill, and
+    /// the last one settles the roundings.
+    pub bill_gst_way: bool,
+    /// The server does not have 20270253 yet: a return is booked at its own figure, also when the bill has less
+    /// left, and at the price of the product's first line. With the step it is held to what is left of the bill, and
+    /// of the money paid on a walk-in bill, and it goes by the bill's own lines (`line_no`).
+    pub no_limit_on_returns: bool,
+    /// The server has 20270291, and what customers owe before a return. Money paid to a named customer is at most
+    /// the credit they hold after the return: for more the whole return is refused, also with 20270253.
+    pub pays_back: Option<HashMap<String, i64>>,
+    /// The answer to a read of `sales.gst_mode` alone, whatever is there. Status 0: none, the
+    /// connection ends; 1: none, and it stays open.
+    pub way_answer: Option<(u16, String)>,
+    /// How often that was read.
+    pub way_asked: u64,
+    /// The server has 20270295: the last return of a bill settles the roundings, and `sales` has `gst_mode`.
     /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
     pub row_limit: usize,
     /// Rows the last read would have given without its limit.
@@ -225,11 +252,18 @@ pub struct State {
     pub write_faults: u64,
     pub requests: u64,
     pub password_logins: u64,
+    /// The next sign-ins with a password get this answer, whatever the password is.
+    pub sign_in_answer: Option<(u16, String)>,
     pub refreshes: u64,
     pub revocations: u64,
     pub total_differs: u64,
     /// "bill: till X server Y" for each TOTAL_DIFFERS (for the report).
     pub total_differs_seen: Vec<String>,
+    /// "bill: till X server Y" for each refund that is another one on the server.
+    pub refund_differs: Vec<String>,
+    /// "bill: goods X booked Y" for each REFUND_CUT: more than Rs 1 above what the bill had left, or
+    /// ("PAID") the money that was paid on it.
+    pub refund_cuts: Vec<String>,
     pub refuse_products: HashSet<String>,
     /// Key versions stored by the till-key function (all tills).
     pub key_deposits: u64,
@@ -255,6 +289,29 @@ pub struct State {
     pub key_script: std::collections::VecDeque<KeyFault>,
     /// An answer of the function contained the key (must stay 0).
     pub key_echoed: u64,
+    /// What a return gave back, in paise.
+    pub refunds: HashMap<String, i64>,
+    /// shift -> its shop
+    shift_shop: HashMap<String, String>,
+    /// (PC, bill) of refusals that stand.
+    refused_bills: HashSet<(String, String)>,
+    /// PCs taken out of their shop. Their row in `devices` stays.
+    pub removed: HashSet<String>,
+    /// Access tokens that came from a password, not from a renewal.
+    fresh: HashSet<String>,
+    /// User ids that are no owners.
+    pub not_owners: HashSet<String>,
+    /// The server has seen something of the till that the till does not know of.
+    pub has_entries: bool,
+    pub unregister_calls: u64,
+    /// Answers of the next `till_unregister` calls, in order, instead of doing it.
+    pub unregister_script: std::collections::VecDeque<(u16, Value)>,
+    /// The next answers of `till_unregister` get lost after it was done.
+    pub lose_unregister: u32,
+    /// The next answers of `till_process_sale` get lost after it was done.
+    pub lose_sales: u32,
+    /// (access token, scope) of every sign-out.
+    pub sign_outs: Vec<(String, String)>,
     /// Seconds added to the real clock for `server_time` / `now`.
     pub clock_offset: i64,
 }
@@ -426,6 +483,47 @@ impl State {
 
     /// A bill with `n` lines, as other clients make them. Writing it again throws the old lines
     /// away without a trace, as the server does.
+    /// Every PC is out of its shop from now on, without a question that was answered.
+    pub fn remove_devices(&mut self) {
+        self.removed = self.devices.keys().cloned().collect();
+    }
+
+    /// The next `till_unregister` gets a 503 and is not done.
+    pub fn unregister_busy(&mut self) {
+        self.unregister_script.push_back((503, json!({"message": "upstream"})));
+    }
+
+    /// `till_unregister` (20270268).
+    fn unregister(&mut self, user: &str, token: &str, b: &Value) -> (u16, Value) {
+        self.unregister_calls += 1;
+        if let Some(a) = self.unregister_script.pop_front() {
+            return a;
+        }
+        let dev = b["p_device_id"].as_str().unwrap_or("").to_string();
+        let no = |reason: &str, registered: bool| (200, json!({"ok": false, "reason": reason, "registered": registered, "device_id": dev}));
+        let tenant = self.tenant_of(user);
+        let at = place(&tenant, &dev);
+        let prefix = match self.devices.get(&at) {
+            Some((p, _, _)) => p.clone(),
+            _ => return no("device_unknown", false),
+        };
+        let yes = |duplicate: bool| (200, json!({"ok": true, "removed": true, "duplicate": duplicate, "device_id": dev, "prefix": prefix, "removed_at": "2026-12-24T10:00:00+00:00"}));
+        if self.removed.contains(&at) {
+            return yes(true);
+        }
+        if self.not_owners.contains(user) {
+            return no("not_owner", true);
+        }
+        if !self.fresh.contains(token) {
+            return no("reauth_required", true);
+        }
+        if self.has_entries || !self.sales.is_empty() || !self.shifts.is_empty() {
+            return no("has_entries", true);
+        }
+        self.removed.insert(at);
+        yes(false)
+    }
+
     pub fn put_bill(&mut self, id: &str, n: usize, version: u64) {
         self.table_mut("sale_items").retain(|l| l["sale_id"] != id);
         for k in 0..n {
@@ -452,12 +550,24 @@ impl State {
 
     /// A bill number some other till already used (for BILL_NO_TAKEN).
     pub fn take_bill_no(&mut self, no: &str) {
-        self.bill_nos.insert(no.to_string(), format!("other-{no}"));
+        self.bill_nos.insert(format!("{TENANT}/{no}"), format!("other-{no}"));
+    }
+
+    /// The other till's bill is gone again.
+    pub fn free_bill_no(&mut self, no: &str) {
+        self.bill_nos.remove(&format!("{TENANT}/{no}"));
     }
 
     fn refuse(&mut self, kind: &str, id: &str, code: &str, msg: &str) -> (u16, Value) {
         self.refusals.push((kind.into(), id.into(), code.into()));
         (200, json!({"ok": false, "refused": true, "code": code, "message": format!("{code}: {msg}"), "exception_id": self.refusals.len(), "server_time": self.server_time()}))
+    }
+
+    /// A refusal in Postgres' words, without a code in front.
+    fn refuse_with(&mut self, kind: &str, id: &str, code: &str, words: &str) -> (u16, Value) {
+        let (status, mut answer) = self.refuse(kind, id, code, "");
+        answer["message"] = words.into();
+        (status, answer)
     }
 
     fn ever_refused(&self, id: &str) -> bool {
@@ -467,6 +577,25 @@ impl State {
     fn applied(&mut self, kind: &str, id: &str) {
         self.log.push((kind.into(), id.into()));
     }
+}
+
+/// One PC in one shop: the same PC can be in two.
+fn place(tenant: &str, device: &str) -> String {
+    format!("{tenant}/{}", device.to_ascii_lowercase())
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// `^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`
+fn is_id(s: &str) -> bool {
+    (8..=64).contains(&s.len()) && !s.starts_with(['-', '_']) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}`, and a time
+fn moment(v: &Value) -> Option<i64> {
+    v.as_str().filter(|s| s.len() >= 16).and_then(crate::wire::parse_ts)
 }
 
 fn raise(code: &str, msg: &str) -> (u16, Value) {
@@ -486,173 +615,390 @@ fn qmilli(v: &Value) -> i64 {
 }
 
 impl State {
-    fn sale(&mut self, user: &str, b: &Value) -> (u16, Value) {
-        let Some(b) = b.get("p_bill").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "p_bill must be an object") };
-        let sid = b["sale_id"].as_str().unwrap_or("");
-        if sid.len() < 8 || sid.len() > 64 {
-            return raise("TILL_BILL_INVALID", "sale_id must be 8 to 64 letters");
+    /// A function of the server that the till calls, or a new row in `clients`.
+    pub fn answer(&mut self, user: &str, func: &str, body: &Value) -> (u16, Value) {
+        match func {
+            "till_process_sale" => self.sale(user, body),
+            "till_void_sale" => self.void(user, body),
+            "till_process_return" => self.ret(user, body),
+            "till_shift_open" => self.shift_open(user, body),
+            "till_shift_close" => self.shift_close(user, body),
+            "till_register" => self.register(user, body),
+            "till_status" => self.status(user, body),
+            "phone_sync_probe" => self.probe(user, body),
+            "sync_deletions" => self.deletions(user, body),
+            "clients" => self.client_insert(user, body),
+            "till_key_deposit" | "till_key_fetch" => {
+                self.key_rpc_direct += 1;
+                (403, json!({"code": "42501", "message": "Access denied"}))
+            }
+            _ => (404, json!({"code": "PGRST202", "message": format!("Could not find the function public.{func}")})),
         }
-        if let Some(s) = self.sales.get(sid) {
-            let differs = s.bill_no != b["bill_no"].as_str().unwrap_or("") || s.body["lines"] != b["lines"];
-            let flags = if differs { vec!["DUPLICATE_DIFFERS".to_string()] } else { vec![] };
-            return (200, json!({"ok": true, "duplicate": true, "payload_differs": differs, "sale_id": sid, "bill_no": s.bill_no, "flags": flags, "server_time": self.server_time()}));
+    }
+
+    /// `till_process_sale`, in its order. Not here: stock and credit limits (their flags), the plan.
+    fn sale(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let Some(b) = b.get("p_bill").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "the bill must be a JSON object") };
+        let sid = b["sale_id"].as_str().unwrap_or("");
+        if !is_id(sid) {
+            return raise("TILL_BILL_INVALID", "sale_id must be 8 to 64 letters, digits, - or _");
         }
         let tenant = self.tenant_of(user);
-        let dev = b["device_id"].as_str().unwrap_or("");
-        let Some((prefix, _, dt)) = self.devices.get(dev).cloned() else { return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till is not registered") };
-        if dt != tenant {
-            return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till belongs to another shop");
+        let dev = b["device_id"].as_str().unwrap_or("").to_ascii_lowercase();
+        match self.sales.get(sid) {
+            Some(s) if s.tenant == tenant => {
+                return (200, json!({"ok": true, "duplicate": true, "payload_differs": s.body != *b, "sale_id": sid, "bill_no": s.bill_no, "total": crate::wire::money(s.total), "voided": s.voided, "flags": s.flags, "server_time": self.server_time()}));
+            }
+            Some(_) => return self.refuse("sale", sid, "TILL_SALE_ID_TAKEN", "this sale id is already used; make a new id"),
+            None => {}
         }
-        let no = b["bill_no"].as_str().unwrap_or("").to_string();
-        let parts: Vec<&str> = no.split('/').collect();
-        if parts.len() != 3 || no.len() > 16 || parts[2].parse::<i64>().is_err() {
-            return self.refuse("sale", sid, "BILL_NO_INVALID", "not PREFIX/YY-YY/N");
-        }
-        if parts[0] != prefix {
-            return self.refuse("sale", sid, "TILL_BILL_SERIES_MISMATCH", "not this till's series");
-        }
-        if self.bill_nos.contains_key(&no) {
-            return self.refuse("sale", sid, "BILL_NO_TAKEN", &format!("{no} is on another bill"));
-        }
-        let cust = b["customer_id"].as_str();
-        if let Some(c) = cust {
-            if !self.clients.contains_key(c) {
-                if !self.ever_refused(c) {
-                    self.violations.push(format!("bill {no} names customer {c} before the customer was sent"));
+        match self.new_sale(&tenant, &dev, sid, b) {
+            Ok(answer) => {
+                self.refused_bills.retain(|r| r.1 != sid);
+                (200, answer)
+            }
+            Err((code, why)) => {
+                if self.devices.contains_key(&place(&tenant, &dev)) {
+                    self.refused_bills.insert((dev, sid.into()));
                 }
-                return self.refuse("sale", sid, "TILL_CUSTOMER_UNKNOWN", "customer not found");
+                self.refuse("sale", sid, code, &why)
             }
         }
+    }
+
+    fn new_sale(&mut self, tenant: &str, dev: &str, sid: &str, b: &Value) -> Result<Value, (&'static str, String)> {
+        let invalid = |why: &str| ("TILL_BILL_INVALID", why.to_string());
+        if !is_uuid(dev) {
+            return Err(invalid("device_id must be the till's device id"));
+        }
+        let at = place(tenant, dev);
+        let prefix = match self.devices.get(&at) {
+            Some((p, _, _)) if !self.removed.contains(&at) => p.clone(),
+            _ => return Err(("TILL_DEVICE_UNKNOWN", "this till is not registered to this shop (till_register first)".into())),
+        };
+        let no = b["bill_no"].as_str().unwrap_or("").to_string();
+        if !no.starts_with(&format!("{prefix}/")) {
+            return Err(("TILL_BILL_SERIES_MISMATCH", format!("bill {no} is not in this till's series {prefix}")));
+        }
+        let billed = moment(&b["billed_at"]).ok_or_else(|| invalid("billed_at must be an ISO date and time with its offset"))?;
+        if !matches!(b["offline"], Value::Bool(_) | Value::Null) {
+            return Err(invalid("offline must be true or false"));
+        }
+        let cust = b["customer_id"].as_str().filter(|c| !c.is_empty());
+        if let Some(c) = cust.filter(|c| !self.clients.contains_key(*c)) {
+            if !self.ever_refused(c) {
+                self.violations.push(format!("bill {no} names customer {c} before the customer was sent"));
+            }
+            return Err(("TILL_CUSTOMER_UNKNOWN", format!("customer {c} is not in this shop (send the customer before the bill)")));
+        }
         let shift = b["shift_id"].as_str().unwrap_or("").to_string();
+        if !shift.is_empty() && !is_uuid(&shift) {
+            return Err(invalid("shift_id must be a uuid"));
+        }
         match self.shifts.get(&shift) {
             None => self.violations.push(format!("bill {no} before its shift was opened")),
             Some((_, Some(_))) if !self.ever_refused(sid) => self.violations.push(format!("bill {no} after its shift was closed")),
             _ => {}
         }
-        let products: HashSet<String> = self.tables.get("products").map(|t| t.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let mut sold: HashMap<String, i64> = HashMap::new();
-        let lines = b["lines"].as_array().cloned().unwrap_or_default();
-        for l in &lines {
-            let pid = l["product_id"].as_str().unwrap_or("").to_string();
-            if !products.contains(&pid) || self.refuse_products.contains(&pid) {
-                return self.refuse("sale", sid, "TILL_PRODUCT_UNKNOWN", &format!("product {pid} not found"));
+        if let Some(l) = b["location_id"].as_str().filter(|l| !l.is_empty()) {
+            if !self.tables.get("inventory_locations").is_some_and(|t| t.iter().any(|r| r["id"] == *l && r["tenant_id"] == *tenant)) {
+                return Err(("TILL_LOCATION_UNKNOWN", format!("location {l} is not a stock location of this shop")));
             }
-            *sold.entry(pid).or_default() += qmilli(&l["qty"]);
         }
-        let pays = b["payments"].as_array().cloned().unwrap_or_default();
-        if pays.iter().any(|p| p["method"] == "CREDIT") && cust.is_none() {
-            return self.refuse("sale", sid, "TILL_UNPAID_NEEDS_CUSTOMER", "credit needs a customer");
+        let lines = b["lines"].as_array().filter(|l| (1..=500).contains(&l.len())).ok_or_else(|| invalid("lines must hold 1 to 500 lines"))?.clone();
+        let products: HashSet<&str> = self.tables.get("products").map(|t| t.iter().filter_map(|r| r["id"].as_str()).collect()).unwrap_or_default();
+        let mut sold: HashMap<String, i64> = HashMap::new();
+        for (i, l) in lines.iter().enumerate() {
+            let pid = l["product_id"].as_str().unwrap_or("");
+            if !products.contains(pid) || self.refuse_products.contains(pid) {
+                return Err(("TILL_PRODUCT_UNKNOWN", format!("line {} names product {pid} which this shop does not have", i + 1)));
+            }
+            *sold.entry(pid.into()).or_default() += qmilli(&l["qty"]);
         }
         // The server works the bill out itself, from the prices ON THE BILL, by
         // till_bill_totals (contract s6 step 2): here the independent reference.
         let disc = reference::till_num(&b["bill_discount"]);
-        let tot = match reference::till_bill_totals(&Value::Array(lines), disc.as_ref(), &self.tax_mode) {
-            Ok(t) => t,
-            Err(m) => return self.refuse("sale", sid, "TILL_BILL_INVALID", m.trim_start_matches("TILL_BILL_INVALID: ")),
-        };
+        if disc.is_none() && b.get("bill_discount").is_some() {
+            return Err(invalid("bill_discount must be a number"));
+        }
+        let tot = reference::till_bill_totals(&Value::Array(lines), disc.as_ref(), &self.tax_mode).map_err(|m| invalid(m.trim_start_matches("TILL_BILL_INVALID: ")))?;
         let total = reference::paise(&tot.total).unwrap_or(i64::MIN);
         let gst = reference::paise(&tot.gst).unwrap_or(i64::MIN);
+        // the tender
+        let pays = match b.get("payments") {
+            None => Vec::new(),
+            Some(p) => p.as_array().ok_or_else(|| invalid("payments must be a list"))?.clone(),
+        };
+        let (mut credit, mut paid) = (false, HashMap::<String, i64>::new());
+        for p in &pays {
+            let method = p["method"].as_str().unwrap_or("").to_uppercase();
+            let amount = reference::till_num(&p["amount"]).and_then(|a| reference::paise(&reference::round(&a, 2))).filter(|a| *a >= 0);
+            let (true, Some(amount)) = (["CASH", "UPI", "CARD", "BANK", "CHEQUE", "CREDIT"].contains(&method.as_str()), amount) else {
+                return Err(invalid("each payment needs a method (CASH, UPI, CARD, BANK, CHEQUE, CREDIT) and an amount of 0 or more"));
+            };
+            if method == "CREDIT" {
+                credit = true;
+            } else if amount > 0 {
+                *paid.entry(method).or_default() += amount;
+            }
+        }
+        let paid_all: i64 = paid.values().sum();
+        let unpaid = (total - paid_all).max(0);
+        if unpaid > 0 && cust.is_none() {
+            return Err(("TILL_UNPAID_NEEDS_CUSTOMER", format!("{} of this bill is unpaid and no customer is named", crate::wire::money(unpaid))));
+        }
+        let theirs = reference::till_num(&b["client_total"]);
+        if theirs.is_none() && !b["client_total"].is_null() {
+            return Err(invalid("client_total must be a number"));
+        }
+        if !b["cash_tendered"].is_null() && reference::till_num(&b["cash_tendered"]).is_none_or(|t| t < reference::till_num(&json!(0)).unwrap_or(t.clone())) {
+            return Err(invalid("cash_tendered must be 0 or more"));
+        }
         let mut flags = Vec::new();
-        if reference::till_num(&b["client_total"]) != Some(tot.total.clone()) {
+        if theirs.is_some_and(|t| reference::round(&t, 2) != tot.total) {
             self.total_differs += 1;
             self.total_differs_seen.push(format!("{no}: till {} server {}", b["client_total"], crate::wire::money(total)));
             flags.push("TOTAL_DIFFERS".to_string());
         }
-        self.bill_nos.insert(no.clone(), sid.to_string());
-        self.sales.insert(sid.to_string(), Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone() });
+        if paid.len() > 1 || paid_all > total || credit && unpaid > 0 && paid.keys().any(|m| m != "CASH") {
+            flags.push("TENDER_BOOKED_DIFFERENTLY".into());
+        }
+        if billed > self.time() + 600 || billed < self.time() - 60 * 86_400 {
+            flags.push("SALE_TIME_NOT_KEPT".into());
+        }
+        // process_sale: the number itself
+        let n = no.rsplit('/').next().unwrap_or("");
+        if no.len() > 16 || no.split('/').count() != 3 || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) || n.is_empty() {
+            return Err(("BILL_NO_INVALID", format!("{no} is not a bill number (<device>/<yy-yy>/<n>, at most 16 characters)")));
+        }
+        if no.split('/').nth(1) != Some(crate::clock::Stamp::from_unix(billed, 330).fy().as_str()) {
+            return Err(("BILL_NO_WRONG_YEAR", format!("bill {no} is not of the year of its date")));
+        }
+        if self.bill_nos.contains_key(&format!("{tenant}/{no}")) {
+            return Err(("BILL_NO_TAKEN", format!("bill number {no} is already on another bill of this shop")));
+        }
+        // the books take no figure below zero (gl_lines_credit_check): the last step of all
+        if total < 0 {
+            return Err(("SERVER_REFUSED", "the total of the bill is below zero".into()));
+        }
+        self.bill_nos.insert(format!("{tenant}/{no}"), sid.to_string());
+        let sale = Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), returned_at: HashMap::new(), body: b.clone(), flags: flags.clone(), tenant: tenant.into(), total, way: self.tax_mode.clone(), voided_at: String::new() };
+        self.sales.insert(sid.to_string(), sale);
+        // the shop's own tables, as the web app and the copy read them
+        for (i, l) in b["lines"].as_array().into_iter().flatten().enumerate() {
+            self.upsert("sale_items", json!({"id": format!("{sid}-{i}"), "tenant_id": tenant, "sale_id": sid, "line_no": i + 1, "product_id": l["product_id"], "quantity": l["qty"], "rate": l["unit_price"], "deleted_at": null}));
+        }
+        let cut = disc.as_ref().and_then(|d| reference::paise(&reference::round(d, 2))).unwrap_or(0);
+        self.upsert("sales", json!({"id": sid, "tenant_id": tenant, "date": b["billed_at"].as_str().unwrap_or("").get(..10), "bill_no": no, "totalAmount": crate::wire::money(total), "discount": crate::wire::money(cut), "shopId": cust, "paidAmount": crate::wire::money(paid_all.min(total)), "paymentStatus": if unpaid == 0 { "PAID" } else if paid_all > 0 { "PARTIAL" } else { "UNPAID" }, "voided_at": null, "deleted_at": null}));
         self.applied("sale", sid);
-        (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
+        Ok(json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
     }
 
-    fn void(&mut self, b: &Value) -> (u16, Value) {
+    fn void(&mut self, user: &str, b: &Value) -> (u16, Value) {
         let sid = b["p_sale_id"].as_str().unwrap_or("").to_string();
-        match self.sales.get_mut(&sid) {
+        if sid.is_empty() {
+            return raise("TILL_BILL_INVALID", "sale_id is required");
+        }
+        let (tenant, now) = (self.tenant_of(user), self.server_time());
+        let paid_back = self.returns.iter().any(|(r, s)| *s == sid && self.refunds.get(r).is_some_and(|a| *a > 0));
+        match self.sales.get_mut(&sid).filter(|s| s.tenant == tenant) {
             None => {
                 if !self.ever_refused(&sid) {
                     self.violations.push(format!("void of {sid} before its bill"));
                 }
-                self.refuse("void", &sid, "TILL_SALE_UNKNOWN", "bill not found")
+                self.refuse("void", &sid, "TILL_SALE_UNKNOWN", "the server has no such bill for this shop (send the bill first)")
             }
-            Some(s) if s.voided => (200, json!({"ok": true, "duplicate": true, "sale_id": sid, "bill_no": s.bill_no})),
+            Some(s) if s.voided => (200, json!({"ok": true, "duplicate": true, "sale_id": sid, "bill_no": s.bill_no, "voided_at": s.voided_at, "server_time": now})),
+            // a refund to nobody by name was money: void_sale wants it undone first
+            Some(s) if paid_back && s.body["customer_id"].as_str().is_none_or(str::is_empty) => {
+                self.refuse_with("void", &sid, "SERVER_REFUSED", "Money was paid back on a return of this bill. Delete that refund first, then void the bill.")
+            }
             Some(s) => {
                 s.voided = true;
+                s.voided_at = now.clone();
                 let no = s.bill_no.clone();
                 self.applied("void", &sid);
-                (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "voided_at": self.server_time()}))
+                if let Some(r) = self.table_mut("sales").iter_mut().find(|r| r["id"] == sid.as_str()) {
+                    r["voided_at"] = json!(now);
+                }
+                (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "voided_at": now, "server_time": now}))
             }
         }
     }
 
-    fn ret(&mut self, b: &Value) -> (u16, Value) {
-        let Some(r) = b.get("p_return").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "p_return must be an object") };
+    fn ret(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let Some(r) = b.get("p_return").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "the return must be a JSON object") };
         let rid = r["return_id"].as_str().unwrap_or("").to_string();
         let sid = r["sale_id"].as_str().unwrap_or("").to_string();
-        if rid.len() < 8 {
-            return raise("TILL_BILL_INVALID", "return_id must be 8 to 64 letters");
+        if !is_id(&rid) {
+            return raise("TILL_BILL_INVALID", "return_id must be 8 to 64 letters, digits, - or _");
         }
+        let (tenant, now) = (self.tenant_of(user), self.server_time());
         if let Some(s) = self.returns.get(&rid) {
-            return (200, json!({"ok": true, "duplicate": true, "return_id": rid, "sale_id": s}));
+            if self.sales.get(s).is_some_and(|s| s.tenant != tenant) {
+                return self.refuse("return", &rid, "TILL_SALE_ID_TAKEN", "this return id is already used; make a new id");
+            }
+            return (200, json!({"ok": true, "duplicate": true, "return_id": rid, "sale_id": s, "total_amount": crate::wire::money(self.refunds[&rid]), "server_time": now}));
         }
-        let Some(s) = self.sales.get(&sid).cloned() else {
+        let Some(s) = self.sales.get(&sid).filter(|s| s.tenant == tenant).cloned() else {
             if !self.ever_refused(&sid) {
                 self.violations.push(format!("return {rid} before its bill {sid}"));
             }
-            return self.refuse("return", &rid, "TILL_SALE_UNKNOWN", "bill not found");
+            return self.refuse("return", &rid, "TILL_SALE_UNKNOWN", "the server has no such bill for this shop (send the bill first)");
         };
         if s.voided {
-            return self.refuse("return", &rid, "TILL_RETURN_ON_VOID", "the bill is void");
+            return self.refuse("return", &rid, "TILL_RETURN_ON_VOID", "the bill is voided or deleted; nothing can be returned against it");
+        }
+        let lines = r["lines"].as_array().cloned().unwrap_or_default();
+        if lines.is_empty() {
+            return self.refuse("return", &rid, "TILL_BILL_INVALID", "a return needs at least one line");
         }
         let mut add: HashMap<String, i64> = HashMap::new();
-        for l in r["lines"].as_array().cloned().unwrap_or_default() {
+        for l in &lines {
             let pid = l["product_id"].as_str().unwrap_or("").to_string();
-            let Some(&sold) = s.sold.get(&pid) else { return self.refuse("return", &rid, "TILL_RETURN_NOT_ON_BILL", "not on the bill") };
-            let q = qmilli(&l["qty"]);
+            let q = if reference::till_num(&l["qty"]).is_some() { qmilli(&l["qty"]) } else { 0 };
+            if q <= 0 {
+                return self.refuse("return", &rid, "TILL_BILL_INVALID", "a return line has a bad quantity");
+            }
+            let Some(&sold) = s.sold.get(&pid) else { return self.refuse("return", &rid, "TILL_RETURN_NOT_ON_BILL", "the product is not on the bill") };
             let before = s.returned.get(&pid).copied().unwrap_or(0) + add.get(&pid).copied().unwrap_or(0);
             if before + q > sold {
-                return self.refuse("return", &rid, "TILL_RETURN_TOO_MANY", "more than sold");
+                return self.refuse("return", &rid, "TILL_RETURN_TOO_MANY", "more than sold, less what was returned");
             }
             *add.entry(pid).or_default() += q;
         }
+        // what the bill has left to give back, after every return that stands: also those of the web
+        let earlier: i64 = self.tables.get("sales_returns").into_iter().flatten().filter(|x| x["sale_id"] == sid.as_str() && x["deleted_at"].is_null()).filter_map(|x| crate::wire::scaled(&x["total_amount"], 2)).sum();
+        let rest = (s.total - earlier).max(0);
+        let mut returned_at = s.returned_at.clone();
+        let mut items = Vec::new();
+        for l in &lines {
+            if self.no_limit_on_returns {
+                items.push(l.clone());
+                continue;
+            }
+            for (group, q) in reference::split(&s.body["lines"], &l["product_id"], qmilli(&l["qty"]), &l["line_no"], &returned_at) {
+                *returned_at.entry(group).or_default() += q;
+                items.push(json!({"product_id": l["product_id"], "qty": format!("{}.{:03}", q / 1000, q % 1000), "group": group}));
+            }
+        }
+        let mut refund = reference::refund(&s.body["lines"], &s.body["bill_discount"], &Value::Array(items.clone()), if self.bill_gst_way { &s.way } else { &self.tax_mode });
+        if self.bill_gst_way && s.sold.iter().all(|(p, sold)| s.returned.get(p).copied().unwrap_or(0) + add.get(p).copied().unwrap_or(0) >= *sold) {
+            if (refund - rest).abs() <= 100 {
+                refund = rest;
+            }
+        }
+        let goods = refund;
+        let row = self.tables.get("sales").into_iter().flatten().find(|x| x["id"] == sid.as_str()).cloned().unwrap_or_default();
+        let named = row["shopId"].as_str().filter(|c| !c.is_empty());
+        let mut by_paid = false;
+        if !self.no_limit_on_returns {
+            refund = refund.min(rest);
+            // A walk-in is paid back at once: no more than came in. Not all paid is only what the web made of the
+            // bill (`edit_sale`): the till sells to a walk-in for the whole amount.
+            if named.is_none() && ["UNPAID", "PARTIAL", "PENDING"].iter().any(|p| row["paymentStatus"] == *p) {
+                let paid = (crate::wire::scaled(&row["paidAmount"], 2).unwrap_or(0) - earlier).max(0);
+                by_paid = paid < refund;
+                refund = refund.min(paid);
+            }
+        }
+        if let (Some(owes), Some(client), Some("CASH" | "UPI" | "CARD")) = (&self.pays_back, named, r["refund_method"].as_str()) {
+            let credit = (refund - owes.get(client).copied().unwrap_or(0)).max(0);
+            if refund > credit {
+                let words = match credit {
+                    0 => "This customer holds no credit to pay back. A return on an unpaid bill only lowers what they owe.".into(),
+                    c => format!("Only Rs {} can be paid back: that is the credit this customer holds.", crate::wire::money(c)),
+                };
+                return self.refuse("return", &rid, "REFUND_OVER_CREDIT", &words);
+            }
+        }
+        if goods - refund > 100 {
+            self.refund_cuts.push(format!("{}: goods {} booked {}{}", s.bill_no, crate::wire::money(goods), crate::wire::money(refund), if by_paid { ", PAID" } else { "" }));
+        }
+        if crate::wire::scaled(&r["client_total"], 2).is_some_and(|t| t != refund) {
+            self.refund_differs.push(format!("{}: till {} server {}", s.bill_no, r["client_total"], crate::wire::money(refund)));
+        }
         let s = self.sales.get_mut(&sid).expect("sale");
+        let body = s.body.clone();
         for (k, v) in add {
             *s.returned.entry(k).or_default() += v;
         }
+        s.returned_at = returned_at;
+        self.upsert("sales_returns", json!({"id": rid, "tenant_id": tenant, "sale_id": sid, "total_amount": crate::wire::money(refund), "date": "2026-12-12", "deleted_at": null}));
+        for (i, l) in items.iter().enumerate() {
+            // the price and GST rate of the group; before 20270253 of the product's first line
+            let mut on_bill = body["lines"].as_array().into_iter().flatten();
+            let first = match l["group"].as_u64() {
+                Some(g) => on_bill.nth(g as usize),
+                None => on_bill.find(|x| x["product_id"] == l["product_id"]),
+            };
+            let first = first.cloned().unwrap_or_default();
+            self.upsert("sales_return_items", json!({"id": format!("{rid}-{i}"), "tenant_id": tenant, "return_id": rid, "product_id": l["product_id"], "quantity": l["qty"], "rate": first["unit_price"], "tax_rate": first["gst_rate"], "deleted_at": null}));
+        }
         self.returns.insert(rid.clone(), sid.clone());
+        self.refunds.insert(rid.clone(), refund);
         self.applied("return", &rid);
-        (200, json!({"ok": true, "duplicate": false, "return_id": rid, "sale_id": sid, "total_amount": r["client_total"]}))
+        (200, json!({"ok": true, "duplicate": false, "return_id": rid, "sale_id": sid, "total_amount": crate::wire::money(refund), "server_time": now}))
     }
 
-    fn shift_open(&mut self, b: &Value) -> (u16, Value) {
-        let id = b["p_shift"]["shift_id"].as_str().unwrap_or("").to_string();
-        if id.len() < 8 {
-            return raise("TILL_BILL_INVALID", "shift_id must be 8 to 64 letters");
-        }
-        if self.shifts.contains_key(&id) {
-            return (200, json!({"ok": true, "duplicate": true, "shift_id": id}));
-        }
-        self.shifts.insert(id.clone(), (true, None));
-        self.applied("shift_open", &id);
-        (200, json!({"ok": true, "duplicate": false, "shift_id": id, "server_time": self.server_time()}))
-    }
-
-    fn shift_close(&mut self, b: &Value) -> (u16, Value) {
+    fn shift_open(&mut self, user: &str, b: &Value) -> (u16, Value) {
         let p = &b["p_shift"];
         let id = p["shift_id"].as_str().unwrap_or("").to_string();
-        let on_till = p["bills_on_till"].as_i64().unwrap_or(0);
-        let on_server = self.sales.values().filter(|s| s.shift_id == id).count() as i64;
-        let provisional = on_server < on_till;
-        match self.shifts.get(&id).cloned() {
-            None => {
-                self.violations.push(format!("close of shift {id} before it was opened"));
-                self.refuse("shift_close", &id, "SERVER_REFUSED", "shift not found")
-            }
-            Some((_, Some(_))) => (200, json!({"ok": true, "duplicate": true, "shift_id": id, "provisional": provisional, "bills_on_server": on_server})),
-            Some((o, None)) => {
-                self.shifts.insert(id.clone(), (o, Some(on_till)));
-                self.applied("shift_close", &id);
-                (200, json!({"ok": true, "duplicate": false, "shift_id": id, "provisional": provisional, "bills_on_server": on_server, "flags": []}))
-            }
+        if !is_uuid(&id) {
+            return raise("TILL_BILL_INVALID", "shift_id must be a uuid");
         }
+        let (tenant, now) = (self.tenant_of(user), self.server_time());
+        if self.shifts.contains_key(&id) {
+            if self.shift_shop.get(&id) != Some(&tenant) {
+                return self.refuse("shift_open", &id, "TILL_SALE_ID_TAKEN", "this shift id is already used; make a new id");
+            }
+            return (200, json!({"ok": true, "duplicate": true, "shift_id": id, "server_time": now}));
+        }
+        let at = place(&tenant, p["device_id"].as_str().unwrap_or(""));
+        if !self.devices.contains_key(&at) || self.removed.contains(&at) {
+            return self.refuse("shift_open", &id, "TILL_DEVICE_UNKNOWN", "this till is not registered to this shop");
+        }
+        if reference::till_num(&p["opening_cash"]).and_then(|c| reference::paise(&reference::round(&c, 2))).is_none_or(|c| c < 0) {
+            return self.refuse("shift_open", &id, "TILL_BILL_INVALID", "opening_cash must be 0 or more");
+        }
+        if moment(&p["opened_at"]).is_none() {
+            return self.refuse("shift_open", &id, "TILL_BILL_INVALID", "opened_at must be an ISO date and time with its offset");
+        }
+        self.shifts.insert(id.clone(), (true, None));
+        self.shift_shop.insert(id.clone(), tenant);
+        self.applied("shift_open", &id);
+        (200, json!({"ok": true, "duplicate": false, "shift_id": id, "server_time": now}))
+    }
+
+    /// Not here: what the drawer should hold and the flag SHIFT_DIFFERENCE. The till reads neither.
+    fn shift_close(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let p = &b["p_shift"];
+        let id = p["shift_id"].as_str().unwrap_or("").to_string();
+        if !is_uuid(&id) {
+            return raise("TILL_BILL_INVALID", "shift_id must be a uuid");
+        }
+        let (tenant, now) = (self.tenant_of(user), self.server_time());
+        let on_server = self.sales.values().filter(|s| s.shift_id == id).count() as i64;
+        let Some((open, closed)) = self.shifts.get(&id).copied().filter(|_| self.shift_shop.get(&id) == Some(&tenant)) else {
+            self.violations.push(format!("close of shift {id} before it was opened"));
+            return self.refuse("shift_close", &id, "TILL_SHIFT_UNKNOWN", "the server has no such open shift for this shop (send the open first)");
+        };
+        // a repeat: the count of the first close stands
+        let on_till = closed.unwrap_or_else(|| p["bills_on_till"].as_i64().unwrap_or(0));
+        if closed.is_none() {
+            let good = |v: &Value| v.is_null() || v.as_object().is_some_and(|o| {
+                o.iter().all(|(m, a)| ["CASH", "UPI", "CARD", "BANK", "CHEQUE"].contains(&m.to_uppercase().as_str()) && reference::till_num(a).and_then(|a| reference::paise(&reference::round(&a, 2))).is_some_and(|a| a >= 0))
+            });
+            if !good(&p["counted"]) || !good(&p["expected"]) {
+                return self.refuse("shift_close", &id, "TILL_BILL_INVALID", "counted and expected are {method: amount} with amounts of 0 or more");
+            }
+            if moment(&p["closed_at"]).is_none() {
+                return self.refuse("shift_close", &id, "TILL_BILL_INVALID", "closed_at must be an ISO date and time with its offset");
+            }
+            self.shifts.insert(id.clone(), (open, Some(on_till)));
+            self.applied("shift_close", &id);
+        }
+        (200, json!({"ok": true, "duplicate": closed.is_some(), "shift_id": id, "provisional": on_server < on_till, "bills_on_server": on_server, "server_time": now}))
     }
 
     fn client_insert(&mut self, user: &str, b: &Value) -> (u16, Value) {
@@ -671,25 +1017,10 @@ impl State {
         (201, Value::Null)
     }
 
-    fn register(&mut self, user: &str, b: &Value) -> (u16, Value) {
-        let tenant = self.tenant_of(user);
-        let dev = b["p_device_id"].as_str().unwrap_or("").to_string();
-        if dev.len() != 36 {
-            return raise("DEVICE_INVALID", "device_id must be a uuid");
-        }
-        let (prefix, label) = match self.devices.get(&dev) {
-            Some((p, l, t)) if *t == tenant => (p.clone(), l.clone()),
-            Some(_) => return (403, json!({"code": "42501", "message": "Access denied"})),
-            None => {
-                let n = self.devices.values().filter(|d| d.2 == tenant).count() + 1;
-                let p = format!("C{n}");
-                let l = b["p_label"].as_str().map(str::to_string).unwrap_or(format!("Till {n}"));
-                self.devices.insert(dev.clone(), (p.clone(), l.clone(), tenant.clone()));
-                (p, l)
-            }
-        };
-        let mut hi: HashMap<String, i64> = HashMap::new();
-        for (no, owner) in &self.bill_nos {
+    /// The highest bill number per year of a till.
+    fn series(&self, tenant: &str, prefix: &str) -> Vec<Value> {
+        let mut hi: std::collections::BTreeMap<String, i64> = Default::default();
+        for (no, owner) in self.bill_nos.iter().filter_map(|(k, o)| Some((k.strip_prefix(tenant)?.strip_prefix('/')?, o))) {
             if owner.starts_with("other-") {
                 continue; // numbers used elsewhere (fault injection): not this till's
             }
@@ -699,7 +1030,31 @@ impl State {
                 *e = (*e).max(parts[2].parse().unwrap_or(0));
             }
         }
-        let series: Vec<Value> = hi.into_iter().map(|(fy, h)| json!({"fy": fy, "highest": h})).collect();
+        hi.into_iter().map(|(fy, h)| json!({"fy": fy, "highest": h})).collect()
+    }
+
+    fn register(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        let dev = b["p_device_id"].as_str().unwrap_or("").to_string();
+        if b["p_device_id"].is_null() {
+            return raise("DEVICE_INVALID", "a device id is required");
+        }
+        if !is_uuid(&dev) {
+            return (400, json!({"code": "22P02", "message": format!("invalid input syntax for type uuid: \"{dev}\"")}));
+        }
+        let at = place(&tenant, &dev);
+        let (prefix, label) = match self.devices.get(&at) {
+            Some(_) if self.removed.contains(&at) => return raise("DEVICE_INVALID", "this device was taken out of the shop"),
+            Some((p, l, _)) => (p.clone(), l.clone()),
+            None => {
+                let n = self.devices.values().filter(|d| d.2 == tenant).count() + 1;
+                let p = format!("C{n}");
+                let l = b["p_label"].as_str().map(|l| l.trim().chars().take(60).collect::<String>()).filter(|l| !l.is_empty());
+                self.devices.insert(at, (p.clone(), l.clone(), tenant.clone()));
+                (p, l)
+            }
+        };
+        let series = self.series(&tenant, &prefix);
         (200, json!({"device_id": dev, "kind": "DESKTOP", "prefix": prefix, "label": label, "series": series, "tenant_id": tenant, "key_versions": [], "server_time": self.server_time()}))
     }
 
@@ -708,8 +1063,7 @@ impl State {
         self.key_calls += 1;
         let fail = |status: u16, code: &str| (status, json!({"ok": false, "code": code}));
         let dev = b["device_id"].as_str().unwrap_or("").to_string();
-        let uuid_ok = dev.len() == 36 && dev.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
-        if b["action"] != "deposit" || !uuid_ok {
+        if b["action"] != "deposit" || !is_uuid(&dev) {
             return fail(400, "TILL_KEY_BAD_REQUEST");
         }
         if self.wrap_key_missing {
@@ -723,9 +1077,8 @@ impl State {
             }
         };
         let tenant = self.tenant_of(user);
-        match self.devices.get(&dev) {
-            Some((_, _, t)) if *t == tenant => {}
-            _ => return fail(404, "TILL_KEY_DEVICE_UNKNOWN"),
+        if !self.devices.contains_key(&place(&tenant, &dev)) {
+            return fail(404, "TILL_KEY_DEVICE_UNKNOWN");
         }
         let fp = key_fingerprint(&dev, &key);
         let gen = self.wrap_gen.max(1);
@@ -749,13 +1102,16 @@ impl State {
     fn status(&mut self, user: &str, b: &Value) -> (u16, Value) {
         let tenant = self.tenant_of(user);
         let dev = b["p_device_id"].as_str().unwrap_or("");
-        let device = match self.devices.get(dev) {
-            Some((p, l, t)) if *t == tenant => json!({"prefix": p, "label": l, "refused_open": self.refusals.len()}),
+        let at = place(&tenant, dev);
+        // only refused bills: the server keeps no PC with a refused void, return or shift
+        let refused = self.refused_bills.iter().filter(|r| r.0.eq_ignore_ascii_case(dev)).count();
+        let device = match self.devices.get(&at) {
+            Some((p, l, _)) => json!({"prefix": p, "label": l, "kind": if self.removed.contains(&at) { "REMOVED" } else { "DESKTOP" }, "series": self.series(&tenant, p), "refused_open": refused}),
             _ => Value::Null,
         };
         (200, json!({"server_time": self.server_time(), "tenant_id": tenant, "user": {"id": user, "name": "Owner"}, "plan": "PRO",
             "offline_days": self.offline_days, "offline_banner_after_hours": 24, "clock_back_limit_hours": 6, "clock_warn_minutes": 10,
-            "sale_time_window": {"back_hours": 72, "ahead_minutes": 10},
+            "sale_time_window": {"past_days": 60, "future_minutes": 10},
             "shop": {"tax_mode": self.tax_mode, "block_negative_stock": false, "gst_registration_type": "REGULAR", "state_code": "32"},
             "device": device}))
     }
@@ -784,6 +1140,9 @@ impl State {
         let tenant = self.tenant_of(user);
         if q.get("tenant_id").map(String::as_str) != Some(&format!("eq.{tenant}")) {
             return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
+        }
+        if table == "sales" && !self.bill_gst_way && q.get("select").is_some_and(|s| s.split(',').any(|c| c == "gst_mode")) {
+            return (400, json!({"code": "42703", "message": "column sales.gst_mode does not exist"}));
         }
         *self.reads.entry(table.to_string()).or_default() += 1;
         if self.broken == Some(table) {
@@ -1069,12 +1428,20 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         let (code, out, fault) = if grant == "password" {
             let email = b["email"].as_str().unwrap_or("");
             let pw = b["password"].as_str().unwrap_or("");
+            let set = st.sign_in_answer.clone();
             match st.users.iter().find(|u| u.0 == email && u.1 == pw).cloned() {
+                _ if set.is_some() => {
+                    let (code, v) = set.unwrap_or_default();
+                    (code, serde_json::from_str(&v).unwrap_or(Value::Null), Fault::None)
+                }
                 Some(u) => {
                     st.password_logins += 1;
                     st.next_family += 1;
                     let fam = st.next_family;
-                    (200, st.issue(&u.2, fam, None), Fault::None)
+                    let pair = st.issue(&u.2, fam, None);
+                    let t = pair["access_token"].as_str().unwrap_or("").to_string();
+                    st.fresh.insert(t);
+                    (200, pair, Fault::None)
                 }
                 None => (400, json!({"error": "invalid_grant", "error_description": "Invalid login credentials", "error_code": "invalid_credentials"}), Fault::None),
             }
@@ -1129,6 +1496,8 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         return write_resp(&mut s, code, &out, false);
     }
     if req.path == "/auth/v1/logout" {
+        let t = req.headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
+        st.sign_outs.push((t, req.query.get("scope").cloned().unwrap_or_default()));
         drop(st);
         return write_resp(&mut s, 204, &Value::Null, false);
     }
@@ -1162,6 +1531,12 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
                 return write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false);
             }
         }
+    } else if write_fn == Some("till_unregister") && st.lose_unregister > 0 {
+        st.lose_unregister -= 1;
+        Fault::DropAfter
+    } else if write_fn == Some("till_process_sale") && st.lose_sales > 0 {
+        st.lose_sales -= 1;
+        Fault::DropAfter
     } else if is_write {
         st.writes += 1;
         st.pick_fault()
@@ -1196,23 +1571,11 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
     let run = |st: &mut State| -> (u16, Value) {
         if let Some(f) = req.path.strip_prefix("/rest/v1/rpc/") {
             match f {
-                "till_process_sale" => st.sale(&user, &body),
-                "till_void_sale" => st.void(&body),
-                "till_process_return" => st.ret(&body),
-                "till_shift_open" => st.shift_open(&body),
-                "till_shift_close" => st.shift_close(&body),
-                "till_register" => st.register(&user, &body),
-                "till_status" => st.status(&user, &body),
-                "phone_sync_probe" => st.probe(&user, &body),
-                "sync_deletions" => st.deletions(&user, &body),
-                "till_key_deposit" | "till_key_fetch" => {
-                    st.key_rpc_direct += 1;
-                    (403, json!({"code": "42501", "message": "Access denied"}))
-                }
-                _ => (404, json!({"code": "PGRST202", "message": format!("Could not find the function public.{f}")})),
+                "till_unregister" => st.unregister(&user, &bearer, &body),
+                f => st.answer(&user, f, &body),
             }
         } else if req.method == "POST" && req.path == "/rest/v1/clients" {
-            st.client_insert(&user, &body)
+            st.answer(&user, "clients", &body)
         } else if req.method == "POST" && req.path == KEY_FN {
             st.till_key(&user, &body)
         } else if req.method == "GET" {
@@ -1222,11 +1585,30 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             (404, json!({"message": "not found"}))
         }
     };
+    if req.method == "GET" && req.path == "/rest/v1/sales" && req.query.get("select").is_some_and(|s| s == "gst_mode") {
+        st.way_asked += 1;
+        if let Some((code, text)) = st.way_answer.clone() {
+            drop(st);
+            match code {
+                0 => {}
+                1 => std::thread::sleep(Duration::from_secs(20)),
+                _ => {
+                    let _ = s.write_all(format!("HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).as_bytes());
+                    let _ = s.flush();
+                }
+            }
+            return;
+        }
+    }
     if let Some(mut f) = st.before.take() {
         f(&mut st, &req.path);
         st.before = Some(f);
     }
     let (mut code, mut out) = run(&mut st);
+    let func = req.path.strip_prefix("/rest/v1/rpc/").filter(|f| f.starts_with("till_")).or((is_write && req.path == "/rest/v1/clients").then_some("clients"));
+    if let (Some(h), Some(f)) = (&mut st.heard, func) {
+        h.push((user.clone(), f.into(), body.clone(), (code, out.clone())));
+    }
     if fault == Fault::Duplicate {
         // delivered twice (a proxy retried): the second answer is the one that arrives
         st.faults_hit += 1;
@@ -1249,11 +1631,15 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     }
     let slow = st.faults.slow_ms;
+    let late = st.late.filter(|(t, _)| req.method == "GET" && req.path.trim_start_matches("/rest/v1/") == *t);
     let total = req.headers.get("prefer").filter(|p| p.contains("count=exact") && code == 200).map(|_| st.last_total);
     if total.is_some_and(|t| t > out.as_array().map_or(0, Vec::len)) {
         code = 206; // as PostgREST: this is a part of it
     }
     drop(st);
+    if let Some((_, ms)) = late {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     match fault {
         Fault::DropAfter => {}
         Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),
@@ -1314,6 +1700,15 @@ impl Mock {
             }
             for i in 0..n {
                 s.put_bill(&format!("S{i:04}"), 1 + i % 4, 1);
+            }
+        });
+    }
+
+    /// People of the shop: id, name, role.
+    pub fn seed_people(&self, people: &[(&str, &str, &str)]) {
+        self.with(|s| {
+            for (id, name, role) in people {
+                s.upsert("users", json!({"id": id, "tenant_id": TENANT, "name": name, "roles": [role], "status": "ACTIVE", "permissions": null, "deleted_at": null}));
             }
         });
     }

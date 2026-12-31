@@ -3,6 +3,8 @@
  * Handles standard data structures and flattens nested objects (like Sales items)
  */
 
+import { asText, asTextUnlessBelowZero, quotedCell } from '../lib/csvText';
+
 export const downloadCSV = (data, filename, businessName = 'Ledgr ERP') => {
     if (!data || data.length === 0) {
         alert("No data available to export.");
@@ -13,7 +15,7 @@ export const downloadCSV = (data, filename, businessName = 'Ledgr ERP') => {
     const rows = [];
     
     // Add Branding Header
-    rows.push([`"${businessName} - Data Export"`]);
+    rows.push([quotedCell(asText(`${businessName} - Data Export`))]);
     rows.push([`"Generated on: ${timestamp}"`]);
     rows.push([]); // Spacer
 
@@ -25,7 +27,7 @@ export const downloadCSV = (data, filename, businessName = 'Ledgr ERP') => {
         const row = headers.map(header => {
             const val = item[header];
             if (val === null || val === undefined) return '""';
-            return `"${String(val).replace(/"/g, '""')}"`;
+            return quotedCell(typeof val === 'number' ? val : asTextUnlessBelowZero(String(val)));
         });
         rows.push(row);
     });

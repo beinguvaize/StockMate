@@ -206,6 +206,20 @@ describe('ledgerWindow (moved from the account page)', () => {
     const w = ledgerWindow(rows, null);
     expect([w.opening, w.hiddenBefore, w.debit]).toEqual([0, 0, 1500]);
   });
+  it('a last day changes nothing when it is left out or after every row', () => {
+    for (const start of [null, '2026-10-01', '2026-11-01', '2026-12-01']) {
+      const before = ledgerWindow(rows, start);
+      for (const end of [undefined, null, '', '2026-11-10', '2027-01-01']) expect(ledgerWindow(rows, start, end)).toEqual(before);
+    }
+  });
+  it('stops after its last day and closes at the balance of that day', () => {
+    const w = ledgerWindow(rows, '2026-10-10', '2026-11-05');
+    expect(w.inRange.map((r) => r.id)).toEqual(['b', 'c']);
+    expect([w.opening, w.hiddenBefore, w.debit, w.credit, w.closing]).toEqual([1000, 1, 500, 400, 1100]);
+    expect(ledgerWindow(rows, '2026-09-01', '2026-09-30')).toMatchObject({ opening: 0, closing: 0, inRange: [] });
+    const late = [{ id: 'x', date: '2026-10-31T18:30:00', debit: 5, credit: 0, balance: 5 }];
+    expect(ledgerWindow(late, '2026-10-01', '2026-10-31').closing).toBe(5);
+  });
 });
 
 describe('one ±0.50 rule for the filters and counts', () => {

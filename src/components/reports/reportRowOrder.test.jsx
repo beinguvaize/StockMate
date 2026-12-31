@@ -26,6 +26,7 @@ const at = (n) => new Date(Date.UTC(2026, 0, 1) + (n < 850 ? n : n < 1150 ? 850 
 const rows = Array.from({ length: N }, (_, n) => ({
   id: pad((n * 7919) % N), n, tenant_id: 't1', date: at(n), processed_at: at(n), received_date: at(n),
   created_at: new Date(Date.UTC(2026, 0, 1) + n * 1000).toISOString(), name: `Item ${pad(n)}`, deleted_at: null,
+  period: at(n).slice(0, 4), category: `Item ${pad(n)}`,
 }));
 
 let dom; let root; let pg;
@@ -45,7 +46,7 @@ const read = async (table) => {
 };
 
 describe('paged report rows keep their order', () => {
-  it.each(['sales', 'expenses', 'purchases', 'client_payments', 'account_transactions', 'sales_returns', 'payroll', 'products', 'clients', 'suppliers'])(
+  it.each(['sales', 'expenses', 'purchases', 'client_payments', 'account_transactions', 'sales_returns', 'payroll', 'products', 'clients', 'suppliers', 'invoices', 'sale_batch_consumption', 'budgets'])(
     '%s: every row once, in the order entered', async (table) => {
       const got = await read(table);
       expect(got.map((r) => r.n)).toEqual(rows.map((r) => r.n));

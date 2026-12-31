@@ -12,16 +12,23 @@ pub mod money;
 pub mod fonts;
 // Sign-in, the waiting list's sender and the download live in `bookledger-sync`, with the
 // test server (`mock`, loopback only) and the sync checks; the till keeps its paths.
-pub use bookledger_sync::{config, mock, sync, synccheck};
+pub use bookledger_sync::{config, mock, returned, shop, sync, synccheck};
 // The local store lives in `bookledger-store`; the till's code keeps its `crate::store` paths.
-pub use bookledger_store::{autobackup, backup, clock, instance, secure, store, usb};
+pub use bookledger_store::{autobackup, backup, clock, instance, secure, store, units, usb};
 // Printing lives in `bookledger-print`; the till's code keeps its `crate::printer` paths.
 pub use bookledger_print::{fakeprinter, printer, raster, spool, transport};
 pub mod backupcli;
+pub mod backups;
 pub mod headless;
+pub mod logfile;
 pub mod ui;
 pub mod drive;
 pub mod fitcheck;
+pub mod setupcheck;
+pub mod noticecheck;
+pub mod synclook;
+pub mod topbarcheck;
+pub mod qty;
 pub mod receipt;
 pub mod preview;
 pub mod motion;
