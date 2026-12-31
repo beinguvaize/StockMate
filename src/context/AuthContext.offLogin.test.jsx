@@ -38,7 +38,8 @@ vi.mock('../lib/supabase', () => ({
 }));
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../lib/readStore', () => ({ clearReadStore: async () => {} }));
-vi.mock('../lib/shellCache', () => ({ dropShell: () => {} }));
+vi.mock('../lib/shellCache', () => ({ dropShell: () => {}, readShell: () => null }));
+vi.mock('../lib/networkOnly', () => ({ networkOnly: (q) => q }));
 vi.mock('../lib/offline/outbox.js', () => ({ ownerKeyFor: () => 'k', setActiveOwner: (...a) => sb.owners.push(a[0]) }));
 vi.mock('../lib/offline/mode.js', () => ({ localFirstEnabled: () => false, localFirstFor: () => false, isElectron: () => false }));
 
