@@ -4,6 +4,7 @@
  * Handles precise tax calculations, Indian Rupee formatting,
  * and Number-to-Words conversion for GST Compliance.
  */
+import { formatDay } from './formatDay';
 import { computeLineTax } from './taxLine';
 import { noNegZero } from './utils';
 import { roundPaisa } from './orderDiscount';
@@ -210,11 +211,7 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 export const shareToWhatsApp = (invoice, client, businessProfile) => {
   if (!invoice || !client || !businessProfile) return;
 
-  const formatDate = (date) => new Date(date).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  });
+  const formatDate = (date) => formatDay(date, 'en-IN');
 
   // No link: /embed/invoice opens only for the shop's signed-in staff, never
   // for the customer. A link comes back with customer share links.

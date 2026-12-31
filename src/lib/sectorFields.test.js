@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  FIELD_PACKS, PACK_KEYS, fieldsFor, cleanAttributes, validateAttributes,
+  FIELD_PACKS, PACK_KEYS, fieldsFor, cleanAttributes, editedAttributes, validateAttributes,
 } from './sectorFields';
 import { MODULE_KEYS, MODULE_META, DEFAULT_MODULES, BUSINESS_TYPES } from './verticals';
 
@@ -88,6 +88,24 @@ describe('cleanAttributes', () => {
   it('is safe on junk input', () => {
     expect(cleanAttributes(undefined, packs)).toEqual({});
     expect(cleanAttributes({}, packs)).toEqual({});
+  });
+});
+
+describe('editedAttributes', () => {
+  const packs = ['automotive'];
+  const stored = { part_no: 'X', purity: '22K' };
+
+  it('sends nothing when the form’s own fields did not change', () => {
+    expect(editedAttributes(stored, { ...stored }, packs)).toBeUndefined();
+    expect(editedAttributes(stored, {}, [])).toBeUndefined();
+    expect(editedAttributes(null, {}, packs)).toBeUndefined();
+    expect(editedAttributes({ warranty_months: 12 }, { warranty_months: '12' }, packs)).toBeUndefined();
+  });
+
+  it('sets, changes and clears its own fields and keeps every other key', () => {
+    expect(editedAttributes(stored, { ...stored, part_no: 'Y' }, packs)).toEqual({ part_no: 'Y', purity: '22K' });
+    expect(editedAttributes(stored, { ...stored, part_no: ' ' }, packs)).toEqual({ purity: '22K' });
+    expect(editedAttributes(undefined, { oem_no: 'Z' }, packs)).toEqual({ oem_no: 'Z' });
   });
 });
 

@@ -1,6 +1,11 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'package:mobile_app/core/database/sync_errors.dart' show requestNeverLeft;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show PostgrestFilterBuilder, PostgrestList;
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
@@ -81,6 +86,90 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   }
   return base.map(Sale.fromJson).toList();
 });
+
+// ── Every bill, for money owed ───────────────────────────────────────────────
+//
+// The recent list stops at the newest 500 bills of the shop. An age, a list of
+// unpaid bills or a statement built from it misses older ones, so those read
+// the bills they need to the end.
+
+/// The recent list standing in for a whole read that failed: older bills may
+/// not be in it. [offline] when the request never reached the server.
+class PartialBills extends UnmodifiableListView<Sale> {
+  final bool offline;
+  PartialBills(super.source, {required this.offline});
+}
+
+/// The line to show by figures made from [bills]; null when all were read.
+String? billsShortNote(List<Sale>? bills) => bills is PartialBills
+    ? (bills.offline
+        ? 'Offline: older bills may be missing.'
+        : 'Could not read all bills: older ones may be missing.')
+    : null;
+
+/// Every unpaid bill of the shop, for how old the money owed is. Released when
+/// nothing shows it, or every refresh would go on reading it.
+final openBillsProvider = FutureProvider.autoDispose<List<Sale>>((ref) => _allBills(
+    ref,
+    'unpaid bills',
+    (q) => q.or(
+        'paymentStatus.is.null,paymentStatus.not.in.(PAID,VOIDED,FAILED)'),
+    (s) => true));
+
+/// Every bill of one client. Released when the screen showing it closes.
+final clientSalesProvider =
+    FutureProvider.autoDispose.family<List<Sale>, String>(
+    (ref, clientId) => _allBills(ref, 'this client\'s bills',
+        (q) => q.eq('shopId', clientId), (s) => s.shopId == clientId));
+
+/// The bills [narrow] asks the server for, with those still queued on this
+/// phone. A read that stops part way is an error. Without a connection it is
+/// the recent list, as before.
+Future<List<Sale>> _allBills(
+    Ref ref,
+    String what,
+    PostgrestFilterBuilder<PostgrestList> Function(
+            PostgrestFilterBuilder<PostgrestList> q)
+        narrow,
+    bool Function(Sale s) keep) async {
+  // Follows every refresh of the recent list, and is what is shown offline.
+  final recent = await ref.watch(recentSalesProvider.future);
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return recent.where(keep).toList();
+  List<Map<String, dynamic>> base;
+  try {
+    base = await readAllRows(
+        what,
+        (from, to) => narrow(supabase
+                .from('sales')
+                .select()
+                .eq('tenant_id', ctx.tenantId)
+                .isFilter('deleted_at', null))
+            .order('created_at', ascending: false)
+            .order('id')
+            .range(from, to));
+  } on ReportReadIncomplete {
+    rethrow;
+  } catch (e) {
+    debugPrint('[sales] could not read $what, using the recent list: $e');
+    return PartialBills(recent.where(keep).toList(),
+        offline: requestNeverLeft(e));
+  }
+  try {
+    final db = ref.read(databaseProvider);
+    final ops = await unsyncedOps(db, ctx.tenantId);
+    if (ops.isNotEmpty) {
+      final clients = await (db.select(db.clients)
+            ..where((t) => t.tenantId.equals(ctx.tenantId)))
+          .get();
+      base = overlayUnsyncedSales(base, ops,
+          clientNames: {for (final c in clients) c.id: c.name});
+    }
+  } catch (e) {
+    debugPrint('[sales] outbox overlay failed: $e');
+  }
+  return base.map(Sale.fromJson).where(keep).toList();
+}
 
 /// 1.7.42's fetch: newest 500 by created_at.
 Future<List<Map<String, dynamic>>> _legacyRecentSales(String tenantId) async {
@@ -300,21 +389,37 @@ final salesHistoryProvider =
 
 /// The bill's sales.fulfillment_status, read from the server when the screen
 /// was handed a row without it (an invoices-table row carries only sale_id).
-/// One column of one row, read-only. Null when it cannot be read (offline, no
+/// Null when it cannot be read (offline, no
 /// such bill): the bill screen then offers a return as before and the server's
 /// RETURN_BEFORE_DISPATCH refusal is the backstop. The reason is logged.
 final billFulfillmentProvider =
-    FutureProvider.autoDispose.family<String?, String>((ref, saleId) async {
+    FutureProvider.autoDispose.family<String?, String>((ref, saleId) async =>
+        (await ref.watch(billFactsProvider(saleId).future))?.fulfillment);
+
+/// What a bill holds that its invoice row does not: whether it was dispatched,
+/// the discount with the rule its GST was worked out by, and whether its total
+/// holds a delivery fee. One read of one
+/// row when the invoice is opened, shared by the return button and the A4 the
+/// phone draws. Null when it cannot be read; the reason is logged.
+typedef BillFacts = ({String? fulfillment, double discount, bool gstAfterDiscount, bool delivery});
+
+final billFactsProvider =
+    FutureProvider.autoDispose.family<BillFacts?, String>((ref, saleId) async {
   try {
     final row = await supabase
         .from('sales')
-        .select('fulfillment_status')
+        .select('fulfillment_status, discount, gst_after_discount, delivery_method')
         .eq('id', saleId)
         .maybeSingle();
-    return row?['fulfillment_status'] as String?;
+    if (row == null) return null;
+    return (
+      fulfillment: row['fulfillment_status'] as String?,
+      discount: double.tryParse('${row['discount']}') ?? 0,
+      gstAfterDiscount: row['gst_after_discount'] == true,
+      delivery: isDeliveryBill(row['delivery_method']),
+    );
   } catch (e) {
-    debugPrint('[billFulfillmentProvider] $saleId: could not read '
-        'fulfillment_status: $e');
+    debugPrint('[billFactsProvider] $saleId: could not read the bill: $e');
     return null;
   }
 });

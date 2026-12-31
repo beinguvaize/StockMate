@@ -7,7 +7,7 @@ import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 
-const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, initialData, onCancel }) => {
+const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, initialData, onCancel, unconfirmed = false }) => {
   const [formData, setFormData] = useState({
     linked_product_id: initialData?.linked_product_id ?? '',
     supplier_id:       initialData?.supplier_id        ?? '',
@@ -79,6 +79,7 @@ const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, in
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (unconfirmed) { save(); return; }   // asked at the first Save
     const flagged = priceCheck([{
       key: 'single',
       linked_product_id: formData.linked_product_id,
@@ -110,7 +111,8 @@ const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, in
 
   return (
     <form onSubmit={handleSubmit}>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {/* No clear answer: Save sends the same purchase again, so it stays as it went out. */}
+      <fieldset disabled={unconfirmed} className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="block">
           <span className={lbl}>Product</span>
           <select required className={field} value={formData.linked_product_id}
@@ -196,14 +198,15 @@ const PurchaseForm = ({ products, suppliers, purchases = [], onSave, loading, in
           <input type="text" className={field} placeholder="Optional reference or remarks"
             value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })} />
         </label>
-      </div>
+      </fieldset>
+      {unconfirmed && <p className="mt-2.5 text-[12px] text-mute">Not confirmed: it may be saved already. Press Save again; it is not booked twice.</p>}
 
       <div className={footRow}>
         {onCancel && <Button variant="secondary" className="px-[22px]" onClick={onCancel}>Cancel</Button>}
         {/* Was "Update Purchase" when duplicating, though it saves a NEW
             purchase. The owner allowed this label fix. */}
         <Button type="submit" disabled={loading} className="flex-1 h-11">
-          {loading ? 'Saving…' : `Save purchase${totalNum > 0 ? ` · ${whole(totalNum)}` : ''}`}
+          {loading ? 'Saving…' : unconfirmed ? 'Save again' : `Save purchase${totalNum > 0 ? ` · ${whole(totalNum)}` : ''}`}
         </Button>
       </div>
 

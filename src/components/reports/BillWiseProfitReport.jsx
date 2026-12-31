@@ -13,6 +13,7 @@ import { isCountableSale, presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import DataTable, { inr, pct, signedColour } from '../ui/DataTable';
 import { billCostAfterReturns, returnsBySale } from '../../lib/billCost';
+import { asText, quotedCell } from '../../lib/csvText';
 
 function calcItemRevenue(item) {
   const qty  = Number(item.quantity || 0);
@@ -146,9 +147,9 @@ const BillWiseProfitReport = () => {
   const exportCSV = () => {
     const r = [
       ['Date','Reference','Customer','Revenue','Cost','Profit','Margin %'],
-      ...rows.map(r => [r.date, r.ref, r.customer, r.revenue.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2), r.margin.toFixed(1)+'%']),
+      ...rows.map(r => [r.date, asText(r.ref), asText(r.customer), r.revenue.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2), r.margin.toFixed(1)+'%']),
     ];
-    const csv  = r.map(row => row.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = r.map(row => row.map(quotedCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;

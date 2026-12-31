@@ -98,8 +98,16 @@ android {
                 signingConfigs.getByName("release")
             else
                 signingConfigs.getByName("debug")
-            isMinifyEnabled = false
+            // R8 for the Play bundle only (Play's DEX optimisation rule). The
+            // GitHub APK is built as before. Resources are left as they are.
+            isMinifyEnabled = isPlayBuild
             isShrinkResources = false
+            if (isPlayBuild) {
+                proguardFiles(
+                    getDefaultProguardFile("proguard-android-optimize.txt"),
+                    "proguard-rules.pro",
+                )
+            }
         }
     }
 }

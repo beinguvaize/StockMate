@@ -9,7 +9,7 @@ DECLARE
   v_out jsonb;
 BEGIN
   IF p_tenant_id IS NULL
-     OR (p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin()) THEN
+     OR (NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin()) THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 

@@ -71,7 +71,7 @@ pub(crate) fn line(p: &crate::store::Product, qty: i64) -> Line {
     Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }
 }
 
-fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: u64) -> Result<crate::store::SavedBill, String> {
+pub(crate) fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: u64) -> Result<crate::store::SavedBill, String> {
     let now = SystemClock { offset_minutes: 330 }.now();
     let mut b = Bill { lines: Vec::new(), discount: 0, customer_id: cust, mode: s.tax_mode() };
     for (i, p) in ps.iter().enumerate() {
@@ -230,6 +230,8 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     check("back online: everything sent, in order, once", done && v.problems.is_empty() && v.held == 0, format!("sent={} refused={} held={} {:?}", v.sent, v.refused, v.held, v.problems.first()));
     let totals_ok = m.with(|s| s.total_differs == 0 && s.sales.len() == 12);
     check("server totals equal the till's (EXCLUSIVE rule)", totals_ok, m.with(|s| format!("sales={} differs={}", s.sales.len(), s.total_differs)));
+    let refunds = m.with(|s| (s.returns.len(), s.refund_differs.clone()));
+    check("server refund equals the till's", refunds.0 == 1 && refunds.1.is_empty(), format!("{refunds:?}"));
     let last = s.offline_clock().last_sync_unix.unwrap_or(0);
     check("last successful sync recorded", last >= now.unix - 5, format!("{last}"));
     let kept = wait(&h, Duration::from_secs(10), |_| s.setting(crate::keycopy::DONE_UNIX).is_some());
@@ -469,7 +471,7 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
                 let done = s.returned_qty(&b.id);
                 let qty: Vec<i64> = b.bill.lines.iter().enumerate().map(|(i, l)| if i == 0 { (l.qty - done.first().copied().unwrap_or(0)).min(MILLI).max(0) } else { 0 }).collect();
                 if qty[0] > 0 {
-                    let _ = s.save_return(now(), &b.id, &qty, Method::Cash);
+                    let _ = s.save_return(now(), &b.id, &qty, crate::store::first_refund(b.bill.customer_id.is_some()));
                 }
             }
         } else if r < 93 {

@@ -4,6 +4,7 @@ CREATE OR REPLACE FUNCTION public.settle_sale_payment(p_sale_id text, p_amount n
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- collections_are_receipts (20270132)
 -- credit_part_payment_is_a_payment (20270101)
 -- settle_sale_payment_resend_guard (20270104)
 DECLARE
@@ -16,9 +17,10 @@ DECLARE
   v_take   numeric := 0;
   v_pay_id text;
   v_credit boolean;
+  v_pinned boolean;
   v_dup    boolean := false;
 BEGIN
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
   IF p_amount IS NULL OR p_amount <= 0 THEN
@@ -54,17 +56,23 @@ BEGIN
 
   v_total := ROUND(COALESCE(v_sale."totalAmount", 0)::numeric, 2);
 
-  v_credit := v_sale."paymentMethod" = 'CREDIT'
-     AND v_sale."shopId" IS NOT NULL
+  -- A live bill of a real client: the money is a client receipt.
+  --   CREDIT bill (v_credit): an old-style receipt (credit bills, oldest
+  --   first), as 20270101 made it.
+  --   Any other bill (v_pinned): a receipt pinned to this bill; the replay
+  --   puts it on this bill first.
+  v_credit := v_sale."shopId" IS NOT NULL
      AND v_sale.deleted_at IS NULL
      AND v_sale.voided_at IS NULL
      AND EXISTS (SELECT 1 FROM public.clients c
                   WHERE c.id = v_sale."shopId" AND c.tenant_id = p_tenant_id);
+  v_pinned := v_credit AND v_sale."paymentMethod" IS DISTINCT FROM 'CREDIT';
+  v_credit := v_credit AND v_sale."paymentMethod" = 'CREDIT';
 
   -- A resend: the bill as it stands now, and what the first call recorded.
   IF v_dup THEN
     v_paid := ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
-    IF v_credit THEN
+    IF v_credit OR v_pinned THEN
       v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10);
       SELECT cp.amount INTO v_take
         FROM public.client_payments cp
@@ -94,13 +102,20 @@ BEGIN
     );
   END IF;
 
-  -- A live credit bill of a real client: the money is a client payment. The
-  -- replay its trigger runs is the only writer of a credit bill's paid amount
-  -- (oldest bill first), so a direct write here would be wiped by the next
-  -- payment. Capped at what this bill still owes, as before.
-  IF v_credit THEN
+  -- The replay the receipt's trigger runs is the only writer of the bill's
+  -- paid amount for receipt money, so a direct write here would be wiped by
+  -- the next payment. Capped at what this bill still owes, as before.
+  IF v_credit OR v_pinned THEN
     v_take := LEAST(ROUND(p_amount::numeric, 2),
                     GREATEST(0, v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)));
+    -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that
+    -- no receipt touches: the replay never puts receipt money on it, so
+    -- there is nothing to take.
+    IF v_pinned
+       AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
+       AND COALESCE(v_sale.receipt_paid, 0) = 0 THEN
+      v_take := 0;
+    END IF;
     IF v_take > 0 THEN
       -- From the op id when there is one, so the same payment always gets
       -- the same id; random otherwise, as before.
@@ -108,11 +123,22 @@ BEGIN
                   CASE WHEN p_op_id IS NOT NULL
                        THEN substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10)
                        ELSE substr(md5(gen_random_uuid()::text), 1, 10) END;
-      INSERT INTO public.client_payments
-        (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by)
-      VALUES
-        (v_pay_id, p_tenant_id, v_sale."shopId", v_take, v_when::text,
-         COALESCE(v_method, 'CASH'), 'Payment on bill ' || p_sale_id, (auth.uid())::text);
+      IF v_credit THEN
+        INSERT INTO public.client_payments
+          (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by)
+        VALUES
+          (v_pay_id, p_tenant_id, v_sale."shopId", v_take, v_when::text,
+           COALESCE(v_method, 'CASH'), 'Payment on bill ' || p_sale_id, (auth.uid())::text);
+      ELSE
+        INSERT INTO public.client_payments
+          (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by,
+           allocated_to, for_sale_id)
+        VALUES
+          (v_pay_id, p_tenant_id, v_sale."shopId", v_take, v_when::text,
+           COALESCE(v_method, UPPER(COALESCE(v_sale."paymentMethod", 'CASH'))),
+           'Payment on bill ' || p_sale_id, (auth.uid())::text,
+           '[]'::jsonb, p_sale_id);
+      END IF;
 
       UPDATE public.sales
          SET "lastPaymentDate" = v_when::text
@@ -135,6 +161,7 @@ BEGIN
     );
   END IF;
 
+  -- A walk-in bill (no client record), or a voided / deleted one: as before.
   v_paid  := ROUND((COALESCE(v_sale."paidAmount", 0) + p_amount)::numeric, 2);
   IF v_paid > v_total THEN
     v_paid := v_total;

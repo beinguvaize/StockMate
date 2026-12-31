@@ -10,10 +10,11 @@ import { cn } from '../../lib/utils';
  *
  * `onConfirm` may return a string or an { message } to keep the dialog open
  * and show why it did not work; anything else closes it.
+ * `focusCancel`: the safe button has the focus when it opens.
  */
 const ICONS = { danger: Trash2, rerun: RotateCcw, warn: AlertTriangle };
 
-export default function ConfirmDialog({ open, onClose, tone = 'danger', title, text, more, bullets = [], confirmLabel, cancelLabel = 'Cancel', onConfirm }) {
+export default function ConfirmDialog({ open, onClose, tone = 'danger', title, text, more, bullets = [], confirmLabel, cancelLabel = 'Cancel', focusCancel = false, onConfirm }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   useEffect(() => { if (open) { setBusy(false); setError(null); } }, [open]);
@@ -52,7 +53,7 @@ export default function ConfirmDialog({ open, onClose, tone = 'danger', title, t
         )}
         {error && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text break-words">{error}</p>}
         <div className="mt-5 flex gap-2 [&>*]:flex-1">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>{cancelLabel}</Button>
+          <Button variant="secondary" onClick={onClose} disabled={busy} autoFocus={focusCancel}>{cancelLabel}</Button>
           <Button variant={tone === 'danger' ? 'destructive' : 'default'} onClick={go} disabled={busy}>
             {busy ? 'Working…' : error ? 'Try again' : confirmLabel}
           </Button>

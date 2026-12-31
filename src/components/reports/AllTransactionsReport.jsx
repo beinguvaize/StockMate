@@ -15,6 +15,7 @@ import ReportFilterRow from './ReportFilterRow';
 import { KPI, SectionHead } from './ReportBits';
 import { isCountableSale, presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
+import { asText, quotedCell } from '../../lib/csvText';
 
 const TYPE_FILTERS = ['ALL', 'Sale', 'Payment', 'Purchase', 'Expense'];
 
@@ -148,9 +149,9 @@ const AllTransactionsReport = () => {
   const exportCSV = () => {
     const csvRows = [
       ['Date', 'Type', 'Party / Description', 'Direction', 'Amount', 'Reference'],
-      ...filteredRows.map(r => [r.date, r.type, r.party, r.dir === 'in' ? 'Money In' : 'Money Out', r.amount.toFixed(2), r.ref]),
+      ...filteredRows.map(r => [r.date, r.type, asText(r.party), r.dir === 'in' ? 'Money In' : 'Money Out', r.amount.toFixed(2), asText(r.ref)]),
     ];
-    const csv  = csvRows.map(r => r.map(v => `"${v ?? ''}"`).join(',')).join('\n');
+    const csv  = csvRows.map(r => r.map(quotedCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a'); a.href = url;
