@@ -137,6 +137,7 @@ DECLARE
   uid uuid; who text; want text; i int := 0;
   k text; ok text[] := '{}'; v text; ref_ok text; ref_no text;
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   PERFORM set_config('lock_timeout', '10s', true);
   k := 'PE' || tag || '-';
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'perm test ' || tag, 'pe-test-' || tag),

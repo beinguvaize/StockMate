@@ -15,7 +15,7 @@ import { TAX_SLABS, TAX_SLABS_WITH_CESS, UNITS } from '../../../lib/constants';
 import { uploadProductImage, listTenantProductImages } from '../../../lib/supabase';
 import { shrinkImageFile } from '../../../lib/imageShrink';
 import { useTenant } from '../../../context/TenantContext';
-import { PACK_KEYS, fieldsFor, cleanAttributes, validateAttributes } from '../../../lib/sectorFields';
+import { PACK_KEYS, fieldsFor, cleanAttributes, editedAttributes, validateAttributes } from '../../../lib/sectorFields';
 import { LookStatus, LookCard, FilledTag, Suggestion } from './BarcodeFill';
 import { useBarcodeFill } from '../../../hooks/useBarcodeFill';
 import { lookupIsLive, stillOurs } from '../../../lib/catalogLookup';
@@ -116,6 +116,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   const [writeError, setWriteError]   = useState(null);   // what the save itself hit
   const [leaving, setLeaving]         = useState(false);  // "See it" would drop what was typed
   const blankRef = useRef(null);
+  const savedOnceRef = useRef(false);   // a save with `attributes` has gone out from this open form
   const formRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -139,6 +140,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
   }, [tenantId]);
 
   useEffect(() => {
+    savedOnceRef.current = false;
     if (editingProduct) {
       setFormData({
         ...editingProduct,
@@ -279,11 +281,15 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
         duration_min: Number(formData.duration_min) || null,
         track_serial: isService ? false : !!formData.track_serial,
         // Only keys the enabled packs declare, coerced, with blanks omitted
-        // rather than stored as ''. A pack that is switched off contributes
-        // nothing -- but note this also means turning a pack off stops SAVING
-        // its fields while leaving whatever is already on the row untouched.
+        // rather than stored as ''.
         attributes: cleanAttributes(formData.attributes, activePacks),
       };
+      if (editingProduct) {
+        // Turning a pack off stops SAVING its fields and leaves what is
+        // already on the item untouched (editedAttributes).
+        const kept = editedAttributes(editingProduct.attributes, formData.attributes, activePacks, savedOnceRef.current);
+        if (kept) parsedData.attributes = kept; else delete parsedData.attributes;
+      }
 
       // Bound the save so a stalled request can't leave the button stuck on
       // "Saving…" forever — fail fast with a retry message instead.
@@ -294,6 +300,8 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
       // An edit never sends stock or cost: the database owns both (see
       // editFieldsFor). Create keeps its opening figures exactly as before.
       const row = editingProduct ? editFieldsFor(parsedData) : parsedData;
+      // Only a save that carried the extra fields can have changed them there.
+      if ('attributes' in row) savedOnceRef.current = true;
       const result = await withTimeout(onSave(row), 15000);
       if (result?.error) {
         setWriteError(result.error);

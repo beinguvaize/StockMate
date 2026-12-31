@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -48,6 +47,11 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
   String? _savedPhoto;
   XFile? _newPhoto;
   bool _photoRemoved = false;
+
+  /// What the form showed before anything was typed (edit). The barcode is
+  /// read from the server after opening; null until then.
+  String _shownCost = '', _shownSelling = '', _shownStock = '';
+  String? _shownBarcode;
 
   Future<void> _choosePhoto() async {
     final has =
@@ -412,6 +416,9 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       _costController.text = p.costPrice.toStringAsFixed(2);
       _sellingController.text = p.sellingPrice.toStringAsFixed(2);
       _stockController.text = p.stock.toStringAsFixed(0);
+      _shownCost = _costController.text;
+      _shownSelling = _sellingController.text;
+      _shownStock = _stockController.text;
       _selectedUnit = p.unit ?? 'pcs';
       _taxRate = p.taxRate;
       _cessRate = p.cessRate;
@@ -430,7 +437,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
           .then((row) {
             if (mounted && row != null && (row['barcode'] ?? '') != '') {
               setState(
-                () => _barcodeController.text = row['barcode'] as String,
+                () => _shownBarcode = _barcodeController.text = row['barcode'] as String,
               );
             }
           }, onError: (_) {});
@@ -450,6 +457,36 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     _barcodeController.dispose();
     _hsnController.dispose();
     super.dispose();
+  }
+
+  /// The fields changed on this form, by server column name. A box is compared
+  /// with what it showed, not with the number behind it: cost shows 2 decimals
+  /// and stock none, so an untouched box is not always equal to the figure.
+  Map<String, dynamic> _changes(Product p,
+      {required String name, required String category, required String? photoUrl}) {
+    final sku = _skuController.text.trim();
+    final hsn = _hsnController.text.trim();
+    bool typed(TextEditingController box, String? shown) =>
+        box.text.trim() != (shown ?? '').trim();
+    double number(TextEditingController box) => double.tryParse(box.text) ?? 0.0;
+    return {
+      if (typed(_nameController, p.name)) 'name': name,
+      if (typed(_skuController, p.sku)) 'sku': sku,
+      if (typed(_categoryController, p.category))
+        'category': category.isEmpty ? 'Other' : category,
+      if (_selectedUnit != (p.unit ?? 'pcs')) 'unit': _selectedUnit,
+      if (typed(_costController, _shownCost)) 'costPrice': number(_costController),
+      if (typed(_sellingController, _shownSelling)) 'sellingPrice': number(_sellingController),
+      if (typed(_stockController, _shownStock)) 'stock': number(_stockController),
+      // One choice on the form: with the rate alone, a cess the server holds
+      // and this phone does not would stay on the new rate.
+      if (_taxRate != p.taxRate || _cessRate != p.cessRate) ...{
+        'taxRate': _taxRate,
+        'cess_rate': _cessRate,
+      },
+      if (typed(_hsnController, p.hsnCode)) 'hsn_code': hsn.isEmpty ? null : hsn,
+      if (photoUrl != p.image) 'image': photoUrl,
+    };
   }
 
   Future<void> _submit() async {
@@ -493,36 +530,18 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     try {
       if (_isEditMode) {
         // Edit mode — update via repository (offline-first)
-        final updated = widget.product!.copyWith(
-          name: name,
-          sku: Value(_skuController.text.trim()),
-          category: Value(category.isEmpty ? 'Other' : category),
-          unit: Value(_selectedUnit),
-          costPrice: double.tryParse(_costController.text) ?? 0.0,
-          sellingPrice: double.tryParse(_sellingController.text) ?? 0.0,
-          stock: double.tryParse(_stockController.text) ?? 0.0,
-          taxRate: _taxRate,
-          cessRate: _cessRate,
-          hsnCode: Value(
-            _hsnController.text.trim().isEmpty
-                ? null
-                : _hsnController.text.trim(),
-          ),
-          image: Value(photoUrl),
+        await repo.updateProduct(
+          widget.product!,
+          _changes(widget.product!, name: name, category: category, photoUrl: photoUrl),
         );
-        await repo.updateProduct(updated);
         // The barcode is sent here; the local copy gets it with the next sync.
         final bc = _barcodeController.text.trim();
-        await supabase
-            .from('products')
-            .update({
-              'barcode': bc.isEmpty ? null : bc,
-              'cess_rate': _cessRate,
-              'hsn_code': _hsnController.text.trim().isEmpty
-                  ? null
-                  : _hsnController.text.trim(),
-            })
-            .eq('id', widget.product!.id);
+        if (bc != (_shownBarcode ?? '').trim()) {
+          await supabase
+              .from('products')
+              .update({'barcode': bc.isEmpty ? null : bc})
+              .eq('id', widget.product!.id);
+        }
       } else {
         // Add mode — insert via Supabase directly.
         // Column names are camelCase to match the products table
