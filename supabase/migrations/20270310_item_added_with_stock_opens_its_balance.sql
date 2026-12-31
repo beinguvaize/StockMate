@@ -30,7 +30,7 @@
 -- Run twice, the second run changes nothing.
 -- Undo: supabase/tests/item_opening_stock_undo.sql
 
-SET LOCAL lock_timeout = '10s';
+SET LOCAL lock_timeout = '3s';
 
 CREATE OR REPLACE FUNCTION public.open_item_stock()
 RETURNS trigger
