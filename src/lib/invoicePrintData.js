@@ -25,6 +25,7 @@ import { invoiceDiscountTotals } from './invoiceBillDiscount';
 import { splitGst } from '../pages/sales/lib/posTotals';
 import { roundPaisa } from './orderDiscount';
 import { clientPhone } from './clientPhone';
+import { isCancelledInvoice } from './invoiceList';
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -57,7 +58,9 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
 
   const rules = documentRules(biz, { kind: 'invoice' });
   const docKey = DOC_TYPE_KEYS[rules.regType] || 'TAX_INVOICE';
-  const show = { ...opts, ...lockedOptsFor(docKey) };
+  // A cancelled invoice asks for no money: no due date, balance, pay QR, UPI or bank details.
+  const cancelled = isCancelledInvoice(inv);
+  const show = { ...opts, ...lockedOptsFor(docKey), ...(cancelled && { partyBalance: false, bank: false }) };
   const showTax = rules.showTax;
 
   const taxMode = String(biz.tax_mode || inv.tax_mode || 'EXCLUSIVE').toUpperCase();
@@ -140,7 +143,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
   const billSettings = biz.bill_settings || {};
   const qrOn = (billSettings.show_upi_invoice ?? true) && show.upiQr;
   const due = Math.max(0, +(payable - paid).toFixed(2));
-  const upiUri = qrOn && biz.upi_id && inv.payment_status !== 'PAID' && due > 0
+  const upiUri = !cancelled && qrOn && biz.upi_id && inv.payment_status !== 'PAID' && due > 0
     ? `upi://pay?pa=${biz.upi_id}&pn=${encodeURIComponent(biz.name || '')}&am=${due.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Invoice ' + (inv.invoice_number || ''))}`
     : null;
 
@@ -182,7 +185,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
     meta: {
       number: inv.invoice_number || 'Pending',
       date: formatDate(inv.invoice_date || inv.date),
-      due: inv.due_date ? formatDate(inv.due_date) : null,
+      due: inv.due_date && !cancelled ? formatDate(inv.due_date) : null,
       placeOfSupply: stateWithCode(inv.place_of_supply || cli.state || ''),
       reverseCharge: reverseChargeText(inv),
       eway: inv.eway_no || inv.eway_bill_no || null,
@@ -194,7 +197,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
     discountRows: billTotals ? billTotals.rows : null,
     totals: { taxable, cgst, sgst, igst, totalTax, roundOff, payable, paid, balance, previous },
     amountWords: amountToWords(payable),
-    upiUri, due,
+    upiUri, due, cancelled,
     terms,
     footer: texts.invFooter || '',
     // The shop's own label: value lines (print_settings.customFields).

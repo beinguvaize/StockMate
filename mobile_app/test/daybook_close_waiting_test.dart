@@ -1,0 +1,452 @@
+// Close Day with bills still waiting on this phone (send_bills_mode), on the
+// real screen: the real outbox, sender and reads, with a stand-in server.
+// Made-up figures.
+import 'dart:convert';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
+import 'package:mobile_app/core/database/mirror_tables.dart' show dayBookFromServer;
+import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/shop_sync_settings.dart';
+import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
+import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart';
+import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
+import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'shop_sync_settings_test.dart' show ctxFor;
+import 'support/fake_sync_transport.dart';
+
+final _day = todayIst();
+
+/// The tables the Day Book reads. A bill sent to it is written as process_sale
+/// and its triggers do: status and paid from the amount taken, that amount in
+/// the cash book, or a client payment when it was paid on a credit bill.
+class _Server extends FakeSyncTransport {
+  _Server() : super(online: true);
+
+  final tables = <String, List<Map<String, dynamic>>>{
+    'day_book': [
+      {'id': 'DB', 'tenant_id': 'T1', 'date': _day, 'opening_balance': 1000},
+    ],
+  };
+
+  /// Every row the phone saved to day_book.
+  final saved = <Map<String, dynamic>>[];
+
+  /// Tables whose read fails.
+  final down = <String>{};
+
+  /// The day_book write is refused as the closed-day trigger does.
+  bool refuseClose = false;
+
+  /// Runs once a bill was recorded.
+  void Function()? afterSale;
+
+  void add(String table, Map<String, dynamic> row) =>
+      (tables[table] ??= []).add({'created_at': '${_day}T06:00:00Z', 'date': _day, ...row});
+
+  void bill(String id, num total, num paid, {String method = 'CASH', String? client}) {
+    add('sales', {
+      'id': id, 'totalAmount': total, 'paidAmount': paid, 'paymentMethod': method, 'shopId': client,
+      'paymentStatus': paid >= total ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID', 'items': [],
+    });
+    if (paid <= 0) return;
+    if (method == 'CREDIT') {
+      add('client_payments', {'id': 'CP-$id', 'amount': paid, 'payment_method': 'CASH', 'client_id': client});
+    } else {
+      add('account_transactions', {'id': 'ATX-$id', 'ref_id': id, 'amount': paid, 'mode': method, 'direction': 'IN'});
+    }
+  }
+
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> p) async {
+    await super.rpc(name, p);
+    if (name == 'settle_client_payment') {
+      add('client_payments', {'id': p['p_id'], 'amount': p['p_amount'], 'payment_method': p['p_method'], 'client_id': p['p_client_id']});
+    }
+    if (name == 'process_purchase') {
+      add('purchases', {'id': p['p_id'], 'total_amount': p['p_total_amount'], 'payment_type': p['p_payment_type']});
+    }
+    if (name != 'process_sale') return null;
+    final total = p['p_total_amount'] as num;
+    final paid = (p['p_paid_amount'] as num?) ?? (p['p_payment_status'] == 'PAID' ? total : 0);
+    bill(p['p_id'] as String, total, paid > total ? total : paid,
+        method: p['p_payment_method'] as String, client: p['p_shop_id'] as String?);
+    afterSale?.call();
+    return null;
+  }
+
+  Future<http.Response> answer(http.Request r) async {
+    http.Response json(Object body, [int status = 200]) => http.Response(jsonEncode(body), status,
+        request: r, headers: {'content-type': 'application/json'});
+    final table = r.url.pathSegments.last;
+    if (down.contains(table)) return json({'message': 'down', 'code': 'XX000'}, 400);
+    if (r.method == 'POST') {
+      if (refuseClose) return json({'message': 'This day is already closed. Nothing was changed.', 'code': 'P0001', 'hint': 'DAY_CLOSED'}, 400);
+      saved.add(Map<String, dynamic>.from(jsonDecode(r.body) as Map));
+      return json([], 201);
+    }
+    final q = r.url.queryParameters;
+    final rows = [
+      for (final row in tables[table] ?? const <Map<String, dynamic>>[])
+        if (table != 'day_book' ||
+            ((q['location_id'] == null || q['location_id'] == 'eq.${row['location_id'] ?? allStoresLocationId}') &&
+                (q['date'] == null || q['date'] == 'eq.${row['date']}' || q['date']!.startsWith('lt.'))))
+          row
+    ];
+    return json(rows);
+  }
+}
+
+/// The real outbox, without drift's watched queries (they need real time).
+class _Outbox extends SyncService {
+  _Outbox(super.db, {super.transport}) : super(autoStart: false);
+  @override
+  Stream<int> watchFailedCount() => Stream.value(0);
+  @override
+  Stream<int> watchPendingCount() => Stream.value(0);
+  @override
+  Stream<int> watchWaitingBillCount() => Stream.value(0);
+  @override
+  Stream<int> watchUnsyncedSaleCount() => Stream.value(0);
+}
+
+void main() {
+  late _Server server;
+  late AppDatabase db;
+  late _Outbox outbox;
+  late SupabaseClient client;
+
+  setUp(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    server = _Server();
+    db = AppDatabase.connect(NativeDatabase.memory());
+    outbox = _Outbox(db, transport: server)..sendBillsMode = SendBillsMode.endOfDay;
+    client = SupabaseClient('http://standin.localhost', 'standin-key',
+        httpClient: MockClient(server.answer));
+  });
+  tearDown(() => client.dispose());
+
+  Future<void> settle(WidgetTester t) async {
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Map<String, dynamic> bill(String id, double total, double? paid, {String method = 'CASH', String? client}) => {
+        ...saleParams(id, total: total, method: method),
+        'p_date': _day,
+        'p_shop_id': client,
+        'p_paid_amount': ?paid,
+      };
+
+  Future<void> open(WidgetTester t, List<Map<String, dynamic>> waiting) async {
+    t.view.physicalSize = const Size(1200, 6000);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    for (final b in waiting) {
+      await outbox.sendSale(b);
+    }
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        tenantContextProvider.overrideWith((ref) async => ctxFor(['OWNER'])),
+        databaseProvider.overrideWithValue(db),
+        syncServiceProvider.overrideWithValue(outbox),
+        billSenderProvider.overrideWith((ref) => BillSender(outbox)),
+        daybookRepositoryProvider.overrideWithValue(DaybookRepository(client, db)),
+      ],
+      child: const MaterialApp(home: DayBookScreen()),
+    ));
+    await settle(t);
+  }
+
+  Future<void> slide(WidgetTester t) async {
+    t.widget<BlSlide>(find.byType(BlSlide)).onConfirmed();
+    await settle(t);
+  }
+
+  Future<void> press(WidgetTester t, Finder f) async {
+    await t.tap(f);
+    await settle(t);
+  }
+
+  Finder amount(String s) => find.textContaining(s);
+  final sendNow = find.byKey(const Key('bills-send-now'));
+  final lock = find.text('Lock day');
+
+  Future<void> done(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    outbox.dispose();
+    await t.pump(const Duration(seconds: 10));
+  }
+
+  void check(String name, Future<void> Function(WidgetTester) body) => testWidgets(name, (t) async {
+        try {
+          await body(t);
+        } finally {
+          await done(t);
+        }
+      });
+
+  check('a cash bill of 500 with 300 taken, waiting: the drawer has 300 of it', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    expect(amount('1,300'), findsWidgets);
+    expect(amount('1,500'), findsNothing);
+  });
+
+  check('Close Day sends it, and saves what was taken', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    await slide(t);
+    await press(t, sendNow);
+    expect(server.recorded.keys, ['SAL-1']);
+    await press(t, lock);
+    expect(server.saved, hasLength(1));
+    expect(server.saved.single, containsPair('closing_balance', 1300));
+    expect(server.saved.single, containsPair('total_sales', 300));
+    expect(server.saved.single, containsPair('is_closed', true));
+  });
+
+  check('what came in meanwhile is in the dialog and in what is saved', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    server.afterSale = () => server.bill('SAL-OTHER', 200, 200); // another device
+    await slide(t);
+    await press(t, sendNow);
+    expect(
+        find.descendant(of: find.ancestor(of: lock, matching: find.byType(Column)).first, matching: amount('1,500')),
+        findsOneWidget);
+    expect(server.saved, isEmpty, reason: 'shown before it is saved');
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1500));
+    expect(server.saved.single, containsPair('total_sales', 500));
+  });
+
+  check('no bill waiting: the day is read again all the same', (t) async {
+    await open(t, []);
+    server.bill('SAL-OTHER', 200, 200);
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+  });
+
+  check('the bill cannot be sent: it says so, nothing is saved', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    server.online = false;
+    await slide(t);
+    await press(t, sendNow);
+    expect(find.byKey(const Key('bills-not-sent')), findsOneWidget);
+    expect(lock, findsNothing);
+    expect(server.saved, isEmpty);
+  });
+
+  for (final table in ['sales', 'account_transactions', 'client_refunds', 'day_book']) {
+    check('sent, but $table cannot be read again: it says so, nothing is saved', (t) async {
+      await open(t, [bill('SAL-1', 500, 300)]);
+      server.afterSale = () => server.down.add(table);
+      await slide(t);
+      await press(t, sendNow);
+      expect(server.recorded.keys, ['SAL-1']);
+      expect(find.byKey(const Key('day-not-read-again')), findsOneWidget);
+      expect(lock, findsNothing);
+      expect(server.saved, isEmpty);
+    });
+  }
+
+  check('closed on another device meanwhile: it says so, nothing is saved', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    server.afterSale = () => server.tables['day_book']!.single['is_closed'] = true;
+    await slide(t);
+    await press(t, sendNow);
+    expect(find.textContaining('already closed'), findsOneWidget);
+    expect(lock, findsNothing);
+    expect(server.saved, isEmpty);
+  });
+
+  final changed = find.textContaining('The figures changed while you were closing');
+
+  check('the opening changed while the dialog was open: the new figure is shown, then saved', (t) async {
+    await open(t, []);
+    await slide(t);
+    expect(changed, findsNothing);
+    server.tables['day_book']!.single['opening_balance'] = 900;
+    await press(t, lock);
+    expect(changed, findsOneWidget);
+    expect(server.saved, isEmpty);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('opening_balance', 900));
+    expect(server.saved.single, containsPair('closing_balance', 900));
+  });
+
+  check('a bill lands while the dialog is open: nothing saved until the new figures were confirmed', (t) async {
+    await open(t, []);
+    await slide(t);
+    server.bill('SAL-OTHER', 200, 200);
+    await press(t, lock);
+    expect(server.saved, isEmpty);
+    expect(changed, findsOneWidget);
+    expect(find.descendant(of: find.ancestor(of: lock, matching: find.byType(Column)).first, matching: amount('1,200')),
+        findsOneWidget);
+    await press(t, find.text('Cancel'));
+    expect(server.saved, isEmpty);
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+  });
+
+  check('the read on Lock day fails: nothing is saved', (t) async {
+    await open(t, []);
+    await slide(t);
+    server.down.add('sales');
+    await press(t, lock);
+    expect(find.byKey(const Key('day-not-read-again')), findsOneWidget);
+    expect(server.saved, isEmpty);
+  });
+
+  check('closed on another device in the same instant: said in words', (t) async {
+    await open(t, []);
+    await slide(t);
+    server.refuseClose = true;
+    await press(t, lock);
+    expect(find.textContaining('already closed on another device'), findsOneWidget);
+    expect(find.textContaining('May not have saved'), findsNothing);
+  });
+
+  group('money sent at once but not delivered', () {
+    setUp(() => outbox.sendBillsMode = SendBillsMode.atOnce);
+    final owed = <String, (Future<void> Function(), num, String)>{
+      'a bill': (() => outbox.sendSale(bill('SAL-1', 500, 300)), 1300, '1 bill'),
+      'a collection': (() => outbox.rpcOnlineOrQueue('settle_client_payment', {
+            'p_id': 'CP-1', 'p_tenant_id': 'T1', 'p_client_id': 'C1', 'p_amount': 250, 'p_method': 'CASH', 'p_date': _day,
+          }), 1250, '1 collection'),
+      'a cash purchase': (() => outbox.rpcOnlineOrQueue('process_purchase', {
+            'p_id': 'PUR-1', 'p_tenant_id': 'T1', 'p_total_amount': 400, 'p_payment_type': 'CASH', 'p_date': _day,
+          }), 600, '1 purchase'),
+    };
+    for (final MapEntry(key: what, value: (queue, closing, words)) in owed.entries) {
+      check('$what: still not delivered, the day stays open and it says what', (t) async {
+        server.online = false;
+        await queue();
+        await open(t, []);
+        await slide(t);
+        expect(find.textContaining('Not on the server yet: $words.'), findsOneWidget);
+        expect(lock, findsNothing);
+        expect(server.saved, isEmpty);
+      });
+      check('$what: delivered by the close, and in what is saved', (t) async {
+        server.online = false;
+        await queue();
+        await open(t, []);
+        server.online = true;
+        await slide(t);
+        await press(t, lock);
+        expect(server.saved.single, containsPair('closing_balance', closing));
+        expect(await outbox.pendingCount(), 0);
+      });
+      check('$what: made while the dialog is open and not delivered: not closed', (t) async {
+        await open(t, []);
+        await slide(t);
+        server.online = false;
+        await queue();
+        await press(t, lock);
+        expect(find.textContaining('Not on the server yet: $words.'), findsOneWidget);
+        expect(server.saved, isEmpty);
+      });
+    }
+
+    check('a client or a change to a refused bill does not hold the day open', (t) async {
+      server.refuse['SAL-1'] = 'Not enough stock';
+      await outbox.queueMutation(targetTable: 'rpc:process_sale', action: 'rpc', rpcName: 'process_sale', payload: bill('SAL-1', 500, 300));
+      await outbox.sync(force: true);
+      await outbox.updateOnlineOrQueue('sales', 'SAL-1', {'amount_received': 300});
+      server.online = false;
+      await outbox.upsertOnlineOrQueue('clients', {'id': 'C1', 'tenant_id': 'T1', 'name': 'Buyer'});
+      expect(await outbox.pendingCount(), 2);
+      await open(t, []);
+      await slide(t);
+      await press(t, lock);
+      expect(server.saved.single, containsPair('closing_balance', 1000));
+    });
+  });
+
+  check('the server refuses a bill during the sending: the dialog says its cash may be in the drawer', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    server.refuse['SAL-1'] = 'Not enough stock';
+    await slide(t);
+    await press(t, sendNow);
+    expect(find.textContaining('The server refused 1 bill of ₹500'), findsOneWidget);
+    expect(find.textContaining('its cash may be in the drawer'), findsOneWidget);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1000));
+  });
+
+  check('no bill refused: no such line', (t) async {
+    await open(t, [bill('SAL-1', 500, 300)]);
+    await slide(t);
+    await press(t, sendNow);
+    expect(lock, findsOneWidget);
+    expect(find.textContaining('refused'), findsNothing);
+  });
+
+  check('a store has its own row of the day, first in the list: the all-stores one is closed', (t) async {
+    server.tables['day_book']!.insert(0,
+        {'id': 'ST', 'tenant_id': 'T1', 'date': _day, 'location_id': 'S1', 'opening_balance': 40, 'is_closed': true});
+    await open(t, []);
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('id', 'DB'));
+    expect(server.saved.single, containsPair('closing_balance', 1000));
+  });
+
+  for (final cached in [false, true]) {
+    test("yesterday's closing is the all-stores one, ${cached ? 'also from the saved copy' : 'not a store\'s'}", () async {
+      final rows = [
+        {'id': 'ST', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': 'S1', 'opening_balance': 0, 'closing_balance': 40},
+        {'id': 'Y', 'tenant_id': 'T1', 'date': '2020-01-02', 'location_id': allStoresLocationId, 'opening_balance': 0, 'closing_balance': 700},
+      ];
+      server.tables['day_book'] = rows;
+      if (cached) {
+        for (final r in rows) {
+          await db.into(db.dayBookLocal).insert(dayBookFromServer(r));
+        }
+        server.down.add('day_book');
+      }
+      final repo = DaybookRepository(client, db);
+      final list = await repo.fetchDayBookList('T1');
+      final day = await repo.buildLedger(tenantId: 'T1', date: _day, dayBookList: list);
+      expect(day.prevClosing, 700);
+      outbox.dispose();
+    });
+  }
+
+  check('money taken on a waiting credit bill of a client: the same before and after', (t) async {
+    await open(t, [bill('SAL-2', 500, 200, method: 'CREDIT', client: 'C1')]);
+    expect(amount('1,200'), findsWidgets);
+    await slide(t);
+    await press(t, sendNow);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+    expect(server.saved.single, containsPair('total_sales', 500));
+  });
+
+  check('a waiting UPI bill not paid yet, and a bill paid in full', (t) async {
+    await open(t, [
+      bill('SAL-3', 700, null, method: 'UPI')..['p_payment_status'] = 'PENDING',
+      bill('SAL-4', 400, null),
+      bill('SAL-5', 50, 100), // change was given back
+    ]);
+    expect(amount('1,450'), findsWidgets);
+    expect(find.textContaining('+ ₹700'), findsNothing);
+  });
+}
