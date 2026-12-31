@@ -23,6 +23,7 @@ vi.mock('../lib/supabase', () => ({
       getSession: () => sb.getSession(),
       onAuthStateChange: (cb) => { sb.listener = cb; return { data: { subscription: { unsubscribe() {} } } }; },
       signOut: () => sb.signOut(),
+      signInWithPassword: async () => ({ data: {}, error: sb.refusal }),
     },
     from: (table) => ({
       select: () => ({
@@ -150,6 +151,15 @@ describe('a switched-off or removed login', () => {
       expect(sb.asked).toBe(0);
     });
   }
+
+  it('login() passes the refusal code on, so Login can open the email code screen', async () => {
+    sb.getSession = async () => ({ data: { session: null }, error: null });
+    sb.refusal = { code: 'email_not_confirmed', status: 400, message: 'Email not confirmed' };
+    await mount();
+    await flush();
+    const res = await seen.ctx.login('owner@example.test', 'x');
+    expect(res).toEqual({ success: false, error: 'Email not confirmed', code: 'email_not_confirmed' });
+  });
 
   it('opening the app: a server without my_login_state still says "not set up"', async () => {
     sb.state = async () => ({ data: null, error: { code: 'PGRST202', message: 'function not found' } });

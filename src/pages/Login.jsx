@@ -1,18 +1,22 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate} from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscriptionActive, offlineDaysLeft } from '../lib/offline/authGuard';
 import { peekSignOutReason, clearSignOutReason } from '../lib/offline/statusBlock.js';
 import { sendLoginOtp, verifyLoginOtp, formatPhone, toE164 } from '../lib/phoneAuth';
 import { WHATSAPP_SIGN_IN_ON } from '../lib/whatsappSignIn';
+import { codeForSignIn, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
+import EmailCodeScreen from '../components/auth/EmailCodeScreen';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, PhonePrefix, AuthNote,
   AuthButton, OrRule, GoogleG, BackLink, AuthLink, Swap, Hint, OtpBoxes, Icon,
 } from '../components/auth/AuthParts';
 
 const Login = () => {
-  const [credentials, setCredentials] = useState({ email: '', password: ''});
+  // The register page's "Forgot password" opens this page on that form.
+  const { state: opened } = useLocation();
+  const [credentials, setCredentials] = useState({ email: opened?.email || '', password: ''});
   // Typing a password blind on a phone keyboard at a counter is how people
   // get locked out. Default hidden; revealing is the user's choice.
   const [showPassword, setShowPassword] = useState(false);
@@ -37,10 +41,13 @@ const Login = () => {
   }, [loading, currentUser, navigate]);
 
   // Inline signup — same page, right panel swaps between login and register.
-  const [mode, setMode] = useState('login'); // 'login' | 'signup'
+  const [mode, setMode] = useState(opened?.mode === 'forgot' ? 'forgot' : 'login'); // 'login' | 'signup' | 'forgot' | 'phone'
   const [signup, setSignup] = useState({ name: '', email: '', password: '', confirm: '' });
   const [signupLoading, setSignupLoading] = useState(false);
   const [info, setInfo] = useState('');
+  // The code screen: { email, note, wait }. The form under it keeps what was typed.
+  const [code, setCode] = useState(null);
+  const openingCode = useRef(false);
 
   const handleSignUp = async (e) => {
     e.preventDefault();
@@ -49,17 +56,10 @@ const Login = () => {
     if (signup.password !== signup.confirm) { setError('Passwords do not match'); return; }
     if (signup.password.length < 8) { setError('Password must be at least 8 characters'); return; }
     setSignupLoading(true);
-    const { data, error: err } = await supabase.auth.signUp({
-      email: signup.email,
-      password: signup.password,
-      options: { data: { full_name: signup.name } },
-    });
+    const res = await signUpWithCode(signup);
     setSignupLoading(false);
-    if (err) { setError(err.message); return; }
-    if (data?.user && !data.session) {
-      setInfo('Check your email for a confirmation link, then come back to sign in.');
-      return;
-    }
+    if (res.error) { setError(res.error); return; }
+    if (!res.session) { setCode({ email: signup.email, wait: res.wait }); return; }
     navigate('/welcome');
   };
 
@@ -254,6 +254,13 @@ const Login = () => {
       // breaking sign-ins for users whose tenant_id lives in public.users
       // rather than supabase user_metadata.
       navigate('/');
+    } else if (isUnconfirmed({ code: result.code, message: result.error })) {
+      // A second press while the code is being sent must not send another.
+      if (openingCode.current) return;
+      openingCode.current = true;
+      const next = await codeForSignIn(credentials.email);
+      openingCode.current = false;
+      setCode({ email: credentials.email, ...next });
     } else {
       setError(result.error || 'Invalid email or password');
     }
@@ -283,17 +290,14 @@ const Login = () => {
   );
 
   let body;
-  if (mode === 'signup' && info) {
-    // auth-08: the account exists and is waiting on the confirmation link.
+  if (code) {
+    const leaveTo = (m) => {
+      setCredentials((c) => ({ ...c, email: code.email }));
+      setMode(m); clearMsgs(); setCode(null);
+    };
     body = (
-      <>
-        <AuthMark><Icon.mail size={24} /></AuthMark>
-        <AuthTitle title="Check your email"
-          sub={<>We sent a confirmation link to <b className="font-semibold text-ink">{signup.email}</b>. Open it, then come back to sign in.</>} />
-        <AuthNote tone="gy">Nothing in your inbox after a few minutes? Look in spam.</AuthNote>
-        <AuthButton variant="alt" onClick={() => { setMode('login'); clearMsgs(); }}>Back to sign in</AuthButton>
-        <Swap>Wrong address? <AuthLink onClick={clearMsgs}>Sign up again</AuthLink></Swap>
-      </>
+      <EmailCodeScreen {...code} onChangeEmail={() => { clearMsgs(); setCode(null); }}
+        onSignIn={() => leaveTo('login')} onForgot={() => leaveTo('forgot')} />
     );
   } else if (mode === 'forgot' && info) {
     // auth-11
@@ -435,7 +439,7 @@ const Login = () => {
     );
   }
 
-  return <AuthShell onLogoClick={handleLogoClick}>{body}</AuthShell>;
+  return <AuthShell onLogoClick={handleLogoClick} top={!!code}>{body}</AuthShell>;
 };
 
 export default Login;

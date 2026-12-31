@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { codeForSignIn, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
+import EmailCodeScreen from '../components/auth/EmailCodeScreen';
 import {
-  AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, AuthNote,
-  AuthButton, OrRule, GoogleG, AuthLink, Swap, Hint, Icon,
+  AuthShell, AuthTitle, AuthField, AuthInput, PasswordInput, AuthNote,
+  AuthButton, OrRule, GoogleG, AuthLink, Swap, Hint,
 } from '../components/auth/AuthParts';
 
 const SaaSLogin = () => {
@@ -14,7 +16,8 @@ const SaaSLogin = () => {
   const [name, setName] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
+  // The code screen: { email, note, wait }. The form under it keeps what was typed.
+  const [code, setCode] = useState(null);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
@@ -42,7 +45,9 @@ const SaaSLogin = () => {
     setLoading(true);
     setError('');
     const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const next = isUnconfirmed(error) ? await codeForSignIn(email) : null;
     setLoading(false);
+    if (next) { setCode({ email, ...next }); return; }
     if (error) { setError(error.message); return; }
     // RootRedirect handles where to send them
     navigate('/');
@@ -56,25 +61,16 @@ const SaaSLogin = () => {
     if (password.length < 8) { setError('Password must be at least 8 characters'); return; }
 
     setLoading(true);
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { full_name: name } },
-    });
+    const res = await signUpWithCode({ email, password, name });
     setLoading(false);
 
-    if (error) { setError(error.message); return; }
-
-    // Supabase may require email confirmation
-    if (data?.user && !data.session) {
-      setInfo('Check your email for a confirmation link, then come back to sign in.');
-      return;
-    }
+    if (res.error) { setError(res.error); return; }
+    if (!res.session) { setCode({ email, wait: res.wait }); return; }
     // Auto-confirmed (no email confirmation needed) — go set up workspace
     navigate('/welcome');
   };
 
-  const switchTo = (m) => { setMode(m); setError(''); setInfo(''); };
+  const switchTo = (m) => { setMode(m); setError(''); setCode(null); };
   const pwBad = !!error && /password/i.test(error);
 
   const google = (
@@ -84,16 +80,11 @@ const SaaSLogin = () => {
   );
 
   let body;
-  if (mode === 'signup' && info) {
+  if (code) {
     body = (
-      <>
-        <AuthMark><Icon.mail size={24} /></AuthMark>
-        <AuthTitle title="Check your email"
-          sub={<>We sent a confirmation link to <b className="font-semibold text-ink">{email}</b>. Open it, then come back to sign in.</>} />
-        <AuthNote tone="gy">Nothing in your inbox after a few minutes? Look in spam.</AuthNote>
-        <AuthButton variant="alt" onClick={() => switchTo('login')}>Back to sign in</AuthButton>
-        <Swap>Wrong address? <AuthLink onClick={() => setInfo('')}>Sign up again</AuthLink></Swap>
-      </>
+      <EmailCodeScreen {...code} onChangeEmail={() => switchTo(mode)} onSignIn={() => switchTo('login')}
+        // Password reset lives on the sign-in page.
+        onForgot={() => navigate('/login', { state: { mode: 'forgot', email: code.email } })} />
     );
   } else if (mode === 'login') {
     body = (
@@ -150,7 +141,7 @@ const SaaSLogin = () => {
     );
   }
 
-  return <AuthShell>{body}</AuthShell>;
+  return <AuthShell top={!!code}>{body}</AuthShell>;
 };
 
 export default SaaSLogin;
