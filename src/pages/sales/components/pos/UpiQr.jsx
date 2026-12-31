@@ -1,21 +1,35 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { ArrowUpRight } from 'lucide-react';
 import { Button } from '../../../../components/ui/button';
 import CopyButton from '../../../../components/motion/CopyButton';
 import { formatCurrency } from '../../../../lib/utils';
+import { openCustomerScreen, tellCustomerScreen } from '../../lib/payQrWindow';
 
 /**
  * The UPI payment QR (and "Show on customer screen"). `total` is what is asked
  * for now (lib/posPayment upiAmount); nothing to ask, nothing to scan.
  */
 export default function UpiQr({ accounts, paymentAccountId, businessProfile, total }) {
-  if (!(Number(total) > 0)) return null;
   // Resolve UPI ID: selected account's upi_id → global businessProfile.upi_id
   const selectedUpiAcc = paymentAccountId
     ? accounts.find(a => a.id === paymentAccountId)
     : accounts.find(a => a.type === 'UPI' && !a.deleted_at);
   const upiId = selectedUpiAcc?.upi_id || businessProfile?.upi_id;
+  const merchant = businessProfile?.businessName || businessProfile?.name || 'Merchant';
+  const cur = businessProfile?.currencySymbol || '₹';
+  const asking = Number(total) > 0 && !!upiId;
+  const am = asking ? Number(total).toFixed(2) : '';
+  const note = asking ? `Sale ${formatCurrency(total)}` : '';
+
+  // An open customer screen follows this. The pane going away (another method,
+  // the bill saved, held or cleared) asks for nothing.
+  useEffect(() => {
+    tellCustomerScreen(am ? { pa: upiId, pn: merchant, am, tn: note, cur } : null);
+    return () => tellCustomerScreen(null);
+  }, [am, upiId, merchant, note, cur]);
+
+  if (!(Number(total) > 0)) return null;
   if (!upiId) {
     return (
       <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3 text-[12.5px] font-medium text-amber-text">
@@ -23,18 +37,16 @@ export default function UpiQr({ accounts, paymentAccountId, businessProfile, tot
       </div>
     );
   }
-  const merchant = businessProfile?.businessName || businessProfile?.name || 'Merchant';
-  const note = `Sale ${formatCurrency(total)}`;
   const upiUri =
     `upi://pay?pa=${upiId}` +
     `&pn=${encodeURIComponent(merchant)}` +
-    `&am=${Number(total).toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+    `&am=${am}&cu=INR&tn=${encodeURIComponent(note)}`;
   const popoutUrl =
     `/embed/payqr?pa=${encodeURIComponent(upiId)}` +
     `&pn=${encodeURIComponent(merchant)}` +
-    `&am=${Number(total).toFixed(2)}` +
+    `&am=${am}` +
     `&tn=${encodeURIComponent(note)}` +
-    `&cur=${encodeURIComponent(businessProfile?.currencySymbol || '₹')}`;
+    `&cur=${encodeURIComponent(cur)}`;
   return (
     <div className="m-dialog mt-3 rounded-xl border border-line p-4 flex flex-col items-center gap-2.5">
       <div className="bg-surface p-3 rounded-xl shadow-[0_0_0_1px_var(--color-line)]">
@@ -48,10 +60,7 @@ export default function UpiQr({ accounts, paymentAccountId, businessProfile, tot
         {selectedUpiAcc && <span className="text-mute"> · {selectedUpiAcc.name}</span>}
       </div>
       <Button variant="link" size="xs" className="px-0 h-auto"
-        onClick={() => window.open(
-          popoutUrl, 'payqr',
-          'width=520,height=720,menubar=no,toolbar=no,location=no,status=no'
-        )}
+        onClick={() => openCustomerScreen(popoutUrl)}
       >
         Show on customer screen <ArrowUpRight />
       </Button>

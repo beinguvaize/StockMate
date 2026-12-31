@@ -11,17 +11,32 @@
  * The cashier still confirms receipt on the main screen (the QR here
  * is display-only — it cannot mark a sale paid).
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 
 const PayQrScreen = () => {
   const [p] = useSearchParams();
-  const pa  = p.get('pa') || '';
-  const pn  = p.get('pn') || 'Merchant';
-  const am  = p.get('am') || '0';
-  const tn  = p.get('tn') || '';
-  const cur = p.get('cur') || '₹';
+  // What the till has sent since this window opened, over the address.
+  const [told, setTold] = useState({});
+  useEffect(() => {
+    const till = window.opener;
+    if (!till) return undefined;
+    const hear = (e) => {
+      if (e.origin !== window.location.origin || e.source !== till || e.data?.type !== 'payqr') return;
+      setTold((was) => ({ ...was, ...e.data }));
+    };
+    window.addEventListener('message', hear);
+    till.postMessage({ type: 'payqr-ready' }, window.location.origin);
+    return () => window.removeEventListener('message', hear);
+  }, []);
+
+  const pick = (k, fallback = '') => told[k] ?? (p.get(k) || fallback);
+  const pa  = pick('pa');
+  const pn  = pick('pn', 'Merchant');
+  const am  = pick('am', '0');
+  const tn  = pick('tn');
+  const cur = pick('cur', '₹');
 
   const amount = Number(am) || 0;
   const upiUri =
@@ -29,6 +44,15 @@ const PayQrScreen = () => {
     `&pn=${encodeURIComponent(pn)}` +
     `&am=${amount.toFixed(2)}&cu=INR` +
     (tn ? `&tn=${encodeURIComponent(tn)}` : '');
+
+  if (!(amount > 0)) {
+    return (
+      <div style={{ display: 'flex', minHeight: '100vh', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, background: '#fff', fontFamily: 'system-ui' }}>
+        <div style={{ fontSize: 28, fontWeight: 800, color: '#111827' }}>{pn}</div>
+        <div style={{ fontSize: 16, color: '#6b7280' }}>Nothing to pay right now</div>
+      </div>
+    );
+  }
 
   if (!pa) {
     return (
