@@ -24,13 +24,19 @@ void main() {
     }
   });
 
-  // singleTask, not singleTop: with singleTop a link opened a second copy of
-  // the app, two bill queues in one process.
+  // Not singleTask: it would close the camera or the photo picker on a tap of
+  // the app icon. MainActivity closes a second copy itself.
   test('one copy takes it, and Flutter does not also treat it as a page', () {
-    expect(manifest, contains('android:launchMode="singleTask"'));
-    // With an empty affinity the old recent-apps card opened a second copy.
-    expect(manifest, isNot(contains('android:taskAffinity=""')));
+    expect(manifest, contains('android:launchMode="singleTop"'));
+    expect(manifest, contains('android:taskAffinity=""'));
     expect(manifest, matches(RegExp(r'android:name="flutter_deeplinking_enabled"\s+android:value="false"')));
+    final activity = File('android/app/src/main/kotlin/com/ledgr/mobile_app/MainActivity.kt').readAsStringSync();
+    expect(activity, contains('older.onNewIntent(intent)'));
+    expect(activity, contains('moveToFront()'));
+    expect(activity, contains('finishAndRemoveTask()'));
+    // The second copy must not run the app before it closes.
+    expect(activity, contains('if (secondCopy) "secondCopy"'));
+    expect(File('lib/main.dart').readAsStringSync(), contains("@pragma('vm:entry-point')\nvoid secondCopy() {}"));
   });
 
   test('the Play manifest removes neither', () {
