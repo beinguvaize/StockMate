@@ -109,6 +109,15 @@ fn the_slip_has_the_words_and_the_order_of_the_web() {
         }
         let r = slip(&s, &id, true);
         let mut want = web(&c, "reprint").join(" ");
+        // the web has the bill as it is now. The till knows what the customer owes, and not for which bill
+        for (web, till) in [
+            ("PAID ON THIS BILL 300.00 STILL DUE ON THIS BILL", "PAID AT THE COUNTER 300.00 DUE AT THE TIME OF SALE"),
+            ("OLDER BILLS STILL DUE 500.00 ", ""),
+            ("*** PAYMENT DUE *** ", ""),
+            ("BALANCE DUE: \u{20b9}293.18 ", ""),
+        ] {
+            want = want.replace(web, till);
+        }
         if r.shop.title.is_empty() {
             // not on the till before the owner's tax adviser says so: `own_title` in core/src/receipt.rs
             want = want.replace("TAX INVOICE", "CREDIT BILL").replace("BUSINESS! UPI:", "BUSINESS! NOT A TAX INVOICE. UPI:");

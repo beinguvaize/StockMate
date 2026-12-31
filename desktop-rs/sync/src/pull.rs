@@ -269,7 +269,9 @@ fn save_page(store: &mut SqlStore, tbl: &str, rows: &[Value], (since, cur): (&st
 }
 
 /// Reads one table from `since` (or its saved cursor) to the end, a page at a time.
-async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, tbl: &str, page: usize, next_since: Option<&str>) -> Result<usize, PullError> {
+/// `at_least`: so many rows changed since `since`. With fewer, some did not come (this login may not see them,
+/// or not now): the next round asks for them again.
+async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, tbl: &str, page: usize, next_since: &str, at_least: usize) -> Result<usize, PullError> {
     let m = mark(store, tbl);
     let keyset = tbl != "business_profile"; // one row per shop, keyed by tenant_id
     let mut cur = m.cur;
@@ -286,7 +288,7 @@ async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, 
         let last = rows.last().map(|r| (r["updated_at"].as_str().unwrap_or("").to_string(), r["id"].as_str().unwrap_or("").to_string()));
         let done = rows.len() < page || !keyset;
         // Finished: the next round starts from the server's now (minus the overlap).
-        let next = if done { (next_since.unwrap_or(&m.since), None) } else { (m.since.as_str(), Some(last.clone().unwrap_or_default())) };
+        let next = if done { (if total + rows.len() < at_least { &m.since } else { next_since }, None) } else { (m.since.as_str(), Some(last.clone().unwrap_or_default())) };
         save_page(store, tbl, rows, next).map_err(|e| PullError::Other(format!("{tbl}: {e}")))?;
         total += rows.len();
         if done {
@@ -335,7 +337,8 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
                 }
             }
         }
-        let changed = ans.get("c").and_then(|c| scaled(c, 0)).unwrap_or(0) > 0;
+        let changes = ans.get("c").and_then(|c| scaled(c, 0)).unwrap_or(0);
+        let changed = changes > 0;
         let resuming = mark(store, tbl).cur.is_some();
         if !changed && !resuming {
             // Nothing new: move the watermark forward.
@@ -346,15 +349,22 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             read(store, tbl)?;
             continue;
         }
-        let n = read_table(api, token, store, tenant, tbl, page, Some(&next_since)).await?;
-        read(store, tbl)?;
+        // Some customer changed: what they owe is not known until every one that changed has come.
+        let at_least = if *tbl == "clients" && !resuming { usize::try_from(changes).unwrap_or(0) } else { 0 };
+        if *tbl == "clients" {
+            store.set_setting(CUSTOMERS_READ, "").map_err(|e| PullError::Other(e.to_string()))?;
+        }
+        let n = read_table(api, token, store, tenant, tbl, page, &next_since, at_least).await?;
+        if n >= at_least {
+            read(store, tbl)?;
+        }
         if matches!(*tbl, "products" | "inventory_balances" | "inventory_locations") {
             stock_changed = true;
         }
         rep.rows.push((tbl.to_string(), n));
     }
     for tbl in UNPROBED {
-        match read_table(api, token, store, tenant, tbl, page, Some(&next_since)).await {
+        match read_table(api, token, store, tenant, tbl, page, &next_since, 0).await {
             Ok(n) => rep.rows.push((tbl.to_string(), n)),
             Err(PullError::Auth(m)) => return Err(PullError::Auth(m)),
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),

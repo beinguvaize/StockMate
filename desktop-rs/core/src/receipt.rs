@@ -501,9 +501,10 @@ fn totals(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row> {
 enum Due {
     /// Nothing was left to pay.
     Nothing,
-    /// Not paid, as far as the till knows: the slip of the sale, or a balance that has room for it.
+    /// Not paid: the slip of the sale.
     Still,
-    /// A reprint, and what the customer owes is not known now.
+    /// A reprint. It may have been paid at the office since: also when the customer owes as much as this or
+    /// more, for that can be for other bills.
     Then,
     /// The customer owes less than this: some of it was paid since. Their balance says it.
     PaidSince,
@@ -513,9 +514,8 @@ fn due_of(r: &Receipt, due: i64, account: Option<i64>) -> Due {
     match account {
         _ if due <= 0 => Due::Nothing,
         _ if !r.again => Due::Still,
-        None => Due::Then,
         Some(owes) if owes < due => Due::PaidSince,
-        Some(_) => Due::Still,
+        _ => Due::Then,
     }
 }
 
@@ -634,8 +634,9 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
             Due::Nothing | Due::PaidSince => {}
         }
         if let Some(owes) = account.filter(|_| shop.shows("show_party_balance")) {
-            if owes > due {
-                out.push(pair(w.older_due.clone(), num(owes - due)));
+            // of an open bill the till does not know how much of it that is
+            if owes > 0 && left == Due::Nothing {
+                out.push(pair(w.older_due.clone(), num(owes)));
             }
             out.push(bold_pair(if owes < 0 { w.advance.clone() } else { w.owe_now.clone() }, num(owes.abs())));
             if owes < 0 {
@@ -1178,8 +1179,9 @@ mod tests {
             (false, None, vec!["Still due on this bill 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", false),
             (false, Some(0), vec!["Still due on this bill 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", false),
             (true, None, vec!["Due at the time of sale 520.00"], "Paid at the counter 200.00", true),
-            (true, Some(60_000), vec!["Still due on this bill 520.00", "Older bills still due 80.00", "YOU OWE NOW 600.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", true),
-            (true, Some(52_000), vec!["Still due on this bill 520.00", "YOU OWE NOW 520.00", "*** PAYMENT DUE ***", "Balance Due: Rs.520.00"], "Paid on this bill 200.00", true),
+            // as much is owed as was left here: it can be another bill of theirs, and this one paid
+            (true, Some(60_000), vec!["Due at the time of sale 520.00", "YOU OWE NOW 600.00"], "Paid at the counter 200.00", true),
+            (true, Some(52_000), vec!["Due at the time of sale 520.00", "YOU OWE NOW 520.00"], "Paid at the counter 200.00", true),
             (true, Some(51_999), vec!["YOU OWE NOW 519.99"], "Paid at the counter 200.00", true),
             (true, Some(0), vec!["YOU OWE NOW 0.00"], "Paid at the counter 200.00", false),
             (true, Some(-5_000), vec!["ADVANCE WITH US 50.00"], "Paid at the counter 200.00", false),
@@ -1205,6 +1207,8 @@ mod tests {
             r.customer.as_mut().unwrap().owes = owes;
             let t = said(&r, 48);
             assert!(t.contains(&"Paid on this bill 720.00".into()) && t.contains(&"*** PAID ***".into()), "{t:?}");
+            // nothing is open here, so all that is owed is of other bills
+            assert_eq!(t.contains(&"Older bills still due 90.00".into()), owes == Some(9_000), "{t:?}");
         }
     }
 

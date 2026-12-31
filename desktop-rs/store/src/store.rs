@@ -2399,7 +2399,7 @@ impl SqlStore {
             .query_row(
                 &format!(
                     "SELECT c.name, c.gstin, CASE WHEN r.n IS NOT NULL AND {known} THEN c.owes END
-                       FROM customers c, (SELECT (SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?2) AS n) r WHERE c.id = ?1"
+                       FROM customers c, (SELECT (SELECT CAST(NULLIF(value, '') AS INTEGER) FROM settings WHERE key = ?2) AS n) r WHERE c.id = ?1"
                 ),
                 params![id?, CUSTOMERS_READ],
                 |r| Ok(SlipCustomer { name: r.get(0)?, gstin: r.get(1)?, owes: r.get(2)? }),

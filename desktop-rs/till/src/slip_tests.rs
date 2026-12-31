@@ -113,12 +113,8 @@ fn a_reprint_has_no_balance_from_before_the_last_bill() {
         words.filter(|l| ["due", "owe"].iter().any(|w| l.to_lowercase().contains(w))).collect()
     };
     let unknown = ["Due at the time of sale 118.00"];
-    let due = |older: &str, all: &str| {
-        let mut v = vec!["Still due on this bill 118.00".to_string()];
-        v.extend((!older.is_empty()).then(|| format!("Older bills still due {older}")));
-        v.extend([format!("YOU OWE NOW {all}"), "*** PAYMENT DUE ***".into()]);
-        v
-    };
+    // which of their bills is open, the till cannot know
+    let due = |all: &str| [unknown[0].to_string(), format!("YOU OWE NOW {all}")];
 
     let h = link();
     let mut t = shop.till();
@@ -126,16 +122,16 @@ fn a_reprint_has_no_balance_from_before_the_last_bill() {
     assert_eq!(says(&t, &first), unknown, "sent, and not read since");
     shop.m.with(|s| anil(s, "118.00"));
     read(&h);
-    assert_eq!(says(&t, &first), due("", "118.00"));
+    assert_eq!(says(&t, &first), due("118.00"));
     // the bill of one customer says nothing of the balance of another
     let other = sell(&mut t, Some(&h), "Beena");
-    assert_eq!((says(&t, &other), says(&t, &first)), (unknown.map(String::from).to_vec(), due("", "118.00")));
+    assert_eq!((says(&t, &other), says(&t, &first)), (unknown.map(String::from).to_vec(), due("118.00").to_vec()));
     shop.m.with(|s| beena(s, "168.00"));
     read(&h);
-    assert_eq!(says(&t, &other), due("50.00", "168.00"));
+    assert_eq!(says(&t, &other), due("168.00"));
     let second = sell(&mut t, Some(&h), "Anil");
     assert_eq!((says(&t, &first), says(&t, &second)), (unknown.map(String::from).to_vec(), unknown.map(String::from).to_vec()));
-    assert_eq!(says(&t, &other), due("50.00", "168.00"));
+    assert_eq!(says(&t, &other), due("168.00"));
     // the same after a restart without internet
     h.stop();
     drop(t);
@@ -144,7 +140,13 @@ fn a_reprint_has_no_balance_from_before_the_last_bill() {
     shop.m.with(|s| anil(s, "236.00"));
     // the first thing that the link does is to read
     let h = link();
-    assert_eq!(says(&t, &first), due("118.00", "236.00"));
+    assert_eq!(says(&t, &first), due("236.00"));
+    // the first of two bills of 118 is paid at the office
+    shop.m.with(|s| anil(s, "118.00"));
+    read(&h);
+    assert_eq!((says(&t, &first), says(&t, &second)), (due("118.00").to_vec(), due("118.00").to_vec()));
+    shop.m.with(|s| anil(s, "236.00"));
+    read(&h);
 
     // goods that came back
     let now = || crate::clock::Clock::now(&crate::clock::SystemClock { offset_minutes: 330 });
@@ -154,7 +156,7 @@ fn a_reprint_has_no_balance_from_before_the_last_bill() {
     assert_eq!(says(&t, &first), unknown, "a return is sent, and not read since");
     shop.m.with(|s| anil(s, "118.00"));
     read(&h);
-    assert_eq!(says(&t, &first), due("", "118.00"));
+    assert_eq!(says(&t, &first), due("118.00"));
     // a bill that is taken back before it was sent
     h.stop();
     let third = sell(&mut t, None, "Anil");
@@ -163,10 +165,20 @@ fn a_reprint_has_no_balance_from_before_the_last_bill() {
     assert_eq!(says(&t, &first), unknown, "a void waits");
     // it is sent, and then read. Nothing of the customer changed on the server: that is an answer too
     let h = link();
-    assert_eq!(says(&t, &first), due("", "118.00"));
+    assert_eq!(says(&t, &first), due("118.00"));
 
-    // paid at the office
-    shop.m.with(|s| anil(s, "0"));
+    // paid at the office, and the server says that a customer changed and shows none: the balance here is of before
+    let asked_since = || shop.file().conn().query_row("SELECT since FROM sync_marks WHERE tbl = 'clients'", [], |r| r.get::<_, String>(0)).unwrap();
+    let before = asked_since();
+    shop.m.with(|s| {
+        anil(s, "0");
+        s.hidden.insert("clients".into());
+    });
+    read(&h);
+    assert_eq!(says(&t, &first), unknown);
+    read(&h);
+    assert_eq!((says(&t, &first), asked_since()), (unknown.map(String::from).to_vec(), before), "and it is asked for again");
+    shop.m.with(|s| s.hidden.remove("clients"));
     read(&h);
     assert_eq!(says(&t, &first), ["YOU OWE NOW 0.00"]);
     // and after a restart it is still known
