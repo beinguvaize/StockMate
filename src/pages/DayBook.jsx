@@ -8,6 +8,7 @@ import { useTenant } from '../context/TenantContext';
 import { useDayBookData } from '../hooks/useDayBookData';
 import { useNotifications } from '../context/NotificationContext';
 import { useInventory } from '../hooks/useInventory';
+import { useOffline } from '../context/OfflineContext';
 import { SkeletonCards, SkeletonRows } from '../components/ui/States';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -19,6 +20,7 @@ import { mayHaveCommitted } from '../lib/serverReach';
 import DailyLedgerDetail from '../components/reports/DailyLedgerDetail';
 import BankReconciliation from '../components/daybook/BankReconciliation';
 import CloseDayDialog from '../components/daybook/CloseDayDialog';
+import BillsNotSentDialog from '../components/daybook/BillsNotSentDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
 import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
@@ -27,6 +29,7 @@ import {
 } from '../lib/dayBookView';
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp } from '../lib/dayBook';
+import { billsNotSent } from '../lib/dayCloseQueue';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
 
@@ -203,6 +206,67 @@ const DayBook = () => {
     }
     setIsClosing(false);
   };
+
+  // ── Bills of this day still in this browser ───────────────────────────────
+  // Looked for when Close is pressed, and again when it is confirmed. The
+  // question stays until they are sent, or the person closes without them.
+  // { day, found, held, sending, tried }; held: what the close dialog gave back.
+  const [notSent, setNotSent] = useState(null);
+  const asking = React.useRef(null);        // one answer per question
+  const agreed = React.useRef(new Set());   // the bills this close may go without
+  const { syncNow, pendingCount, failedCount } = useOffline();
+  const ask = (q) => { asking.current = q && {}; setNotSent(q); };
+  const lookForBills = async () => {
+    try {
+      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: (sales || []).map(s => s.id) });
+    } catch (err) {
+      console.error('[daybook] the bills waiting in this browser could not be read:', err);
+      return null;
+    }
+  };
+  const openClose = (held) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held }); };
+  const startClose = async () => {
+    agreed.current = new Set();
+    const found = await lookForBills();
+    if (found && !found.ids.length) openClose();
+    else ask({ day: dayOnScreen, found });
+  };
+  const confirmClose = async (held) => {
+    setCloseModal(null);
+    const found = await lookForBills();
+    if (found ? found.ids.every(id => agreed.current.has(id)) : agreed.current.has('unread')) closeHeldDay(held);
+    else ask({ day: dayOnScreen, found, held });
+  };
+  const closeHeldDay = ({ pc, note, count }) => handleCloseDay(pc, note, pc === null && count !== '');
+  const closeWithout = () => {
+    const { found, held } = notSent;
+    agreed.current = new Set(found ? found.ids : ['unread']);
+    ask(null);
+    if (held) closeHeldDay(held);
+    else openClose();
+  };
+  // None left: they are in the server's figures now, so the day is read again
+  // and the close starts from those.
+  const lookAgain = async () => {
+    const mine = asking.current;
+    const found = await lookForBills();
+    const gone = found && !found.ids.length;
+    if (gone) await refetch?.();
+    if (!mine || asking.current !== mine) return;
+    if (gone) openClose(notSent.held);
+    else setNotSent(q => ({ ...q, found }));
+  };
+  const sendNow = async () => {
+    const mine = asking.current;
+    if (notSent.found) {
+      setNotSent(q => ({ ...q, sending: true }));
+      await syncNow();
+    }
+    await lookAgain();
+    if (asking.current === mine) setNotSent(q => q && { ...q, sending: false, tried: !!notSent.found });
+  };
+  // Sent or refused meanwhile by itself.
+  React.useEffect(() => { if (notSent) lookAgain(); }, [pendingCount, failedCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (showHistory) {
     return (
@@ -471,7 +535,7 @@ const DayBook = () => {
             </Box>
 
             {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && (
-              <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing || closeHeld}>
+              <Button size="lg" className="w-full" onClick={startClose} disabled={isClosing || closeHeld}>
                 {isClosing || closeHeld ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
               </Button>
             )}
@@ -495,16 +559,22 @@ const DayBook = () => {
           canEdit={canEdit}
         />
 
-        {closeModal && (
+        {closeModal?.day === dayOnScreen && (
           <CloseDayDialog open
             date={selectedDate}
             closingBal={ledger.closingBal}
             cy={cy}
-            initialPhysical={physicalCash}
+            initialPhysical={closeModal.pc === undefined ? physicalCash : String(closeModal.pc ?? '')}
+            initialNote={closeModal.note}
             isClosing={isClosing || closeHeld}
             onCancel={() => setCloseModal(null)}
-            onConfirm={(pc, note) => { setCloseModal(null); handleCloseDay(pc, note, pc === null && closeModal.count !== ''); }}
+            onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count })}
           />
+        )}
+
+        {notSent?.day === dayOnScreen && (
+          <BillsNotSentDialog date={selectedDate} cy={cy} found={notSent.found} sending={notSent.sending} tried={notSent.tried}
+            onSend={sendNow} onWait={() => ask(null)} onCloseAnyway={closeWithout} />
         )}
 
         {showReport && (

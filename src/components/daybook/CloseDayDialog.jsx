@@ -12,9 +12,9 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
   const v = !isNaN(pcNum) ? Math.round((pcNum - closingBal) * 100) / 100 : null;
   const look = varianceLook(v, { surplusWord: 'Cash Surplus' });
