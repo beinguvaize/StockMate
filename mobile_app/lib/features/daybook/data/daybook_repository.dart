@@ -178,7 +178,7 @@ class DaybookRepository {
                 rpcName: 'settle_client_payment', includeSynced: servedFromCache))
             .where((o) => o.state != UnsyncedState.refused && o.date == date);
         final haveIds = {for (final c in collections) c['id']};
-        final extra = <Map<String, dynamic>>[];
+        final extra = queuedCreditPayments(sales).where((p) => !haveIds.contains(p['id'])).toList();
         for (final op in payOps) {
           if (haveIds.contains(op.opId)) continue;
           extra.add({

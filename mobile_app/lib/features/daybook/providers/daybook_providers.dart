@@ -40,6 +40,14 @@ class DayAlreadyClosed implements Exception {
   String toString() => 'This day is already closed. Nothing was changed.';
 }
 
+/// A close refused because the opening is not the one its figures were made from.
+class OpeningChanged extends DayAlreadyClosed {
+  const OpeningChanged();
+  @override
+  String toString() =>
+      'The opening cash of this day was changed. Nothing was saved. Check the figures and close it again.';
+}
+
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
 
@@ -83,12 +91,30 @@ class DaybookMutations extends AsyncNotifier<void> {
     ref.invalidate(dayBookListProvider);
   }
 
+  /// The day as the server has it now, for a close. Throws when any part of it
+  /// could not be read: figures of a saved copy never close a day.
+  Future<DayBookLedger> readForClose(String date) async {
+    final ctx = await ref.read(tenantContextProvider.future);
+    if (ctx == null) throw StateError('no tenant');
+    ref.invalidate(dayBookListProvider);
+    ref.invalidate(dayLedgerProvider(date));
+    final ledger = await ref.read(dayLedgerProvider(date).future);
+    if (ledger.fromCache || ledger.dayUnknown) throw StateError('$date was not read in full');
+    _sameOpening(await _openRow(ctx.tenantId, date), ledger);
+    return ledger;
+  }
+
+  void _sameOpening(DayBookRecord? row, DayBookLedger ledger) {
+    if (row != null && row.openingBalance != ledger.openingBal) throw const OpeningChanged();
+  }
+
   Future<void> closeDay({
     required String date, required DayBookLedger ledger, double? physicalCash,
   }) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
     final existing = await _openRow(ctx.tenantId, date);
+    _sameOpening(existing, ledger);
     final payload = <String, dynamic>{
       'opening_balance': ledger.openingBal,
       'closing_balance': ledger.closingBal,

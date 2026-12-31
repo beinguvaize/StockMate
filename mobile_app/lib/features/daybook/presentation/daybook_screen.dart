@@ -170,7 +170,32 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   double? get _counted =>
       double.tryParse(_physicalCashController.text.trim());
 
-  Future<void> _closeDay(DayBookLedger ledger, String date) async {
+  /// The day read again for a close; null when it could not be, which it says.
+  Future<DayBookLedger?> _readAgain(String date) async {
+    if (_busy) return null;
+    setState(() => _busy = true);
+    try {
+      return await ref.read(daybookMutationsProvider.notifier).readForClose(date);
+    } catch (e) {
+      debugPrint('[daybook] could not read the day again: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          key: const Key('day-not-read-again'),
+          content: Text(e is DayAlreadyClosed
+              ? '$e'
+              : 'This day could not be read again, so it was not closed. '
+                  'Check your internet and close it again.'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
+        ));
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _closeDay(String date) async {
     // The day's totals are the server's: with bills still waiting on this
     // phone (send_bills_mode) the owner is asked (sync-12). Not now keeps the
     // day open; Send now closes only once every bill is confirmed sent.
@@ -179,6 +204,11 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       return;
     }
     if (!mounted) return;
+    // The figures on the screen are from before the sending, and a bill can
+    // have come in from another device: the day is read again, and those
+    // figures are shown and saved.
+    final ledger = await _readAgain(date);
+    if (ledger == null || !mounted) return;
     // What was typed is what gets recorded, saved or not: the dialog shows
     // the same verdict, so the owner sees it before locking.
     final counted = _counted ?? ledger.savedPhysicalCash;
@@ -1008,7 +1038,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                         style: Bl.inter(12.5, c: Bl.body, h: 1.45))
                     : BlSlide('Slide to lock day',
                         enabled: !_busy,
-                        onConfirmed: () => _closeDay(ledger, selectedDate)),
+                        onConfirmed: () => _closeDay(selectedDate)),
               ),
           ],
         ),
