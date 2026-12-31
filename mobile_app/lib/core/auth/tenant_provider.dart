@@ -63,6 +63,12 @@ class Tenant {
   /// End of the paid period (tenants.plan_paid_until), for the payroll
   /// grandfather rule. Null when never paid.
   final DateTime? planPaidUntil;
+  /// The kind of shop. [knowsKinds] is false on a server without 20270312:
+  /// its row has no `sells`, and then the menu is left as it is.
+  final String businessType;
+  final String? sells;
+  final Map<String, dynamic> modules;
+  final bool knowsKinds;
 
   const Tenant({
     required this.id,
@@ -72,6 +78,10 @@ class Tenant {
     required this.status,
     this.trialEndDate,
     this.planPaidUntil,
+    this.businessType = 'RETAIL',
+    this.sells,
+    this.modules = const {},
+    this.knowsKinds = false,
   });
 
   factory Tenant.fromMap(Map<String, dynamic> map) {
@@ -87,6 +97,10 @@ class Tenant {
       planPaidUntil: map['plan_paid_until'] is String
           ? DateTime.tryParse(map['plan_paid_until'] as String)
           : null,
+      businessType: (map['business_type'] as String? ?? 'RETAIL').toUpperCase(),
+      sells: map['sells'] as String?,
+      modules: map['modules'] is Map ? Map<String, dynamic>.from(map['modules'] as Map) : const {},
+      knowsKinds: map.containsKey('sells'),
     );
   }
 

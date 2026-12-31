@@ -6,6 +6,7 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart';
 import 'package:mobile_app/features/finance/presentation/finance_screen.dart';
@@ -190,7 +191,7 @@ class MenuScreen extends ConsumerWidget {
                 ctx?.userProfile.name ?? ctx?.userProfile.email ?? 'User';
 
             final visible = _modules
-                .where((m) => menuTileVisible(
+                .where((m) => shopShows(ctx?.tenant, m.feature) && menuTileVisible(
                       feature: m.feature,
                       alwaysShow: m.alwaysShow,
                       roles: roles,

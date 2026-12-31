@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:flutter/material.dart';
@@ -72,6 +73,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
 
   bool _can(TenantContext? ctx, String feature) =>
       ctx != null &&
+      shopShows(ctx.tenant, feature) &&
       canAccess(feature,
           roles: ctx.roles, plan: ctx.plan, permissions: ctx.permissions,
           payrollKept: payrollKeptFor(ctx, ref.read(payrollKeptProvider).valueOrNull));
