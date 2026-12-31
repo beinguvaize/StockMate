@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/sync_service.dart' show JobStatus;
-import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'package:mobile_app/core/utils/money.dart';
 
 import 'day_book_rules.dart' show addUp;
@@ -23,31 +22,31 @@ const _names = {
   'expenses': ('expense', 'expenses'),
 };
 
+Map<String, dynamic> _payload(SyncMutation j) {
+  try {
+    return Map<String, dynamic>.from(jsonDecode(j.payload) as Map);
+  } catch (_) {
+    return const {};
+  }
+}
+
 /// Money entries not delivered yet, in words ("1 bill, 2 collections"); null
 /// when there are none. A change to a bill the server refused is left out: it
 /// waits for the owner like the bill, and is in no figure.
 Future<String?> moneyOwed(AppDatabase db, String tenantId) async {
-  Map<String, dynamic> read(SyncMutation j) {
-    try {
-      return Map<String, dynamic>.from(jsonDecode(j.payload) as Map);
-    } catch (_) {
-      return const {};
-    }
-  }
-
   final jobs = await (db.select(db.syncMutations)
         ..where((t) => t.status.isIn([...JobStatus.owed, JobStatus.failed]))
         ..orderBy([(t) => OrderingTerm(expression: t.id)]))
       .get();
   final refused = {
     for (final j in jobs)
-      if (j.status == JobStatus.failed && j.rpcName == 'process_sale') '${read(j)['p_id']}',
+      if (j.status == JobStatus.failed && j.rpcName == 'process_sale') '${_payload(j)['p_id']}',
   };
   final count = <(String, String), int>{};
   for (final j in jobs) {
     final kind = j.rpcName ?? j.targetTable;
     if (j.status == JobStatus.failed || _noMoney.contains(kind)) continue;
-    final p = read(j);
+    final p = _payload(j);
     final shop = p['p_tenant_id'] ?? p['tenant_id'];
     if (shop != null && shop != tenantId) continue;
     if (kind == 'sales' && refused.contains('${p['id']}')) continue;
@@ -59,16 +58,43 @@ Future<String?> moneyOwed(AppDatabase db, String tenantId) async {
   return [for (final MapEntry(:key, :value) in count.entries) '$value ${value == 1 ? key.$1 : key.$2}'].join(', ');
 }
 
-/// The dialog's line on bills of [date] the server refused; null when there
-/// are none.
-Future<String?> refusedBillsLine(AppDatabase db, String tenantId, String date) async {
-  final bills = [
-    for (final o in await unsyncedOps(db, tenantId))
-      if (o.state == UnsyncedState.refused && o.date == date) o.toSaleRow(),
+/// What a refused entry was worth, by kind, and whether its cash came in.
+const _refusable = {
+  'process_sale': (amount: 'p_total_amount', cashIn: true),
+  'settle_client_payment': (amount: 'p_amount', cashIn: true),
+  'process_purchase': (amount: 'p_total_amount', cashIn: false),
+  'settle_purchase_payment': (amount: 'p_amount', cashIn: false),
+  'expenses': (amount: 'amount', cashIn: false),
+};
+
+/// The dialog's line on entries of [date] the server refused, each kind by
+/// name with its count and total; null when there are none.
+Future<String?> refusedLine(AppDatabase db, String tenantId, String date) async {
+  final jobs = await (db.select(db.syncMutations)
+        ..where((t) => t.status.equals(JobStatus.failed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+      .get();
+  final amounts = <String, List<double>>{};
+  for (final j in jobs) {
+    final kind = j.rpcName ?? j.targetTable;
+    final rule = _refusable[kind];
+    if (rule == null) continue;
+    final p = _payload(j);
+    final shop = p['p_tenant_id'] ?? p['tenant_id'];
+    if (shop != null && shop != tenantId) continue;
+    if ('${p['p_date'] ?? p['date']}'.split('T').first != date) continue;
+    (amounts[kind] ??= []).add((p[rule.amount] as num?)?.toDouble() ?? 0);
+  }
+  if (amounts.isEmpty) return null;
+  final parts = [
+    for (final kind in _refusable.keys)
+      if (amounts[kind] case final List<double> a)
+        '${a.length} ${a.length == 1 ? _names[kind]!.$1 : _names[kind]!.$2} of ${Money.inr(addUp(a))}${a.length == 1 ? '' : ' in all'}',
   ];
-  if (bills.isEmpty) return null;
-  final total = addUp([for (final b in bills) b['totalAmount'] as double]);
-  return bills.length == 1
-      ? 'The server refused 1 bill of ${Money.inr(total)}. It is not in these figures, but its cash may be in the drawer.'
-      : 'The server refused ${bills.length} bills of ${Money.inr(total)} in all. They are not in these figures, but their cash may be in the drawer.';
+  final list = parts.length == 1 ? parts.single : '${parts.take(parts.length - 1).join(', ')} and ${parts.last}';
+  final cashIn = {for (final kind in amounts.keys) _refusable[kind]!.cashIn};
+  final cash = cashIn.length > 1 ? 'have moved' : cashIn.single ? 'be in the drawer' : 'have left the drawer';
+  return amounts.length == 1 && amounts.values.single.length == 1
+      ? 'The server refused $list. It is not in these figures, but its cash may $cash.'
+      : 'The server refused $list. They are not in these figures, but their cash may $cash.';
 }
