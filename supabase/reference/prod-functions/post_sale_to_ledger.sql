@@ -4,11 +4,13 @@ CREATE OR REPLACE FUNCTION public.post_sale_to_ledger()
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- collections_are_receipts (20270132)
+-- ledger_accounts_provisioned_once (20270109)
 DECLARE
   v_method   text    := UPPER(COALESCE(NEW."paymentMethod", 'CASH'));
   v_want     text;
   v_acc      record;
-  v_amount   numeric := COALESCE(NEW."paidAmount", 0);
+  v_amount   numeric := COALESCE(NEW."paidAmount", 0) - COALESCE(NEW.receipt_paid, 0);
   v_delta    numeric;
   v_when     date;
   v_new_id   text;
@@ -30,7 +32,9 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    v_delta  := v_amount - COALESCE(OLD."paidAmount", 0);
+    -- Receipt money on the bill is posted by its client_payments row, so
+    -- only the bill's own money counts.
+    v_delta  := v_amount - (COALESCE(OLD."paidAmount", 0) - COALESCE(OLD.receipt_paid, 0));
     v_edited := UPPER(COALESCE(OLD."paymentMethod",'CASH')) <> v_method
                 OR COALESCE(OLD.date,'') <> COALESCE(NEW.date,'');
 
@@ -53,8 +57,12 @@ BEGIN
          ORDER BY is_default DESC, created_at ASC LIMIT 1;
       END IF;
       IF v_acc IS NULL THEN
-        RAISE EXCEPTION 'post_sale_to_ledger: no account for tenant % (collection on %)',
-          NEW.tenant_id, NEW.id;
+        -- No account at all: create the default one, as a sale does, rather
+        -- than refuse the collection.
+        SELECT * INTO v_acc FROM public.ledger_account_provision(
+          NEW.tenant_id,
+          CASE v_cmethod WHEN 'CASH' THEN 'CASH' WHEN 'UPI' THEN 'UPI' ELSE 'BANK' END,
+          'post_sale_to_ledger');
       END IF;
 
       INSERT INTO account_transactions
@@ -102,20 +110,7 @@ BEGIN
   END IF;
 
   IF v_acc IS NULL THEN
-    SELECT NOT EXISTS (SELECT 1 FROM accounts
-                        WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL)
-      INTO v_first;
-    v_new_id := 'ACC-' || UPPER(substr(md5(NEW.tenant_id::text || v_want), 1, 10));
-    INSERT INTO accounts (id, tenant_id, name, type, opening_balance, is_default, created_at)
-    VALUES (v_new_id, NEW.tenant_id,
-            CASE v_want WHEN 'CASH' THEN 'Cash' WHEN 'UPI' THEN 'UPI' ELSE 'Bank' END,
-            v_want, 0, COALESCE(v_first, false), NOW())
-    ON CONFLICT (id) DO NOTHING;
-    SELECT * INTO v_acc FROM accounts WHERE id = v_new_id AND tenant_id = NEW.tenant_id;
-    IF v_acc IS NULL THEN
-      RAISE EXCEPTION 'post_sale_to_ledger: no account for tenant % and could not create one (%)',
-        NEW.tenant_id, v_want;
-    END IF;
+    SELECT * INTO v_acc FROM public.ledger_account_provision(NEW.tenant_id, v_want, 'post_sale_to_ledger');
   END IF;
 
   INSERT INTO account_transactions

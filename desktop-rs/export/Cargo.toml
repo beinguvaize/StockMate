@@ -1,0 +1,14 @@
+[package]
+name = "bookledger-export"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "bookledger files for other programs: Excel, CSV and Tally. No figures are worked out here, no database, no network, no screens"
+
+[lib]
+name = "bookledger_export"
+path = "src/lib.rs"
+
+[dependencies]
+# Writes .xlsx, all in this process. Named in the desktop plan.
+rust_xlsxwriter = { version = "0.106", default-features = false }

@@ -5,6 +5,7 @@
 // sale when the guest pays.
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { withStatus } from '../lib/serverReach';
 
 // `enabled` (default true) — pass false for non-restaurant tenants to skip the
 // restaurant_tables + table_orders fetch entirely (they have no floor tables).
@@ -45,16 +46,16 @@ export function useTables(tenantId, enabled = true) {
   // ── Table CRUD ───────────────────────────────────────────────
   const addTable = async ({ label, section = null, seats = 4, ...rest }) => {
     const sort = tables.length;
-    const { error: e } = await supabase.from('restaurant_tables')
-      .insert({ tenant_id: tenantId, label, section, seats, sort, ...rest });
+    const { error: e } = withStatus(await supabase.from('restaurant_tables')
+      .insert({ tenant_id: tenantId, label, section, seats, sort, ...rest }));
     if (!e) await fetchAll();
     return { error: e };
   };
 
   const deleteTable = async (id) => {
-    const { error: e } = await supabase.from('restaurant_tables')
+    const { error: e } = withStatus(await supabase.from('restaurant_tables')
       .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!e) await fetchAll();
     return { error: e };
   };
@@ -62,8 +63,8 @@ export function useTables(tenantId, enabled = true) {
   // Patch a table (label/seats/section/position/shape/size). Optimistic.
   const updateTable = async (id, patch) => {
     setTables(prev => prev.map(t => t.id === id ? { ...t, ...patch } : t));
-    const { error: e } = await supabase.from('restaurant_tables')
-      .update(patch).eq('id', id).eq('tenant_id', tenantId);
+    const { error: e } = withStatus(await supabase.from('restaurant_tables')
+      .update(patch).eq('id', id).eq('tenant_id', tenantId));
     return { error: e };
   };
 
@@ -72,17 +73,17 @@ export function useTables(tenantId, enabled = true) {
   const openTab = async (tableId) => {
     const existing = openTabs[tableId];
     if (existing) return { data: existing, error: null };
-    const { data, error: e } = await supabase.from('table_orders')
+    const { data, error: e } = withStatus(await supabase.from('table_orders')
       .insert({ tenant_id: tenantId, table_id: tableId, status: 'OPEN', cart: [] })
-      .select().single();
+      .select().single());
     if (!e && data) setOpenTabs(prev => ({ ...prev, [tableId]: data }));
     return { data, error: e };
   };
 
   // Persist the cart on an open tab (called as the order is built).
   const saveTab = async (tabId, cart, extra = {}) => {
-    const { error: e } = await supabase.from('table_orders')
-      .update({ cart, ...extra }).eq('id', tabId).eq('tenant_id', tenantId);
+    const { error: e } = withStatus(await supabase.from('table_orders')
+      .update({ cart, ...extra }).eq('id', tabId).eq('tenant_id', tenantId));
     if (!e) {
       setOpenTabs(prev => {
         const next = { ...prev };
@@ -95,25 +96,25 @@ export function useTables(tenantId, enabled = true) {
 
   // Close a tab once it's been settled into a sale.
   const settleTab = async (tabId, saleId) => {
-    const { error: e } = await supabase.from('table_orders')
+    const { error: e } = withStatus(await supabase.from('table_orders')
       .update({ status: 'SETTLED', sale_id: saleId, settled_at: new Date().toISOString() })
-      .eq('id', tabId).eq('tenant_id', tenantId);
+      .eq('id', tabId).eq('tenant_id', tenantId));
     if (!e) await fetchAll();
     return { error: e };
   };
 
   const voidTab = async (tabId) => {
-    const { error: e } = await supabase.from('table_orders')
+    const { error: e } = withStatus(await supabase.from('table_orders')
       .update({ status: 'VOID', settled_at: new Date().toISOString() })
-      .eq('id', tabId).eq('tenant_id', tenantId);
+      .eq('id', tabId).eq('tenant_id', tenantId));
     if (!e) await fetchAll();
     return { error: e };
   };
 
   // Move an open tab to a different (free) table.
   const transferTab = async (tabId, toTableId) => {
-    const { error: e } = await supabase.from('table_orders')
-      .update({ table_id: toTableId }).eq('id', tabId).eq('tenant_id', tenantId);
+    const { error: e } = withStatus(await supabase.from('table_orders')
+      .update({ table_id: toTableId }).eq('id', tabId).eq('tenant_id', tenantId));
     if (!e) await fetchAll();
     return { error: e };
   };
@@ -121,12 +122,12 @@ export function useTables(tenantId, enabled = true) {
   // Merge one open tab into another: combine carts, void the source tab.
   const mergeTabs = async (fromTab, intoTab) => {
     const mergedCart = [...(intoTab.cart || []), ...(fromTab.cart || [])];
-    const { error: e1 } = await supabase.from('table_orders')
-      .update({ cart: mergedCart }).eq('id', intoTab.id).eq('tenant_id', tenantId);
+    const { error: e1 } = withStatus(await supabase.from('table_orders')
+      .update({ cart: mergedCart }).eq('id', intoTab.id).eq('tenant_id', tenantId));
     if (e1) return { error: e1 };
-    const { error: e2 } = await supabase.from('table_orders')
+    const { error: e2 } = withStatus(await supabase.from('table_orders')
       .update({ status: 'VOID', settled_at: new Date().toISOString() })
-      .eq('id', fromTab.id).eq('tenant_id', tenantId);
+      .eq('id', fromTab.id).eq('tenant_id', tenantId));
     await fetchAll();
     return { error: e2 };
   };

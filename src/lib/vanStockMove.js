@@ -1,3 +1,6 @@
+import { classifyError } from './errorCodes';
+import { mayHaveCommitted } from './serverReach';
+
 /**
  * Van load / unload: move each line from one location to another.
  *
@@ -20,12 +23,16 @@ export const isMissingRpcFunction = (error) =>
   !!error && (error.code === 'PGRST202' || error.code === '42883'
     || /could not find the function/i.test(String(error.message || '')));
 
+/** Why a line did not move. A busy server (a deadlock among them) refused it whole: said in plain words, with the support code. */
+const why = (error) => (classifyError(error).code === 'SRV-02' && !mayHaveCommitted(error)
+  ? 'The server was busy, so this did not move. Try again. (SRV-02)' : error.message);
+
 async function legacyMove(rpc, { productId, quantity, fromLocId, toLocId, tenantId, reasons }) {
   const { error: deductErr } = await rpc('adjust_inventory_atomic', {
     p_product_id: productId, p_location_id: fromLocId, p_amount: -quantity,
     p_reason: reasons.out, p_tenant_id: tenantId,
   });
-  if (deductErr) return `Deduct error (${productId}): ${deductErr.message}`;
+  if (deductErr) return `Deduct error (${productId}): ${why(deductErr)}`;
   const { error: addErr } = await rpc('adjust_inventory_atomic', {
     p_product_id: productId, p_location_id: toLocId, p_amount: +quantity,
     p_reason: reasons.in, p_tenant_id: tenantId,
@@ -36,7 +43,7 @@ async function legacyMove(rpc, { productId, quantity, fromLocId, toLocId, tenant
       p_reason: reasons.rollback, p_tenant_id: tenantId,
     });
     if (backErr) console.error('[vanStockMove] rollback failed:', productId, backErr);
-    return `Add error (${productId}): ${addErr.message}`;
+    return `Add error (${productId}): ${backErr ? addErr.message : why(addErr)}`;
   }
   return null;
 }
@@ -60,7 +67,7 @@ export async function moveVanStock(rpc, { items, fromLocId, toLocId, tenantId, u
       if (!error) { transferred++; continue; }
       if (!isMissingRpcFunction(error)) {
         console.error('[vanStockMove] transfer_inventory_atomic failed:', productId, error);
-        errors.push(`Deduct error (${productId}): ${error.message}`);
+        errors.push(`Deduct error (${productId}): ${why(error)}`);
         continue;
       }
       atomic = false;   // nothing ran; this database has the old path only

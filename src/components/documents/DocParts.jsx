@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Trash2, ScanLine, Search, X, AlertCircle } from 'lucide-react';
 import Dialog from '../ui/Dialog';
+import { buildCatalogIndex, findByCode } from '../../lib/pos/catalog';
 import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
@@ -121,12 +122,17 @@ const cellCls = 'h-[30px] w-full rounded-lg bg-surface px-[9px] font-tight text-
 export const DocItemGrid = ({ lines = [], products = [], gstOn = true, onAdd, onPatch, onRemove, manual = false, onAddBlank }) => {
   const [picker, setPicker] = useState(false);
   const [query, setQuery] = useState('');
+  const codes = useMemo(() => buildCatalogIndex(products), [products]);
+  // A whole barcode or SKU, scanned or typed: every product on it, by the till's rule.
+  const onCode = useMemo(() => findByCode(codes, query.trim()), [codes, query]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return products.slice(0, 50);
-    return products.filter((p) => `${p.name} ${p.sku || ''}`.toLowerCase().includes(q)).slice(0, 50);
-  }, [products, query]);
+    const named = products.filter((p) => !onCode.includes(p) && `${p.name} ${p.sku || ''}`.toLowerCase().includes(q));
+    return [...onCode, ...named].slice(0, 50);
+  }, [products, query, onCode]);
   const closePicker = () => { setPicker(false); setQuery(''); };
+  const pick = (p) => { onAdd(p); closePicker(); };
 
   return (
     <div className="overflow-hidden rounded-[14px] border border-line bg-surface">
@@ -192,20 +198,22 @@ export const DocItemGrid = ({ lines = [], products = [], gstOn = true, onAdd, on
         </button>
         {manual
           ? <button type="button" onClick={() => setPicker(true)} className="m-press flex h-10 items-center gap-1.5 rounded-pill px-4 font-tight text-[13.5px] font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile">Pick product</button>
-          : <button type="button" className="m-press flex h-10 items-center gap-1.5 rounded-pill px-4 font-tight text-[13.5px] font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile"><ScanLine size={15} /> Scan</button>}
+          : <button type="button" onClick={() => setPicker(true)} className="m-press flex h-10 items-center gap-1.5 rounded-pill px-4 font-tight text-[13.5px] font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile"><ScanLine size={15} /> Scan</button>}
       </div>
 
       {picker && (
         <Dialog open onClose={closePicker} width={500} label="Add item" header={(
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-mute" size={16} />
-            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search products" aria-label="Search products"
+            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search or scan a product" aria-label="Search products"
+              onKeyDown={(e) => { if (e.key === 'Enter' && onCode.length === 1) { e.preventDefault(); pick(onCode[0]); } }}
               className="h-9 w-full rounded-pill bg-well pl-10 pr-4 text-[14px] text-ink outline-none placeholder:text-mute focus:shadow-[inset_0_0_0_2px_var(--color-ink)]" />
           </div>
         )}>
           <div className="max-h-[56vh] overflow-auto">
+            {onCode.length > 1 && <p role="status" className="px-1 pb-2 text-[13px] text-body">{onCode.length} products have this code. Choose one.</p>}
             {filtered.map((p) => (
-              <button key={p.id} type="button" data-card onClick={() => { onAdd(p); closePicker(); }}
+              <button key={p.id} type="button" data-card onClick={() => pick(p)}
                 className="flex w-full items-center gap-3 rounded-lg border-t border-sep px-1 py-2.5 text-left first:border-t-0 hover:bg-tile">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-tile font-tight text-[12px] font-semibold text-body">{initials(p.name)}</span>
                 <span className="min-w-0 flex-1">
@@ -239,9 +247,9 @@ export const Seg = ({ value, onChange, options, ariaLabel, className }) => (
 );
 
 /** On/off switch, the redesign's. */
-export const Switch = ({ checked, onChange, label, id }) => (
-  <button id={id} type="button" role="switch" aria-checked={!!checked} aria-label={label} onClick={() => onChange(!checked)}
-    className={cn('relative h-5 w-[34px] shrink-0 rounded-pill transition-colors duration-(--dur-press)', checked ? 'bg-ink' : 'bg-line')}>
+export const Switch = ({ checked, onChange, label, id, disabled = false }) => (
+  <button id={id} type="button" role="switch" aria-checked={!!checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+    className={cn('relative h-5 w-[34px] shrink-0 rounded-pill transition-colors duration-(--dur-press) disabled:cursor-not-allowed disabled:opacity-50', checked ? 'bg-ink' : 'bg-line')}>
     <span className={cn('absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(17,20,24,0.25)] transition-transform duration-(--dur-press)', checked && 'translate-x-[14px]')} />
   </button>
 );

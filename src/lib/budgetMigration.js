@@ -15,6 +15,7 @@
  */
 
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
 
 const KEY_PREFIX = 'ledgr_budget:';
 const SENTINEL_KEY = 'ledgr_budget_migrated_v1';
@@ -79,9 +80,9 @@ export const migrateLocalBudgetsOnce = async () => {
     }
 
     // tenant_id comes from the localStorage key, never from the column default.
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('budgets')
-      .upsert(rows, { onConflict: 'tenant_id,period,category' });
+      .upsert(rows, { onConflict: 'tenant_id,period,category' }));
 
     if (error) {
       console.warn('[budgetMigration] upload failed — leaving localStorage intact', error);

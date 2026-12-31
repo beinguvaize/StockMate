@@ -38,6 +38,49 @@ function decorate(table, row) {
   return row;
 }
 
+/**
+ * Which bills on this device have the server's own lines, and as of when.
+ *
+ * A bill's lines come nested in it (`sale_items`) from the screens' read; the
+ * sync's changed-rows read brings the bill without them, and a payment taken
+ * here rewrites part of it. So a stored bill says itself what it is: written
+ * with its lines -> `_lines = { at: its updated_at, extra: columns this device
+ * added }`; changed in any way since -> the mark goes. Read by `billsHeld`
+ * only; no screen ever sees it (`plainRow`).
+ */
+function markLines(table, prev, row, merged) {
+  if (table !== 'sales') return merged;
+  if (Array.isArray(row.sale_items) && row.updated_at) {
+    return { ...merged, _lines: { at: row.updated_at, extra: Object.keys(merged).filter((k) => k !== '_lines' && !(k in row)) } };
+  }
+  if (!prev?._lines) return merged;
+  const same = Object.keys(row).every((k) => JSON.stringify(row[k]) === JSON.stringify(prev[k]));
+  return same ? merged : { ...merged, _lines: null };
+}
+
+const plainRow = (row) => {
+  if (!row || !('_lines' in row)) return row;
+  const { _lines, ...rest } = row;
+  return rest;
+};
+
+/**
+ * Bills on this device that are exactly the server's, lines included.
+ * @param {{ id: string, updated_at: string }[]} versions  what the server has now
+ * @returns {Promise<Map<string, object>>}  id -> the row as the server gave it
+ */
+export async function billsHeld(versions) {
+  const at = new Map((versions || []).map((v) => [v.id, v.updated_at]));
+  const out = new Map();
+  for (const row of await readRows('sales')) {
+    if (!row._lines?.at || row._lines.at !== at.get(row.id)) continue;
+    const copy = plainRow(row);
+    for (const k of row._lines.extra) delete copy[k];
+    out.set(row.id, copy);
+  }
+  return out;
+}
+
 // ─── row stores ──────────────────────────────────────────────────────────────
 
 /**
@@ -73,7 +116,7 @@ export async function putRecords(table, rows) {
         slice.map(async (row) => {
           const prev = await tx.store.get(own ? row.id : `${table}:${row.id}`);
           const base = own ? prev : prev?.data;
-          const merged = base ? { ...base, ...row } : row;
+          const merged = markLines(table, base, row, base ? { ...base, ...row } : row);
           return own
             ? tx.store.put(decorate(table, merged))
             : tx.store.put({
@@ -102,6 +145,10 @@ export async function putRecords(table, rows) {
  * pull-time one: belt and braces on the one thing that must never be sold.
  */
 export async function getRecords(table) {
+  return (await readRows(table)).map(plainRow);
+}
+
+async function readRows(table) {
   try {
     const db = await getDb();
     if (!db) return [];

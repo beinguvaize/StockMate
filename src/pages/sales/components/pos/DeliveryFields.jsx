@@ -1,6 +1,6 @@
 import React from 'react';
 import { MapPin, Calendar, MessageSquare, Check } from 'lucide-react';
-import { cn } from '../../../../lib/utils';
+import { cn, todayISOInAppTZ } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 
 const fieldCls = 'w-full h-9 rounded-[10px] bg-surface px-3 text-[13.5px] text-ink tabular-nums shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-shadow duration-(--dur-press) placeholder:text-mute focus:shadow-[inset_0_0_0_2px_var(--color-ink)]';
@@ -55,7 +55,7 @@ export default function DeliveryFields({ deliveryDetails, setDeliveryDetails, cl
           <label htmlFor="co-del-date" className="flex items-center gap-1 mb-1.5 font-tight text-[12.5px] font-semibold text-ink-2"><Calendar size={12} /> Date</label>
           <input id="co-del-date" type="date"
             value={deliveryDetails.date}
-            min={new Date().toISOString().split('T')[0]}
+            min={todayISOInAppTZ()}
             onChange={e => setDeliveryDetails(p => ({ ...p, date: e.target.value }))}
             className={fieldCls}
           />

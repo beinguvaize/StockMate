@@ -5,6 +5,7 @@ import {
   AlertCircle, ShieldAlert, Activity, CheckCircle2, 
   ChevronDown, ChevronUp, Filter, RefreshCcw, Search, Clock, Zap
 } from 'lucide-react';
+import { withStatus } from '../../lib/serverReach';
 
 const ErrorDiagnosticsPanel = () => {
   const [logs, setLogs] = useState([]);
@@ -65,10 +66,10 @@ const ErrorDiagnosticsPanel = () => {
 
   const updateStatus = async (id, status) => {
     try {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('platform_error_logs')
         .update({ status })
-        .eq('id', id);
+        .eq('id', id));
 
       if (error) throw error;
       setLogs(prev => prev.map(log => log.id === id ? { ...log, status } : log));

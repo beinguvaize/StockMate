@@ -65,9 +65,10 @@ describe('row buttons follow the permission', () => {
 describe('seat limit from PLANS', () => {
   const active = (n) => Array.from({ length: n }, (_, i) => ({ id: `u${i}`, status: 'ACTIVE' }));
   it('full at maxUsers, inactive logins do not count, unlimited never full', () => {
-    expect(seatsFull(active(5), 'PRO')).toBe(true);
-    expect(seatsFull(active(4), 'PRO')).toBe(false);
-    expect(seatsFull([...active(4), { id: 'z', status: 'INACTIVE' }], 'PRO')).toBe(false);
+    expect(seatsFull(active(3), 'PRO')).toBe(true);
+    expect(seatsFull(active(2), 'PRO')).toBe(false);
+    expect(seatsFull([...active(2), { id: 'z', status: 'INACTIVE' }], 'PRO')).toBe(false);
+    expect(seatsFull(active(1), 'GROWTH')).toBe(true);
     expect(seatsFull(active(1), 'FREE')).toBe(true);
     expect(seatsFull(active(50), 'ENTERPRISE')).toBe(false);
     expect(seatsFull(active(50), 'NOPE')).toBe(false);
