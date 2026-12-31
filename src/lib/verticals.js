@@ -18,11 +18,14 @@
 // Use the plan axis for that. This one decides what is SHOWN.
 // ─────────────────────────────────────────────────────────────────────────
 
+// What today's pickers offer. The database also knows WHOLESALE (Van /
+// wholesale, 20270312); the new sign-up and Settings screens will offer it.
 export const BUSINESS_TYPES = ['RETAIL', 'RESTAURANT', 'SERVICES'];
 
 // Industry picker metadata (registration / onboarding).
 export const VERTICAL_META = {
   RETAIL:     { label: 'Retail / Distribution', tagline: 'Shops, wholesale, B2B & B2C', icon: 'Store' },
+  WHOLESALE:  { label: 'Van / wholesale',       tagline: 'Routes, van stock, shops you supply', icon: 'Truck' },
   RESTAURANT: { label: 'Restaurant / Food',     tagline: 'Dine-in, takeaway, delivery',  icon: 'UtensilsCrossed' },
   SERVICES:   { label: 'Professional Services',  tagline: 'Appointments & service billing', icon: 'Briefcase' },
 };
@@ -95,6 +98,30 @@ export const DEFAULT_MODULES = {
   },
 };
 
+// Van / wholesale: as Retail, without Manufacturing (the owner can switch it on).
+DEFAULT_MODULES.WHOLESALE = { ...DEFAULT_MODULES.RETAIL, manufacturing: false };
+
+// What a RETAIL shop sells (tenants.sells) moves some defaults. The database
+// has the same list (shop_switch_defaults, 20270312) and verticals.test.js
+// compares the two. Not chosen (null), or `other`: the plain Retail set.
+export const SELLS_DEFAULTS = {
+  grocery:         { vehicles: false, manufacturing: false, supermarket: true },
+  vegetables_fish: { vehicles: false, manufacturing: false, supermarket: true },
+  hardware:        { manufacturing: false },
+  stationery:      { vehicles: false, manufacturing: false },
+  bakery:          { vehicles: false },
+  mobile:          { vehicles: false, manufacturing: false },
+  parts:           { automotive: true },
+  other:           {},
+};
+
+/** The switches a shop starts with, before its owner's own and its plan. */
+export function defaultModules(businessType, sells) {
+  const type = normalizeType(businessType);
+  const bySells = type === 'RETAIL' && Object.hasOwn(SELLS_DEFAULTS, sells ?? '') ? SELLS_DEFAULTS[sells] : {};
+  return { ...DEFAULT_MODULES[type], ...bySells };
+}
+
 // What each toggle MEANS, for the screen that switches them. Without this the
 // settings page would render raw keys like `recipe_deduct`, which is a database
 // column name, not a sentence a shopkeeper can act on.
@@ -160,6 +187,7 @@ const BASE_TERMS = {
 
 export const TERMS = {
   RETAIL: { ...BASE_TERMS },
+  WHOLESALE: { ...BASE_TERMS },
   RESTAURANT: {
     ...BASE_TERMS,
     product: 'Dish', products: 'Dishes',
@@ -182,14 +210,14 @@ export const TERMS = {
 // Normalize whatever the DB hands back to a known type.
 export function normalizeType(businessType) {
   const t = String(businessType || 'RETAIL').toUpperCase();
-  return BUSINESS_TYPES.includes(t) ? t : 'RETAIL';
+  return Object.hasOwn(DEFAULT_MODULES, t) ? t : 'RETAIL';
 }
 
-// Effective modules = vertical defaults overlaid with the tenant's overrides.
+// Effective modules = the defaults for the kind of shop and what it sells,
+// overlaid with the switches the owner set.
 export function resolveModules(tenant) {
-  const type = normalizeType(tenant?.business_type);
   const overrides = (tenant && typeof tenant.modules === 'object' && tenant.modules) || {};
-  return { ...DEFAULT_MODULES[type], ...overrides };
+  return { ...defaultModules(tenant?.business_type, tenant?.sells), ...overrides };
 }
 
 // Single module check. Unknown keys default to enabled (spine modules aren't
