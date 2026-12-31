@@ -8,7 +8,7 @@ import { FailNote } from './NewBomDialog';
 import { Sec, selCls } from './Cards';
 import { todayISOInAppTZ, cn } from '../../lib/utils';
 import {
-  buildMaterials, buildRollup, shortages, shortNotice, productName, qtyText, unitSuffix,
+  buildMaterials, buildRollup, mainStoreStock, shortages, shortNotice, productName, qtyText, unitSuffix,
 } from '../../lib/manufacturingView';
 import { classifyWrite } from '../../lib/serverReach';
 
@@ -17,7 +17,7 @@ import { classifyWrite } from '../../lib/serverReach';
  * a bill of materials. Same createProductionOrder call and payload as before.
  * Nothing leaves stock here; the costs shown are the cost-price estimate.
  */
-export default function NewBuildDialog({ open, onClose, products = [], boms = [], bomComponents = [], words, money, createProductionOrder, onSaved, onReread }) {
+export default function NewBuildDialog({ open, onClose, products = [], balances = [], locations = [], boms = [], bomComponents = [], words, money, createProductionOrder, onSaved, onReread }) {
   const [bomId, setBomId] = useState('');
   const [qty, setQty] = useState('');
   const [costs, setCosts] = useState([{ label: '', amount: '' }]);
@@ -35,9 +35,10 @@ export default function NewBuildDialog({ open, onClose, products = [], boms = []
   }, [open]);
 
   const bom = boms.find((b) => b.id === bomId);
-  const materials = useMemo(() => buildMaterials({ bom, qty, bomComponents, products }), [bom, qty, bomComponents, products]);
+  const store = useMemo(() => mainStoreStock(balances, locations), [balances, locations]);
+  const materials = useMemo(() => buildMaterials({ bom, qty, bomComponents, products, store }), [bom, qty, bomComponents, products, store]);
   const roll = buildRollup(materials, costs, qty);
-  const notice = shortNotice(shortages(materials, products));
+  const notice = shortNotice(shortages(materials, products), store?.name);
   const setCost = (i, k, v) => setCosts((cs) => cs.map((c, idx) => (idx === i ? { ...c, [k]: v } : c)));
   const ok = !!bom && Number(qty) > 0;
 
@@ -107,6 +108,7 @@ export default function NewBuildDialog({ open, onClose, products = [], boms = []
                     <span className="min-w-0 truncate">{productName(products, m.productId)}</span>
                     <span className={cn('text-right text-[12px]', m.short ? 'font-semibold text-bad-text' : 'text-mute')}>
                       {m.short ? 'Short · ' : ''}have {qtyText(m.available)}{unitSuffix(m.unit)}
+                      {m.elsewhere > 0 && ` · ${qtyText(m.elsewhere)} elsewhere`}
                     </span>
                     <span className="text-right font-tight text-[13.5px] font-semibold tabular-nums">× {qtyText(m.quantity)}</span>
                     <span className="text-right font-tight tabular-nums text-body">{money(m.cost)}</span>
