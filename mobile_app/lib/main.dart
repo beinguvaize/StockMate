@@ -19,6 +19,7 @@ import 'package:mobile_app/core/theme/typography.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/features/auth/presentation/login_screen.dart';
 import 'package:mobile_app/features/dashboard/presentation/dashboard_screen.dart';
+import 'package:mobile_app/features/purchases/data/purchase_expiry.dart';
 import 'package:mobile_app/features/settings/presentation/widgets/gst_notice.dart';
 import 'package:mobile_app/features/shell/desktop_shell.dart';
 import 'package:lucide_icons/lucide_icons.dart';
@@ -39,7 +40,12 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 });
 
 final syncServiceProvider = Provider<SyncService>((ref) {
-  final svc = SyncService(ref.watch(databaseProvider));
+  final svc = SyncService(
+    ref.watch(databaseProvider),
+    // A purchase's expiry date goes on the batch the purchase made.
+    transport: PurchaseExpiryTransport(
+        SupabaseSyncTransport(), supabaseStampExpiry(() => supabase)),
+  );
   ref.onDispose(svc.dispose);
   return svc;
 });
@@ -421,8 +427,11 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
           // shop, then only what changed.
           // ignore: unawaited_futures
           ref.read(realtimeSyncProvider).syncNow(cache: true);
+          final outbox = ref.read(syncServiceProvider);
           // ignore: unawaited_futures
-          ref.read(syncServiceProvider).sync();
+          outbox.sync();
+          // Expiry dates of purchases the app was closed in the middle of.
+          unawaited(recoverExpiries(outbox, ctx.tenantId));
           // Check GitHub Releases for a newer APK and prompt if found.
           // ignore: unawaited_futures
           AutoUpdater.instance.checkForUpdate(context);
