@@ -4,11 +4,14 @@
 // shop-wide settings, Not sent → Sales on this phone, and Sync now / Send
 // now each calling the existing action exactly once.
 
+import 'dart:async';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart' show readShopRowProvider;
 import 'package:mobile_app/core/auth/offline_allowance.dart';
 import 'package:mobile_app/core/auth/offline_guard.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -367,6 +370,22 @@ void main() {
       expect(find.byKey(const Key('sync-sheet-sync-now')), findsOneWidget);
       expect(find.byKey(const Key('sync-sheet-diagnostics')), findsOneWidget);
       expect(find.byKey(const Key('sync-sheet-refused')), findsNothing);
+    });
+
+    testUi('Sync now also reads the shop again, and does not wait for it', (tester) async {
+      var reads = 0;
+      final never = Completer<Map<String, dynamic>?>();
+      await openSheet(tester, [
+        ...base(owner, lastRefresh: t0),
+        readShopRowProvider.overrideWithValue(() {
+          reads++;
+          return never.future;
+        }),
+      ]);
+      await tester.tap(find.text('Sync now'));
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      expect(actions.syncs, 1);
     });
 
     testUi('Sync now calls the existing sync once', (tester) async {

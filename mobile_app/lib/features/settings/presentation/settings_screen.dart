@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show pendingSyncCountProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -321,6 +322,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 ],
                               ),
                   ),
+                  const BusinessKindSection(),
                   _group('App', [
                     _row(
                       icon: BlIcons.bell,

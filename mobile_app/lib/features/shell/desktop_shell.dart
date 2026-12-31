@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/sync/offline_sync.dart';
 import 'package:mobile_app/core/theme/colors.dart';
@@ -199,6 +200,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                         children: _navItems.asMap().entries.map((entry) {
                           final i = entry.key;
                           final item = entry.value;
+                          if (!shopShows(ctx?.tenant, item.feature)) return const SizedBox.shrink();
                           final accessible = canOpen(item.feature,
                               roles: roles, plan: plan, permissions: permissions, payrollKept: kept);
                           final isSelected = _selectedIndex == i && accessible;

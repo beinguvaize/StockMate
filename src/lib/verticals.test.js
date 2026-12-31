@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   BUSINESS_TYPES,
   VERTICAL_META,
   DEFAULT_MODULES,
+  SELLS_DEFAULTS,
+  defaultModules,
   MODULE_META,
   MODULE_KEYS,
   normalizeType,
@@ -203,5 +206,53 @@ describe('overridesFrom', () => {
 
   it('treats an unknown vertical as RETAIL, like everything else here', () => {
     expect(overridesFrom('JEWELLERY', { tables: true })).toEqual({ tables: true });
+  });
+});
+
+describe('Van / wholesale and what a shop sells (20270312)', () => {
+  const sql = readFileSync(new URL('../../supabase/migrations/20270312_business_kinds.sql', import.meta.url), 'utf8');
+  const body = sql.slice(sql.indexOf('FUNCTION public.shop_switch_defaults(p_type'), sql.indexOf('FUNCTION public.shop_switches_by_hand('));
+  const [byType, bySells] = body.split('CASE p_sells');
+  const sets = (text) => Object.fromEntries([...text.matchAll(/WHEN '(\w+)'\s+THEN '(\{[^}]*\})'/g)].map((m) => [m[1], JSON.parse(m[2])]));
+  const plain = JSON.parse(byType.match(/ELSE\s+'(\{[^}]+\})'/)[1]);
+  const live = Object.keys(plain);
+
+  it('WHOLESALE is known, with the words of Retail and its switches, without Manufacturing', () => {
+    expect(normalizeType('wholesale')).toBe('WHOLESALE');
+    expect(resolveModules({ business_type: 'WHOLESALE' })).toEqual({ ...DEFAULT_MODULES.RETAIL, manufacturing: false });
+    expect(term('WHOLESALE', 'product')).toBe('Product');
+    expect(VERTICAL_META.WHOLESALE.label).toBe('Van / wholesale');
+    expect(BUSINESS_TYPES).toEqual(['RETAIL', 'RESTAURANT', 'SERVICES']);
+  });
+
+  it('the database starts every kind of shop with the same switches as this file', () => {
+    const types = { RETAIL: plain, ...sets(byType) };
+    expect(Object.keys(types).sort()).toEqual(Object.keys(DEFAULT_MODULES).sort());
+    for (const [type, want] of Object.entries(types)) {
+      expect(Object.keys(want).sort(), type).toEqual([...live].sort());
+      for (const k of live) expect(defaultModules(type)[k], `${type} ${k}`).toBe(want[k]);
+    }
+    const sells = sets(bySells);
+    expect({ ...sells, other: {} }).toEqual(SELLS_DEFAULTS);
+  });
+
+  it('the database takes the same list of what a shop sells, and leaves out only the switches that do nothing', () => {
+    const listed = sql.match(/tenants_sells_chk CHECK \(sells IN \(([^)]*)\)/)[1].match(/\w+/g);
+    expect(listed.sort()).toEqual(Object.keys(SELLS_DEFAULTS).sort());
+    expect(MODULE_KEYS.filter((k) => !live.includes(k)).sort()).toEqual(['channels', 'modifiers', 'orders', 'pos', 'tables']);
+  });
+
+  it('what a shop sells counts only for RETAIL, and an unknown or missing value changes nothing', () => {
+    expect(resolveModules({ business_type: 'RETAIL', sells: 'grocery' })).toMatchObject({ vehicles: false, manufacturing: false, supermarket: true });
+    for (const type of ['WHOLESALE', 'SERVICES', 'RESTAURANT']) {
+      expect(resolveModules({ business_type: type, sells: 'grocery' })).toEqual(DEFAULT_MODULES[type]);
+    }
+    for (const sells of [null, undefined, '', 'jewels', 'toString']) {
+      expect(resolveModules({ business_type: 'RETAIL', sells })).toEqual(DEFAULT_MODULES.RETAIL);
+    }
+  });
+
+  it("the owner's own switch wins over what the shop sells", () => {
+    expect(resolveModules({ business_type: 'RETAIL', sells: 'grocery', modules: { vehicles: true } }).vehicles).toBe(true);
   });
 });

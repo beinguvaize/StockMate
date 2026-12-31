@@ -1,3 +1,5 @@
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
+import 'package:mobile_app/features/settings/presentation/business_kind_section.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,6 +7,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/business/business_kind.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/navigation/tab_back_scope.dart';
 import 'package:mobile_app/core/navigation/tab_history.dart';
@@ -41,7 +44,8 @@ class DashboardScreen extends ConsumerStatefulWidget {
 typedef _NavTab = ({String feature, String icon, String label, Widget tab});
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
-  int _selectedIndex = 0;
+  /// By feature, not by place: the bar gains and loses tabs.
+  String _selected = 'dashboard';
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _history = TabHistory();
 
@@ -55,25 +59,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   ];
 
   // Tabs the current user may see — filtered by the shared RBAC matrix.
-  List<_NavTab> _visibleTabs(List<String> roles, String plan, Map? permissions) {
+  List<_NavTab> _visibleTabs(TenantContext? ctx, {bool openRoute = false}) {
     return _allTabs.where((t) =>
         t.feature == '__menu__' ||
-        canAccess(t.feature, roles: roles, plan: plan, permissions: permissions)
+        ((shopShows(ctx?.tenant, t.feature) || (openRoute && t.feature == 'logistics')) &&
+            canAccess(t.feature,
+                roles: ctx?.roles ?? [], plan: ctx?.plan ?? 'FREE', permissions: ctx?.permissions))
     ).toList();
+  }
+
+  int _indexIn(List<_NavTab> tabs) {
+    final i = tabs.indexWhere((t) => t.feature == _selected);
+    return i < 0 ? 0 : i;
   }
 
   List<_NavTab> _currentTabs() {
     final ctx = ref.read(tenantContextProvider).value;
-    return _visibleTabs(ctx?.roles ?? [], ctx?.plan ?? 'FREE', ctx?.permissions);
+    return _visibleTabs(ctx,
+        openRoute: !shopShows(ctx?.tenant, 'logistics') && ref.read(activeRouteProvider).valueOrNull != null);
   }
 
   /// Every tab change goes through here so the back history sees it.
   void _goToIndex(int index, List<_NavTab> tabs) {
     if (tabs.isEmpty) return;
-    final from = tabs[_selectedIndex.clamp(0, tabs.length - 1)].feature;
+    final from = tabs[_indexIn(tabs)].feature;
     final to = tabs[index.clamp(0, tabs.length - 1)].feature;
     _history.visit(from, to);
-    setState(() => _selectedIndex = index);
+    setState(() => _selected = to);
   }
 
   void _switchTab(int index) => _goToIndex(index, _currentTabs());
@@ -93,16 +105,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   /// Back button: jump to a tab without recording it as a new visit.
   void _backToFeature(String feature) {
-    final idx = _currentTabs().indexWhere((t) => t.feature == feature);
-    if (idx >= 0) setState(() => _selectedIndex = idx);
+    if (_currentTabs().any((t) => t.feature == feature)) setState(() => _selected = feature);
   }
 
   @override
   Widget build(BuildContext context) {
     final ctx = ref.watch(tenantContextProvider).value;
-    final tabs = _visibleTabs(
-        ctx?.roles ?? [], ctx?.plan ?? 'FREE', ctx?.permissions);
-    final selIdx = tabs.isEmpty ? 0 : _selectedIndex.clamp(0, tabs.length - 1);
+    final tabs = _visibleTabs(ctx, openRoute: openRouteKeepsMyRoute(ref, ctx?.tenant));
+    final selIdx = _indexIn(tabs);
     final currentFeature = tabs.isEmpty ? '' : tabs[selIdx].feature;
 
     return TabBackScope(
@@ -507,7 +517,8 @@ class _AppDrawer extends ConsumerWidget {
               label: s.label,
               items: s.items
                   .where((i) => canOpen(i.feature,
-                      roles: roles, plan: plan, permissions: permissions, payrollKept: kept))
+                      roles: roles, plan: plan, permissions: permissions, payrollKept: kept) &&
+                      shopShows(tenant?.tenant, i.feature))
                   .toList(),
             ))
         .where((s) => s.items.isNotEmpty)
