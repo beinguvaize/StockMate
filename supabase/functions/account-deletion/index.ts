@@ -12,6 +12,7 @@ Deno.serve((req) => handle(req, {
   env: (k) => Deno.env.get(k),
   rpc: async (fn, args) => await admin.rpc(fn, args),
   fetch: (...a) => fetch(...a),
+  // @ts-ignore EdgeRuntime is provided by the Supabase runtime (as in drive-backup)
   background: (p) => EdgeRuntime.waitUntil(p),
   log: (event, fields = {}) => console.log(JSON.stringify({ fn: "account-deletion", event, ...fields })),
 }));
