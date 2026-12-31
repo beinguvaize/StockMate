@@ -1,3 +1,6 @@
+/// sales.delivery_method, as the web reads it.
+bool isDeliveryBill(Object? method) => '${method ?? ''}'.toUpperCase() == 'DELIVERY';
+
 class Sale {
   final String id;
   final String? shopId;
@@ -10,8 +13,10 @@ class Sale {
   final double? subtotal;
   final double? discount;
   /// Made by the GST-after-the-order-discount rule (20270170 / 20270171).
-  /// False when the row does not say (the phone's saved copy does not keep it).
-  final bool gstAfterDiscount;
+  /// Null when the row does not say (the phone's saved copy does not keep it).
+  final bool? gstAfterDiscount;
+  /// A delivery bill: its fee is inside totalAmount and kept nowhere else.
+  final bool isDelivery;
   final double? tax;
   final double? totalAmount;
   final double? paidAmount;
@@ -24,6 +29,8 @@ class Sale {
   final double receiptPaid;
   final String? date;
   final String? status;
+  /// sales.voided_at, set when the bill was voided. Null on a live bill.
+  final String? voidedAt;
   final DateTime? createdAt;
   final String? invoiceId; // back-link if this sale has been converted to a GST invoice
   /// sales.fulfillment_status: 'FULFILLED' (a counter bill), or for a
@@ -47,7 +54,8 @@ class Sale {
     this.items,
     this.subtotal,
     this.discount,
-    this.gstAfterDiscount = false,
+    this.gstAfterDiscount,
+    this.isDelivery = false,
     this.tax,
     this.totalAmount,
     this.paidAmount,
@@ -55,6 +63,7 @@ class Sale {
     this.receiptPaid = 0,
     this.date,
     this.status,
+    this.voidedAt,
     this.createdAt,
     this.invoiceId,
     this.fulfillmentStatus,
@@ -83,7 +92,8 @@ class Sale {
       items: json['items'] as List<dynamic>?,
       subtotal: (json['subtotal'] as num?)?.toDouble(),
       discount: (json['discount'] as num?)?.toDouble(),
-      gstAfterDiscount: json['gst_after_discount'] == true,
+      gstAfterDiscount: json.containsKey('gst_after_discount') ? json['gst_after_discount'] == true : null,
+      isDelivery: isDeliveryBill(json['delivery_method']),
       tax: (json['tax'] as num?)?.toDouble(),
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       paidAmount: (json['paidAmount'] as num?)?.toDouble(),
@@ -91,6 +101,7 @@ class Sale {
       receiptPaid: (json['receipt_paid'] as num?)?.toDouble() ?? 0,
       date: json['date'] as String?,
       status: json['status'] as String?,
+      voidedAt: json['voided_at'] as String?,
       // The time shown for a sale: when it was billed (sold_at) if the phone
       // sent it, else when it reached the server. A sale billed offline
       // otherwise shows the next morning's upload time.

@@ -1,4 +1,7 @@
 import 'package:intl/intl.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart'
+    show isCountableSale;
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 
 /// Pure helpers for the Sales history screen (no Flutter, no providers).
@@ -13,6 +16,48 @@ extension SalesPeriodLabel on SalesPeriod {
         SalesPeriod.month => 'This month',
         SalesPeriod.all => 'All time',
       };
+}
+
+/// Does [s] count as a sale? The server's rule (ai_countable, through the
+/// Dashboard's isCountableSale). One the server refused is not in the books;
+/// one still waiting on this phone counts.
+bool countsAsSale(Sale s) =>
+    s.syncState != 'refused' &&
+    isCountableSale(
+        voidedAt: s.voidedAt, status: s.status, paymentStatus: s.paymentStatus);
+
+/// What is still owed on the bill.
+double saleDue(Sale s) {
+  final d = (s.totalAmount ?? 0) - (s.paidAmount ?? 0);
+  return d > 0 ? d : 0;
+}
+
+/// Owes money and is a real bill: the rule the Collect strip always used.
+bool saleOwes(Sale s) {
+  final st = (s.paymentStatus ?? '').toUpperCase();
+  return st != 'PAID' && st != 'VOIDED' && st != 'FAILED' && saleDue(s) > 0;
+}
+
+typedef SalesTotals = ({double total, int bills, double due, int creditBills});
+
+/// The figures above the list. With the server's totals ([server]): those,
+/// plus the bills still waiting on this phone, which it does not have yet.
+/// Without them: the same rule over the bills this phone has.
+SalesTotals salesTotals(List<Sale> sales, Map<String, dynamic>? server) {
+  num n(String k) => (server?[k] as num?) ?? 0;
+  var total = n('total').toDouble(), due = n('due').toDouble();
+  var bills = n('bills').toInt(), creditBills = n('credit_bills').toInt();
+  for (final s in sales) {
+    if (server != null && s.syncState != 'pending') continue;
+    if (!countsAsSale(s)) continue;
+    total += s.totalAmount ?? 0;
+    bills++;
+    if (saleOwes(s)) {
+      due += saleDue(s);
+      creditBills++;
+    }
+  }
+  return (total: total, bills: bills, due: due, creditBills: creditBills);
 }
 
 /// Inclusive date range for [p] as of [now]. Null bound = unbounded ("All
@@ -59,7 +104,9 @@ String dayLabel(DateTime day, DateTime now) {
 /// Calendar day of a sale (its `date`, else created_at), or null.
 DateTime? saleDay(Sale s) {
   final raw = s.date;
-  final d = (raw == null || raw.isEmpty) ? s.createdAt?.toLocal() : DateTime.tryParse(raw);
+  final d = (raw == null || raw.isEmpty)
+      ? (s.createdAt == null ? null : shopNow(s.createdAt))
+      : DateTime.tryParse(raw);
   return d == null ? null : DateTime(d.year, d.month, d.day);
 }
 
@@ -71,8 +118,8 @@ class DayGroup {
   DayGroup(this.day, this.label, this.sales, this.total);
 }
 
-/// Groups [sales] (already newest first) into consecutive days. Refused sales
-/// are listed but are not takings, so they stay out of the day total.
+/// Groups [sales] (already newest first) into consecutive days. Refused and
+/// voided sales are listed but are not takings, so they stay out of the total.
 List<DayGroup> groupByDay(List<Sale> sales, DateTime now) {
   final groups = <DayGroup>[];
   DateTime? cur;
@@ -93,7 +140,7 @@ List<DayGroup> groupByDay(List<Sale> sales, DateTime now) {
       sum = 0;
     }
     bucket.add(s);
-    if (s.syncState != 'refused') sum += s.totalAmount ?? 0;
+    if (countsAsSale(s)) sum += s.totalAmount ?? 0;
   }
   flush();
   return groups;

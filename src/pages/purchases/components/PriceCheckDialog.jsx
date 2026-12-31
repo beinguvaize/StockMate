@@ -21,7 +21,7 @@ const PriceCheckDialog = ({ flagged, onChange, onConfirm, saving }) => {
     <div className="fixed inset-0 z-[180] flex items-start justify-center overflow-y-auto px-4 pt-[18vh] pb-8">
       <div className="m-scrim fixed inset-0 bg-[rgba(17,20,24,0.28)]" onClick={onChange} aria-hidden="true" />
       <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} data-testid="price-check-dialog"
-        className="m-dialog relative w-full max-w-[440px] rounded-[18px] bg-surface text-ink shadow-[0_24px_60px_-20px_rgba(17,20,24,0.45)]">
+        className="m-dialog relative w-full max-w-[440px] break-words rounded-[18px] bg-surface text-ink shadow-[0_24px_60px_-20px_rgba(17,20,24,0.45)]">
         <div className="flex items-start gap-3 px-[22px] pt-5">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-soft text-amber-text">
             <AlertTriangle size={19} />

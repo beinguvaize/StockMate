@@ -54,9 +54,8 @@ const KNOWN_ONLINE_ONLY = [
   'useBilling.js',       // subscription state is an entitlement: a lapsed plan
                          // must not look active because the cache is stale
   'useBugReports.js',    // filing one needs the network anyway
-  'usePlanLimits.js',    // counts via head/count queries, which return no rows
-                         // for a row cache to answer; a stale permissive count
-                         // is not better than none
+  'usePlanLimits.js',    // the server's get_plan_usage answer; a stale
+                         // permissive count is not better than none
 ];
 
 const CACHED_READ = /fetchWithCache|readCacheThenRevalidate/;

@@ -31,6 +31,17 @@ export function resolvePaid(amountReceived, total, isCredit) {
 }
 
 /**
+ * What a UPI QR asks for now: the typed amount, to the paisa, when it is less
+ * than the bill, otherwise the bill (the phone's upiAmount). The saved figures
+ * come from resolvePaid; this only words the request for money.
+ */
+export function upiAmount(amountReceived, total) {
+  const { explicitPaid } = resolvePaid(amountReceived, total, false);
+  if (explicitPaid === null) return total;
+  return r2(explicitPaid) < r2(total) ? r2(explicitPaid) : total;
+}
+
+/**
  * What the client will owe after this bill: what they owe now plus only the
  * part of this bill that goes on the account (bill minus paid now). It used to
  * add the whole bill, so a part payment read too high (2,350 + 1,389 = 3,739

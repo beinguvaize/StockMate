@@ -58,7 +58,7 @@ export const useStaffDues = (tenantId, employees) => {
   const { rows, total } = useMemo(() => staffDuesFromRun({ employees, run }), [employees, run]);
   const error = !run && pay.error ? pay.error : null;
 
-  return { rows, total, ready: !!run, error, month, refetch: pay.reload };
+  return { rows, total, ready: !!run, error, month, refetch: pay.reload, retry: pay.retry };
 };
 
 export default useStaffDues;

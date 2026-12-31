@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -28,6 +29,27 @@ class _HRScreenState extends ConsumerState<HRScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Payroll is a Pro module (tenancy.js PLANS); a Growth shop keeps it only
+    // under the grandfather rule. Checked here too, not only on the menu
+    // tile, so no other way in opens it.
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
+    if (ctx != null && !planMeetsRequirement('payroll', ctx.plan, payrollKept: kept)) {
+      // Payroll left the plan (Director, 17 Dec): past pay stays readable.
+      // History only: no Employees or Attendance tab, no runs, no edits.
+      return Scaffold(
+        key: const Key('payroll-plan-locked'),
+        backgroundColor: Bl.white,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const BlBackHeader(title: 'Payroll'),
+              Expanded(child: _HistoryTab(tabs: PayrollPlanNote(plan: requiredPlanFor('payroll')))),
+            ],
+          ),
+        ),
+      );
+    }
     final tabs = Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: BlSegmented(
@@ -51,6 +73,44 @@ class _HRScreenState extends ConsumerState<HRScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The line over a read-only pay history when Payroll is not on the plan.
+class PayrollPlanNote extends StatelessWidget {
+  const PayrollPlanNote({super.key, required this.plan});
+  final String plan;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = plan.isEmpty ? plan : '${plan[0]}${plan.substring(1).toLowerCase()}';
+    return Container(
+      key: const Key('payroll-history-only'),
+      margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Bl.sep),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const BlIcon(BlIcons.lock, size: 18, color: _grey),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Payroll is on the $name plan', style: Bl.tight(14, w: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text('Past pay stays here to read. New pay runs and changes need $name.',
+                    style: Bl.inter(12, c: _grey)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

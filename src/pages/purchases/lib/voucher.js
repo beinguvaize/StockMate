@@ -9,6 +9,8 @@
 // `purchases` rows. The old voucher printed a single row, so a two-product bill
 // came out as two half-vouchers that each showed part of the money.
 
+import { billNoAll } from '../../../lib/billNumbers';
+
 const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight',
   'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen',
   'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -154,7 +156,7 @@ export function buildVoucherModel({ bill, supplier, productById = {} } = {}) {
     supplierPhone: supplier?.phone || '',
     supplierAddress: supplier?.address || '',
     gstin, registered, interstate,
-    billNo: String(bill?.bill_no || '').trim(),
+    billNo: billNoAll(bill),
     paymentType: bill?.payment_type || 'CASH',
     items,
     total, taxable, tax,

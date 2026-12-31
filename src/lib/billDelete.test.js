@@ -40,9 +40,11 @@ describe('which bill a statement row is', () => {
     expect(t.reason).toContain('credit note');
   });
 
-  it('a GST invoice with an IRN adds the 24-hour portal sentence', () => {
+  it('a GST invoice with an IRN says that no e-invoice was made on the portal, and stays blocked', () => {
     const t = billTargetFor({ id: gstInv.id, type: 'INVOICE' }, { sales, invoices: [{ ...gstInv, irn: 'abc' }] });
-    expect(t.reason).toContain('e-invoice number (IRN), which is cancelled on the GST portal within 24 hours');
+    expect(t.kind).toBe('invoice');
+    expect(t.reason).toContain('is also marked for an e-invoice (IRN). E-invoicing is not available yet: no e-invoice was made on the GST portal.');
+    expect(t.reason).not.toMatch(/within 24 hours|e-invoice number/);
   });
 
   it('an invoice made on the Invoices page (no sale) is held: nothing on the server deletes it', () => {
@@ -74,6 +76,13 @@ describe('when a bill can be changed or deleted', () => {
     expect(billBlocks(gstSale, { invoices: [gstInv] }).del).toContain('is a GST invoice');
   });
 
+  it.each([{ irn: 'x', irn_status: 'SUCCESS' }, { irn_status: 'PENDING' }, { irn_status: 'PROCESSING' }])('%o: blocked, and no word of a portal cancel', (mark) => {
+    const b = billBlocks(credit, { invoices: [{ ...autoInv, ...mark }] });
+    for (const why of [b.edit, b.del]) {
+      expect(why).toContain('no e-invoice was made on the GST portal');
+      expect(why).not.toMatch(/within 24 hours|being generated|e-invoice number/);
+    }
+  });
   it('an IRN on the automatic invoice (pending or done) holds; a failed one does not', () => {
     expect(billBlocks(credit, { invoices: [{ ...autoInv, irn_status: 'PENDING' }] }).del).toContain('IRN');
     expect(billBlocks(credit, { invoices: [{ ...autoInv, irn_status: 'SUCCESS' }] }).edit).toContain('IRN');

@@ -47,18 +47,22 @@ export default function BalanceFigure({ amount, cur = '₹', size = 'row', align
  * bill (balance + bill total, nothing paid: the worst case). Needs a client;
  * the caller shows nothing for a walk-in.
  */
-export function BalanceStrip({ balance, billTotal = 0, cur = '₹', fmt, className }) {
+export function BalanceStrip({ balance, billTotal = 0, after: afterAmount, nowNote, cur = '₹', fmt, className }) {
   // Same formatter as the cart total next to it (POS: formatCurrency; van sale passes its own).
   const f = fmt || ((n) => formatCurrency(n, cur));
   const now = balanceState(balance);
-  const after = balanceState((Number(balance) || 0) + (Number(billTotal) || 0));
+  // `after` is passed when the caller knows better than balance + bill (an
+  // edited bill: lib/editBillAccount); `nowNote` then says what "now" is.
+  const afterValue = afterAmount ?? ((Number(balance) || 0) + (Number(billTotal) || 0));
+  const after = balanceState(afterValue);
   const AT = TONE[after.state];
   return (
     <div data-testid="balance-strip" className={cn('grid grid-cols-2 overflow-hidden rounded-xl', className)}>
       <div className={cn('px-3 py-2', TONE[now.state].box)}>
         <BalanceFigure amount={balance} cur={cur} size="strip" align="left" fmt={f} />
+        {nowNote && <span className="block text-[11px] leading-tight text-body" data-testid="balance-strip-note">{nowNote}</span>}
       </div>
-      <div className="px-3 py-2 bg-tile" role="group" aria-label={`After this bill ${balanceLabel((Number(balance) || 0) + (Number(billTotal) || 0), cur)}`}>
+      <div className="px-3 py-2 bg-tile" role="group" aria-label={`After this bill ${balanceLabel(afterValue, cur)}`}>
         <span aria-hidden="true" className="block text-[11.5px] leading-tight text-body">After this bill</span>
         <b aria-hidden="true" className="mt-0.5 block font-tight text-[19px] font-semibold leading-[1.1] tabular-nums text-ink">
           {after.state === 'settled' ? 'Settled' : f(after.abs)}
