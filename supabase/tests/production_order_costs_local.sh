@@ -14,11 +14,13 @@
 #      lines, an item made from itself, no materials, no warehouse, deleted rows
 #   3b. one material on two lines: Edit quantity (set_production_order_qty) and the
 #      shortage check
-#   3c. stock at the shared place, some of it there, no warehouse, no shared place
+#   3c. stock at the shared place, some of it there, no warehouse, no shared place,
+#      the oldest warehouse deleted
 #   4. refusals write nothing; a second completion changes nothing
 #   5. 600 made-up orders: cost = what left the batches + the rest at cost price
 #   6. two connections: the same order twice, two orders of one material, a sale
-#      before and after, a quantity change, a sale of a new item as its build completes
+#      before and after, a quantity change, a sale of a new item as its build completes,
+#      purchases of a new material as a build uses it
 #   7. grants, other functions untouched, run twice, a foreign body stops it, undone
 #
 #   supabase/tests/production_order_costs_local.sh
@@ -53,7 +55,7 @@ CREATE TABLE users (id text PRIMARY KEY, tenant_id uuid, roles text[]);
 CREATE TABLE clients (id text PRIMARY KEY, tenant_id uuid);
 CREATE TABLE business_profile (tenant_id uuid, block_negative_stock boolean, deleted_at timestamptz);
 CREATE TABLE products (id text PRIMARY KEY, tenant_id uuid, name text, "costPrice" numeric, stock numeric DEFAULT 0, product_type text, conversion_factor numeric, deleted_at timestamptz);
-CREATE TABLE inventory_locations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, name text, type text, reference_id text, created_at timestamptz DEFAULT now());
+CREATE TABLE inventory_locations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, name text, type text, reference_id text, created_at timestamptz DEFAULT now(), deleted_at timestamptz);
 CREATE TABLE inventory_balances (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), location_id uuid, product_id text, tenant_id uuid,
   quantity double precision DEFAULT 0, updated_at timestamptz DEFAULT now(), deleted_at timestamptz,
   UNIQUE (product_id, location_id), UNIQUE (location_id, product_id, tenant_id));
@@ -327,7 +329,7 @@ INSERT INTO inventory_locations (id, tenant_id, name, type) VALUES (shared(), sh
 DO $$ BEGIN CALL new_shop('a');  PERFORM add_stock('a', 20);
   PERFORM want('3c. all at the shared place', bake('a', 'a1', 5) || ' / ' || now_($q$SELECT at_('a')$q$), '15 / Bread Main Warehouse 2, Flour Shared 15');
   PERFORM want('3c. the bread can be sold', sell_bread('a', 1) || ' / ' || now_($q$SELECT at_('a')$q$), 'sold / Bread Main Warehouse 1, Flour Shared 15');
-  PERFORM want('3c. and it can bake again', bake('a', 'a2', 15) || ' / ' || now_($q$SELECT at_('a')$q$) || ' / ' || pic('Flour a'), '45 / Bread Main Warehouse 3, Flour Shared 0 / 0 @ 3 | none');
+  PERFORM want('3c. and it can bake again', bake('a', 'a2', 15) || ' / ' || now_($q$SELECT at_('a')$q$) || ' / ' || pic('Flour a'), '45 / Bread Main Warehouse 3, Flour Main Warehouse 0, Flour Shared 0 / 0 @ 3 | none');
   PERFORM want('3c. one warehouse', (SELECT count(*)::text FROM inventory_locations WHERE tenant_id = shop('a')), '1');
 -- b) the warehouse was made after some stock was added: 3 at the shared place, 4 in it
   CALL new_shop('b');  PERFORM add_stock('b', 3);  INSERT INTO inventory_locations (tenant_id, name, type) VALUES (shop('b'), 'Godown', 'WAREHOUSE');  PERFORM add_stock('b', 4);
@@ -350,9 +352,18 @@ DO $$ DECLARE b text; BEGIN CALL new_shop('d');  b := (SELECT count(*) FROM inve
   PERFORM want('3c. no place made, no row', (SELECT count(*) FROM inventory_locations) || ' ' || (SELECT count(*) FROM inventory_balances), b);
   INSERT INTO inventory_locations (tenant_id, name, type) VALUES (shop('d'), 'Main Warehouse', 'WAREHOUSE');  PERFORM add_stock('d', 5);
   PERFORM want('3c. then with stock', bake('d', 'd2', 5) || ' ' || sell_bread('d', 2) || ' / ' || now_($q$SELECT at_('d')$q$), '15 sold / Bread Main Warehouse 0, Flour Main Warehouse 0');
+-- e) the oldest warehouse is deleted: the oldest of the others. What is still in the deleted one is not taken.
+  CALL new_shop('e');  INSERT INTO inventory_locations (id, tenant_id, name, type, created_at, deleted_at) VALUES (shop('e old'), shop('e'), 'Closed', 'WAREHOUSE', '2020-01-01', now()),
+    (shop('e new'), shop('e'), 'Open', 'WAREHOUSE', '2021-01-01', NULL), (shop('e newer'), shop('e'), 'Newest', 'WAREHOUSE', '2022-01-01', NULL);
+  PERFORM add_stock('e', 7, shop('e new')), add_stock('e', 1, shop('e old'));
+  PERFORM want('3c. the oldest is deleted', bake('e', 'e1', 5) || ' / ' || now_($q$SELECT at_('e')$q$), '15 / Bread Open 2, Flour Closed 1, Flour Open 2');
+  PERFORM want('3c. short in the open one', bake('e', 'e2', 3), 'Not enough stock in Open: Flour needs 3 and has 2 there (1 more in other places). Move what is missing to Open first (Inventory, Transfer stock), then complete it again.');
+-- f) no other: the deleted one, and none is made
+  CALL new_shop('f');  INSERT INTO inventory_locations (id, tenant_id, name, type, deleted_at) VALUES (shop('f old'), shop('f'), 'Closed', 'WAREHOUSE', now());  PERFORM add_stock('f', 7, shop('f old'));
+  PERFORM want('3c. only a deleted one', bake('f', 'f1', 5) || ' / ' || now_($q$SELECT at_('f')$q$) || ' / ' || (SELECT count(*) FROM inventory_locations WHERE tenant_id = shop('f')), '15 / Bread Closed 2, Flour Closed 2 / 1');
 END $$;
 SQL
-echo "ok 3c stock at the shared place, some there and some in the warehouse, no place at all: the build completes or says why, the bread can be sold, no foreign key error"
+echo "ok 3c stock at the shared place, some there and some in the warehouse, no place at all, the oldest warehouse deleted: the build completes or says why, the bread can be sold, no foreign key error"
 
 $PSQL <<'SQL'
 -- ── 4. ──
@@ -363,11 +374,14 @@ CALL item('R1', 10, 2, '{{10,2}}');  CALL item('R2', 1.5, 2);  CALL item('R3', 0
 INSERT INTO inventory_balances (location_id, product_id, tenant_id, quantity) VALUES (loc('W2'), 'R2', t(), 20);
 CALL build('R', 'R3', 1, '[["R1", 6], ["R2", 2], ["R1", 5]]');  CALL build('Rok', 'R3', 1, '[["R1", 6]]');  CALL build('Rq', 'R3', 0, '[["R1", 1]]');
 CALL build('Rdel', 'R3', 1, '[["R1", 1]]');  UPDATE production_orders SET deleted_at = now() WHERE id = order_id('Rdel');
+CALL build('Rcan', 'R3', 1, '[["R1", 1]]');  UPDATE production_orders SET status = 'CANCELLED' WHERE id = order_id('Rcan');
+CALL item('R4', NULL, 1);  CALL build('Rrow', 'R4', 1, '[["R4", 1], ["R1", 1]]');  -- no stock row: none is left behind
 CALL build('Rnone', 'nothing', 1, '[["R1", 1]]');
 INSERT INTO products (id, tenant_id, name) VALUES ('Rother', '00000000-0000-0000-0000-0000000000b2', 'x');  CALL build('Rother', 'Rother', 1, '[["R1", 1]]');  CALL build('Rmat', 'R3', 1, '[["Rother", 1]]');
 DO $$ DECLARE c record; b text := allrows(); s text; BEGIN
   FOR c IN SELECT * FROM (VALUES ('R', 'Not enough stock in Main: R1 needs 11 and has 10 there; R2 needs 2 and has 1.5 there (20 more in other places). Move what is missing to Main first (Inventory, Transfer stock), then complete it again.'), ('Rq', 'Quantity produced must be greater than 0'),
       ('Rdel', 'Production order not found'), ('nope', 'Production order not found'), ('Rnone', 'The item this order makes was not found'), ('Rother', 'The item this order makes was not found'),
+      ('Rcan', 'Order is cancelled'), ('Rrow', 'Not enough stock in Main: R4 needs 1 and has 0 there'),
       ('Rmat', 'Not enough stock in Main: a material needs 1 and has 0 there')) v(n, says) LOOP
     PERFORM want('4. ' || c.n, done(c.n), c.says);
   END LOOP;
@@ -383,7 +397,7 @@ DO $$ DECLARE c record; b text := allrows(); s text; BEGIN
   PERFORM want('4. nothing more written', allrows(), b);
 END $$;
 SQL
-echo "ok 4  7 refusals, another shop's caller and one with no shop: nothing written, every shortage named; a second completion writes nothing"
+echo "ok 4  9 refusals, another shop's caller and one with no shop: nothing written, every shortage named; a second completion writes nothing"
 
 $PSQL <<'SQL'
 -- ── 5. ──
@@ -490,7 +504,25 @@ for i in $(seq 1 60); do
 done
 [ "$BADN" = 0 ] || die "6. $BADN of 60 pairs lost one: $(cat "$DIR/a" "$DIR/b")"
 is "each of the 60 done and sold" "count(*) FROM products WHERE id ~ '^G[0-9]+n' AND stock IN (3, 4)" "60"
-echo "ok 6  two connections, 5 races and a new item sold as its build completes (both ways round, then 60 pairs at once): the later one waits; one completion, no batch used twice"
+# a brand-new material, bought twice as a build uses it. The first purchase holds its new row; the
+# build and the second purchase start meanwhile, in both orders. When the first ends, the second has the
+# row and wants the item: the build must not have the item and want the row.
+buy() { echo "SELECT adjust_inventory_atomic('$1', loc('W1'), $2, 'Purchase', 'u', t(), p_consume_batches => true, p_unit_cost => 3)"; }
+for i in $(seq 1 12); do
+  $PSQL -c "CALL item('H${i}m', NULL, 3)" -c "CALL item('H${i}n', NULL, 0)" -c "CALL build('H$i', 'H${i}n', 4, '[[\"H${i}m\", 6]]')"
+  $PSQL -c "BEGIN; $(buy "H${i}m" 10); SELECT pg_sleep(0.9); COMMIT;" > "$DIR/a" 2>&1 & A=$!
+  sleep 0.3
+  if [ $((i % 2)) = 0 ]; then
+    $PSQL -c "SELECT done('H$i')" > "$DIR/b" 2>&1 & B=$!;  sleep 0.2;  $PSQL -c "$(buy "H${i}m" 5)" > "$DIR/c" 2>&1 & C=$!
+  else
+    $PSQL -c "$(buy "H${i}m" 5)" > "$DIR/c" 2>&1 & C=$!;  sleep 0.2;  $PSQL -c "SELECT done('H$i')" > "$DIR/b" 2>&1 & B=$!
+  fi
+  wait "$A" || die "6. new material $i: $(cat "$DIR/a")"
+  wait "$B" || die "6. new material $i, the build: $(cat "$DIR/b")"
+  wait "$C" || die "6. new material $i, the second purchase: $(cat "$DIR/c")"
+  is "new material $i" "pic('H${i}m') || ' / ' || pic('H${i}n')" "9 @ 3 | 4 x 3, 5 x 3 / 4 @ 4.5 | 4 x 4.5"
+done
+echo "ok 6  two connections, 5 races and a new item sold as its build completes (both ways round, then 60 pairs at once), and a new material bought twice as a build uses it (12 times): the later one waits; one completion, no batch used twice"
 
 [ "$($PSQL -c "SELECT DISTINCT provolatile, prosecdef, proconfig, proacl FROM pg_proc WHERE proname IN ('complete_production_order', 'set_production_order_qty')")" = 'v|t|{search_path=public}|{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' ] || die "7. settings or grants"
 B1=$($PSQL -c "$BODY");  $PSQL -1 -f "$M";  [ "$($PSQL -c "$BODY")" = "$B1" ] || die "7. second run"

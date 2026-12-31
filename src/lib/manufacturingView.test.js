@@ -146,6 +146,17 @@ describe('the build estimate (unchanged rule)', () => {
     expect(mainStoreStock(rows, [godown, { ...second, id: SHARED }]).of('nut')).toEqual({ here: 10, elsewhere: 20 });
   });
 
+  it('a deleted warehouse is not the main store, unless there is no other', () => {
+    const closed = { ...godown, deleted_at: '2026-07-01T00:00:00Z' };
+    const rows = [at('nut', 'g', 26), at('nut', 'w2', 10), at('nut', 'v', 4)];
+    for (const places of [[closed, second, van], [second, van]]) {
+      const store = mainStoreStock(rows, places);
+      expect(store.name).toBe('Annexe');
+      expect(store.of('nut')).toEqual({ here: 10, elsewhere: 30 });
+    }
+    for (const places of [[closed, van], [van]]) expect(mainStoreStock([rows[0], rows[2]], places).of('nut')).toEqual({ here: 26, elsewhere: 4 });
+  });
+
   it('shows the product\'s own figure while no stock rows are loaded', () => {
     expect(mainStoreStock([], [godown])).toBeNull();
     expect(buildMaterials({ bom, qty: 5, bomComponents: one, products, store: null })[0]).toMatchObject({ elsewhere: 0, short: false });

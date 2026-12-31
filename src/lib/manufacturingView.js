@@ -118,21 +118,24 @@ const SHARED_PLACE = '00000000-0000-0000-0000-000000000001';
 
 /**
  * What a build can use of each product, as complete_production_order counts
- * it: the stock in the main store (the oldest warehouse, and the shared place
- * unless that is one of the shop's own). The rest is `elsewhere`: a build
- * never takes from a second warehouse or a van. Null while no stock rows are
- * loaded.
+ * it: the stock in the main store (the oldest warehouse that is not deleted,
+ * and the shared place unless that is one of the shop's own). The rest is
+ * `elsewhere`: a build never takes from a second warehouse or a van. A shop
+ * whose only warehouse is deleted still builds from that one; the page does
+ * not load deleted places, so it is the place that is not in `locations`.
+ * Null while no stock rows are loaded.
  */
 export function mainStoreStock(balances = [], locations = []) {
   if (!balances?.length) return null;
   const time = (l) => (l.created_at ? Date.parse(l.created_at) : Infinity);
-  const main = (locations || []).filter((l) => l.type === 'WAREHOUSE')
+  const live = (locations || []).filter((l) => !l.deleted_at);
+  const main = live.filter((l) => l.type === 'WAREHOUSE')
     .reduce((a, l) => (!a || time(l) < time(a) ? l : a), null);
   const sharedIsOwn = (locations || []).some((l) => l.id === SHARED_PLACE);
   const by = new Map();
   for (const b of balances) {
     const at = by.get(b.product_id) || { here: 0, elsewhere: 0 };
-    const here = b.location_id === main?.id || (b.location_id === SHARED_PLACE && !sharedIsOwn);
+    const here = (main ? b.location_id === main.id : !live.some((l) => l.id === b.location_id)) || (b.location_id === SHARED_PLACE && !sharedIsOwn);
     at[here ? 'here' : 'elsewhere'] += n(b.quantity);
     by.set(b.product_id, at);
   }

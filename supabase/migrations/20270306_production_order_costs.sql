@@ -18,9 +18,9 @@
 --     the finished item. It stays the only writer of a cost price; a material
 --     with no open batch left keeps the one it had.
 --   * One finished batch, at total cost / quantity made, as before.
---   * Check, taking and finished item all use the main store: the oldest warehouse,
---     where a sale without a place sells from. Before, stock in every place was
---     counted but only one was taken from (and that one stopped at 0).
+--   * Check, taking and finished item all use the main store: the oldest warehouse that
+--     is not deleted (a deleted one only when the shop has no other). Before, stock in
+--     every place was counted but only one was taken from (and that one stopped at 0).
 --     - Stock at the shared place counts as in the main store and is used up first:
 --       that is where the stock of a shop with no warehouse was put, and no screen
 --       moves it. A database without that place: nothing is looked for there.
@@ -33,8 +33,10 @@
 --     completed. Every shortage is listed before anything is written.
 --   * Deleted orders, materials and cost lines are left out.
 --   * Stock rows are locked in the order sales and moves use (20270262, 20270265).
---     What is made has its row made at 0 before it is locked, as in 20270272: a sale
---     of a new item at that moment waits instead of one of the two being refused.
+--     What is made, and each material, has its row made at 0 before it is locked, as in
+--     20270272: a sale or purchase of a new item at that moment waits instead of one of
+--     the two being refused.
+--   * A cancelled order is refused.
 --
 -- set_production_order_qty (Edit quantity) gave EVERY row of a material the
 -- recipe's total for it, so a recipe listing a material on two lines took it
@@ -69,7 +71,7 @@ BEGIN
   SELECT md5(prosrc), concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid))
     INTO v_md5, v_meta FROM pg_proc WHERE oid = to_regprocedure(v_fn);
   -- as 20270205 left it, the same after 20270272, after 20270274, or this file's own (a second run)
-  IF v_md5 IS NULL OR v_md5 NOT IN ('6f57bd910b4cdae15e6869403aaddf43', '8a031dbb7a2b3df8e94132f184ab6d00', '959b20d7e3d8ddc1d07105e2127122f3', 'f54298eb2d48ef6d6f64abd9ae61135e') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('6f57bd910b4cdae15e6869403aaddf43', '8a031dbb7a2b3df8e94132f184ab6d00', '959b20d7e3d8ddc1d07105e2127122f3', '117d5f42e317751096c6afe090569ea0') THEN
     RAISE EXCEPTION '20270306: complete_production_order is not the body this was written against (md5 %); nothing changed', v_md5;
   END IF;
   -- what it leans on: today's adjust_inventory_atomic or the one 20270262 makes, and recompute_product_cost
@@ -117,6 +119,7 @@ BEGIN
   IF v_order.status = 'COMPLETED' THEN
     RETURN jsonb_build_object('success', false, 'error', 'Order already completed');
   END IF;
+  IF v_order.status = 'CANCELLED' THEN RETURN jsonb_build_object('success', false, 'error', 'Order is cancelled'); END IF;
   IF COALESCE(v_order.qty_produced, 0) <= 0 THEN
     RETURN jsonb_build_object('success', false, 'error', 'Quantity produced must be greater than 0');
   END IF;
@@ -124,13 +127,13 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'The item this order makes was not found');
   END IF;
 
-  -- The main store: the warehouse process_sale sells from, and with it what this shop has at the
+  -- The main store: the oldest warehouse, a deleted one only if there is no other; and with it what this shop has at the
   -- shared place, where adjust_inventory_atomic put the stock of a shop with no warehouse (a
   -- database without that place has no rows there). No screen moves stock out of the shared place,
   -- so it is used up first. A shop whose own warehouse has that id: a place like its others.
   SELECT id, name INTO v_place, v_place_name FROM public.inventory_locations
    WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE'
-   ORDER BY created_at ASC NULLS LAST LIMIT 1;
+   ORDER BY (deleted_at IS NOT NULL), created_at ASC NULLS LAST LIMIT 1;
   IF EXISTS (SELECT 1 FROM public.inventory_locations WHERE id = v_shared AND tenant_id = p_tenant_id) THEN
     v_shared := NULL;
   END IF;
@@ -138,12 +141,13 @@ BEGIN
   PERFORM 1 FROM public.production_order_materials
    WHERE production_order_id = p_order_id AND tenant_id = p_tenant_id FOR UPDATE;
 
-  -- A refusal takes back the row made here at 0: nothing is written.
+  -- A refusal takes back the rows made here at 0: nothing is written.
   BEGIN
     -- Item by item in the order of the id: its stock rows (the lower place id first), then the
     -- item. Batches only after all of these. The order sales and moves take them in (20270262,
-    -- 20270265, 20270272). What is made gets its row at 0 here when it has none: a sale of it at the
-    -- same moment makes that row too, then takes the item, and each would wait for the other.
+    -- 20270265, 20270272). An item with no row in the main store gets one at 0 here: a sale or a
+    -- purchase of it at the same moment makes that row too, then takes the item, and each would
+    -- wait for the other.
     FOR v_id IN
       SELECT z.id FROM (
         SELECT m.raw_product_id AS id FROM public.production_order_materials m
@@ -155,9 +159,10 @@ BEGIN
       PERFORM 1 FROM public.inventory_balances
         WHERE product_id = v_id AND location_id IN (v_place, v_shared) AND tenant_id = p_tenant_id
         ORDER BY location_id FOR UPDATE;
-      IF v_id = v_order.finished_product_id AND v_place IS NOT NULL THEN
+      IF v_place IS NOT NULL THEN
         INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
-        VALUES (v_place, v_id, 0, p_tenant_id) ON CONFLICT DO NOTHING;
+        SELECT v_place, id, 0, p_tenant_id FROM public.products WHERE id = v_id AND tenant_id = p_tenant_id
+        ON CONFLICT DO NOTHING;
         PERFORM 1 FROM public.inventory_balances WHERE location_id = v_place AND product_id = v_id FOR UPDATE;
       END IF;
       PERFORM 1 FROM public.products WHERE id = v_id AND tenant_id = p_tenant_id FOR NO KEY UPDATE;
@@ -301,7 +306,7 @@ BEGIN
 END;
 $function$;
 $def$;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(v_fn)) IS DISTINCT FROM 'f54298eb2d48ef6d6f64abd9ae61135e' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(v_fn)) IS DISTINCT FROM '117d5f42e317751096c6afe090569ea0' THEN
     RAISE EXCEPTION '20270306: complete_production_order did not come out as expected; nothing changed';
   END IF;
   IF (SELECT concat_ws('|', proowner, proacl, provolatile, prosecdef, proconfig, pg_get_function_arguments(oid))
