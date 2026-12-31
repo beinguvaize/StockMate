@@ -10,7 +10,16 @@ AS $function$
 DECLARE v_sale RECORD; v_consumption RECORD; item RECORD; v_location UUID;
   v_returned JSONB; v_ret_here NUMERIC; v_back NUMERIC;
 BEGIN
-  SELECT * INTO v_sale FROM public.sales WHERE id = p_id;
+  -- The bill's customer before the bill (20270232), as void_sale takes them since 20270274.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || s.tenant_id || ':' || s."shopId", 0))
+     FROM public.sales s WHERE s.id = p_id;
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_id, NULL) THEN NULL; END IF;
+  SELECT * INTO v_sale FROM public.sales WHERE id = p_id FOR UPDATE;  -- void_sale_row_lock (20270232)
+  -- 20270237: the client the locked row names (held already: no wait). An
+  -- IF, not PERFORM: FOUND still says whether the bill was found.
+  IF NOT public._lock_sale_client(p_id, NULL) THEN NULL; END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'Sale % not found', p_id; END IF;
   -- A signed-in or anonymous caller may void only a bill of their own shop
   -- (platform admins excepted); anyone with the app's public key could call
@@ -22,6 +31,11 @@ BEGIN
      AND NOT COALESCE(public.is_global_admin(), false) THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
+  -- same_document_waits (20270274): the bill is held from here and read again, so a second void, an
+  -- edit, a dispatch or a return of this bill that was running has finished, and is seen below.
+  -- Its customer first: voiding one bill spreads that customer's payments over the others again.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || v_sale.tenant_id || ':' || v_sale."shopId", 0));
+  SELECT * INTO v_sale FROM public.sales WHERE id = v_sale.id FOR NO KEY UPDATE;
   IF v_sale.voided_at IS NOT NULL THEN RETURN; END IF;
 
   -- return_with_refund (20270189): money was handed back on a return of
@@ -44,6 +58,23 @@ BEGIN
      WHERE tenant_id = v_sale.tenant_id AND type = 'WAREHOUSE'
      ORDER BY created_at ASC NULLS LAST LIMIT 1;
   END IF;
+
+  -- stock_rows_in_one_order (20270272): the stock row of every item on the bill, then the item, in
+  -- the sale's order (20270262) and before their batches. Nothing is counted and no row is made here.
+  DECLARE v_lock text;
+  BEGIN
+    FOR v_lock IN
+      SELECT z.id FROM (
+        SELECT si.product_id AS id FROM public.sale_items si WHERE si.sale_id = p_id
+        UNION ALL
+        SELECT x.id FROM jsonb_to_recordset(CASE WHEN jsonb_typeof(v_sale.items) = 'array' THEN v_sale.items ELSE '[]'::jsonb END) AS x(id TEXT)
+        UNION ALL
+        SELECT c.product_id FROM public.sale_batch_consumption c WHERE c.sale_id = p_id
+      ) z WHERE z.id IS NOT NULL GROUP BY z.id ORDER BY z.id COLLATE "C" LOOP
+      PERFORM 1 FROM public.inventory_balances WHERE location_id = v_location AND product_id = v_lock FOR UPDATE;
+      PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+    END LOOP;
+  END;
 
   FOR v_consumption IN SELECT * FROM public.sale_batch_consumption WHERE sale_id = p_id LOOP
     UPDATE public.product_batches

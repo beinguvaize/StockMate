@@ -28,6 +28,9 @@ BEGIN
 
   -- The bill row is locked, then read again: two dispatches at once take
   -- turns, and the second sees DISPATCHED.
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_sale_id, v_sale.tenant_id) THEN NULL; END IF;
   SELECT * INTO v_sale FROM public.sales
    WHERE id = p_sale_id AND tenant_id = v_sale.tenant_id
    FOR UPDATE;
@@ -80,6 +83,19 @@ BEGIN
     END LOOP;
   END IF;
 
+  -- stock_locks_in_order (20270262): take this bill's stock rows, then their products,
+  -- in one order for every bill, so two bills with the same products in another order
+  -- wait for each other instead of locking each other out. Nothing is counted here.
+  DECLARE v_lock text;
+  BEGIN
+    FOR v_lock IN SELECT x.id FROM jsonb_to_recordset(v_sale.items) AS x(id TEXT)
+                   WHERE x.id IS NOT NULL GROUP BY x.id ORDER BY x.id COLLATE "C" LOOP
+      INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+      VALUES (v_source_location, v_lock, 0, v_sale.tenant_id) ON CONFLICT DO NOTHING;
+      PERFORM 1 FROM public.inventory_balances WHERE location_id = v_source_location AND product_id = v_lock FOR UPDATE;
+      PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+    END LOOP;
+  END;
   FOR item IN SELECT * FROM jsonb_to_recordset(v_sale.items) AS x(id TEXT, quantity NUMERIC, name TEXT) LOOP
     INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
     VALUES (v_source_location, item.id, 0, v_sale.tenant_id)

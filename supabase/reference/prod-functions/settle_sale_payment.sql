@@ -46,10 +46,16 @@ BEGIN
     v_dup := NOT FOUND;
   END IF;
 
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_sale_id, p_tenant_id) THEN NULL; END IF;
   SELECT * INTO v_sale
     FROM public.sales
    WHERE id = p_sale_id AND tenant_id = p_tenant_id
    FOR UPDATE;
+  -- 20270237: the client the locked row names (held already: no wait). An
+  -- IF, not PERFORM: FOUND still says whether the bill was found.
+  IF NOT public._lock_sale_client(p_sale_id, p_tenant_id) THEN NULL; END IF;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Sale % not found for tenant %', p_sale_id, p_tenant_id;
   END IF;
@@ -70,27 +76,30 @@ BEGIN
   v_credit := v_credit AND v_sale."paymentMethod" = 'CREDIT';
 
   -- A resend: the bill as it stands now, and what the first call recorded.
+  -- Answered before the voided / deleted check below: the first call landed,
+  -- whatever happened to the bill since.
   IF v_dup THEN
     v_paid := ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
-    IF v_credit OR v_pinned THEN
-      v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10);
-      SELECT cp.amount INTO v_take
-        FROM public.client_payments cp
-       WHERE cp.id = v_pay_id AND cp.tenant_id = p_tenant_id;
-      IF NOT FOUND THEN
+    v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10);
+    SELECT cp.amount INTO v_take
+      FROM public.client_payments cp
+     WHERE cp.id = v_pay_id AND cp.tenant_id = p_tenant_id;
+    IF NOT FOUND THEN
+      v_pay_id := NULL;
+      IF v_credit OR v_pinned THEN
         v_take := 0;
-        v_pay_id := NULL;
+      ELSE
+        -- no_money_on_dead_bills (20270240): a walk-in payment is the
+        -- collection row written in the transaction that claimed this op id
+        -- (both stamped now()). NULL when there is none to read: a credit
+        -- bill of no client, a bill that owed nothing, a deleted bill.
+        SELECT SUM(a.amount) INTO v_take
+          FROM public.processed_ops o
+          JOIN public.account_transactions a
+            ON a.tenant_id = p_tenant_id AND a.ref_type = 'SALE' AND a.ref_id = p_sale_id
+           AND a.note = 'Collection on sale' AND a.created_at = o.claimed_at
+         WHERE o.fn = 'settle_sale_payment' AND o.op_id = p_tenant_id::text || ':' || p_op_id;
       END IF;
-      RETURN jsonb_build_object(
-        'sale_id',     p_sale_id,
-        'paid_amount', v_paid,
-        'outstanding', v_total - v_paid,
-        'status',      v_sale."paymentStatus",
-        'method',      v_method,
-        'recorded',    v_take,
-        'payment_id',  v_pay_id,
-        'duplicate',   true
-      );
     END IF;
     RETURN jsonb_build_object(
       'sale_id',     p_sale_id,
@@ -98,9 +107,41 @@ BEGIN
       'outstanding', v_total - v_paid,
       'status',      v_sale."paymentStatus",
       'method',      v_method,
+      'recorded',    v_take,
+      'payment_id',  v_pay_id,
       'duplicate',   true
     );
   END IF;
+
+  -- no_money_on_dead_bills (20270240): nothing is recorded on a bill that is
+  -- not live. The refusal rolls the op id back too, so the same payment can
+  -- be sent again once the bill is restored.
+  IF v_sale.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'This bill was deleted, so a payment cannot be recorded on it.',
+      HINT    = 'BILL_DELETED';
+  END IF;
+  IF v_sale.voided_at IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'This bill is cancelled, so a payment cannot be recorded on it. Restore the bill first.',
+      HINT    = 'BILL_VOIDED';
+  END IF;
+
+  -- bill_already_paid (20270259): what this bill still owes, on the row locked above. Nothing: refused,
+  -- so the money in the cashier's hand is never answered as taken. After the resend answer: a retry of
+  -- a payment that landed is still a duplicate. The refusal gives the op id back.
+  DECLARE v_due numeric := v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
+  BEGIN
+    -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that no receipt touches: the
+    -- replay never puts receipt money on it, so there is nothing to take.
+    IF v_due <= 0
+       OR (v_pinned
+           AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
+           AND COALESCE(v_sale.receipt_paid, 0) = 0) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', HINT = 'BILL_ALREADY_PAID',
+        MESSAGE = format('Bill %s is already paid in full, so this payment was not recorded.', p_sale_id);
+    END IF;
+  END;
 
   -- The replay the receipt's trigger runs is the only writer of the bill's
   -- paid amount for receipt money, so a direct write here would be wiped by
@@ -161,7 +202,7 @@ BEGIN
     );
   END IF;
 
-  -- A walk-in bill (no client record), or a voided / deleted one: as before.
+  -- A walk-in bill (no client record).
   v_paid  := ROUND((COALESCE(v_sale."paidAmount", 0) + p_amount)::numeric, 2);
   IF v_paid > v_total THEN
     v_paid := v_total;
@@ -192,7 +233,9 @@ BEGIN
     'paid_amount', v_paid,
     'outstanding', v_total - v_paid,
     'status',      v_status,
-    'method',      v_method
+    'method',      v_method,
+    'recorded',    v_paid - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2),  -- 20270240
+    'payment_id',  NULL
   );
 END;
 $function$

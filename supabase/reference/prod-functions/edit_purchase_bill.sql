@@ -18,6 +18,30 @@ BEGIN
     RAISE EXCEPTION 'edit_purchase_bill needs a bill and at least one line';
   END IF;
 
+  -- same_document_waits (20270274): every line of the bill by its id, then the stock row of every
+  -- item on it now or after this edit and the item, in the sale's order (20270262).
+  PERFORM 1 FROM public.purchases z
+   WHERE z.tenant_id = p_tenant_id AND z.bill_id = p_bill_id AND z.deleted_at IS NULL
+   ORDER BY z.id COLLATE "C" FOR UPDATE;
+  -- sums_after_the_wait (20270277): and before the stock, the bills that sold from any of its lines
+  PERFORM public._hold_bills_of_purchases(p_tenant_id, ARRAY(SELECT z.id FROM public.purchases z
+    WHERE z.tenant_id = p_tenant_id AND z.bill_id = p_bill_id AND z.deleted_at IS NULL));
+  DECLARE v_lock text;
+  BEGIN
+    FOR v_lock IN 
+      SELECT x.id FROM (
+        SELECT z.linked_product_id AS id FROM public.purchases z WHERE z.tenant_id = p_tenant_id AND z.bill_id = p_bill_id AND z.deleted_at IS NULL
+        UNION ALL
+        SELECT e ->> 'product_id' FROM jsonb_array_elements(p_lines) e
+      ) x WHERE x.id IS NOT NULL GROUP BY x.id ORDER BY x.id COLLATE "C" LOOP
+      PERFORM 1 FROM public.inventory_balances
+        WHERE product_id = v_lock AND location_id::text IN (SELECT b.warehouse_id::text FROM public.product_batches b WHERE b.tenant_id = p_tenant_id AND b.purchase_id IN (SELECT z.id FROM public.purchases z WHERE z.tenant_id = p_tenant_id AND z.bill_id = p_bill_id)
+              UNION ALL (SELECT id::text FROM public.inventory_locations WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE' LIMIT 1))
+        ORDER BY location_id FOR UPDATE;
+      PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+    END LOOP;
+  END;
+
   -- Lock the bill's rows so a concurrent settle or edit cannot interleave.
   PERFORM 1 FROM public.purchases
    WHERE tenant_id = p_tenant_id AND bill_id = p_bill_id AND deleted_at IS NULL

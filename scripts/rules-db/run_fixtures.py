@@ -68,7 +68,9 @@ def derived(r, now=None):
 def same_tree(exp, got):
     """Expected JSON vs returned JSON: objects compare on the expected keys only
     (a generated id can be left out), lists element by element."""
-    if isinstance(exp, dict) and "one_of" not in exp:
+    if isinstance(exp, dict) and "one_of" in exp:
+        return any(same_tree(e, got) for e in exp["one_of"])
+    if isinstance(exp, dict):
         return isinstance(got, dict) and all(same_tree(v, got.get(k)) for k, v in exp.items())
     if isinstance(exp, list):
         return isinstance(got, list) and len(exp) == len(got) and all(same_tree(a, b) for a, b in zip(exp, got))

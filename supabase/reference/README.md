@@ -60,6 +60,13 @@ It does not see, so look by hand:
   `SECURITY` leave the body as it was, so the mark still holds, but the saved copy's header and the
   md5 of the whole file are then out of date. `SET SCHEMA` takes the function away from `public`.
 
+**The database night (20270223 to 20270306)** changed twenty of these bodies. They come from
+`scripts/rules-db/replay.sh`, which applies the night's files in the order of the night; each md5 is
+the one of the rehearsal. The local tests of that night's own steps (`first_stock_at_once_local.sh`,
+`stock_rows_in_one_order_2_local.sh`, `same_document_waits_local.sh`, `sums_after_the_wait_local.sh`,
+`production_order_costs_local.sh`) and `set_inventory_count_local.sh` start from the bodies before it: run them on a
+commit before this copy was renewed.
+
 `scripts/rules-db` still builds the server of 2026-12-06 its fixtures were recorded
 on: the older bodies it needs are in `scripts/rules-db/as_captured`. Line numbers
 in the `RULES-*.md` files are those of the older bodies too.

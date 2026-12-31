@@ -144,13 +144,13 @@ fx("receipt-04-pay-one-bill-pinned-receipt-resend-once",
    "default (ACC-CASH), mode UPI. Second call: processed_ops claim exists -> duplicate, reads that receipt.")
 
 fx("receipt-05-settled-cash-bill-takes-nothing",
-   "Record payment on a cash bill already PAID at the counter: nothing is recorded.",
+   "Record payment on a cash bill already PAID at the counter: refused, nothing is recorded.",
    {"sales": [sale("S-1", "2026-11-01", 100, 100, "CASH", "PAID")]},
    {"function": "settle_sale_payment", "args": {"p_sale_id": "S-1", "p_amount": 30, "p_tenant_id": T, "p_op_id": "op-2"}},
-   {"error": None, "returns": [{"recorded": 0, "payment_id": None, "paid_amount": 100}],
+   {"error": {"sqlstate": "22023", "message": "Bill S-1 is already paid in full, so this payment was not recorded."},
     "rows": {"client_payments": {"count": 0}, "account_transactions": {"count": 0},
              "sales": [{"match": {"id": "S-1"}, "expect": {"paidAmount": 100, "receipt_paid": 0}}]}},
-   "v_take = LEAST(30, 100-100) = 0 (and the bill is PAID with no receipt money) -> no receipt.")
+   "20270259: a bill that owes nothing is refused (before it, the answer was recorded 0).")
 
 fx("receipt-06-edit-receipt-respreads",
    "Collect 200, then edit the receipt to 120: it re-spreads 60/50/10; the cash book row is reposted at 120 "

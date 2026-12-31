@@ -37,6 +37,24 @@ BEGIN
     RAISE EXCEPTION 'Purchase % not found for tenant %', p_purchase_id, p_tenant_id;
   END IF;
 
+  -- sums_after_the_wait (20270277): the bills that sold from this purchase, before the stock rows. A
+  -- new cost is written on them below, and a void holds its bill before it asks for the stock.
+  PERFORM public._hold_bills_of_purchases(p_tenant_id, ARRAY[p_purchase_id]);
+
+  -- same_document_waits (20270274): the stock row of the item before and after this edit, then the
+  -- item, in the sale's order (20270262) and before the batch.
+  DECLARE v_lock text;
+  BEGIN
+    FOR v_lock IN SELECT x.id FROM unnest(ARRAY[v_old_product, p_product_id]) x(id)
+                   WHERE x.id IS NOT NULL GROUP BY x.id ORDER BY x.id COLLATE "C" LOOP
+      PERFORM 1 FROM public.inventory_balances
+        WHERE product_id = v_lock AND location_id::text IN (SELECT b.warehouse_id::text FROM public.product_batches b WHERE b.tenant_id = p_tenant_id AND b.purchase_id = p_purchase_id
+              UNION ALL (SELECT id::text FROM public.inventory_locations WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE' LIMIT 1))
+        ORDER BY location_id FOR UPDATE;
+      PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+    END LOOP;
+  END;
+
   v_qty_delta := COALESCE(p_quantity,0) - COALESCE(v_old_qty,0);
 
   SELECT name INTO v_supplier_nm

@@ -23,6 +23,10 @@ BEGIN
         v_tenant_id  := NEW.tenant_id;
     END IF;
 
+    -- sums_after_the_wait (20270277): the item first, on its own. The UPDATE below locks the same
+    -- row, but adds up the shelves as they were before it waited for another move of this item.
+    PERFORM 1 FROM public.products WHERE id = v_product_id AND tenant_id = v_tenant_id FOR NO KEY UPDATE;
+
     UPDATE public.products
     SET stock = COALESCE(
         (SELECT SUM(quantity)

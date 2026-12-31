@@ -8,6 +8,8 @@
 #   scripts/rules-db/replay.sh stop
 #
 # run.sh --today builds the same and runs the fixtures on it.
+# The files of the database night go in the order of that night and not of their numbers: 20270272
+# refuses void_sale once 20270232 is in it.
 #
 # Not production: only the captured tables are here (tenants and auth.users are stand-ins),
 # so some migrations stop part-way. Each error must be listed in replay-errors.txt; a new
@@ -45,18 +47,31 @@ sed -n '/^CREATE OR REPLACE FUNCTION public\.delete_client_payment/,/^GRANT EXEC
 q -f "$DIR/client_payment.sql" >/dev/null
 
 : > "$DIR/errors.txt"
-for f in "$ROOT"/supabase/migrations/*.sql; do
+NIGHT="262 265 272 274 277 276 223 225 226 227 228 229 230 232 233 234 235 237 240 259"
+in_order() {
+  night=$NIGHT
+  for f in "$ROOT"/supabase/migrations/*.sql; do
+    k=$(expr "$(basename "$f")" : '20270\([0-9]*\)_' || true)
+    case " $NIGHT " in *" $k "*) continue;; esac
+    if [ "${k:-0}" -ge 306 ]; then the_night; fi
+    echo "$f"
+  done
+  the_night
+}
+the_night() { for k in $night; do ls "$ROOT"/supabase/migrations/20270"${k}"_*.sql; done; night=; }
+in_order > "$DIR/files"
+while read -r f; do
   n=$(basename "$f" .sql); [ "$(expr "$n" : '\([0-9]*\)')" -gt 20270107 ] || continue
   case $n in
     20270131_*) q -f "$ROOT/tests/fixtures/rules/access/prod_access_state.sql" >/dev/null;;
+    20270262_*) python3 -B "$HERE/night_bodies.py" > "$DIR/night_bodies.sql"; q -f "$DIR/night_bodies.sql" >/dev/null;;
     20270140_*) q -f "$ROOT/tests/fixtures/rules/access/prod_access_state_2.sql" >/dev/null;;
   esac
   q -c "SELECT DISTINCT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace" > "$DIR/names"
   { echo 'SET check_function_bodies = off; SET client_min_messages = warning;'; python3 -B "$HERE/replay_prep.py" "$f" "$DIR/names"; } > "$DIR/one.sql"
   "$BIN/psql" -X -q -At -h 127.0.0.1 -p "$PORT" -U postgres -d rules -f "$DIR/one.sql" 2>&1 >/dev/null \
     | sed -n "s/^.*ERROR:  /$n: /p" >> "$DIR/errors.txt"
-done
-q -f "$ROOT/supabase/reference/prod-functions/reconcile_vehicle_route.sql" >/dev/null
+done < "$DIR/files"
 q -c "SELECT format('ALTER TABLE %s DISABLE TRIGGER %I;', tgrelid::regclass, tgname) FROM pg_trigger WHERE tgfoid::regproc::text ~ 'plan'" | q
 # what stopped must be what is known to stop: anything else is a migration this copy got wrong
 if ! diff "$HERE/replay-errors.txt" "$DIR/errors.txt" > "$DIR/errors.diff"; then

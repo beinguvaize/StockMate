@@ -95,6 +95,21 @@ BEGIN
       RAISE EXCEPTION 'More is being returned than the van holds: %', v_bad
         USING ERRCODE = 'P0001';
     END IF;
+
+    -- stock_rows_in_one_order (20270265): the van's and the warehouse's row of every item that
+    -- comes back, then the item, in one order for every trip and bill. Nothing is counted here.
+    DECLARE v_lock text;
+    BEGIN
+      FOR v_lock IN SELECT s."productId" FROM jsonb_to_recordset(p_returned_stock) AS s("productId" TEXT, quantity NUMERIC)
+                     WHERE s.quantity > 0 GROUP BY 1 ORDER BY s."productId" COLLATE "C" LOOP
+        PERFORM 1 FROM public.inventory_balances
+          WHERE product_id = v_lock AND location_id IN (v_vehicle_loc_id, v_warehouse_loc)
+          ORDER BY location_id FOR UPDATE;
+        INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+        VALUES (v_warehouse_loc, v_lock, 0, v_tenant_id) ON CONFLICT DO NOTHING;
+        PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+      END LOOP;
+    END;
   END IF;
 
   IF v_vehicle_loc_id IS NOT NULL

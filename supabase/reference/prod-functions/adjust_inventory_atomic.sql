@@ -48,17 +48,29 @@ BEGIN
     FROM public.inventory_locations
     WHERE id = v_actual_location_id;
 
-    INSERT INTO public.inventory_balances (product_id, location_id, quantity, tenant_id)
-    VALUES (p_product_id, v_actual_location_id, p_amount, p_tenant_id)
-    ON CONFLICT (product_id, location_id)
-    DO UPDATE SET
-        quantity   = GREATEST(0, public.inventory_balances.quantity + EXCLUDED.quantity),
-        updated_at = NOW()
-    RETURNING quantity INTO v_qty_after;
+    BEGIN
+      INSERT INTO public.inventory_balances (product_id, location_id, quantity, tenant_id)
+      VALUES (p_product_id, v_actual_location_id, p_amount, p_tenant_id)
+      ON CONFLICT (product_id, location_id)
+      DO UPDATE SET
+          quantity   = GREATEST(0, public.inventory_balances.quantity + EXCLUDED.quantity),
+          updated_at = NOW()
+      RETURNING quantity INTO v_qty_after;
+    EXCEPTION WHEN unique_violation THEN
+      -- first_stock_at_once (20270262): another sale or move made this product's first row
+      -- here in the same instant and met the table's other key. The row is there now.
+      INSERT INTO public.inventory_balances (product_id, location_id, quantity, tenant_id)
+      VALUES (p_product_id, v_actual_location_id, p_amount, p_tenant_id)
+      ON CONFLICT (product_id, location_id)
+      DO UPDATE SET
+          quantity   = GREATEST(0, public.inventory_balances.quantity + EXCLUDED.quantity),
+          updated_at = NOW()
+      RETURNING quantity INTO v_qty_after;
+    END;
 
     INSERT INTO public.movement_log (id, product_id, type, quantity, reason, user_id, tenant_id, date)
     VALUES (
-        'LOG-' || floor(extract(epoch from now())) || '-' || substr(md5(random()::text), 1, 5),
+        'LOG-' || floor(extract(epoch from now())) || '-' || gen_random_uuid()::text,
         p_product_id,
         CASE WHEN p_amount >= 0 THEN 'IN' ELSE 'OUT' END,
         ABS(p_amount), p_reason, p_user_id, p_tenant_id, NOW()

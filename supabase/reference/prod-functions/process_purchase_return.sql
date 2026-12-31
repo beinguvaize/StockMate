@@ -15,6 +15,10 @@ BEGIN
     RAISE EXCEPTION 'Access denied';
   END IF;
 
+  -- same_document_waits (20270274): the purchase the goods came on is held first. A delete or an
+  -- edit of it that was running has finished, and the next one finds this return.
+  PERFORM 1 FROM public.purchases WHERE id = p_purchase_id AND tenant_id = p_tenant_id FOR NO KEY UPDATE;
+
   IF v_target_location IS NULL THEN
     SELECT id INTO v_target_location
     FROM public.inventory_locations
@@ -22,6 +26,10 @@ BEGIN
     ORDER BY created_at ASC NULLS LAST
     LIMIT 1;
   END IF;
+
+  -- stock_rows_in_one_order (20270272): the item's stock row, then the item, before its batches.
+  PERFORM 1 FROM public.inventory_balances WHERE location_id = v_target_location AND product_id = p_product_id FOR UPDATE;
+  PERFORM 1 FROM public.products WHERE id = p_product_id FOR NO KEY UPDATE;
 
   -- ── Batches ───────────────────────────────────────────────────────────────
   -- Prefer the batch this very purchase created; that is the stock being sent

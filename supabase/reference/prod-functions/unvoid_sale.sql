@@ -20,8 +20,20 @@ DECLARE
   v_returned   jsonb;
   v_ret_here   numeric;
   v_back       numeric;
+  -- unvoid_sale_money (20270228)
+  v_uv_total   numeric;
+  v_uv_paid    numeric;
+  v_uv_status  text;
+  v_uv_coll    numeric;
+  v_uv_floor   numeric;
 BEGIN
-  SELECT * INTO v_sale FROM public.sales WHERE id = p_id;
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_id, NULL) THEN NULL; END IF;
+  SELECT * INTO v_sale FROM public.sales WHERE id = p_id FOR UPDATE;  -- 20270228
+  -- 20270237: the client the locked row names (held already: no wait). An
+  -- IF, not PERFORM: FOUND still says whether the bill was found.
+  IF NOT public._lock_sale_client(p_id, NULL) THEN NULL; END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'Sale % not found', p_id; END IF;
   -- A signed-in or anonymous caller may unvoid only a bill of their own shop
   -- (platform admins excepted); anyone with the app's public key could call
@@ -33,11 +45,40 @@ BEGIN
      AND NOT COALESCE(public.is_global_admin(), false) THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
+
+  -- unvoid_sale_money (20270228): paid within 0 .. total (NULL = the total),
+  -- the status follows it as edit_sale sets it, and money collected later
+  -- on this bill is never taken below.
+  v_uv_total := ROUND(COALESCE(v_sale."totalAmount", 0)::numeric, 2);
+  v_uv_paid  := LEAST(GREATEST(0, ROUND(COALESCE(p_paid_amount, v_sale."totalAmount", 0)::numeric, 2)), v_uv_total);
+  v_uv_status := CASE WHEN v_uv_paid >= v_uv_total THEN 'PAID'
+                      WHEN v_uv_paid > 0 THEN 'PARTIAL' ELSE 'UNPAID' END;
+  SELECT COALESCE(SUM(CASE WHEN note = 'Collection reversed' THEN -amount ELSE amount END), 0) INTO v_uv_coll  -- 20270230
+    FROM public.account_transactions
+   WHERE ref_type = 'SALE' AND ref_id = p_id AND tenant_id = v_sale.tenant_id
+     AND note IN ('Collection on sale', 'Collection reversed');
+  IF v_uv_coll > 0 THEN
+    v_uv_floor := v_uv_coll + COALESCE(v_sale.receipt_paid, 0);
+    IF UPPER(COALESCE(v_sale."paymentMethod", 'CASH')) = 'CREDIT' OR v_uv_paid < v_uv_floor THEN
+      RAISE EXCEPTION USING
+        MESSAGE = 'PAID_BELOW_COLLECTED: This bill has ' || chr(8377)
+                  || to_char(v_uv_floor, 'FM999999999990.00')
+                  || ' collected later; paid cannot go below that.',
+        HINT = 'PAID_BELOW_COLLECTED';
+    END IF;
+  END IF;
+  -- same_document_waits (20270274): the bill is held from here and read again, so a second unvoid or
+  -- a void of this bill that was running has finished, and is seen below.
+  -- Its customer first: voiding one bill spreads that customer's payments over the others again.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || v_sale.tenant_id || ':' || v_sale."shopId", 0));
+  SELECT * INTO v_sale FROM public.sales WHERE id = v_sale.id FOR NO KEY UPDATE;
   IF v_sale.voided_at IS NULL THEN
+    PERFORM set_config('app.sale_edit', 'on', true);  -- 20270228: the bill's own money
     UPDATE public.sales
-       SET "paymentStatus" = 'PAID',
-           "paidAmount"    = COALESCE(p_paid_amount, v_sale."totalAmount")
+       SET "paymentStatus" = v_uv_status,
+           "paidAmount"    = v_uv_paid
      WHERE id = p_id;
+    PERFORM set_config('app.sale_edit', '', true);
     RETURN;
   END IF;
 
@@ -76,6 +117,32 @@ BEGIN
            WHERE r.sale_id = p_id AND r.tenant_id = v_sale.tenant_id AND r.deleted_at IS NULL
              AND l.pid IS NOT NULL AND l.qty > 0
            GROUP BY l.pid) u;
+
+  -- stock_rows_in_one_order (20270272): the stock row of every item on the bill, then the item, in
+  -- the sale's order (20270262) and before their batches. Nothing is counted here. A row is made at
+  -- 0 only where the lines below make one: not for an item a return already put back whole.
+  IF v_sale.fulfillment_status IS DISTINCT FROM 'PENDING_DISPATCH' THEN
+    DECLARE v_lock text; v_new boolean;
+    BEGIN
+      FOR v_lock, v_new IN
+        SELECT z.id, SUM(z.qty) > COALESCE((v_returned->>z.id)::numeric, 0) OR MIN(z.qty) <= 0 FROM (
+          SELECT si.product_id AS id, COALESCE(si.quantity, 0) AS qty FROM public.sale_items si
+           WHERE si.sale_id = p_id AND si.deleted_at IS NULL
+          UNION ALL
+          SELECT x.id, x.quantity
+            FROM jsonb_to_recordset(CASE WHEN jsonb_typeof(v_sale.items) = 'array' THEN v_sale.items ELSE '[]'::jsonb END) AS x(id TEXT, quantity NUMERIC)
+           WHERE COALESCE(x.quantity, 0) > 0
+             AND NOT EXISTS (SELECT 1 FROM public.sale_items s2 WHERE s2.sale_id = p_id AND s2.deleted_at IS NULL)
+        ) z WHERE z.id IS NOT NULL GROUP BY z.id ORDER BY z.id COLLATE "C" LOOP
+        IF v_new AND v_location IS NOT NULL THEN
+          INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+          SELECT v_location, p.id, 0, v_sale.tenant_id FROM public.products p WHERE p.id = v_lock ON CONFLICT DO NOTHING;
+        END IF;
+        PERFORM 1 FROM public.inventory_balances WHERE location_id = v_location AND product_id = v_lock FOR UPDATE;
+        PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+      END LOOP;
+    END;
+  END IF;
 
   FOR item IN
     SELECT si.product_id AS pid, COALESCE(si.quantity, 0) AS qty, si.product_name AS name, si.line_no::bigint AS ord
@@ -173,6 +240,7 @@ BEGIN
          AND r.deleted_at IS NULL AND ri.deleted_at IS NULL), 0);
   END IF;
 
+  PERFORM set_config('app.sale_edit', 'on', true);  -- 20270228: the bill's own money
   UPDATE public.sales
      SET voided_at      = NULL,
          void_reason    = NULL,
@@ -183,11 +251,12 @@ BEGIN
          -- except the books. Latent, not active: no production sale is
          -- currently in that state.
          status         = NULL,
-         "paymentStatus" = 'PAID',
-         "paidAmount"    = COALESCE(p_paid_amount, "totalAmount"),
+         "paymentStatus" = v_uv_status,  -- 20270228
+         "paidAmount"    = v_uv_paid,
          -- The cost of the batches just taken, as process_sale stores it,
          -- plus the cost its live returns carry (20270161).
          "totalCogs"     = CASE WHEN v_fulfilled THEN v_total_cogs ELSE "totalCogs" END
    WHERE id = p_id;
+  PERFORM set_config('app.sale_edit', '', true);
 END;
 $function$

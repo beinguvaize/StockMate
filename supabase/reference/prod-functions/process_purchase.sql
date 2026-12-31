@@ -116,6 +116,16 @@ BEGIN
     RAISE EXCEPTION 'PURCHASE_TOTAL_MISMATCH: line total % is not its taxable value % plus GST %', p_total_amount, p_taxable_amount, v_tax;
   END IF;
 
+  -- stock_rows_in_one_order (20270272): the item's stock row, then the item, before the line, its
+  -- batch and the cost: a sale's order (20270262). The row is made at 0 when it has none.
+  IF p_product_id IS NOT NULL THEN
+    INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+    SELECT v_target_location, p.id, 0, v_tenant_id FROM public.products p
+     WHERE p.id = p_product_id AND v_target_location IS NOT NULL AND p_quantity >= 0 ON CONFLICT DO NOTHING;
+    PERFORM 1 FROM public.inventory_balances WHERE location_id = v_target_location AND product_id = p_product_id FOR UPDATE;
+    PERFORM 1 FROM public.products WHERE id = p_product_id FOR NO KEY UPDATE;
+  END IF;
+
   -- product_id dropped from this INSERT: linked_product_id is the only
   -- product reference now.
   INSERT INTO public.purchases (

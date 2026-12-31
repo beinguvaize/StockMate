@@ -25,7 +25,7 @@ BEGIN
 
   INSERT INTO public.movement_log (id, product_id, type, quantity, reason, user_id, tenant_id, date)
   VALUES (
-    'LOG-' || floor(extract(epoch from now())) || '-' || substr(md5(random()::text), 1, 5),
+    'LOG-' || floor(extract(epoch from now())) || '-' || gen_random_uuid()::text,
     NEW.product_id,
     'IN',
     NEW.qty_received,

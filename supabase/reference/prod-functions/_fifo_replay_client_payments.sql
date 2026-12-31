@@ -29,6 +29,11 @@ DECLARE
 BEGIN
   IF p_client_id IS NULL OR p_tenant_id IS NULL THEN RETURN; END IF;
 
+  -- receipt_money_respreads (20270233): one replay per client at a time.
+  -- edit_sale takes the same lock before its bill row lock; re-entrant in
+  -- one transaction.
+  PERFORM pg_advisory_xact_lock(hashtextextended('client:' || p_tenant_id::text || ':' || p_client_id, 0));
+
   -- A "shopId" that is not a client of this shop can hold no payments
   -- (client_payments.client_id references clients): nothing to allocate, and
   -- a paid amount on such a bill is left as it was written.

@@ -40,6 +40,17 @@ BEGIN
     RETURN;
   END IF;
 
+  -- no_money_on_dead_bills (20270240): nor on a deleted bill. After the
+  -- replay guard, before the voided check (deleting a bill voids it too, and
+  -- a deleted bill cannot be unvoided first).
+  IF p_sale_id IS NOT NULL AND EXISTS (
+       SELECT 1 FROM public.sales
+        WHERE id = p_sale_id AND tenant_id = p_tenant_id AND deleted_at IS NOT NULL) THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'This bill was deleted, so a return cannot be recorded on it.',
+      HINT    = 'BILL_DELETED';
+  END IF;
+
   -- A voided bill already brought back every unit not returned before it
   -- was voided; a return now would bring them back a second time, and
   -- unvoid_sale could not tell what the void gave back (20270161).
@@ -90,6 +101,9 @@ BEGIN
   -- After the replay guard, so a resend stays a quiet no-op. The bill row
   -- is locked first, so two returns at once take turns and the second
   -- counts the first. A return with no bill is not limited.
+  -- client_lock_order (20270237): the bill's client first, then the bill row,
+  -- the order edit_sale and the replay use (no lock inversion).
+  IF NOT public._lock_sale_client(p_sale_id, p_tenant_id) THEN NULL; END IF;
   IF p_sale_id IS NOT NULL AND jsonb_typeof(p_items) = 'array' THEN
     SELECT CASE WHEN jsonb_typeof(s.items) = 'array' THEN s.items END
       INTO v_ql_bill
@@ -97,7 +111,30 @@ BEGIN
      WHERE s.id = p_sale_id AND s.tenant_id = p_tenant_id
      FOR UPDATE;
     v_ql_found := FOUND;
+    -- 20270240: again with the bill row held. A void or delete that was
+    -- running when the checks above read the bill has finished by now.
+    IF EXISTS (SELECT 1 FROM public.sales
+                WHERE id = p_sale_id AND tenant_id = p_tenant_id AND deleted_at IS NOT NULL) THEN
+      RAISE EXCEPTION USING
+        MESSAGE = 'This bill was deleted, so a return cannot be recorded on it.',
+        HINT    = 'BILL_DELETED';
+    ELSIF EXISTS (SELECT 1 FROM public.sales
+                   WHERE id = p_sale_id AND tenant_id = p_tenant_id AND voided_at IS NOT NULL) THEN
+      RAISE EXCEPTION USING
+        MESSAGE = 'This bill is voided. Unvoid it first, then record or undo its return.',
+        HINT    = 'BILL_IS_VOIDED';
+    END IF;
     IF v_ql_found THEN
+      -- same_document_waits (20270274): the two checks at the top once more, now that the bill is held.
+      -- The same return sent twice at once is recorded once; a void that was running has finished.
+      IF EXISTS (SELECT 1 FROM public.sales_returns WHERE id = p_id AND tenant_id = p_tenant_id) THEN
+        RETURN;
+      END IF;
+      IF EXISTS (SELECT 1 FROM public.sales WHERE id = p_sale_id AND tenant_id = p_tenant_id AND voided_at IS NOT NULL) THEN
+        RAISE EXCEPTION USING
+          MESSAGE = 'This bill is voided. Unvoid it first, then record or undo its return.',
+          HINT    = 'BILL_IS_VOIDED';
+      END IF;
       SELECT a.pid, a.name, a.asked,
              COALESCE(sd.sold, 0) AS sold, COALESCE(bk.back, 0) AS back
         INTO v_ql
@@ -201,6 +238,22 @@ BEGIN
      ORDER BY created_at ASC NULLS LAST LIMIT 1;
   END IF;
 
+  -- stock_rows_in_one_order (20270265): the rows of every product that comes back, then the
+  -- products, in process_sale's order (20270262) and before their batches. Nothing is counted here.
+  IF v_location IS NOT NULL THEN
+    DECLARE v_lock text;
+    BEGIN
+      FOR v_lock IN SELECT e.it->>'id' FROM jsonb_array_elements(p_items) AS e(it)
+                     WHERE e.it->>'id' IS NOT NULL AND COALESCE((e.it->>'quantity')::NUMERIC, 0) > 0
+                     GROUP BY 1 ORDER BY (e.it->>'id') COLLATE "C" LOOP
+        INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+        VALUES (v_location, v_lock, 0, p_tenant_id) ON CONFLICT DO NOTHING;
+        PERFORM 1 FROM public.inventory_balances WHERE location_id = v_location AND product_id = v_lock FOR UPDATE;
+        PERFORM 1 FROM public.products WHERE id = v_lock FOR NO KEY UPDATE;
+      END LOOP;
+    END;
+  END IF;
+
   -- WITH ORDINALITY: write_sales_return_lines numbers each item's line by
   -- its place in p_items, which is how the line is found again below.
   FOR v_item, v_ord IN SELECT e.it, e.ord FROM jsonb_array_elements(p_items) WITH ORDINALITY AS e(it, ord)
@@ -260,11 +313,21 @@ BEGIN
 
     IF v_restored > 0 THEN
       IF v_location IS NOT NULL THEN
-        INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
-        VALUES (v_location, v_pid, v_restored, p_tenant_id)
-        ON CONFLICT (product_id, location_id)
-        DO UPDATE SET quantity = public.inventory_balances.quantity + EXCLUDED.quantity,
-                      updated_at = NOW();
+        BEGIN
+          INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+          VALUES (v_location, v_pid, v_restored, p_tenant_id)
+          ON CONFLICT (product_id, location_id)
+          DO UPDATE SET quantity = public.inventory_balances.quantity + EXCLUDED.quantity,
+                        updated_at = NOW();
+        EXCEPTION WHEN unique_violation THEN
+          -- first_stock_at_once (20270262): another sale or move made this product's first row
+          -- here in the same instant and met the table's other key. The row is there now.
+          INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+          VALUES (v_location, v_pid, v_restored, p_tenant_id)
+          ON CONFLICT (product_id, location_id)
+          DO UPDATE SET quantity = public.inventory_balances.quantity + EXCLUDED.quantity,
+                        updated_at = NOW();
+        END;
       END IF;
 
       INSERT INTO public.movement_log

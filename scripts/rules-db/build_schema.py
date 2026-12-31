@@ -12,7 +12,7 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 REF = os.path.join(ROOT, "supabase", "reference")
-# The bodies of 2026-12-05 that the reference has replaced since: the files of
+# The bodies that the reference has replaced since, most of them of 2026-12-05: the files of
 # applied-migrations.txt refuse any other, and the fixtures were recorded on them.
 CAPTURED = os.path.join(ROOT, "scripts", "rules-db", "as_captured")
 # Functions made by a migration since then: applied-migrations.txt and
