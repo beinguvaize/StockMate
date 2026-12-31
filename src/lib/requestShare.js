@@ -31,10 +31,14 @@
  * (SHARED_RPC) are shared the same way, their arguments being part of what
  * "identical" means.
  *
+ * And one request is never sent at all: a table read or call that would go out
+ * as nobody while this device holds a sign-in (`asNobody`).
+ *
  * Reads also pass lib/readLane, which lets the Dashboard's figures go first
  * while the page opens. A write never does.
  */
 import { laneOf, readLane } from './readLane.js';
+import { storedSignInUserId } from './storedSignIn.js';
 
 const SHARED_HEADERS = ['authorization', 'apikey', 'range', 'prefer', 'accept', 'accept-profile', 'content-profile'];
 
@@ -76,6 +80,25 @@ export function isRead(input, init) {
   return m === 'POST' && READ_RPC.test(urlStr.split('?')[0]);
 }
 
+/**
+ * Would this go out as nobody although someone is signed in here? When a
+ * sign-in cannot be renewed for a while, supabase-js puts the public key in the
+ * place of the person's token. The server then answers every list with "none",
+ * and an update with "done" though it changed nothing. Not sent, it is what it
+ * is: no connection for now, so each screen keeps what it has.
+ *
+ * Only /rest/v1/: signing in, renewing, signing out, codes and password reset
+ * are /auth/v1/. With no sign-in stored, or one that cannot be read, it goes
+ * out as before; a sign-in the server refused is no longer stored.
+ */
+function asNobody(input, init) {
+  if (!urlOf(input).includes('/rest/v1/')) return false;
+  const headers = init?.headers || (typeof input === 'object' ? input?.headers : null);
+  const key = headerValue(headers, 'apikey');
+  if (!key || headerValue(headers, 'authorization') !== `Bearer ${key}`) return false;
+  try { return !!storedSignInUserId(); } catch { return false; }   // storage blocked by the browser
+}
+
 export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane } = {}) {
   let pending = new Map();
   let joined = 0;
@@ -84,6 +107,7 @@ export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane 
   const invalidate = () => { pending = new Map(); };
 
   const shared = (input, init = {}) => {
+    if (asNobody(input, init)) return Promise.reject(new TypeError('Failed to fetch', { cause: 'the sign-in is not renewed yet' }));
     const method = methodOf(input, init);
     if (!isRead(input, init)) {
       invalidate();
