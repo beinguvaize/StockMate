@@ -56,6 +56,7 @@ DECLARE
   ob text := gen_random_uuid()::text; spb text := gen_random_uuid()::text; sb text := gen_random_uuid()::text; nobody text := gen_random_uuid()::text;
   err text; ok text[] := '{}';
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   INSERT INTO public.tenants (id, name, slug, plan, plan_paid_until) VALUES
     (ta, 'State test A ' || tag, 'state-test-a-' || tag, 'ENTERPRISE', now() + interval '30 days'),
     (tb, 'State test B ' || tag, 'state-test-b-' || tag, 'ENTERPRISE', now() + interval '30 days');
