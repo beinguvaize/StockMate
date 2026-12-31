@@ -7,8 +7,7 @@ import 'package:mobile_app/features/sales/data/models/sale.dart';
 /// Does the database count this bill in the client's balance? Not once it is
 /// voided, nor when its UPI payment failed.
 bool isLiveBill(Sale s) =>
-    (s.status ?? '').toUpperCase() != 'VOIDED' &&
-    !const ['VOIDED', 'FAILED'].contains((s.paymentStatus ?? '').toUpperCase());
+    !s.isVoided && (s.paymentStatus ?? '').toUpperCase() != 'FAILED';
 
 /// The invoices that still stand for a bill. Voiding a bill marks its invoice
 /// CANCELLED; the bill itself decides when the phone holds it, the invoice's

@@ -267,7 +267,8 @@ List<BestSeller> bestSellersToday(
   final acc = <String, ({String name, double rev, double qty})>{};
   for (final s in sales) {
     if (s.syncState == 'refused') continue;
-    if (!isCountableSale(status: s.status, paymentStatus: s.paymentStatus)) {
+    if (!isCountableSale(
+        voidedAt: s.voidedAt, status: s.status, paymentStatus: s.paymentStatus)) {
       continue;
     }
     if (!_sameDay(s.date, today)) continue;

@@ -35,12 +35,13 @@ final invoicesProvider = FutureProvider<List<Invoice>>((ref) async {
 });
 
 // ─── Status logic — matches web resolveStatus() ───────────────────────────────
-// Web: PAID → PARTIAL → OVERDUE (if due_date < today) → UNPAID
-enum _InvoiceStatus { paid, partial, overdue, pending }
+// Web: PAID → CANCELLED (its bill was voided) → PARTIAL → OVERDUE (if due_date < today) → UNPAID
+enum _InvoiceStatus { paid, partial, overdue, pending, cancelled }
 
 _InvoiceStatus _statusOf(Invoice inv) {
   final s = inv.paymentStatus;
   if (s == 'PAID') return _InvoiceStatus.paid;
+  if (inv.isVoided) return _InvoiceStatus.cancelled;
   if (s == 'PARTIAL') return _InvoiceStatus.partial;
   // Use due_date for overdue — NOT invoice_date (that was the bug)
   if (inv.dueDate != null) {
@@ -111,7 +112,7 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> {
                 ),
                 data: (allInvoices) {
                   final unpaid = allInvoices
-                      .where((inv) => inv.paymentStatus != 'PAID')
+                      .where((inv) => inv.paymentStatus != 'PAID' && !inv.isVoided)
                       .toList();
                   final outstanding =
                       unpaid.fold(0.0, (sum, inv) => sum + inv.outstanding);
@@ -435,11 +436,18 @@ class _InvoiceRow extends StatelessWidget {
           const Color(0xFFFFF1C9)
         ),
       _InvoiceStatus.overdue => ('Overdue', Bl.redDeep, const Color(0xFFFDE2E2)),
+      _InvoiceStatus.cancelled => (
+          'Cancelled',
+          const Color(0xFF6E737A),
+          const Color(0xFFEFEEEC)
+        ),
     };
     final meta = <String>[
       invoice.displayNumber,
       _fmtShort(invoice.invoiceDate),
-      if (invoice.dueDate != null && status != _InvoiceStatus.paid)
+      if (invoice.dueDate != null &&
+          status != _InvoiceStatus.paid &&
+          status != _InvoiceStatus.cancelled)
         'due ${_fmtShort(invoice.dueDate)}',
     ].join(' · ');
     final initials = BlPartyAvatar.initials(name);

@@ -102,7 +102,7 @@ class DaybookRepository {
     var servedFromCache = false;
     try {
       final results = await Future.wait([
-        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
+        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, status, voided_at, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('expenses').select('id, amount, category, note, payment_method, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
@@ -235,7 +235,7 @@ class DaybookRepository {
             .from('sales')
             .select('id')
             .eq('tenant_id', tenantId)
-            .eq('paymentStatus', 'VOIDED')
+            .or(voidedBillFilter)
             .inFilter('id', ids.sublist(i, i + perRead > ids.length ? ids.length : i + perRead));
         found.addAll((data as List).map((s) => '${(s as Map)['id']}'));
       }

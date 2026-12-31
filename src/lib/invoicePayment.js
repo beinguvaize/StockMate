@@ -45,7 +45,7 @@
  *   install it is not: the owner accepted that the server checks it when it
  *   syncs, and a refusal then shows in Sync Diagnostics.
  */
-import { invoiceOutstanding } from './invoiceList';
+import { invoiceOutstanding, isCancelledInvoice } from './invoiceList';
 import { mayHaveCommitted } from './serverReach';
 import { amountsTried, clearPending, keepPending, keepSending, pendingPayment, walkInParty } from './unsurePayments';
 
@@ -85,13 +85,12 @@ export function planInvoicePayment({ invoice, sale = null, amount, tenantId, use
   const amt = round2(amount);
   if (!invoice?.id) return { error: refusal('No invoice to record the payment on.', 'NO_INVOICE') };
   if (!(amt > 0)) return { error: refusal('Enter an amount above zero.', 'BAD_AMOUNT') };
+  if (invoice.deleted_at || isCancelledInvoice(invoice)) {
+    return { error: refusal('This invoice was cancelled, so a payment cannot be recorded on it.', 'INVOICE_NOT_LIVE') };
+  }
   const out = invoiceOutstanding(invoice);
   if (amt > round2(out) + 0.004) {
     return { error: refusal(`That is more than this bill's balance. Up to ${round2(out).toFixed(2)}.`, 'ABOVE_BALANCE') };
-  }
-  const st = String(invoice.status || '').toUpperCase();
-  if (invoice.deleted_at || st === 'CANCELLED' || st === 'VOID' || st === 'VOIDED') {
-    return { error: refusal('This invoice was cancelled, so a payment cannot be recorded on it.', 'INVOICE_NOT_LIVE') };
   }
   // No bill behind the invoice: neither payment function can put money on it,
   // and writing the invoice row alone is what left the books behind before.

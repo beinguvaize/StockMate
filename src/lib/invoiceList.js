@@ -13,25 +13,30 @@ import { asText } from './csvText';
 
 export const isPaidStatus = (s) => s === 'PAID';
 
+/** Its bill was voided (the server cancels the invoice with it): nothing is owed on it. */
+export const isCancelledInvoice = (inv) => ['CANCELLED', 'VOID', 'VOIDED'].includes(String(inv?.status || '').toUpperCase());
+
 /** This bill's balance: total less what was paid on it, never below zero. */
-export const invoiceOutstanding = (inv) => (inv?.invoice_only ? 0
+export const invoiceOutstanding = (inv) => (inv?.invoice_only || isCancelledInvoice(inv) ? 0
   : Math.max(0, (Number(inv?.grand_total) || 0) - (Number(inv?.paid_amount) || 0)));
 
 /**
  * PAID / PARTIAL / OVERDUE / UNPAID, exactly as the page decided it before:
  * paid wins, then part paid, then a due date that has passed, else pending.
  * An "Invoice only" row (lib/invoiceOnly) keeps no payment: INVOICE_ONLY.
+ * A cancelled one that was not paid is CANCELLED: never due, never overdue.
  */
 export function resolveInvoiceStatus(inv, now = new Date()) {
   if (inv?.invoice_only) return 'INVOICE_ONLY';
   if (isPaidStatus(inv?.payment_status)) return 'PAID';
+  if (isCancelledInvoice(inv)) return 'CANCELLED';
   if (inv?.payment_status === 'PARTIAL') return 'PARTIAL';
   if (inv?.due_date && parseLocalDate(inv.due_date) < now) return 'OVERDUE';
   return 'UNPAID';
 }
 
-export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue', INVOICE_ONLY: 'No payment kept' };
-export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad', INVOICE_ONLY: 'neutral' };
+export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue', INVOICE_ONLY: 'No payment kept', CANCELLED: 'Cancelled' };
+export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad', INVOICE_ONLY: 'neutral', CANCELLED: 'neutral' };
 
 export const DELIVERY_LABEL = { DELIVERED: 'Delivered', IN_TRANSIT: 'In transit' };
 export const deliveryPill = (inv) => {
@@ -65,10 +70,11 @@ export function inInvoiceDateRange(inv, dateFilter, customRange = {}, today) {
  * The figures at the top, plus the counts the filter pills show. "Invoice
  * only" rows are left out of every money figure (they keep no payment) and
  * counted on their own: onlyAmt / onlyCt. `allCt` is every row in the window.
+ * A cancelled one is billed as before, and in no unpaid or overdue figure.
  */
 export function summarizeInvoices(invoices = [], inRange = () => true, now = new Date()) {
   let revenue = 0, paidAmt = 0, paidCt = 0, unpaidCt = 0, unpaidAmt = 0, overdue = 0, overdueCt = 0;
-  let onlyAmt = 0, onlyCt = 0;
+  let onlyAmt = 0, onlyCt = 0, cancelledCt = 0;
   for (const inv of invoices) {
     if (!inRange(inv)) continue;
     const gt = Number(inv.grand_total) || 0;
@@ -76,11 +82,12 @@ export function summarizeInvoices(invoices = [], inRange = () => true, now = new
     revenue += gt;
     const st = resolveInvoiceStatus(inv, now);
     if (st === 'PAID') { paidAmt += gt; paidCt++; continue; }
+    if (st === 'CANCELLED') { cancelledCt++; continue; }
     unpaidCt++;
     unpaidAmt += invoiceOutstanding(inv);
     if (st === 'OVERDUE') { overdue += invoiceOutstanding(inv); overdueCt++; }
   }
-  const count = paidCt + unpaidCt;
+  const count = paidCt + unpaidCt + cancelledCt;
   return { revenue, paidAmt, paidCt, unpaidCt, unpaidAmt, overdue, overdueCt, count, onlyAmt, onlyCt, allCt: count + onlyCt };
 }
 
