@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, CloudOff } from 'lucide-react';
 import { Button } from '../../../../components/ui/button';
 import { cn } from '../../../../lib/utils';
+import { useReverseCollection } from '../../../../components/sales/reverseCollectionContext';
+import { collectedRefusal, collectedSentence, rupees } from '../../../../lib/reverseCollection';
 
 /**
  * The app's error card (lib/errorCodes.js) in place of the money panel when a
@@ -11,7 +13,13 @@ import { cn } from '../../../../lib/utils';
  */
 export default function SaveFailedCard({ failure, reference, onCheckHistory, onRetry, onBack, retrying }) {
   const [open, setOpen] = useState(false);
+  const rev = useReverseCollection();
   if (!failure) return null;
+  // "Money already collected" (edit refused): the card says it with the shop's
+  // own money format, and a login that may reverse gets the button that does it.
+  const coll = failure.refusal === 'Money already collected' ? collectedRefusal(failure.raw) : null;
+  const collSentence = coll ? collectedSentence(coll, { cur: rev.cur, canReverse: rev.canReverse && !!rev.editSaleId }) : null;
+  const reversedHere = coll && rev.lastReversed && rev.lastReversed.saleId === rev.editSaleId ? rev.lastReversed : null;
   const Icon = failure.code === 'NET-01' ? CloudOff : AlertTriangle;
   return (
     <div role="alert" className="rounded-2xl border border-line bg-tile px-[18px] py-4 flex flex-col gap-2.5" data-testid="pos-save-failed">
@@ -20,7 +28,18 @@ export default function SaveFailedCard({ failure, reference, onCheckHistory, onR
         <b className="flex-1 font-tight text-[17px] font-semibold text-ink" data-testid="pos-save-failed-headline">{failure.headline}</b>
         <span className="font-tight text-[12px] font-bold bg-surface border border-line rounded-lg px-2 py-0.5" data-testid="pos-save-failed-code">{failure.code}</span>
       </div>
-      <p className="text-[14px] text-ink-2 leading-[1.5]">{failure.sentence}</p>
+      <p className="text-[14px] text-ink-2 leading-[1.5]" data-testid="pos-save-failed-sentence">{collSentence || failure.sentence}</p>
+      {reversedHere && (
+        <p role="status" data-testid="pos-save-reversed" className="text-[13px] font-medium text-out">
+          {rupees(reversedHere.amount, rev.cur)} was reversed. Press Try again to save your edit.
+        </p>
+      )}
+      {coll && coll.reverse != null && rev.canReverse && rev.editSaleId && !reversedHere && (
+        <Button variant="dark" className="!h-11 !rounded-xl" data-testid="pos-reverse-now"
+          onClick={() => rev.open({ saleId: rev.editSaleId, amount: coll.reverse, why: `to allow the edit to ${rupees(coll.total, rev.cur)}` })}>
+          Reverse {rupees(coll.reverse, rev.cur)} now
+        </Button>
+      )}
       <div className="flex gap-2">
         {failure.mayHaveSaved ? (
           <Button variant="secondary" className="flex-1 !h-11 !rounded-xl bg-surface" onClick={onCheckHistory}>Check Sales history</Button>
