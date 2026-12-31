@@ -16,6 +16,8 @@
  * the total.
  */
 
+import { saleToInvoice } from '../../../lib/saleToInvoice';
+
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const MODES = ['EXCLUSIVE', 'INCLUSIVE', 'NONE'];
 
@@ -114,5 +116,51 @@ export function slipWords(sale) {
     title: paid ? 'Cash Bill' : 'Credit Bill',
     customer: sale?.clientName || 'Walk-in',
     footer: paid ? 'This is a cash bill. Not a tax invoice.' : 'Not a tax invoice.',
+  };
+}
+
+/**
+ * The snapshot in the shape the shop's one receipt design prints
+ * (components/invoice/POSReceipt). It goes through saleToInvoice like a
+ * reprint does, so the slip handed over and a later reprint show the same
+ * lines and money. `slip` is what only this slip has: today's title and
+ * "Not a tax invoice" words, how it was paid, the item count, and the
+ * delivery fee and service charge by name (the saved row keeps neither).
+ *
+ * No client id goes with it: the customer's balance is not known here, and
+ * the receipt must not print a guess or a zero.
+ */
+export function slipReceipt(sale) {
+  const items = Array.isArray(sale?.items) ? sale.items : [];
+  const words = slipWords(sale);
+  const subtotal = r2(items.reduce((acc, it) => acc + slipLine(it).amount, 0));
+  const invoice = saleToInvoice({
+    id: sale?.id,
+    date: sale?.date,
+    created_at: sale?.date,
+    items,
+    totalAmount: sale?.totalAmount ?? sale?.total_amount ?? subtotal,
+    paidAmount: sale?.paidAmount ?? sale?.totalAmount ?? sale?.total_amount ?? subtotal,
+    amount_received: sale?.amountReceived,
+    paymentStatus: slipFullyPaid(sale) ? 'PAID' : 'UNPAID',
+    discount: sale?.discount,
+    gstAfterDiscount: sale?.gstAfterDiscount,
+    fulfillmentType: sale?.deliveryFee > 0 ? 'DELIVERY' : null,
+  });
+  return {
+    invoice,
+    client: { name: words.customer },
+    slip: {
+      title: words.title,
+      notice: words.footer,
+      pay: String(sale?.paymentMethod || sale?.payment_method || 'CASH').toUpperCase(),
+      items: items.length,
+      qty: items.reduce((acc, it) => acc + slipLine(it).qty, 0),
+      named: !!sale?.clientName,
+      charges: [
+        { label: 'Delivery', amount: sale?.deliveryFee || 0 },
+        { label: 'Service charge', amount: sale?.serviceCharge || 0 },
+      ],
+    },
   };
 }

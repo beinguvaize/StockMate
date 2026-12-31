@@ -26,6 +26,7 @@
 
 import { supabase } from './supabase';
 import { withStatus } from './serverReach';
+import { shopToday } from './gstPeriod';
 
 /**
  * Fetch the full budget for a period.
@@ -153,10 +154,11 @@ export const bulkUpsertBudget = async (tenantId, period, entries) => {
  * can switch to budgetRepo without pulling in two files.
  * ------------------------------------------------------------------ */
 
-export const recentPeriods = (n = 12, now = new Date()) => {
+export const recentPeriods = (n = 12, today = shopToday()) => {
+  const [year, month] = today.split('-').map(Number);
   const out = [];
   for (let i = 0; i < n; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const d = new Date(year, month - 1 - i, 1);
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     out.push(`${yyyy}-${mm}`);

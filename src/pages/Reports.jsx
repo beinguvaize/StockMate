@@ -7,6 +7,8 @@ import { canBuyPlan } from '../lib/billing';
 import { LockPill } from './settings/parts';
 import { PageSkeleton } from '../components/ui/States';
 import UpgradeDialog from './settings/UpgradeDialog';
+import CompleteReads from '../components/reports/CompleteReads';
+import RefreshTogether from '../components/reports/RefreshTogether';
 import BusinessReport from '../components/reports/BusinessReport';
 import InventoryReport from '../components/reports/InventoryReport';
 import ClientOutstandingReport from '../components/reports/ClientOutstandingReport';
@@ -306,7 +308,7 @@ const Reports = () => {
         <LockedReport report={current} plan={lockOf(current).plan} owner={owner} onUpgrade={() => setUpgradeOpen(true)} />
       ) : (
         <div key={current.id} className="m-rise">
-          <Page />
+          <RefreshTogether><CompleteReads><Page /></CompleteReads></RefreshTogether>
         </div>
       ))}
       {upgradeDialog}

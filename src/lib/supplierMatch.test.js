@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { sharedNames, supplierOf, unplacedRows } from './supplierMatch';
 import { supplierLedgerFor, supplierOwedSummary, owedBySupplier } from './supplierOwed';
-import { decoratedSupplierBills, supplierRows, dueBands } from './supplierView';
+import { decoratedSupplierBills, supplierRows, dueBands, goneSupplierBills, unpaidBillsOf } from './supplierView';
 import { ageCreditBills, bySupplierName } from '../components/reports/apAgingFigures';
 
 // Two suppliers with one name, and a third.
@@ -66,5 +66,33 @@ describe('two suppliers with the same name stay two', () => {
     const rows = [bill('q', { supplier_name: 'Sharma Traders', total_amount: 70 }), purchases[0]];
     const table = bySupplierName(ageCreditBills(rows, [suppliers[0]], new Date(2026, 10, 26)).rows);
     expect(table.map((t) => [t.supplier_name, t.phone, t.total])).toEqual([['Sharma Traders', '1', 1070]]);
+  });
+});
+
+describe('unpaid bills whose supplier is no longer on the list', () => {
+  const again = [{ id: 'new', name: 'Sharma Traders' }];           // deleted as 'a', added again
+  const rows = [
+    bill('g1', { supplier_id: 'a', supplier_name: 'Sharma Traders', total_amount: 1000, paid_amount: 400 }),
+    bill('g2', { supplier_id: 'a', supplier_name: 'Sharma Traders', total_amount: 50, paid_amount: 50 }),
+    bill('g3', { supplier_name: 'Typed Name', total_amount: 30, date: '2026-11-03' }),
+    bill('g4', { supplier_id: 'new', supplier_name: 'Sharma Traders', total_amount: 5 }),
+    bill('g5', { total_amount: 9 }),                                // no supplier on it at all
+    bill('g6', { supplier_id: 'a', supplier_name: 'Sharma Traders', total_amount: 7, status: 'CANCELLED', bill_id: 'x' }),
+  ];
+  it('are named with how many and how much; paid, cancelled and listed ones are not', () => {
+    const decorated = decoratedSupplierBills({ suppliers: again, purchases: rows, today: TODAY });
+    expect(goneSupplierBills(decorated, again)).toEqual([
+      { name: 'Sharma Traders', count: 1, unpaid: 600 }, { name: 'Typed Name', count: 1, unpaid: 30 },
+    ]);
+  });
+  it('a bill under neither of two namesakes keeps its own notice, not this one', () => {
+    const decorated = decoratedSupplierBills({ suppliers, purchases: [old], today: TODAY });
+    expect(goneSupplierBills(decorated, suppliers)).toEqual([]);
+  });
+  it('what a supplier still has unpaid, from its bills and not from its balance', () => {
+    const decorated = decoratedSupplierBills({ suppliers, purchases, today: TODAY });
+    const [row] = supplierRows({ suppliers, purchases, decorated, supplierPayments: [{ id: 'adv', supplier_id: 'a', amount: 1000, date: '2026-11-05' }] });
+    expect(row._payable).toBe(0);
+    expect(unpaidBillsOf(row)).toEqual({ count: 1, unpaid: 1000 });
   });
 });

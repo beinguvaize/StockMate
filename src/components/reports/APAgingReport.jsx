@@ -288,6 +288,7 @@ const APAgingReport = () => {
       {
         key: 'days_overdue', label: 'Days Overdue', align: 'right', sortable: true, width: 120,
         render: (val) => {
+          if (val === undefined) return null; // nor a day count: it is not "within terms"
           if (!val || val <= 0) {
             return <span className="text-[11.5px] font-semibold text-good-text">WITHIN TERMS</span>;
           }
@@ -302,6 +303,7 @@ const APAgingReport = () => {
         key: 'bucket', label: 'Aging Bucket', width: 140,
         render: (val) => {
           const c = AGING_BUCKET_COLORS[val];
+          if (!c) return null; // the Total row has no bucket
           return (
             <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] font-semibold uppercase ${c.bg} ${c.text}`}>
               <div className="w-1 h-1 rounded-full" style={{ backgroundColor: c.chart }} />

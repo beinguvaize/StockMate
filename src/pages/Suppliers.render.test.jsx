@@ -19,6 +19,7 @@ vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ products: [{ id
 
 globalThis.React = React;
 const { default: Suppliers } = await import('./Suppliers.jsx');
+const { DeleteSupplierWarning } = await import('../components/suppliers/parts.jsx');
 const { default: SupplierLedger } = await import('./SupplierLedger.jsx');
 
 const day = (n) => {
@@ -136,5 +137,46 @@ describe('two suppliers with the same name', () => {
     const ledger = page('/suppliers/ledger/a', <SupplierLedger />, '/suppliers/ledger/:id', list);
     expect(ledger).not.toContain('BILL-old');
     for (const out of [ledger, page('/suppliers', <Suppliers />, '/suppliers', list)]) expect(out).toMatch(/1 older purchase entry carries only the name Same Name.*counted under neither \(₹70\.00 unpaid\)/s);
+  });
+});
+
+describe('a supplier deleted and added again', () => {
+  const again = [{ id: 'new', name: 'Supplier One' }];
+  const show = (people = {}, path = '/suppliers', el = <Suppliers />, route = '/suppliers') => {
+    state.profile = {}; state.perm = () => true;
+    state.people = { suppliers: again, loading: false, ...people };
+    state.purchases = { purchases: purchases.map((p) => ({ ...p, supplier_name: p.supplier_id === 's1' ? 'Supplier One' : 'Supplier Two' })), supplierPayments: pays, purchaseReturns: [], loading: false };
+    return html(path, el, route);
+  };
+  const said = /1 unpaid bill of Supplier One \(₹4,000\.00\).*who is not on the suppliers list.*not in You owe/s;
+
+  it('the list says which unpaid bill it no longer counts, and so does the new ledger', () => {
+    expect(show()).toMatch(said);
+    expect(show({}, '/suppliers/ledger/new', <SupplierLedger />, '/suppliers/ledger/:id')).toMatch(said);
+  });
+  it('nothing is said while the lists are read; when one could not be, that is said', () => {
+    expect(show({ suppliers: [], loading: true })).not.toContain('not on the suppliers list');
+    const out = show({ suppliers: [], freshness: { error: 'timeout' } });
+    expect(out).not.toContain('not on the suppliers list');
+    expect(out).toContain('Could not check for unpaid bills');
+  });
+});
+
+describe('the words before a supplier is deleted', () => {
+  const said = (row) => renderToStaticMarkup(<DeleteSupplierWarning row={row} cur="₹" />);
+  const open = (n, due) => ({ _due: { open: Array.from({ length: n }, () => ({ due })), unpaidCount: n } });
+  it('how many unpaid bills, how much, what happens to them, and a plain question', () => {
+    const out = said({ name: 'Supplier One', _payable: 750, ...open(3, 250) });
+    expect(out).toContain('3 bills from Supplier One are not paid: ₹750.00 in all.');
+    expect(out).toContain('no longer be in You owe');
+    expect(out).toContain('Delete Supplier One anyway?');
+    expect(out).not.toContain('After');
+  });
+  it('an advance that covers the bills does not hide them', () => {
+    expect(said({ name: 'S', _payable: 0, ...open(1, 100) })).toContain('1 bill from S is not paid: ₹100.00. After advances, returns and payments on account you owe them ₹0.00.');
+  });
+  it('a balance with no unpaid bill is still said; nothing owed says nothing', () => {
+    expect(said({ name: 'S', _payable: 40, ...open(0, 0) })).toContain('You still owe S ₹40.00.');
+    expect(said({ name: 'S', _payable: 0, ...open(0, 0) })).toBe('');
   });
 });

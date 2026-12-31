@@ -7,7 +7,7 @@
  * opening replays.
  * The rest are display helpers: labels, tones, the history table's rows.
  */
-import { receivedOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal, isVoidedBill } from './dayBook';
+import { addUp, receivedOnDay, receivableOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal, isVoidedBill } from './dayBook';
 import { formatDate, formatTime, formatShortDateTime } from './utils';
 
 export const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -30,7 +30,7 @@ const isWalkInCreditCounter = (s, recv) => (s.paymentMethod || '').toUpperCase()
 const isCashM = (m) => (m || 'CASH').toUpperCase() === 'CASH';
 
 const dayOf = (v) => String(v || '').slice(0, 10);
-const sum = (rows, f) => rows.reduce((t, r) => t + f(r), 0);
+const sum = (rows, f) => addUp(...rows.map(f));
 const amt = (r) => Number(r.amount) || 0;
 
 /**
@@ -73,39 +73,39 @@ export function dayCashFlow({
   const bankSales   = receipts.bank;
   // A voided bill is owed by nobody and was not a sale.
   const liveSales   = daySales.filter(s => !isVoidedBill(s));
-  const creditSales = sum(liveSales, s => Math.max(0, (Number(s.totalAmount) || 0) - recv(s)));
+  const creditSales = sum(liveSales, receivableOnDay);
   // Money taken at the counter on a CREDIT bill of NO client: reported, but
   // not cash in (the server posts no cash-book row for it). A client's
   // counter money is a client payment, already in the collections.
   const creditPaid  = sum(liveSales.filter(s => isWalkInCreditCounter(s, recv)), recv);
   const cashCollect = sum(dayCollect.filter(p => (p.payment_method || '').toUpperCase() === 'CASH'), amt);
   const bankCollect = sum(dayCollect.filter(p => isBankMethod(p.payment_method)), amt);
-  const cashIn        = cashSales + cashCollect;
-  const bankIn        = bankSales + bankCollect;
-  const totalReceipts = cashIn + bankIn;
+  const cashIn        = addUp(cashSales, cashCollect);
+  const bankIn        = addUp(bankSales, bankCollect);
+  const totalReceipts = addUp(cashIn, bankIn);
 
   // ── Payments ──────────────────────────────────────────────────────────────
   const totalExpenses  = sum(dayExpenses, amt);
   const cashExpenses   = sum(dayExpenses.filter(e => isCashM(e.payment_method)), amt);
-  const bankExpenses   = totalExpenses - cashExpenses;
+  const bankExpenses   = addUp(totalExpenses, -cashExpenses);
   const purchAmt       = (p) => Number(p.total_amount) || 0;
   const cashPurchPaid  = sum(dayPurchases.filter(p => (p.payment_type || 'CASH').toUpperCase() === 'CASH'), purchAmt);
   const bankPurchPaid  = sum(dayPurchases.filter(p => isBankMethod(p.payment_type)), purchAmt);
   const cashSupPay     = sum(daySupPays.filter(p => isCashM(p.payment_method)), amt);
   const bankSupPay     = sum(daySupPays.filter(p => !isCashM(p.payment_method)), amt);
-  const totalPurchPaid = cashPurchPaid + bankPurchPaid + cashSupPay + bankSupPay;
+  const totalPurchPaid = addUp(cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay);
   // Money paid back (refunds), from the cash book: OUT rows, by mode.
   const refundRows     = (clientRefunds || []).filter(r => r && String(r.direction || 'OUT').toUpperCase() === 'OUT');
   const cashRefunds    = sum(refundRows.filter(r => isCashM(r.mode)), amt);
   const bankRefunds    = sum(refundRows.filter(r => !isCashM(r.mode)), amt);
-  const totalRefunds   = cashRefunds + bankRefunds;
+  const totalRefunds   = addUp(cashRefunds, bankRefunds);
   // Later collections taken back off a bill (20270230): money out, by mode.
   const cashReversed   = receipts.cashReversed;
   const bankReversed   = receipts.bankReversed;
-  const totalReversed  = cashReversed + bankReversed;
-  const cashOut        = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds + cashReversed;
-  const bankOut        = bankPurchPaid + bankSupPay + bankExpenses + bankRefunds + bankReversed;
-  const totalPayments  = cashOut + bankOut;
+  const totalReversed  = addUp(cashReversed, bankReversed);
+  const cashOut        = addUp(cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed);
+  const bankOut        = addUp(bankPurchPaid, bankSupPay, bankExpenses, bankRefunds, bankReversed);
+  const totalPayments  = addUp(cashOut, bankOut);
 
   return {
     cashSales, bankSales, creditSales, creditPaid,
@@ -116,7 +116,7 @@ export function dayCashFlow({
     cashRefunds, bankRefunds, totalRefunds,
     cashReversed, bankReversed, totalReversed,
     cashOut, bankOut, totalPayments,
-    net: cashIn - cashOut,
+    net: addUp(cashIn, -cashOut),
   };
 }
 
@@ -200,16 +200,16 @@ export function buildDayLedger({
   for (const r of dayLedger) {
     if (!isTill(r)) continue;
     const id = String(r.ref_id);
-    tillBySale.set(id, (tillBySale.get(id) || 0) + signed(r));
-    tillCashBySale.set(id, (tillCashBySale.get(id) || 0) + (isCashRow(r) ? signed(r) : 0));
+    tillBySale.set(id, addUp(tillBySale.get(id), signed(r)));
+    tillCashBySale.set(id, addUp(tillCashBySale.get(id), isCashRow(r) ? signed(r) : 0));
   }
   const carried     = record?.id ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
   });
   const openingBal  = record?.id
-    ? (Number(record.opening_balance) || 0)
+    ? addUp(record.opening_balance)   // a day saved before the sums were in paise can hold a hair
     : (carried ? carried.opening : 0);
-  const closingBal  = openingBal + cashIn - cashOut;
+  const closingBal  = addUp(openingBal, cashIn, -cashOut);
   const isLocked          = !!record?.is_closed;
   const closedAt          = record?.closed_at || null;
   const hasOpening        = !!record?.id;
@@ -239,7 +239,7 @@ export function buildDayLedger({
       // cash-book row (an old bill, or not uploaded yet) shows its own figure
       // but moves nothing: the totals read the cash book.
       const got = !isCredit && inBook ? tillBySale.get(String(s.id)) : recv(s);
-      const due = Math.max(0, tot - got);
+      const due = Math.max(0, addUp(tot, -got));
       const items = s.items?.map(i => i.name || i.productName).filter(Boolean).slice(0, 3).join(', ') || '';
       const noBook = !isCredit && !inBook && got > 0;
       return {
@@ -329,8 +329,8 @@ export function buildDayLedger({
   let running = openingBal;
   const entriesWithBal = entries.map(e => {
     const movesCash = Math.abs(e.cash) >= 0.005;
-    running += e.cash;
-    return { ...e, runningBalance: Math.round(running * 100) / 100, movesCash };
+    running = addUp(running, e.cash);
+    return { ...e, runningBalance: running, movesCash };
   });
 
   return {
@@ -346,7 +346,7 @@ export function buildDayLedger({
     entries: entriesWithBal,
     sales: shownSales, expenses: dayExpenses, collect: dayCollect,
     txCount: entries.filter(e => e.type !== 'CREDIT_SALE').length,
-    prevClosing: Number(prevRecord?.closing_balance) || null,
+    prevClosing: addUp(prevRecord?.closing_balance) || null,
     expenseCount: dayExpenses.length,
     collectCount: dayCollect.length,
   };
@@ -355,7 +355,7 @@ export function buildDayLedger({
 /** Physical count minus book, to the paisa; null when nothing is entered. */
 export function varianceOf(physical, closingBal) {
   if (physical === '' || physical == null) return null;
-  return (parseFloat(physical) || 0) - closingBal;
+  return addUp(parseFloat(physical), -closingBal);
 }
 
 /**
@@ -475,21 +475,21 @@ export function rowVerdict(rec, bookNow = null) {
       closing: bookNow.closing,
     };
   }
-  return { variance: saved, closing: closing == null ? null : Number(closing) || 0 };
+  return { variance: saved, closing: closing == null ? null : addUp(closing) };
 }
 
 /** History strip: the same counts and sums the page showed. */
 export function historySummary(dayBook = [], { bookNow = null } = {}) {
   const rows = dayBook || [];
   const vOf = (r) => rowVerdict(r, bookNow).variance;
-  const totalSales = rows.reduce((s, r) => s + (Number(r.total_sales) || 0), 0);
-  const totalExp = rows.reduce((s, r) => s + (Number(r.total_expenses) || 0), 0);
+  const totalSales = sum(rows, r => r.total_sales);
+  const totalExp = sum(rows, r => r.total_expenses);
   return {
     totalDays: rows.length,
     closedDays: rows.filter(r => r.is_closed).length,
     totalSales,
     totalExp,
-    net: totalSales - totalExp,
+    net: addUp(totalSales, -totalExp),
     discrepDays: rows.filter(r => vOf(r) != null && Math.abs(vOf(r)) >= 0.01).length,
     shortDays: rows.filter(r => vOf(r) != null && vOf(r) < -0.01).length,
   };
@@ -500,7 +500,7 @@ export function historySummary(dayBook = [], { bookNow = null } = {}) {
  * hold (an open day has no totals until it is closed) is null, drawn "—".
  */
 export function historyRows(dayBook = [], { today, selectedDate, bookNow = null } = {}) {
-  const n = (v) => (v == null ? null : Number(v) || 0);
+  const n = (v) => (v == null ? null : addUp(v));
   return [...(dayBook || [])]
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(rec => {
@@ -519,7 +519,7 @@ export function historyRows(dayBook = [], { today, selectedDate, bookNow = null 
         sales,
         expenses: exp,
         closing,
-        net: sales == null && exp == null ? null : (sales || 0) - (exp || 0),
+        net: sales == null && exp == null ? null : addUp(sales, -exp),
         variance,
         hasDiscrep: variance != null && Math.abs(variance) >= 0.01,
         closedAt: rec.closed_at ? formatShortDateTime(rec.closed_at) : '',

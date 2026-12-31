@@ -635,7 +635,8 @@ export const AuthProvider = ({ children }) => {
 
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     // A switched-off login is banned by login-access: say so in plain words.
-    if (error) return { success: false, error: signInErrorWords(error) };
+    // `code` tells Login an email that was never confirmed from a wrong password.
+    if (error) return { success: false, error: signInErrorWords(error), code: error.code };
 
     // Subscription gate: any sign-in (web, desktop, mobile) must hit the
     // server. If the tenant is SUSPENDED / CANCELLED / EXPIRED, sign the

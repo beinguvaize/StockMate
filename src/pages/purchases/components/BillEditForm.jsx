@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { formatCurrency } from '../../../lib/utils';
 import { priceCheck } from '../lib/priceCheck';
+import { billEditFigures, linesBeforePay } from '../lib/billEditPayment';
+import { asIfSent } from '../../../lib/waitingSupplierPayments';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { AlertTriangle, ArrowLeft, Plus, X, Wand2 } from 'lucide-react';
@@ -9,9 +11,9 @@ import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
 import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
-import { gstFieldsShown, buildPurchaseBill, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
+import { gstFieldsShown, buildPurchaseBill, withLinesAsSaved, roundOffError, lineCaption } from '../../../lib/purchaseGstBill';
 import { billMissingGst, lineHasGst } from '../../../lib/bills';
-import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NewBadge } from './PurchaseGstParts';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, SavedGstSettingsNote, NewBadge } from './PurchaseGstParts';
 
 /**
  * Edit a whole bill: the header once, every line beneath it (board wpgst-05).
@@ -32,6 +34,9 @@ import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, New
  * the supplier billed, so adding rates takes the GST out and the total stays.
  * Each line is then sent as what is owed with the choice and the round off;
  * the server works the stock cost out itself.
+ *
+ * A saved line with GST but no such choice (older apps) goes out as it is saved
+ * for as long as nothing about it is changed: its total, GST and stock cost stay.
  */
 const rateText = (r) => (r === null || r === undefined || r === '' ? '' : String(r));
 const PAY_TYPES = ['CASH', 'CREDIT', 'BANK', 'UPI'];
@@ -39,20 +44,32 @@ const PAY_LABEL = { CASH: 'Cash', CREDIT: 'Credit', BANK: 'Bank', UPI: 'UPI' };
 const num = (v) => Number(v) || 0;
 const r2 = (n) => Math.round(num(n) * 100) / 100;
 
+/** The way a saved line's amount was typed; for one saved without the choice, only when its total clearly holds the GST. */
+const savedWithGst = (l) => {
+  if (typeof l.prices_include_gst === 'boolean') return l.prices_include_gst;
+  const tax = num(l.cgst_amount) + num(l.sgst_amount) + num(l.igst_amount);
+  if (l.taxable_amount == null || !(tax > 0)) return null;
+  return r2(num(l.taxable_amount) + tax) === r2(num(l.total_amount) - num(l.round_off)) ? true : null;
+};
+
 /** The bill's starting price choice and how each saved line is shown. */
-export function editStartState(billLines = [], business = {}, serverReady = true) {
+export function editStartState(billLines = [], _business = {}, serverReady = true) {
   const saved = billLines.find((l) => typeof l.prices_include_gst === 'boolean');
   const anyGst = billLines.some(lineHasGst);
+  // Lines of both ways on one bill: all are shown with GST. That way gives every
+  // line back to the paisa; before GST cannot (18% on 0.03 is one such line).
+  const ways = serverReady ? billLines.map(savedWithGst) : [];
+  const mixed = ways.includes(true) && ways.includes(false);
   let basis;
-  if (saved) basis = saved.prices_include_gst;
-  else if (!anyGst) basis = true; // saved amounts are the bill total
-  else basis = String(business?.tax_mode || '').toUpperCase() !== 'EXCLUSIVE'; // saved by the old rule
+  if (mixed) basis = true;
+  else if (saved) basis = saved.prices_include_gst;
+  else basis = true; // saved amounts are the bill total
   const roundOff = r2(billLines.reduce((s, l) => s + num(l.round_off), 0));
   const shown = (l) => {
     // What the person typed: before GST it is the taxable value; with GST it
     // is what was owed, less any round off carried on the line.
     if (!serverReady) return String(l.total_amount ?? '');
-    if (typeof l.prices_include_gst === 'boolean' && !l.prices_include_gst && l.taxable_amount != null) {
+    if (!mixed && typeof l.prices_include_gst === 'boolean' && !l.prices_include_gst && l.taxable_amount != null) {
       return String(r2(l.taxable_amount));
     }
     return String(r2(num(l.total_amount) - num(l.round_off)));
@@ -60,12 +77,20 @@ export function editStartState(billLines = [], business = {}, serverReady = true
   return { basis, roundOff: roundOff ? String(roundOff) : '', shown, savedNoGst: !anyGst };
 }
 
-const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {}, payments = [],
+// waitsOn: line id -> what a payment made on this computer covers already; refused: why nothing can be paid now
+// (lib/waitingSupplierPayments).
+const NO_WAITS = new Map();
+const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {},
                        purchases = [], onSave, onCancel, saving, taxEnabled = false, billGst = false,
-                       business = null, onSaveSupplierGstin = null, title = 'Edit bill', subtitle = '' }) => {
-  const gstOn = taxEnabled && gstFieldsShown(business);
+                       business = null, noProfile = false, savedCopy = false, onSaveSupplierGstin = null, waitsOn = NO_WAITS, refused = null, title = 'Edit bill', subtitle = '' }) => {
+  // A shop known to be without GST when the bill is opened: its lines go out with their
+  // saved totals and nothing about GST or round-off, so the server keeps what they have.
+  // So does one read and found to have no profile row (noProfile). One that is not read
+  // yet (no id) does not count.
+  const [noGst] = useState(() => noProfile || (!!business?.id && !gstFieldsShown(business)));
+  const gstOn = !noGst && taxEnabled && gstFieldsShown(business);
   const serverReady = billGst === true;
-  const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady),
+  const start = useMemo(() => editStartState(bill.lines || [], business || {}, serverReady && !noGst),
     // the start state is read once per opened bill
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bill]);
@@ -78,6 +103,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   // Money handed over now, recorded as a real payment rather than written onto
   // paid_amount (the payment row is the other half of that pair).
   const [paidNow, setPaidNow]   = useState('');
+  const paidSeen = useRef(null);   // "Already paid" as it stood when the amount was typed
   const [lines, setLines]       = useState(() => (bill.lines || []).map(l => ({
     id: l.id,
     linked_product_id: l.linked_product_id,
@@ -89,9 +115,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   })));
   const noGstAtOpen = billMissingGst(bill.lines || []);
 
-  // Keyed by id for saved lines; a new line carries a local key. The ABSENCE
-  // of an id is what tells the save handler this line has to be inserted.
-  const keyOf = (l) => l.id || l.__key;
+  // Keyed by id for the bill's lines; an added line keeps its local key, also
+  // once it is saved. The ABSENCE of an id is what tells the save handler this
+  // line has to be inserted. sent: how the last Save left it, see `save`.
+  const keyOf = (l) => l.__key || l.id;
   const setLine = (key, fieldName, value) =>
     setLines(prev => prev.map(l => {
       if (keyOf(l) !== key) return l;
@@ -133,25 +160,52 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const lineTax = (l) => computePurchaseLineTax({
     amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null, business: business || {}, supplierGstin, inclusive: basis,
   });
-  const billFor = (ls) => buildPurchaseBill({
+  const billFor = (ls, ro = roundOff) => buildPurchaseBill({
     lines: ls.map((l) => ({ amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null })),
-    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? roundOff : 0,
+    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? ro : 0,
     serverReady, taxColumns: taxEnabled,
   });
-  const built = useMemo(() => billFor(lines),
+  // Lines that go out as they are saved: see the note at the top.
+  const [gstinAtOpen] = useState(supplierGstin);
+  // A rate, or some GST: a zero beside no rate is a line without GST.
+  const holdsGst = (row) => row.tax_rate != null || num(row.cgst_amount) + num(row.sgst_amount) + num(row.igst_amount) > 0;
+  const asSaved = (ls) => {
+    if (!serverReady || !gstOn) return ls.map(() => null);
+    const same = pricesIncludeGst === start.basis && supplierId === bill.supplier_id && supplierGstin === gstinAtOpen;
+    const rows = ls.map((l) => {
+      const row = same && l.id ? (bill.lines || []).find((x) => x.id === l.id) : null;
+      return row && typeof row.prices_include_gst !== 'boolean' && holdsGst(row) && row.linked_product_id === l.linked_product_id
+        && num(row.quantity) === num(l.quantity) && num(start.shown(row)) === num(l.total_amount) && rateText(row.tax_rate) === l.tax_rate ? row : null;
+    });
+    // A round-off that was changed needs a line to go on: the last one with an amount, as always.
+    if (num(roundOff) !== num(start.roundOff) && !ls.some((l, i) => !rows[i] && num(l.total_amount) > 0)) {
+      const last = ls.reduce((k, l, i) => (num(l.total_amount) > 0 ? i : k), -1);
+      if (last >= 0) rows[last] = null;
+    }
+    // The other lines carry the rest of it. More than a round-off can be: all are worked out again.
+    return roundOffError(restOfRoundOff(rows)) ? ls.map(() => null) : rows;
+  };
+  const restOfRoundOff = (rows) => r2(num(roundOff) - rows.reduce((s, row) => s + num(row?.round_off), 0));
+  const billOf = (ls) => {
+    const rows = asSaved(ls);
+    if (!rows.some(Boolean)) return billFor(ls);
+    return withLinesAsSaved(billFor(ls.filter((_l, i) => !rows[i]), restOfRoundOff(rows)), rows);
+  };
+  const built = useMemo(() => billOf(lines),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lines, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
+    [lines, supplierId, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
   const total = built.billTotal;
   const roundOffMsg = gstOn && serverReady ? roundOffError(roundOff) : null;
 
   const originalTotal = (bill.lines || []).reduce((s, l) => s + (Number(l.total_amount) || 0), 0);
   const delta = total - originalTotal;
 
-  const lineIds = new Set((bill.lines || []).map(l => l.id));
-  const alreadyPaid = (payments || [])
-    .filter(p => !p.deleted_at && p.purchase_id && lineIds.has(p.purchase_id))
-    .reduce((s2, p) => s2 + (Number(p.amount) || 0), 0);
-  const stillDue = Math.max(0, total - alreadyPaid);
+  // The same lines and the same rule the page pays by.
+  const linesNow = lines.map((l, i) => ({ id: l.id, total_amount: built.lines[i]?.params.p_total_amount }));
+  const linesPaid = linesBeforePay(bill.lines, purchases, payType);
+  const { paid: alreadyPaid, due: dueOnServer } = billEditFigures(linesNow, linesPaid);
+  const { due: stillDue } = billEditFigures(linesNow, asIfSent(linesPaid, waitsOn));
+  const covered = Math.round((dueOnServer - stillDue) * 100) / 100;
   const payNum = parseFloat(paidNow) || 0;
   const isCredit = ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(payType);
   const payTooMuch = payNum > stillDue + 0.005;
@@ -184,22 +238,31 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     save();
   };
 
-  const save = () => {
+  const save = async () => {
     setPriceFlags(null);
     const b = billFor(lines);
     shadowPurchase(business?.tenant_id, { lines, gstOn, pricesIncludeGst, roundOff, serverReady }, b);
+    const goesOut = billOf(lines);
     const anyRoundOffBefore = lines.some((l) => l.hadRoundOff);
-    onSave({
+    const res = await onSave({
       billId: bill.bill_id || bill.id,
       supplierId, paymentType: payType, date, billNo,
       paidNow: isCredit && payNum > 0 ? payNum : 0,
+      paidSeen: paidSeen.current,
       lines: lines.map((l, i) => {
-        const x = b.lines[i];
+        const x = goesOut.lines[i];
         const qty = parseFloat(l.quantity) || 0;
+        // No cost, no GST and no choice: the server leaves what the line has.
+        if (x.asSaved) {
+          return { id: l.id, key: keyOf(l), sent: l.sent, linked_product_id: l.linked_product_id, quantity: qty, total_amount: x.params.p_total_amount, unit_cost: null, notes: l.notes };
+        }
         return {
           // null on an added line: saved lines go through edit_purchase_bill,
           // new ones are inserted the way any purchase is.
           id: l.id || null,
+          key: keyOf(l),
+          // unanswered, or saved but not on the bill yet: settled first
+          sent: l.sent,
           linked_product_id: l.linked_product_id,
           quantity: qty,
           total_amount: x.params.p_total_amount,
@@ -211,12 +274,24 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
           taxParams: gstOn ? purchaseTaxParams(x.tax) : undefined,
           // 20270163 keys; usePurchases drops them on an older server.
           ...(serverReady && gstOn ? { prices_include_gst: !!pricesIncludeGst } : {}),
-          ...(serverReady && (x.params.p_round_off || (anyRoundOffBefore && l.id))
+          ...(serverReady && !noGst && (x.params.p_round_off || (anyRoundOffBefore && l.id))
             ? { round_off: x.params.p_round_off || 0 } : {}),
           billGst: serverReady ? { p_prices_include_gst: x.params.p_prices_include_gst, p_round_off: x.params.p_round_off } : undefined,
         };
       }),
     });
+    // The bill was not finished: an added line that is saved is a line of the
+    // bill from now on, one without a clear answer goes out again as it was.
+    const said = new Map((res?.lines || []).map((r) => [r.key, r]));
+    if (said.size) {
+      setLines((prev) => prev.map((l) => {
+        const r = said.get(keyOf(l));
+        if (!r) return l;
+        if (r.state === 'refused') return { ...l, sent: undefined };
+        if (r.state === 'unsure') return { ...l, sent: r };
+        return { ...l, id: r.payload.id, sent: r.state === 'apart' ? r : undefined, hadRoundOff: num(r.payload.billGst?.p_round_off) !== 0 };
+      }));
+    }
   };
 
   const card = 'rounded-[14px] border border-line bg-surface px-5 py-[18px]';
@@ -244,6 +319,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
         {subtitle && <span className="text-[12px] text-mute">{subtitle}</span>}
       </div>
 
+      {savedCopy && <SavedGstSettingsNote />}
       {gstOn && noGstAtOpen && (
         <div data-testid="edit-no-gst-banner" className="mb-3 flex items-start gap-2.5 rounded-xl bg-[#FFF6DD] px-3.5 py-[11px] text-[13px] leading-[1.45] text-[#8A5A00]">
           <AlertTriangle size={14} strokeWidth={2.4} className="mt-0.5 shrink-0" />
@@ -326,8 +402,10 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                   <span className="text-right font-tight text-[12px] font-semibold text-mute">Line total</span>
                   <span />
                 </div>
-                {lines.map((l) => {
-                  const t = lineTax(l);
+                {lines.map((l, i) => {
+                  const kept = built.lines[i]?.asSaved ? built.lines[i] : null;
+                  const t = kept?.tax || lineTax(l);
+                  const notInTotal = kept && r2(kept.tax.taxable + kept.tax.tax) !== kept.owed;
                   const q = parseFloat(l.quantity);
                   const amt = parseFloat(l.total_amount);
                   const each = q > 0 && amt >= 0 ? (amt / q).toFixed(2) : '';
@@ -343,7 +421,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           )}
                           {products.map(p2 => <option key={p2.id} value={p2.id}>{p2.name}</option>)}
                         </select>
-                        <span className={sub}>{l.id ? (savedDay ? `Saved ${dayLabel(savedDay)}` : 'Saved') : 'New line'}</span>
+                        <span className={sub} data-testid="line-state">{l.sent ? (l.id ? 'Saved, not on this bill yet. Press Save again' : 'Not confirmed. Press Save again') : l.id && l.__key ? 'Saved' : l.id ? (savedDay ? `Saved ${dayLabel(savedDay)}` : 'Saved') : 'New line'}</span>
                       </div>
                       <input type="number" step="any" min="0" value={l.quantity} aria-label="Quantity"
                         onChange={e => setLine(keyOf(l), 'quantity', e.target.value)}
@@ -362,15 +440,20 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                           className={`${fieldSm} text-right`} />
                         {gstOn && amt > 0 && (
                           <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums ${t.recorded ? '' : '!text-amber-text'}`}>
-                            {lineCaption(t)}
+                            {notInTotal ? `GST ${formatCurrency(t.tax)}` : lineCaption(t)}
                           </span>
                         )}
                       </div>
-                      {l.id ? <span /> : (
+                      {l.id || l.sent ? <span /> : (
                         <button type="button" onClick={() => dropNewLine(keyOf(l))} aria-label="Remove this new line"
                           className="m-press grid h-[34px] w-[26px] place-items-center rounded-[9px] text-mute hover:bg-well hover:text-bad-text">
                           <X size={14} />
                         </button>
+                      )}
+                      {notInTotal && (
+                        <span data-testid="line-as-saved" className="col-span-full text-[11.5px] leading-[1.35] text-mute">
+                          The GST saved on this line is not part of its total. The line stays as it is saved unless you change it.
+                        </span>
                       )}
                     </div>
                   );
@@ -417,6 +500,12 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
                 <span>Already paid</span>
                 <span className="font-tight text-[13.5px] font-semibold tabular-nums text-good-text">{formatCurrency(alreadyPaid)}</span>
               </div>
+              {covered > 0.005 && (
+                <div className="flex justify-between py-1 text-[13px] text-body">
+                  <span>Covered by a waiting payment</span>
+                  <span className="font-tight text-[13.5px] font-semibold tabular-nums text-amber-text">{formatCurrency(covered)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-1 text-[13px] text-body">
                 <span>Still due</span>
                 <span className={`font-tight text-[13.5px] font-semibold tabular-nums ${stillDue > 0.005 ? 'text-bad-text' : 'text-mute'}`}>{formatCurrency(stillDue)}</span>
@@ -424,11 +513,12 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
               <label className="mt-2 block">
                 <span className={lbl}>Pay now, optional</span>
                 <input type="number" step="0.01" min="0" value={paidNow}
-                  onChange={e => setPaidNow(e.target.value)}
+                  onChange={e => { paidSeen.current = alreadyPaid; setPaidNow(e.target.value); }}
                   placeholder={stillDue > 0.005 ? `Up to ${formatCurrency(stillDue)}` : 'Nothing left to pay'}
-                  disabled={stillDue <= 0.005}
+                  disabled={stillDue <= 0.005 || !!refused}
                   className={`${field} text-right`} />
               </label>
+              {refused && <p className="mt-1.5 text-[12px] font-semibold text-bad-text">{refused}</p>}
               {payTooMuch ? (
                 <p className="mt-1.5 text-[12px] font-semibold text-bad-text">
                   That is more than the {formatCurrency(stillDue)} still owed. Anything beyond the

@@ -2,8 +2,8 @@
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
 //! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
 //! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]), `pay_run` (see
-//! [`pay_run_json`]), `customer_statement`, `supplier_statement` and `receivable_ageing` (see
-//! [`customer_statement_json`] and the two after it). It only converts and calls the core; there is no
+//! [`pay_run_json`]), `customer_statement`, `supplier_statement`, `receivable_ageing`, `gstr3b`,
+//! `gstr1` and `day_book` (see [`customer_statement_json`] and the five after it). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -42,12 +42,14 @@
 
 use bookledger_core::ageing::{ageing, overdue, Owed, Unpaid};
 use bookledger_core::bill::TaxMode;
+use bookledger_core::day_book;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
+use bookledger_core::gst_return;
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
 use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
-use bookledger_core::returns::{refund, refund_limit, ReturnLine};
+use bookledger_core::returns::{refund_after, refund_limit, Before, ReturnLine};
 use bookledger_core::statement::{customer, supplier, window, Dated, Invoice, Linked, Row, Sale, SupplierBill};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
 use serde::{Deserialize, Serialize};
@@ -225,6 +227,14 @@ struct AgeingIn {
     owed: Vec<i64>,
 }
 
+/// Lists of rows of plain numbers, in the order `gst_return::gstr3b`, `gst_return::gstr1` or
+/// `day_book::day_book` takes them, which also say what each row holds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListsIn {
+    lists: Vec<Vec<Vec<i64>>>,
+}
+
 #[derive(Serialize)]
 struct LoanOut {
     emi: String,
@@ -303,6 +313,20 @@ struct ReturnIn {
     /// What the customer owes (negative: credit held); left out for a walk-in.
     #[serde(default)]
     balance_paise: Option<i64>,
+    /// Left out when it is not known what was paid for the bill's goods.
+    #[serde(default)]
+    before: Option<BeforeIn>,
+}
+
+/// The returns the bill had before this one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeforeIn {
+    /// Paid for the bill's goods.
+    paid_paise: i64,
+    returned_paise: i64,
+    /// `[product, millionths]`
+    back: Vec<(u32, i64)>,
 }
 
 #[derive(Serialize)]
@@ -323,7 +347,8 @@ enum Reply {
     Loan { ok: bool, loan: LoanOut },
     Statement { ok: bool, rows: Vec<Vec<String>>, window: Vec<String> },
     Ageing { ok: bool, customers: Vec<Vec<String>>, all: Vec<String> },
-    PayRun { ok: bool, lines: Vec<Vec<String>> },
+    /// A pay run's people, or the figures of a GST return or a day.
+    Lines { ok: bool, lines: Vec<Vec<String>> },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -471,7 +496,13 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
     if r.balance_paise.is_some_and(|b| !(-MAX_PAISE..=MAX_PAISE).contains(&b)) {
         return Err(err("BAD_INPUT", "balance_paise out of range"));
     }
-    let out = refund(&return_lines(&r.bill)?, r.bill_discount_paise, r.after_discount, &return_lines(&r.back)?, mode);
+    let before = match r.before {
+        Some(b) if b.back.len() > MAX_LINES || b.back.iter().any(|(_, q)| !(0..=MAX_QTY_MILLI * 1_000).contains(q)) || [b.paid_paise, b.returned_paise].iter().any(|p| !(0..=MAX_PAISE).contains(p)) => {
+            return Err(err("BAD_INPUT", "before out of range"));
+        }
+        b => b.map(|b| Before { paid: b.paid_paise, returned: b.returned_paise, back: b.back }),
+    };
+    let out = refund_after(&return_lines(&r.bill)?, r.bill_discount_paise, r.after_discount, &return_lines(&r.back)?, mode, before.as_ref());
     Ok(Reply::Refund {
         ok: true,
         refund: RefundOut {
@@ -488,10 +519,12 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
 /// { "tax_mode": "EXCLUSIVE", "after_discount": true, "bill_discount_paise": 10000,
 ///   "bill": [ { "product": 1, "qty_micro": 2000000, "price_e4": 2500000, "gst_bp": 1800 } ],
 ///   "back": [ { "product": 1, "qty_micro": 1000000, "price_e4": 2500000, "gst_bp": 1800 } ],
-///   "balance_paise": 0 }
+///   "balance_paise": 0,
+///   "before": { "paid_paise": 100350, "returned_paise": 0, "back": [[1, 0]] } }
 /// ```
 /// `product` is any number that is the same on both sides; a line may give `price` as in
-/// a bill. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
+/// a bill. `before` is what was paid for the bill's goods and what its earlier returns
+/// brought: with it, the return that brings back the last of the bill closes on what is left. Out, paise as strings: `{ "ok": true, "refund": { "total", "gst", "shares": [],
 /// "limit" } }`; `limit` is the most that may be paid back in money.
 pub fn return_totals_json(input: &str) -> String {
     write(&convert_return(input).unwrap_or_else(|e| e))
@@ -668,7 +701,7 @@ fn convert_pay_run(input: &str) -> Result<Reply, Reply> {
         let [pf, esi, tax, tds] = p.deductions;
         lines.push([p.base, p.lost, pf, esi, tax, tds, p.net].iter().map(|v| v.to_string()).collect());
     }
-    Ok(Reply::PayRun { ok: true, lines })
+    Ok(Reply::Lines { ok: true, lines })
 }
 
 /// A pay run (`bookledger_core::payroll`). Money in paise; shares in millionths. In:
@@ -709,10 +742,63 @@ fn is_day(d: i64) -> bool {
 /// follow), first a day, then numbers the core can add up.
 fn rows_ok(rows: &[Vec<i64>], len: usize, pairs: bool) -> Result<(), Reply> {
     let long = |n: usize| n == len || pairs && n > len && n <= MAX_LINES && (n - len) % 2 == 0;
-    if rows.len() > MAX_ROWS || rows.iter().any(|r| !long(r.len()) || !is_day(r[0]) || r.iter().any(|v| v.abs() > MAX_PAISE)) {
-        return Err(err("BAD_INPUT", "a row is too long, too short or out of range, or there are too many"));
+    if rows.iter().any(|r| !long(r.len()) || !is_day(r[0])) {
+        return Err(bad_row());
+    }
+    small_enough(rows)
+}
+
+fn bad_row() -> Reply {
+    err("BAD_INPUT", "a row is too long, too short or out of range, or there are too many")
+}
+
+fn small_enough(rows: &[Vec<i64>]) -> Result<(), Reply> {
+    if rows.len() > MAX_ROWS || rows.iter().flatten().any(|v| !(-MAX_PAISE..=MAX_PAISE).contains(v)) {
+        return Err(bad_row());
     }
     Ok(())
+}
+
+/// The lists of `input` if they are as asked: for each, how long its rows are and, if set,
+/// how many there are.
+fn read_lists(input: &str, asked: &[(usize, Option<usize>)]) -> Result<Vec<Vec<Vec<i64>>>, Reply> {
+    let ListsIn { lists } = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    if lists.len() != asked.len() {
+        return Err(bad_row());
+    }
+    for (rows, (len, count)) in lists.iter().zip(asked) {
+        if rows.iter().any(|r| r.len() != *len) || count.is_some_and(|n| n != rows.len()) {
+            return Err(bad_row());
+        }
+        small_enough(rows)?;
+    }
+    Ok(lists)
+}
+
+fn lines_reply(lines: Vec<Vec<i64>>) -> Reply {
+    Reply::Lines { ok: true, lines: lines.iter().map(|l| texts(l)).collect() }
+}
+
+fn convert_gstr3b(input: &str) -> Result<Reply, Reply> {
+    let l = read_lists(input, &[(5, Some(5)), (2, None), (4, Some(3)), (4, Some(2))])?;
+    Ok(lines_reply(gst_return::gstr3b(&l[0], &l[1], &l[2], &l[3])))
+}
+
+fn convert_gstr1(input: &str) -> Result<Reply, Reply> {
+    let l = read_lists(input, &[(7, None), (7, None), (4, None)])?;
+    if l[1].iter().any(|r| !(0..l[0].len() as i64).contains(&r[0])) {
+        return Err(err("BAD_INPUT", "a rate is on no bill"));
+    }
+    Ok(lines_reply(gst_return::gstr1(&l[0], &l[1], &l[2])))
+}
+
+fn convert_day_book(input: &str) -> Result<Reply, Reply> {
+    let l = read_lists(input, &[(3, Some(1)), (5, None), (7, None), (4, None)])?;
+    if l[3].iter().any(|r| !(0..day_book::KINDS as i64).contains(&r[1])) {
+        return Err(bad_row());
+    }
+    let (day, saved) = (l[0][0][0], (l[0][0][1] != 0).then_some(l[0][0][2]));
+    Ok(lines_reply(day_book::day_book(day, saved, &l[1], &l[2], &l[3])))
 }
 
 fn dated(rows: &[Vec<i64>]) -> Result<Vec<Dated>, Reply> {
@@ -807,6 +893,41 @@ pub fn receivable_ageing_json(input: &str) -> String {
     write(&convert_ageing(input).unwrap_or_else(|e| e))
 }
 
+/// The figures of a GSTR-3B (`bookledger_core::gst_return`). In: see [`ListsIn`]. Out, as
+/// strings: `{ "ok": true, "lines": [[..], ..] }`, the lines `gst_return::gstr3b` lists.
+pub fn gstr3b_json(input: &str) -> String {
+    write(&convert_gstr3b(input).unwrap_or_else(|e| e))
+}
+
+/// The figures of a GSTR-1. In and out as [`gstr3b_json`], for `gst_return::gstr1`.
+pub fn gstr1_json(input: &str) -> String {
+    write(&convert_gstr1(input).unwrap_or_else(|e| e))
+}
+
+/// A day of the Day Book. In: see [`ListsIn`], with the day itself first, `[day, opening is
+/// saved, saved opening]`. Out as [`gstr3b_json`], the lines `day_book::day_book` lists.
+pub fn day_book_json(input: &str) -> String {
+    write(&convert_day_book(input).unwrap_or_else(|e| e))
+}
+
+/// `gstr3b(json) -> json`. See [`gstr3b_json`].
+#[wasm_bindgen]
+pub fn gstr3b(input: &str) -> String {
+    gstr3b_json(input)
+}
+
+/// `gstr1(json) -> json`. See [`gstr1_json`].
+#[wasm_bindgen]
+pub fn gstr1(input: &str) -> String {
+    gstr1_json(input)
+}
+
+/// `day_book(json) -> json`. See [`day_book_json`].
+#[wasm_bindgen]
+pub fn day_book(input: &str) -> String {
+    day_book_json(input)
+}
+
 /// `customer_statement(json) -> json`. See [`customer_statement_json`].
 #[wasm_bindgen]
 pub fn customer_statement(input: &str) -> String {
@@ -860,6 +981,13 @@ mod tests {
         let ask = |balance: &str| return_totals_json(&format!(r#"{{"tax_mode":"EXCLUSIVE","after_discount":true,"bill_discount_paise":10000,"bill":[{bill}],"back":[{one}]{balance}}}"#));
         assert_eq!(ask(""), r#"{"ok":true,"refund":{"total":"26550","gst":"4050","shares":["2500"],"limit":"26550"}}"#);
         assert!(ask(r#","balance_paise":20000"#).ends_with(r#""limit":"6550"}}"#));
+        // the rest of the bill went back before, and 1,003.50 was paid: 0.03 of it are roundings
+        let last = r#","before":{"paid_paise":100350,"returned_paise":73797,"back":[[1,1000000],[2,1000000]]}"#;
+        assert_eq!(ask(last), r#"{"ok":true,"refund":{"total":"26553","gst":"4050","shares":["2500"],"limit":"26553"}}"#);
+        assert_eq!(ask(&last.replace("[1,1000000],", "")), ask(""));
+        for bad in [last.replace("73797", "-1"), last.replace("100350", "10000000000001"), last.replace("[1,1000000]", "[1,-1]"), last.replace("[1,1000000]", "[1,0.5]"), last.replace(r#""returned_paise":73797,"#, "")] {
+            assert!(ask(&bad).starts_with(r#"{"ok":false"#), "{bad}");
+        }
         for bad in [
             r#"{"tax_mode":"NONE","bill":[],"back":[]}"#.to_string(),
             r#"{"tax_mode":"none","after_discount":true,"bill":[],"back":[]}"#.to_string(),
@@ -876,8 +1004,12 @@ mod tests {
         // The largest return allowed does not overflow.
         let big = vec![r#"{"product":1,"qty_micro":100000000000,"price":"99999999.999999999999999999","gst_bp":2800}"#; MAX_LINES].join(",");
         for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
-            let out = return_totals_json(&format!(r#"{{"tax_mode":"{mode}","after_discount":true,"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}]}}"#));
-            assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+            for mark in [true, false] {
+                let out = return_totals_json(&format!(
+                    r#"{{"tax_mode":"{mode}","after_discount":{mark},"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}],"before":{{"paid_paise":{MAX_PAISE},"returned_paise":0,"back":[[1,100000000000]]}}}}"#
+                ));
+                assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+            }
         }
     }
 
@@ -1057,5 +1189,29 @@ mod tests {
         let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[20261101,{who},10050]],"owed":[202]}}"#));
         assert_eq!(old(0), r#"{"ok":true,"customers":[["101","0","101","0","0","0","0","1","53","202"]],"all":["101","0","101","0","0","0","0","1","53","0"]}"#);
         assert!(old(1).contains("BAD_INPUT"));
+    }
+
+    #[test]
+    fn gst_returns() {
+        let month = |inter: &str| gstr3b_json(&format!(r#"{{"lists":[[[1000,0,90,90,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]],[{inter}],[[50,0,0,0],[50,0,0,0],[0,0,0,0]],[[1000,0,90,90],[0,0,0,0]]]}}"#));
+        assert!(month("").starts_with(r#"{"ok":true,"lines":[["1000","0","90","90","0"],["0","0"],["0","90","90","0"],["0","50","0","0"],["50","0","0","0"],["0","40","90","0"],["0","0","0","0"]"#));
+        for bad in ["[1]", "[1,2,3]", "[1,10000000000001]", "[1,-9223372036854775808]", "[1,1.5]"] {
+            assert!(month(bad).contains(r#""ok":false"#), "{bad}");
+        }
+        let bill = |on: i64| gstr1_json(&format!(r#"{{"lists":[[[0,0,118,100,0,9,9]],[[{on},0,1800,100,0,9,9]],[]]}}"#));
+        assert_eq!(bill(0), r#"{"ok":true,"lines":[["1","118","100","0","9","9"],["0","0","0","0","0","0"],["0","0","0","0","0","0"],["1","100","0","9","9","118"],["0","0","0","0","0","0"],["2"],[],["0","0","1800","1","100","0","9","9"]]}"#);
+        assert!(gstr1_json(r#"{"lists":[[],[]]}"#).contains("BAD_INPUT"));
+        assert!(bill(1).contains("BAD_INPUT") && bill(-1).contains("BAD_INPUT"));
+    }
+
+    #[test]
+    fn a_day_book() {
+        let ask = |day: &str, row: &str| day_book_json(&format!(r#"{{"lists":[[{day}],[[20261101,1,1,500,0]],[[100,0,1,0,1,0,1]],[[20261102,0,0,30],{row}]]}}"#));
+        let out = ask("[20261103,0,0]", "[20261103,4,0,7]");
+        assert!(out.starts_with(r#"{"ok":true,"lines":[["530","523","0","0","7","0","100"],["0","0"]"#), "{out}");
+        assert!(ask("[20261103,1,9]", "[20261103,7,3,7]").contains(r#"[["9","9","0","0","0","7","100"]"#));
+        for (day, row) in [("", "[1,4,0,7]"), ("[1,0]", "[1,4,0,7]"), ("[1,0,0]", "[1,8,0,7]"), ("[1,0,0]", "[1,-1,0,7]"), ("[1,0,0]", "[1,4,0]"), ("[1,0,0],[2,0,0]", "[1,4,0,7]")] {
+            assert!(ask(day, row).contains("BAD_INPUT"), "{day} {row}");
+        }
     }
 }

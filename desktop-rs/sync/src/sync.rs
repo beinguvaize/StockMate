@@ -23,21 +23,31 @@
 //! What the screens see is [`SyncStatus`], polled twice a second.
 
 use crate::api::{classify, Api, Outcome};
+pub use crate::auth::SignInNo;
 use crate::auth::{Auth, AuthError, FileSecret, KeyringSecret, SecretStore};
 use crate::config::Config;
 use crate::link::{self, LinkError};
+use crate::faults;
 use crate::keycopy;
 use crate::outbox;
+use crate::people;
 use crate::pull::{self, PullError};
+use crate::returned::{self, Returned};
 use crate::shopcopy::{ShopCopy, Slice};
 use crate::secure::{self, KeySource};
 use crate::store::SqlStore;
+use bookledger_store::sending::LAST_READ;
+use bookledger_store::staff::OnlineSignIn;
 use crate::wire::{self, parse_ts, Link};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+#[path = "takeout.rs"]
+mod takeout;
+pub use takeout::{NotOut, TakeOut};
 
 /// Where the refresh token lives.
 #[derive(Clone, Debug)]
@@ -100,8 +110,14 @@ pub enum Cmd {
     Wake,
     /// The password lives only in this message and the one request it is sent with.
     SignIn { email: String, password: String },
-    /// The owner asks for refused items to be sent again.
-    RetryRefused,
+    /// The owner asks for one refused item (its `seq`), or all of them, to be sent again.
+    RetryRefused(Option<i64>),
+    /// Read the shop's lists now, not only when they are due.
+    ReadNow,
+    /// The owner takes this PC out of the shop (`takeout`).
+    TakeOut { email: String, password: String },
+    /// What has come back on this bill elsewhere (`returned`).
+    AskReturned(String),
     Quit,
 }
 
@@ -123,6 +139,13 @@ pub enum Phase {
     Failed,
 }
 
+impl Phase {
+    /// Nothing goes on by itself: somebody of the shop has to sign in.
+    pub fn needs_sign_in(self) -> bool {
+        matches!(self, Phase::NeedSignIn | Phase::SignedOut | Phase::LinkRefused)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SyncStatus {
     /// Bumped on every change.
@@ -136,10 +159,13 @@ pub struct SyncStatus {
     pub error: String,
     /// The sender is paused on a call it cannot fix by sending again (shown as it is).
     pub stopped: String,
+    /// "" = none; `sign_in_no` says what kind it is.
     pub sign_in_error: String,
+    pub sign_in_no: SignInNo,
     pub link_error: String,
-    /// Completed pull rounds in this run.
+    /// Completed pull rounds in this run, and why the last one was not ("" = it was).
     pub pulls: u64,
+    pub pull_problem: String,
     /// Finished rounds of the shop's copy (`shop`) in this run, and what could not be read.
     pub shop_rounds: u64,
     pub shop_problems: Vec<String>,
@@ -147,12 +173,32 @@ pub struct SyncStatus {
     pub shop_stopped: String,
     /// It stands still because this PC's disk is full.
     pub shop_disk_full: bool,
+    /// How often the list of the shop's people came whole in this run, and why it did not.
+    pub people: u64,
+    pub people_problem: String,
+    /// A login and password that the server found right, last. For PINs (`staff::By::SignedIn`).
+    pub signed_in: Option<OnlineSignIn>,
+    /// A linked till asks the server whether a login and password are right.
+    pub confirming: bool,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
+    /// When it tries again by itself after a failure. Not a time of day: the PC's clock may be set
+    /// meanwhile, and the wait does not follow it.
+    pub next_try: Option<Instant>,
     /// The thread has read the file (the fields below mean something).
     pub ready: bool,
     /// This file is linked to a shop.
     pub linked: bool,
+    pub take_out: TakeOut,
+    /// The answer to the last `ask_returned`. None: it is still being asked.
+    pub returned: Option<Returned>,
+}
+
+impl SyncStatus {
+    fn not_signed_in(&mut self, e: &AuthError) {
+        self.sign_in_error = e.to_string();
+        self.sign_in_no = SignInNo::of(e);
+    }
 }
 
 pub struct SyncHandle {
@@ -175,8 +221,21 @@ impl SyncHandle {
     pub fn sign_in(&self, email: String, password: String) {
         let _ = self.tx.send(Cmd::SignIn { email, password });
     }
-    pub fn retry_refused(&self) {
-        let _ = self.tx.send(Cmd::RetryRefused);
+    pub fn retry_refused(&self, one: Option<i64>) {
+        let _ = self.tx.send(Cmd::RetryRefused(one));
+    }
+    pub fn take_out(&self, email: String, password: String) {
+        // at once: the answer to an earlier question is not the answer to this one
+        set(&self.status, |s| s.take_out = TakeOut::Asking);
+        let _ = self.tx.send(Cmd::TakeOut { email, password });
+    }
+    pub fn ask_returned(&self, bill_id: String) {
+        // at once: an earlier answer is not the answer to this question
+        set(&self.status, |s| s.returned = None);
+        let _ = self.tx.send(Cmd::AskReturned(bill_id));
+    }
+    pub fn read_now(&self) {
+        let _ = self.tx.send(Cmd::ReadNow);
     }
     pub fn status(&self) -> SyncStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
@@ -261,10 +320,20 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
     Ok(SyncHandle { tx, status, quit: Mutex::new(Some(quit_tx)), done: Mutex::new(Some(done_rx)), join: Mutex::new(Some(join)) })
 }
 
+/// A new fault goes to the log too, once the screens can read the state again.
 fn set(st: &Arc<Mutex<SyncStatus>>, f: impl FnOnce(&mut SyncStatus)) {
-    if let Ok(mut s) = st.lock() {
-        f(&mut s);
-        s.seq += 1;
+    let Ok(mut s) = st.lock() else { return };
+    let faults_of = |s: &SyncStatus| {
+        let named = |what: &str, why: &str| if why.is_empty() { String::new() } else { format!("{what}: {why}") };
+        [s.error.clone(), s.sign_in_error.clone(), named("the shop's people", &s.people_problem), named("the shop's data", &s.pull_problem), named("the shop's copy", &s.shop_stopped)]
+    };
+    let before = faults_of(&s);
+    f(&mut s);
+    s.seq += 1;
+    let now = faults_of(&s);
+    drop(s);
+    for line in faults::new_ones(&before, &now) {
+        log::warn!("network: {line}");
     }
 }
 
@@ -317,9 +386,14 @@ struct Worker {
     st: Arc<Mutex<SyncStatus>>,
     link: Link,
     status_done: bool,
+    /// See `link::apply_status`: its Ok(false).
+    gst_waits: bool,
+    /// The change of the shop's settings (`pull::SHOP_ROW_AT`) that the server was asked about.
+    asked_at: Option<String>,
     last_pull: Option<Instant>,
     shop: ShopCopy,
     last_shop: Option<Instant>,
+    last_people: Option<Instant>,
     /// Something was confirmed or refused in this round: the line works, so the next
     /// try after a failure starts from the shortest wait again.
     progress: bool,
@@ -329,6 +403,8 @@ struct Worker {
     key_backoff: Backoff,
     key_final: bool,
     key_done: bool,
+    /// This PC is being taken out of the shop: nothing else goes on.
+    going: Option<takeout::Going>,
 }
 
 impl Worker {
@@ -365,6 +441,7 @@ impl Worker {
             s.ready = true;
             s.linked = linked;
         });
+        let asked_at = store.setting(pull::SHOP_ROW_AT); // the start asks anyway
         let key_backoff = Backoff { min: spec.knobs.backoff_min, max: spec.knobs.backoff_max, n: 0 };
         let mut w = Worker {
             link: Link { tenant_id: tenant, device_id: device },
@@ -374,17 +451,31 @@ impl Worker {
             auth,
             st,
             status_done: false,
+            gst_waits: false,
+            asked_at,
             last_pull: None,
             shop: ShopCopy::default(),
             last_shop: None,
+            last_people: None,
             progress: false,
             key_next: None,
             key_backoff,
             key_final: false,
             key_done: false,
+            going: None,
         };
+        w.resume_take_out();
+        if w.going.as_ref().is_some_and(|g| !g.out) && w.auth.has_session() {
+            w.ask_take_out().await;
+        }
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
+            if w.going.is_some() {
+                if w.wait_take_out(&mut rx, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
             // Not signed in: nothing to do but wait for the sign-in screen.
             if !w.auth.has_session() {
                 let linked = !w.link.tenant_id.is_empty();
@@ -424,12 +515,16 @@ impl Worker {
                 Burst::Stop(_) => w.spec.knobs.backoff_max,
                 Burst::SignedOut(_) => continue,
             };
+            let next = (!matches!(outcome, Burst::Done)).then(|| Instant::now() + delay);
+            if w.st.lock().is_ok_and(|s| s.next_try != next) {
+                set(&w.st, |s| s.next_try = next);
+            }
             // While the server cannot be reached, look for the network coming back.
             let reach = matches!(outcome, Burst::Offline(_));
             match w.wait(&mut rx, delay, reach).await {
                 Some(Cmd::Quit) => return,
                 Some(c) => {
-                    if matches!(c, Cmd::Wake) {
+                    if matches!(c, Cmd::Wake | Cmd::ReadNow) {
                         backoff.reset();
                     }
                     if w.command(c).await {
@@ -446,10 +541,35 @@ impl Worker {
         match c {
             Cmd::Quit => return true,
             Cmd::Wake => {}
-            Cmd::RetryRefused => {
-                if let Err(e) = outbox::requeue_refused(self.store.conn(), None) {
+            Cmd::TakeOut { email, password } => self.take_out(&email, &password).await,
+            Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
+            Cmd::AskReturned(bill_id) => {
+                let others = self.returned(&bill_id).await;
+                set(&self.st, |s| s.returned = Some(Returned { bill_id, others, ended: true }));
+            }
+            Cmd::RetryRefused(one) => {
+                if let Err(e) = outbox::requeue_refused(self.store.conn(), one) {
                     set(&self.st, |s| s.error = format!("could not mark refused items to send again: {e}"));
                 }
+            }
+            // Linked and signed in: only who it is. Neither a wrong password nor another person's
+            // right one changes what the till is signed in as.
+            Cmd::SignIn { email, password } if self.status_done && self.auth.has_session() => {
+                set(&self.st, |s| {
+                    s.confirming = true;
+                    s.sign_in_error.clear();
+                });
+                let r = self.auth.confirm(&self.api, &email, &password).await;
+                drop(password);
+                set(&self.st, |s| {
+                    s.confirming = false;
+                    match &r {
+                        Ok(who) => s.signed_in = Some(OnlineSignIn::just_now(&who.user_id)),
+                        Err(e) => s.not_signed_in(e),
+                    }
+                });
+                // somebody the shop added today
+                self.last_people = None;
             }
             Cmd::SignIn { email, password } => {
                 set(&self.st, |s| {
@@ -460,20 +580,21 @@ impl Worker {
                 let r = self.auth.sign_in(&self.api, &email, &password).await;
                 drop(password);
                 match r {
-                    Ok(_) => {
+                    Ok(who) => {
                         // linked (or refused) by the next round's till_status / till_register
                         self.status_done = false;
                         set(&self.st, |s| {
                             s.phase = Phase::SigningIn;
                             s.online = true;
                             s.error.clear();
+                            s.signed_in = Some(OnlineSignIn::just_now(&who.user_id));
                         });
                     }
                     Err(e) => {
                         let linked = !self.link.tenant_id.is_empty();
                         set(&self.st, |s| {
                             s.phase = if linked { Phase::SignedOut } else { Phase::NeedSignIn };
-                            s.sign_in_error = e.to_string();
+                            s.not_signed_in(&e);
                             s.online = !matches!(e, AuthError::Transport(_));
                         });
                     }
@@ -538,11 +659,31 @@ impl Worker {
                 let why = e.to_string();
                 set(&self.st, |s| {
                     s.phase = Phase::SignedOut;
-                    s.sign_in_error = why.clone();
+                    s.not_signed_in(&e);
                 });
                 Err(Burst::SignedOut(why))
             }
         }
+    }
+
+    /// None: not asked. No answer, or a part of one, is no fault of the sending, so nothing else changes.
+    async fn returned(&mut self, bill_id: &str) -> Option<crate::store::Elsewhere> {
+        if self.link.tenant_id.is_empty() || !self.auth.has_session() {
+            return None;
+        }
+        let st = self.st.clone();
+        let tell = |e: &crate::store::Elsewhere| set(&st, |s| s.returned = Some(Returned { bill_id: bill_id.into(), others: Some(e.clone()), ended: false }));
+        let so_far = returned::SoFar::new(&tell);
+        let ask = async {
+            let Ok(token) = self.auth.token(&self.api).await else { return };
+            if let Err(e) = returned::ask(&self.api, &token, &mut self.store, &self.link.tenant_id, bill_id, &so_far).await {
+                log::warn!("what came back on a bill was not read: {e:?}");
+            }
+        };
+        if tokio::time::timeout(returned::WAIT, ask).await.is_err() {
+            log::warn!("a bill was not checked in time");
+        }
+        Some(so_far.all())
     }
 
     /// Status, and the first registration (contract s4).
@@ -550,6 +691,9 @@ impl Worker {
         let token = self.token().await?;
         let body = format!("{{\"p_device_id\":{}}}", wire::js(&self.link.device_id));
         let v = self.rpc_json(&token, "till_status", &body).await.map_err(|b| self.link_stop(b))?;
+        if let Some(b) = self.taken_out_by_now(&token, &v).await {
+            return Err(b);
+        }
         match self.apply_link(&token, &v).await {
             Ok(()) => {}
             Err(Ok(b)) => return Err(self.link_stop(b)),
@@ -579,8 +723,9 @@ impl Worker {
             self.link.tenant_id = reg.tenant_id.clone();
             self.last_pull = None; // first link: read everything now
             self.last_shop = None;
+            self.last_people = None;
         }
-        link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
+        self.gst_waits = !link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
         self.touch(status.server_time);
         Ok(())
     }
@@ -626,7 +771,7 @@ impl Worker {
                 set(&self.st, |s| s.online = matches!(reply, crate::api::Reply::Http(..)));
                 Err(Burst::Offline(format!("{func}: {w}")))
             }
-            Err(o) => Err(Burst::Stop(format!("{func}: {o:?}"))),
+            Err(_) => Err(Burst::Stop(format!("{func}: an answer that does not fit the question"))),
         }
     }
 
@@ -653,6 +798,11 @@ impl Worker {
             }
         }
         self.key_copy().await;
+        if self.last_people.is_none_or(|t| t.elapsed() >= self.spec.knobs.pull_every) {
+            if let Err(b) = self.people().await {
+                return self.note(b);
+            }
+        }
         let due = self.last_pull.map(|t| t.elapsed() >= self.spec.knobs.pull_every).unwrap_or(true);
         if due {
             match self.pull().await {
@@ -688,6 +838,29 @@ impl Worker {
         b
     }
 
+    async fn people(&mut self) -> Result<(), Burst> {
+        let token = self.token().await?;
+        let tenant = self.link.tenant_id.clone();
+        let at = crate::clock::Stamp::from_unix(now_unix(), self.spec.offset_minutes);
+        let r = people::read(&self.api, &token, &mut self.store, &tenant, at).await;
+        match r {
+            Err(PullError::Auth(w)) => {
+                self.auth.expire(&token).await;
+                Err(Burst::Offline(format!("reading the shop's people: {w}")))
+            }
+            Err(PullError::Transport(w)) => Err(Burst::Offline(format!("reading the shop's people: {w}"))),
+            // those who are here go on; asked again at the next pull
+            r => {
+                self.last_people = Some(Instant::now());
+                set(&self.st, |s| {
+                    s.people += u64::from(r.is_ok());
+                    s.people_problem = r.as_ref().err().map(PullError::to_string).unwrap_or_default();
+                });
+                Ok(())
+            }
+        }
+    }
+
     async fn pull(&mut self) -> Result<(), Burst> {
         let token = self.token().await?;
         let tenant = self.link.tenant_id.clone();
@@ -695,8 +868,18 @@ impl Worker {
             Ok(rep) => {
                 self.last_pull = Some(Instant::now());
                 self.touch(rep.server_now);
-                set(&self.st, |s| s.pulls += 1);
-                Ok(())
+                if let Some(line) = faults::not_read(&rep.skipped) {
+                    log::warn!("network: {line}");
+                }
+                if let Err(e) = self.store.set_setting(LAST_READ, &now_unix().to_string()) {
+                    // only the sync centre's "Latest data"; the next pull writes it
+                    set(&self.st, |s| s.error = format!("the time of the shop's data could not be written down: {e:?}"));
+                }
+                set(&self.st, |s| {
+                    s.pulls += 1;
+                    s.pull_problem.clear();
+                });
+                self.look_at_shop_row(self.gst_waits).await
             }
             Err(PullError::Auth(w)) => {
                 self.auth.expire(&token).await;
@@ -706,10 +889,21 @@ impl Worker {
             Err(w @ (PullError::Other(_) | PullError::DiskFull)) => {
                 // Not a reason to stop sending: try again at the next pull.
                 self.last_pull = Some(Instant::now());
-                set(&self.st, |s| s.error = format!("reading the shop's data: {w}"));
-                Ok(())
+                set(&self.st, |s| s.pull_problem = w.to_string());
+                self.look_at_shop_row(false).await // it is the first that is read
             }
         }
+    }
+
+    /// The shop's settings changed: its GST way may have, and that is `till_status`'s word.
+    async fn look_at_shop_row(&mut self, also: bool) -> Result<(), Burst> {
+        let at = self.store.setting(pull::SHOP_ROW_AT);
+        if also || at != self.asked_at {
+            self.asked_at = at;
+            self.status_done = false; // asked in the next round if it fails now
+            self.link().await?;
+        }
+        Ok(())
     }
 
     /// How long until the shop's copy goes on. Zero in the middle of it: the round begins again
@@ -728,8 +922,11 @@ impl Worker {
         self.shop_stop(r.as_ref().err());
         match r {
             Ok(Slice::More) => Ok(()),
-            Ok(Slice::Done { problems }) => {
+            Ok(Slice::Done { problems, failed }) => {
                 self.last_shop = Some(Instant::now());
+                if let Some(line) = faults::not_read(&failed) {
+                    log::warn!("network: {line}");
+                }
                 set(&self.st, |s| {
                     s.shop_rounds += 1;
                     s.shop_problems = problems;
@@ -877,7 +1074,7 @@ impl Worker {
 
     /// Sends one row and records the outcome. Done = recorded as confirmed or refused.
     async fn send_row(&mut self, row: &outbox::OutRow) -> Burst {
-        let call = match wire::call_for(self.store.conn(), &self.link, &row.kind, &row.op_id, &row.ref_id, &row.payload) {
+        let call = match wire::call_for(self.store.conn(), &self.link, row) {
             Ok(c) => c,
             Err(why) => {
                 let _ = outbox::note_error(self.store.conn(), row.seq, &why);
@@ -890,7 +1087,7 @@ impl Worker {
                 Err(b) => return b,
             };
             // Write-ahead: from here on this row may be on the server.
-            if let Err(e) = outbox::mark_sending(self.store.conn(), row.seq) {
+            if let Err(e) = outbox::mark_sending(self.store.conn(), row.seq, call.body()) {
                 return Burst::Stop(format!("marking a bill as sent failed on this PC: {e}"));
             }
             let reply = self.api.waiting_call(&token, &call).await;
@@ -905,8 +1102,15 @@ impl Worker {
                 }
                 Outcome::Refused { code, message, body } => {
                     let st = body.get("server_time").and_then(Value::as_str).and_then(parse_ts);
+                    log::warn!("network: {}", faults::refused(&row.kind, &code));
                     let r = outbox::mark_refused(c, row.seq, &code, &message, &body.to_string(), now_unix());
                     self.touch(st);
+                    if r.is_ok() && code == "TILL_DEVICE_UNKNOWN" {
+                        // taken out of the shop since the start? Then nothing more is sent
+                        if let Err(b) = self.link().await {
+                            return b;
+                        }
+                    }
                     r.map(|_| Burst::Done)
                 }
                 Outcome::Retry(why) => {

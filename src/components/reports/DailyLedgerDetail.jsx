@@ -3,6 +3,7 @@ import { useDialogClose } from '../../hooks/useDialogClose';
 import { X, Printer, ChevronLeft, FileText } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { formatTime } from '../../lib/utils';
+import { addUp } from '../../lib/dayBook';
 import { methodLabel } from '../../lib/dayBookView';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
@@ -51,7 +52,7 @@ const DailyLedgerDetail = ({
   const bankIn = Number(L.bankIn) || 0;
   const bankOut = Number(L.bankOut) || 0;
   const creditSales = Number(L.creditSales) || 0;
-  const netCash = cashIn - cashOut;
+  const netCash = addUp(cashIn, -cashOut);
   const timeOf = (v) => {
     const t = new Date(v);
     return /T/.test(String(v || '')) && !isNaN(t.getTime()) ? formatTime(v) : '—';
