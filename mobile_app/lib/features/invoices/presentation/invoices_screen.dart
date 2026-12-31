@@ -35,21 +35,42 @@ final invoicesProvider = FutureProvider<List<Invoice>>((ref) async {
 });
 
 // ─── Status logic — matches web resolveStatus() ───────────────────────────────
-// Web: PAID → PARTIAL → OVERDUE (if due_date < today) → UNPAID
-enum _InvoiceStatus { paid, partial, overdue, pending }
+// Web: CANCELLED (its bill was voided) → PAID → PARTIAL → OVERDUE (if due_date < today) → UNPAID
+enum InvoiceStatus { paid, partial, overdue, pending, cancelled }
 
-_InvoiceStatus _statusOf(Invoice inv) {
+InvoiceStatus invoiceStatusOf(Invoice inv) {
   final s = inv.paymentStatus;
-  if (s == 'PAID') return _InvoiceStatus.paid;
-  if (s == 'PARTIAL') return _InvoiceStatus.partial;
+  if (inv.isVoided) return InvoiceStatus.cancelled;
+  if (s == 'PAID') return InvoiceStatus.paid;
+  if (s == 'PARTIAL') return InvoiceStatus.partial;
   // Use due_date for overdue — NOT invoice_date (that was the bug)
   if (inv.dueDate != null) {
     try {
       final due = DateTime.parse(inv.dueDate!);
-      if (due.isBefore(DateTime.now())) return _InvoiceStatus.overdue;
+      if (due.isBefore(DateTime.now())) return InvoiceStatus.overdue;
     } catch (_) {}
   }
-  return _InvoiceStatus.pending;
+  return InvoiceStatus.pending;
+}
+
+/// The figures above the list. A cancelled invoice is in none of them.
+({double outstanding, int unpaid, int overdue, double collected}) invoiceFigures(
+    List<Invoice> all, DateTime monthStart) {
+  var outstanding = 0.0, collected = 0.0;
+  var unpaid = 0, overdue = 0;
+  for (final inv in all) {
+    final status = invoiceStatusOf(inv);
+    if (status == InvoiceStatus.cancelled) continue;
+    if (status == InvoiceStatus.paid) {
+      final day = DateTime.tryParse(inv.invoiceDate ?? '');
+      if (day != null && !day.isBefore(monthStart)) collected += inv.grandTotal;
+      continue;
+    }
+    unpaid++;
+    outstanding += inv.outstanding;
+    if (status == InvoiceStatus.overdue) overdue++;
+  }
+  return (outstanding: outstanding, unpaid: unpaid, overdue: overdue, collected: collected);
 }
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -110,32 +131,15 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> {
                   ),
                 ),
                 data: (allInvoices) {
-                  final unpaid = allInvoices
-                      .where((inv) => inv.paymentStatus != 'PAID')
-                      .toList();
-                  final outstanding =
-                      unpaid.fold(0.0, (sum, inv) => sum + inv.outstanding);
-                  final overdue = unpaid
-                      .where((inv) => _statusOf(inv) == _InvoiceStatus.overdue)
-                      .length;
-                  final collectedThisMonth = allInvoices.where((inv) {
-                    if (inv.paymentStatus != 'PAID') return false;
-                    if (inv.invoiceDate == null) return false;
-                    try {
-                      final d = DateTime.parse(inv.invoiceDate!);
-                      return !d.isBefore(monthStart);
-                    } catch (_) {
-                      return false;
-                    }
-                  }).fold(0.0, (sum, inv) => sum + inv.grandTotal);
+                  final figures = invoiceFigures(allInvoices, monthStart);
 
                   final filtered = allInvoices.where((inv) {
-                    final status = _statusOf(inv);
+                    final status = invoiceStatusOf(inv);
                     final matchFilter = _filterIndex == 0 ||
-                        (_filterIndex == 1 && status == _InvoiceStatus.pending) ||
-                        (_filterIndex == 2 && status == _InvoiceStatus.overdue) ||
-                        (_filterIndex == 3 && status == _InvoiceStatus.partial) ||
-                        (_filterIndex == 4 && status == _InvoiceStatus.paid);
+                        (_filterIndex == 1 && status == InvoiceStatus.pending) ||
+                        (_filterIndex == 2 && status == InvoiceStatus.overdue) ||
+                        (_filterIndex == 3 && status == InvoiceStatus.partial) ||
+                        (_filterIndex == 4 && status == InvoiceStatus.paid);
                     final q = _query.toLowerCase();
                     final matchSearch = q.isEmpty ||
                         inv.displayClientName.toLowerCase().contains(q) ||
@@ -178,18 +182,18 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> {
                           Text('Outstanding',
                               style: Bl.inter(13, w: FontWeight.w500)),
                           const SizedBox(height: 6),
-                          Text(Money.inr(outstanding),
+                          Text(Money.inr(figures.outstanding),
                               style: Bl.tight(36,
                                   w: FontWeight.w700, ls: -0.04, h: 1.05)),
                           const SizedBox(height: 14),
                           Row(
                             children: [
-                              stat('${unpaid.length}', 'Unpaid', Bl.ink),
+                              stat('${figures.unpaid}', 'Unpaid', Bl.ink),
                               const SizedBox(width: 10),
-                              stat('$overdue', 'Overdue',
-                                  overdue > 0 ? Bl.redDeep : Bl.ink),
+                              stat('${figures.overdue}', 'Overdue',
+                                  figures.overdue > 0 ? Bl.redDeep : Bl.ink),
                               const SizedBox(width: 10),
-                              stat(Money.inr(collectedThisMonth),
+                              stat(Money.inr(figures.collected),
                                   'Collected this month',
                                   const Color(0xFF17663A)),
                             ],
@@ -416,30 +420,37 @@ class _InvoiceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final status = _statusOf(invoice);
+    final status = invoiceStatusOf(invoice);
     final name = invoice.displayClientName;
     final (String label, Color fg, Color bg) = switch (status) {
-      _InvoiceStatus.paid => (
+      InvoiceStatus.paid => (
           'Paid',
           const Color(0xFF17663A),
           const Color(0xFFE3F5EA)
         ),
-      _InvoiceStatus.pending => (
+      InvoiceStatus.pending => (
           'Pending',
           const Color(0xFF6E737A),
           const Color(0xFFEFEEEC)
         ),
-      _InvoiceStatus.partial => (
+      InvoiceStatus.partial => (
           '${Money.inr(invoice.outstanding)} left',
           const Color(0xFF8A5A00),
           const Color(0xFFFFF1C9)
         ),
-      _InvoiceStatus.overdue => ('Overdue', Bl.redDeep, const Color(0xFFFDE2E2)),
+      InvoiceStatus.overdue => ('Overdue', Bl.redDeep, const Color(0xFFFDE2E2)),
+      InvoiceStatus.cancelled => (
+          'Cancelled',
+          const Color(0xFF6E737A),
+          const Color(0xFFEFEEEC)
+        ),
     };
     final meta = <String>[
       invoice.displayNumber,
       _fmtShort(invoice.invoiceDate),
-      if (invoice.dueDate != null && status != _InvoiceStatus.paid)
+      if (invoice.dueDate != null &&
+          status != InvoiceStatus.paid &&
+          status != InvoiceStatus.cancelled)
         'due ${_fmtShort(invoice.dueDate)}',
     ].join(' · ');
     final initials = BlPartyAvatar.initials(name);

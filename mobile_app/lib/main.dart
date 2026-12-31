@@ -135,7 +135,7 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Ledgr ERP',
+      title: 'bookledger',
       debugShowCheckedModeBanner: false,
       // WebPrintService mounts offscreen WebView via this navigator's overlay.
       navigatorKey: appNavigatorKey,

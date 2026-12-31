@@ -73,7 +73,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final ok = await _biometric.authenticate(
       reason: 'Unlock bookledger with biometrics',
     );
-    if (!mounted || !ok) return;
+    if (!mounted) return;
+    final why = _biometric.failure;
+    if (why != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not unlock with $_bioName: $why'),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
+    if (!ok) return;
     await _handleLogin();
   }
 

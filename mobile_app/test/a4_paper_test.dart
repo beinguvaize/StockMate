@@ -103,6 +103,24 @@ void main() {
     expect(w, isNot(anyOf(contains('Discount'), contains('Delivery'), contains('Other'))));
   });
 
+  testWidgets('a cancelled invoice has no due date and no UPI or bank block', (tester) async {
+    bill = {'fulfillment_status': 'FULFILLED', 'discount': 0, 'gst_after_discount': false, 'delivery_method': 'PICKUP'};
+    Future<List<String>> of(String status) => paper(tester, Invoice.fromJson({
+          'id': 'INV-SAL-1', 'sale_id': 'SAL-1', 'invoice_number': 'INV-7', 'client_name': 'Buyer', 'invoice_date': '2026-12-20',
+          'due_date': '2026-12-30', 'grand_total': 1050, 'paid_amount': 0, 'payment_status': 'UNPAID', 'status': status,
+          'items': [{'name': 'Rice', 'quantity': 1, 'rate': 1000, 'taxRate': 5}],
+        }), 'EXCLUSIVE');
+    final live = await of('ISSUED'), gone = await of('CANCELLED');
+    final at = live.indexOf('Due');
+    expect(live.sublist(at, at + 2), ['Due', 'Date']);
+    for (final w in ['Due', 'BANK', 'UPI', 'Bank:', 'A/C:', 'IFSC:']) {
+      expect(live, contains(w), reason: w);
+      expect(gone, isNot(contains(w)), reason: w);
+    }
+    expect(gone, containsAll(['INV-7', 'GRAND', 'Rs.1050.00']));
+    expect(live.length - gone.length, greaterThan(1));
+  });
+
   group('the paper adds up to GRAND TOTAL', () {
     double money(String x) => double.parse(x.replaceAll('Rs.', ''));
 

@@ -3,6 +3,7 @@ import React, { useEffect } from 'react';
 import { useDialogClose } from '../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
 import { X, Printer } from 'lucide-react';
+import { isCancelledInvoice } from '../../lib/invoiceList';
 import { QRCodeSVG } from 'qrcode.react';
 import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
@@ -134,11 +135,11 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   // Client's balance after this sale (negative = advance). Drives both the
   // money summary and whether the "payment due" terms line is worth printing.
   const totalOutstanding = Number(cli?.outstanding_balance ?? cli?.outstanding ?? 0);
-  const owesNothing = balance <= 0.001 && totalOutstanding <= 0.001;
   // A voided / failed / cancelled sale owes nothing — its receipt must
   // not show "PAYMENT DUE", a balance, or a scan-to-pay QR.
   const status  = String(invoice.payment_status ?? '').toUpperCase();
-  const isVoid  = status === 'VOIDED' || status === 'FAILED' || status === 'CANCELLED';
+  const isVoid  = status === 'VOIDED' || status === 'FAILED' || status === 'CANCELLED' || isCancelledInvoice(invoice);
+  const owesNothing = isVoid || (balance <= 0.001 && totalOutstanding <= 0.001);
   const isPaid  = status === 'PAID';
   // Read discount straight off the sale/invoice row. Old code derived
   // it from a tax-vs-total delta which double-counted on inclusive
