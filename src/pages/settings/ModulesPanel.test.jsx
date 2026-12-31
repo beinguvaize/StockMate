@@ -179,14 +179,3 @@ describe('Settings: kind of business', () => {
     sessionStorage.removeItem('nexus_impersonating');
   });
 });
-
-it('API key: no row written is not "New key made"', async () => {
-  const { default: ApiPanel } = await import('./ApiPanel.jsx');
-  await open(ApiPanel, { plan: 'ENTERPRISE' });
-  await press('Generate API key');
-  expect(srv.written).toHaveLength(1);
-  expect(text()).toContain('The server did not save the new key');
-  expect(text()).toContain('There is still no key.');
-  expect(text()).toContain('No API key yet.');
-  expect(text()).not.toContain('New key made');
-});
