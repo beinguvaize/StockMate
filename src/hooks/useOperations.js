@@ -14,6 +14,7 @@ import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { withStatus } from '../lib/serverReach';
 import { todayISOInAppTZ } from '../lib/utils';
+import { isCancelledInvoice } from '../lib/invoiceList';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
@@ -89,7 +90,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
           supabase.from('invoices')
             // tenant_id is fetched because mine() filters on it. Without it every
             // row compares undefined and the delivery list comes back empty.
-            .select('id, tenant_id, invoice_number, client_name, client_id, grand_total, paid_amount, payment_status, items, delivery_status, delivery_required, vehicle_route_id, delivery_address, delivery_zone, delivery_date, delivery_notes, delivery_fee, created_at')
+            .select('id, tenant_id, invoice_number, client_name, client_id, grand_total, paid_amount, payment_status, status, items, delivery_status, delivery_required, vehicle_route_id, delivery_address, delivery_zone, delivery_date, delivery_notes, delivery_fee, created_at')
             .is('deleted_at', null)   // a deleted invoice is not a delivery
             .eq('tenant_id', tenantId)
             .eq('delivery_required', true)
@@ -105,7 +106,8 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       // Same predicate the query carried: a delivery still to be made.
       const invData = mine(invRes.data)
         .filter(i => i.delivery_required === true &&
-                     ['PENDING', 'IN_TRANSIT'].includes(i.delivery_status))
+                     ['PENDING', 'IN_TRANSIT'].includes(i.delivery_status) &&
+                     !isCancelledInvoice(i))   // its bill was voided: nothing to deliver
         .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
       const stData  = mine(stRes.data)
         .sort((a, b) => (Number(a.sequence) || 0) - (Number(b.sequence) || 0));

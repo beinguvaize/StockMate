@@ -469,9 +469,11 @@ void main() {
       test('$payment, then cancelled: marked, nothing due, no QR', () async {
         final gone = await paper('CANCELLED', payment, paid);
         expect(gone, contains('VOIDED'));
+        expect(gone, isNot(contains('sample@upi')));
         expect(gone, isNot(matches(RegExp('payment due|still due|owe now|scan to pay|[*] PAID', caseSensitive: false))));
         final live = await paper('ISSUED', payment, paid);
         expect(live, isNot(contains('VOIDED')));
+        expect(live, contains('sample@upi'));
         if (payment != 'PAID') expect(live, allOf(contains('PAYMENT DUE'), contains('Scan to pay'), contains('Payment due')));
       });
     }

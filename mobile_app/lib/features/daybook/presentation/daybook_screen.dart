@@ -1,6 +1,7 @@
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -170,7 +171,32 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   double? get _counted =>
       double.tryParse(_physicalCashController.text.trim());
 
-  Future<void> _closeDay(DayBookLedger ledger, String date) async {
+  /// The day read again for a close; null when it could not be, which it says.
+  Future<DayToClose?> _readAgain(String date) async {
+    if (_busy) return null;
+    setState(() => _busy = true);
+    try {
+      return await ref.read(daybookMutationsProvider.notifier).readForClose(date);
+    } catch (e) {
+      debugPrint('[daybook] could not read the day again: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          key: const Key('day-not-read-again'),
+          content: Text(e is DayAlreadyClosed || e is MoneyStillOwed
+              ? '$e'
+              : 'This day could not be read again, so it was not closed. '
+                  'Check your internet and close it again.'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
+        ));
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _closeDay(String date) async {
     // The day's totals are the server's: with bills still waiting on this
     // phone (send_bills_mode) the owner is asked (sync-12). Not now keeps the
     // day open; Send now closes only once every bill is confirmed sent.
@@ -179,12 +205,40 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       return;
     }
     if (!mounted) return;
-    // What was typed is what gets recorded, saved or not: the dialog shows
-    // the same verdict, so the owner sees it before locking.
-    final counted = _counted ?? ledger.savedPhysicalCash;
+    // The figures on the screen are from before the sending, and a bill can
+    // have come in from another device: the day is read again, and those
+    // figures are shown and saved.
+    var day = await _readAgain(date);
+    var changed = false;
+    while (day != null && mounted) {
+      // What was typed is what gets recorded, saved or not: the dialog shows
+      // the same verdict, so the owner sees it before locking.
+      final counted = _counted ?? day.ledger.savedPhysicalCash;
+      if (await _askToLock(date, day, counted, changed: changed) != true || !mounted) return;
+      // Read once more: something can have come in while the dialog was open.
+      // Other figures than the ones shown are shown first, never saved unseen.
+      final now = await _readAgain(date);
+      if (now == null || !mounted) return;
+      if (mapEquals(closingFigures(now.ledger), closingFigures(day.ledger)) &&
+          (_counted ?? now.ledger.savedPhysicalCash) == counted &&
+          now.refused == day.refused) {
+        await _write(() => ref.read(daybookMutationsProvider.notifier).closeDay(
+              date: date,
+              ledger: now.ledger,
+              physicalCash: counted,
+            ));
+        return;
+      }
+      day = now;
+      changed = true;
+    }
+  }
+
+  Future<bool?> _askToLock(String date, DayToClose day, double? counted, {required bool changed}) {
+    final ledger = day.ledger;
     final verdict =
         counted == null ? null : _countVerdict(counted, ledger.closingBal);
-    final confirmed = await showBlCustomDialog<bool>(
+    return showBlCustomDialog<bool>(
       context: context,
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -228,6 +282,16 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               ],
             ),
           ),
+          for (final line in [
+            if (changed) 'The figures changed while you were closing. Check them and lock again.',
+            ?day.refused,
+          ])
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(line,
+                  textAlign: TextAlign.center,
+                  style: Bl.inter(13, w: FontWeight.w500, c: _amberText, h: 1.45)),
+            ),
           const SizedBox(height: 14),
           Row(
             children: [
@@ -246,12 +310,6 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    await _write(() => ref.read(daybookMutationsProvider.notifier).closeDay(
-          date: date,
-          ledger: ledger,
-          physicalCash: counted,
-        ));
   }
 
   static Widget _kv(String label, String value,
@@ -1008,7 +1066,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                         style: Bl.inter(12.5, c: Bl.body, h: 1.45))
                     : BlSlide('Slide to lock day',
                         enabled: !_busy,
-                        onConfirmed: () => _closeDay(ledger, selectedDate)),
+                        onConfirmed: () => _closeDay(selectedDate)),
               ),
           ],
         ),

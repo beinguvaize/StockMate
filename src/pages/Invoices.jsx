@@ -204,7 +204,7 @@ const Invoices = () => {
                   </MenuItem>
                 )}
                 <MenuItem icon={Printer} onClick={() => { close(); openPrint(inv); }}>View and print</MenuItem>
-                <MenuItem icon={Share2} onClick={() => { close(); shareToWhatsApp(inv, client, businessProfile); }}>Share on WhatsApp</MenuItem>
+                {status !== 'CANCELLED' && <MenuItem icon={Share2} onClick={() => { close(); shareToWhatsApp(inv, client, businessProfile); }}>Share on WhatsApp</MenuItem>}
                 {unpaid && (
                   <MenuItem icon={BellRing} title="Send payment reminder (SMS/WhatsApp)" onClick={() => { close(); actions.remind(inv, client); }}>
                     Send payment reminder
