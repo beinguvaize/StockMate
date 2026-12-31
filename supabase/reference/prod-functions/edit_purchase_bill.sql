@@ -10,7 +10,7 @@ DECLARE
   v_known  text[];
   v_count  integer := 0;
 BEGIN
-  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
   END IF;
 
@@ -67,7 +67,11 @@ BEGIN
       p_igst_amount    := NULLIF(v_line->>'igst_amount','')::numeric,
       p_itc_eligible   := NULLIF(v_line->>'itc_eligible','')::boolean,
       p_supplier_gstin := NULLIF(v_line->>'supplier_gstin',''),
-      p_place_of_supply:= NULLIF(v_line->>'place_of_supply','')
+      p_place_of_supply:= NULLIF(v_line->>'place_of_supply',''),
+      -- 20270163: the bill's choice and the round-off on the line that
+      -- carries it. Not sent (older apps): kept as saved.
+      p_round_off      := NULLIF(v_line->>'round_off','')::numeric,
+      p_prices_include_gst := NULLIF(v_line->>'prices_include_gst','')::boolean
     );
     v_count := v_count + 1;
   END LOOP;
@@ -78,6 +82,12 @@ BEGIN
   UPDATE public.purchases
      SET bill_no = NULLIF(p_bill_no, ''), bill_id = p_bill_id, updated_at = now()
    WHERE tenant_id = p_tenant_id AND bill_id = p_bill_id AND deleted_at IS NULL;
+
+  -- A bill's round-offs add to at most 1.00 either way (20270163).
+  IF abs((SELECT COALESCE(sum(round_off), 0) FROM public.purchases
+           WHERE tenant_id = p_tenant_id AND bill_id = p_bill_id AND deleted_at IS NULL)) > 1.00 THEN
+    RAISE EXCEPTION 'PURCHASE_ROUND_OFF_TOO_BIG: this bill''s round-offs add to more than 1.00 either way';
+  END IF;
 
   RETURN jsonb_build_object('bill_id', p_bill_id, 'lines_updated', v_count);
 END $function$

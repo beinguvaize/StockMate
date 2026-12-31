@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import ErrorDiagnosticsPanel from '../../components/admin/ErrorDiagnosticsPanel';
 import BugReportsAdmin from '../../components/admin/BugReportsAdmin';
+import { withStatus } from '../../lib/serverReach';
 
 const SuperAdminPortal = () => {
   const { currentUser, logout } = useAuth();
@@ -90,13 +91,13 @@ const SuperAdminPortal = () => {
     if (!selectedTenant || isSaving) return;
     setIsSaving(true);
     try {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('tenants')
         .update({
           name: nameRef.current.value,
           slug: slugRef.current.value.toLowerCase().replace(/[^a-z0-9-]/g, '-')
         })
-        .eq('id', selectedTenant.id);
+        .eq('id', selectedTenant.id));
 
       if (error) throw error;
       
@@ -533,7 +534,7 @@ const SuperAdminPortal = () => {
                       key={plan}
                       onClick={async () => {
                         try {
-                          const { error } = await supabase.from('tenants').update({ plan }).eq('id', selectedTenant.id);
+                          const { error } = withStatus(await supabase.from('tenants').update({ plan }).eq('id', selectedTenant.id));
                           if (error) throw error;
                           setSelectedTenant({ ...selectedTenant, plan });
                           fetchGlobalData();
@@ -579,7 +580,7 @@ const SuperAdminPortal = () => {
                   <button 
                     onClick={async () => {
                       const newStatus = selectedTenant.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
-                      const { error } = await supabase.from('tenants').update({ status: newStatus }).eq('id', selectedTenant.id);
+                      const { error } = withStatus(await supabase.from('tenants').update({ status: newStatus }).eq('id', selectedTenant.id));
                       if (!error) {
                         setSelectedTenant({ ...selectedTenant, status: newStatus });
                         fetchGlobalData();

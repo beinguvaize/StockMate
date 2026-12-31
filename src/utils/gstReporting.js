@@ -505,7 +505,7 @@ const HEADS = ['igst', 'cgst', 'sgst', 'cess'];
 const byHead = (o) => Object.fromEntries(HEADS.map((h) => [h, m2(o?.[h])]));
 export const setoffFromServer = (s) => {
   if (!s || typeof s !== 'object' || !s.cash) {
-    return { loaded: false, liability: null, viaItc: null, itcUsed: null, cash: null, itcClosing: null, cashTotal: null, leftoverTotal: null };
+    return { loaded: false, liability: null, viaItc: null, itcUsed: null, cash: null, itcClosing: null, reversalOwed: null, cashTotal: null, leftoverTotal: null };
   }
   return {
     loaded: true,
@@ -514,6 +514,7 @@ export const setoffFromServer = (s) => {
     itcUsed: byHead(s.itc_used),
     cash: byHead(s.cash),
     itcClosing: byHead(s.leftover),
+    reversalOwed: byHead(s.reversal_owed),
     cashTotal: m2(s.cash_total),
     leftoverTotal: m2(s.leftover_total),
   };
@@ -526,11 +527,13 @@ export const setoffFromServer = (s) => {
  * The phone reads the same functions.
  */
 // ITC ledger, like the electronic credit ledger, per credit head:
-// Opening + Availed - Reversed - Utilised = Closing. Opening is 0 (no prior
+// Opening + Availed - Reversed + Owed - Utilised = Closing. Opening is 0 (no prior
 // period balance is carried yet). "Utilised" is the server's itc_used: the
 // credit that came OUT of this head (IGST credit paying CGST counts under
-// IGST), so with opening 0 the closing equals the server's leftover. Before
-// the server set-off has loaded (or when it failed) Utilised and Closing are
+// IGST). "Owed" is the server's reversal_owed: when more credit is reversed
+// than was claimed in a head, the excess is added to that head's tax and is
+// not carried as credit below 0. Closing is the server's leftover. Before the
+// server set-off has loaded (or when it failed) Owed, Utilised and Closing are
 // null, shown as a dash; nothing is worked out locally in their place.
 export const buildItcLedger = (gstr3b) => {
   const A = gstr3b?.section4?.[0] || {};
@@ -547,8 +550,9 @@ export const buildItcLedger = (gstr3b) => {
     const availed = round2(A[k] || 0);
     const reversed = round2(B[k] || 0);
     const utilised = setoff.loaded ? round2(setoff.itcUsed?.[uk] || 0) : null;
-    const closing = utilised === null ? null : round2(opening + availed - reversed - utilised);
-    return { head, key: uk, opening, availed, reversed, utilised, closing };
+    const owed = setoff.loaded ? round2(setoff.reversalOwed?.[uk] || 0) : null;
+    const closing = setoff.loaded ? round2(setoff.itcClosing?.[uk] || 0) : null;
+    return { head, key: uk, opening, availed, reversed, owed, utilised, closing };
   });
 };
 
@@ -669,21 +673,52 @@ export const parseGSTR2B = (raw) => {
 };
 
 // Normalise an invoice number for matching (case/space/leading-zero tolerant).
-const normInv = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').replace(/^0+/, '');
+// A number of zeros only keeps one: it is a number, not a missing one.
+const normInv = (s) => String(s ?? '').toUpperCase().replace(/\s+/g, '').replace(/^0+(?=.)/, '');
+const asWritten = (x) => String(x.inum ?? '').trim();
+
+/** Entries of one invoice as one: added up. undefined when there are none. */
+const addUp = (list) => (list.length < 2 ? list[0] : {
+  ...list[0],
+  taxable: list.reduce((a, x) => a + (x.taxable || 0), 0),
+  itc: list.reduce((a, x) => a + (x.itc || 0), 0),
+  notRecorded: list.some((x) => x.notRecorded),
+});
 
 // books / twoB are arrays of { gstin, inum, supplierName, taxable, igst, cgst, sgst, itc }.
 // A books invoice marked `notRecorded` (no tax saved on the bill) cannot be
 // compared: it gets its own status and is kept out of the ITC-at-risk figure.
 export const reconcile2BInvoices = (books = [], twoB = []) => {
-  const key = (g, i) => `${String(g).toUpperCase()}|${normInv(i)}`;
-  const bMap = {}, tMap = {};
-  books.forEach((b) => { bMap[key(b.gstin, b.inum)] = b; });
-  twoB.forEach((t) => { tMap[key(t.gstin, t.inum)] = t; });
+  // Which entries may be one invoice: same supplier, same number but for capitals,
+  // spaces and leading zeros. Without a number: on its own.
+  const groups = new Map();
+  const put = (side) => (x, n) => {
+    const key = `${String(x.gstin).toUpperCase()}|${normInv(x.inum) || `__NO_NUMBER_${side}_${n}`}`;
+    if (!groups.has(key)) groups.set(key, { books: [], twoB: [] });
+    groups.get(key)[side].push(x);
+  };
+  books.forEach(put('books')); twoB.forEach(put('twoB'));
 
-  const keys = new Set([...Object.keys(bMap), ...Object.keys(tMap)]);
+  // One of these invoices in the file: every line of the books is of that one, however
+  // it was typed. Several ("7" and "07"): those written exactly alike belong together
+  // first, and only what is left is taken together.
+  const pairs = [];
+  for (const g of groups.values()) {
+    const nos = new Set(g.twoB.map(asWritten));
+    if (nos.size > 1) {
+      for (const no of nos) {
+        const alike = g.books.filter((x) => asWritten(x) === no);
+        if (!alike.length) continue;
+        pairs.push([addUp(alike), addUp(g.twoB.filter((x) => asWritten(x) === no))]);
+        g.books = g.books.filter((x) => asWritten(x) !== no);
+        g.twoB = g.twoB.filter((x) => asWritten(x) !== no);
+      }
+    }
+    if (g.books.length || g.twoB.length) pairs.push([addUp(g.books), addUp(g.twoB)]);
+  }
+
   const rows = [];
-  for (const k of keys) {
-    const b = bMap[k], t = tMap[k];
+  for (const [b, t] of pairs) {
     const bItc = b?.itc || 0, tItc = t?.itc || 0;
     const bTax = b?.taxable || 0, tTax = t?.taxable || 0;
     let status;

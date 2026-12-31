@@ -105,7 +105,7 @@ describe('server running number (create_invoice_only)', () => {
     expect(invoiceOnlySaveResult('EST-1', null, null).error).toBeTruthy();
   });
   it('sends the screen\'s document with its item names; number, type and status are the server\'s', () => {
-    const gst = { items: [{ name: 'Rice', productId: 'p1', qty: 1, rate: 10 }], taxable: 10, totalTax: 0, cgst: 0, sgst: 0, igst: 0, roundOff: 0, totalDiscount: 1 };
+    const gst = { items: [{ name: 'Rice', productId: 'p1', qty: 1, rate: 10 }], taxable: 10, totalTax: 0, cgst: 0, sgst: 0, igst: 0, roundOff: 0, discount: 1 };
     const d = invoiceOnlyDoc({ party: { id: 'c1', name: 'Client A', state: 'Kerala' }, date: '2026-12-12', businessState: 'Kerala', interstate: false, gst, billDiscount: '2', finalTotal: 8, notes: '' });
     expect(d).toMatchObject({ client_id: 'c1', client_name: 'Client A', estimate_date: '2026-12-12', place_of_supply: 'Kerala', discount_total: 3, grand_total: 8, notes: null });
     expect(d.items[0].name).toBe('Rice');

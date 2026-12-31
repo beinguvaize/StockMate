@@ -5,6 +5,7 @@
  * Optimized for A4 precision and high-fidelity business branding.
  */
 
+import { formatDay } from '../../lib/formatDay';
 import React, { useState, useEffect } from 'react';
 import { resolveColumns, spanOf, columnCount, GST_INVOICE_COLUMNS } from '../../lib/invoiceColumns';
 import { useDialogClose } from '../../hooks/useDialogClose';
@@ -19,8 +20,10 @@ import { formatDate, formatTime } from '../../lib/utils';
 import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
-import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
+import { resolveInvoiceTemplate, resolveOlderPrint, isInvoiceModel } from '../../lib/printSettings';
 import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
+import { WINDOW_CSS } from './invoiceWindowCss';
+import { clientPhone } from '../../lib/clientPhone';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 import { invoiceDiscountTotals } from '../../lib/invoiceBillDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
@@ -42,6 +45,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
 
   // Inject print isolation CSS into <head> so it's guaranteed to apply
   useEffect(() => {
+    if (previewMode) return undefined;
     const style = document.createElement('style');
     style.id = 'gst-invoice-print-css';
     style.textContent = `
@@ -71,7 +75,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     `;
     document.head.appendChild(style);
     return () => { const el = document.getElementById('gst-invoice-print-css'); if (el) el.remove(); };
-  }, []);
+  }, [previewMode]);
 
   // Relaxed validation: Handle cases where businessProfile or client might be missing (e.g. Walk-in)
   if (!invoice) return null;
@@ -111,17 +115,19 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const invTheme = themeOverride || resolveInvoiceTemplate(printPrefs, safeBusiness);
   const isModel = isInvoiceModel(invTheme);
 
-  // Customizable document texts (Settings -> Printing designer).
+  // Texts, options and accent for the older designs (the models read their
+  // own): saved for the document type on Customise, then the old flat keys.
+  const older = resolveOlderPrint(printPrefs, safeBusiness);
   const docTexts = textsOverride
     ? { ...DEFAULT_DOC_TEXTS, ...textsOverride }
-    : { ...DEFAULT_DOC_TEXTS, ...(printPrefs.docTexts || {}) };
+    : { ...DEFAULT_DOC_TEXTS, ...older.texts };
 
-  const invOpts = { ...DEFAULT_INV_OPTS, ...(printPrefs.invOpts || {}), ...(optsOverride || {}) };
+  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}) };
 
   // What the column registry needs to decide which columns exist: the bill
   // (interstate or not) and the print options (HSN on or off).
   const colCtx = { invoice, opts: invOpts };
-  const invAccent = accentOverride || printPrefs.invAccent || '#0f172a';
+  const invAccent = accentOverride || older.accent || '#0f172a';
   const customFields = customFieldsOverride || printPrefs.customFields || [];
 
   // Calculate row counts for filling up to 8 rows
@@ -222,8 +228,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     client: safeClient,
     invoice: {
       invoice_no: invoice.invoice_no || invoice.invoiceNo || invoice.id || '—',
-      dateStr: new Date(invoice.date || Date.now()).toLocaleDateString('en-IN'),
-      due_date: invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('en-IN') : null,
+      // The bill's own date; `date` is when the row was made.
+      dateStr: formatDay(invoice.invoice_date || invoice.date || new Date(), 'en-IN', {}),
+      due_date: invoice.due_date ? formatDay(invoice.due_date, 'en-IN', {}) : null,
       vehicle_no: invoice.vehicle_no || null,
       eway_no: invoice.eway_no || invoice.eway_bill_no || null,
     },
@@ -393,7 +400,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 <div className="text-[11px] font-bold">{safeClient.name}</div>
                 {invOpts.clientAddr && safeClient.address && <div className="text-[10px] text-slate-700 leading-snug mt-0.5">{safeClient.address}</div>}
                 <div className="text-[10px] mt-1 space-y-0.5">
-                  {invOpts.phone && (safeClient.contact || safeClient.phone) && <div><span className="text-slate-500">Ph:</span> {safeClient.contact || safeClient.phone}</div>}
+                  {invOpts.phone && clientPhone(safeClient) && <div><span className="text-slate-500">Ph:</span> {clientPhone(safeClient)}</div>}
                   {safeClient.state && <div><span className="text-slate-500">State:</span> <b>{safeClient.state}</b></div>}
                   <div><span className="text-slate-500">GSTIN:</span> <b>{safeClient.gst_no || safeClient.gstin || 'URD'}</b></div>
                 </div>
@@ -712,88 +719,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
         </div>
       </div>
 
-      <style>{`
-        @media print {
-          @page { size: A4; margin: 12mm 10mm; }
-          html, body {
-            background: white !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          /* Empty filler rows are screen-only; dynamic page at print */
-          #invoice-template-portal .print-empty-row { display: none !important; }
-          /* Keep logical blocks from splitting across pages */
-          #invoice-print-area table { page-break-inside: auto; }
-          #invoice-print-area tr { page-break-inside: avoid; page-break-after: auto; }
-          #invoice-print-area thead { display: table-header-group; }
-          #invoice-print-area tfoot { display: table-footer-group; }
-          /* Kill app root + every other body child — only this portal prints */
-          body > *:not(#invoice-template-portal) { display: none !important; }
-          #invoice-template-portal {
-            position: static !important;
-            inset: auto !important;
-            background: #fff !important;
-            backdrop-filter: none !important;
-            -webkit-backdrop-filter: none !important;
-            overflow: visible !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            display: block !important;
-            height: auto !important;
-          }
-          #invoice-template-portal .print\\:hidden,
-          #invoice-template-portal .print-hidden {
-            display: none !important;
-          }
-          /* Flatten flex shell so the sheet renders in normal flow */
-          #invoice-template-portal,
-          #invoice-template-portal > div,
-          #invoice-template-portal > div > div {
-            flex: initial !important;
-            display: block !important;
-            overflow: visible !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            width: 100% !important;
-            height: auto !important;
-            max-height: none !important;
-          }
-          #invoice-print-area {
-            transform: none !important;
-            box-shadow: none !important;
-            margin: 0 !important;
-            width: 100% !important;
-            min-height: 0 !important;
-            height: auto !important;
-            padding: 0 !important;
-          }
-          div[style*="background: #7c3aed"],
-          div[style*="background: rgb(124, 58, 237)"] {
-             background-color: #7c3aed !important;
-             color-adjust: exact;
-          }
-        }
-        
-        .animate-fade-in {
-          animation: fadeIn 0.3s ease-out forwards;
-        }
-        
-        @keyframes fadeIn {
-          from { opacity: 0; transform: translateY(10px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* Hide scrollbars for the invoice viewer */
-        .no-scrollbar::-webkit-scrollbar {
-          display: none;
-        }
-        .no-scrollbar {
-          -ms-overflow-style: none;
-          scrollbar-width: none;
-        }
-      `}</style>
+      {!previewMode && <style>{WINDOW_CSS}</style>}
     </div>
   );
   return previewMode ? tree : createPortal(tree, document.body);

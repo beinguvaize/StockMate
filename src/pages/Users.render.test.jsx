@@ -42,7 +42,7 @@ describe('Users page', () => {
     expect(out).toContain('Remove Counter Person');
     expect(out).not.toContain('Remove Owner Person');
     expect(out).not.toContain('Platform');               // hidden from a shop login
-    expect(out).toContain('2 active logins of 5 on Pro');
+    expect(out).toContain('2 active logins of 3 on Pro');
   });
 
   it('shows the empty state when only you are here', () => {

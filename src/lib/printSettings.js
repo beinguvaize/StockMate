@@ -79,6 +79,9 @@ export const DOC_TYPE_TABS = [
 export const docTypeKeyFor = (business = {}) => DOC_TYPE_KEYS[documentRules(business || {}).regType] || 'TAX_INVOICE';
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+// Saved texts are printed as they are, so anything that is not text (a row
+// edited by hand) is ignored: it must never stop an invoice from printing.
+const textsOf = (v) => Object.fromEntries(Object.entries(obj(v)).filter(([, t]) => typeof t === 'string'));
 
 /**
  * The design, accent, options and texts for one document type.
@@ -91,7 +94,7 @@ export function resolvePrintFor(prefs = {}, docKey = 'TAX_INVOICE') {
     template: per.invoiceTemplate || p.invoiceTemplate || LEGACY_INVOICE_TEMPLATE,
     accent: per.invAccent || p.invAccent || null,
     opts: { ...MODEL_OPT_DEFAULTS, ...obj(p.invOpts), ...obj(per.invOpts) },
-    texts: { ...MODEL_TEXT_DEFAULTS, ...obj(p.docTexts), ...obj(per.docTexts) },
+    texts: { ...MODEL_TEXT_DEFAULTS, ...textsOf(p.docTexts), ...textsOf(per.docTexts) },
     savedForType: !!per.invoiceTemplate,
   };
 }
@@ -99,6 +102,25 @@ export function resolvePrintFor(prefs = {}, docKey = 'TAX_INVOICE') {
 /** The design a shop prints: what InvoiceTemplate asks for. */
 export const resolveInvoiceTemplate = (prefs = {}, business = {}) =>
   resolvePrintFor(prefs, docTypeKeyFor(business)).template;
+
+/**
+ * What the older designs (LEGACY_TEMPLATE_IDS) print with: the values saved
+ * for the shop's document type on Customise, then the old flat keys. Only
+ * what is stored; the designs add their own defaults. A shop that has not
+ * saved Customise gets its flat keys exactly as before. One that has gets
+ * what the page's preview showed, locked GST fields included.
+ */
+export function resolveOlderPrint(prefs = {}, business = {}) {
+  const p = obj(prefs);
+  const docKey = docTypeKeyFor(business);
+  const per = obj(obj(p.docTypes)[docKey]);
+  const saved = Object.keys(per).length > 0;
+  return {
+    accent: per.invAccent || p.invAccent || null,
+    opts: { ...obj(p.invOpts), ...obj(per.invOpts), ...(saved ? lockedOptsFor(docKey) : {}) },
+    texts: { ...textsOf(p.docTexts), ...textsOf(per.docTexts) },
+  };
+}
 
 /**
  * GST fields a document type may not hide (shown locked on the Customise

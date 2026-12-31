@@ -1,0 +1,93 @@
+/* white theme (default). site.js switches it off for dark */
+:root{--bg:#FFFFFF; --bg2:#F4F6F9; --surf:#FFFFFF; --surf2:#FFFFFF; --navy:#17263A;
+  --line:rgba(15,27,45,.08); --line2:rgba(15,27,45,.14);
+  --text:#0F1B2D; --ink2:#2B3648; --soft:#4A5568; --mute:#5F6B7D;
+  --amber:#E8890C; --amber2:#B45309; --amber-tint:#FFF5E8; --amber-glow:rgba(232,137,12,.30);
+  --green:#16A34A; --red:#DC2626;
+  --sh1:0 1px 2px rgba(15,27,45,.05),0 4px 12px -4px rgba(15,27,45,.08);
+  --sh2:0 1px 2px rgba(15,27,45,.05),0 12px 32px -12px rgba(15,27,45,.16),0 30px 60px -30px rgba(15,27,45,.14);
+  --sh3:0 2px 4px rgba(15,27,45,.06),0 24px 48px -16px rgba(15,27,45,.24);}
+.dk,.c-off,.show,.photo,.cta,footer,.price .hot{--text:#F2F5F9; --ink2:#D5DCE6; --soft:#B4BFCD; --mute:#94A0B2;
+  --line:rgba(255,255,255,.10); --line2:rgba(255,255,255,.16); --amber2:#F5A33A; --green:#22C55E;
+  color:var(--text);}
+.mock-flag{background:#FFF4E0;color:#7A4A00}
+.kick i{box-shadow:0 0 0 4px rgba(232,137,12,.16)}
+.btn-amber{box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 20px -8px rgba(232,137,12,.55),0 1px 2px rgba(15,27,45,.12)}
+.btn-amber:hover{box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 14px 28px -10px rgba(232,137,12,.6),0 1px 2px rgba(15,27,45,.12)}
+.btn-ghost{background:#fff;border-color:var(--line2);color:var(--text);box-shadow:var(--sh1)}
+.btn-ghost:hover{background:var(--bg2)}
+.dk .btn-ghost,.price .hot .btn-ghost{background:rgba(255,255,255,.06);color:#fff;box-shadow:none}
+.nav{background:rgba(255,255,255,.78);border-bottom-color:var(--line)}
+.nav .links a:hover{color:var(--text)}
+.burger{color:var(--text);background:#fff}
+.hero:before{background:radial-gradient(closest-side,rgba(232,137,12,.13),transparent 70%)}
+.hero:after{background:radial-gradient(closest-side,rgba(37,64,104,.10),transparent 70%)}
+.hero .grid-bg{opacity:.7}
+.stage:before{content:"";position:absolute;inset:-10px -24px 30px -24px;border-radius:36px;
+  background:linear-gradient(rgba(15,27,45,.05) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,rgba(15,27,45,.05) 1px,transparent 1px) 0 0/40px 40px,
+  radial-gradient(420px circle at 70% 20%,rgba(232,137,12,.16),transparent 70%),linear-gradient(160deg,#EEF2F8,#F8F4EE);
+  border:1px solid var(--line);box-shadow:inset 0 1px 0 #fff}
+.phone{background:linear-gradient(160deg,#3A4558,#0B0F16 40%);box-shadow:0 40px 80px -30px rgba(15,27,45,.5),0 12px 24px -12px rgba(15,27,45,.3),0 0 0 1px rgba(15,27,45,.12)}
+.stage .phone.back{opacity:.7;filter:saturate(.85)}
+.fl{background:rgba(255,255,255,.84);border-color:rgba(15,27,45,.10);box-shadow:var(--sh3);color:var(--soft)}
+.fl b,.fl .num,.fl-sync span{color:var(--text)!important}
+.fl-sale .dot{background:#E6F6EC}
+.fl-stock .bar{background:#E7EBF1}
+.plat span{background:#fff;color:var(--ink2)}
+.cap{bottom:6px}
+.proof{background:var(--bg2);border-color:var(--line)}
+.h2 .dim{color:#7B8698}
+#product{background:var(--bg2)}
+.card{background:#fff;border-color:rgba(15,27,45,.07);box-shadow:var(--sh2)}
+.card:hover{border-color:rgba(15,27,45,.12);box-shadow:0 2px 4px rgba(15,27,45,.06),0 24px 48px -16px rgba(15,27,45,.22)}
+.card:before{background:radial-gradient(520px circle at var(--mx,50%) var(--my,0%),rgba(232,137,12,.07),rgba(23,38,58,.03) 35%,transparent 60%)}
+.card .tag{color:var(--amber2);background:var(--amber-tint);border-color:rgba(180,83,9,.22)}
+.c-bill ul{color:var(--ink2)}
+.c-bill .shot{box-shadow:0 30px 60px -24px rgba(15,27,45,.45),0 0 0 1px rgba(15,27,45,.1)}
+.c-off{background:radial-gradient(400px circle at 50% 0%,rgba(232,137,12,.22),transparent 60%),linear-gradient(180deg,#1B2C44,#0E1826);border-color:transparent}
+.c-off .tag{color:#F5A33A;background:rgba(232,137,12,.12);border-color:rgba(232,137,12,.35)}
+.c-off .days div{background:rgba(255,255,255,.04)}
+.c-rem .msg{background:var(--bg2);border-color:var(--line);color:var(--ink2)}
+.c-gst .rows div{background:var(--bg2);border-color:var(--line)}
+.c-stock .chips span{background:var(--bg2);border-color:var(--line);color:var(--ink2)}
+.c-stock .peek{border-color:var(--line2)}
+.receipt{background:#FFFDF8;box-shadow:0 16px 32px -14px rgba(15,27,45,.35),0 0 0 1px rgba(15,27,45,.06)}
+.marquee{background:#fff}
+.mq-set span{background:#fff;color:var(--ink2);border-color:var(--line2);box-shadow:0 1px 2px rgba(15,27,45,.04)}
+.mq-set span:nth-child(3n+1){color:var(--amber2);background:var(--amber-tint);border-color:rgba(180,83,9,.22)}
+.st-rail i{box-shadow:none}
+.st-dots i{background:#DCE2EA}
+.st-phone{box-shadow:0 50px 90px -30px rgba(15,27,45,.45),0 0 0 1px rgba(15,27,45,.12)}
+.st-m{box-shadow:0 0 0 6px #0B0F16,0 24px 48px -20px rgba(15,27,45,.45)!important}
+.show{border-color:transparent;box-shadow:var(--sh3)}
+.photo{border-color:transparent;box-shadow:var(--sh3)}
+.fgrid{background:#fff;border-radius:24px;overflow:hidden;border:1px solid var(--line2);box-shadow:var(--sh1)}
+.fgrid>div:nth-child(3n){border-right:0}
+.fgrid>div:nth-last-child(-n+3){border-bottom:0}
+.fgrid>div:hover{background:#FAFBFC}
+.fgrid svg{padding:6px;width:38px;height:38px;border-radius:11px;background:var(--amber-tint)}
+.price{background:#fff;border-color:var(--line2);box-shadow:var(--sh2)}
+.price ul{color:var(--ink2)}
+.price .hot{background:radial-gradient(500px circle at 50% 0%,rgba(232,137,12,.22),transparent 60%),linear-gradient(180deg,#1B2C44,#0E1826)}
+.price .hot ul{color:#D5DCE6}
+.pfoot a{color:var(--amber2)!important;font-weight:600}
+.tcard{background:#fff;border-color:var(--line);box-shadow:var(--sh2)}
+.tiles div{background:var(--bg2);border-color:var(--line)}
+.tiles svg{color:var(--amber2)}
+.cta{border-color:transparent;box-shadow:var(--sh3)}
+footer{background:#0E1826;border-top:0;margin-top:120px}
+.fg a:hover,.fg h5{color:#fff}
+.c-rem .wa{background:#15803D}
+.stage{margin-bottom:34px}
+.cap{bottom:-34px}
+.hb-tag{background:#EEF1F5!important}
+.hb-tag.amb{background:var(--amber-tint)!important;color:var(--amber2)!important}
+.hb-tag.grn{background:#E6F6EC!important;color:#15803D!important}
+@media (max-width:760px){.fgrid>div:nth-child(3n){border-right:1px solid var(--line)}
+.fgrid>div:nth-child(2n){border-right:0}
+.fgrid>div:nth-last-child(-n+3){border-bottom:1px solid var(--line)}
+.fgrid>div:nth-last-child(-n+2){border-bottom:0}
+.stage:before{inset:-6px -4px 20px -4px;border-radius:28px}
+.fgrid>div{border-right:0!important;border-bottom:1px solid var(--line)!important}
+.fgrid>div:last-child{border-bottom:0!important}}
+

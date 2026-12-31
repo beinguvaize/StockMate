@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -82,6 +83,14 @@ class AuthService {
 String loginErrorMessage(AuthException e) {
   if (e is AuthRetryableFetchException) {
     return 'Could not sign in. Check your internet and try again.';
+  }
+  // A login the shop switched off (login-access bans it).
+  if (isBannedError(e)) return loginOffWords;
+  // Signed up on the web and never typed the emailed code. The phone has no code
+  // screen. The words are matched only when there is no code, as on the web.
+  if (e.code == 'email_not_confirmed' ||
+      (e.code == null && e.message.toLowerCase().contains('email not confirmed'))) {
+    return 'Confirm your email first. Sign in at app.bookledger.in to get your code.';
   }
   if (e.message.toLowerCase().contains('invalid login credentials')) {
     return 'Wrong email or password. Please try again.';

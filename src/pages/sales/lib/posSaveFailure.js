@@ -23,6 +23,8 @@ export const REFUSALS = [
   // edit_sale (20270227): the bill has money collected later; an edit may not
   // take paid below it or turn the bill to credit.
   ['PAID_BELOW_COLLECTED', 'Money already collected'],
+  ['PLAN_BILL_LIMIT', 'Monthly bill limit reached'],
+  ['PLAN_USER_LIMIT', 'Login limit reached'],
 ];
 
 /** The readable part of a server refusal: the sentence after its marker. */

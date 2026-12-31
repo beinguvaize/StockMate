@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   ALL_STORES, buildDayLedger, dayCashFlow, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
-  dayLabel, closedAtLabel, historySummary, historyRows, timeLabel,
+  dayLabel, closedAtLabel, historySummary, historyRows, closedDayVerdict, timeLabel,
 } from './dayBookView';
 
 /**
@@ -336,5 +336,44 @@ describe('F7: walk-in credit counter money has no cash-book row', () => {
     expect([e.amount, e.cash, e.movesCash]).toEqual([100, 0, false]);
     expect(e.note).toContain('not in the cash book');
     expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
+  });
+});
+
+describe('closed day verdict: saved Counted against the book now', () => {
+  it('closed day unchanged: balanced, no extra line', () => {
+    expect(closedDayVerdict({ savedCounted: 500, savedVariance: 0, savedClosing: 500, bookNow: 500 })).toEqual({ variance: 0, closingWas: null });
+  });
+  it('book moved: the verdict follows the book, the old closing is named, saved variance ignored', () => {
+    expect(closedDayVerdict({ savedCounted: 450, savedVariance: -50, savedClosing: 500, bookNow: 450 })).toEqual({ variance: 0, closingWas: 500 });
+  });
+  it('uncounted day stays as it is', () => {
+    expect(closedDayVerdict({ savedCounted: null, savedVariance: null, savedClosing: 500, bookNow: 450 })).toEqual({ variance: null, closingWas: null });
+  });
+  it('History uses the same helper for the selected closed day only', () => {
+    const rec = (date, extra) => ({ id: date, date, is_closed: true, closing_balance: 500, physical_cash: 450, variance: -50, ...extra });
+    const rows = historyRows([rec('2026-12-10'), rec('2026-12-11')], { today: '2026-12-17', selectedDate: '2026-12-10', bookNow: { date: '2026-12-10', closing: 450 } });
+    const by = Object.fromEntries(rows.map(r => [r.date, [r.closing, r.variance]]));
+    expect(by['2026-12-10']).toEqual([450, 0]);
+    expect(by['2026-12-11']).toEqual([500, -50]);
+  });
+});
+
+describe('History: location rule and summary use the same verdict', () => {
+  const A = '00000000-0000-0000-0000-000000000000';
+  const rec = (id, loc, extra = {}) => ({ id, date: '2026-12-10', location_id: loc, is_closed: true, closing_balance: 500, physical_cash: 450, variance: -50, ...extra });
+  const recs = [rec('a', 'S1'), rec('b', 'S2'), rec('c', A)];
+  const bookNow = { date: '2026-12-10', location: 'S1', closing: 450 };
+  it('only this store row is recomputed', () => {
+    const rows = historyRows(recs, { today: '2026-12-17', selectedDate: '2026-12-10', bookNow });
+    expect(Object.fromEntries(rows.map(r => [r.key, [r.closing, r.variance]]))).toEqual({ a: [450, 0], b: [500, -50], c: [500, -50] });
+  });
+  it('a row with no location counts as All Stores', () => {
+    const rows = historyRows([rec('x', null)], { today: '2026-12-17', selectedDate: '2026-12-10', bookNow: { ...bookNow, location: A } });
+    expect([rows[0].closing, rows[0].variance]).toEqual([450, 0]);
+  });
+  it('summary tiles agree with the row: the selected day is no longer short', () => {
+    const s = historySummary(recs, { bookNow });
+    expect([s.discrepDays, s.shortDays]).toEqual([2, 2]);
+    expect(historySummary(recs).shortDays).toBe(3);
   });
 });

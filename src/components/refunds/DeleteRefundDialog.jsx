@@ -73,7 +73,7 @@ export function DeleteRefundView({ refund, clientName, cur, busy, failure, onCon
           return (
             <li key={l.key} className="flex gap-2.5 border-t border-sep py-2.5 text-[13.5px] leading-snug text-ink-2 first:border-t-0">
               <Icon size={17} className={l.key === 'credit' ? 'mt-px shrink-0 text-good-text' : l.key === 'rule' ? 'mt-px shrink-0 text-mute' : 'mt-px shrink-0 text-ink-2'} />
-              <span>{l.text}</span>
+              <span className="min-w-0">{l.text}</span>
             </li>
           );
         })}

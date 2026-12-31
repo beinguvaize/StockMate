@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import useReportData from './useReportData';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
+import { useReadTogether } from './reportRefresh';
 import PremiumReportView from './PremiumReportView';
 import { ReportTitle, ErrorBlock } from './frame';
 import { AlertTriangle, UserCircle, Phone, Calendar, FileWarning } from 'lucide-react';
@@ -8,6 +11,8 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { AGE_BUCKETS, buildAging } from '../../lib/receivableAging';
+import { shadowAgeing } from '../../lib/rustcore/ageingShadow';
+import { withStatus } from '../../lib/serverReach';
 
 /**
  * Customer Aging: what customers owe, by how long it has been unpaid.
@@ -22,22 +27,51 @@ const ARAgingReport = () => {
   const [unpaid, setUnpaid] = useState([]);
   const [unpaidLoading, setUnpaidLoading] = useState(true);
   const [failure, setFailure] = useState('');
+  const [short, setShort] = useState(null);
+
+  // One row a bill, and the server answers 1,000 rows a request: page it.
+  const readUnpaid = useCallback(async () => {
+    const ask = () => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
+    const { data, error, complete } = await fetchAllPages(() => {
+      const q = ask().order('sale_date').order('sale_id');
+      return { range: async (from, to) => withStatus(await q.range(from, to)) };
+    }, { label: 'unpaid bills', ceiling: REPORT_CEILING, part: true });
+    const problem = !complete && data.length
+      ? shortMessage('sales', data.length, await countRows((o) => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }, o)))
+      : null;
+    return { data, error, complete, problem };
+  }, [currentTenantId]);
+
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const { data, error, complete, problem } = await readUnpaid();
+    if (error) throw error;
+    if (!complete) throw new Error(problem || 'Not every unpaid bill could be read.');
+    return () => { turn.current += 1; setShort(null); setFailure(''); setUnpaid(data); setUnpaidLoading(false); };
+  }, !!failure || !!short);
 
   const load = useCallback(async () => {
     if (!currentTenantId) return;
+    const mine = ++turn.current;
     setUnpaidLoading(true);
     setFailure('');
-    const { data, error } = await supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
+    alone();
+    const { data, error, complete, problem } = await readUnpaid();
+    if (mine !== turn.current) return;
+    setShort(problem);
     if (error) {
       console.error('[aging] get_unpaid_sales failed', error);
       setFailure(error.message || 'Could not load what customers owe');
       setUnpaid([]);
     } else {
-      setUnpaid(data || []);
+      setUnpaid(complete ? data : []);
     }
     setUnpaidLoading(false);
-  }, [currentTenantId]);
+  }, [currentTenantId, readUnpaid, alone]);
   useEffect(() => { load(); }, [load]);
+  useShortRead(short, load);
 
   const { data: clients, loading: cliLoading, error: clientsError, refetch: refetchClients } = useReportData({
     table: 'clients',
@@ -47,6 +81,12 @@ const ARAgingReport = () => {
 
   const loading = unpaidLoading || cliLoading;
   const aging = useMemo(() => buildAging(unpaid, clients, todayISOInAppTZ()), [unpaid, clients]);
+  // The Rust core's second opinion (lib/rustcore/ageingShadow): shows and changes nothing.
+  const agingRead = !loading && !failure && !clientsError;
+  useEffect(() => {
+    if (agingRead) shadowAgeing(currentTenantId, unpaid, clients, todayISOInAppTZ(), aging);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agingRead, aging]);
 
   // Neutral on purpose: bills have no due dates, so nothing here is known to be
   // late, and red or green would claim otherwise. Size and weight carry it.

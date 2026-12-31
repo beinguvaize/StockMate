@@ -78,8 +78,13 @@ impl Dec {
     }
 
     /// This amount in units of 10^-e rupee (e >= dp).
-    fn at(&self, e: u32) -> BigInt {
+    pub(crate) fn at(&self, e: u32) -> BigInt {
         &self.mant * pow10(e - self.dp)
+    }
+
+    /// Whether this price of `per` pieces is under 10^digits for one.
+    pub fn under(&self, digits: u32, per: u32) -> bool {
+        self.mant < pow10(digits + self.dp) * per
     }
 
     /// Rounded half away from zero to 4 decimals, in 10^-4 rupee (for `rate_e4` only).
@@ -141,7 +146,7 @@ pub struct WideTotals {
     pub by_rate: Vec<RateTotals>,
 }
 
-fn pow10(n: u32) -> BigInt {
+pub(crate) fn pow10(n: u32) -> BigInt {
     num_traits::pow(BigInt::from(10), n as usize)
 }
 
@@ -150,7 +155,7 @@ fn to_i64(n: &BigInt) -> i64 {
 }
 
 /// `n / d` half away from zero (`d` > 0): the one rounding rule, as `money::round_div`.
-fn round_big(n: &BigInt, d: &BigInt) -> i64 {
+pub(crate) fn round_big(n: &BigInt, d: &BigInt) -> i64 {
     let (q, r) = n.div_rem(d); // truncating, like i128 `/` and `%`
     let q = if r.abs() * 2 >= *d {
         if n.is_negative() {

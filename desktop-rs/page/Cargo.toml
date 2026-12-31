@@ -1,0 +1,32 @@
+[package]
+name = "bookledger-page"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "bookledger page documents: the A4 invoice as a PDF, in the four designs of the web. No bill maths, no database, no network, no screens"
+
+[lib]
+name = "bookledger_page"
+path = "src/lib.rs"
+
+[dependencies]
+# Money as text.
+bookledger-core = { path = "../core" }
+# Lays the page out and writes the PDF, all in this process. Proven in stage 0 (PR 429).
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+# Draws a page as a picture, for a printer.
+typst-render = "0.15.1"
+# The UPI code.
+qrcode = { version = "0.15", default-features = false }
+# What the template reads.
+serde_json = "1"
+# Where a word with no spaces may be broken (Typst has it already).
+unicode-segmentation = "1"
+
+[dev-dependencies]
+# Printing through a Windows driver, and reading back what "Microsoft Print to PDF" made of it
+# (typst-render has the reader already).
+bookledger-print = { path = "../print" }
+hayro = { version = "0.7.1", default-features = false }

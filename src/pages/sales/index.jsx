@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PageSkeleton } from '../../components/ui/States';
 import { useAuth } from '../../context/AuthContext';
@@ -8,7 +8,9 @@ import { useInventory } from '../../hooks/useInventory';
 import { usePeople } from '../../hooks/usePeople';
 import { useNotifications } from '../../context/NotificationContext';
 import { ChevronLeft } from 'lucide-react';
-import { generateRef, formatCurrency, todayISOInAppTZ } from '../../lib/utils';
+import { generateRef, formatCurrency } from '../../lib/utils';
+import { daySales } from '../../lib/daySales';
+import { useBusinessToday } from '../../hooks/useDashboardReads';
 import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
@@ -27,12 +29,13 @@ import { useKOT } from '../../hooks/useKOT';
 import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { shadowCounterInvoice } from '../../lib/rustcore/savedShadow';
 import { serverWroteInvoice } from '../../lib/serverInvoice';
 import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
-import { classifyWrite } from '../../lib/serverReach';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
@@ -46,6 +49,9 @@ import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
 import ReverseCollectionProvider from '../../components/sales/ReverseCollectionProvider';
+import { convertWithCustomer } from './lib/convertCustomer';
+import { useHandedClient } from './lib/useHandedClient';
+import HandedClientWait from './components/HandedClientWait';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -61,6 +67,7 @@ const SalesPage = () => {
   // modal opens and collects customer / GSTIN info before firing the RPC.
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
+  const convertKept = useRef(null); // lib/convertCustomer
   const { addNotification } = useNotifications();
   const { hasPermission, currentUser, isOwner } = useAuth();
   const location = useLocation();
@@ -194,7 +201,7 @@ const SalesPage = () => {
     }
 
     if (needsInvoice) {
-      const client = clients.find(c => c.id === saleData.clientId);
+      const client = handed.clients.find(c => c.id === saleData.clientId);
       // The same taxable value and GST the sale was saved with (a bill is a
       // sales row AND an invoices row; GSTR-3B reads this invoice first).
       const gst = counterInvoiceGst(saleData, {
@@ -202,6 +209,7 @@ const SalesPage = () => {
         clientState: client?.state || '',
         taxMode: businessProfile?.tax_mode || 'EXCLUSIVE',
       });
+      shadowCounterInvoice(currentTenantId, saleData, businessProfile?.tax_mode, gst);
 
       await createInvoice({
         sale_id:         result.id,
@@ -267,7 +275,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment, refetch: refetchPeople } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment, refetch: refetchPeople } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -424,14 +432,8 @@ const SalesPage = () => {
   const isLoading = salesLoading || productsLoading;
 
   // Today's stats
-  const todayStats = React.useMemo(() => {
-    const today = todayISOInAppTZ();
-    const todaySales = (sales || []).filter(s => (s.created_at || '').startsWith(today));
-    const revenue = todaySales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
-    const count = todaySales.length;
-    const avg = count > 0 ? revenue / count : 0;
-    return { revenue, count, avg };
-  }, [sales]);
+  const today = useBusinessToday();
+  const todayStats = React.useMemo(() => daySales(sales, today), [sales, today]);
 
   // Timeout guard: if loading for >10s, break out and render with whatever data is available
   const [loadTimeout, setLoadTimeout] = React.useState(false);
@@ -440,6 +442,11 @@ const SalesPage = () => {
     const t = setTimeout(() => setLoadTimeout(true), 10000);
     return () => clearTimeout(t);
   }, [isLoading]);
+
+  // The client an estimate or order handed over: the bill opens once they are known.
+  const handed = useHandedClient(handoff?.clientId || null, {
+    clients, tenantId: currentTenantId, opening: !isLoading || loadTimeout,
+  });
 
   if (isLoading && !loadTimeout) return <PageSkeleton cards={3} rows={8} />;
 
@@ -543,11 +550,14 @@ const SalesPage = () => {
                 )}
               </div>
             )}
+            {handed.waiting && !editingSale && !activeTable ? (
+              <HandedClientWait kind={handoff?.source?.kind} why={handed.why} onRetry={handed.retry} onWalkIn={handed.openWalkIn} />
+            ) : (
             <InvoiceBuilder
               key={editingSale?.id || activeTable?.tab?.id || (estimateCart ? 'estimate' : 'walkin')}
               products={products}
               inventoryBalances={inventoryBalances}
-              clients={clients}
+              clients={handed.clients}
               onPlaceSale={editingSale ? handleEditSale : (isResto && activeTable ? placeTableSale : (convertSource ? convertAddSale : addSale))}
               currentTenantId={currentTenantId}
               taxMode={businessProfile?.tax_mode || 'EXCLUSIVE'}
@@ -555,7 +565,7 @@ const SalesPage = () => {
               topSellingIds={topSellingIds}
               stores={posStores}
               initialCart={editCart || activeTable?.tab?.cart || estimateCart || null}
-              initialClientId={!editingSale && !activeTable && handoff?.clientId && (clients || []).some(c => c.id === handoff.clientId) ? handoff.clientId : null}
+              initialClientId={!editingSale && !activeTable ? handed.clientId : null}
               onCartChange={isResto && activeTable ? persistTabCart : null}
               tableLabel={activeTable?.table?.label || null}
               onSendKOT={isResto && activeTable ? sendTableKOT : null}
@@ -565,6 +575,12 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              unsurePayment={unsurePayment}
+              onCheckPayment={async (clientId) => {
+                const result = await checkClientPayment(clientId);
+                refetchSales();   // the register's own client list, behind the answer
+                return result;
+              }}
               onCheckoutChange={setCheckoutOpen}
               onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
               onMakeInvoice={(id) => {
@@ -575,6 +591,7 @@ const SalesPage = () => {
                 else { setOpenSaleId(id); setActiveTab('history'); }
               }}
             />
+            )}
           </>
         ) : activeTab === 'history' ? (
           <InvoiceList
@@ -619,53 +636,54 @@ const SalesPage = () => {
             onSubmit={async (form) => {
               setConvertSubmitting(true);
               try {
-                // Brand-new customer → create the clients row first so the
-                // RPC has a stable client_id to attach the invoice to and
-                // future sales to the same customer can link directly.
-                let clientId = form.client_id;
-                if (!clientId && form.name && form.gstin) {
-                  try {
-                    const newId = generateRef('CLI');
-                    const { data: ins, error: insErr } = await supabase
-                      .from('clients')
-                      .insert({
-                        id:                  newId,
-                        tenant_id:           currentTenantId,
-                        name:                form.name,
-                        phone:               form.phone || null,
-                        address:             form.address || null,
-                        gst_no:              form.gstin,
-                        gstin:               form.gstin,
-                        state:               form.place_of_supply || null,
-                        outstanding_balance: 0,
-                      })
-                      .select('id')
-                      .maybeSingle();
-                    if (insErr) {
-                      // eslint-disable-next-line no-console
-                      console.warn('[convert] client auto-create failed (non-fatal)', insErr);
-                    } else if (ins?.id) {
-                      clientId = ins.id;
-                    }
-                  } catch (cerr) {
+                const result = await convertWithCustomer({
+                  saleId: convertSale.id,
+                  form,
+                  kept: convertKept,
+                  newId: () => generateRef('CLI'),
+                  look: async (id) => {
+                    try {
+                      const { data, error } = await supabase.from('clients').select('deleted_at').eq('id', id).maybeSingle();
+                      if (error) return 'unknown';
+                      if (!data) return 'absent';
+                      return data.deleted_at ? 'deleted' : 'listed';
+                    } catch { return 'unknown'; }
+                  },
+                  addCustomer: async (id) => {
+                    let error;
+                    try {
+                      ({ error } = withStatus(await supabase
+                        .from('clients')
+                        .insert({
+                          id,
+                          tenant_id:           currentTenantId,
+                          name:                form.name,
+                          phone:               form.phone || null,
+                          address:             form.address || null,
+                          gst_no:              form.gstin,
+                          gstin:               form.gstin,
+                          state:               form.place_of_supply || null,
+                          outstanding_balance: 0,
+                        })));
+                    } catch (e) { error = e; }
                     // eslint-disable-next-line no-console
-                    console.warn('[convert] client insert threw (non-fatal)', cerr);
-                  }
-                }
-
-                const result = await convertSaleToInvoice(convertSale.id, {
-                  client_id:        clientId,
-                  client_name:      form.name,
-                  gstin:            form.gstin,
-                  address:          form.address,
-                  phone:            form.phone,
-                  place_of_supply:  form.place_of_supply,
-                  due_days:         form.due_days,
-                  notes:            form.notes,
+                    if (error) console.warn('[convert] client auto-create failed (non-fatal)', error);
+                    return error || null;
+                  },
+                  onLeftBehind: (sure) => addNotification?.(sure
+                    ? `${form.name} was added to your customers, but is not on a GST invoice. Delete them in Clients if you do not need them.`
+                    : `It could not be confirmed whether ${form.name} was added to your customers. Look in Clients.`, 'warning'),
+                  convert: (clientId) => convertSaleToInvoice(convertSale.id, {
+                    client_id:        clientId,
+                    client_name:      form.name,
+                    gstin:            form.gstin,
+                    address:          form.address,
+                    phone:            form.phone,
+                    place_of_supply:  form.place_of_supply,
+                    due_days:         form.due_days,
+                    notes:            form.notes,
+                  }),
                 });
-                if (result.error) {
-                  throw result.error;
-                }
                 addNotification?.(
                   result.already_existed
                     ? `Already converted: ${result.invoice_number}`

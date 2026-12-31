@@ -147,6 +147,7 @@ export default function DataToolsPage() {
             clients={shops}
             suppliers={suppliers}
             shopName={currentTenant?.name}
+            tenantId={currentTenantId}
           />
         </div>
       )}

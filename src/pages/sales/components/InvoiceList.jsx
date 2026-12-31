@@ -22,7 +22,13 @@ import { surplusLabel } from '../lib/checkoutMoney';
 import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
+import { countsAsSale } from '../../../lib/daySales';
+import { ymdOf } from '../../../lib/dashboardFigures';
+import { voidedMeanwhile } from '../../../lib/documentLedger';
+import { billShortfall } from '../../../lib/paymentShortfall';
+import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
+import { asText, csvCell } from '../../../lib/csvText';
 
 // Payment method -> how it reads under the client name.
 const PAY_LABEL = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI', BANK: 'Bank', CREDIT: 'Credit' };
@@ -33,9 +39,26 @@ const PAY_LABEL = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI', BANK: 'Bank', CREDIT
 const isPaidStatus = (s) => s === 'PAID' || s === 'COMPLETED';
 // Voided / failed / cancelled sales collect no money and represent no
 // revenue. They must NOT fall into the "pending" bucket (which would
-// inflate the Due total and Pending count) — they get their own red
-// "Failed" badge, matching how the mobile app labels them.
+// inflate the Due total and Pending count) — they get their own red badge,
+// with the reason on it (voidLabel).
 const isVoidStatus = (s) => s === 'VOIDED' || s === 'FAILED' || s === 'CANCELLED';
+// Which bills count is lib/daySales countsAsSale, the rule of the "Today" line
+// above the list and of the Dashboard. One that does not count reads as voided
+// here, whichever of its fields says so.
+const statusOf = (sale) => {
+  const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  return isVoidStatus(status) || countsAsSale(sale) ? status : 'VOIDED';
+};
+
+/** Voided itself. statusOf also reads a refunded bill as voided. */
+const isVoidedBill = (sale) => !!sale.voided_at
+  || [sale.paymentStatus, sale.status].some((s) => String(s ?? '').toUpperCase() === 'VOIDED');
+
+/** What the badge of a bill that does not count says, in the Dashboard's words. */
+const voidLabel = (sale) => {
+  const why = notCountedReason(sale) || 'voided'; // null: a deleted bill
+  return why[0].toUpperCase() + why.slice(1);
+};
 
 const shortRef = (id) => {
   if (!id) return '';
@@ -58,14 +81,9 @@ const formatTime = (isoOrDate) => {
 const downloadCSV = (rows, filename) => {
   if (!rows.length) return;
   const headers = Object.keys(rows[0]);
-  const esc = (v) => {
-    if (v == null) return '';
-    const s = String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
   const csv = [
     headers.join(','),
-    ...rows.map(r => headers.map(h => esc(r[h])).join(','))
+    ...rows.map(r => headers.map(h => csvCell(r[h])).join(','))
   ].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -89,7 +107,7 @@ const DELIVERY_BADGE = {
 // Date from the sale's own date (a back-dated or edited sale keeps it), time
 // from when it was rung up: "22 Nov, 4:10 pm".
 const whenOf = (sale) => {
-  const day = formatShortDateTime(String(sale.date || '').slice(0, 10));
+  const day = formatShortDateTime(ymdOf(sale.date));
   if (!day) return formatShortDateTime(sale.created_at) || '—';
   const t = timeOf(sale.created_at);
   return t ? `${day}, ${t}` : day;
@@ -133,7 +151,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
     if (!cid) return 'Walk-in';
     return clients.find(c => c.id === cid)?.name || 'Walk-in';
   }, [clients]);
-  const getStatus = (sale) => (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  const getStatus = statusOf;
   const getProductName = useCallback((pid) => {
     return products.find(p => p.id === pid)?.name || 'Unknown';
   }, [products]);
@@ -151,7 +169,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
   // ---------- Date range window (in IST) ----------
   const inDateRange = useCallback((sale) => {
     if (dateFilter === 'ALL') return true;
-    const saleDate = (sale.date || '').slice(0, 10);
+    const saleDate = ymdOf(sale.date);
     if (!saleDate) return false;
     const today = todayISOInAppTZ();
     if (dateFilter === 'TODAY') return saleDate === today;
@@ -184,7 +202,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
   }, [sales, inDateRange]);
 
   // ---------- Revenue compared with the period before ----------
-  // Same rule as Revenue above (failed bills left out), over the earlier
+  // Same rule as Revenue above (voided bills left out), over the earlier
   // window lib/salesComparison picks: today against the same weekday last
   // week up to the same time; a longer window against the one before it.
   const revenueCmp = useMemo(() => {
@@ -271,9 +289,9 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
     const rows = sortedSales.map(s => ({
       date: s.date || '',
       time: formatTime(s.created_at),
-      invoice: shortRef(s.id),
-      client: getClientName(s),
-      cashier: getCashier(s) || '',
+      invoice: asText(shortRef(s.id)),
+      client: asText(getClientName(s)),
+      cashier: asText(getCashier(s) || ''),
       items: itemCount(s),
       subtotal: s.subtotal ?? '',
       tax: s.tax ?? '',
@@ -283,7 +301,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
       amount_received: s.amount_received ?? '',
       outstanding: outstandingOf(s),
       status: getStatus(s),
-      payment_method: s.paymentMethod || '',
+      payment_method: asText(s.paymentMethod || ''),
     }));
     downloadCSV(rows, `sales_${todayISOInAppTZ()}.csv`);
   };
@@ -293,15 +311,18 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
     if (!detailSale || !onSettle) return;
     const amt = parseFloat(settleInput);
     if (!amt || amt <= 0) return alert('Enter positive amount');
+    if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
-    const { error } = await onSettle(detailSale.id, amt);
+    const { error, answer } = await onSettle(detailSale.id, amt);
     if (error) return alert('Settle failed: ' + error.message);
+    const short = billShortfall(answer, amt, { paid: detailSale.paidAmount, total: detailSale.totalAmount });
+    if (short) alert(short);
     setSettleInput('');
     setDetailSale(null);
   };
 
-  // The status cell's pills: paid / pending / failed, then delivery, dispatch
+  // The status cell's pills: paid / pending / why it does not count, then delivery, dispatch
   // and return, each when it applies. Shared by the row and the detail panel.
   const statusPills = (sale) => {
     const status = getStatus(sale);
@@ -314,7 +335,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
     const deliveryBadge = deliveryStatus ? DELIVERY_BADGE[deliveryStatus] : null;
     return (
       <>
-        <Badge tone={voided ? 'bad' : paid ? 'good' : 'neutral'}>{voided ? 'Failed' : paid ? 'Paid' : 'Pending'}</Badge>
+        <Badge tone={voided ? 'bad' : paid ? 'good' : 'neutral'}>{voided ? voidLabel(sale) : paid ? 'Paid' : 'Pending'}</Badge>
         {deliveryBadge && <Badge tone={deliveryBadge.tone}><Truck size={11} />{deliveryBadge.label}</Badge>}
         {sale.fulfillment_status === 'PENDING_DISPATCH' && <Badge tone="warn">Pending dispatch</Badge>}
         {sale.fulfillment_status === 'DISPATCHED' && <Badge tone="good">Dispatched</Badge>}
@@ -344,7 +365,8 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
       // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
       ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
       retWhy:   onReturn ? returnHeldReason(sale) : '',
-      convert:  !!onConvertToInvoice,
+      // Not on a voided bill, unless only to say that it has one.
+      convert:  !!onConvertToInvoice && (!isVoidedBill(sale) || !!sale.invoice_id),
       converted: !!sale.invoice_id,
     };
   };
@@ -456,8 +478,8 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
       <FigureStrip cols={4} className="m-rise mb-5" style={{ '--i': 1 }}>
         <Figure label="Sales" value={summary.count} sub={`bills ${dateLabel}`} />
         <Figure label="Revenue" value={formatCurrency(summary.revenue)}
-          sub={revenueCmp?.change ? <RevenueChange change={revenueCmp.change} label={revenueCmp.label} /> : 'failed bills left out'}
-          cap={revenueCmp?.change ? `${revenueCmp.detail}: ${formatCurrency(revenueCmp.prior)} · failed bills left out` : null} />
+          sub={revenueCmp?.change ? <RevenueChange change={revenueCmp.change} label={revenueCmp.label} /> : 'voided bills left out'}
+          cap={revenueCmp?.change ? `${revenueCmp.detail}: ${formatCurrency(revenueCmp.prior)} · voided bills left out` : null} />
         <Figure label="Paid" value={<span className="text-good-text">{summary.paid}</span>} sub="bills" />
         <Figure
           label="Pending"
@@ -516,7 +538,7 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
             { key: 'ALL', label: 'All', count: summary.count },
             { key: 'PAID', label: 'Paid', count: summary.paid },
             { key: 'PENDING', label: 'Pending', count: summary.pending },
-            ...(summary.failed > 0 ? [{ key: 'FAILED', label: 'Failed', count: summary.failed }] : []),
+            ...(summary.failed > 0 ? [{ key: 'FAILED', label: 'Voided', count: summary.failed }] : []),
           ]}
         />
         <div className="relative w-full sm:w-[280px]">
@@ -830,7 +852,7 @@ const SaleDetail = ({
   clientName2, clientOutstanding = 0, clientBills = 0,
 }) => {
   const items = Array.isArray(sale.items) ? sale.items : [];
-  const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  const status = statusOf(sale);
   const paid = isPaidStatus(status);
   const voided = isVoidStatus(status);
 
@@ -843,7 +865,7 @@ const SaleDetail = ({
         <MetaTile label="Cashier" value={cashier || '—'} />
         <MetaTile
           label="Status"
-          value={voided ? 'Failed or voided' : paid ? 'Paid' : 'Pending'}
+          value={voided ? voidLabel(sale) : paid ? 'Paid' : 'Pending'}
           tone={voided ? 'red' : paid ? 'emerald' : 'amber'}
         />
       </div>
@@ -938,7 +960,7 @@ const SaleDetail = ({
           </div>
         )}
         {voided && (
-          <TotalRow label="Status" value="Voided, no payment due" tone="red" bold />
+          <TotalRow label="Status" value={`${voidLabel(sale)}, no payment due`} tone="red" bold />
         )}
       </div>
         );

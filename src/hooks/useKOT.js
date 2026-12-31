@@ -1,6 +1,7 @@
 // R3 KOT — create kitchen order tickets from a table order.
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { withStatus } from '../lib/serverReach';
 
 // KDS live feed — active tickets (not yet served), polled. Returns tickets +
 // updateStatus. NEW → PREPARING → READY → SERVED.
@@ -13,7 +14,7 @@ export function useKDS(tenantId, { pollMs = 8000 } = {}) {
   const [lastOkAt, setLastOkAt] = useState(null);
   const timer = useRef(null);
   const ticketsRef = useRef(tickets);
-  ticketsRef.current = tickets;
+  useEffect(() => { ticketsRef.current = tickets; }, [tickets]);
 
   const fetchActive = useCallback(async () => {
     if (!tenantId) { setLoading(false); return; }
@@ -79,7 +80,7 @@ export function useKOT(tenantId) {
   // items: [{ name, quantity, station, food_type, notes }]
   const createTicket = async ({ tableId = null, tableLabel = null, items }) => {
     const ticket_no = await nextTicketNo();
-    const { data, error } = await supabase
+    const { data, error } = withStatus(await supabase
       .from('kot_tickets')
       .insert({
         tenant_id: tenantId,
@@ -90,7 +91,7 @@ export function useKOT(tenantId) {
         status: 'NEW',
       })
       .select()
-      .single();
+      .single());
     return { data, error };
   };
 

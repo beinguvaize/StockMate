@@ -240,6 +240,9 @@ export function PayEmiDialog({ loan, accounts = [], stats, onClose, onSave, onRe
       <Chips ariaLabel="Amount" className="mt-2" items={[['EMI', 'EMI'], ['FORECLOSE', 'Foreclose']]} value={pick}
         onChange={(k) => setAmount(String(k === 'EMI' ? stats.emi : p.foreclose))} />
       {p.amount > 0 && <p className="mt-2 text-[12px] text-mute">Interest {inr(p.interest)} · Principal {inr(p.principal)}</p>}
+      {p.amount > 0 && p.amount < p.interest && (
+        <p role="note" className="mt-1 text-[12px] text-bad-text">Less than the interest: the balance will go up by {inr(p.interest - p.amount)}.</p>
+      )}
       <Field label="Pay from" htmlFor="emi-from">
         <select id="emi-from" className={fieldCls} value={from} onChange={(e) => setFrom(e.target.value)}>
           {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
