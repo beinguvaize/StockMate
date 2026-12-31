@@ -356,6 +356,57 @@ void main() {
       expect(await svc.failedCount(), 0);
     });
 
+    test('UPI confirmed after the bill reached the server: confirm_upi_sale, never a sales update', () async {
+      net.goOnline();
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      expect(await svc.findPendingRpc('process_sale', 'SAL-U'), isNull);
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isFalse);
+      expect(net.calls, ['process_sale:SAL-U', 'confirm_upi_sale:SAL-U']);
+      expect(net.updates, isEmpty);
+    });
+
+    test('the server is asked once a session whether this login may confirm; no answer is asked again', () async {
+      expect(await svc.canConfirmUpiAmount('U1'), isFalse); // offline: not known
+      net.goOnline();
+      net.askedConfirm = 0;
+      for (var i = 0; i < 3; i++) {
+        expect(await svc.canConfirmUpiAmount('U1'), isFalse); // a server without it
+      }
+      expect(net.askedConfirm, 1);
+      net
+        ..confirmsUpi = true
+        ..mayConfirm = false;
+      expect(await svc.canConfirmUpiAmount('U2'), isFalse); // it has it, not for this login
+      net.mayConfirm = true;
+      expect(await svc.canConfirmUpiAmount('U2'), isFalse);
+      expect(net.askedConfirm, 2);
+      expect(await svc.canConfirmUpiAmount('U3'), isTrue); // another login on this phone
+      expect(await svc.canConfirmUpiAmount('U3'), isTrue);
+      expect(net.askedConfirm, 3);
+    });
+
+    test('UPI confirmed offline: queued, sent after the sale, once', () async {
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      net.goOnline();
+      await svc.sync();
+      net.goOffline();
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isTrue);
+      net.goOnline();
+      await svc.sync();
+      expect(net.calls, ['process_sale:SAL-U', 'confirm_upi_sale:SAL-U']);
+      expect(await svc.pendingCount(), 0);
+    });
+
+    test('UPI confirm of a refused sale waits behind it', () async {
+      await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
+      await refuseOnReplay('SAL-U');
+      net.calls.clear();
+      expect(await svc.rpcOnlineOrQueue('confirm_upi_sale', {'p_id': 'SAL-U'}), isTrue);
+      expect(net.calls, isEmpty);
+      await svc.discardJob(1);
+      expect((await jobs(db)).map((j) => j.status), everyElement(JobStatus.discarded));
+    });
+
     test('refused sale + UPI not received + Retry results in no sale', () async {
       await svc.rpcOnlineOrQueue('process_sale', upi('SAL-U'));
       await svc.updateOnlineOrQueue('sales', 'SAL-U', {'amount_received': 0});

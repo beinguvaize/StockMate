@@ -1,3 +1,4 @@
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException, JobStatus, SyncService, ZeroRowsException;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
@@ -190,6 +191,19 @@ double upiAmount(double bill, double? typed) {
   double paisa(double v) => double.parse(v.toStringAsFixed(2));
   final t = paisa(typed < 0 ? 0 : typed);
   return t < paisa(bill) ? t : bill;
+}
+
+/// The server's reason for a refusal in words a cashier can read. Its own
+/// sentences are shown as they are; the database's are not.
+String plainRefusal(String? lastError, {String? rpcName}) {
+  final reason = describeRefusal(lastError, rpcName: rpcName).reason;
+  final r = reason.toLowerCase();
+  if (r.contains('duplicate key')) return 'The server already has an entry with this number.';
+  if (r.contains('row-level security') || r.contains('permission denied')) {
+    return 'This login is not allowed to do this.';
+  }
+  final technical = RegExp(r'^no \w+ row |violates|constraint|schema cache|does not exist|invalid input|null value|syntax error|\bcode: |exception');
+  return technical.hasMatch(r) ? 'The server did not accept it.' : reason;
 }
 
 class AddSaleScreen extends ConsumerStatefulWidget {
@@ -468,12 +482,45 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       debugPrint('[SALE] follow-up "$what" refused: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Sale saved, but could not $what: ${describeRefusal(e.toString()).reason}'),
+          content: Text('Sale saved, but could not $what: ${plainRefusal(e.toString())}'),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
       }
     }
+  }
+
+  /// Keeps these jobs on this phone, all or none, sends them in order, and
+  /// gives back what became of each.
+  Future<List<SyncMutation>> _keepAndSend(
+      SyncService sync, List<Future<int> Function()> add) async {
+    final ids = await sync.db.transaction(() async => [for (final a in add) await a()]);
+    await sync.sync();
+    return (sync.db.select(sync.db.syncMutations)
+          ..where((t) => t.id.isIn(ids))
+          ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+        .get();
+  }
+
+  /// UPI received on a bill the server holds as waiting: book what arrived.
+  Future<void> _confirmUpiBill(SyncService sync, String saleId, double amount) async {
+    final job = (await _keepAndSend(sync, [
+      () => sync.queueMutation(
+          targetTable: 'rpc:confirm_upi_sale',
+          action: 'rpc',
+          rpcName: 'confirm_upi_sale',
+          payload: {'p_id': saleId, 'p_amount': amount},
+          fireAndForgetFlush: false),
+    ])).single;
+    if (job.status != JobStatus.failed || !mounted) return;
+    await showBlDialog<void>(
+      context: context,
+      title: 'Payment not recorded yet',
+      message: 'The bill is saved, but ${Money.inrExact(amount)} received by UPI '
+          'could not be recorded: ${plainRefusal(job.lastError, rpcName: job.rpcName)}'
+          '\n\nThe bill still shows as not paid. Open the sync list and tap Retry.',
+      actions: (ctx) => [BlButton('OK', onTap: () => Navigator.pop(ctx))],
+    );
   }
 
   static const _upiNoMoney = <String, dynamic>{'paymentStatus': 'PENDING', 'paidAmount': 0};
@@ -491,33 +538,29 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   /// app cannot leave the first done and the second forgotten.
   Future<({String state, String reason, bool amountKept})> _cancelUpiBill(
       SyncService sync, String saleId, String userId, {required bool amountInBook}) async {
-    final (int? money, int cancel) = await sync.db.transaction(() async => (
-          amountInBook
-              ? await sync.queueMutation(
-                  targetTable: 'sales',
-                  action: 'update',
-                  payload: {'id': saleId, 'fields': _upiNoMoney},
-                  fireAndForgetFlush: false)
-              : null,
-          await sync.queueMutation(
-              targetTable: 'rpc:void_sale',
-              action: 'rpc',
-              rpcName: 'void_sale',
-              payload: _upiVoid(saleId, userId),
-              fireAndForgetFlush: false),
-        ));
-    await sync.sync();
-    Future<SyncMutation> job(int id) =>
-        (sync.db.select(sync.db.syncMutations)..where((t) => t.id.equals(id))).getSingle();
-    final c = await job(cancel);
-    final m = money == null ? null : await job(money);
+    final jobs = await _keepAndSend(sync, [
+      if (amountInBook)
+        () => sync.queueMutation(
+            targetTable: 'sales',
+            action: 'update',
+            payload: {'id': saleId, 'fields': _upiNoMoney},
+            fireAndForgetFlush: false),
+      () => sync.queueMutation(
+          targetTable: 'rpc:void_sale',
+          action: 'rpc',
+          rpcName: 'void_sale',
+          payload: _upiVoid(saleId, userId),
+          fireAndForgetFlush: false),
+    ]);
+    final c = jobs.last;
+    final m = amountInBook ? jobs.first : null;
     final amountKept = m?.status == JobStatus.failed;
     final refused = c.status == JobStatus.failed ? c : amountKept ? m : null;
     return (
       state: c.status,
       reason: refused == null
           ? ''
-          : describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+          : plainRefusal(refused.lastError, rpcName: refused.rpcName),
       amountKept: amountKept,
     );
   }
@@ -531,7 +574,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       {required bool amountInBook}) async {
     final notSent = (
       state: JobStatus.discarded,
-      reason: describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+      reason: plainRefusal(refused.lastError, rpcName: refused.rpcName),
       amountKept: false,
     );
     if (!await sync.transport.isOnline()) return notSent;
@@ -579,8 +622,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // not known, so that is not said.
       JobStatus.discarded => (
           'Payment not received',
-          '${r.reason.isEmpty ? '' : '${r.reason}\n\n'}Not sent. Check Sales when '
-              'you are online: if this bill is there, cancel it.'
+          '${r.reason.isEmpty ? '' : '${r.reason}\n\n'}We could not confirm this bill. '
+              'Check Sales when you are online: if it is there, cancel it.'
         ),
       _ => (
           'Bill not cancelled yet',
@@ -749,6 +792,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       final upiPays = paymentMethod == 'UPI' ? upiAmount(netTotal, paidAmountOverride) : netTotal;
       final upiShort = upiPays < netTotal;
       final paidAmt = upiShort ? upiPays : paidAmountOverride;
+      final sync = ref.read(syncServiceProvider);
+      // Money goes in the cash book when it has arrived: where the server can
+      // book it at "Payment received" (20270313), the bill goes without it.
+      // Elsewhere an amount typed goes with the bill, as before.
+      var upiWaits = paymentMethod == 'UPI' && upiPays > 0 && await sync.canConfirmUpiAmount(userId);
 
       final rpcParams = <String, dynamic>{
         'p_id':              saleId,
@@ -775,7 +823,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         'p_tenant_id':       tenantId,
         'p_delivery_method': 'PICKUP',
         'p_source_app':      'MOBILE',
-        if (paidAmt != null) 'p_paid_amount': paidAmt,
+        if (paidAmt != null && !upiWaits) 'p_paid_amount': paidAmt,
       };
 
       // send_bills_mode: at once (the default) is exactly the call below; a
@@ -785,11 +833,22 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // timeout may already have committed -- the replay guard makes the
       // resend a no-op -- so a queued sale is "saved on this phone", never
       // "not saved". A server refusal is thrown and shown below.
-      final sync = ref.read(syncServiceProvider);
       saleSent = true;
       // No connection before and after: the bill cannot have left this phone.
       final lineBefore = await sync.transport.isOnline();
-      final queued = await sync.sendSale(rpcParams);
+      bool queued;
+      try {
+        queued = await sync.sendSale(rpcParams);
+      } on PostgrestException catch (e) {
+        // Without its money the whole bill counts as due, which can pass the
+        // client's limit when what is really left does not. Nothing was saved:
+        // ask again with the amount, which is taken back if it never comes.
+        if (!upiWaits || !e.message.contains('CREDIT_LIMIT_EXCEEDED')) rethrow;
+        upiWaits = false;
+        rpcParams['p_paid_amount'] = paidAmt ?? netTotal;
+        queued = await sync.sendSale(rpcParams);
+      }
+      final moneySent = rpcParams.containsKey('p_paid_amount');
       final noLine = !lineBefore && !await sync.transport.isOnline();
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
@@ -865,25 +924,39 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       //   Not received → the sale must not count.
       // When the sale is still sitting in the outbox unsent, the cleanest
       // fix is to edit that job before it goes: mark it PAID, or withdraw it
-      // so it is never sent at all. If the worker already took it, the
-      // follow-up goes through the outbox behind it (FIFO), so it can never
-      // reach the server before the sale it changes. Both follow-ups are
+      // so it is never sent at all. If the worker already took it, or the
+      // server may have it, the follow-up goes through the outbox behind it
+      // (FIFO), so it can never reach the server before the sale it changes.
+      // The follow-ups are
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
       final upiStatus = !upiShort ? 'PAID' : upiPays > 0 ? 'PARTIAL' : 'UNPAID';
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
+        // The kept copy alone is changed or withdrawn when no try of it is known
+        // (it waits for the next send, or there was no connection) or the
+        // server refused it. Otherwise a try may have been saved with its answer
+        // lost, and the copy is then not read again: it stays queued, under the
+        // same id, and what follows goes behind it.
+        final keptHere = job != null &&
+            (job.status == JobStatus.failed ||
+                (job.attempts == 0 &&
+                    (noLine || job.targetTable == SyncService.kWaitingSaleTable)));
         if (upiConfirmed == true) {
           final amended = job != null &&
               await sync.amendPendingJob(job.id, {
                 'p_payment_status': upiStatus,
                 'p_paid_amount': upiPays,
               });
-          // With an amount typed, process_sale has already set the paid figure
-          // and the status from it, as for cash. Writing them again would put
-          // a second amount in the cash book.
-          if (!amended && paidAmt == null) {
+          // Both write nothing more on a bill that has the money already.
+          final behind = !amended || !keptHere;
+          if (behind && upiWaits) {
+            await _confirmUpiBill(sync, saleId, upiPays);
+          } else if (behind && !moneySent) {
+            // A server without it, and nothing typed. With an amount typed,
+            // process_sale has set the paid figure and the status already;
+            // again would put a second amount in the cash book.
             await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
                   'paymentStatus': 'PAID',
                   'paidAmount': netTotal,
@@ -891,22 +964,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           }
         } else {
           upiVoided = true;
-          // The queued copy is withdrawn when it was refused, or no try of it is
-          // known (it waits for the next send, or there was no connection).
-          // Otherwise a try may have been saved with its answer lost: the bill
-          // stays queued, under the same id, and the cancelling goes behind it.
-          final amountInBook = paidAmt != null;
+          final amountInBook = moneySent;
           Future<bool> withdraw(SyncMutation j) =>
               sync.withdrawPendingJob(j.id, 'UPI payment not received');
           var refused = job?.status == JobStatus.failed ? job : null;
-          final noTryKnown = job != null &&
-              job.attempts == 0 &&
-              (noLine || job.targetTable == SyncService.kWaitingSaleTable);
           ({String state, String reason, bool amountKept}) cancel;
           if (refused != null && await withdraw(refused)) {
             cancel = await _askRefusedUpiBill(sync, refused, saleId, userId,
                 amountInBook: amountInBook);
-          } else if (refused == null && noTryKnown && await withdraw(job)) {
+          } else if (refused == null && keptHere && await withdraw(job)) {
             cancel = (state: JobStatus.discarded, reason: '', amountKept: false);
           } else {
             cancel = await _cancelUpiBill(sync, saleId, userId, amountInBook: amountInBook);
