@@ -1,4 +1,4 @@
-import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException, JobStatus, SyncService;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
@@ -476,6 +476,85 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
     }
   }
 
+  /// UPI not received, and the bill is, or may be, on the server: cancel it.
+  /// An amount typed went into the cash book with the sale and void_sale
+  /// leaves money that is on a bill, so it is taken off first. Both steps are
+  /// kept on this phone before either is sent: a lost connection or a closed
+  /// app cannot leave the first done and the second forgotten.
+  Future<({String state, String reason, bool amountKept})> _cancelUpiBill(
+      SyncService sync, String saleId, String userId, {required bool amountInBook}) async {
+    final (int? money, int cancel) = await sync.db.transaction(() async => (
+          amountInBook
+              ? await sync.queueMutation(
+                  targetTable: 'sales',
+                  action: 'update',
+                  payload: {
+                    'id': saleId,
+                    'fields': {'paymentStatus': 'PENDING', 'paidAmount': 0},
+                  },
+                  fireAndForgetFlush: false)
+              : null,
+          await sync.queueMutation(
+              targetTable: 'rpc:void_sale',
+              action: 'rpc',
+              rpcName: 'void_sale',
+              payload: {
+                'p_id': saleId,
+                'p_reason': 'UPI payment not received',
+                'p_user_id': userId,
+              },
+              fireAndForgetFlush: false),
+        ));
+    await sync.sync();
+    Future<SyncMutation> job(int id) =>
+        (sync.db.select(sync.db.syncMutations)..where((t) => t.id.equals(id))).getSingle();
+    final c = await job(cancel);
+    final m = money == null ? null : await job(money);
+    final amountKept = m?.status == JobStatus.failed;
+    final refused = c.status == JobStatus.failed ? c : amountKept ? m : null;
+    return (
+      state: c.status,
+      reason: refused == null
+          ? ''
+          : describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+      amountKept: amountKept,
+    );
+  }
+
+  /// Says what became of the bill, and only that.
+  Future<void> _tellUpiCancelled(
+      ({String state, String reason, bool amountKept}) r, double amount) {
+    final (title, message) = switch (r.state) {
+      JobStatus.failed => (
+          'Bill not cancelled',
+          'The payment did not arrive, but the bill could not be cancelled: '
+              '${r.reason}\n\nIt is still in the sales list as not paid. '
+              'Open the sync list and tap Retry.'
+        ),
+      JobStatus.success when r.amountKept => (
+          'Bill cancelled, check the cash book',
+          'The bill is cancelled, but ${Money.inrExact(amount)} is still in the '
+              'cash book: ${r.reason}\n\nOpen the sync list and tap Retry.'
+        ),
+      JobStatus.success => (
+          'Bill cancelled',
+          'The payment did not arrive, so the bill does not count.'
+        ),
+      _ => (
+          'Bill not cancelled yet',
+          'The payment did not arrive. The cancellation is kept on this phone and '
+              'is sent by itself when the server can be reached. Until then other '
+              'phones may still show the bill.'
+        ),
+    };
+    return showBlDialog<void>(
+      context: context,
+      title: title,
+      message: message,
+      actions: (ctx) => [BlButton('OK', onTap: () => Navigator.pop(ctx))],
+    );
+  }
+
   // Item 2: the checkout Save button mirrors this REAL state.
   final ValueNotifier<(SaveStatus, String?)> _saveState =
       ValueNotifier((SaveStatus.idle, null));
@@ -769,13 +848,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           upiVoided = true;
           final withdrawn = job != null &&
               await sync.withdrawPendingJob(job.id, 'UPI payment not received');
-          if (!withdrawn) {
-            await _followUp(() => sync.rpcOnlineOrQueue('void_sale', {
-                  'p_id': saleId,
-                  'p_reason': 'UPI payment not received',
-                  'p_user_id': userId,
-                }), 'void the unpaid UPI bill');
-          }
+          final cancel = withdrawn
+              ? (state: JobStatus.success, reason: '', amountKept: false)
+              : await _cancelUpiBill(sync, saleId, userId, amountInBook: paidAmt != null);
+          if (mounted) await _tellUpiCancelled(cancel, upiPays);
         }
       }
 
@@ -796,6 +872,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       if (!mounted) return;
+      if (upiVoided) {
+        // The cashier has been told; there is no sale to print or collect on.
+        _lastOk = true;
+        return;
+      }
       final tendered    = paidAmt ?? netTotal;
       final excessAmt   = (tendered - netTotal).clamp(0.0, double.infinity);
       final outstanding = (_selectedClient?.outstandingBalance ?? 0.0);
