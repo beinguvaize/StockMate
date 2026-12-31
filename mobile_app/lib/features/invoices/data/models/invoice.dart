@@ -94,8 +94,8 @@ class Invoice {
   bool get isVoided =>
       (status ?? '').toUpperCase() == 'CANCELLED' || paymentStatus == 'VOIDED';
 
-  /// Amount still owed — matches web's outstandingOf(inv)
-  double get outstanding => (grandTotal - paidAmount).clamp(0, double.infinity);
+  /// Amount still owed — matches web's outstandingOf(inv). Nothing on a voided bill.
+  double get outstanding => isVoided ? 0 : (grandTotal - paidAmount).clamp(0, double.infinity);
 
   /// True when this view-adapter represents a POS sale, not a real GST invoice.
   bool get isSaleSource => id.startsWith('SAL-');

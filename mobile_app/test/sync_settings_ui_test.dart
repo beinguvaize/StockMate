@@ -381,6 +381,25 @@ void main() {
       expect(find.text('Pending'), findsNothing);
     });
 
+    for (final (what, paid, status) in [('part paid', 1000, 'PARTIAL'), ('unpaid', 0, 'UNPAID')]) {
+      testUi('a $what bill, voided, with a due date: nothing due on the screen', (tester) async {
+        Invoice inv(String s) => Invoice.fromJson({
+              'id': 'INV-4268', 'invoice_number': 'N1', 'grand_total': 3750, 'paid_amount': paid, 'payment_status': status,
+              'status': s, 'invoice_date': '2026-12-20', 'due_date': '2026-12-30',
+              'items': [{'name': 'Sugar 1 kg', 'quantity': 10, 'rate': 46}],
+            });
+        await pump(tester, InvoiceDetailScreen(invoice: inv('CANCELLED')), base(owner));
+        expect(find.text('Voided'), findsWidgets);
+        for (final w in ['balance', 'Balance due', 'Due ']) {
+          expect(find.textContaining(w), findsNothing, reason: w);
+        }
+        await pump(tester, InvoiceDetailScreen(key: UniqueKey(), invoice: inv('ISSUED')), base(owner));
+        expect(find.textContaining('balance'), findsWidgets);
+        expect(find.textContaining('Due '), findsOneWidget);
+        expect(find.text('Balance due (this bill)'), paid > 0 ? findsOneWidget : findsNothing);
+      });
+    }
+
     testUi('a bill that is not waiting looks exactly as before', (tester) async {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
       expect(find.text(SyncStrings.notSentYet), findsNothing);
