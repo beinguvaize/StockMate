@@ -72,6 +72,10 @@ describe('readGlSales', () => {
     expect(rcpt).toContainEqual(['eq', 'ref_type', 'SALE']);
     const byId = log.find((l) => l.table === 'account_transactions' && l.calls.some((c) => c[0] === 'in')).calls;
     expect(byId).toContainEqual(['in', 'ref_id', ['S2']]);
+    // each return carries its bill's void state (20270167)
+    const rets = log.find((l) => l.table === 'sales_returns').calls;
+    expect(rets[0][1]).toMatch(/sale_id/);
+    expect(rets[0][1]).toMatch(/sale:sales\(voided_at, status, paymentStatus\)/);
   });
 
   it('asks for ledger rows by id in chunks', async () => {

@@ -22,10 +22,23 @@ import 'dart:async';
 import 'dart:io' show SocketException, HandshakeException;
 
 import 'package:http/http.dart' as http show ClientException;
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show purchaseGstRefusal;
 import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException, AuthException, AuthRetryableFetchException;
 
 enum FailureKind { transport, auth, refused }
+
+/// Said when a bill made on this phone is not on the server yet and an action
+/// that needs it there (a return) has to wait for it.
+const kBillStillSavingText =
+    'This bill is still being saved. Try again in a moment.';
+
+/// process_sales_return refused because its bill is not on the server
+/// (sales_returns_sale_id_fkey, 23503): the bill is still on its way.
+bool isReturnBillMissing(Object e) =>
+    e is PostgrestException &&
+    e.code == '23503' &&
+    '${e.message} ${e.details} ${e.hint}'.contains('sales_returns_sale_id_fkey');
 
 /// Postgres / PostgREST codes that describe the server's state at that moment,
 /// not the request. A replay later can succeed.
@@ -178,6 +191,26 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
       'Collect a payment from the customer or raise their credit limit, then '
           'tap Retry. Or tap Discard and ring it again as a cash sale.',
     );
+  }
+  // Plan limits (20270207): show the sentence, never the PLAN_..._LIMIT: tag.
+  if (raw.contains('PLAN_BILL_LIMIT')) {
+    return RefusalInfo(
+      'Monthly bill limit reached',
+      after('PLAN_BILL_LIMIT'),
+      'The bill is NOT in the books. Upgrade the plan in Settings, then tap '
+          'Retry. Or tap Discard.',
+    );
+  }
+  if (raw.contains('PLAN_USER_LIMIT')) {
+    return RefusalInfo(
+      'Login limit reached',
+      after('PLAN_USER_LIMIT'),
+      'Switch off a login or upgrade the plan, then try again.',
+    );
+  }
+  final gst = purchaseGstRefusal(raw);
+  if (gst != null) {
+    return RefusalInfo(gst.title, msg, gst.whatToDo);
   }
   if (raw.contains('Access denied') || raw.contains('42501') || raw.contains('permission denied')) {
     return RefusalInfo(

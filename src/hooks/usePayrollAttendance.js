@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import { monthBounds } from '../lib/payrollView';
 
 /**
@@ -148,7 +148,7 @@ export function usePayrollAttendance({ tenantId, month, loadAttendance, saveAtte
     const { success, error } = await saveAttendanceBatch(marks, clears);
     setSaving(false);
     if (!success) {
-      setProblem(classifyWriteFailure(error, { noun: 'attendance save' }));
+      setProblem(classifyWrite(error, { noun: 'attendance save' }));
       return;
     }
     setSaved((prev) => {

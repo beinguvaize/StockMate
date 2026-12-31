@@ -5,6 +5,7 @@
  * Optimized for A4 precision and high-fidelity business branding.
  */
 
+import { formatDay } from '../../lib/formatDay';
 import React, { useState, useEffect } from 'react';
 import { resolveColumns, spanOf, columnCount, GST_INVOICE_COLUMNS } from '../../lib/invoiceColumns';
 import { useDialogClose } from '../../hooks/useDialogClose';
@@ -19,7 +20,14 @@ import { formatDate, formatTime } from '../../lib/utils';
 import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
-import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
+import { resolveInvoiceTemplate, resolveOlderPrint, isInvoiceModel } from '../../lib/printSettings';
+import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
+import { WINDOW_CSS } from './invoiceWindowCss';
+import { clientPhone } from '../../lib/clientPhone';
+import ShadowProbe from '../../lib/rustcore/ShadowProbe';
+import { invoiceDiscountTotals } from '../../lib/invoiceBillDiscount';
+import { splitGst } from '../../pages/sales/lib/posTotals';
+import { noNegZero } from '../../lib/utils';
 
 const Totals = ({ k, v, bold }) => (
   <div className={`flex justify-between items-center py-0.5 ${bold ? 'font-bold' : ''}`}>
@@ -37,6 +45,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
 
   // Inject print isolation CSS into <head> so it's guaranteed to apply
   useEffect(() => {
+    if (previewMode) return undefined;
     const style = document.createElement('style');
     style.id = 'gst-invoice-print-css';
     style.textContent = `
@@ -66,7 +75,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     `;
     document.head.appendChild(style);
     return () => { const el = document.getElementById('gst-invoice-print-css'); if (el) el.remove(); };
-  }, []);
+  }, [previewMode]);
 
   // Relaxed validation: Handle cases where businessProfile or client might be missing (e.g. Walk-in)
   if (!invoice) return null;
@@ -106,17 +115,19 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const invTheme = themeOverride || resolveInvoiceTemplate(printPrefs, safeBusiness);
   const isModel = isInvoiceModel(invTheme);
 
-  // Customizable document texts (Settings -> Printing designer).
+  // Texts, options and accent for the older designs (the models read their
+  // own): saved for the document type on Customise, then the old flat keys.
+  const older = resolveOlderPrint(printPrefs, safeBusiness);
   const docTexts = textsOverride
     ? { ...DEFAULT_DOC_TEXTS, ...textsOverride }
-    : { ...DEFAULT_DOC_TEXTS, ...(printPrefs.docTexts || {}) };
+    : { ...DEFAULT_DOC_TEXTS, ...older.texts };
 
-  const invOpts = { ...DEFAULT_INV_OPTS, ...(printPrefs.invOpts || {}), ...(optsOverride || {}) };
+  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}) };
 
   // What the column registry needs to decide which columns exist: the bill
   // (interstate or not) and the print options (HSN on or off).
   const colCtx = { invoice, opts: invOpts };
-  const invAccent = accentOverride || printPrefs.invAccent || '#0f172a';
+  const invAccent = accentOverride || older.accent || '#0f172a';
   const customFields = customFieldsOverride || printPrefs.customFields || [];
 
   // Calculate row counts for filling up to 8 rows
@@ -130,7 +141,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
 
   // Map items to a consistent structure first (needed for fallback tax calc).
   // For INCLUSIVE mode the rate already contains tax; back it out.
-  const items = (invoice.items || []).map(item => {
+  const listItems = (invoice.items || []).map(item => {
     const qty  = parseFloat(item.qty || item.quantity || 0);
     const rate = parseFloat(item.rate || item.price || item.sellingPrice || 0);
     const taxRate = parseFloat(item.taxRate ?? 0);
@@ -142,7 +153,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       ? lineTotal - taxAmount
       : lineTotal;
     return {
-      name: item.name || 'Unnamed Product',
+      name: lineName(item),
       sku: item.sku || item.hsn || '',
       hsn_code: item.hsn_code || item.hsn || '---',
       qty, unit: item.unit || 'PCS', rate, taxRate,
@@ -150,6 +161,26 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       total: (isInclusive || noGst) ? lineTotal : lineTotal + taxAmount,
     };
   });
+
+  // An invoice raised from a bill with a bill discount (the invoice row keeps
+  // none; lib/invoiceBillDiscount copies it from the bill): the totals print
+  // Subtotal, Discount and the GST by the bill's own rule, adding up to the
+  // stored total, as the bill's receipt does. Otherwise null: as before.
+  const billTotals = invoiceDiscountTotals(invoice, {
+    items: listItems, taxMode, interstate: !!(invoice.is_interstate || invoice.isInterstate),
+  });
+  // GST after the discount: each line prints its taxable value, GST and
+  // amount after its share of the bill discount, so the line columns and the
+  // HSN summary add up to the totals to the paisa. The rate stays the list
+  // price. The old rule (GST before the discount): the lines as before.
+  const billLines = billTotals?.lines || null;
+  const items = billLines
+    ? listItems.map((it, i) => ({
+      ...it,
+      taxable: billLines[i].taxable, taxAmount: billLines[i].gst, total: billLines[i].amount,
+      cgst: billLines[i].cgst, sgst: billLines[i].sgst, igst: billLines[i].igst,
+    }))
+    : listItems;
 
   // Robust data mapping — fall back to recalculating from items when
   // stored tax fields are 0 (e.g. auto-created invoices from POS credit sales)
@@ -168,12 +199,26 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const storedSgst     = parseFloat(invoice.sgst_amount ?? invoice.sgst ?? 0);
   const storedIgst     = parseFloat(invoice.igst_amount ?? invoice.igst ?? 0);
 
-  // Use stored values when non-zero; else derive from items
+  // Use stored values when non-zero; else derive from items. A derived GST
+  // is rounded to the paisa once and split with the odd paisa on CGST
+  // (posTotals splitGst), so CGST + SGST add up to the GST printed; halving
+  // the unrounded figure could print 1 paisa short.
   const taxableAmount  = storedTaxable > 0 ? storedTaxable : derivedTaxable;
   const totalTax       = storedTax     > 0 ? storedTax     : derivedTax;
-  const cgstAmount     = storedCgst    > 0 ? storedCgst    : (isInterstate ? 0 : derivedTax / 2);
-  const sgstAmount     = storedSgst    > 0 ? storedSgst    : (isInterstate ? 0 : derivedTax / 2);
+  const derivedHalves  = splitGst(totalTax);
+  const cgstAmount     = storedCgst    > 0 ? storedCgst    : (isInterstate ? 0 : derivedHalves.cgst);
+  const sgstAmount     = storedSgst    > 0 ? storedSgst    : (isInterstate ? 0 : derivedHalves.sgst);
   const igstAmount     = storedIgst    > 0 ? storedIgst    : (isInterstate ? derivedTax : 0);
+
+
+  // The classic totals' GST label: the rate when every line has the same one;
+  // with mixed rates a plain "CGST" (as the other layouts print), since the
+  // first line's rate is not the bill's.
+  const taxRates = [...new Set(items.map((i) => Number(i.taxRate) || 0))];
+  const oneRate = taxRates.length === 1 ? taxRates[0] : null;
+  const gstLabel = (name, divisor) => (oneRate != null ? `${name} @${oneRate / divisor}%` : name);
+  // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
+  const f2 = (n) => noNegZero(parseFloat(n) || 0).toFixed(2);
 
   const emptyRowsNeeded = Math.max(0, minRows - items.length);
 
@@ -183,8 +228,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     client: safeClient,
     invoice: {
       invoice_no: invoice.invoice_no || invoice.invoiceNo || invoice.id || '—',
-      dateStr: new Date(invoice.date || Date.now()).toLocaleDateString('en-IN'),
-      due_date: invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('en-IN') : null,
+      // The bill's own date; `date` is when the row was made.
+      dateStr: formatDay(invoice.invoice_date || invoice.date || new Date(), 'en-IN', {}),
+      due_date: invoice.due_date ? formatDay(invoice.due_date, 'en-IN', {}) : null,
       vehicle_no: invoice.vehicle_no || null,
       eway_no: invoice.eway_no || invoice.eway_bill_no || null,
     },
@@ -193,7 +239,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     items,
     totals: { taxable: taxableAmount, cgst: cgstAmount, sgst: sgstAmount, igst: igstAmount,
               totalTax, grand: grandTotal > 0 ? grandTotal : taxableAmount + totalTax,
-              roundOff, paid: paidAmount },
+              roundOff, paid: paidAmount,
+              // A discounted bill: the rows the totals print instead (see billTotals).
+              rows: billTotals ? billTotals.rows : null },
     isInterstate,
     amountWords: amountToWords(grandTotal > 0 ? grandTotal : taxableAmount + totalTax),
   };
@@ -204,6 +252,27 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       className={previewMode
         ? 'relative w-full flex flex-col items-center bg-transparent overflow-hidden'
         : 'fixed inset-0 z-[60] flex flex-col items-center bg-[#E6E5E2] overflow-hidden animate-fade-in print:bg-white print:p-0'}>
+      {/* Rust core second opinion on a saved invoice (renders nothing). The
+          figures handed over are the ones this page prints: the models'
+          (buildInvoicePrintData, with the GST per rate) or the classic ones above. */}
+      {!editable && invoice.id && (
+        <ShadowProbe where="invoice" tenantId={invoice.tenant_id || safeBusiness.tenant_id} billId={invoice.id}
+          build={(ps) => {
+            if (isModel) {
+              const d = buildInvoicePrintData({ invoice, business: safeBusiness, client: client || null });
+              return ps.invoiceShadow(invoice, {
+                taxMode, items: d.lines, taxable: d.totals.taxable, totalTax: d.totals.totalTax,
+                cgst: d.totals.cgst, sgst: d.totals.sgst, igst: d.totals.igst, grand: d.totals.payable,
+                interstate: d.meta.isInterstate, rateSummary: d.rateSummary, rows: d.discountRows,
+              });
+            }
+            return ps.invoiceShadow(invoice, {
+              taxMode, items, taxable: taxableAmount, totalTax, cgst: cgstAmount, sgst: sgstAmount, igst: igstAmount,
+              grand: grandTotal > 0 ? grandTotal : taxableAmount + totalTax, interstate: !!isInterstate,
+              rows: billTotals ? billTotals.rows : null,
+            });
+          }} />
+      )}
       <style dangerouslySetInnerHTML={{ __html: `
         .inv-theme-modern  { --inv: #2563EB; }
         .inv-theme-emerald { --inv: #0F766E; }
@@ -331,7 +400,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 <div className="text-[11px] font-bold">{safeClient.name}</div>
                 {invOpts.clientAddr && safeClient.address && <div className="text-[10px] text-slate-700 leading-snug mt-0.5">{safeClient.address}</div>}
                 <div className="text-[10px] mt-1 space-y-0.5">
-                  {invOpts.phone && (safeClient.contact || safeClient.phone) && <div><span className="text-slate-500">Ph:</span> {safeClient.contact || safeClient.phone}</div>}
+                  {invOpts.phone && clientPhone(safeClient) && <div><span className="text-slate-500">Ph:</span> {clientPhone(safeClient)}</div>}
                   {safeClient.state && <div><span className="text-slate-500">State:</span> <b>{safeClient.state}</b></div>}
                   <div><span className="text-slate-500">GSTIN:</span> <b>{safeClient.gst_no || safeClient.gstin || 'URD'}</b></div>
                 </div>
@@ -380,9 +449,12 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                   const rate = parseFloat(item.rate || 0);
                   const taxable = parseFloat(item.taxable ?? qty * rate);
                   const totalTaxItem = parseFloat(item.taxAmount || 0);
-                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : totalTaxItem / 2;
-                  const sgstI = cgstI;
-                  const igstI = (invoice.is_interstate || invoice.isInterstate) ? totalTaxItem : 0;
+                  const halvesI = splitGst(totalTaxItem);
+                  // A discounted bill's line (billLines) carries its own halves,
+                  // apportioned so the columns add up to the totals.
+                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : (billLines ? item.cgst : halvesI.cgst);
+                  const sgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : (billLines ? item.sgst : halvesI.sgst);
+                  const igstI = (invoice.is_interstate || invoice.isInterstate) ? (billLines ? item.igst : totalTaxItem) : 0;
                   return (
                     <tr key={idx} className="border-b border-slate-200">
                       <td className="py-1 px-1 border-r border-slate-200 text-center">{idx + 1}</td>
@@ -417,14 +489,14 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 {/* Totals row */}
                 <tr className="bg-slate-50 border-t-2 border-slate-900 font-bold">
                   <td className="py-1.5 px-1 border-r border-slate-900 text-right" colSpan={spanOf(GST_INVOICE_COLUMNS, colCtx, 'taxable')}>TOTAL</td>
-                  <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(taxableAmount).toFixed(2)}</td>
+                  <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.taxable : taxableAmount).toFixed(2)}</td>
                   <td className="py-1.5 px-1 border-r border-slate-900"></td>
                   {(invoice.is_interstate || invoice.isInterstate) ? (
-                    <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(igstAmount).toFixed(2)}</td>
+                    <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.igst : igstAmount).toFixed(2)}</td>
                   ) : (
                     <>
-                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(cgstAmount).toFixed(2)}</td>
-                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(sgstAmount).toFixed(2)}</td>
+                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.cgst : cgstAmount).toFixed(2)}</td>
+                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.sgst : sgstAmount).toFixed(2)}</td>
                     </>
                   )}
                   <td className="py-1.5 px-1 text-right">{parseFloat(grandTotal).toFixed(2)}</td>
@@ -470,10 +542,17 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                             // already-derived taxable (inclusive: backed
                             // out of rate; exclusive: qty*rate).
                             const tx = parseFloat(it.taxable || 0);
-                            const tr = parseFloat(it.taxRate || 18);
+                            // The line's own rate (0 is a real rate), never 18%.
+                            const tr = Number(it.taxRate) || 0;
                             if (!groups[k]) groups[k] = { hsn: k, taxable: 0, rate: tr, cgst: 0, sgst: 0, igst: 0 };
                             groups[k].taxable += tx;
-                            if (invoice.is_interstate || invoice.isInterstate) {
+                            if (billLines) {
+                              // A discounted bill: the line's own figures after
+                              // its share of the discount, which add up to the totals.
+                              groups[k].cgst += it.cgst;
+                              groups[k].sgst += it.sgst;
+                              groups[k].igst += it.igst;
+                            } else if (invoice.is_interstate || invoice.isInterstate) {
                               groups[k].igst += tx * tr / 100;
                             } else {
                               groups[k].cgst += tx * tr / 200;
@@ -502,18 +581,24 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 )}
               </div>
               <div className="p-3 text-[11px]">
-                <Totals k="Subtotal" v={`₹${parseFloat(taxableAmount).toFixed(2)}`} />
+                {billTotals ? billTotals.rows.map((r) => (
+                  <Totals key={r.key} k={r.label} v={`${r.sign === '-' ? '- ' : ''}₹${f2(r.amount)}`} />
+                )) : (
+                <>
+                <Totals k="Subtotal" v={`₹${f2(taxableAmount)}`} />
                 {totalTax > 0 && (
                   (invoice.is_interstate || invoice.isInterstate) ? (
-                    <Totals k={`IGST @${items[0]?.taxRate ?? 0}%`} v={`₹${parseFloat(igstAmount).toFixed(2)}`} />
+                    <Totals k={gstLabel('IGST', 1)} v={`₹${f2(igstAmount)}`} />
                   ) : (
                     <>
-                      <Totals k={`CGST @${(items[0]?.taxRate ?? 0) / 2}%`} v={`₹${parseFloat(cgstAmount).toFixed(2)}`} />
-                      <Totals k={`SGST @${(items[0]?.taxRate ?? 0) / 2}%`} v={`₹${parseFloat(sgstAmount).toFixed(2)}`} />
+                      <Totals k={gstLabel('CGST', 2)} v={`₹${f2(cgstAmount)}`} />
+                      <Totals k={gstLabel('SGST', 2)} v={`₹${f2(sgstAmount)}`} />
                     </>
                   )
                 )}
-                {roundOff !== 0 && <Totals k="Round Off" v={`₹${parseFloat(roundOff).toFixed(2)}`} />}
+                </>
+                )}
+                {!billTotals && roundOff !== 0 && <Totals k="Round Off" v={`₹${parseFloat(roundOff).toFixed(2)}`} />}
                 {invOpts.partyBalance && Math.abs(outstandingBalance) > 0.004 && (
                   <>
                     <Totals k="Previous Balance" v={`₹${parseFloat(outstandingBalance).toFixed(2)}`} />
@@ -634,88 +719,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
         </div>
       </div>
 
-      <style>{`
-        @media print {
-          @page { size: A4; margin: 12mm 10mm; }
-          html, body {
-            background: white !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          /* Empty filler rows are screen-only; dynamic page at print */
-          #invoice-template-portal .print-empty-row { display: none !important; }
-          /* Keep logical blocks from splitting across pages */
-          #invoice-print-area table { page-break-inside: auto; }
-          #invoice-print-area tr { page-break-inside: avoid; page-break-after: auto; }
-          #invoice-print-area thead { display: table-header-group; }
-          #invoice-print-area tfoot { display: table-footer-group; }
-          /* Kill app root + every other body child — only this portal prints */
-          body > *:not(#invoice-template-portal) { display: none !important; }
-          #invoice-template-portal {
-            position: static !important;
-            inset: auto !important;
-            background: #fff !important;
-            backdrop-filter: none !important;
-            -webkit-backdrop-filter: none !important;
-            overflow: visible !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            display: block !important;
-            height: auto !important;
-          }
-          #invoice-template-portal .print\\:hidden,
-          #invoice-template-portal .print-hidden {
-            display: none !important;
-          }
-          /* Flatten flex shell so the sheet renders in normal flow */
-          #invoice-template-portal,
-          #invoice-template-portal > div,
-          #invoice-template-portal > div > div {
-            flex: initial !important;
-            display: block !important;
-            overflow: visible !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            width: 100% !important;
-            height: auto !important;
-            max-height: none !important;
-          }
-          #invoice-print-area {
-            transform: none !important;
-            box-shadow: none !important;
-            margin: 0 !important;
-            width: 100% !important;
-            min-height: 0 !important;
-            height: auto !important;
-            padding: 0 !important;
-          }
-          div[style*="background: #7c3aed"],
-          div[style*="background: rgb(124, 58, 237)"] {
-             background-color: #7c3aed !important;
-             color-adjust: exact;
-          }
-        }
-        
-        .animate-fade-in {
-          animation: fadeIn 0.3s ease-out forwards;
-        }
-        
-        @keyframes fadeIn {
-          from { opacity: 0; transform: translateY(10px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* Hide scrollbars for the invoice viewer */
-        .no-scrollbar::-webkit-scrollbar {
-          display: none;
-        }
-        .no-scrollbar {
-          -ms-overflow-style: none;
-          scrollbar-width: none;
-        }
-      `}</style>
+      {!previewMode && <style>{WINDOW_CSS}</style>}
     </div>
   );
   return previewMode ? tree : createPortal(tree, document.body);

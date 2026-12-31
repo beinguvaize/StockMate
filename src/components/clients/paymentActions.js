@@ -1,4 +1,5 @@
-import { classifyWriteFailure, isTransportFailure } from '../../lib/writeOutcome';
+import { isTransportFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { METHOD_LABEL } from '../../lib/clientStatement';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 
@@ -98,7 +99,7 @@ export async function runPaymentWrite(fn, { guard, onStart, onFail, onDone, onSe
 }
 
 /** True when a failure may have gone through, so further writes stay disabled. */
-export const mayHaveSaved = (failure) => !!failure && classifyWriteFailure(failure).maySaved;
+export const mayHaveSaved = (failure) => !!failure && classifyWrite(failure).maySaved;
 
 /**
  * Every receipt recorded against this client, newest first, with the

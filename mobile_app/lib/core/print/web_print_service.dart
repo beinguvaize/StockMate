@@ -43,6 +43,12 @@ class WebPrintService {
     return _render('/embed/invoice/$invoiceId');
   }
 
+  /// The refund slip (/embed/refund/:refundId, web PR 356). Until that web
+  /// change is deployed the page never signals ready and this throws.
+  static Future<Uint8List?> renderRefundPdf(String refundId) {
+    return _render('/embed/refund/$refundId');
+  }
+
   static Future<Uint8List?> _render(String path) async {
     // Transient network blips (slow DNS, momentary drop) are common on
     // mobile data — one retry here means the caller only ever sees the

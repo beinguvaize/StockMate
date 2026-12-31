@@ -2,8 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Search, Trash2, FileText } from 'lucide-react';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
-import { calculateGST } from '../../lib/gstEngine';
-import { resolvePrice } from '../../lib/priceResolver';
+import { lineTaxRate } from '../../lib/gstEngine';
+import { estimateEditBasis, estimateEditTotals, estimateParty, repriceLines, tierRate, WALK_IN } from '../../lib/estimateEdit';
+import { shadowEstimateEdit } from '../../lib/rustcore/savedShadow';
 import { supabase } from '../../lib/supabase';
 import { lbl, field } from '../../pages/purchases/lib/ui';
 import { amt2, rupees2, EstimateStatusPill } from './parts';
@@ -13,14 +14,18 @@ import { lineAmount } from '../../lib/estimateView';
  * Edit estimate (estimates-05), drawn as a page inside Estimates. The logic
  * is today's editor, moved here unchanged: the client sets the price tier,
  * changing the tier re-prices every line from the price lists, totals come
- * from calculateGST, and the same payload goes to useEstimates.update (or
- * create when there is no estimate). The New estimate button opens the
+ * from lib/estimateEdit (the estimate's own price rule, its charges and
+ * discount kept), and the payload goes to useEstimates.update (or create when
+ * there is no estimate). The New estimate button opens the
  * shared New document page instead.
  */
 export default function EstimateEditor({ estimate, tenantId, clients = [], products = [], businessProfile, onSave, onClose, onReread }) {
   const editingId = estimate?.id || null;
   const cur = businessProfile?.currencySymbol || '₹';
   const bizState = businessProfile?.state || '';
+  // A shop not filing GST (tax mode NONE) adds no GST to an estimate, as the
+  // POS and the New document page already do.
+  const noGst = String(businessProfile?.tax_mode || '').toUpperCase() === 'NONE';
   const [clientId, setClientId] = useState(estimate?.client_id || '');
   const [lines, setLines] = useState(Array.isArray(estimate?.items) ? estimate.items : []);
   const [validUntil, setValidUntil] = useState(estimate?.valid_until || '');
@@ -37,8 +42,14 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
       .then(({ data }) => setPriceLists(data || []));
   }, [tenantId]);
 
-  const client = clients.find((c) => c.id === clientId);
-  const totals = useMemo(() => calculateGST(lines, bizState, client?.state || ''), [lines, bizState, client]);
+  const { party, state: partyState } = useMemo(() => estimateParty(estimate, clientId, clients), [estimate, clientId, clients]);
+  // The customer the estimate was saved with, when not one of the clients. It
+  // stays in the list whatever is picked, beside Walk-in.
+  const savedId = estimate?.client_id || '';
+  const savedName = useMemo(() => estimateParty(estimate, savedId, clients).keptName, [estimate, savedId, clients]);
+  const basis = useMemo(() => estimateEditBasis(estimate, businessProfile?.tax_mode), [estimate, businessProfile?.tax_mode]);
+  const edit = useMemo(() => estimateEditTotals(lines, basis, bizState, partyState), [lines, basis, bizState, partyState]);
+  const totals = edit.gst;
 
   const prodMatches = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
@@ -47,12 +58,11 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   }, [prodSearch, products]);
 
   const addLine = (p) => {
-    const base = Number(p.sellingPrice || 0);
-    const rate = resolvePrice(priceLists, p.id, priceTier, 1, base);
     setLines((prev) => [...prev, {
       id: p.id, name: p.name, qty: 1,
-      rate: Number(rate) || base,
-      taxRate: Number(p.taxRate ?? 18),
+      rate: tierRate(p, priceLists, priceTier),
+      // The product's own rate, else 0 -- never an assumed 18 (shown on the line).
+      taxRate: lineTaxRate(p.taxRate),
       hsn_code: p.hsn_code || p.sku || '',
     }]);
     setProdSearch('');
@@ -61,11 +71,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   // Switch tier → re-price existing lines from their product's tier price.
   const applyTier = (tier) => {
     setPriceTier(tier);
-    setLines((prev) => prev.map((l) => {
-      const p = products.find((x) => x.id === l.id);
-      const base = Number(p?.sellingPrice || l.rate || 0);
-      return { ...l, rate: Number(resolvePrice(priceLists, l.id, tier, l.qty || 1, base)) || base };
-    }));
+    setLines((prev) => repriceLines(prev, products, priceLists, tier));
   };
   const patchLine = (i, patch) => setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
   const delLine = (i) => setLines((prev) => prev.filter((_, idx) => idx !== i));
@@ -75,22 +81,19 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
     setSaving(true); setSaveErr(null);
     const t = totals;
     const payload = {
-      client_id: clientId || null,
-      client_name: client?.name || 'Walk-in',
-      client_gstin: client?.gst_no || null,
-      client_phone: client?.contact || null,
-      place_of_supply: client?.state || null,
+      ...party,
       is_interstate: t.isInterstate,
       valid_until: validUntil || null,
-      items: lines,
+      items: t.items,
       taxable_amount: t.taxable, tax_total: t.totalTax,
       cgst_amount: t.cgst, sgst_amount: t.sgst, igst_amount: t.igst,
-      discount_total: t.discount, round_off: t.roundOff, grand_total: t.grandTotal,
+      discount_total: edit.discountTotal, round_off: t.roundOff, grand_total: edit.total,
       notes,
     };
     try {
       const { error } = await onSave(editingId, payload);
       if (error) { setSaveErr(error); return; }
+      shadowEstimateEdit(tenantId, lines, basis, edit);
       onClose();
     } catch (e) {
       setSaveErr(e || new Error('Save failed'));
@@ -123,7 +126,8 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
           <span className={lbl}>Client</span>
           <select value={clientId} className={field}
             onChange={(ev) => { const id = ev.target.value; setClientId(id); const c = clients.find((x) => x.id === id); if (c?.price_tier) applyTier(String(c.price_tier).toUpperCase()); }}>
-            <option value="">Walk-in (no client)</option>
+            <option value="">{savedName && !savedId ? `${savedName} (not in your clients)` : 'Walk-in (no client)'}</option>
+            {savedName && <option value={savedId || WALK_IN}>{savedId ? `${savedName} (not in your clients)` : 'Walk-in (no client)'}</option>}
             {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>
@@ -174,7 +178,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
             {lines.map((l, i) => (
               <tr key={i} className="border-t border-sep">
                 <td className="px-3.5 py-2 text-mute tabular-nums">{i + 1}</td>
-                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b><small className="block text-[12px] text-mute">GST {l.taxRate}%</small></td>
+                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b>{!noGst && <small className="block text-[12px] text-mute">GST {lineTaxRate(l.taxRate)}%</small>}</td>
                 <td className="px-2 py-2"><input type="number" min="1" aria-label={`Quantity of ${l.name}`} value={l.qty} onChange={(ev) => patchLine(i, { qty: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-2 py-2"><input type="number" min="0" aria-label={`Rate of ${l.name}`} value={l.rate} onChange={(ev) => patchLine(i, { rate: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-3.5 py-2 text-right font-tight font-medium tabular-nums">{rupees2(lineAmount(l), cur)}</td>
@@ -203,8 +207,9 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
           <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Taxable value</span><span className="font-tight font-medium tabular-nums text-ink-2">{rupees2(totals.taxable, cur)}</span></div>
           <div className="flex justify-between py-[3px] text-[13px] text-body"><span>GST</span><span className="font-tight font-medium tabular-nums text-ink-2">{rupees2(totals.totalTax, cur)}</span></div>
           {round !== 0 && <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Round off</span><span className="font-tight font-medium tabular-nums text-ink-2">{round > 0 ? '+' : '−'}{amt2(Math.abs(round))}</span></div>}
+          {edit.adjust !== 0 && <div className="flex justify-between py-[3px] text-[13px] text-body"><span>Charges less discount</span><span className="font-tight font-medium tabular-nums text-ink-2">{edit.adjust > 0 ? '+' : '−'}{amt2(Math.abs(edit.adjust))}</span></div>}
           <div className="mt-2 flex items-baseline justify-between border-t border-line pt-2.5 font-tight text-[15px] font-semibold">
-            <span>Total</span><span className="text-[22px] tracking-[-0.02em] tabular-nums">{rupees2(totals.grandTotal, cur)}</span>
+            <span>Total</span><span className="text-[22px] tracking-[-0.02em] tabular-nums">{rupees2(edit.total, cur)}</span>
           </div>
         </div>
       </div>

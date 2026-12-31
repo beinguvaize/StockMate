@@ -7,8 +7,12 @@
 // Single source of truth, aligned 1:1 with the public pricing page at
 // bookledger.in/pricing (website pricing wins — decided Jul 2026).
 // Ladder: FREE < GROWTH < PRO < ENTERPRISE.
-// maxInvoices: monthly invoice cap (-1 = unlimited)
+// maxInvoices: monthly BILL cap (-1 = unlimited). Counter/POS bills and
+//              invoices count together.
 // maxUsers:    seat cap (-1 = unlimited)
+// The SERVER enforces both (plan_limits() in migration 20270207); these
+// numbers are for display and must match it (tenancy.limits.test.js checks).
+// Growth 1 user / 300 bills and Pro 3 users: owner's decision, 16 Dec 2026.
 export const PLANS = {
   FREE: {
     label: 'Free',
@@ -24,7 +28,10 @@ export const PLANS = {
     price: '₹1,999/yr',
     modules: [
       'dashboard', 'inventory', 'sales', 'clients', 'expenses', 'daybook', 'invoices',
-      'purchases', 'suppliers', 'payroll', 'reports', 'estimates',
+      // Payroll moved to Pro (owner's decision, Dec 2026). A Growth shop that
+      // already ran payroll keeps it to the end of its paid period: see
+      // mayKeepPayroll below and supabase payroll_grandfathered().
+      'purchases', 'suppliers', 'reports', 'estimates',
       // A salon or tuition centre on Growth IS the customer for appointments.
       // It sat in ENTERPRISE only, so the vertical's own feature was unreachable
       // to everyone who would buy it — the comment below records that Enterprise
@@ -32,8 +39,8 @@ export const PLANS = {
       'appointments',
     ],
     features: ['gstr_export', 'offline_30_days'],
-    maxUsers: 3,
-    maxInvoices: 1000,
+    maxUsers: 1,
+    maxInvoices: 300,
     color: 'bg-emerald-50 text-emerald-600',
   },
   PRO: {
@@ -49,14 +56,16 @@ export const PLANS = {
       // services tenant locked out of the thing they signed up for.
       'appointments',
     ],
-    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days'],
-    maxUsers: 5,
+    // reports_detailed: the PRO half of the reports split (lib/reportsView
+    // REPORT_CATALOGUE `plan`); Growth has the basic reports.
+    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days', 'reports_detailed'],
+    maxUsers: 3,
     maxInvoices: -1,
     color: 'bg-blue-50 text-blue-600',
   },
   ENTERPRISE: {
     label: 'Enterprise',
-    price: '₹3,999/yr',
+    price: '₹7,999/yr',
     modules: [
       'dashboard', 'inventory', 'sales', 'clients', 'expenses', 'daybook', 'invoices',
       'purchases', 'suppliers', 'vehicles', 'orders', 'payroll', 'reports',
@@ -67,7 +76,7 @@ export const PLANS = {
       'appointments', 'kds', 'labels',
       'users', 'settings', 'audit-log',
     ],
-    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days'],
+    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days', 'reports_detailed'],
     maxUsers: -1,
     maxInvoices: -1,
     color: 'bg-purple-50 text-purple-600',
@@ -231,6 +240,35 @@ export const trialLapseAt = (trialEndDate) => {
   return from + TRIAL_GRACE_DAYS * 86400000;
 };
 
+// ── Paid period end (pay once for a year, migration 20270181) ────────────────
+//
+// A plan bought online runs to plan_paid_until. At that moment the shop moves
+// to plan_after_period if the owner chose one (downgrade, or FREE to cancel);
+// PLAN_GRACE_DAYS later a shop that did not renew is FREE. The database's
+// get_my_effective_plan() applies the same rule to every server gate, and an
+// hourly job writes it into tenants.plan so the phone agrees. Never applies to
+// a trial, nor to a plan with no paid-until date (set up by hand).
+
+/** Days after the paid-until date before an unrenewed shop drops to FREE.
+ *  Owner decision; must match billing_grace_days() in the database. */
+export const PLAN_GRACE_DAYS = 3;
+
+const DAY_MS = 86400000;
+
+/**
+ * The plan a PAID period's end imposes right now, or null when it imposes
+ * nothing (not a paid period, or the period is still running).
+ */
+export const paidPeriodPlan = (tenant, now = Date.now()) => {
+  if (!tenant || tenant.status === 'TRIAL' || !tenant.plan_paid_until) return null;
+  const until = new Date(tenant.plan_paid_until).getTime();
+  if (!Number.isFinite(until) || now < until) return null;
+  if (now >= until + PLAN_GRACE_DAYS * DAY_MS) return 'FREE';
+  const next = String(tenant.plan_after_period || '').toUpperCase();
+  if (!next) return null; // in grace: keeps its plan
+  return PLANS[next] && next !== 'STARTER' ? next : 'FREE';
+};
+
 /**
  * The plan a tenant should actually be gated on, which is not always the plan
  * stored on the row.
@@ -247,11 +285,58 @@ export const trialLapseAt = (trialEndDate) => {
 export const effectivePlan = (tenant) => {
   const stored = String(tenant?.plan || 'FREE').toUpperCase();
   const known = PLANS[stored] ? stored : 'FREE';
+  const paid = paidPeriodPlan(tenant);
+  if (paid) return paid;
   if (tenant?.status !== 'TRIAL' || !tenant?.trial_end_date) return known;
 
   if (isTrialLapsed(tenant)) return 'FREE';
 
   return (PLAN_ORDER[TRIAL_PLAN] ?? 0) > (PLAN_ORDER[known] ?? 0) ? TRIAL_PLAN : known;
+};
+
+// ── Payroll on Growth, grandfathered ─────────────────────────────────────────
+//
+// Payroll moved from Growth to Pro. A Growth shop that already used it must not
+// lose its own pay records in the middle of a year it paid for, so it keeps
+// payroll while: its plan in effect is GROWTH, its paid period
+// (plan_paid_until) has not ended, the sunset has not passed (a Growth renewal
+// does not keep it for ever), and it has a pay run or attendance row created
+// before the cut-over. The last part needs the shop's rows, so the server
+// answers it (payroll_grandfathered(), migration 20270180); this is the part
+// the client can tell from the tenant row alone. Both dates mirror the SQL.
+
+/** Payroll rows created before this keep a Growth shop on payroll. */
+export const PAYROLL_CUTOVER = '2026-12-15T00:00:00Z';
+
+/** No Growth shop keeps payroll past this, whatever it renews. */
+export const PAYROLL_GRANDFATHER_UNTIL = '2027-12-15T00:00:00Z';
+
+/**
+ * True when this tenant COULD still keep payroll on Growth: the plan in effect
+ * is GROWTH, its paid period is running and the sunset has not passed. Whether
+ * it actually does also depends on it having used payroll before the cut-over,
+ * which only the server can see.
+ */
+export const mayKeepPayroll = (tenant, now = Date.now()) => {
+  if (!tenant || effectivePlan(tenant) !== 'GROWTH') return false;
+  const paidUntil = tenant.plan_paid_until ? new Date(tenant.plan_paid_until).getTime() : NaN;
+  if (!Number.isFinite(paidUntil) || paidUntil <= now) return false;
+  return now < new Date(PAYROLL_GRANDFATHER_UNTIL).getTime();
+};
+
+/**
+ * Module gate for a tenant, with the payroll grandfather rule.
+ *
+ * `payrollKept` is the server's answer to payroll_grandfathered(): true, false,
+ * or null while not known yet (loading, offline, error). Unknown is treated as
+ * yes for a shop that may keep payroll: the server still refuses every payroll
+ * write it should not take, and showing an "Upgrade" wall to a shop that paid
+ * for payroll, because a request was slow, is the worse mistake.
+ */
+export const tenantHasModule = (tenant, moduleKey, { payrollKept = null, now = Date.now() } = {}) => {
+  if (isModuleAvailable(effectivePlan(tenant), moduleKey)) return true;
+  if (moduleKey !== 'payroll' || !mayKeepPayroll(tenant, now)) return false;
+  return payrollKept !== false;
 };
 
 /**

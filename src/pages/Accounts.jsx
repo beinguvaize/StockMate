@@ -7,6 +7,7 @@ import { cn, formatDate } from '../lib/utils';
 import {
   inr, visibleAccounts, upiHandlesFor, mergedBalance, totalBalance, linkedUpiIds, ledgerRows,
   accountSubline, LEDGER_FILTERS,
+  refTypeLabel,
 } from '../lib/accountsView';
 import { Button } from '../components/ui/button';
 import { CloseButton } from '../components/ui/SidePanel';
@@ -269,10 +270,10 @@ const Accounts = () => {
                         </span>
                         <div className="min-w-0">
                           <b className="flex flex-wrap items-center gap-1.5 font-tight text-[13.5px] font-semibold text-ink">
-                            <span className="min-w-0 break-words">{t.note || t.ref_type}</span>
+                            <span className="min-w-0 break-words">{t.note || refTypeLabel(t.ref_type)}</span>
                             {t.isUpi && <Pill small>UPI</Pill>}
                           </b>
-                          <small className="block text-[12px] text-mute">{formatDate(t.date)} · {t.ref_type}</small>
+                          <small className="block text-[12px] text-mute">{formatDate(t.date)} · {refTypeLabel(t.ref_type)}</small>
                         </div>
                         <span className="flex-1" />
                         <b className={cn('whitespace-nowrap font-tight text-[13.5px] font-semibold tabular-nums', isIn ? 'text-good-text' : 'text-bad-text')}>

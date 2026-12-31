@@ -23,6 +23,7 @@ import { cn } from '../lib/utils';
 import { rupees2 } from './estimates/parts';
 import WriteFailure from './invoices/WriteFailure';
 import { Button } from './ui/button';
+import { BalanceStrip } from './ui/BalanceFigure';
 import { PAY_LABEL, plural } from '../lib/vehiclesView';
 import { BackLink, VehicleIcon, Initials, Stepper, IconBtn, Eyebrow } from './vehicles/parts';
 
@@ -343,11 +344,14 @@ const VanSaleBuilder = ({
 
           <div ref={clientDropRef} className="relative mx-[18px] mb-2.5">
             {selClient && !clientDropOpen ? (
+              <>
               <div className="flex items-center gap-2.5 rounded-xl bg-tile px-3 py-2.5">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-amber-soft font-tight text-[12px] font-semibold uppercase text-amber-text">{(selClient.name || '?').slice(0, 2)}</span>
                 <div className="min-w-0 flex-1"><b className="block truncate font-tight text-[13.5px] font-semibold">{selClient.name}</b><small className="text-[12px] text-mute">Client · type a name to change, or Walk-in</small></div>
                 <button type="button" onClick={() => { setClientDropOpen(true); setClientSearch(''); }} className="font-tight text-[12.5px] font-semibold text-amber-text hover:underline underline-offset-4">Change</button>
               </div>
+              <BalanceStrip balance={selClient.outstanding_balance} billTotal={total} cur={sym} fmt={money2} className="mt-1.5" />
+              </>
             ) : (
               <div className="relative">
                 <Search size={14} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-mute" />

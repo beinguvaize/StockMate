@@ -1,4 +1,5 @@
 import { buildBackup, backupFileName, CHUNK_SIZE } from './backupFile';
+import { withStatus } from './serverReach';
 
 /**
  * Take the shop's backup and hand the file to the browser. Moved here
@@ -10,7 +11,7 @@ import { buildBackup, backupFileName, CHUNK_SIZE } from './backupFile';
  * Returns { payload, rows, tableCount }. Throws on any failed call.
  */
 export async function downloadShopBackup({ supabase, tenantId, tenantName, onProgress = () => {} }) {
-  const { data: manifest, error: mErr } = await supabase.rpc('shop_backup_manifest', { p_tenant_id: tenantId });
+  const { data: manifest, error: mErr } = withStatus(await supabase.rpc('shop_backup_manifest', { p_tenant_id: tenantId }));
   if (mErr) throw mErr;
 
   const tables = {};
@@ -22,9 +23,9 @@ export async function downloadShopBackup({ supabase, tenantId, tenantName, onPro
     // Paged by the server in primary-key order, so pages neither overlap
     // nor skip, and no single call approaches the time limit.
     for (let offset = 0; ; offset += CHUNK_SIZE) {
-      const { data, error } = await supabase.rpc('export_shop_table', {
+      const { data, error } = withStatus(await supabase.rpc('export_shop_table', {
         p_tenant_id: tenantId, p_table: m.table, p_offset: offset, p_limit: CHUNK_SIZE,
-      });
+      }));
       if (error) throw error;
       rows.push(...(data || []));
       if (!data || data.length < CHUNK_SIZE) break;

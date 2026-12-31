@@ -1,3 +1,6 @@
+/// sales.delivery_method, as the web reads it.
+bool isDeliveryBill(Object? method) => '${method ?? ''}'.toUpperCase() == 'DELIVERY';
+
 class Sale {
   final String id;
   final String? shopId;
@@ -9,6 +12,11 @@ class Sale {
   final List<dynamic>? items;
   final double? subtotal;
   final double? discount;
+  /// Made by the GST-after-the-order-discount rule (20270170 / 20270171).
+  /// Null when the row does not say (the phone's saved copy does not keep it).
+  final bool? gstAfterDiscount;
+  /// A delivery bill: its fee is inside totalAmount and kept nowhere else.
+  final bool isDelivery;
   final double? tax;
   final double? totalAmount;
   final double? paidAmount;
@@ -21,8 +29,16 @@ class Sale {
   final double receiptPaid;
   final String? date;
   final String? status;
+  /// sales.voided_at, set when the bill was voided. Null on a live bill.
+  final String? voidedAt;
   final DateTime? createdAt;
   final String? invoiceId; // back-link if this sale has been converted to a GST invoice
+  /// sales.fulfillment_status: 'FULFILLED' (a counter bill), or for a
+  /// Delivery bill made on the web 'PENDING_DISPATCH' until it is dispatched,
+  /// then 'DISPATCHED'. Read from the server row (every sales read is
+  /// `select *`); null when the row does not carry it (the phone's old offline
+  /// table, a sale still queued on this phone).
+  final String? fulfillmentStatus;
   /// Null for a sale the server has. 'pending' = rung on this phone and still
   /// queued; 'refused' = the server said no on replay (NOT in the books).
   final String? syncState;
@@ -38,6 +54,8 @@ class Sale {
     this.items,
     this.subtotal,
     this.discount,
+    this.gstAfterDiscount,
+    this.isDelivery = false,
     this.tax,
     this.totalAmount,
     this.paidAmount,
@@ -45,8 +63,10 @@ class Sale {
     this.receiptPaid = 0,
     this.date,
     this.status,
+    this.voidedAt,
     this.createdAt,
     this.invoiceId,
+    this.fulfillmentStatus,
     this.syncState,
   });
 
@@ -72,6 +92,8 @@ class Sale {
       items: json['items'] as List<dynamic>?,
       subtotal: (json['subtotal'] as num?)?.toDouble(),
       discount: (json['discount'] as num?)?.toDouble(),
+      gstAfterDiscount: json.containsKey('gst_after_discount') ? json['gst_after_discount'] == true : null,
+      isDelivery: isDeliveryBill(json['delivery_method']),
       tax: (json['tax'] as num?)?.toDouble(),
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       paidAmount: (json['paidAmount'] as num?)?.toDouble(),
@@ -79,12 +101,14 @@ class Sale {
       receiptPaid: (json['receipt_paid'] as num?)?.toDouble() ?? 0,
       date: json['date'] as String?,
       status: json['status'] as String?,
+      voidedAt: json['voided_at'] as String?,
       // The time shown for a sale: when it was billed (sold_at) if the phone
       // sent it, else when it reached the server. A sale billed offline
       // otherwise shows the next morning's upload time.
       createdAt: DateTime.tryParse(
           '${json['sold_at'] ?? json['created_at'] ?? ''}'),
       invoiceId: json['invoice_id'] as String?,
+      fulfillmentStatus: json['fulfillment_status'] as String?,
       syncState: json['_sync'] == 'synced' ? null : json['_sync'] as String?,
     );
   }

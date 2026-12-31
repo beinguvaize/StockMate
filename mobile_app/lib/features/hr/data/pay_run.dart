@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/database/sync_errors.dart'
+    show classifyFailure, FailureKind;
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
@@ -110,6 +112,54 @@ class PayRun {
 String isoDay(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
+/// Said when the server did not answer (a gateway 502/503/504 while the
+/// database stalls, no connection, a time limit). Same words as the web.
+const kUnreachableText =
+    "Couldn't reach the server. Nothing was changed. Try again.";
+
+/// True when the server (or the gateway in front of it) did not give its own
+/// answer. payroll-run's own 502 `read_failed` is that too: it could not read.
+/// A refusal the database gave is false.
+bool payrollUnreachable(Object e) {
+  if (e is FunctionException) {
+    final d = e.details;
+    if (d is Map && d['reason'] == 'read_failed') return true;
+    return const {408, 429, 502, 503, 504}.contains(e.status);
+  }
+  return classifyFailure(e) == FailureKind.transport;
+}
+
+/// process_payroll_run refused with 23505 on THIS run's payroll row:
+/// constraint payroll_pkey with the key exactly the run id. Only then is the
+/// run saved (by an earlier slide). A collision on an expense or advance-entry
+/// key means this call's own insert rolled back: nothing was saved, so it is
+/// a refusal and must never read as "Paid". Same for any other 23505.
+bool isRunAlreadySaved(Object e, String runId) {
+  if (e is! PostgrestException || e.code != '23505' || runId.isEmpty) return false;
+  final text = '${e.message} ${e.details ?? ''}';
+  return text.contains('"payroll_pkey"') && text.contains('Key (id)=($runId)');
+}
+
+/// The words when the slide could not be costed: this slide sent nothing.
+/// When the slide before it may have saved (its reply was lost), that is still
+/// said: costing failing now does not make the earlier slide "not saved".
+/// Same rule as the web (src/lib/payrollCommit.js costFailureText).
+String payCostFailureText(Object e, {bool maySavedBefore = false}) {
+  if (!maySavedBefore) {
+    return payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+  }
+  final thisSlide = payrollUnreachable(e)
+      ? 'This slide could not reach the server, so it sent nothing.'
+      : 'This slide sent nothing: the pay could not be worked out (${payrollError(e)}).';
+  return 'The last slide may already be saved: the server did not confirm it. '
+      '$thisSlide Slide again: if it did go through, nobody is paid twice.';
+}
+
+/// What a failed read says: the plain sentence when the server did not
+/// answer, the server's own reason otherwise.
+String payrollProblem(Object e, String what) =>
+    payrollUnreachable(e) ? kUnreachableText : '$what (${payrollError(e)})';
+
 /// The real reason a call failed, never `Instance of ...`.
 String payrollError(Object e) {
   if (e is FunctionException) {
@@ -155,14 +205,23 @@ Future<({int expenses, bool replayed})> savePayRun({
   required String paymentMethod,
   required List<PayLine> lines,
 }) async {
-  final data = await supabase.rpc('process_payroll_run', params: {
-    'p_tenant_id': tenantId,
-    'p_run_id': runId,
-    'p_period': period,
-    'p_payment_method': paymentMethod,
-    'p_items': lines.map((l) => l.raw).toList(),
-    'p_processed_at': DateTime.now().toUtc().toIso8601String(),
-  });
+  final Object? data;
+  try {
+    data = await supabase.rpc('process_payroll_run', params: {
+      'p_tenant_id': tenantId,
+      'p_run_id': runId,
+      'p_period': period,
+      'p_payment_method': paymentMethod,
+      'p_items': lines.map((l) => l.raw).toList(),
+      'p_processed_at': DateTime.now().toUtc().toIso8601String(),
+    });
+  } on PostgrestException catch (e) {
+    // The run id is already taken: an earlier slide of this same run
+    // committed (its reply was lost, or it was still saving when this one
+    // arrived). The run IS saved; never "may not have saved. duplicate key".
+    if (isRunAlreadySaved(e, runId)) return (expenses: 0, replayed: true);
+    rethrow;
+  }
   final m = data is Map ? data : const {};
   return (
     expenses: _n(m['expenses']).round(),

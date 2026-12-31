@@ -15,8 +15,6 @@ import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/cash_collection/data/collect_client_payment.dart';
-import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
-    show creditReceiptRow;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import 'support/fake_sync_transport.dart';
@@ -143,14 +141,5 @@ void main() {
     net.refuse[id] = 'Access denied';
     await expectLater(collect(payId, 400), throwsA(isA<PostgrestException>()));
     expect(payId.current, id);
-  });
-
-  test('invoice payment keeps the method picked in the sheet', () {
-    for (final m in ['CASH', 'UPI', 'BANK']) {
-      final row = creditReceiptRow(
-          id: 'CP-1', tenantId: 'T1', clientId: 'C', amount: 50,
-          date: '2026-11-29', pickedMethod: m);
-      expect(row['payment_method'], m);
-    }
   });
 }

@@ -15,7 +15,7 @@ import {
   mfgWords, orderCards, bomCards, completedText, ordersFoot, bomsFoot, qtyText,
 } from '../lib/manufacturingView';
 import { formatDate } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 
 /**
  * Manufacturing (web redesign, approved mockups manufacturing-01 … 10).
@@ -57,7 +57,7 @@ export default function Manufacturing() {
     const r = await fn(dlg.id);
     if (r?.success) { addNotification(`${noun.charAt(0).toUpperCase()}${noun.slice(1)} deleted`, 'success'); return undefined; }
     console.error(`[manufacturing] delete ${noun} failed:`, r?.error);
-    const f = classifyWriteFailure(r?.error, { noun: 'delete' });
+    const f = classifyWrite(r?.error, { noun: 'delete' });
     if (f.maySaved) { await refetch(); return { tone: 'warn', message: `${f.title}. ${f.detail} It may have gone through; the list has been read again.` }; }
     return `${f.title}. ${f.detail}`;
   };

@@ -10,7 +10,10 @@ export const b64u = (buf: ArrayBuffer | Uint8Array): string => {
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
-export const unb64u = (s: string): Uint8Array => {
+// Uint8Array<ArrayBuffer> (type only): WebCrypto takes a BufferSource, which
+// a Uint8Array over a possibly-shared buffer is not. Uint8Array.from always
+// makes a plain ArrayBuffer, so this only states what is already true.
+export const unb64u = (s: string): Uint8Array<ArrayBuffer> => {
   const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
   return Uint8Array.from(atob(p), (c) => c.charCodeAt(0));
 };

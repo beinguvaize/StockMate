@@ -211,7 +211,7 @@ describe('the restore screen', () => {
     // A dropped connection during restore_apply may or may not have
     // committed. Saying "failed" could send the owner to restore twice;
     // saying "done" could hide that it never ran.
-    expect(PAGE).toMatch(/isTransportFailure\(err\) && jobId/);
+    expect(PAGE).toMatch(/mayHaveCommitted\(err\) && jobId/);
     expect(PAGE).toMatch(/rpc\('restore_last'[\s\S]{0,120}data\?\.id === jobId/);
   });
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { effectivePlan, trialDaysLeft, isTrialExpired, isTrialLapsed, trialNotice, TRIAL_GRACE_DAYS, PLANS, TRIAL_ENFORCEMENT_START, isModuleAvailable } from './tenancy';
+import { effectivePlan, trialDaysLeft, isTrialExpired, isTrialLapsed, trialNotice, TRIAL_GRACE_DAYS, PLANS, TRIAL_ENFORCEMENT_START, isModuleAvailable,
+  getRequiredPlan, mayKeepPayroll, tenantHasModule, PAYROLL_CUTOVER, PAYROLL_GRANDFATHER_UNTIL } from './tenancy';
 
 /**
  * What a tenant can reach is decided here, so a wrong answer either bills a
@@ -221,13 +222,28 @@ describe('module gating', () => {
     }
   });
 
-  it('opens Growth up to purchases, reports, payroll and estimates', () => {
-    for (const m of ['purchases', 'suppliers', 'reports', 'payroll', 'estimates']) {
+  it('opens Growth up to purchases, reports and estimates', () => {
+    for (const m of ['purchases', 'suppliers', 'reports', 'estimates']) {
       expect(can('GROWTH', m)).toBe(true);
     }
-    // ...but not the Pro tier above it.
-    for (const m of ['orders', 'vehicles', 'manufacturing', 'accounts']) {
+    // ...but not the Pro tier above it. Payroll moved to Pro in Dec 2026.
+    for (const m of ['orders', 'vehicles', 'manufacturing', 'accounts', 'payroll']) {
       expect(can('GROWTH', m)).toBe(false);
+    }
+    // STARTER is the old name for Growth and follows it.
+    expect(can('STARTER', 'payroll')).toBe(false);
+  });
+
+  it('puts payroll on Pro and Enterprise, and sells it as Pro', () => {
+    expect(can('PRO', 'payroll')).toBe(true);
+    expect(can('ENTERPRISE', 'payroll')).toBe(true);
+    // The upgrade screen names the lowest plan that carries the module.
+    expect(getRequiredPlan('payroll')).toBe('PRO');
+  });
+
+  it('gives a running trial payroll, whatever plan it signed up on', () => {
+    for (const p of ['FREE', 'GROWTH', 'STARTER']) {
+      expect(can(effectivePlan(trial(p, 30)), 'payroll')).toBe(true);
     }
   });
 
@@ -258,5 +274,57 @@ describe('module gating', () => {
     for (const p of ['FREE', 'GROWTH', 'PRO', 'ENTERPRISE']) {
       expect(can(p, 'some-future-module')).toBe(false);
     }
+  });
+});
+
+describe('payroll on Growth, grandfathered', () => {
+  // A fixed "now" inside the grandfather window, so these stay true whatever
+  // day the suite runs.
+  const NOW = new Date('2027-03-01T00:00:00Z').getTime();
+  const at = (iso) => new Date(iso).toISOString();
+  const growth = (paidUntil) => ({ plan: 'GROWTH', status: 'ACTIVE', plan_paid_until: paidUntil });
+
+  it('the cut-over comes before the sunset', () => {
+    expect(new Date(PAYROLL_CUTOVER) < new Date(PAYROLL_GRANDFATHER_UNTIL)).toBe(true);
+  });
+
+  it('a paying Growth shop may keep payroll until its paid period ends', () => {
+    expect(mayKeepPayroll(growth(at('2027-12-12T00:00:00Z')), NOW)).toBe(true);
+    expect(mayKeepPayroll(growth(at('2027-02-01T00:00:00Z')), NOW)).toBe(false); // period over
+    expect(mayKeepPayroll(growth(null), NOW)).toBe(false);                     // never paid
+  });
+
+  it('nobody keeps it past the sunset, even after renewing Growth', () => {
+    const after = new Date(PAYROLL_GRANDFATHER_UNTIL).getTime() + 86400000;
+    expect(mayKeepPayroll(growth(at('2028-12-01T00:00:00Z')), after)).toBe(false);
+  });
+
+  it('only Growth is ever grandfathered', () => {
+    expect(mayKeepPayroll({ plan: 'FREE', status: 'ACTIVE', plan_paid_until: at('2027-12-12T00:00:00Z') }, NOW)).toBe(false);
+    expect(mayKeepPayroll(null, NOW)).toBe(false);
+  });
+
+  it('opens payroll only when the server confirms the shop used it before the cut-over', () => {
+    const t = growth(at('2027-12-12T00:00:00Z'));
+    expect(tenantHasModule(t, 'payroll', { payrollKept: true, now: NOW })).toBe(true);
+    expect(tenantHasModule(t, 'payroll', { payrollKept: false, now: NOW })).toBe(false);
+    // Not known yet (loading, offline): open; the server still refuses writes.
+    expect(tenantHasModule(t, 'payroll', { payrollKept: null, now: NOW })).toBe(true);
+  });
+
+  it('a Growth shop with no paid period sees the upgrade gate, whatever the server says', () => {
+    expect(tenantHasModule(growth(null), 'payroll', { payrollKept: true, now: NOW })).toBe(false);
+  });
+
+  it('the grandfather rule touches payroll only', () => {
+    const t = growth(at('2027-12-12T00:00:00Z'));
+    expect(tenantHasModule(t, 'vehicles', { payrollKept: true, now: NOW })).toBe(false);
+    expect(tenantHasModule(t, 'purchases', { payrollKept: false, now: NOW })).toBe(true);
+  });
+
+  it('Pro, Enterprise and trials have payroll without asking', () => {
+    expect(tenantHasModule({ plan: 'PRO', status: 'ACTIVE' }, 'payroll', { payrollKept: false, now: NOW })).toBe(true);
+    expect(tenantHasModule({ plan: 'ENTERPRISE', status: 'ACTIVE' }, 'payroll', { payrollKept: false, now: NOW })).toBe(true);
+    expect(tenantHasModule(trial('GROWTH', 30), 'payroll', { payrollKept: false, now: NOW })).toBe(true);
   });
 });

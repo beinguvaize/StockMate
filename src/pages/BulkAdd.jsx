@@ -7,7 +7,7 @@ import { Note, ProgressBar, downloadCsv } from '../components/tools/parts';
 import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
 import { normalizeHsn } from '../lib/hsn';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from '../lib/bulkRows';
 import { cn, randomChars } from '../lib/utils';
 import { caseName } from '../lib/shopTextStyle';
@@ -235,18 +235,18 @@ const BulkAdd = () => {
         if (!requestIdRef.current) requestIdRef.current = genId('BULK');
         sent.forEach(({ r }) => { statusOf[r] = { state: 'saving' }; });
         push();
-        const { data, error } = await supabase.rpc('bulk_add_products', {
+        const { data, error } = withStatus(await supabase.rpc('bulk_add_products', {
           p_tenant_id: currentTenantId,
           p_request_id: requestIdRef.current,
           p_rows: payloads.map(({ tenant_id: _t, ...p }) => p),
-        });
+        }));
         if (error && isMissingRpc(error)) {
           rpcRef.current = false;          // nothing ran; use the old inserts
         } else {
           viaRpc = true;
           rpcRef.current = true;
           if (error) {
-            const lost = isTransportFailure(error);
+            const lost = mayHaveCommitted(error);
             console.error('[BulkAdd] bulk_add_products failed:', error);
             if (!lost) requestIdRef.current = null;   // answered: next send is a new request
             sent.forEach(({ r }) => {
@@ -291,7 +291,7 @@ const BulkAdd = () => {
           const chunkRows = gridRowOf.slice(i, i + 50);
           chunkRows.forEach(r => { statusOf[r] = { state: 'saving' }; });
           push();
-          const { error } = await supabase.from(table).insert(chunk);
+          const { error } = withStatus(await supabase.from(table).insert(chunk));
           if (!error) {
             inserted += chunk.length;
             chunkRows.forEach(r => { statusOf[r] = { state: 'saved', note: hsnNote[r] }; });
@@ -299,18 +299,18 @@ const BulkAdd = () => {
             push();
             continue;
           }
-          const firstTryDropped = isTransportFailure(error);
+          const firstTryDropped = mayHaveCommitted(error);
           // Fall back row-by-row so one bad row doesn't sink the chunk.
           for (let j = 0; j < chunk.length; j++) {
             const p = chunk[j];
             const r = chunkRows[j];
-            const { error: e2 } = await supabase.from(table).insert(p);
+            const { error: e2 } = withStatus(await supabase.from(table).insert(p));
             if (e2) {
               failed++;
               problems++;
               console.error(`[BulkAdd] ${type} row failed:`, p.name, e2);
               if (reasons.length < 5) reasons.push(`${p.name}: ${e2.message || String(e2)}`);
-              statusOf[r] = rowOutcome(e2, { firstTryDropped, isTransport: isTransportFailure });
+              statusOf[r] = rowOutcome(e2, { firstTryDropped, isTransport: mayHaveCommitted });
             } else {
               inserted++;
               statusOf[r] = { state: 'saved', note: hsnNote[r] };

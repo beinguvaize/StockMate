@@ -20,10 +20,13 @@ import { fileURLToPath } from 'url';
  * reads as a crash.
  */
 
-const SRC = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), '..', 'pages', 'sales', 'components', 'InvoiceBuilder.jsx'),
-  'utf8',
-);
+// The register (InvoiceBuilder) hands a refusal to the error card's words,
+// which live in lib/posSaveFailure since the POS redesign: read both.
+const SALES = join(dirname(fileURLToPath(import.meta.url)), '..', 'pages', 'sales');
+const SRC = [
+  join(SALES, 'components', 'InvoiceBuilder.jsx'),
+  join(SALES, 'lib', 'posSaveFailure.js'),
+].map((f) => readFileSync(f, 'utf8')).join('\n');
 
 /** Every marker process_sale can raise, with the words the cashier should see. */
 const MARKERS = [

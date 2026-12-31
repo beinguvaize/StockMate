@@ -25,13 +25,15 @@
 -- Side-effect-free: BEGIN / ROLLBACK wraps everything. Fails loud with
 -- RAISE EXCEPTION on any mismatch; emits 'OK:' notices per passing case.
 --
--- Subject tenant: pass one explicitly, or let it find a demo/test tenant by
--- name. It refuses rather than guessing, and that refusal has already earned
--- itself once -- run unpointed on dev it declined, because every tenant there
--- is a copy named after the real business.
+-- Subject tenant: pass one explicitly, or, unpointed, the test builds its own
+-- throwaway shop (fresh ids, one user, one warehouse, one stocked product)
+-- inside the same rolled-back transaction. It never picks an existing tenant
+-- by itself: picking "the first demo/test tenant by name" found, on dev, a
+-- leftover empty fixture with no user and no stock, and on prod could find a
+-- real shop.
 --
 -- Run:
---   psql "<conn>" -f supabase/tests/replay_idempotency_test.sql              -- finds a demo tenant
+--   psql "<conn>" -f supabase/tests/replay_idempotency_test.sql              -- builds its own shop
 --   psql "<conn>" -c "SET stockmate.test_tenant = '<uuid>'" -f ...           -- or name one
 -- or via the Supabase MCP execute_sql.
 
@@ -42,6 +44,8 @@ DECLARE
   k_tenant   uuid;
   k_user     uuid;
   k_product  text;
+  k_tag      text;
+  k_loc      uuid;
   v_items    jsonb;
   v_id       text;
   -- replayed / control measurements
@@ -51,17 +55,33 @@ DECLARE
   v_status text;
   v_nargs  int;
 BEGIN
-  -- An explicit tenant wins; otherwise look for one that announces itself as
-  -- disposable. Never fall back to "the first tenant", which on dev is a copy
-  -- of the real business and on prod IS the real business.
+  -- An explicit tenant wins; otherwise build a throwaway shop with fresh ids
+  -- (DELETE is a soft delete, so a reused id would silently no-op). Never
+  -- fall back to an existing tenant: on dev that is a copy of the real
+  -- business or an empty leftover fixture, and on prod it IS the business.
   k_tenant := NULLIF(current_setting('stockmate.test_tenant', true), '')::uuid;
   IF k_tenant IS NULL THEN
-    SELECT id INTO k_tenant FROM public.tenants
-     WHERE name ILIKE '%demo%' OR name ILIKE '%test%' ORDER BY created_at LIMIT 1;
+    k_tenant := gen_random_uuid();
+    k_user   := gen_random_uuid();
+    k_tag    := substr(md5(gen_random_uuid()::text), 1, 6);
+    k_loc    := gen_random_uuid();
+    INSERT INTO public.tenants (id, name, slug) VALUES (k_tenant, 'Replay test ' || k_tag, 'replay-test-' || k_tag);
+    INSERT INTO public.users (id, name, tenant_id, roles) VALUES (k_user::text, 'replay owner', k_tenant, ARRAY['OWNER']);
+    INSERT INTO public.business_profile (id, tenant_id, name) VALUES ('RPL' || k_tag || '-BP', k_tenant, 'replay shop');
+    INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default)
+    VALUES ('RPL' || k_tag || '-CASH', k_tenant, 'Cash', 'CASH', 0, true);
+    INSERT INTO public.inventory_locations (id, tenant_id, name, type) VALUES (k_loc, k_tenant, 'W1', 'WAREHOUSE');
+    INSERT INTO public.products (id, tenant_id, name, "costPrice", "sellingPrice", "taxRate", tax_rate, product_type)
+    VALUES ('RPL' || k_tag || '-P', k_tenant, 'replay product', 40, 100, 0, 0, 'GOODS');
+    INSERT INTO public.product_batches (tenant_id, product_id, received_date, unit_cost, qty_received, qty_remaining)
+    VALUES (k_tenant, 'RPL' || k_tag || '-P', current_date - 30, 40, 50, 50);
+    INSERT INTO public.inventory_balances (location_id, product_id, quantity, tenant_id)
+    VALUES (k_loc, 'RPL' || k_tag || '-P', 50, k_tenant);
   END IF;
-  IF k_tenant IS NULL THEN
-    RAISE EXCEPTION 'no demo/test tenant here and none named via stockmate.test_tenant — refusing to write to a real one';
-  END IF;
+  -- process_sale checks the caller belongs to the shop.
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', (SELECT id FROM public.users WHERE tenant_id = k_tenant LIMIT 1), 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', (SELECT id FROM public.users WHERE tenant_id = k_tenant LIMIT 1)::text, true);
 
   SELECT id INTO k_user FROM public.users WHERE tenant_id = k_tenant LIMIT 1;
   SELECT id INTO k_product FROM public.products

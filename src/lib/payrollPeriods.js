@@ -459,22 +459,99 @@ function processedDay(stamp) {
   return Number.isNaN(d.getTime()) ? null : SHOP_DAY.format(d);
 }
 
-export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
-  if (!from || !to || !employeeId) return 0;
+/**
+ * What an earlier run's line SETTLED for its days: the pay that left in cash
+ * plus the pay set against a staff advance.
+ *
+ * Since staff advances (20270199) the server stores `netPay` as the cash only
+ * and keeps the whole figure as `earnedNet` (netPay + advanceRecovered). Netting
+ * on cash alone meant a day whose pay all went to an advance (netPay 0) looked
+ * unpaid and could be paid again, and a part-recovered day was netted short by
+ * the recovered part. A line saved before advances has neither field and its
+ * netPay is the whole figure.
+ */
+export function settledOf(item) {
+  if (!item) return 0;
+  const earned = item.earnedNet == null ? NaN : Number(item.earnedNet);
+  if (Number.isFinite(earned)) return earned;
+  return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
+}
+
+/**
+ * The BASE pay an earlier run's line settled for its days.
+ *
+ * Bonus, overtime and commission are paid once, for the run they were added
+ * to: they are not pay for days, so a later run over the same days must not
+ * set them against its base pay. Deductions and statutory deductions were
+ * charges taken from that pay, not pay left owing, so they do not make the
+ * days "unpaid" either. What the line settled for its days is therefore its
+ * base pay less the part an even earlier run had already covered.
+ *
+ * A line saved without basePay (very old) falls back to what it settled.
+ */
+export function baseSettledOf(item) {
+  if (!item) return 0;
+  const base = item.basePay == null ? NaN : Number(item.basePay);
+  if (!Number.isFinite(base)) return settledOf(item);
+  return Math.max(0, base - (Number(item.alreadyPaid) || 0));
+}
+
+/**
+ * The part of a line's base pay that fell on the days lo..hi.
+ *
+ * A day-rate line made since this change records `dayPay`, its wage per worked
+ * day; its share is exactly the wage of the overlapping days. Every other line
+ * (salaried, or a day-rate line saved before `dayPay`) is spread evenly over
+ * the calendar days it covered: right for salaries, which accrue by the day,
+ * and the old rule for day-rate lines, which recorded only a count.
+ */
+function shareOfDays(item, pFrom, pTo, lo, hi, dayCount) {
+  const dp = item?.dayPay;
+  if (dp && typeof dp === 'object' && !Array.isArray(dp)) {
+    let all = 0, inside = 0;
+    for (const [day, v] of Object.entries(dp)) {
+      const w = Number(v) || 0;
+      if (w <= 0) continue;
+      all += w;
+      if (day >= lo && day <= hi) inside += w;
+    }
+    if (all > 0) return inside / all;
+  }
+  const runDays = dayCount(pFrom, pTo);
+  const shared = dayCount(lo, hi);
+  if (runDays <= 0 || shared <= 0) return 0;
+  return shared >= runDays ? 1 : shared / runDays;
+}
+
+/**
+ * What earlier runs already covered for the days in [from, to]: the base pay
+ * (see baseSettledOf) and, per statutory line, what was already deducted.
+ *
+ * Statutory deductions (EPF, ESI, professional tax, TDS) are worked out on a
+ * month's wage with monthly ceilings and slabs. A later run over days an
+ * earlier run paid works them out again on the whole wage and charges only
+ * what the earlier run did not, so neither the employee nor the statutory
+ * register is charged twice. `statutory` maps a line's label to the amount
+ * already deducted; a line saved with only a total (no statutoryLines) is
+ * kept under '*'. Each earlier run counts by the same share as its base pay.
+ */
+export function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
+  const out = { base: 0, statutory: {} };
+  if (!from || !to || !employeeId) return out;
   const wFrom = parseISO(from), wTo = parseISO(to);
-  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return 0;
+  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return out;
 
   const dayCount = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000) + 1;
 
-  let total = 0;
+  let base = 0;
   for (const r of records || []) {
     if (!r || r.deleted_at) continue;
     const p = parsePeriod(r.period);
     if (!p) continue;
 
     const item = (r.items || []).find(i => i.employeeId === employeeId);
-    const net = Number(item?.netPay || 0);
-    if (net <= 0) continue;
+    if (!item) continue;
+    const net = baseSettledOf(item);
 
     // Day-rate pay covers nothing after the day the run was made. Only ever
     // shortens the period, and never to before it starts, so a run dated ahead
@@ -490,12 +567,29 @@ export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const hi = pTo    < to   ? pTo    : to;
     if (lo > hi) continue;
 
-    const runDays = dayCount(p.from, pTo);
-    const shared  = dayCount(lo, hi);
-    if (runDays <= 0 || shared <= 0) continue;
+    const share = shareOfDays(item, p.from, pTo, lo, hi, dayCount);
+    if (!(share > 0)) continue;
+    if (net > 0) base += net * share;
 
-    // Fully inside the window: the whole payment was for these days.
-    total += shared >= runDays ? net : net * (shared / runDays);
+    // A line saved without basePay is counted above by what it settled, which
+    // is already after its statutory: netting that statutory again would
+    // count it twice.
+    if (!(Number(item.basePay) > 0)) continue;
+    const lines = Array.isArray(item.statutoryLines) ? item.statutoryLines : null;
+    if (lines && lines.length) {
+      for (const l of lines) {
+        const amt = Number(l?.amount) || 0;
+        if (amt > 0) out.statutory[l.label] = (out.statutory[l.label] || 0) + amt * share;
+      }
+    } else if (Number(item.statutoryTotal) > 0) {
+      out.statutory['*'] = (out.statutory['*'] || 0) + Number(item.statutoryTotal) * share;
+    }
   }
-  return Math.round(total);
+  out.base = Math.round(base);
+  for (const k of Object.keys(out.statutory)) out.statutory[k] = Math.round(out.statutory[k]);
+  return out;
+}
+
+export function paidForWindow(args = {}) {
+  return coveredForWindow(args).base;
 }

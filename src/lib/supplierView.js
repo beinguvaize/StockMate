@@ -19,31 +19,57 @@
  * Pure functions, no React. `today` is 'YYYY-MM-DD' in the shop's time zone.
  */
 import { owedBySupplier, purchaseTotal, purchasePaid } from './supplierOwed';
+import { supplierOf, sharedNames } from './supplierMatch';
 import { groupPurchasesIntoBills } from './bills';
+import { waitingByLine, withWaiting } from './waitingSupplierPayments';
 import { decorateBills, daysBetween, fmtDate } from '../pages/purchases/lib/register';
 
 const DAY = 86400000;
 const daysSince = (d, now = Date.now()) => (d ? Math.floor((now - new Date(d).getTime()) / DAY) : null);
 
-/** A purchase or bill belongs to a supplier by id, or by name on older rows. */
-const matches = (s, p) => s.id === p.supplier_id || s.name === p.supplier_name;
-
 /**
  * Every bill (one per physical bill, as the ledger and Purchases group them)
  * with the register's due date and state, and the supplier it belongs to.
  */
-export function decoratedSupplierBills({ suppliers = [], purchases = [], payments = [], today }) {
-  const bills = decorateBills(groupPurchasesIntoBills(purchases || []), {
+export function decoratedSupplierBills({ suppliers = [], purchases = [], payments = [], waitingPayments = [], today }) {
+  const bills = withWaiting(decorateBills(groupPurchasesIntoBills(purchases || []), {
     suppliers: suppliers || [], payments: payments || [], today,
-  });
+  }), waitingByLine(purchases || [], waitingPayments, payments), waitingPayments);
+  const shared = sharedNames(suppliers);
   return bills.map((b) => {
-    const sup = (suppliers || []).find((s) => matches(s, b)) || null;
+    const sup = supplierOf(b, suppliers, shared);
     return { ...b, supplierKey: sup?.id || null };
   });
 }
 
 /** An unpaid bill: owing something and not cancelled. */
 export const isOpenBill = (b) => b.state !== 'paid' && b.state !== 'cancelled';
+
+/** How many of a supplier's bills are unpaid, and how much is unpaid on them. An advance does not hide them. */
+export const unpaidBillsOf = (row) => {
+  const open = row?._due?.open || [];
+  return { count: open.length, unpaid: Math.round(open.reduce((s, b) => s + b.due, 0) * 100) / 100 };
+};
+
+/**
+ * Unpaid bills whose supplier is not on the list (removed, or never on it): [{ name, count, unpaid }].
+ * No supplier's figures hold them, a supplier added again under the same name
+ * included, so the pages say so. Bills that only carry a name two suppliers
+ * share are unplacedRows (lib/supplierMatch).
+ */
+export function goneSupplierBills(decorated = [], suppliers = []) {
+  const shared = sharedNames(suppliers);
+  const by = new Map();
+  for (const b of decorated) {
+    if (b.supplierKey || !isOpenBill(b) || !(b.supplier_id || (b.supplier_name && !shared.has(b.supplier_name)))) continue;
+    const name = b.supplier_name || 'an unnamed supplier';
+    const o = by.get(name) || { name, count: 0, unpaid: 0 };
+    o.count += 1;
+    o.unpaid = Math.round((o.unpaid + b.due) * 100) / 100;
+    by.set(name, o);
+  }
+  return [...by.values()].sort((a, b) => b.unpaid - a.unpaid);
+}
 
 /**
  * The status pill a bill carries, in the Purchases register's words:
@@ -53,6 +79,7 @@ export function billPill(b) {
   if (!b) return null;
   if (b.state === 'cancelled') return { tone: 'neutral', text: 'Cancelled' };
   if (b.state === 'paid') return { tone: 'good', text: 'Paid' };
+  if (b.state === 'waiting') return { tone: 'warn', text: 'Waiting to send' };
   if (b.state === 'over') return { tone: 'bad', text: `Overdue ${-b.dleft}d` };
   if (b.state === 'part') return { tone: 'warn', text: 'Part paid' };
   if (b.dleft === 0) return { tone: 'neutral', text: 'Due today' };
@@ -112,18 +139,20 @@ export function supplierDue(bills = []) {
  *   lastBill / oldestUnpaid  dates over purchase rows, as before
  * plus, read-only, the register's due state (`due`) for the new column.
  */
-export function supplierRows({ suppliers = [], purchases = [], supplierPayments = [], purchaseReturns = [], decorated = [] }) {
+export function supplierRows({ suppliers = [], purchases = [], supplierPayments = [], purchaseReturns = [], decorated = [], waitingPayments = [] }) {
   const by = {};
+  const byLine = waitingByLine(purchases || [], waitingPayments, supplierPayments);
   (suppliers || []).forEach((s) => {
     by[s.id] = { bills: [], payments: [], payable: 0, advance: 0, billCount: 0, lastBill: null, lastBillNo: null, oldestUnpaid: null, purchased: 0, decorated: [] };
   });
 
+  const shared = sharedNames(suppliers);
   (purchases || []).forEach((p) => {
-    const sup = (suppliers || []).find((s) => matches(s, p));
+    const sup = supplierOf(p, suppliers, shared);
     if (!sup) return;
     const f = by[sup.id];
     const total = purchaseTotal(p);
-    const due = Math.max(0, total - purchasePaid(p));
+    const due = Math.max(0, total - purchasePaid(p) - (byLine.get(p.id) || 0));
     f.bills.push({ ...p, _total: total, _due: due });
     f.billCount += 1;
     f.purchased += total;
@@ -138,8 +167,8 @@ export function supplierRows({ suppliers = [], purchases = [], supplierPayments 
 
   (decorated || []).forEach((b) => { if (b.supplierKey && by[b.supplierKey]) by[b.supplierKey].decorated.push(b); });
 
-  const owed = owedBySupplier(suppliers, { purchases, purchaseReturns, supplierPayments });
-  owed.forEach((o, id) => { if (by[id]) { by[id].payable = o.owed; by[id].advance = o.advance; } });
+  const owed = owedBySupplier(suppliers, { purchases, purchaseReturns, supplierPayments, waitingPayments });
+  owed.forEach((o, id) => { if (by[id]) { by[id].payable = o.owed; by[id].advance = o.advance; by[id].waiting = o.waiting; } });
 
   Object.values(by).forEach((f) => {
     f.bills.sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -153,6 +182,7 @@ export function supplierRows({ suppliers = [], purchases = [], supplierPayments 
       _f: f,
       _advance: f.advance || 0,
       _payable: f.payable || 0,
+      _waiting: f.waiting || 0,   // payments to them that wait to be sent: off _payable already
       _due: supplierDue(f.decorated),
     };
   });
@@ -165,7 +195,7 @@ export const FILTERS = [
 ];
 
 const inFilter = (r, filter) => {
-  if (filter === 'OWING') return r._payable > 0.01;
+  if (filter === 'OWING') return r._payable > 0.01 || r._waiting > 0.01;
   if (filter === 'OVERDUE') return r._due.overdue;
   return true;
 };

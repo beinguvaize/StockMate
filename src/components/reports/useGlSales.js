@@ -1,14 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
+import { useReadTogether } from './reportRefresh';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { nextDay } from './useGlPayments';
 
 const SALE_COLS = 'id, tenant_id, date, totalAmount, totalCogs, paidAmount, paymentMethod, paymentStatus, status, voided_at, deleted_at, '
   + 'sale_items(line_total, tax_rate, deleted_at)';
 const RECEIPT_COLS = 'id, tenant_id, date, direction, amount, ref_type, ref_id';
-const RETURN_COLS = 'id, tenant_id, date, total_amount, client_id, '
-  + 'sales_return_items(line_total, tax_rate, quantity, cost_price, deleted_at)';
+const RETURN_COLS = 'id, tenant_id, date, total_amount, client_id, sale_id, '
+  + 'sales_return_items(line_total, tax_rate, quantity, cost_price, deleted_at), '
+  // The bill's void state: a voided bill's return has no journal (20270167).
+  + 'sale:sales(voided_at, status, paymentStatus)';
 
 /** How many sale ids go in one `ref_id in (...)` request (keeps the URL short). */
 export const ID_CHUNK = 100;
@@ -106,23 +109,34 @@ export default function useGlSales(range) {
   const start = range?.start || null;
   const end = range?.end || null;
 
+  // The latest answer wins: a read on its way when a refresh was shown is older.
+  const turn = useRef(0);
+  const alone = useReadTogether(async () => {
+    if (!currentTenantId) return null;
+    const next = await readGlSales((t) => supabase.from(t), currentTenantId, { start, end });
+    return () => { turn.current += 1; setData(next); setError(null); setLoading(false); };
+  }, !!error);
+
   const run = useCallback(async () => {
     if (!currentTenantId) return;
+    const mine = ++turn.current;
+    const current = () => mounted.current && mine === turn.current;
     setLoading(true);
+    alone();
     setError(null);
     try {
       const out = await readGlSales((t) => supabase.from(t), currentTenantId, { start, end });
-      if (mounted.current) setData(out);
+      if (current()) setData(out);
     } catch (err) {
       console.error('[useGlSales] sales for the general ledger failed to load:', err);
-      if (mounted.current) {
+      if (current()) {
         setData(EMPTY);
         setError(err);
       }
     } finally {
-      if (mounted.current) setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [currentTenantId, start, end]);
+  }, [currentTenantId, start, end, alone]);
 
   useEffect(() => {
     mounted.current = true;

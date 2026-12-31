@@ -1,0 +1,10 @@
+# Cloudflare Pages headers for the bookledger.in landing project only
+# (output dir public/landing). The web app at app.bookledger.in is a separate
+# Pages project built to dist/, which only reads a _headers file at its root,
+# so this file does not touch the app.
+# No Content-Security-Policy yet: register.html and inline scripts need a proper pass first.
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

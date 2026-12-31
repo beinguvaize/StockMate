@@ -6,8 +6,9 @@ import { Seg } from '../documents/DocParts';
 import { Skeleton } from '../ui/States';
 import { cn } from '../../lib/utils';
 import { usePayRunPreview } from '../../hooks/usePayRunPreview';
+import { usePayRunCheck } from '../../hooks/usePayRunCheck';
 import { fetchPayRun, cleanAdjustments } from '../../lib/payRunClient';
-import { payRun, payFailureText } from '../../lib/payrollCommit';
+import { payRun, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import {
   runWindow, windowProblem, rangeWords, monthWords, daysInclusive, mondayOf, periodWords,
   runLineNote, isDayRateType, PAY_METHODS, methodLabel, daysText, shopDay, dayWords,
@@ -29,7 +30,7 @@ const MODES = [['MONTHLY', 'Monthly'], ['WEEKLY', 'Weekly'], ['CUSTOM', 'Custom'
 const ADJ = [['overtime', 'Overtime / extra'], ['commission', 'Commission'], ['bonus', 'Bonus'], ['deductions', 'Deductions']];
 const selCls = 'h-9 min-w-[150px] rounded-[10px] bg-surface px-3 text-[13.5px] text-ink shadow-[inset_0_0_0_1px_var(--color-line)] focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-ink)]';
 
-export default function RunPayrollDialog({ open, onClose, tenantId, initial, today, pendingAttendance = 0, accountFor, processPayroll, onSaved }) {
+export default function RunPayrollDialog({ open, onClose, tenantId, initial, today, pendingAttendance = 0, accountFor, processPayroll, onSaved, employees = [], records = null }) {
   const [mode, setMode] = useState('MONTHLY');
   const [month, setMonth] = useState(today.slice(0, 7));
   const [weekStart, setWeekStart] = useState(mondayOf(today));
@@ -42,6 +43,8 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState(null);         // { tone, text }
   const runId = useRef(null);
+  // The last press of THIS run id may have saved (its reply was lost).
+  const maySavedBefore = useRef(false);
   const reopenedBy = initial?.reason || null;
 
   // Opening sets the dates (Re-run opens on the run being corrected).
@@ -58,6 +61,7 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
     // A fresh id per opening: the same id twice is how the server knows a
     // retry from a second, deliberate run.
     runId.current = crypto.randomUUID();
+    maySavedBefore.current = false;
   }, [open, initial]);
 
   const win = runWindow({ mode, month, weekStart, from, to });
@@ -71,6 +75,7 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
     setAckFor(null);
     setMsg(null);
     runId.current = crypto.randomUUID();
+    maySavedBefore.current = false;
   }, [winKey]);
 
   const adjustments = useMemo(() => cleanAdjustments(adjust), [adjust]);
@@ -79,6 +84,7 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
     enabled: open && !problem, debounceMs: 300,
   });
   const data = preview.data;
+  usePayRunCheck(tenantId, data?.run || null, { employees, records });
   const items = data?.run?.items || [];
   const held = data?.run?.held || [];
   const total = Number(data?.run?.totalNet || 0);
@@ -114,8 +120,14 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
       return;
     }
     if (out.status === 'confirm') { setMsg({ tone: 'warn', text: 'These dates have already been paid. Tick the box above to pay them again.' }); return; }
-    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: `Nothing was paid: the pay figures could not be worked out. ${out.error?.message || ''}` }); return; }
-    setMsg({ tone: out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Confirm again' }) });
+    if (out.status === 'cost-failed') {
+      // Keep "may already be saved" from the press before: this one sent nothing.
+      const before = maySavedBefore.current;
+      setMsg({ tone: before ? 'warn' : 'bad', text: costFailureText(out.error, { maySavedBefore: before, again: 'Press Confirm again' }) });
+      return;
+    }
+    if (out.failure.maySaved) maySavedBefore.current = true;
+    setMsg({ tone: out.failure.alreadySaved ? 'info' : out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Confirm again' }) });
   };
 
   const th = 'bg-tile px-2.5 py-[9px] font-tight text-[11.5px] font-semibold text-mute whitespace-nowrap';
@@ -183,7 +195,9 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
             <p className="px-[22px] py-8 text-center text-[13.5px] text-bad-text">{problem}</p>
           ) : preview.error && !data ? (
             <div className="px-[22px] py-8 text-center text-[13.5px] text-bad-text">
-              The pay figures could not be worked out: {preview.error.message}{' '}
+              {preview.error.kind === 'connection'
+                ? "Couldn't reach the server. Nothing was changed."
+                : `The pay figures could not be worked out: ${preview.error.message}`}{' '}
               <button type="button" onClick={preview.reload} className="font-tight font-semibold underline">Try again</button>
             </div>
           ) : !data ? (

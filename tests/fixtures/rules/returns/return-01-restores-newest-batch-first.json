@@ -1,0 +1,378 @@
+{
+  "id": "return-01-restores-newest-batch-first",
+  "rule": "process_sales_return",
+  "rule_md5": "5e2cf756e80d27535ac2cb95dde442e3",
+  "description": "4 of 5 units returned: the newest batch the sale drew from goes back first (3 at 9), then 1 at 8; the bill's cost drops 35; the client is credited 80. The line's recorded cost_price is 8 (the first consumption row), not what was reversed.",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "suppliers": [
+      {
+        "id": "SUP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Supplier One",
+        "balance": 0
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 100
+      }
+    ],
+    "products": [
+      {
+        "id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Salt",
+        "costPrice": 10,
+        "stock": 10,
+        "product_type": "STANDARD"
+      }
+    ],
+    "inventory_balances": [
+      {
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "product_id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "quantity": 10
+      }
+    ],
+    "product_batches": [
+      {
+        "id": "44444444-0000-4000-8000-000000000001",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "product_id": "P-SALT",
+        "purchase_id": null,
+        "received_date": "2026-11-01",
+        "unit_cost": 8,
+        "qty_received": 2,
+        "qty_remaining": 0,
+        "expiry_date": null,
+        "created_at": "2026-11-01T09:00:00Z"
+      },
+      {
+        "id": "44444444-0000-4000-8000-000000000002",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "product_id": "P-SALT",
+        "purchase_id": null,
+        "received_date": "2026-11-10",
+        "unit_cost": 9,
+        "qty_received": 10,
+        "qty_remaining": 7,
+        "expiry_date": null,
+        "created_at": "2026-11-10T09:00:00Z"
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2000",
+        "name": "Payables",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "sales": [
+      {
+        "id": "S-R",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 100,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CREDIT",
+        "date": "2026-11-20",
+        "created_at": "2026-11-20T10:00:00Z",
+        "totalCogs": 43,
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "items": [
+          {
+            "id": "P-SALT",
+            "name": "Salt",
+            "quantity": 5,
+            "rate": 20
+          }
+        ]
+      }
+    ],
+    "sale_items": [
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "line_no": 1,
+        "product_id": "P-SALT",
+        "product_name": "Salt",
+        "quantity": 5,
+        "rate": 20
+      }
+    ],
+    "sale_batch_consumption": [
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "product_id": "P-SALT",
+        "batch_id": "44444444-0000-4000-8000-000000000001",
+        "qty_taken": 2,
+        "unit_cost": 8,
+        "created_at": "2026-11-20T10:00:00Z"
+      },
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "product_id": "P-SALT",
+        "batch_id": "44444444-0000-4000-8000-000000000002",
+        "qty_taken": 3,
+        "unit_cost": 9,
+        "created_at": "2026-11-20T10:00:01Z"
+      }
+    ]
+  },
+  "when": {
+    "function": "process_sales_return",
+    "args": {
+      "p_id": "RET-01",
+      "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+      "p_sale_id": "S-R",
+      "p_invoice_id": null,
+      "p_client_id": "C-1",
+      "p_client_name": "Client One",
+      "p_items": [
+        {
+          "id": "P-SALT",
+          "name": "Salt",
+          "quantity": 4,
+          "rate": 20
+        }
+      ],
+      "p_total_amount": 80,
+      "p_reason": "damaged",
+      "p_date": "2026-12-05"
+    }
+  },
+  "then": {
+    "error": null,
+    "returns": [
+      null
+    ],
+    "rows": {
+      "sales_returns": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "id": "RET-01"
+            },
+            "expect": {
+              "cost_reversed": 35,
+              "total_amount": 80
+            }
+          }
+        ]
+      },
+      "sales_return_items": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "return_id": "RET-01"
+            },
+            "expect": {
+              "quantity": 4,
+              "rate": 20,
+              "cost_price": 8,
+              "line_total": 80,
+              "product_id": "P-SALT"
+            }
+          }
+        ]
+      },
+      "product_batches": [
+        {
+          "match": {
+            "id": "44444444-0000-4000-8000-000000000001"
+          },
+          "expect": {
+            "qty_remaining": 1
+          }
+        },
+        {
+          "match": {
+            "id": "44444444-0000-4000-8000-000000000002"
+          },
+          "expect": {
+            "qty_remaining": 10
+          }
+        }
+      ],
+      "sale_batch_consumption": [
+        {
+          "match": {
+            "batch_id": "44444444-0000-4000-8000-000000000001"
+          },
+          "expect": {
+            "qty_taken": 1
+          }
+        },
+        {
+          "match": {
+            "batch_id": "44444444-0000-4000-8000-000000000002"
+          },
+          "absent": true
+        }
+      ],
+      "inventory_balances": [
+        {
+          "match": {
+            "product_id": "P-SALT",
+            "location_id": "33333333-3333-4333-8333-333333333333"
+          },
+          "expect": {
+            "quantity": 14
+          }
+        }
+      ],
+      "sales": [
+        {
+          "match": {
+            "id": "S-R"
+          },
+          "expect": {
+            "totalCogs": 8
+          }
+        }
+      ],
+      "movement_log": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "product_id": "P-SALT"
+            },
+            "expect": {
+              "type": "IN",
+              "quantity": 4,
+              "reason": "Sales return: S-R (original cost restored)"
+            }
+          }
+        ]
+      },
+      "clients": [
+        {
+          "match": {
+            "id": "C-1"
+          },
+          "expect": {
+            "outstanding_balance": 20
+          }
+        }
+      ]
+    }
+  },
+  "derivation": "Consumption of S-R ordered by batch received_date DESC: B2 (3 @ 9) then B1 (1 of 2 @ 8). cost_back 27 + 8 = 35; totalCogs GREATEST(0, 43 - 35) = 8. Balance at the oldest warehouse 10 + 4. write_sales_return_lines took cost_price from the first consumption row by created_at (B1, 8). _client_balance: owed 100 - return 80 = 20.",
+  "superseded_by": [
+    "return-07-partial-return-costed-once"
+  ],
+  "superseded_note": "Fault 5, fixed by 20270117: the line now records the 35 restored (8.75 a unit), totalCogs stays 43 and cost_reversed is 0. The batch, balance, movement and client figures are unchanged (return-07 asserts them). Runs against production today only.",
+  "runs_on": "retired"
+}

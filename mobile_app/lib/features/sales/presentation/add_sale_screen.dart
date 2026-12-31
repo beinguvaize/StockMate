@@ -1,4 +1,4 @@
-import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException, JobStatus, SyncService, ZeroRowsException;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
@@ -12,6 +12,8 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
@@ -23,20 +25,25 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart'
+    show DupChoice;
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart' show billingScreensOpen;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
 import 'package:mobile_app/core/widgets/upi_qr_sheet.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 import 'package:mobile_app/features/accounts/presentation/providers/accounts_provider.dart';
+import 'package:mobile_app/core/utils/order_discount.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:printing/printing.dart';
-import 'package:mobile_app/core/database/sync_errors.dart' show describeRefusal;
+import 'package:mobile_app/core/database/sync_errors.dart' show FailureKind, classifyFailure, describeRefusal;
 import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
@@ -111,13 +118,54 @@ double saleGrossTotal(Iterable<CartItem> cart, String? taxMode) {
   return lines + tax;
 }
 
-/// The amounts _submit records: gross (see [saleGrossTotal]), the discount
-/// capped at it, and the net that goes to process_sale as p_total_amount.
-({double gross, double discount, double net}) saleTotals(
+/// The amounts _submit records.
+///   EXCLUSIVE  the order discount comes off the taxable value and GST is
+///              worked out on what is left (order_discount.dart, the server's
+///              rule from 20270170): net = lines - discount + GST. The
+///              discount is never more than the lines.
+///   INCLUSIVE  the order discount (which holds GST too) comes off each line
+///              in the same split, and GST is taken out of what is left
+///              (20270171): net = lines - discount, exactly.
+///   NONE       unchanged: the discount comes off [saleGrossTotal].
+/// gross is what the bill would be with no discount (display only).
+({double gross, double discount, double net, double tax, bool gstAfterDiscount}) saleTotals(
     Iterable<CartItem> cart, String? taxMode, double discount) {
+  final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
   final gross = saleGrossTotal(cart, taxMode);
+  if (mode != 'NONE' && mode != 'INCLUSIVE') {
+    final values = [for (final c in cart) c.lineTotal];
+    final rates = [for (final c in cart) c.product.taxRate.toDouble()];
+    final lines = values.fold(0.0, (a, b) => a + b);
+    final d = orderDiscountShares(values, discount).discount;
+    final tax = gstAfterOrderDiscount(values, rates, d);
+    return (gross: gross, discount: d, net: (lines - d + tax).clamp(0, double.infinity).toDouble(),
+        tax: tax, gstAfterDiscount: true);
+  }
+  if (mode == 'INCLUSIVE') {
+    final values = [for (final c in cart) c.lineTotal];
+    final rates = [for (final c in cart) c.product.taxRate.toDouble()];
+    final lines = values.fold(0.0, (a, b) => a + b);
+    final d = orderDiscountShares(values, discount).discount;
+    final tax = gstInsideAfterOrderDiscount(values, rates, d);
+    return (gross: gross, discount: d, net: (lines - d).clamp(0, double.infinity).toDouble(),
+        tax: tax, gstAfterDiscount: true);
+  }
   final d = discount.clamp(0, gross).toDouble();
-  return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble());
+  return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble(),
+      tax: 0.0, gstAfterDiscount: false);
+}
+
+/// What the client will owe once this bill is saved, as the checkout's
+/// "With this bill" says it: what they already owe, plus the part of this
+/// bill that is not paid now. [typedPaid] is the amount typed in "Amount
+/// paid" (null when left empty: a credit bill then pays nothing now, any
+/// other method pays the bill in full, as _submit records it). Paying more
+/// than the bill does not lower the old dues here. Same figure as the web's
+/// owedAfterBill + resolvePaid (src/pages/sales/lib/posPayment.js).
+double owedWithThisBill(double owes, double billTotal, double? typedPaid, {required bool credit}) {
+  final paidNow = typedPaid == null ? (credit ? 0.0 : billTotal) : (typedPaid < 0 ? 0.0 : typedPaid);
+  final onAccount = (billTotal - paidNow).clamp(0.0, double.infinity);
+  return ((owes + onAccount) * 100).round() / 100;
 }
 
 // ─── Cart model ───────────────────────────────────────────────────────────────
@@ -134,6 +182,15 @@ class CartItem {
 }
 
 // ─── POS Screen ───────────────────────────────────────────────────────────────
+
+/// What the customer pays now by UPI: the amount typed when it is less than
+/// the bill, to the paisa, otherwise the bill.
+double upiAmount(double bill, double? typed) {
+  if (typed == null) return bill;
+  double paisa(double v) => double.parse(v.toStringAsFixed(2));
+  final t = paisa(typed < 0 ? 0 : typed);
+  return t < paisa(bill) ? t : bill;
+}
 
 class AddSaleScreen extends ConsumerStatefulWidget {
   /// When set, stock is sourced from this vehicle's inventory location (Van Sale).
@@ -163,6 +220,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void initState() {
     super.initState();
+    // A bill may be in progress: the offline lock and shop-status screens
+    // wait until this screen closes (offline_guard.dart).
+    billingScreensOpen.value++;
     // Opening the till is a good moment to push anything still owed.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) nudgeSync(ref);
@@ -175,6 +235,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    if (billingScreensOpen.value > 0) billingScreensOpen.value--;
     super.dispose();
   }
 
@@ -241,6 +302,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
 
   double get _subtotal => _cart.fold(0, (s, c) => s + c.lineTotal);
 
+  /// The bill as checkout charges it (saleTotals: GST on top for an EXCLUSIVE
+  /// shop), before any discount: the discount is only typed at checkout. The
+  /// New-sale strip uses this so it agrees with checkout's "after" figure.
+  /// Read only from build: watched, so the strip follows the shop's tax mode
+  /// once the profile loads.
+  double get _billTotal => saleTotals(
+          _cart, ref.watch(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
+      .net;
+
   // ── Product detail sheet ──────────────────────────────────────────────────
 
   void _showProductDetail(Product p) {
@@ -272,16 +342,57 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
     );
     if (result != null && mounted) {
-      final products = ref.read(productsProvider).asData?.value ?? [];
-      try {
-        final p = products.firstWhere((p) => p.sku == result);
-        _showProductDetail(p);
-      } catch (_) {
-        if (mounted) {
+      final hits = ref.read(productCodesProvider).find(result);
+      // A van sells what it carries: its own quantities, as the list shows
+      // them. Null until the van's stock has been read.
+      final stock = widget.isVanSale
+          ? ref.read(vanStockProvider(widget.vehicleId!)).valueOrNull
+          : null;
+      final onVan = {
+        for (final v in stock ?? const []) if (v.quantity > 0) v.productId: v.quantity,
+      };
+      if (hits.length == 1) {
+        final p = hits.single;
+        if (!widget.isVanSale) {
+          _showProductDetail(p);
+        } else if (onVan.containsKey(p.id)) {
+          _showProductDetail(p.copyWith(stock: onVan[p.id]!));
+        } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('SKU "$result" not found'), backgroundColor: AppColors.danger),
+            SnackBar(
+              content: Text(stock == null
+                  ? "Your van's stock has not loaded"
+                  : identical(stock, noVanSaved)
+                      ? 'No van is set for you'
+                      : onVan.isEmpty
+                          ? 'No stock on your van'
+                          : 'Not on your van'),
+              backgroundColor: AppColors.danger,
+            ),
           );
         }
+      } else if (hits.length > 1) {
+        // Never pick: the search box lists every product on the code.
+        _searchController.text = result;
+        setState(() => _selectedCategory = null);
+        // A van lists only what it carries: say how many share the code all
+        // the same, or one listed product looks like the only one.
+        var next = 'Choose one.';
+        if (widget.isVanSale) {
+          final listed = hits.where((p) => onVan.containsKey(p.id)).length;
+          if (listed == 0) {
+            next = 'None is on your van.';
+          } else if (listed < hits.length) {
+            next = 'Only $listed ${listed == 1 ? 'is' : 'are'} on your van.';
+          }
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${hits.length} products have this code. $next')),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No product with barcode or SKU "$result"'), backgroundColor: AppColors.danger),
+        );
       }
     }
   }
@@ -365,6 +476,127 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
     }
   }
 
+  static const _upiNoMoney = <String, dynamic>{'paymentStatus': 'PENDING', 'paidAmount': 0};
+
+  static Map<String, dynamic> _upiVoid(String saleId, String userId) => {
+        'p_id': saleId,
+        'p_reason': 'UPI payment not received',
+        'p_user_id': userId,
+      };
+
+  /// UPI not received, and the bill is, or may be, on the server: cancel it.
+  /// An amount typed went into the cash book with the sale and void_sale
+  /// leaves money that is on a bill, so it is taken off first. Both steps are
+  /// kept on this phone before either is sent: a lost connection or a closed
+  /// app cannot leave the first done and the second forgotten.
+  Future<({String state, String reason, bool amountKept})> _cancelUpiBill(
+      SyncService sync, String saleId, String userId, {required bool amountInBook}) async {
+    final (int? money, int cancel) = await sync.db.transaction(() async => (
+          amountInBook
+              ? await sync.queueMutation(
+                  targetTable: 'sales',
+                  action: 'update',
+                  payload: {'id': saleId, 'fields': _upiNoMoney},
+                  fireAndForgetFlush: false)
+              : null,
+          await sync.queueMutation(
+              targetTable: 'rpc:void_sale',
+              action: 'rpc',
+              rpcName: 'void_sale',
+              payload: _upiVoid(saleId, userId),
+              fireAndForgetFlush: false),
+        ));
+    await sync.sync();
+    Future<SyncMutation> job(int id) =>
+        (sync.db.select(sync.db.syncMutations)..where((t) => t.id.equals(id))).getSingle();
+    final c = await job(cancel);
+    final m = money == null ? null : await job(money);
+    final amountKept = m?.status == JobStatus.failed;
+    final refused = c.status == JobStatus.failed ? c : amountKept ? m : null;
+    return (
+      state: c.status,
+      reason: refused == null
+          ? ''
+          : describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+      amountKept: amountKept,
+    );
+  }
+
+  /// UPI not received, and the copy on this phone is not sent again after a
+  /// refusal. An earlier try may still have been saved with its answer lost, so
+  /// the server is asked once, if there is a line. Only its answer makes the
+  /// bill cancelled; "not found" does not, a try may still be open there.
+  Future<({String state, String reason, bool amountKept})> _askRefusedUpiBill(
+      SyncService sync, SyncMutation refused, String saleId, String userId,
+      {required bool amountInBook}) async {
+    final notSent = (
+      state: JobStatus.discarded,
+      reason: describeRefusal(refused.lastError, rpcName: refused.rpcName).reason,
+      amountKept: false,
+    );
+    if (!await sync.transport.isOnline()) return notSent;
+    try {
+      // The amount comes off before the void, as in _cancelUpiBill.
+      if (amountInBook) {
+        await sync.transport.update('sales', saleId, _upiNoMoney);
+        amountInBook = false;
+      } else {
+        await sync.transport.rpc('void_sale', _upiVoid(saleId, userId));
+        return (state: JobStatus.success, reason: '', amountKept: false);
+      }
+    } catch (e) {
+      debugPrint('[SALE] refused UPI bill $saleId, asked the server: $e');
+      if (e is ZeroRowsException ||
+          classifyFailure(e) != FailureKind.refused ||
+          '$e'.contains('not found')) {
+        return notSent;
+      }
+    }
+    // The server has the bill: the rest is kept on this phone until answered.
+    return _cancelUpiBill(sync, saleId, userId, amountInBook: amountInBook);
+  }
+
+  /// Says what became of the bill, and only that.
+  Future<void> _tellUpiCancelled(
+      ({String state, String reason, bool amountKept}) r, double amount) {
+    final (title, message) = switch (r.state) {
+      JobStatus.failed => (
+          'Bill not cancelled',
+          'The payment did not arrive, but the bill could not be cancelled: '
+              '${r.reason}\n\nIt is still in the sales list as not paid. '
+              'Open the sync list and tap Retry.'
+        ),
+      JobStatus.success when r.amountKept => (
+          'Bill cancelled, check the cash book',
+          'The bill is cancelled, but ${Money.inrExact(amount)} is still in the '
+              'cash book: ${r.reason}\n\nOpen the sync list and tap Retry.'
+        ),
+      JobStatus.success => (
+          'Bill cancelled',
+          'The payment did not arrive, so the bill does not count.'
+        ),
+      // Withdrawn on this phone. Whether an earlier try reached the server is
+      // not known, so that is not said.
+      JobStatus.discarded => (
+          'Payment not received',
+          '${r.reason.isEmpty ? '' : '${r.reason}\n\n'}Not sent. Check Sales when '
+              'you are online: if this bill is there, cancel it.'
+        ),
+      _ => (
+          'Bill not cancelled yet',
+          'The payment did not arrive. The cancellation is kept on this phone and '
+              'is sent by itself when the server can be reached. Until then other '
+              'phones may still show the bill.'
+        ),
+    };
+    return showBlDialog<void>(
+      context: context,
+      title: title,
+      message: message,
+      actions: (ctx) => [BlButton('OK', onTap: () => Navigator.pop(ctx))],
+    );
+  }
+
   // Item 2: the checkout Save button mirrors this REAL state.
   final ValueNotifier<(SaveStatus, String?)> _saveState =
       ValueNotifier((SaveStatus.idle, null));
@@ -372,6 +604,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   String? _lastErr;
 
   Future<void> _submit(String paymentMethod, double? paidAmountOverride, [double discount = 0]) async {
+    // The phone's date is behind the latest time seen: no new bill (the
+    // cart stays as it is).
+    if (await refusedForPhoneDate(context, ref)) return;
+    if (!mounted) return;
     _lastOk = false;
     _lastErr = null;
     _saveState.value = (SaveStatus.saving, null);
@@ -480,8 +716,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         return m;
       }).toList();
 
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+      final now = phoneNow();
+      // Dated by the shop's day, as the web does, whatever zone the phone is in.
+      final dateStr = todayIst(now);
 
       final pm = paymentMethod == 'CREDIT_SALE' ? 'CREDIT' : paymentMethod;
       // UPI sales start as PENDING — the QR sheet's "Payment Received"
@@ -508,7 +745,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // recomputes paymentStatus and pushes any unpaid balance to the
       // client's outstanding ledger. Cash > total is treated as "change
       // given" by the RPC (caps at total, doesn't store change).
-      final paidAmt = paidAmountOverride;
+      // UPI: a smaller amount goes to the paisa, the figure the QR asks for.
+      final upiPays = paymentMethod == 'UPI' ? upiAmount(netTotal, paidAmountOverride) : netTotal;
+      final upiShort = upiPays < netTotal;
+      final paidAmt = upiShort ? upiPays : paidAmountOverride;
 
       final rpcParams = <String, dynamic>{
         'p_id':              saleId,
@@ -516,6 +756,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         'p_items':           payloadItems,
         'p_total_amount':    netTotal,
         'p_discount':        discountAmt,
+        // GST worked out after the order discount (EXCLUSIVE and INCLUSIVE,
+        // 20270170 / 20270171). Sent on every GST bill, as the web does, so a
+        // return of it is worked out by the same rule (with or without a
+        // discount). A NONE shop's bill never carries it.
+        if (totals.gstAfterDiscount) 'p_gst_after_discount': true,
         'p_payment_method':  pm,
         'p_payment_status':  ps,
         'p_date':            dateStr,
@@ -542,7 +787,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // "not saved". A server refusal is thrown and shown below.
       final sync = ref.read(syncServiceProvider);
       saleSent = true;
+      // No connection before and after: the bill cannot have left this phone.
+      final lineBefore = await sync.transport.isOnline();
       final queued = await sync.sendSale(rpcParams);
+      final noLine = !lineBefore && !await sync.transport.isOnline();
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
 
@@ -575,7 +823,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // for the cashier to confirm whether the payment landed. The sale
       // was inserted as PENDING; we flip it to PAID only on confirmation.
       bool? upiConfirmed;
-      if (paymentMethod == 'UPI') {
+      if (paymentMethod == 'UPI' && upiPays <= 0) {
+        // Nothing is paid by UPI (0 typed, or a bill of 0): nothing to wait for.
+        upiConfirmed = true;
+      } else if (paymentMethod == 'UPI') {
         try {
           final profile = await ref.read(tenantProfileProvider.future);
           final upiId    = profile?['upi_id'] as String?;
@@ -587,7 +838,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
               context,
               upiId: upiId,
               merchantName: merchant,
-              amount: netTotal,
+              amount: upiPays,
               invoiceNo: saleId,
               currencySymbol: symbol,
             );
@@ -609,7 +860,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       // Resolve the PENDING UPI sale.
-      //   Received → PAID, paidAmount = total.
+      //   Received → PAID, paidAmount = total; with a smaller amount typed,
+      //   PARTIAL (0: UNPAID) and that amount.
       //   Not received → the sale must not count.
       // When the sale is still sitting in the outbox unsent, the cleanest
       // fix is to edit that job before it goes: mark it PAID, or withdraw it
@@ -619,15 +871,19 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // safe to replay: an absolute column write, and void_sale returns
       // early on a sale already voided.
       bool upiVoided = false;
+      final upiStatus = !upiShort ? 'PAID' : upiPays > 0 ? 'PARTIAL' : 'UNPAID';
       if (paymentMethod == 'UPI') {
         final job = queued ? await sync.findPendingRpc('process_sale', saleId) : null;
         if (upiConfirmed == true) {
           final amended = job != null &&
               await sync.amendPendingJob(job.id, {
-                'p_payment_status': 'PAID',
-                'p_paid_amount': netTotal,
+                'p_payment_status': upiStatus,
+                'p_paid_amount': upiPays,
               });
-          if (!amended) {
+          // With an amount typed, process_sale has already set the paid figure
+          // and the status from it, as for cash. Writing them again would put
+          // a second amount in the cash book.
+          if (!amended && paidAmt == null) {
             await _followUp(() => sync.updateOnlineOrQueue('sales', saleId, {
                   'paymentStatus': 'PAID',
                   'paidAmount': netTotal,
@@ -635,15 +891,34 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           }
         } else {
           upiVoided = true;
-          final withdrawn = job != null &&
-              await sync.withdrawPendingJob(job.id, 'UPI payment not received');
-          if (!withdrawn) {
-            await _followUp(() => sync.rpcOnlineOrQueue('void_sale', {
-                  'p_id': saleId,
-                  'p_reason': 'UPI payment not received',
-                  'p_user_id': userId,
-                }), 'void the unpaid UPI bill');
+          // The queued copy is withdrawn when it was refused, or no try of it is
+          // known (it waits for the next send, or there was no connection).
+          // Otherwise a try may have been saved with its answer lost: the bill
+          // stays queued, under the same id, and the cancelling goes behind it.
+          final amountInBook = paidAmt != null;
+          Future<bool> withdraw(SyncMutation j) =>
+              sync.withdrawPendingJob(j.id, 'UPI payment not received');
+          var refused = job?.status == JobStatus.failed ? job : null;
+          final noTryKnown = job != null &&
+              job.attempts == 0 &&
+              (noLine || job.targetTable == SyncService.kWaitingSaleTable);
+          ({String state, String reason, bool amountKept}) cancel;
+          if (refused != null && await withdraw(refused)) {
+            cancel = await _askRefusedUpiBill(sync, refused, saleId, userId,
+                amountInBook: amountInBook);
+          } else if (refused == null && noTryKnown && await withdraw(job)) {
+            cancel = (state: JobStatus.discarded, reason: '', amountKept: false);
+          } else {
+            cancel = await _cancelUpiBill(sync, saleId, userId, amountInBook: amountInBook);
+            // The resend that went ahead of it was refused: nothing behind a
+            // refused bill is sent, so ask now.
+            refused = await sync.findPendingRpc('process_sale', saleId);
+            if (refused?.status == JobStatus.failed && await withdraw(refused!)) {
+              cancel = await _askRefusedUpiBill(sync, refused, saleId, userId,
+                  amountInBook: amountInBook);
+            }
           }
+          if (mounted) await _tellUpiCancelled(cancel, upiPays);
         }
       }
 
@@ -654,7 +929,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // paid in full. Queued behind the sale when offline (it used to be
       // dropped), so it lands after the row it updates.
       if (!upiVoided) {
-        final tendered = paidAmountOverride ??
+        final tendered = paidAmt ??
             (paymentMethod == 'CREDIT_SALE' ||
                     (paymentMethod == 'UPI' && upiConfirmed != true)
                 ? 0.0
@@ -664,7 +939,12 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       }
 
       if (!mounted) return;
-      final tendered    = paidAmountOverride ?? netTotal;
+      if (upiVoided) {
+        // The cashier has been told; there is no sale to print or collect on.
+        _lastOk = true;
+        return;
+      }
+      final tendered    = paidAmt ?? netTotal;
       final excessAmt   = (tendered - netTotal).clamp(0.0, double.infinity);
       final outstanding = (_selectedClient?.outstandingBalance ?? 0.0);
       await _SaleSuccessSheet.show(
@@ -676,13 +956,14 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           'shopId': _selectedClient?.id,
           if (_selectedClient != null) 'customerInfo': {'name': _selectedClient!.name},
           'paymentMethod': pm,
-          'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? 'PAID' : ps,
+          'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? upiStatus : ps,
           'totalAmount': netTotal,
           'discount': discountAmt,
+          'gst_after_discount': totals.gstAfterDiscount,
           'paidAmount': paymentMethod == 'CREDIT_SALE'
               ? (paidAmt ?? 0.0).clamp(0.0, netTotal)
-              : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : netTotal),
-          'amount_received': paidAmountOverride,
+              : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : upiPays),
+          'amount_received': paidAmt,
           'date': dateStr,
           'items': payloadItems,
           'created_at': now.toUtc().toIso8601String(),
@@ -765,11 +1046,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
             for (final p in displayProducts) if (p.category != null && p.category!.isNotEmpty) p.category!
           }];
 
+          // A whole code typed here finds its products as a scan would.
+          final onCode = _searchQuery.isEmpty
+              ? const <String>{}
+              : {for (final p in ref.watch(productCodesProvider).find(_searchQuery)) p.id};
           final filtered = displayProducts.where((p) {
             final matchCat = _selectedCategory == null || p.category == _selectedCategory;
             final matchQ = _searchQuery.isEmpty ||
                 p.name.toLowerCase().contains(_searchQuery) ||
-                (p.sku?.toLowerCase().contains(_searchQuery) ?? false);
+                (p.sku?.toLowerCase().contains(_searchQuery) ?? false) ||
+                onCode.contains(p.id);
             return matchCat && matchQ;
           }).toList();
 
@@ -875,6 +1161,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     ],
                   ),
                 ),
+                // What the client owes now and with this bill (approved
+                // mockup client-balance 3). Walk-in: no strip.
+                if (_selectedClient != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                    child: BlBalanceStrip(
+                      balance: _selectedClient!.outstandingBalance ?? 0,
+                      billTotal: _billTotal,
+                    ),
+                  ),
                 const OfflineSalesBanner(
                   padding: EdgeInsets.fromLTRB(14, 8, 14, 0),
                 ),
@@ -1714,6 +2010,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
           _paymentMethod = (pick ?? accounts.first).id;
         }
       });
+    }, onError: (Object e) {
+      // The sale can still be taken on the plain payment methods.
+      debugPrint('[add sale] accounts could not be read: $e');
     });
   }
 
@@ -1757,32 +2056,34 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
   }
 
   double get _tax {
-    // NONE (not filing GST) = no tax computed at all.
+    // NONE (not filing GST) = no tax computed at all. EXCLUSIVE: GST after
+    // the order discount (saleTotals). INCLUSIVE: taken out of the price
+    // less its share of the order discount.
     if (_taxMode == 'NONE') return 0;
-    final inclusive = _taxMode == 'INCLUSIVE';
-    return _localCart.fold(0.0, (s, c) {
-      final r = (c.product.taxRate).toDouble();
-      final line = c.lineTotal;
-      return s + (inclusive ? line - (line / (1 + r / 100)) : line * r / 100);
-    });
+    return saleTotals(_localCart, _taxMode, _discountAmount).tax;
   }
+
+  double get _lines => _localCart.fold(0.0, (s, c) => s + c.lineTotal);
 
   double get _total {
     // NONE / INCLUSIVE: grand total = sum of line totals (no tax added on top).
-    // EXCLUSIVE: grand total = subtotal + tax.
+    // EXCLUSIVE: grand total = subtotal + tax, before any discount.
     return saleGrossTotal(_localCart, _taxMode);
   }
 
-  // Bill-level discount in ₹ (flat amount or computed from %), capped at total.
+  // Bill-level discount in ₹ (flat amount or computed from %). A GST shop:
+  // off the items before GST is worked out, so never more than the items;
+  // NONE: off the total.
   double get _discountAmount {
     final v = double.tryParse(_discountCtrl.text.trim()) ?? 0;
     if (v <= 0) return 0;
-    final amt = _discountMode == 'PERCENT' ? _total * v / 100 : v;
-    return amt.clamp(0, _total).toDouble();
+    final base = _taxMode != 'NONE' ? _lines : _total;
+    final amt = _discountMode == 'PERCENT' ? base * v / 100 : v;
+    return amt.clamp(0, base).toDouble();
   }
 
-  // Grand total the customer actually pays.
-  double get _netTotal => (_total - _discountAmount).clamp(0, double.infinity).toDouble();
+  // Grand total the customer actually pays: the figure _submit records.
+  double get _netTotal => saleTotals(_localCart, _taxMode, _discountAmount).net;
 
   // Average effective tax rate (for display label) — weighted by line total.
   double get _avgTaxRate {
@@ -2018,18 +2319,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
-        if (client != null && owes > 0.01)
-          Container(
-            margin: const EdgeInsets.only(top: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-                color: const Color(0xFFFFF8E1),
-                borderRadius: BorderRadius.circular(12)),
-            child: Text(
-                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owes + _netTotal)}',
-                style: Bl.inter(11.5,
-                    w: FontWeight.w500, c: const Color(0xFF6B4E00))),
-          ),
         _label('Basket summary'),
         for (final item in _localCart) _basketRow(item),
         _label('Payment method'),
@@ -2142,7 +2431,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ),
           ],
         ),
-        if (_effectivePaid != null && diff != 0)
+        // For a named client the Client account block below says where the
+        // rest goes; "Balance to credit" stays only for a walk-in.
+        if (_effectivePaid != null && diff != 0 && !(client != null && diff < 0))
           Container(
             margin: const EdgeInsets.only(top: 8),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2172,13 +2463,18 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         // plain bill goes straight to the total, as on the canvas.
         if (_tax > 0 || _discountAmount > 0) ...[
           const SizedBox(height: 6),
-          _kv(_taxMode == 'INCLUSIVE' ? 'Taxable' : 'Subtotal',
-              Money.inrExact(_subtotal)),
+          // INCLUSIVE with a discount: the items, less the discount, is the
+          // total; the GST inside it is shown after (incl).
+          _kv(_taxMode == 'INCLUSIVE' && _discountAmount <= 0 ? 'Taxable' : 'Subtotal',
+              Money.inrExact(_taxMode == 'INCLUSIVE' && _discountAmount > 0 ? _lines : _subtotal)),
+          // A GST shop: the discount comes off before GST, so it is shown first.
+          if (_taxMode != 'NONE' && _discountAmount > 0)
+            _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
           if (_tax > 0)
             _kv(
                 'Tax (${_avgTaxRate.toStringAsFixed(_avgTaxRate % 1 == 0 ? 0 : 1)}%${_taxMode == 'INCLUSIVE' ? ' incl' : ''})',
                 Money.inrExact(_tax)),
-          if (_discountAmount > 0)
+          if (_taxMode == 'NONE' && _discountAmount > 0)
             _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
         ],
         Container(
@@ -2200,6 +2496,23 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
+        // Client account (approved mockup client-balance 5): owes now,
+        // + this bill, - paying now, = after. "After" is owedWithThisBill,
+        // the figure this sheet already showed; paying now is what it
+        // counts as paid, at most the bill. Any named client; none for walk-in.
+        if (client != null) ...[
+          const SizedBox(height: 10),
+          BlClientAccount(
+            owes: owes,
+            bill: _netTotal,
+            paying: (_effectivePaid == null
+                    ? (credit ? 0.0 : _netTotal)
+                    : _effectivePaid!.clamp(0.0, double.infinity))
+                .clamp(0.0, _netTotal < 0 ? 0.0 : _netTotal)
+                .toDouble(),
+            after: owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit),
+          ),
+        ],
         const SizedBox(height: 12),
         ValueListenableBuilder<(SaveStatus, String?)>(
           valueListenable: widget.saveState,
@@ -2267,6 +2580,8 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
       final merchant = (profile?['businessName'] as String?) ??
                        (profile?['name'] as String?) ?? 'Merchant';
       if (!mounted) return;
+      final pays = upiAmount(_netTotal, _effectivePaid);
+      if (pays <= 0) return; // nothing to scan for
       if (upiId == null || upiId.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Add a UPI ID in Settings to show a payment QR.'),
@@ -2277,7 +2592,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         context,
         upiId: upiId,
         merchantName: merchant,
-        amount: _total,
+        amount: pays,
         invoiceNo: 'PREVIEW',
         // Preview only — hide the "Payment Received" confirm button so
         // staff don't mistake this for completing the sale.
@@ -2394,10 +2709,17 @@ class _ClientPickerSheetState extends State<_ClientPickerSheet> {
 
   Future<void> _openAddClient() async {
     final before = _clients.map((c) => c.id).toSet();
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const AddClientScreen()),
+    final result = await Navigator.of(context).push<Object?>(
+      MaterialPageRoute(
+          builder: (_) => const AddClientScreen(fromSale: true)),
     );
     if (!mounted) return;
+    // The duplicate client warning's "Use <name> on this bill": that client,
+    // even one still waiting to send (the bill queues behind it).
+    if (result is DupChoice && result.client != null) {
+      widget.onSelected(result.client);
+      return;
+    }
     await _loadClients();
     // Auto-select the newly created client + close picker.
     final added = _clients.where((c) => !before.contains(c.id)).toList();
@@ -2920,12 +3242,14 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
 
   Future<bool> _recordPayment(double amount) async {
     if (widget.client == null || amount <= 0) return false;
+    if (await refusedForPhoneDate(context)) return false;
+    if (!mounted) return false;
     setState(() => _collecting = true);
     try {
       final container = ProviderScope.containerOf(context);
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
-      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final today = todayIst();
       final paymentId = _payId.forAction(
           '${widget.client!.id}|$amount|$_collectMethod|$today');
       final resend = _payId.sentBefore;

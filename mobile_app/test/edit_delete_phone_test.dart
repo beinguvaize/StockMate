@@ -18,7 +18,6 @@ import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide, showBlSheet;
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
-import 'package:mobile_app/core/utils/ids.dart' show ActionId;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -31,11 +30,11 @@ import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
-    show BillPaymentRoute, billPaymentRoute, salePaymentKey;
+    show BillPaymentRoute, billPaymentRoute;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart'
-    show receivedStatusActions;
+    show statusMoveActions;
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
@@ -48,7 +47,13 @@ import 'package:mobile_app/features/settings/presentation/providers/settings_pro
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
-class _FakeSync extends Fake implements SyncService {}
+class _FakeSync extends Fake implements SyncService {
+  // The bill is on the server (nothing queued at once): the delete sheet's
+  // guard lets it through. The queued case: bill_guard_at_once_test.
+  @override
+  Future<void> ensureSaleOnServer(String saleId,
+      {Duration wait = SyncService.kBillSendWait}) async {}
+}
 
 class _FakeApi implements MoneyActionsApi {
   bool online = true;
@@ -718,23 +723,22 @@ void main() {
 
   // ── follow-up: purchases, server refusals, bill payments ──────────────────
   group('purchase order menu', () {
-    test('received: Mark pending and Mark ordered above Delete, which stays last',
-        () {
-      final a = purchaseMenuActions(extra: receivedStatusActions('RECEIVED'));
-      expect(a.map((x) => x.label),
-          ['Edit purchase', 'Mark pending', 'Mark ordered', 'Delete purchase']);
-      expect(a.first.held, kPurchaseEditHeld);
+    test('received: no Mark pending / Mark ordered, Delete stays last', () {
+      expect(statusMoveActions('RECEIVED'), isEmpty);
+      expect(statusMoveActions('COMPLETED'), isEmpty);
+      final a = purchaseMenuActions(extra: statusMoveActions('RECEIVED'));
+      expect(a.map((x) => x.label), ['Edit purchase', 'Delete purchase']);
       expect(a.last.danger, isTrue);
-      expect(a.where((x) => x.danger), hasLength(1));
-      // The divider goes before Delete only.
+    });
+
+    test('not yet received: the moves stay, never to the status it has', () {
+      expect(statusMoveActions('ORDERED').map((x) => x.label), ['Mark pending']);
+      expect(statusMoveActions('PENDING').map((x) => x.label), ['Mark ordered']);
+      final a = purchaseMenuActions(extra: statusMoveActions('ORDERED'));
+      expect(a.map((x) => x.label), ['Edit purchase', 'Mark pending', 'Delete purchase']);
       final entries = blRowMenuEntries(a);
       expect(entries.whereType<PopupMenuDivider>(), hasLength(1));
       expect(entries[entries.length - 2], isA<PopupMenuDivider>());
-    });
-
-    test('the same rule as the old row: no move to the status it has', () {
-      expect(receivedStatusActions('ORDERED').map((x) => x.label), ['Mark pending']);
-      expect(receivedStatusActions('PENDING').map((x) => x.label), ['Mark ordered']);
     });
   });
 
@@ -794,21 +798,6 @@ void main() {
       expect(billPaymentRoute(null), BillPaymentRoute.legacyInvoice);
     });
 
-    test('one op id per payment: same bill, amount and method keep it', () {
-      final ids = ActionId('CP');
-      final first = ids.forAction(salePaymentKey('S1', 500, 'CASH'));
-      // Pressed again after an unclear failure: the same payment, same id.
-      expect(ids.forAction(salePaymentKey('S1', 500, 'CASH')), first);
-      // A different amount or method is a different payment.
-      expect(ids.forAction(salePaymentKey('S1', 400, 'CASH')), isNot(first));
-      final second = ids.current;
-      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(second));
-      // Confirmed: the next payment of the same amount is a new one.
-      final third = ids.current;
-      ids.done();
-      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(third));
-    });
-
     test('the op id reaches settle_sale_payment', () async {
       final api = _FakeApi();
       await api.settleSalePayment('T', 'S1',
@@ -844,6 +833,7 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(ProviderScope(
         overrides: [
+          syncServiceProvider.overrideWithValue(_FakeSync()),
           moneyActionsProvider.overrideWithValue(api),
           tenantContextProvider.overrideWith((ref) async => _owner),
           suppliersProvider.overrideWith((ref) async => []),

@@ -46,8 +46,23 @@ export function printKOT(ticket) {
   </body></html>`;
 
   const w = window.open('', '_blank', 'width=380,height=600');
+  // Refused: a browser pop-up blocker, or (before 1.6.35) the desktop app,
+  // which denied every blank window. The caller says so; never a silent no-op.
   if (!w) return false;
   w.document.write(html);
   w.document.close();
   return true;
+}
+
+/**
+ * What the cashier is told after a KOT is created. The ticket is saved either
+ * way (the Kitchen Display screen shows it); only the paper copy can fail, and when it
+ * does the words say so and why, instead of "sent to kitchen".
+ */
+export function kotNotice(ticketNo, printed) {
+  if (printed) return { text: `KOT #${ticketNo} sent to kitchen`, type: 'success' };
+  return {
+    text: `KOT #${ticketNo} saved, but the kitchen copy did not print: the print window was blocked. It is on the Kitchen Display screen. Allow pop-ups for this site (on the desktop app, update it) so the next KOT prints.`,
+    type: 'error',
+  };
 }

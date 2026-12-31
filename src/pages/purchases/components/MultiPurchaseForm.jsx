@@ -4,27 +4,42 @@ import React, { useState, useMemo, useRef, useLayoutEffect, useEffect } from 're
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Search, X, TrendingUp, TrendingDown, ArrowLeft, Banknote, Landmark, Clock } from 'lucide-react';
 import Dialog from '../../../components/ui/Dialog';
+import { useLater } from '../../../hooks/useLater';
 import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { todayISOInAppTZ } from '../../../lib/utils';
+import { buildCatalogIndex, findByCode } from '../../../lib/pos/catalog';
 import QuickCreateProductModal from './QuickCreateProductModal';
 import { lineUnitCost, priceChanges, priceKeepingMargin } from '../lib/priceChange';
 import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
+import { useLeaveGuard } from '../../../lib/useLeaveGuard';
+import { isCreditType } from '../../../lib/bills';
+import { isElectron } from '../../../lib/offline/hookAdapter';
+import { addPaid, billMoney, billPayloads, restOfPaidNow } from '../lib/saveBill';
+import {
+  gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
+  previewStockLine, billTotalLabel,
+} from '../../../lib/purchaseGstBill';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, SavedGstSettingsNote, NewBadge } from './PurchaseGstParts';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // A product's GST rate as the text the rate field holds; blank when it has none.
 const rateText = (p) => { const r = productRate(p); return r === null ? '' : String(r); };
+
+// In this computer's queue: not on the server yet.
+const KEPT_HERE = 'Kept on this computer';
 
 /**
  * The step between "Save" and saving, shown only when the bill changes what
  * an item costs. Each changed item can get a new selling price here; leaving
  * the field as it is keeps the current one.
  */
-const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loading, total }) => {
+const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loading, saved, total }) => {
   const ups = changes.filter((c) => c.direction === 'UP').length;
   const downs = changes.length - ups;
   return (
@@ -34,8 +49,8 @@ const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loadi
       footer={(
         <>
           <Button variant="secondary" className="!flex-none px-5" onClick={onBack}><ArrowLeft /> Back to bill</Button>
-          <Button onClick={onConfirm} disabled={loading} data-testid="price-change-confirm">
-            {loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ₹${Math.round(total).toLocaleString('en-IN')}` : ''}`}
+          <Button onClick={onConfirm} disabled={loading || !!saved} data-testid="price-change-confirm">
+            {saved || (loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ${billTotalLabel(total)}` : ''}`)}
           </Button>
         </>
       )}>
@@ -98,6 +113,22 @@ const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loadi
   );
 };
 
+const sharedCodeText = (n) => `${n} products have this code. Choose one.`;
+
+/** The products on one code, for the person to choose from. */
+const SharedCode = ({ hits, onChoose }) => (
+  <div className="mt-1.5 rounded-[10px] bg-well p-1.5">
+    <p role="status" className="px-1.5 pb-1 text-[12px] font-semibold text-ink-2">{sharedCodeText(hits.length)}</p>
+    {hits.map((p) => (
+      <button key={p.id} type="button" data-choice={p.id} onClick={() => onChoose(p.id)}
+        className="flex w-full items-baseline justify-between gap-2 rounded-pill px-1.5 py-1 text-left text-[12.5px] hover:bg-white">
+        <span className="min-w-0 truncate font-medium">{p.name}</span>
+        <span className="shrink-0 text-[11.5px] text-mute">₹{p.sellingPrice ?? 0} · Stock {p.stock ?? 0}</span>
+      </button>
+    ))}
+  </div>
+);
+
 // Searchable product combobox — plain <select> is unusable once the catalog
 // grows past a few dozen items (no way to filter by typing). The results list
 // is rendered in a portal (fixed position) so the surrounding form's
@@ -107,6 +138,7 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
   const [query, setQuery] = useState('');
   const [rect, setRect] = useState(null);
   const inputWrapRef = useRef(null);
+  const [later, cancelLater] = useLater();
   const selected = products.find(p => p.id === value);
 
   const filtered = useMemo(() => {
@@ -148,9 +180,9 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
           // blanking the box. Clearing on focus made tabbing through a row look
           // like the product had been wiped, so it got re-entered every time.
           // Text is selected, so typing still replaces it in one keystroke.
-          onFocus={e => { setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
+          onFocus={e => { cancelLater(); setQuery(selected?.name || ''); setOpen(true); e.target.select(); }}
           onChange={e => { setQuery(e.target.value); setOpen(true); }}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onBlur={() => later(() => setOpen(false), 150)}
         />
         {selected && !open && (
           <button
@@ -204,6 +236,18 @@ const ProductPicker = ({ products, value, onSelect, onCreateNew }) => {
   );
 };
 
+/** Bill, paid, owed: only ever what the books say, or will say. */
+const MoneyRows = ({ title, testId, total, paid, owed }) => (
+  <div data-testid={testId} className="border-line py-1 [&+&]:mt-1.5 [&+&]:border-t [&+&]:pt-2">
+    <b className="block font-tight text-[12px] font-semibold text-mute">{title}</b>
+    {[['Bill', total, 'text-ink-2'], ['Paid', paid, 'text-good-text'], ['Owed to supplier', owed, owed > 0.005 ? 'text-amber-text' : 'text-ink-2']].map(([name, value, tone]) => (
+      <div key={name} className="flex justify-between py-[3px] text-[13px] text-body">
+        <span>{name}</span><span className={`font-tight font-medium tabular-nums ${tone}`}>{inr(value)}</span>
+      </div>
+    ))}
+  </div>
+);
+
 const emptyLine = () => ({
   _key:              Math.random().toString(36).slice(2),
   linked_product_id: '',
@@ -214,12 +258,19 @@ const emptyLine = () => ({
   tax_rate:          '',    // GST %, prefilled from the product, editable
   taxTouched:        false, // once typed, a product change no longer overwrites it
   barcodeInput:      '',
-  barcodeStatus:     null, // null | 'found' | 'not_found'
+  barcodeStatus:     null, // null | 'found' | 'not_found' | 'several'
 });
 
 // taxEnabled: the database stores purchase tax (usePurchases.taxColumns).
 // When false the form is exactly what it was: no rate field, nothing sent.
-const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, business = null }) => {
+// billGst: the server keeps bill totals with GST (usePurchases.billGst,
+// 20270163). Only then is the bill sent as what is owed, with the price
+// choice and the round off; otherwise the old call goes out unchanged.
+const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, billGst = false, business = null, savedCopy = false, onSaveSupplierGstin = null }) => {
+  const gstOn = taxEnabled && gstFieldsShown(business);
+  const serverReady = billGst === true;
+  const [pricesIncludeGst, setPricesIncludeGst] = useState(() => defaultPricesIncludeGst(business));
+  const [roundOff, setRoundOff] = useState('');
   const [header, setHeader] = useState({
     supplier_id:  '',
     location_id:  '',   // target warehouse
@@ -238,15 +289,18 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const [quickCreate, setQuickCreate] = useState(null); // { lineKey, barcode }
   const [createLoading, setCreateLoading] = useState(false);
 
-  // Barcode → product lookup
-  const productByBarcode = useMemo(() => {
-    const map = new Map();
-    products.forEach(p => {
-      if (p.barcode) map.set(String(p.barcode).trim().toLowerCase(), p);
-      if (p.sku)     map.set(String(p.sku).trim().toLowerCase(), p);
-    });
-    return map;
-  }, [products]);
+  // The products a code means, by the till's rule: none, one or several.
+  const catalog = useMemo(() => buildCatalogIndex(products), [products]);
+
+  // What an earlier Save of this bill left: line key -> { state, payload, queued }.
+  // 'saved' is done; 'unsure' had no clear answer and goes out again as it was.
+  // Both are locked, and so is what the lines of a bill share (supplier, date,
+  // payment type): the other lines must join the same bill. "Paid now" stays
+  // open for the lines that are not in yet.
+  const [kept, setKept] = useState(() => new Map());
+  const begun = kept.size > 0;
+  const chosenPrices = useRef(new Map()); // product id -> its new selling price, until the whole bill is in
+  const [pricesWait, setPricesWait] = useState(false);
 
   // ── Line helpers ─────────────────────────────────────────────────────────────
   const patchLine = (key, patch) => setLines(prev => prev.map(l => l._key !== key ? l : { ...l, ...patch }));
@@ -260,6 +314,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     { key: 'product',  label: 'Product' },
     { key: 'qty',      label: 'Quantity' },
     { key: 'price',    label: 'Price each' },
+    { key: 'gst',      label: 'GST %' },
     { key: 'total',    label: 'Line total' },
     { key: 'expiry',   label: 'Expiry', optional: true },
     { key: 'remove',   label: '' },
@@ -289,8 +344,14 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const handleBarcodeSearch = (key, raw) => {
     const val = raw.trim();
     if (!val) { patchLine(key, { barcodeInput: '', barcodeStatus: null }); return; }
-    const found = productByBarcode.get(val.toLowerCase());
-    if (found) {
+    const hits = findByCode(catalog, val);
+    // Several products on one code: the person chooses, it never picks. One
+    // already chosen on this line stays (leaving the box looks the code up again).
+    const chosen = lines.find((l) => l._key === key)?.linked_product_id;
+    const found = hits.length > 1 ? hits.find((p) => p.id === chosen) : hits[0];
+    if (hits.length > 1 && !found) {
+      updateLine(key, { barcodeInput: val, barcodeStatus: 'several', linked_product_id: '' });
+    } else if (found) {
       updateLine(key, {
         barcodeInput:      val,
         barcodeStatus:     'found',
@@ -327,31 +388,29 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     prevLineCount.current = lines.length;
   }, [lines.length]);
 
-  // Grand total
-  const grandTotal = useMemo(() =>
-    lines.reduce((s, l) => s + (parseFloat(l.total_amount) || 0), 0), [lines]);
-
-  // GST per line, from the one shared rule. The amount is never changed by
-  // it: the line total is what is saved and what the stock costs.
+  // GST per line and for the bill, from the one shared rule
+  // (purchaseGstBill). The server works the stock cost out again itself.
   const supplierGstin = suppliers.find((x) => x.id === header.supplier_id)?.gstin || '';
+  const basis = serverReady ? pricesIncludeGst : undefined;
   const lineTax = (l) => computePurchaseLineTax({
-    amount: parseFloat(l.total_amount) || 0, rate: l.tax_rate, business: business || {}, supplierGstin,
+    amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null, business: business || {}, supplierGstin, inclusive: basis,
   });
-  const taxSummary = useMemo(() => {
-    if (!taxEnabled) return null;
-    let tax = 0, itc = 0, onTop = 0, rated = 0, unrated = 0, interstate = false;
-    lines.forEach((l) => {
-      if (!l.linked_product_id || !(parseFloat(l.total_amount) > 0)) return;
-      const t = lineTax(l);
-      if (!t.recorded) { unrated += 1; return; }
-      rated += 1; tax += t.tax; onTop += t.taxOnTop;
-      if (t.itcEligible) itc += t.tax;
-      if (t.interstate) interstate = true;
-    });
-    return { tax, itc, onTop, rated, unrated, interstate };
-    // lineTax reads header.supplier_id and business through supplierGstin
+  const billFor = (ls, withRoundOff = true) => buildPurchaseBill({
+    lines: ls.map((l) => ({ amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null })),
+    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn && withRoundOff ? roundOff : 0,
+    serverReady, taxColumns: taxEnabled,
+  });
+  const shownLines = lines.filter((l) => l.linked_product_id && parseFloat(l.total_amount) > 0);
+  const bill = useMemo(() => billFor(shownLines),
+    // billFor reads these through closure
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taxEnabled, lines, supplierGstin, business]);
+    [lines, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
+  const grandTotal = bill.billTotal;
+  const roundOffMsg = gstOn && serverReady ? roundOffError(roundOff) : null;
+  // What one unit will cost in stock, for every preview (cost-change dialog,
+  // "last", margin warnings, price check, "keeps N%"): the server's ONE rule,
+  // before GST only when the GST is claimed back, else the full amount paid.
+  const costLine = (l) => previewStockLine(l, { gstOn, serverReady, business, supplierGstin, pricesIncludeGst });
 
   // ── Quick-create product ─────────────────────────────────────────────────────
   const handleQuickCreate = async (productData) => {
@@ -383,9 +442,12 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const asking = lines.findIndex((l) => l.barcodeStatus === 'several');
+    if (asking >= 0) { alert(`Line ${asking + 1}: ${sharedCodeText(findByCode(catalog, lines[asking].barcodeInput).length)}`); return; }
     const valid = validLines();
     if (!valid.length) return;
-    const flagged = priceCheck(valid.map(l => ({ ...l, key: l._key })), purchases, products);
+    if (roundOffMsg || parts?.tooLow) return;
+    const flagged = priceCheck(valid.filter(l => !kept.has(l._key)).map(l => ({ ...costLine(l), key: l._key })), purchases, products);
     if (flagged.length) { setPriceFlags(flagged); return; }
     proceed(valid);
   };
@@ -402,7 +464,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const proceed = (valid) => {
-    const changes = priceChanges(valid, products);
+    const changes = priceChanges(valid.filter(l => !kept.has(l._key)).map(costLine), products);
     if (changes.length) { setReview(changes); return; }
     save(valid, []);
   };
@@ -411,42 +473,100 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     const priceUpdates = (review || [])
       .map(c => ({ productId: c.productId, name: c.name, sellingPrice: parseFloat(newPrices[c.productId]) }))
       .filter(u => u.sellingPrice > 0 && Math.abs(u.sellingPrice - (review.find(c => c.productId === u.productId)?.sellingPrice || 0)) >= 0.005);
+    for (const c of review || []) chosenPrices.current.delete(c.productId);
     save(validLines(), priceUpdates);
   };
 
+  // What the next press sends, beside what is already out (kept).
+  const plan = (valid, built = billFor(valid)) => {
+    const before = valid.map(l => kept.get(l._key)).filter(Boolean).map(k => k.payload);
+    const rest = valid.filter(l => !kept.has(l._key));
+    // The round off is in one line only: not again if that line has gone out.
+    const roundOffSent = before.some(p => Number(p.billGst?.p_round_off));
+    return { before, rest, roundOffSent, toSend: begun ? billFor(rest, !roundOffSent) : built };
+  };
+
   const saveState = useSaveStatus();
-  const save = async (valid, priceUpdates) => {
+  const [onlyHere, setOnlyHere] = useState(false);   // some of the bill went into this computer's queue, not to the server
+  const [sending, setSending] = useState(false);   // this bill is on its way; `loading` can be another's
+  // One press at a time, and none once the bill is saved: the form closes a moment
+  // later. Not `loading`: a second click can come before the screen has changed.
+  const busy = useRef(false);
+  useEffect(() => { if (saveState.status === 'idle') busy.current = false; }, [saveState.status]);
+  const save = async (valid, chosen) => {
+    if (busy.current) return;
+    busy.current = true;
     saveState.start();
     let res;
+    for (const u of chosen) chosenPrices.current.set(u.productId, u);
+    const priceUpdates = [...chosenPrices.current.values()].filter(u => valid.some(l => l.linked_product_id === u.productId));
+    const built = billFor(valid);
+    shadowPurchase(business?.tenant_id, { lines: valid, gstOn, pricesIncludeGst, roundOff, serverReady }, built);
+    const { before, rest, toSend, roundOffSent } = plan(valid, built);
+    if (begun && !rest.length && built.roundOff && !roundOffSent) {
+      alert('The round off is not recorded: it was on the item taken off, and the other items are already saved without it. To add it, open the bill and use Edit bill.');
+    }
+    setSending(true);
     try { res = await onSave({
       priceUpdates,
       header,
-      items: valid.map(l => {
-        const total = parseFloat(l.total_amount);
+      kept: before,
+      waiting: [...kept.values()].filter(k => k.queued).map(k => k.payload),
+      items: [...valid.filter(l => kept.get(l._key)?.state === 'unsure').map(l => ({
+        key: l._key, again: kept.get(l._key).payload, linked_product_id: l.linked_product_id, expiry_date: l.expiry_date || null,
+      })), ...rest.map((l, i) => {
+        const b = toSend.lines[i];
+        // What the supplier is owed for this line: with GST once the server
+        // has 20270163 (plus the round off on the one line carrying it), the
+        // typed amount otherwise.
+        const total = b.params.p_total_amount;
         let qty = parseFloat(l.quantity);
         // Bought by the alternate unit (e.g. packet): convert to the base unit
-        // for storage. total_amount is the money truth, so derive unit_price
-        // from the base qty to keep qty × price === total.
+        // for storage.
         const prod = products.find(p => p.id === l.linked_product_id);
         const conv = Number(prod?.conversion_factor);
         if (l.buyUnit === 'ALT' && prod?.secondary_unit && conv > 0) {
           qty = qty * conv;
         }
         return {
+          key:               l._key,
           linked_product_id: l.linked_product_id,
           quantity:          qty,
-          unit_price:        qty > 0 ? total / qty : (parseFloat(l.unit_price) || 0),
+          // Informational: the server derives the stock cost itself.
+          unit_price:        qty > 0 ? b.stockAmount / qty : (parseFloat(l.unit_price) || 0),
           total_amount:      total,
           expiry_date:       l.expiry_date || null,
           // Empty when tax is off or the line has no rate: saved as before.
-          taxParams:         taxEnabled ? purchaseTaxParams(computePurchaseLineTax({
-            amount: total, rate: l.tax_rate, business: business || {}, supplierGstin,
-          })) : undefined,
+          taxParams:         gstOn ? purchaseTaxParams(b.tax) : undefined,
+          // p_prices_include_gst / p_round_off; usePurchases drops them
+          // unless the server has 20270163.
+          billGst:           serverReady ? {
+            p_prices_include_gst: b.params.p_prices_include_gst,
+            p_round_off: b.params.p_round_off,
+          } : undefined,
         };
-      }),
-    }); } catch (e) { saveState.fail(); throw e; }
+      })],
+    }); } catch (e) { busy.current = false; saveState.fail(); throw e; } finally { setSending(false); }
+    // One that waited here may have reached the server since.
+    const next = new Map([...kept].map(([key, k]) => [key, k.queued && res?.arrived?.includes(k.payload.id) ? { ...k, queued: false } : k]));
+    if (res?.lines) {
+      for (const { key, state, payload, queued } of res.lines) {
+        if (state === 'refused') next.delete(key); else next.set(key, { state, payload, queued });
+      }
+      // Paid after the lines were saved: theirs now, so no later press counts it as left.
+      for (const [key, k] of next) next.set(key, { ...k, payload: addPaid(k.payload, res.paid) });
+      setKept(next);
+      setPricesWait(chosenPrices.current.size > 0);
+      // Saved as paid in full: "Paid now" follows the bill, whose total may
+      // still change. Typed again, it counts for the items that are left.
+      if (!begun && next.size && !isCreditType(header.payment_type) && ![...next.values()].some(k => k.payload.paid_amount !== undefined)) {
+        setHeader(h => ({ ...h, paid_now: '' }));
+      }
+      if (!res.ok) setReview(null);   // the lines say which are saved
+    }
+    setOnlyHere([...next.values()].some(k => k.queued));   // every line of the bill, not only this save's
     // Mirrors the real outcome only: handleSaveMultiPurchase reports ok.
-    if (res && res.ok === false) saveState.fail(); else if (res && res.ok) saveState.ok(); else saveState.fail();
+    if (res?.ok) saveState.ok(); else { busy.current = false; saveState.fail(); }
   };
 
   // "+ Expiry" opens a line's date field; a set date shows as a chip.
@@ -461,7 +581,36 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
   const supplierName = suppliers.find((x) => x.id === header.supplier_id)?.name || '';
   const productCount = lines.filter(l => l.linked_product_id).length;
+  const left = lines.filter(l => l.linked_product_id && kept.get(l._key)?.state !== 'saved').length;
   const paidTyped = parseFloat(header.paid_now);
+  // Once part of the bill is saved, every figure beside the button is the
+  // books': what they say now, and what they will say after the next press.
+  const parts = (() => {
+    if (!begun) return null;
+    const { before, rest, toSend } = plan(validLines());
+    const fresh = billPayloads({ header, kept: before, newId: () => '', items: rest.map((_, i) => ({ total_amount: toSend.lines[i].params.p_total_amount })) });
+    const now = billMoney([...kept.values()].filter(k => k.state === 'saved').map(k => k.payload));
+    const after = billMoney([...before, ...fresh]);
+    // An item that is sent only now may still end up waiting here: the page says so after the press.
+    const { amount, recorded } = restOfPaidNow([...before, ...fresh], header, { waited: [...kept.values()].some(k => k.queued), desktop: isElectron() });
+    const record = recorded ? amount : 0;
+    const paid = Math.round((after.paid + record) * 100) / 100;
+    return {
+      now, record, notRecorded: recorded ? 0 : amount, total: after.total, paid, owed: Math.round((after.total - paid) * 100) / 100,
+      unsure: before.length - [...kept.values()].filter(k => k.state === 'saved').length,
+      // Less paid than the cash items left cost: all of them go as credit, and
+      // the server keeps cash and credit items on separate bills.
+      apart: !isCreditType(header.payment_type) && fresh.some(p => isCreditType(p.payment_type)) && before.some(p => !isCreditType(p.payment_type))
+        ? { items: fresh.length, ...billMoney(fresh), joins: before.some(p => isCreditType(p.payment_type)) } : null,
+      tooLow: paidTyped >= 0 && paidTyped < billMoney(before).paid - 0.005 ? billMoney(before).paid : 0,
+    };
+  })();
+  const savedCount = [...kept.values()].length;
+  const mayLeave = useLeaveGuard(sending
+    ? 'This purchase is still being saved. It goes on if you leave, and you are told how it ended. If an item is refused, what you typed here is gone.\n\nLeave this page?'
+    : begun
+    ? `${savedCount} item${savedCount === 1 ? '' : 's'} of this bill ${savedCount === 1 ? 'is' : 'are'} saved and will stay on the Purchases list. Anything else on this page is lost if you leave: items not saved yet, and a payment not recorded yet. To add them later, open the bill and use Edit bill.\n\nLeave this page?`
+    : null, 'new-purchase');
   const PAY_OPTIONS = [
     { value: 'CASH', title: 'Cash', hint: 'Paid now, from the cash drawer', icon: Banknote },
     { value: 'CREDIT', title: 'Credit', hint: 'Pay the supplier later', icon: Clock },
@@ -472,27 +621,32 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     <span className={`mr-2 inline-grid shrink-0 place-items-center rounded-full bg-ink font-tight font-semibold text-white ${small ? 'h-5 w-5 text-[11px]' : 'h-[22px] w-[22px] text-[12px]'}`}>{n}</span>
   );
   const sub = 'mt-1 block pl-0.5 text-[11.5px] leading-[1.35] text-mute';
-  const GRID = 'grid grid-cols-[118px_minmax(0,1fr)_74px_106px_94px_22px] gap-1.5';
+  const GRID = gstOn
+    ? 'grid grid-cols-[118px_minmax(0,1fr)_74px_96px_84px_104px_22px] gap-1.5'
+    : 'grid grid-cols-[118px_minmax(0,1fr)_74px_106px_94px_22px] gap-1.5';
+  const supplierRow = suppliers.find((x) => x.id === header.supplier_id) || null;
 
   return (
     <>
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5" style={{ '--i': 0 }}>
         {onBack && (
-          <button type="button" onClick={onBack}
+          <button type="button" onClick={() => { if (mayLeave()) onBack(); }}
             className="m-press inline-flex items-center gap-1.5 font-tight text-[13px] font-semibold text-body hover:text-ink">
             <ArrowLeft size={15} /> Bills
           </button>
         )}
         <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em]">New Purchase</h3>
-        <span className="text-[12px] text-mute">One supplier, many products, saved together</span>
+        <span className="text-[12px] text-mute">{begun ? 'Part of this bill is saved' : 'One supplier, many products, one bill'}</span>
       </div>
+      {savedCopy && <SavedGstSettingsNote />}
+      {!gstFieldsShown(business) && <NoGstShopBanner business={business} />}
 
       <form onSubmit={handleSubmit} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_284px]">
         <div className="min-w-0">
           {/* ── 1 Details ───────────────────────────────────────────────── */}
           <div className={`${card} m-rise`} style={{ '--i': 1 }}>
             <h3 className="flex items-center font-tight text-[15px] font-semibold">{stepNo(1)}Details</h3>
-            <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr_1fr]">
+            <fieldset disabled={begun} className="mt-3.5 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr_1fr]">
               <div>
                 <label htmlFor="pf-supplier" className={lbl}>Supplier <span aria-hidden="true">*</span></label>
                 <select id="pf-supplier" required aria-required="true" className={field}
@@ -500,16 +654,19 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   <option value="">Select supplier...</option>
                   {suppliers.map(s0 => <option key={s0.id} value={s0.id}>{s0.name}</option>)}
                 </select>
+                {gstOn && supplierRow && (
+                  <SupplierGstinLine supplier={supplierRow} business={business} onSave={onSaveSupplierGstin} />
+                )}
               </div>
               <div>
                 <label htmlFor="pf-billno" className={lbl}>Supplier bill no.</label>
                 <input id="pf-billno" type="text" className={field}
                   placeholder="Supplier's invoice no." value={header.bill_no}
                   onChange={e => setHeader(h => ({ ...h, bill_no: e.target.value }))} />
-                <span className={hint}>For GSTR-2B matching</span>
+                <span className={hint}>As printed. Used to match GSTR-2B</span>
               </div>
               <div>
-                <label htmlFor="pf-date" className={lbl}>Date <span aria-hidden="true">*</span></label>
+                <label htmlFor="pf-date" className={lbl}>Bill date <span aria-hidden="true">*</span></label>
                 <input id="pf-date" required type="date" className={field}
                   value={header.date} onChange={e => setHeader(h => ({ ...h, date: e.target.value }))} />
               </div>
@@ -522,13 +679,19 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
                 </select>
               </div>
-              <div className="sm:col-span-2">
+              {gstOn && serverReady && (
+                <div className="sm:col-span-2">
+                  <PricesBasisToggle value={pricesIncludeGst} onChange={setPricesIncludeGst} />
+                </div>
+              )}
+              <div className={gstOn && serverReady ? 'sm:col-span-3' : 'sm:col-span-2'}>
                 <label htmlFor="pf-notes" className={lbl}>Notes</label>
                 <input id="pf-notes" type="text" className={field}
                   placeholder="Remarks" aria-label="Notes" value={header.notes}
                   onChange={e => setHeader(h => ({ ...h, notes: e.target.value }))} />
               </div>
-            </div>
+            </fieldset>
+            {begun && <p className="mt-2.5 text-[12px] text-mute">Part of this bill is saved, so these details stay as they are.</p>}
           </div>
 
           {/* ── 2 Items ─────────────────────────────────────────────────── */}
@@ -544,8 +707,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             <div className="overflow-x-auto">
               <div className="min-w-[620px]">
                 <div className={`${GRID} mt-1.5 border-b border-line pb-2 pt-3`}>
-                  {LINE_COLUMNS.filter(c => c.key !== 'expiry').map(c => (
-                    <span key={c.key} className={`font-tight text-[12px] font-semibold text-mute ${['qty', 'price', 'total'].includes(c.key) ? 'text-right' : ''}`}>{c.label}</span>
+                  {LINE_COLUMNS.filter(c => c.key !== 'expiry' && (gstOn || c.key !== 'gst')).map(c => (
+                    <span key={c.key} className={`font-tight text-[12px] font-semibold text-mute ${['qty', 'price', 'total'].includes(c.key) ? 'text-right' : ''}`}>
+                      {c.label}{c.key === 'gst' && <NewBadge />}
+                    </span>
                   ))}
                 </div>
 
@@ -553,7 +718,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   {lines.map((line, idx) => {
                     const product = products.find(p => p.id === line.linked_product_id);
                     // Per base unit, so a packet price is not compared with a piece cost.
-                    const unitCost = product ? lineUnitCost(line, product) : null;
+                    const unitCost = product ? lineUnitCost(costLine(line), product) : null;
                     const costPct = unitCost !== null && product?.costPrice > 0
                       ? ((unitCost - product.costPrice) / product.costPrice) * 100 : null;
                     const alt = line.buyUnit === 'ALT';
@@ -561,8 +726,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                     const showExpiry = expiryOpen.has(line._key);
                     const last = idx === lines.length - 1;
 
+                    const done = kept.get(line._key)?.state;
                     return (
-                      <div key={line._key} className={`${GRID} items-start py-2.5 ${last ? '' : 'border-b border-sep'}`}>
+                      <fieldset key={line._key} disabled={!!done} className={`${GRID} min-w-0 items-start py-2.5 ${last ? '' : 'border-b border-sep'}`}>
 
                         {/* Barcode */}
                         <div>
@@ -605,11 +771,20 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                             }}
                             onCreateNew={(name) => setQuickCreate({ lineKey: line._key, barcode: '', name })}
                           />
+                          {line.barcodeStatus === 'several' && (
+                            <SharedCode hits={findByCode(catalog, line.barcodeInput)}
+                              onChoose={(id) => updateLine(line._key, { linked_product_id: id, barcodeStatus: 'found' })} />
+                          )}
+                          {done && (
+                            <span data-testid="line-state" className={`${sub} font-semibold ${done === 'saved' && !kept.get(line._key)?.queued ? '!text-good-text' : '!text-amber-text'}`}>
+                              {done === 'saved' ? (kept.get(line._key)?.queued ? KEPT_HERE : 'Saved') : 'Not confirmed. Press Save again'}
+                            </span>
+                          )}
                           {(product || line.expiry_date || showExpiry) && (
                             <span className={sub}>
                               {product && <>Stock {product.stock ?? 0}{product.costPrice > 0 && ` · last ₹${product.costPrice}`}</>}
                               {/* Expiry (optional): stamped on this line's batch after it saves. */}
-                              {line.expiry_date && !showExpiry ? (
+                              {done ? (line.expiry_date && <>{product && ' · '}Expires {fmtDay(line.expiry_date)}</>) : line.expiry_date && !showExpiry ? (
                                 <>{product && ' · '}
                                   <span className="inline-flex items-center gap-1 rounded-pill bg-well py-px pl-[7px] pr-1 font-tight text-[11px] font-semibold text-ink-2">
                                     <button type="button" onClick={() => openExpiry(line._key)} title="Change the expiry date">Expires {fmtDay(line.expiry_date)}</button>
@@ -622,7 +797,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                               )}
                             </span>
                           )}
-                          {!product && !line.expiry_date && !showExpiry && (
+                          {!done && !product && !line.expiry_date && !showExpiry && (
                             <button type="button" onClick={() => openExpiry(line._key)}
                               className="mt-1 pl-0.5 font-tight text-[11.5px] font-semibold text-amber-text hover:underline underline-offset-2">+ Expiry</button>
                           )}
@@ -680,34 +855,29 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           )}
                         </div>
 
-                        {/* Line total, and its GST when the shop stores it */}
+                        {/* GST %: from the product, changed to match the paper bill */}
+                        {gstOn && (
+                          <div>
+                            <GstRateSelect value={line.tax_rate}
+                              fromProduct={!line.taxTouched && line.tax_rate !== '' && line.tax_rate === rateText(product)}
+                              onChange={(v) => updateLine(line._key, { tax_rate: v, taxTouched: true })} />
+                          </div>
+                        )}
+
+                        {/* Line total, and its GST */}
                         <div>
                           <input required type="number" min="0" step="0.01" placeholder="0.00" className={`${fieldSm} text-right`}
                             aria-label="Line total" data-line-total={line._key}
                             title="Type this or the price each — the other is worked out for you"
                             value={line.total_amount}
                             onChange={e => updateLine(line._key, { total_amount: e.target.value })} />
-                          {taxEnabled && (() => {
+                          {gstOn && parseFloat(line.total_amount) > 0 && (() => {
                             const t = lineTax(line);
                             return (
-                              <>
-                                <span className={`${sub} !pr-0.5 flex items-center justify-end gap-1 whitespace-nowrap`}>
-                                  <span>GST</span>
-                                  <input type="number" min="0" max="100" step="0.01" placeholder="—"
-                                    aria-label="GST rate, percent"
-                                    title="GST rate on this line. Filled from the product; change it to match the supplier's bill. Leave blank if the bill shows no rate."
-                                    className="h-6 w-[42px] rounded-md bg-well px-1 text-right text-[11.5px] tabular-nums text-ink outline-none focus:shadow-[inset_0_0_0_1.5px_var(--color-ink)]"
-                                    value={line.tax_rate}
-                                    onChange={e => updateLine(line._key, { tax_rate: e.target.value, taxTouched: true })} />
-                                  <span>%</span>
-                                </span>
-                                {t.recorded && parseFloat(line.total_amount) > 0 && (
-                                  <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums`}
-                                    title={t.interstate ? `IGST ${inr(t.igst)}` : `CGST ${inr(t.cgst)} + SGST ${inr(t.sgst)}`}>
-                                    {t.inclusive ? 'incl. ' : '+ '}{inr(t.tax)}
-                                  </span>
-                                )}
-                              </>
+                              <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums ${t.recorded ? '' : '!text-amber-text'}`}
+                                title={t.recorded ? (t.interstate ? `IGST ${inr(t.igst)}` : `CGST ${inr(t.cgst)} + SGST ${inr(t.sgst)}`) : undefined}>
+                                {lineCaption(t)}
+                              </span>
                             );
                           })()}
                         </div>
@@ -718,7 +888,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           className="m-press grid h-[34px] place-items-center rounded-lg text-mute hover:text-bad-text disabled:opacity-30">
                           <Trash2 size={14} />
                         </button>
-                      </div>
+                      </fieldset>
                     );
                   })}
                 </div>
@@ -737,15 +907,23 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
         {/* ── Total and payment ─────────────────────────────────────────── */}
         <aside className={`${card} m-rise lg:sticky lg:top-3`} style={{ '--i': 2 }}>
-          <Eyebrow>Bill total</Eyebrow>
+          <Eyebrow>{gstOn ? 'Bill total, with GST' : 'Bill total'}</Eyebrow>
           <div className="mb-0.5 mt-1.5 font-tight text-[32px] font-semibold leading-[1.05] tracking-[-0.03em] tabular-nums">
-            <RollingNumber text={`₹${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
+            <RollingNumber text={`₹${(parts ? parts.total : grandTotal).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
           </div>
           <span className="text-[12px] text-mute">
             {productCount} product{productCount === 1 ? '' : 's'}{supplierName ? ` from ${supplierName}` : ''}
           </span>
 
+          {gstOn && (
+            <fieldset disabled={begun} className="min-w-0">
+              <GstCheckBlock bill={bill} supplierHasGstin={!!bill.supplier.valid}
+                roundOff={serverReady ? roundOff : null} onRoundOff={setRoundOff} roundOffMsg={roundOffMsg} />
+            </fieldset>
+          )}
+
           <div className="mb-2 mt-[18px] flex items-center font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">{stepNo(3, true)}Payment</div>
+          <fieldset disabled={begun} className="min-w-0">
           <div role="radiogroup" aria-label="Payment type" className="flex flex-col gap-1.5">
             {PAY_OPTIONS.map((o) => {
               const on = header.payment_type === o.value;
@@ -763,44 +941,34 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               );
             })}
           </div>
+          </fieldset>
 
           {/* Part payment. A bill is often settled with some cash now and the
               rest on credit, which the payment types alone cannot say. */}
-          <label htmlFor="pf-paidnow" className={`${lbl} mt-3.5`}>Paid now, optional</label>
+          <label htmlFor="pf-paidnow" className={`${lbl} mt-3.5`}>{begun ? 'Paid now, for the whole bill' : 'Paid now, optional'}</label>
           <input id="pf-paidnow" aria-label="Amount paid now" type="number" step="0.01" min="0"
             className={field}
-            placeholder={header.payment_type === 'CREDIT' ? 'Nothing paid yet' : grandTotal.toFixed(2)}
+            placeholder={header.payment_type === 'CREDIT' ? 'Nothing paid yet' : (parts ? parts.total : grandTotal).toFixed(2)}
             value={header.paid_now}
             onChange={e => setHeader(h => ({ ...h, paid_now: e.target.value }))} />
 
-          <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
-            <div className="flex justify-between py-[3px] text-[13px] text-body">
-              <span>Grand total</span><span className="font-tight font-medium tabular-nums text-ink-2">{inr(grandTotal)}</span>
+          {parts && (
+            <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
+              <MoneyRows testId="in-books" title="Saved so far" {...parts.now} />
+              {(left > 0 || parts.record > 0) && <MoneyRows testId="after-save" title="After you press the button" {...parts} />}
+              {parts.unsure > 0 && <p className={sub}>{parts.unsure} item{parts.unsure === 1 ? ' is' : 's are'} not confirmed, so not in "Saved so far".</p>}
+              {parts.tooLow > 0 && <p role="alert" className={`${sub} font-semibold !text-bad-text`}>{inr(parts.tooLow)} of this bill is already paid. Type that or more.</p>}
+              {!parts.tooLow && !parts.notRecorded && paidTyped > parts.total + 0.005 && <p className={sub}>The bill is {inr(parts.total)}, so that is all that is recorded as paid.</p>}
+              {parts.notRecorded > 0 && <p data-testid="not-recorded" className={`${sub} font-semibold !text-amber-text`}>{inr(parts.notRecorded)} of "Paid now" will not be recorded: an item of this bill was kept on this computer. When the bill is on the server, open it and record the payment there.</p>}
+              {parts.apart && !parts.tooLow && <p className={`${sub} font-semibold !text-amber-text`}>{parts.apart.items === 1 ? 'The item left is' : `The ${parts.apart.items} items left are`} saved {parts.apart.joins ? 'on the credit bill' : 'as a separate credit bill'}: {inr(parts.apart.total)}, paid {inr(parts.apart.paid)}{parts.apart.owed > 0 && `, owed ${inr(parts.apart.owed)}`}.</p>}
             </div>
-            {taxSummary && taxSummary.rated > 0 && (
-              <div data-testid="bill-gst">
-                <div className="flex justify-between py-[3px] text-[13px] text-body">
-                  <span>{taxSummary.onTop > 0 ? 'GST on top' : 'GST included'}{taxSummary.interstate ? ' (IGST)' : ''}</span>
-                  <span className="font-tight font-medium tabular-nums text-ink-2">{inr(taxSummary.tax)}</span>
-                </div>
-                <div className="flex justify-between py-[3px] text-[13px] text-body">
-                  <span>Input tax credit</span>
-                  <span className="font-tight font-medium tabular-nums text-good-text">{inr(taxSummary.itc)}</span>
-                </div>
-                {taxSummary.itc < taxSummary.tax - 0.005 && (
-                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">
-                    {!supplierGstin ? 'No ITC: this supplier has no GSTIN on record.' : 'No ITC: the shop is not on regular GST.'}
-                  </p>
-                )}
-                {taxSummary.onTop > 0 && (
-                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">Prices are before GST. The GST is recorded for your returns but not added to the total above.</p>
-                )}
+          )}
+
+          {!parts && (!gstOn || paidTyped > 0) && <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
+            {!gstOn && (
+              <div className="flex justify-between py-[3px] text-[13px] text-body">
+                <span>Grand total</span><span className="font-tight font-medium tabular-nums text-ink-2">{inr(grandTotal)}</span>
               </div>
-            )}
-            {taxSummary && taxSummary.unrated > 0 && (
-              <p className="pt-1 text-[11.5px] leading-snug text-mute">
-                {taxSummary.unrated} line{taxSummary.unrated === 1 ? ' has' : 's have'} no GST rate, so no tax is saved for {taxSummary.unrated === 1 ? 'it' : 'them'}.
-              </p>
             )}
             {paidTyped > 0 && grandTotal > 0 && (() => {
               const due = Math.max(0, grandTotal - paidTyped);
@@ -817,17 +985,25 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                 </>
               );
             })()}
-          </div>
+          </div>}
 
           <SaveButton
             type="submit"
             variant="amber"
             size="lg"
             status={saveState.status}
-            idleLabel={`Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ₹${Math.round(grandTotal).toLocaleString('en-IN')}` : ''}`}
-            disabled={loading || !header.supplier_id || lines.every(l => !l.linked_product_id)}
+            savedLabel={onlyHere ? KEPT_HERE : undefined}
+            waiting={onlyHere}
+            idleLabel={begun
+              ? (left ? `Save again · ${left} item${left !== 1 ? 's' : ''} left`
+                : parts.record > 0 ? `Record ${inr(parts.record)} paid and close`
+                : parts.notRecorded > 0 ? `Close. ${inr(parts.notRecorded)} paid not recorded`
+                  : pricesWait ? 'Set the new selling prices and close' : 'Close. Every item is saved')
+              : `Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ${billTotalLabel(grandTotal)}` : ''}`}
+            disabled={loading || !!roundOffMsg || !!parts?.tooLow || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
+          {loading && !sending && <p role="status" className={`${sub} mt-2 text-center`}>The purchase you left is still being saved. You can save this one after that.</p>}
         </aside>
       </form>
 
@@ -838,7 +1014,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           setPrice={(id, v) => setNewPrices(p => ({ ...p, [id]: v }))}
           onBack={() => setReview(null)}
           onConfirm={confirmReview}
-          loading={loading}
+          loading={loading || saveState.status === 'saving'}
+          saved={saveState.status === 'saved' && (onlyHere ? KEPT_HERE : 'Saved')}
           total={grandTotal}
         />
       )}

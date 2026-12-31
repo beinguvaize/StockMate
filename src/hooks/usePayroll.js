@@ -4,7 +4,10 @@ import { useOnReconnect } from './useNeedsInternet';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { isRunOwnKeyCollision } from '../lib/payrollCommit';
+import { readFailureText, withStatus } from '../lib/serverReach';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
 const PAYROLL_NUMERIC  = ['total_base', 'total_net', 'total_overtime', 'total_commission', 'total_bonus', 'total_deductions'];
@@ -125,6 +128,10 @@ export const usePayroll = (tenantId) => {
       const empData = mine(empRes.data)
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
       setEmployees(normalizeNumericRows(empData, EMPLOYEE_NUMERIC));
+      // The device path hands back its saved copy WITH the error instead of
+      // throwing. The copy is shown, but the miss is said: an empty copy
+      // during a server stall read as "No employees yet".
+      setError(empRes.error ? readFailureText(empRes.error, { what: 'The staff list' }) : null);
 
       // payroll_id -> payment method. One method per run: every line of a run
       // is paid the same way, so the first expense answers for all of them.
@@ -138,7 +145,7 @@ export const usePayroll = (tenantId) => {
       await records;
     } catch (err) {
       console.error("usePayroll Fetch Error:", err);
-      setError(err.message);
+      setError(readFailureText(err, { what: 'The staff list' }));
     } finally {
       setLoading(false);
       initialLoadDone.current = true;
@@ -151,6 +158,8 @@ export const usePayroll = (tenantId) => {
   }, [fetchPayrollData]);
 
   useRefetchOnFocus(fetchPayrollData);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchPayrollData, { loading: loading || recordsLoading, error: error || recordsError, enabled: !!tenantId });
 
   // The internet came back: pay runs that could not be read are read again,
   // by themselves (board E).
@@ -166,10 +175,10 @@ export const usePayroll = (tenantId) => {
   const addEmployee = async (employee) => {
     const id = employee?.id || crypto.randomUUID();
     const row = toEmployeeRow(employee);
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('employees')
       .insert([{ id, ...row, tenant_id: tenantId }])
-      .select().single();
+      .select().single());
     if (error) {
       console.error('addEmployee error:', error);
       if (error.code === '23505' && employee?.id) {
@@ -186,11 +195,11 @@ export const usePayroll = (tenantId) => {
   const updateEmployee = async (employee) => {
     const { id } = employee;
     const row = toEmployeeRow(employee);
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('employees')
       .update(row)
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (error) console.error('updateEmployee error:', error);
     else await fetchPayrollData();
     return { success: !error, error };
@@ -199,7 +208,7 @@ export const usePayroll = (tenantId) => {
   const deleteEmployee = async (id) => {
     // A soft delete: the row stays, marked, so their pay runs and expenses keep
     // the person they were paid to.
-    const { error } = await supabase.from('employees').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('employees').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId));
     if (error) console.error('deleteEmployee error:', error);
     else setEmployees(prev => prev.filter(e => e.id !== id));
     return { success: !error, error };
@@ -218,17 +227,38 @@ export const usePayroll = (tenantId) => {
    * saved instead of paying everyone a second time.
    */
   const processPayroll = async (record, runId = crypto.randomUUID()) => {
-    const { data, error } = await supabase.rpc('process_payroll_run', {
+    const { data, error, status } = withStatus(await supabase.rpc('process_payroll_run', {
       p_tenant_id:      tenantId,
       p_run_id:         runId,
       p_period:         record.period,
       p_payment_method: record.paymentMethod || 'CASH',
       p_items:          record.items || [],
       p_processed_at:   record.processedAt || null,
-    });
+    }));
     if (error) {
       console.error('process_payroll_run error:', error);
-      return { success: false, error, runId };
+      // The same run id already taken: a first press that the server was
+      // still saving when this one arrived (a stall), or that committed
+      // behind a lost reply. The run is there; read it back and say so.
+      if (error.code === '23505') {
+        const { data: there, error: readErr } = await supabase.from('payroll').select('*')
+          .eq('id', runId).eq('tenant_id', tenantId).maybeSingle();
+        if (there) {
+          setPayrollRecords(prev => [toPayrollRecord(there), ...prev.filter(r => r.id !== there.id)]);
+          return { success: true, expensesPosted: 0, replayed: true, runId };
+        }
+        // Could not read it back (another stall, or not visible yet). It is
+        // "already saved" only when the collision is this run's OWN key; any
+        // other 23505 stays the server's refusal.
+        if (readErr) console.error('pay run read-back after 23505 failed:', readErr);
+        if (isRunOwnKeyCollision(error, runId)) {
+          return {
+            success: false, runId,
+            error: { code: '23505', alreadySaved: true, message: String(error.message || ''), details: error.details ?? null },
+          };
+        }
+      }
+      return { success: false, error: status ? Object.assign({ status }, error) : error, runId };
     }
     const run = data?.run;
     if (run) {
@@ -253,11 +283,11 @@ export const usePayroll = (tenantId) => {
   const deletePayrollRecord = async (id) => {
     const now = new Date().toISOString();
 
-    const { data: reversed, error: expError } = await supabase
+    const { data: reversed, error: expError } = withStatus(await supabase
       .from('expenses')
       .update({ deleted_at: now })
       .eq('payroll_id', id).eq('tenant_id', tenantId).is('deleted_at', null)
-      .select('id, amount');
+      .select('id, amount'));
 
     if (expError) {
       console.error('deletePayrollRecord: salary expense reversal failed:', expError);
@@ -270,8 +300,8 @@ export const usePayroll = (tenantId) => {
       };
     }
 
-    const { error } = await supabase.from('payroll')
-      .update({ deleted_at: now }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('payroll')
+      .update({ deleted_at: now }).eq('id', id).eq('tenant_id', tenantId));
 
     if (error) {
       console.error('deletePayrollRecord: payroll row delete failed:', error);
@@ -317,7 +347,7 @@ export const usePayroll = (tenantId) => {
   }, [tenantId]);
 
   const markAttendance = useCallback(async (employeeId, day, status, customRate = null) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('attendance')
       .upsert(
         {
@@ -328,7 +358,7 @@ export const usePayroll = (tenantId) => {
           deleted_at: null,
         },
         { onConflict: 'tenant_id,employee_id,day' }
-      );
+      ));
     if (error) console.error('markAttendance:', error);
     // Return the error, not just a boolean. A caller that cannot say WHY a save
     // failed ends up showing "failed to save" and hiding the cause — which is
@@ -355,21 +385,21 @@ export const usePayroll = (tenantId) => {
         custom_rate: m.customRate ?? null,
         deleted_at: null,
       }));
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('attendance')
-        .upsert(rows, { onConflict: 'tenant_id,employee_id,day' });
+        .upsert(rows, { onConflict: 'tenant_id,employee_id,day' }));
       if (error) { console.error('saveAttendanceBatch (marks):', error); return { success: false, error }; }
     }
 
     // Soft delete, so clearing a day and marking it again reuses the row rather
     // than fighting the unique key.
     for (const c of clears) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('attendance')
         .update({ deleted_at: new Date().toISOString() })
         .eq('tenant_id', tenantId)
         .eq('employee_id', c.employeeId)
-        .eq('day', c.day);
+        .eq('day', c.day));
       if (error) { console.error('saveAttendanceBatch (clear):', error); return { success: false, error }; }
     }
 

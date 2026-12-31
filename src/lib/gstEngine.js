@@ -4,7 +4,11 @@
  * Handles precise tax calculations, Indian Rupee formatting,
  * and Number-to-Words conversion for GST Compliance.
  */
+import { formatDay } from './formatDay';
 import { computeLineTax } from './taxLine';
+import { noNegZero } from './utils';
+import { roundPaisa } from './orderDiscount';
+import { clientPhone } from './clientPhone';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -16,7 +20,7 @@ export const formatINR = (amount) => {
     currency: 'INR',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(amount);
+  }).format(noNegZero(Number(amount)));
 };
 
 /**
@@ -24,8 +28,6 @@ export const formatINR = (amount) => {
  * Example: 575 -> "Rupees Five Hundred Seventy Five Only"
  */
 export const amountToWords = (amount) => {
-  if (amount === 0) return "Rupees Zero Only";
-
   const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
   const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
@@ -42,15 +44,30 @@ export const amountToWords = (amount) => {
     return str.trim();
   };
 
-  const parts = amount.toString().split('.');
-  const whole = parseInt(parts[0]);
-  const decimal = parts[1] ? parseInt(parts[1].substring(0, 2)) : 0;
+  // To the paisa first, as the figure beside the words is printed. Reading the
+  // digits of the number itself took 10.5 as five paise.
+  const totalPaise = Math.round(roundPaisa(Math.abs(Number(amount) || 0)) * 100);
+  const whole = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+  if (!totalPaise) return "Rupees Zero Only";
 
-  let result = `Rupees ${inWords(whole)}`;
-  if (decimal > 0) {
-    result += ` and ${inWords(decimal)} Paise`;
+  let result = `Rupees ${whole ? inWords(whole) : 'Zero'}`;
+  if (paise) {
+    result += ` and ${inWords(paise)} Paise`;
   }
   return `${result} Only`.replace(/\s+/g, ' ');
+};
+
+/**
+ * The GST rate a sale line charges: the rate it carries (the product's own
+ * `taxRate`, copied onto the line), else 0. Never an assumed rate -- until
+ * Dec 2026 a line with no rate was charged 18%, GST nobody chose (owner's
+ * decision: no GST is ever invented). An explicit 0 stays 0. The phone's
+ * cart does the same (product.taxRate, default 0).
+ */
+export const lineTaxRate = (raw) => {
+  const r = parseFloat(raw);
+  return Number.isFinite(r) && r >= 0 ? r : 0;
 };
 
 /**
@@ -69,16 +86,23 @@ export const amountToWords = (amount) => {
  * are already positional and a caller passing 'INCLUSIVE' into the wrong slot
  * would silently become a client state.
  */
+/**
+ * Inter-state only when BOTH states are known and differ. If the seller's
+ * state isn't set (common when the business profile is incomplete), default
+ * to intra-state (CGST+SGST) instead of dumping everything into IGST. The one
+ * place-of-supply rule: calculateGST and the POS totals both read it.
+ */
+export const isInterstateSupply = (businessState = '', clientState = '') => {
+  const b = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
+  const c = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
+  return b !== '' && c !== '' && b !== c;
+};
+
 export const calculateGST = (items = [], businessState = '', clientState = '', opts = {}) => {
   const mode = String(opts.taxMode || 'EXCLUSIVE').toUpperCase();
   const inclusive = mode === 'INCLUSIVE';
   const noTax = mode === 'NONE';
-  const safeBusinessState = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
-  const safeClientState = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
-  // Inter-state only when BOTH states are known and differ. If the seller's
-  // state isn't set (common when the business profile is incomplete), default
-  // to intra-state (CGST+SGST) instead of dumping everything into IGST.
-  const isInterstate = safeBusinessState !== '' && safeClientState !== '' && safeBusinessState !== safeClientState;
+  const isInterstate = isInterstateSupply(businessState, clientState);
   
   let subtotal = 0;
   let totalDiscount = 0;
@@ -94,16 +118,16 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
     const qty = parseFloat(item.qty || item.quantity || 0);
     const rate = parseFloat(item.rate || item.sellingPrice || 0);
     const discPercent = parseFloat(item.discountPercent || 0);
-    // Honour an explicit 0% — `|| 18` wrongly treated 0 as "missing" and taxed
-    // GST-exempt items at 18%. Only fall back to 18 when truly absent.
-    const _tr = parseFloat(item.taxRate);
     // NONE: the shop does not file GST, so nothing is split out and the price
     // stands as the final figure -- the same rule the POS applies.
-    const taxRate = noTax ? 0 : (Number.isFinite(_tr) ? _tr : 18);
+    const taxRate = noTax ? 0 : lineTaxRate(item.taxRate);
     const hsn = item.hsn_code || item.sku || 'N/A';
 
     // Shared per-line math (same primitive the report engine uses).
-    const L = computeLineTax({ qty, rate, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
+    // discountAbs: a flat rupee amount off this line (a bill's order
+    // discount shared over its lines, lib/counterInvoice). A percent wins.
+    const discAbs = discPercent ? 0 : (parseFloat(item.discountAbs || 0) || 0);
+    const L = computeLineTax({ qty, rate, discountAbs: discAbs, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
     const itemSubtotal = L.gross;
     const itemDiscount = L.discount;
     const itemTaxable = L.taxable;
@@ -152,7 +176,8 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 
   const totalTax = cgstTotal + sgstTotal + igstTotal;
   const rawGrandTotal = taxableAmount + totalTax;
-  const grandTotal = Math.round(rawGrandTotal);
+  // To a millionth first: 1424.4999999999998 is 1,424.50 and goes up.
+  const grandTotal = Math.round(Number(rawGrandTotal.toFixed(6)));
   const roundOff = grandTotal - rawGrandTotal;
 
   return {
@@ -186,14 +211,10 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 export const shareToWhatsApp = (invoice, client, businessProfile) => {
   if (!invoice || !client || !businessProfile) return;
 
-  const formatDate = (date) => new Date(date).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  });
+  const formatDate = (date) => formatDay(date, 'en-IN');
 
-  const origin = (typeof window !== 'undefined' && window.location?.origin) || '';
-  const viewLink = (origin && invoice.id) ? `${origin}/embed/invoice/${invoice.id}` : '';
+  // No link: /embed/invoice opens only for the shop's signed-in staff, never
+  // for the customer. A link comes back with customer share links.
 
   // POS-sourced invoices store only grand_total (no taxable / tax split).
   // Derive the breakup from the line items so the message isn't blank/NaN.
@@ -214,7 +235,7 @@ export const shareToWhatsApp = (invoice, client, businessProfile) => {
 Date: ${formatDate(invoice.invoice_date)}
 
 *Bill To:* ${client.name}
-${client.gst_no ? `GSTIN: ${client.gst_no}` : 'GSTIN: URD'}
+GSTIN: ${client.gstin || client.gst_no || 'URD'}
 
 *Items:*
 ${(invoice.items || []).map(i => {
@@ -242,13 +263,12 @@ ${invoice.payment_status?.toUpperCase() === 'UNPAID' ?
 
 ${businessProfile.upi_id ?
   `💳 Pay via UPI: ${businessProfile.upi_id}` : ''}
-${viewLink ? `\n🔗 View invoice: ${viewLink}` : ''}
 
 Thank you for your business! 🙏
   `.trim();
 
   const encoded = encodeURIComponent(msg);
-  const phone = client.contact?.replace(/[^0-9]/g, '');
+  const phone = clientPhone(client).replace(/[^0-9]/g, '');
   
   // Use 91 prefix for Indian numbers if it's 10 digits
   const targetPhone = (phone && phone.length === 10) ? `91${phone}` : phone;

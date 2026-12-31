@@ -1,0 +1,81 @@
+
+DECLARE
+  v_old_total    numeric;
+  v_old_type     text;
+  v_old_supplier text;
+  v_old_qty      numeric;
+  v_old_product  text;
+  v_old_date     date;
+  v_supplier_nm  text;
+  v_qty_delta    numeric;
+  v_loc          uuid;
+  v_t            record;
+BEGIN
+  IF NOT (is_global_admin() OR COALESCE(p_tenant_id = current_tenant_id(), false)) THEN
+    RAISE EXCEPTION 'Not authorised for tenant %', p_tenant_id;
+  END IF;
+
+  SELECT total_amount, payment_type, supplier_id, quantity, linked_product_id, date::date
+    INTO v_old_total, v_old_type, v_old_supplier, v_old_qty, v_old_product, v_old_date
+  FROM public.purchases
+  WHERE id = p_purchase_id AND tenant_id = p_tenant_id AND deleted_at IS NULL
+  FOR UPDATE;
+
+  IF v_old_total IS NULL THEN
+    RAISE EXCEPTION 'Purchase % not found for tenant %', p_purchase_id, p_tenant_id;
+  END IF;
+
+  v_qty_delta := COALESCE(p_quantity,0) - COALESCE(v_old_qty,0);
+
+  SELECT name INTO v_supplier_nm
+  FROM public.suppliers WHERE id = p_supplier_id AND tenant_id = p_tenant_id;
+
+  -- Tax sent: checked and saved. None sent: the saved tax stays as it is.
+  SELECT * INTO v_t FROM public.purchase_line_tax_verdict(
+    p_tenant_id, p_supplier_id, p_total_amount, p_taxable_amount, p_tax_rate,
+    p_cgst_amount, p_sgst_amount, p_igst_amount, p_itc_eligible, p_supplier_gstin);
+
+  UPDATE public.purchases
+     SET linked_product_id = p_product_id,
+         supplier_id       = p_supplier_id,
+         supplier_name     = COALESCE(v_supplier_nm, supplier_name),
+         quantity          = p_quantity,
+         total_amount      = p_total_amount,
+         payment_type      = p_payment_type,
+         date              = p_date,
+         notes             = p_notes,
+         taxable_amount    = CASE WHEN v_t.has_tax THEN round(p_taxable_amount, 2) ELSE taxable_amount END,
+         tax_rate          = CASE WHEN v_t.has_tax THEN p_tax_rate ELSE tax_rate END,
+         cgst_amount       = CASE WHEN v_t.has_tax THEN round(COALESCE(p_cgst_amount, 0), 2) ELSE cgst_amount END,
+         sgst_amount       = CASE WHEN v_t.has_tax THEN round(COALESCE(p_sgst_amount, 0), 2) ELSE sgst_amount END,
+         igst_amount       = CASE WHEN v_t.has_tax THEN round(COALESCE(p_igst_amount, 0), 2) ELSE igst_amount END,
+         itc_eligible      = CASE WHEN v_t.has_tax THEN v_t.itc_eligible ELSE itc_eligible END,
+         supplier_gstin    = CASE WHEN v_t.has_tax THEN v_t.supplier_gstin ELSE supplier_gstin END,
+         place_of_supply   = CASE WHEN v_t.has_tax THEN COALESCE(NULLIF(trim(p_place_of_supply), ''), place_of_supply) ELSE place_of_supply END
+   WHERE id = p_purchase_id AND tenant_id = p_tenant_id;
+
+  IF COALESCE(p_unit_cost,0) > 0 THEN
+    PERFORM public.recost_purchase_batches(p_purchase_id, p_unit_cost, p_tenant_id);
+  END IF;
+
+  IF p_product_id IS DISTINCT FROM v_old_product
+     OR v_qty_delta <> 0
+     OR p_date::date IS DISTINCT FROM v_old_date
+     OR p_supplier_id IS DISTINCT FROM v_old_supplier THEN
+    PERFORM public.resync_purchase_batch(p_purchase_id, p_tenant_id);
+  END IF;
+
+  IF v_qty_delta <> 0 AND p_product_id IS NOT NULL THEN
+    SELECT id INTO v_loc FROM public.inventory_locations
+    WHERE tenant_id = p_tenant_id AND type = 'WAREHOUSE' LIMIT 1;
+
+    IF v_loc IS NOT NULL THEN
+      PERFORM public.adjust_inventory_atomic(
+        p_product_id, v_loc, v_qty_delta,
+        'Purchase edit: ' || p_purchase_id, p_user_id, p_tenant_id);
+    END IF;
+  END IF;
+
+  PERFORM public.reconcile_purchase_money(
+    p_purchase_id, p_tenant_id, v_old_total, v_old_type, v_old_supplier, p_account_id);
+END;

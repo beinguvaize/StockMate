@@ -38,6 +38,24 @@ export function saleFailureMessage(result) {
   return null;
 }
 
+export const EDIT_UNCONFIRMED =
+  "Couldn't confirm this edit. The connection dropped before the server answered, so it may have been saved. "
+  + 'Check the bill in Sales history before editing it again.';
+
+/**
+ * The message for a failed editSale result, or null when it did not fail.
+ * A dropped connection may have committed the edit, so it never says "Not
+ * saved"; a server refusal is shown in the server's own words.
+ */
+export function editFailureMessage(result) {
+  if (!result?.error) return null;
+  const reason = String(result.error?.message || result.error || '').trim();
+  if (result.unconfirmed) return reason ? `${EDIT_UNCONFIRMED} (${reason})` : EDIT_UNCONFIRMED;
+  // The bill is still being uploaded (lib/returnWaitsForBill): its words alone.
+  if (result.error?.code === 'BILL_NOT_UPLOADED') return reason;
+  return 'Update failed: ' + reason;
+}
+
 /**
  * Which id to send for this attempt.
  *

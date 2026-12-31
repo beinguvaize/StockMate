@@ -9,7 +9,8 @@ import { usePeople } from '../hooks/usePeople';
 import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { todayISOInAppTZ } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
+import { shadowClientAgeing } from '../lib/rustcore/ageingShadow';
 import {
   clientFacts, clientRows, filterClientRows, chipCounts, clientKpis, clientSummary, money,
 } from '../lib/clientView';
@@ -25,6 +26,7 @@ import CollectPaymentDialog from '../components/clients/CollectPaymentDialog';
 import { RefreshBar, RefreshFailedStrip } from '../components/UpdatingState';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
+import { fetchAllPages } from '../lib/fetchAllPages';
 
 /**
  * Clients (web redesign, approved mockups clients-01 … 09, 14, 16, 17).
@@ -35,30 +37,30 @@ import DeleteClientDialog from '../components/clients/DeleteClientDialog';
  * (lib/overdue), and a balance of 0 or less reads Settled. Collecting a payment is
  * today's settle_client_payment call, unchanged.
  */
-const FILTERS = [['OWING', 'Owing'], ['OVERDUE', 'Overdue'], ['ALL', 'All']];
+const FILTERS = [['OWING', 'Owing'], ['OVERDUE', 'Overdue'], ['ADVANCE', 'Advance'], ['SETTLED', 'Settled'], ['ALL', 'All']];
 
 export default function Clients() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
-  const { sales } = useSales(currentTenantId, { lean: true });
+  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, unsurePayment, checkClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
+  const { sales, loading: salesLoading, error: salesError } = useSales(currentTenantId, { lean: true });
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
-  // Receipts, as today: the newest 500 for the shop.
+  // Every receipt of the shop, newest first, a page at a time.
   const [clientPayments, setClientPayments] = useState([]);
   const [paymentsError, setPaymentsError] = useState(null);
   const loadPayments = useCallback(async () => {
     if (!currentTenantId) return;
-    const { data, error } = await supabase
+    const { data, error } = await fetchAllPages(() => supabase
       .from('client_payments')
       .select('*')
       .is('deleted_at', null)
       .eq('tenant_id', currentTenantId)
       .order('created_at', { ascending: false })
-      .limit(500);
+      .order('id'), { label: 'client_payments' });
     if (error) { console.error('clientPayments fetch error:', error); setPaymentsError(error); return; }
     setPaymentsError(null);
     if (data) setClientPayments(data);
@@ -83,6 +85,12 @@ export default function Clients() {
 
   const facts = useMemo(() => clientFacts(clients, sales, clientPayments), [clients, sales, clientPayments]);
   const rows = useMemo(() => clientRows(clients, facts), [clients, facts]);
+  // The Rust core's second opinion (lib/rustcore/ageingShadow): shows and changes nothing.
+  const agingRead = !loading && !peopleError && !salesLoading && !salesError;
+  useEffect(() => {
+    if (agingRead) shadowClientAgeing(currentTenantId, sales, rows);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agingRead, rows]);
   const shown = useMemo(() => filterClientRows(rows, { filter, query }), [rows, filter, query]);
   const counts = useMemo(() => chipCounts(rows), [rows]);
   const kpis = useMemo(() => clientKpis(clients, facts, clientPayments, { monthStart: `${today.slice(0, 7)}-01` }), [clients, facts, clientPayments, today]);
@@ -99,7 +107,7 @@ export default function Clients() {
   const doDelete = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
-      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : f.detail;
     }
     if (panelId === c.id) setPanelId(null);
@@ -114,6 +122,8 @@ export default function Clients() {
     return (
       <ClientForm client={form.client} addClient={addClient} updateClient={updateClient} onCancel={closeForm}
         onReread={refetch}
+        clients={clients} tenantId={currentTenantId} cur={cur}
+        onOpenClient={(c) => { closeForm(); goAccount(c); }}
         onSaved={(how, data) => {
           addNotification(how === 'added' ? `${data.name} was added.` : 'Changes saved.', 'success');
           closeForm();
@@ -122,23 +132,26 @@ export default function Clients() {
   }
 
   const noClients = !loading && (clients || []).length === 0;
-  const settledCount = counts.ALL - counts.OWING;
+  const settledCount = counts.SETTLED;
 
   return (
     <div className="flex flex-col pb-16">
-      <FigureStrip cols={4} className="m-rise mb-5" style={{ '--i': 0 }}>
-        <Figure label="Owed to you" value={money(kpis.receivable, cur)} sub={`${kpis.owingCount} of ${(clients || []).length} clients`} />
+      <FigureStrip cols={5} className="m-rise mb-5" style={{ '--i': 0 }}>
+        <Figure className="bg-bad-soft" label="Owed to you" value={<span className={kpis.receivable > 0 ? 'text-bad-text' : ''}>{money(kpis.receivable, cur)}</span>} sub={`${kpis.owingCount} of ${(clients || []).length} clients`} />
+        <Figure className="bg-good-soft" label="Advances held" value={<span className={kpis.advances > 0 ? 'text-good-text' : ''}>{money(kpis.advances, cur)}</span>}
+          sub={`${kpis.advanceCount} client${kpis.advanceCount === 1 ? '' : 's'}`} />
         <Figure label="Overdue 30+ days" value={<span className={kpis.overdue > 0 ? 'text-bad-text' : ''}>{money(kpis.overdue, cur)}</span>}
           sub={kpis.overdue > 0 ? `on bills over 30 days · ${kpis.overdueCount} client${kpis.overdueCount === 1 ? '' : 's'}` : 'nothing overdue'} />
-        <Figure label="Collected this month" value={<span className={kpis.collected > 0 ? 'text-good-text' : ''}>{money(kpis.collected, cur)}</span>}
-          sub={`${kpis.receipts} receipt${kpis.receipts === 1 ? '' : 's'}`} />
+        {/* A failed read of the receipts is not "nothing collected". */}
+        <Figure label="Collected this month" value={paymentsError ? '—' : <span className={kpis.collected > 0 ? 'text-good-text' : ''}>{money(kpis.collected, cur)}</span>}
+          sub={paymentsError ? 'payments not loaded' : `${kpis.receipts} receipt${kpis.receipts === 1 ? '' : 's'}`} />
         <Figure label="Oldest unpaid" value={kpis.oldest != null ? <>{kpis.oldest} <span className="text-[14px] font-medium text-mute">days</span></> : '—'}
           sub={kpis.oldestName || 'nothing outstanding'} />
       </FigureStrip>
 
       <RefreshFailedStrip f={freshness} what="the latest balances" />
       {peopleError && <ErrorBar action="Reload" onAction={refetch}>The client list could not be loaded: {peopleError}</ErrorBar>}
-      {paymentsError && <ErrorBar action="Reload" onAction={loadPayments}>Payments could not be loaded, so Collected this month and last activity may be short: {paymentsError.message}</ErrorBar>}
+      {paymentsError && <ErrorBar action="Reload" onAction={loadPayments}>Payments could not be loaded, so Collected this month is not shown and last activity may be short: {paymentsError.message}</ErrorBar>}
 
       {noClients ? (
         <EmptyState icon={Users} title="No clients yet" text="Add the people and shops you sell to on credit, or bring them in from a spreadsheet.">
@@ -177,6 +190,8 @@ export default function Clients() {
           <div className="m-rise mt-2.5 flex flex-wrap justify-between gap-2 px-1 text-[12.5px] text-mute" style={{ '--i': 4 }}>
             {filter === 'OWING' && <><span>{counts.OWING} client{counts.OWING === 1 ? '' : 's'} owe you · biggest first, then oldest</span>{settledCount > 0 && <span>{settledCount} settled client{settledCount === 1 ? '' : 's'} under All</span>}</>}
             {filter === 'OVERDUE' && <><span>{counts.OVERDUE} client{counts.OVERDUE === 1 ? '' : 's'} with bills over 30 days old · {money(kpis.overdue, cur)}</span><span>Only what is on those bills counts</span></>}
+            {filter === 'ADVANCE' && <span>{counts.ADVANCE} client{counts.ADVANCE === 1 ? '' : 's'} paid ahead · {money(kpis.advances, cur)} held</span>}
+            {filter === 'SETTLED' && <span>{counts.SETTLED} settled client{counts.SETTLED === 1 ? '' : 's'}</span>}
             {filter === 'ALL' && <span>{counts.ALL} clients · settled clients show New sale instead of Collect</span>}
           </div>
         </>
@@ -190,7 +205,7 @@ export default function Clients() {
         onEdit={(c) => { setPanelId(null); setForm({ client: recordOf(c.id) }); }}
         onDelete={doDelete} />
 
-      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment} hold={moneyHold}
+      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment} unsurePayment={unsurePayment} checkClientPayment={checkClientPayment} hold={moneyHold}
         onClose={() => setCollectId(null)}
         onReread={async () => { await Promise.all([refetch(), loadPayments()]); }}
         onDone={({ amount, queued }) => {

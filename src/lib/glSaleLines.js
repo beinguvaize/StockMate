@@ -160,14 +160,29 @@ export function inferredSaleReceiptGlEntry(s, hasLedgerRow) {
 }
 
 /**
- * @param r       sales_returns row: id, date, total_amount, client_id
+ * Is this return's bill voided (sale_void_for_books, 20270167)? The server
+ * drops a voided bill's return journals with the bill's own. `r.sale` is the
+ * embedded bill (voided_at, status, paymentStatus); a return with no bill is
+ * never on a voided one. A deleted bill is not counted, as on the server.
+ */
+export function isReturnOnVoidedBill(r) {
+  const s = r?.sale;
+  if (!s || r.sale_id == null) return false;
+  return Boolean(s.voided_at) || DEAD_STATES.has(up(s.status)) || DEAD_STATES.has(up(s.paymentStatus));
+}
+
+/**
+ * @param r       sales_returns row: id, date, total_amount, client_id, sale_id,
+ *                sale (embedded bill: voided_at, status, paymentStatus)
  * @param items   its sales_return_items rows: line_total, tax_rate, quantity,
  *                cost_price, deleted_at
- * @returns { date, lines, cogsLines, gst } or null for a zero return
+ * @returns { date, lines, cogsLines, gst } or null for a zero return or one
+ *          whose bill is voided (no journal on the server)
  */
 export function salesReturnGlEntry(r, items, taxMode) {
   const total = r2(r?.total_amount);
   if (!r || total === 0) return null;
+  if (isReturnOnVoidedBill(r)) return null;
   const gst = returnGstAmount(items, taxMode, total);
   let cost = 0;
   for (const li of items || []) {

@@ -240,8 +240,17 @@ const restHeaders = async (extra = {}) => {
 
 const parseRestError = async (res, fallback) => {
   let msg = fallback;
-  try { const j = await res.json(); msg = j.message || j.details || j.hint || fallback; } catch (_) {}
-  return new Error(msg);
+  let body = null;
+  try { body = await res.json(); msg = body.message || body.details || body.hint || fallback; } catch (_) {}
+  const err = new Error(msg);
+  // The server's HINT code (e.g. REFUND_OVER_CREDIT) and SQLSTATE ride along
+  // so a screen can branch on them; the message stays the server's words.
+  if (body && typeof body === 'object') {
+    if (body.hint) err.hint = body.hint;
+    if (body.code) err.code = body.code;
+  }
+  err.status = res.status;
+  return err;
 };
 
 export const restInsert = async (table, row) => {

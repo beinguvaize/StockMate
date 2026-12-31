@@ -1,0 +1,24 @@
+Bundled fonts. The till loads only these files (system fonts are off), so text looks
+the same on every PC. All are under the SIL Open Font License 1.1.
+
+Inter-Regular/Medium/SemiBold/Bold.ttf   Inter, The Inter Project Authors     -> OFL-Inter.txt
+InterTight-Medium/SemiBold/Bold.ttf      Inter Tight, The Inter Project Authors -> OFL-Inter.txt
+InterTnum-Regular/Medium.ttf             "Inter Tnum": Inter with same-width digits -> OFL-Inter.txt
+InterTightTnum-Medium/SemiBold.ttf       "Inter Tight Tnum": Inter Tight, same       -> OFL-Inter.txt
+NotoSansMalayalam-Regular/Bold.ttf       Noto Sans Malayalam, The Noto Project Authors -> OFL-Noto.txt
+NotoSansDevanagari-Regular/Bold.ttf      Noto Sans Devanagari, The Noto Project Authors -> OFL-Noto.txt
+
+Inter and Inter Tight static instances are the Google Fonts builds; Inter-Bold and the
+Noto files are the ones used by the proof spikes.
+
+Same-width digits. The web shows every money and quantity figure with tabular-nums;
+Slint 1.19 cannot switch an OpenType feature on, so freeze_tnum.py (fontTools) makes the
+four *Tnum* files from the files above: the character map points each digit (and the
+few other characters the fonts' `tnum` feature changes) at its tabular glyph. Outlines
+are unchanged. They are modified versions under the same OFL 1.1; Inter declares no
+Reserved Font Name, and the new family names only keep the two sets apart. The till
+uses them for figures only. To rebuild: pip install fonttools; python3 freeze_tnum.py.
+
+Other assets (../assets):
+logo-clear.png   the web app's logo, copied unchanged from the StockMate repo,
+                 public/logo-clear.png (origin/main, 12 Dec 2026), 923x224.

@@ -1,6 +1,7 @@
-import 'package:flutter/foundation.dart';
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/hr/data/models/employee.dart';
@@ -11,23 +12,23 @@ import 'package:mobile_app/main.dart' show databaseProvider;
 // network or server failure. Before schema v6 there was no local employees
 // table, so the HR screen threw and rendered nothing with no connection.
 final employeesProvider = FutureProvider<List<Employee>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
-
-  try {
-    final response = await supabase
-        .from('employees')
-        .select()
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .order('name', ascending: true);
-
-    return (response as List).map((data) => Employee.fromJson(data)).toList();
-  } catch (e) {
-    debugPrint('[employeesProvider] online failed, using Drift cache: $e');
-    final rows = await cachedEmployees(ref.read(databaseProvider), ctx.tenantId);
-    return rows.map(Employee.fromJson).toList();
-  }
+  final ctx = await requireShop(ref, 'employeesProvider');
+  return loadShopList<Employee>(
+    tag: 'employeesProvider',
+    online: () async {
+      final response = await supabase
+          .from('employees')
+          .select()
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('name', ascending: true);
+      return (response as List).map((data) => Employee.fromJson(data)).toList();
+    },
+    cache: () async {
+      final rows = await cachedEmployees(ref.read(databaseProvider), ctx.tenantId);
+      return rows.map(Employee.fromJson).toList();
+    },
+  );
 });
 
 /// Pay history.
@@ -40,17 +41,19 @@ final employeesProvider = FutureProvider<List<Employee>>((ref) async {
 /// `items` JSONB array. The card below this is per employee, so flatten each run
 /// into one map per line, keyed the way the card already reads it.
 final payrollRecordsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
-  final res = await supabase.from('payroll')
-      .select()
-      .eq('tenant_id', ctx.tenantId)
-      .isFilter('deleted_at', null)
-      .order('created_at', ascending: false)
-      .limit(200);
+  final ctx = await requireShop(ref, 'payrollRecordsProvider');
+  final res = await readAllRows(
+      'pay runs',
+      (from, to) => supabase.from('payroll')
+          .select()
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false)
+          .order('id')
+          .range(from, to));
 
   final out = <Map<String, dynamic>>[];
-  for (final run in (res as List).cast<Map<String, dynamic>>()) {
+  for (final run in res) {
     // period is either YYYY-MM (a month) or YYYY-MM-DD/YYYY-MM-DD (a range).
     final period = (run['period'] ?? run['month'] ?? '') as String;
     String start, end;

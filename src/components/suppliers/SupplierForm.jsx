@@ -3,7 +3,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { cn, generateUUID } from '../../lib/utils';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { gstinError } from '../../lib/supplierView';
 import { Label, Msg, Hint } from './parts';
 
@@ -68,7 +68,7 @@ export default function SupplierForm({ open, supplier = null, billCount, onClose
     setBusy(false);
     if (res?.success) { onSaved?.(editing ? 'edited' : 'added', fields, res); onClose(); return; }
     console.error('[suppliers] save failed:', res?.error);
-    const c = classifyWriteFailure(res?.error || 'The server gave no reason.', { noun: editing ? 'change' : 'supplier' });
+    const c = classifyWrite(res?.error || 'The server gave no reason.', { noun: editing ? 'change' : 'supplier' });
     setMsg(c.maySaved
       ? { tone: 'warn', text: `${c.title}. It may have been saved: close and check the list before trying again. (${c.detail})` }
       : { tone: 'bad', text: `${c.title}: ${c.detail}` });

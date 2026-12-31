@@ -4,8 +4,9 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import OptionCard, { OptionGroup } from '../ui/OptionCard';
 import { fetchPayRun } from '../../lib/payRunClient';
-import { payOne, payFailureText } from '../../lib/payrollCommit';
+import { payOne, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import { monthBounds, monthWords } from '../../lib/payrollView';
+import { shadowPayRun } from '../../lib/rustcore/payrollShadow';
 import { inr } from './parts';
 
 /**
@@ -17,12 +18,14 @@ import { inr } from './parts';
  */
 const ICON = { CASH: <Banknote />, UPI: <Smartphone />, BANK: <Landmark /> };
 
-export default function PayOneDialog({ open, onClose, tenantId, employee, month, amount, accountFor, processPayroll, onPaid }) {
+export default function PayOneDialog({ open, onClose, tenantId, employee, month, amount, accountFor, processPayroll, onPaid, employees = [], records = null }) {
   const [method, setMethod] = useState('CASH');
   const [shown, setShown] = useState(amount);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);       // { tone, text }
   const runId = useRef(null);
+  // The last press of THIS run id may have saved (its reply was lost).
+  const maySavedBefore = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -30,6 +33,7 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
     setMsg(null);
     setBusy(false);
     runId.current = crypto.randomUUID();
+    maySavedBefore.current = false;
   }, [open, amount, employee?.id, month]);
 
   const win = monthBounds(month);
@@ -38,7 +42,12 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
     setBusy(true);
     setMsg(null);
     const out = await payOne({
-      cost: (ids) => fetchPayRun({ tenantId, from: win.from, to: win.to, includeOnLeave: ids }),
+      cost: async (ids) => {
+        const data = await fetchPayRun({ tenantId, from: win.from, to: win.to, includeOnLeave: ids });
+        // The Rust core's second opinion (hooks/usePayRunCheck says when): not waited for, changes nothing.
+        shadowPayRun(tenantId, data?.run, { employees, records });
+        return data;
+      },
       save: processPayroll,
       runId: runId.current,
       method,
@@ -53,8 +62,14 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
       setMsg({ tone: 'warn', text: `The amount is now ${inr(out.line.netPay)}: attendance or a payment changed since this opened. Check it and press Pay again.` });
       return;
     }
-    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: `Nothing was paid: the pay figures could not be worked out. ${out.error?.message || ''}` }); return; }
-    setMsg({ tone: out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
+    if (out.status === 'cost-failed') {
+      // Keep "may already be saved" from the press before: this one sent nothing.
+      const before = maySavedBefore.current;
+      setMsg({ tone: before ? 'warn' : 'bad', text: costFailureText(out.error, { maySavedBefore: before, again: 'Press Pay again' }) });
+      return;
+    }
+    if (out.failure.maySaved) maySavedBefore.current = true;
+    setMsg({ tone: out.failure.alreadySaved ? 'info' : out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
   };
 
   const acc = (m) => accountFor?.(m);

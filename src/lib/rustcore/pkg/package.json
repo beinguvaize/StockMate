@@ -1,0 +1,16 @@
+{
+  "name": "bookledger-core-wasm",
+  "type": "module",
+  "description": "Browser binding for bookledger-core: ONE function, bill JSON in, totals JSON out. Converts and calls the core; no maths here.",
+  "version": "0.1.0",
+  "files": [
+    "bookledger_core_wasm_bg.wasm",
+    "bookledger_core_wasm.js",
+    "bookledger_core_wasm.d.ts"
+  ],
+  "main": "bookledger_core_wasm.js",
+  "types": "bookledger_core_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

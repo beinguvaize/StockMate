@@ -1,3 +1,4 @@
+import { formatDay } from '../../lib/formatDay';
 import React, { useMemo } from 'react';
 import useReportData from './useReportData';
 import PremiumReportView from './PremiumReportView';
@@ -152,11 +153,7 @@ const ClientOutstandingReport = () => {
     }},
     { key: 'last_payment_date', label: 'Last Activity', type: 'date', width: 150, render: (val) => {
       if (!val) return <span className="text-body text-[11.5px]">NO ACTIVITY</span>;
-      try {
-        return new Date(val).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-      } catch {
-        return val;
-      }
+      return formatDay(val, 'en-IN') || val;
     }}
   ];
 

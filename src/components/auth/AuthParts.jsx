@@ -51,9 +51,10 @@ export const Icon = {
  * Split page: on wide screens the side panel carries the phone login's
  * stacked logo and "Business Management Suite" on the phone's warm canvas;
  * the form sits on the right. Narrow screens show the same logo, smaller,
- * above the form.
+ * above the form. `top` starts at the top on a narrow screen instead of the
+ * middle, which leaves room for the keypad.
  */
-export function AuthShell({ children, onLogoClick }) {
+export function AuthShell({ children, onLogoClick, top }) {
   return (
     <div className="grid min-h-screen bg-white font-inter text-ink lg:grid-cols-[minmax(420px,600px)_1fr]">
       <aside className="hidden flex-col items-center bg-[#FBFAF8] px-12 py-10 shadow-[inset_-1px_0_0_#E8E2D9] lg:flex">
@@ -64,10 +65,11 @@ export function AuthShell({ children, onLogoClick }) {
         </div>
         <div className="self-start text-[12px] text-mute">© 2026 bookledger</div>
       </aside>
-      <main className="flex flex-col items-center justify-center px-4 py-12 sm:px-12">
+      {/* min-w-0: the code boxes would push the page wider than a small phone. */}
+      <main className={cn('flex min-w-0 flex-col items-center justify-center px-4 py-12 sm:px-12', top && 'max-lg:justify-start max-lg:pt-8')}>
         {/* The logo still shows on a narrow screen, where the side panel is hidden. */}
         <img src={LOGIN_ART_SRC} alt="bookledger" onClick={onLogoClick}
-          className="mb-8 h-[84px] w-auto select-none lg:hidden" draggable="false" />
+          className={cn('h-[84px] w-auto select-none lg:hidden', top ? 'mb-6' : 'mb-8')} draggable="false" />
         <div className="m-rise w-full max-w-[400px]">{children}</div>
       </main>
     </div>
@@ -229,8 +231,11 @@ export const Hint = ({ children, className, ...props }) => (
  * The code boxes. One real input sits over six drawn boxes, so the code keeps
  * a single value, the browser's one-time-code autofill still lands, and paste
  * works. More boxes appear if a longer code is typed (the input allows 8).
+ * `bad` outlines the boxes in red and `caret` draws a cursor in the current
+ * one; `maxLength={null}` leaves the length to the caller, whose paste may hold
+ * spaces or words.
  */
-export function OtpBoxes({ value, onChange, maxLength = 8, ...props }) {
+export function OtpBoxes({ value, onChange, maxLength = 8, bad, caret, ...props }) {
   const [focused, setFocused] = useState(false);
   const count = Math.max(6, value.length);
   const cur = Math.min(value.length, count - 1);
@@ -240,16 +245,18 @@ export function OtpBoxes({ value, onChange, maxLength = 8, ...props }) {
         {Array.from({ length: count }, (_, i) => (
           <span key={i}
             className={cn('grid h-[58px] w-14 min-w-0 flex-1 place-items-center rounded-xl font-tight text-[22px] font-semibold text-ink',
-              focused && i === cur ? 'shadow-[inset_0_0_0_2px_var(--color-ink)]' : 'shadow-[inset_0_0_0_1px_var(--color-line)]')}>
-            {value[i] || ''}
+              focused && i === cur ? 'shadow-[inset_0_0_0_2px_var(--color-ink)]'
+                : bad ? 'shadow-[inset_0_0_0_1.5px_var(--color-bad)]' : 'shadow-[inset_0_0_0_1px_var(--color-line)]')}>
+            {value[i] || (caret && focused && i === cur ? <i className="h-[22px] w-0.5 bg-ink" /> : '')}
           </span>
         ))}
       </div>
       <input
+        aria-invalid={bad || undefined}
         {...props}
         value={value}
         onChange={onChange}
-        maxLength={maxLength}
+        maxLength={maxLength ?? undefined}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         className="absolute inset-0 h-full w-full cursor-text opacity-0"

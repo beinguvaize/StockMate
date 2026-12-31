@@ -1,7 +1,7 @@
 {
   "name": "cashbook",
   "private": true,
-  "version": "1.6.31",
+  "version": "1.6.38",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -25,6 +25,7 @@
     "electron:publish": "vite build --base=./ && electron-builder --publish always",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
+    "reference:stale": "node scripts/reference-stale.mjs",
     "landing:css": "tailwindcss -i landing-src/tailwind.css -o public/landing/tw.css --minify && node scripts/landing-stamp.mjs",
     "build:payroll-fn": "esbuild src/lib/payRunServer.js --bundle --format=esm --platform=neutral --outfile=supabase/functions/payroll-run/payRun.bundle.js"
   },
@@ -104,10 +105,18 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
-      "target": "dmg",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
       "category": "public.app-category.business",
       "icon": "build/icon.icns",
-      "artifactName": "StockMate-${version}.${ext}"
+      "artifactName": "StockMate-${version}-${arch}.${ext}"
     }
   }
 }

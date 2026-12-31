@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback} from 'react';
 import { NavLink, Outlet, Navigate, useNavigate, useParams, useLocation} from 'react-router-dom';
+import { exitPosTarget } from '../lib/exitPos';
 import logoClear from '/logo-clear.png';
 import logoWhite from '/logo-white.png';
 import markClear from '/mark.png';
@@ -9,15 +10,16 @@ import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import SyncControl from './SyncControl';
 import TrialBanner from './TrialBanner';
-import { LayoutDashboard, Package, LogOut, Truck, BarChart3, Banknote, ShoppingCart, Wallet, Users as UsersIcon, Settings as SettingsIcon, BookOpen, ShoppingBag, Menu, X, ChevronDown, FileText, Sparkles, Shield, ScrollText, Upload, Factory, CalendarClock, ScanBarcode, PanelLeft, Plus, Landmark, ChefHat, FilePen, Car, Search } from 'lucide-react';
+import { LogOut, Menu, X, ChevronDown, Sparkles, Shield, Upload, PanelLeft, Plus, Search } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { getDefaultAvatar } from '../lib/supabase';
 import NotificationStack from './NotificationStack';
 import GlobalLoading from './GlobalLoading';
 import AvatarPicker from './AvatarPicker';
-import SyncStatus from './SyncStatus';
-import { isDesktopShell } from '../lib/offline/mode';
+import WebSyncControl from './WebSyncControl';
+import { showsSyncControl } from '../lib/offline/mode';
 import OfflineGraceBanner from './OfflineGraceBanner';
+import UpdateNotice from './UpdateNotice';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace';
@@ -28,6 +30,9 @@ import ShopCard from './shell/ShopCard';
 import { useDashboardKpis } from '../hooks/useDashboardKpis';
 import { shellGates, lowStockBadge } from '../lib/shellGates';
 import { isPaletteShortcut, shortcutLabel } from '../lib/globalSearch';
+import { useTillSummary } from '../hooks/useTillBills';
+import { canReviewTillBills, tillMenuBadge } from '../lib/tillBills';
+import { buildNavGroups } from './shell/navGroups';
 
 // Lazy: the panel, its Hindi font and its strings load only when it is opened.
 const AskPanel = React.lazy(() => import('./ask/AskPanel'));
@@ -54,46 +59,7 @@ const RAIL_AUTO_COLLAPSE_BELOW = 1280;
 // collapsed rail stays 68px.
 const RAIL_WIDE = 236;
 
-// ── Side menu groups ─────────────────────────────────────────────────────
-// The redesign groups the menu as the phone drawer does. The items, their
-// paths, permission keys and module toggles are exactly the ones the menu
-// had before; only their order and headings changed. `key` is for lookups
-// (the "New sale" button reads the Sales item's gates); `admin` marks the
-// two items the phone header's account menu also lists.
-const buildNavGroups = ({ navItem, t, isOwner, basePath, ICON }) => {
-  const k = (key, item, extra = {}) => ({ ...item, key, ...extra });
-  return [
-    { key: 'main', label: null, items: [
-      k('dashboard', navItem('Dashboard', '/dashboard', <LayoutDashboard size={ICON} />, 'dashboard')),
-      k('sales', navItem('Sales', '/sales', <ShoppingCart size={ICON} />, 'sales')),
-      k('invoices', navItem('Invoices', '/invoices', <FileText size={ICON} />, 'sales')),
-      k('inventory', navItem(t('inventory'), '/inventory', <Package size={ICON} />, 'inventory', 'inventory')),
-      k('purchases', navItem('Purchases', '/purchases', <ShoppingBag size={ICON} />, 'purchases')),
-    ] },
-    { key: 'money', label: 'Money', items: [
-      k('expenses', navItem('Expenses', '/expenses', <Wallet size={ICON} />, 'expenses')),
-      k('daybook', navItem('Day Book', '/daybook', <BookOpen size={ICON} />, 'daybook')),
-      k('accounts', navItem('Cash & Bank', '/accounts', <Landmark size={ICON} />, 'daybook')),
-    ] },
-    { key: 'people', label: 'People', items: [
-      k('clients', navItem('Clients', '/clients', <UsersIcon size={ICON} />, 'clients')),
-      k('suppliers', navItem('Suppliers', '/suppliers', <Truck size={ICON} />, 'suppliers')),
-      k('payroll', navItem('Payroll', '/payroll', <Banknote size={ICON} />, 'payroll', 'payroll')),
-    ] },
-    { key: 'more', label: 'More', items: [
-      k('estimates', navItem('Estimates', '/estimates', <FilePen size={ICON} />, 'sales')),
-      k('manufacturing', navItem('Manufacturing', '/manufacturing', <Factory size={ICON} />, 'inventory', 'manufacturing')),
-      k('kds', navItem('Kitchen', '/kds', <ChefHat size={ICON} />, 'sales', 'kot')),
-      k('appointments', navItem('Appointments', '/appointments', <CalendarClock size={ICON} />, 'sales', 'appointments')),
-      k('vehicles', navItem('Vehicles', '/vehicles', <Car size={ICON} />, 'vehicles', 'vehicles')),
-      k('reports', navItem('Reports', '/reports', <BarChart3 size={ICON} />, 'reports')),
-      k('labels', navItem('Labels', '/labels', <ScanBarcode size={ICON} />, 'inventory')),
-      // Users management lives inside Settings -> Users & roles (single home)
-      k('settings', navItem('Settings', '/settings', <SettingsIcon size={ICON} />, 'settings'), { admin: true }),
-      ...(isOwner ? [{ key: 'audit-log', admin: true, label: 'Audit Log', path: `${basePath}/audit-log`, icon: <ScrollText size={ICON} />, hidden: false, locked: false }] : []),
-    ] },
-  ];
-};
+// Side menu groups: shell/navGroups.jsx (shared with its test).
 
 // Page titles for the top bar: the menu's own label for a menu page, these
 // for the screens reached from inside one. Title Case, plain words.
@@ -186,13 +152,19 @@ export const useRail = () => {
 //   hidden  = role/permission (existing) OR vertical module off (Stage A)
 //   locked  = plan tier doesn't include it (existing)
 // `verticalKey` ties the item to a tenant.modules toggle; null = spine, always on.
-const useNavModel = () => {
+export const useNavModel = () => {
   const { currentUser, hasPermission } = useAuth();
-  const { isModuleAllowed, isModuleOn, t } = useTenant();
+  const { isModuleAllowed, isModuleOn, t, currentTenantId } = useTenant();
   const { tenantSlug } = useParams();
   const roles = currentUser?.roles || (currentUser?.role ? [currentUser?.role] : ['STAFF']);
   const isOwner = roles.includes('OWNER') || roles.includes('GLOBAL_ADMIN');
   const basePath = tenantSlug ? `/${tenantSlug}` : '';
+  // Till bills: asked only for a login the server lets review them, who can
+  // open Sales; the answer says whether this shop has a till at all.
+  const tillGate = canReviewTillBills(currentUser) && hasPermission('sales', 'view') && isModuleAllowed('sales');
+  const { data: till } = useTillSummary(currentTenantId, { enabled: tillGate });
+  const showTillBills = tillGate && !!till?.hasTill;
+  const tillBadge = showTillBills ? tillMenuBadge(till) : null;
   const navItem = (label, path, icon, moduleKey, verticalKey = null, extraHidden = false) => ({
     label,
     path: `${basePath}${path}`,
@@ -202,10 +174,10 @@ const useNavModel = () => {
       || (verticalKey ? !isModuleOn(verticalKey) : false),
     locked: moduleKey ? !isModuleAllowed(moduleKey) : false
   });
-  const navGroups = buildNavGroups({ navItem, t, isOwner, basePath, ICON: 18 });
+  const navGroups = buildNavGroups({ navItem, t, isOwner, basePath, ICON: 18, showTillBills });
   const allNavItems = navGroups.flatMap(g => g.items);
   const gates = shellGates(allNavItems, hasPermission);
-  return { navGroups, allNavItems, basePath, isOwner, roles, gates };
+  return { navGroups, allNavItems, basePath, isOwner, roles, gates, tillBadge };
 };
 
 const CloudStatus = ({ status, lastSyncedAt, isOnline}) => {
@@ -267,7 +239,7 @@ const Navbar = () => {
   const [showAvatarPicker, setShowAvatarPicker] = React.useState(false);
   const { currentTenant, currentTenantId } = useTenant();
  const navigate = useNavigate();
- const { navGroups, allNavItems, basePath, isOwner, roles, gates } = useNavModel();
+ const { navGroups, allNavItems, basePath, isOwner, roles, gates, tillBadge } = useNavModel();
  const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
  const [isMoreMenuOpen, setIsMoreMenuOpen] = React.useState(false);
  // Remembered per browser: a shop on a small laptop collapses once, not
@@ -352,23 +324,26 @@ const Navbar = () => {
  );
 
  const renderSideItem = (item, { collapsed = false, onClick = null } = {}) => {
-   const count = item.key === 'inventory' && !item.locked ? lowStock : null;
-   const countLabel = count ? `${count} low on stock` : '';
+   const till = item.key === 'till-bills' && !item.locked ? tillBadge : null;
+   const count = item.key === 'inventory' && !item.locked ? lowStock : (till ? till.label : null);
+   const countLabel = till ? `${till.label} till ${till.label === '1' ? 'bill needs' : 'bills need'} a look` : (count ? `${count} low on stock` : '');
+   // Red while a till bill is refused, amber otherwise (as the mockup).
+   const red = till?.tone === 'bad';
    const body = (isActive) => (
      <>
        <span className={`relative shrink-0 ${isActive ? 'text-amber' : 'text-mute'}`}>
          {item.icon}
-         {collapsed && count && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber ring-2 ring-canvas" aria-hidden="true" />}
+         {collapsed && count && <span className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ${red ? 'bg-bad' : 'bg-amber'} ring-2 ring-canvas`} aria-hidden="true" />}
        </span>
        {!collapsed && <span className="truncate">{item.label}</span>}
        {!collapsed && item.locked && <Sparkles size={12} className="text-amber-text ml-auto shrink-0" />}
        {!collapsed && count && (
-         <span className="ml-auto shrink-0 rounded-pill bg-amber-soft px-[7px] py-px font-tight text-[11px] font-semibold tabular-nums text-amber-text" aria-hidden="true">{count}</span>
+         <span className={`ml-auto shrink-0 rounded-pill ${red ? 'bg-bad-soft text-bad-text' : 'bg-amber-soft text-amber-text'} px-[7px] py-px font-tight text-[11px] font-semibold tabular-nums`} aria-hidden="true" data-testid={till ? 'till-count' : undefined}>{count}</span>
        )}
        {count && <span className="sr-only">, {countLabel}</span>}
      </>
    );
-   const shape = collapsed ? 'justify-center w-10 h-10' : 'gap-2.5 px-2.5 py-2';
+   const shape = collapsed ? 'justify-center w-10 h-10' : `gap-2.5 py-2 ${item.sub ? 'pl-[38px] pr-2.5' : 'px-2.5'}`;
 
    if (item.locked) {
      return (
@@ -386,6 +361,7 @@ const Navbar = () => {
      <NavLink
        key={item.path}
        to={item.path}
+       end={item.key === 'sales'}
        onClick={onClick}
        title={count ? `${item.label}, ${countLabel}` : item.label}
        className={({ isActive }) => `m-press group flex items-center ${shape} rounded-[10px] font-tight text-[14px] ${
@@ -575,8 +551,9 @@ const Navbar = () => {
 
   {/* Right Section: Sync Status & User Profile */}
  <div className="flex items-center gap-3 sm:gap-4">
- {/* Desktop app: the one sync control. Web: unchanged. */}
- {isDesktopShell() ? <SyncControl /> : <SyncStatus />}
+ {/* Desktop app (and a local-first web shop): the one sync control.
+     Browser: the one status control (approved websync boards). */}
+ {showsSyncControl() ? <SyncControl /> : <WebSyncControl />}
 
  <div className="relative" ref={dropdownRef}>
  <button
@@ -753,9 +730,9 @@ const Navbar = () => {
  );
 };
 
-// Slim 40px bar shown in Electron when POS (Sales) is full-screen.
+// 56px bar shown in Electron when POS (Sales) is full-screen.
 const KioskBar = ({ onExit }) => (
-  <header className="sticky top-0 z-50 h-10 flex items-center justify-between px-4 bg-canvas/90 backdrop-blur-md border-b border-black/5 shrink-0">
+  <header className="sticky top-0 z-50 h-14 flex items-center justify-between px-4 bg-canvas/90 backdrop-blur-md border-b border-black/5 shrink-0">
     <img src={brandLogo()} alt="StockMate" className="h-5 w-auto object-contain" />
     {/* A page's own figures (TopBarSlot), as in the desktop top bar. */}
     <TopBarSlotTarget className="flex items-center min-w-0" />
@@ -848,10 +825,12 @@ const TopBar = ({ onOpenSearch }) => {
       </Button>
       <TopBarSlotTarget className="flex items-center shrink-0 empty:hidden" />
       <div className="flex items-center gap-3 shrink-0">
-        {/* Desktop app (Electron or Tauri): ONE sync control, the dot and
-            word, which opens the sync menu (approved "one sync" board A).
-            The web top bar is exactly as it was. */}
-        {isDesktopShell() ? <SyncControl /> : <SyncStatus variant="bar" />}
+        {/* Desktop app (Electron or Tauri), and a web shop with local-first
+            saving switched on: ONE sync control, which opens the sync menu
+            (approved "one sync" board A). Any other browser: ONE status
+            control, which opens the web menu with Refresh now (approved
+            websync boards). */}
+        {showsSyncControl() ? <SyncControl /> : <WebSyncControl />}
       </div>
       <NotificationsBell tenantId={currentTenantId} gates={gates} basePath={basePath} />
       {isDashboard && <DashboardQuickActions className="hidden lg:flex shrink-0" />}
@@ -881,14 +860,20 @@ const MainContent = ({ kioskMode = false }) => {
     : { txt: `Trial ends in ${billing.trialDaysLeft} day${billing.trialDaysLeft === 1 ? '' : 's'}. Add a plan to continue.`, cls: 'bg-ink-primary' };
   return (
     <main
+      data-kiosk={kioskMode ? '' : undefined}
       className={`flex-1 w-full ${
         kioskMode
-          ? 'p-0 overflow-hidden'
+          // Kiosk (full-screen POS): a 10px gutter on every side so nothing
+          // touches the window edge; the register fills the rest exactly.
+          ? 'px-2.5 pt-2.5 pb-2.5 overflow-hidden'
           : isSales
           ? 'px-4 sm:px-6 lg:px-7 py-2 md:pt-5 md:pb-4'
           : 'max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-7 py-2 md:pt-5 md:pb-8'
       }`}
     >
+      {/* Web only: this page runs an older build than the server's. In the
+          page flow, so it never covers a Save or Pay button. */}
+      <UpdateNotice />
       <OfflineGraceBanner />
       {/* One message about status, never two. The trial banner and the billing
           banner read from different tables that disagree -- only four tenants
@@ -958,7 +943,7 @@ const AppLayout = () => {
   const handleExitPOS = useCallback(() => {
     // setKiosk(false) triggers leave-full-screen → kioskChange event → setKioskMode(false)
     window.electron?.window?.setKiosk(false);
-    navigate(-1);
+    navigate(exitPosTarget(window.history.state));
   }, [navigate]);
 
   // Desktop one-time bulk pull-down splash. After the first online sign-in
@@ -1015,19 +1000,24 @@ const AppLayout = () => {
           Web redesign: on desktop the page is a white rounded panel inset in
           the grey frame, with the top bar at its head. On the phone it is
           simply the white page under the header. */}
-      {kioskMode ? (
-        <div className="flex flex-col flex-1">
-          <MainContent kioskMode={kioskMode} />
+      {/* ONE tree for both modes. This used to be two branches with
+          the page at a different depth in each, so entering full screen
+          REMOUNTED the page. The Sales page asks for full screen when it
+          mounts and leaves it when it unmounts, so on the desktop that was a
+          loop: full screen -> remount -> leave -> remount -> full screen ...
+          and the POS never settled. Only the classes and the top bar change
+          here; the page itself stays mounted. */}
+      <div className={kioskMode
+          ? 'flex flex-col flex-1'
+          : 'flex flex-col flex-1 transition-[padding] duration-200 ease-out motion-reduce:transition-none md:pl-[var(--rail-w)]'}
+        style={kioskMode ? undefined : { '--rail-w': `${railCollapsed ? 68 : RAIL_WIDE}px` }}>
+        <div className={kioskMode
+            ? 'flex flex-col flex-1'
+            : 'flex flex-col flex-1 min-w-0 bg-surface md:my-2.5 md:mr-2.5 md:rounded-2xl md:shadow-[0_0_0_1px_rgba(17,20,24,0.05),0_1px_3px_rgba(17,20,24,0.06)]'}>
+          {!kioskMode && <TopBar onOpenSearch={openSearch} />}
+          <MainContent key="main" kioskMode={kioskMode} />
         </div>
-      ) : (
-        <div className="flex flex-col flex-1 transition-[padding] duration-200 ease-out motion-reduce:transition-none md:pl-[var(--rail-w)]"
-          style={{ '--rail-w': `${railCollapsed ? 68 : RAIL_WIDE}px` }}>
-          <div className="flex flex-col flex-1 min-w-0 bg-surface md:my-2.5 md:mr-2.5 md:rounded-2xl md:shadow-[0_0_0_1px_rgba(17,20,24,0.05),0_1px_3px_rgba(17,20,24,0.06)]">
-            <TopBar onOpenSearch={openSearch} />
-            <MainContent kioskMode={kioskMode} />
-          </div>
-        </div>
-      )}
+      </div>
 
       <SearchPalette open={searchOpen} onClose={closeSearch} navItems={allNavItems}
         kinds={gates.search} tenantId={currentTenantId} basePath={basePath} />

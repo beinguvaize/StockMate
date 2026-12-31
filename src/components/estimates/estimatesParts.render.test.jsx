@@ -62,6 +62,25 @@ describe('estimate parts', () => {
     expect(out).toContain('Update estimate');
     expect(out).toContain('Rice 25 kg');
   });
+  it('editor: a line with no rate shows and charges GST 0%, never an assumed 18%', () => {
+    const noRate = { ...est, items: [{ id: 'P9', name: 'Loose item', qty: 1, rate: 1000 }] };
+    const out = r(<EstimateEditor estimate={noRate} tenantId="t1" clients={[]} products={[]} businessProfile={{ state: 'Karnataka' }} onSave={noop} onClose={noop} />);
+    expect(out).toContain('GST 0%');
+    expect(out).not.toContain('GST 18%');
+    expect(out).not.toContain('₹1,180');
+    expect(out).toContain('₹1,000.00');
+  });
+  it('editor: a no-GST (NONE) shop adds no GST to an estimate, and says no rate', () => {
+    const taxed = { ...est, items: [{ id: 'P1', name: 'Rice 25 kg', qty: 1, rate: 1000, taxRate: 18 }] };
+    const none = r(<EstimateEditor estimate={taxed} tenantId="t1" clients={[]} products={[]} businessProfile={{ state: 'Karnataka', tax_mode: 'NONE' }} onSave={noop} onClose={noop} />);
+    expect(none).not.toContain('₹1,180.00');
+    expect(none).not.toContain('GST 18%');
+    expect(none).toContain('₹1,000.00');
+    // A GST shop is unchanged: the product's 18% is added.
+    const gst = r(<EstimateEditor estimate={taxed} tenantId="t1" clients={[]} products={[]} businessProfile={{ state: 'Karnataka', tax_mode: 'EXCLUSIVE' }} onSave={noop} onClose={noop} />);
+    expect(gst).toContain('₹1,180.00');
+    expect(gst).toContain('GST 18%');
+  });
 });
 
 describe('order parts', () => {

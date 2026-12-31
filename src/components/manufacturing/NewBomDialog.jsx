@@ -6,7 +6,7 @@ import { Label, Hint } from '../suppliers/parts';
 import MfgDialog, { Note } from './MfgDialog';
 import { Sec, selCls } from './Cards';
 import { canSaveBom } from '../../lib/manufacturingView';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 
 const blank = () => ({ productId: '', quantity: '', unit: 'BASE' });
 
@@ -62,7 +62,7 @@ export default function NewBomDialog({ open, onClose, products = [], words, crea
       const r = await createBom({ finishedProductId: finishedId, name: null, outputQty: Number(outputQty), components: rows });
       if (r?.success) { onSaved?.(); onClose(); return; }
       console.error('[manufacturing] save bill of materials failed:', r?.error);
-      setFail(classifyWriteFailure(r?.error, { noun: words.lower }));
+      setFail(classifyWrite(r?.error, { noun: words.lower }));
     } finally {
       setSaving(false);
     }

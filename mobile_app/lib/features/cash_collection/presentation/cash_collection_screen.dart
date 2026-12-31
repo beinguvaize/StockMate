@@ -3,6 +3,7 @@ import 'package:mobile_app/core/sync/open_read_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
@@ -253,6 +254,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    if (await refusedForPhoneDate(context, ref)) return;
+    if (!mounted) return;
 
     final tenantCtx = await ref.read(tenantContextProvider.future);
     if (tenantCtx == null) return;
@@ -451,34 +454,37 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          Center(child: BlTintAvatar(client.name, size: 60)),
-          const SizedBox(height: 10),
+          // The balance is the biggest figure on the card (approved mockup
+          // client-balance 4): name row, then the red "Owes you" card.
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Text(client.name,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Bl.tight(20, w: FontWeight.w700, ls: -0.02)),
-          ),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (age?.oldestDays != null) ...[
-                _agePill(age!.oldestDays!),
-                const SizedBox(width: 6),
+            child: Row(
+              children: [
+                BlTintAvatar(client.name, size: 40),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(client.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Bl.tight(18, w: FontWeight.w700, ls: -0.02)),
+                      if (bills > 0)
+                        Text('$bills unpaid bill${bills == 1 ? '' : 's'}',
+                            style: Bl.inter(12.5, c: _grey)),
+                    ],
+                  ),
+                ),
+                if (age?.oldestDays != null) _agePill(age!.oldestDays!),
               ],
-              Flexible(
-                child: Text(
-                    'owes ${Money.inr(owed)}${bills > 0 ? ' · $bills unpaid bill${bills == 1 ? '' : 's'}' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Bl.inter(12.5, c: _grey)),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 18),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+            child: BlBalanceCard(owed),
+          ),
+          const SizedBox(height: 16),
           Text('Receiving',
               textAlign: TextAlign.center,
               style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.body)),
@@ -600,20 +606,29 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
                 color: Bl.tile, borderRadius: BorderRadius.circular(12)),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                      amount > owed + 0.5
-                          ? 'Paid in advance after this'
-                          : 'Still due after this',
-                      style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
-                ),
-                Text(Money.inr((owed - amount).abs()),
-                    style:
-                        Bl.tight(14, w: FontWeight.w600, c: _amberText)),
-              ],
-            ),
+            child: Builder(builder: (_) {
+              // Same three states and colours as everywhere else.
+              final left = owed - amount;
+              final st = blBalanceState(left);
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                        switch (st) {
+                          BlBalanceState.owes => 'Still owes you after this',
+                          BlBalanceState.advance => 'Advance after this',
+                          BlBalanceState.settled => 'Settled after this',
+                        },
+                        key: const Key('collect-after-label'),
+                        style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
+                  ),
+                  Text(Money.inr(blBalanceAbs(left)),
+                      key: const Key('collect-after'),
+                      style: Bl.tight(15,
+                          w: FontWeight.w700, c: blBalanceColor(st))),
+                ],
+              );
+            }),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),

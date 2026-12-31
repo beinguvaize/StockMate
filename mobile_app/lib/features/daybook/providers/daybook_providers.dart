@@ -1,14 +1,16 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
-final selectedDayBookDateProvider = StateProvider<String>((ref) {
-  final now = DateTime.now();
-  return '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
-});
+/// The day on screen; opens on the shop's day, which bills are dated by.
+/// The day picked in the Day Book. Null is "today", so that a Day Book opened
+/// again the next morning is on the new day.
+final selectedDayBookDateProvider = StateProvider<String?>((ref) => null);
 
 final physicalCashInputProvider = StateProvider.family<String, String>((ref, date) => '');
 
@@ -17,8 +19,7 @@ final daybookRepositoryProvider = Provider<DaybookRepository>((ref) {
 });
 
 final dayBookListProvider = FutureProvider.autoDispose<List<DayBookRecord>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
+  final ctx = await requireShop(ref, 'dayBookListProvider');
   return ref.read(daybookRepositoryProvider).fetchDayBookList(ctx.tenantId);
 });
 
@@ -32,16 +33,30 @@ final dayLedgerProvider = FutureProvider.autoDispose
   );
 });
 
+/// A write refused because the day is already closed.
+class DayAlreadyClosed implements Exception {
+  const DayAlreadyClosed();
+  @override
+  String toString() => 'This day is already closed. Nothing was changed.';
+}
+
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
 
   DaybookRepository get _repo => ref.read(daybookRepositoryProvider);
 
+  /// The server's row for [date] before a write on it; a closed day is never
+  /// written again. A read that fails stops the write.
+  Future<DayBookRecord?> _openRow(String tenantId, String date) async {
+    final row = await _repo.readDay(tenantId, date);
+    if (row?.isClosed ?? false) throw const DayAlreadyClosed();
+    return row;
+  }
+
   Future<void> saveOpening({required String date, required double amount}) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     await _repo.upsertDayBook(
       tenantId: ctx.tenantId, date: date, existingId: existing?.id,
       payload: {'opening_balance': amount},
@@ -55,8 +70,7 @@ class DaybookMutations extends AsyncNotifier<void> {
   }) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     final variance = ((physical - closingBal) * 100).round() / 100.0;
     await _repo.upsertDayBook(
       tenantId: ctx.tenantId, date: date, existingId: existing?.id,
@@ -74,13 +88,12 @@ class DaybookMutations extends AsyncNotifier<void> {
   }) async {
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
+    final existing = await _openRow(ctx.tenantId, date);
     final payload = <String, dynamic>{
       'opening_balance': ledger.openingBal,
       'closing_balance': ledger.closingBal,
-      'total_sales': ledger.cashSales + ledger.bankSales + ledger.creditSales,
-      'total_expenses': ledger.totalExpenses + ledger.totalPurchPaid,
+      'total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
+      'total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
       'is_closed': true,
       'closed_at': DateTime.now().toUtc().toIso8601String(),
     };

@@ -10,7 +10,7 @@ import { todayISOInAppTZ, cn } from '../../lib/utils';
 import {
   buildMaterials, buildRollup, shortages, shortNotice, productName, qtyText, unitSuffix,
 } from '../../lib/manufacturingView';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 
 /**
  * New build (mockups manufacturing-04 and 05): a draft production order from
@@ -54,7 +54,7 @@ export default function NewBuildDialog({ open, onClose, products = [], boms = []
       });
       if (r?.success) { onSaved?.(); onClose(); return; }
       console.error('[manufacturing] create build failed:', r?.error);
-      setFail(classifyWriteFailure(r?.error, { noun: 'build' }));
+      setFail(classifyWrite(r?.error, { noun: 'build' }));
     } finally {
       setSaving(false);
     }

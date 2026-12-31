@@ -1,4 +1,4 @@
-import { classifyWriteFailure } from './writeOutcome';
+import { classifyWrite } from './serverReach';
 /**
  * Inventory screen helpers (web redesign, approved inventory-01…16).
  * ==========================================================================
@@ -335,7 +335,7 @@ export async function runGstPlan(plan, write, { queuedIsReal = false, shouldStop
       // wordless one print as "[object Object]".
       const e = res.error;
       const words = typeof e === 'string' ? e : (e?.message || e?.details || e?.hint || '');
-      const f = classifyWriteFailure(words ? { message: String(words) } : '', { noun: 'rate' });
+      const f = classifyWrite(words ? { message: String(words) } : '', { noun: 'rate' });
       (f.maySaved ? out.unconfirmed : out.rejected).push({ item: product, error: res.error, reason: f.detail });
     } else if (res?.queued) {
       if (queuedIsReal) out.queued.push(product);

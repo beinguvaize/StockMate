@@ -13,7 +13,10 @@ import { installMiniDom } from '../test/miniDom.js';
 
 const state = {};
 vi.mock('../context/OfflineContext', () => ({ useOffline: () => state.offline }));
-vi.mock('../lib/offline/mode', () => ({ isDesktopShell: () => !!state.desk }));
+vi.mock('../lib/offline/mode', () => ({
+  isDesktopShell: () => !!state.desk,
+  showsSyncControl: () => !!state.desk || !!state.localFirst,
+}));
 vi.mock('../lib/offline/useOfflineGrace', async () => {
   const actual = await vi.importActual('../lib/offline/useOfflineGrace.js');
   return { ...actual, useOfflineGrace: () => state.grace };
@@ -38,14 +41,22 @@ const label = (html) => html.match(/data-testid="sync-control-label">([^<]*)</)?
 
 beforeEach(() => {
   state.desk = true;
+  state.localFirst = false;
   state.grace = null;
   state.offline = offline();
 });
 
 describe('SyncControl: where it shows', () => {
-  it('renders nothing in a browser (the web top bar is unchanged)', () => {
+  it('renders nothing in an ordinary browser (WebSyncControl shows there)', () => {
     state.desk = false;
     expect(render()).toBe('');
+  });
+  it('a web shop with local-first saving switched on gets the full desktop control and menu', () => {
+    state.desk = false; state.localFirst = true;
+    const html = render({ defaultOpen: true });
+    expect(label(html)).toBe('Synced');
+    expect(text(html)).toContain('Waiting to send 0');
+    expect(text(html)).toContain('Sync Diagnostics');
   });
   it('renders one button on the desktop shell, menu closed', () => {
     const html = render();
@@ -83,6 +94,14 @@ describe('SyncControl: word and colour per state', () => {
     expect(label(html)).toBe('3 to send');
     expect(buttonClass(html)).toContain('bg-amber-soft');
     expect(html).toContain('rounded-pill bg-amber"');
+  });
+  it('a bill queued a moment ago: still Synced; the menu counts it', () => {
+    state.offline = offline({ pendingCount: 2, sendingSoonCount: 2 });
+    const html = render({ defaultOpen: true });
+    expect([label(html), tone(html)]).toEqual(['Synced', 'quiet']);
+    expect(text(html)).toContain('Waiting to send 2');
+    state.offline = offline({ pendingCount: 3, sendingSoonCount: 2 });
+    expect(label(render())).toBe('3 to send');
   });
   it('Offline: grey', () => {
     state.offline = offline({ online: false });

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bug, X, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 import { useBugReports } from '../hooks/useBugReports';
+import { onOpenReportIssue, useReportLauncherHeld } from '../lib/reportLauncher';
 
 const SEVERITIES = [
   { id: 'LOW',      label: 'Low',      desc: 'Cosmetic / nice-to-have' },
@@ -26,6 +27,10 @@ const ReportIssueButton = () => {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState(null);
+  // The register keeps "Take payment" in the corner this button floats in,
+  // so it holds the launcher off and opens the form from its own link.
+  const held = useReportLauncherHeld();
+  useEffect(() => onOpenReportIssue(() => setOpen(true)), []);
 
   // Don't render on guest screens (login/welcome) — no tenant context.
   if (!currentTenantId) return null;
@@ -55,7 +60,7 @@ const ReportIssueButton = () => {
   return (
     <>
       {/* Floating launcher */}
-      <button
+      {!held && <button
         type="button"
         onClick={() => setOpen(true)}
         title="Report an issue"
@@ -63,7 +68,7 @@ const ReportIssueButton = () => {
       >
         <Bug size={16} />
         <span className="text-xs font-black uppercase tracking-widest hidden sm:inline">Report</span>
-      </button>
+      </button>}
 
       {/* Modal */}
       {open && (

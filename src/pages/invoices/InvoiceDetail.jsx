@@ -14,6 +14,7 @@ import { documentRules } from '../../lib/gstDocument';
 import { resolveInvoiceTemplate, INVOICE_MODELS, isInvoiceModel } from '../../lib/printSettings';
 import { resolveInvoiceStatus, invoiceOutstanding, dueWords, paymentCheck } from '../../lib/invoiceList';
 import { paymentsSummary, buildTimeline, creditTermsDays, collectedShare, whenWords } from '../../lib/invoiceDetail';
+import { E_INVOICING_LIVE, E_INVOICING_NOT_YET } from '../../lib/eInvoice';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { Skeleton } from '../../components/ui/States';
@@ -22,11 +23,18 @@ import { Seg, Switch } from '../../components/documents/DocParts';
 import InvoiceStatusPills from '../../components/invoices/InvoiceStatusPills';
 import RecordPaymentDialog from '../../components/invoices/RecordPaymentDialog';
 import WriteFailure from '../../components/invoices/WriteFailure';
+import PayHold from '../../components/invoices/PayHold';
+import { useInvoicePay } from '../../hooks/useInvoicePay';
+import { useWaitingInvoices } from '../../hooks/useWaitingInvoices';
 import ScaledSheet from '../../components/invoices/ScaledSheet';
+import { RefusedPaymentBand } from '../../components/invoices/RefusedPayment';
+import { useRefusedPayments } from '../../hooks/useRefusedPayments';
 import { useInvoiceActions } from '../../components/invoices/useInvoiceActions';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import POSReceipt from '../../components/invoice/POSReceipt';
 import EwayBillModal from '../../components/sales/EwayBillModal';
+import { Badge } from '../../components/ui/badge';
+import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../../lib/waitingInvoice';
 
 /**
  * One invoice, as a page (approved mockup invoices-17).
@@ -50,17 +58,20 @@ const Kpi = ({ label, value, sub, tone = 'text-ink', hi = false, children }) => 
   </div>
 );
 
-const InvoiceDetail = () => {
+const InvoiceDetail = ({ sales }) => {
   const { invoiceId } = useParams();
   const navigate = useNavigate();
-  const { currentTenantId, businessProfile, currentTenant } = useTenant();
+  const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { invoices, salesReturns = [], loading, markInvoicePaid, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
-  const { clients = [], users: staff = [] } = usePeople(currentTenantId);
-  const actions = useInvoiceActions({ markInvoicePaid, enqueueIrn, refetch, businessProfile, notify: addNotification });
+  const { invoices: listed, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch, refreshRecords, sales: bills } = sales;
+  const { clients, users: staff = [] } = usePeople(currentTenantId);
+  const invoices = useWaitingInvoices(currentTenantId, { invoices: listed, clients, refetch });
+  const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
+
+  const refused = useRefusedPayments(currentTenantId);
 
   const inv = useMemo(() => (invoices || []).find((i) => String(i.id) === String(invoiceId)) || null, [invoices, invoiceId]);
-  const client = useMemo(() => (inv ? (clients.find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);
+  const client = useMemo(() => (inv ? ((clients || []).find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);
 
   // Receipts against the invoice's sale, as the ledger stores them.
   const [receipts, setReceipts] = useState({ rows: [], loaded: false, error: null });
@@ -85,6 +96,11 @@ const InvoiceDetail = () => {
   const [other, setOther] = useState('');
   const [cardBusy, setCardBusy] = useState(false);
   const [cardErr, setCardErr] = useState(null);
+  const { hold, pay, check } = useInvoicePay({
+    tenantId: currentTenantId, invoice: inv && !isWaitingInvoice(inv) ? inv : null, bills, clientName: client?.name,
+    refreshRecords, refetch, recordPayment: actions.recordPayment, notify: addNotification,
+    onFound: () => { setPayOpen(false); setCardErr(null); setOther(''); setQuick('full'); },
+  });
 
   if (!inv) {
     return (
@@ -95,7 +111,7 @@ const InvoiceDetail = () => {
         ) : (
           <div className="mt-10 text-center text-[13px] text-body">
             <b className="mb-1 block font-tight text-[15px] font-semibold text-ink">This invoice is not here</b>
-            It may have been deleted, or it belongs to another shop.
+            It may have been deleted, the server may have refused it, or it belongs to another shop.
           </div>
         )}
       </div>
@@ -109,6 +125,10 @@ const InvoiceDetail = () => {
   // the GST document rules, so the page says what the paper says.
   const docTitle = isInvoiceModel(styleId) ? documentRules(businessProfile || {}).title : 'Tax invoice';
   const status = resolveInvoiceStatus(inv);
+  // Saved on this device, not on the server yet (lib/waitingInvoice). It has
+  // no number, so nothing that prints, sends or changes it runs until the
+  // sync: payment, print, share, reminder, e-Way, IRN, delivery, credit note.
+  const waiting = isWaitingInvoice(inv);
   const unpaid = status !== 'PAID';
   const out = invoiceOutstanding(inv);
   const total = Number(inv.grand_total) || 0;
@@ -117,7 +137,8 @@ const InvoiceDetail = () => {
   const share = collectedShare(inv);
   const terms = creditTermsDays(inv);
   const returns = salesReturns.filter((r) => (inv.sale_id && r.sale_id === inv.sale_id) || r.invoice_id === inv.id);
-  const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency });
+  const timeline = buildTimeline({ invoice: inv, payments: receipts.rows, returns, money: formatCurrency })
+    .filter((e) => E_INVOICING_LIVE || e.kind !== 'irn');
   const dueLine = inv.due_date ? `due ${formatDate(inv.due_date)}${unpaid ? `, ${dueWords(inv.due_date, today)}` : ''}` : null;
   const creator = inv.created_by ? (staff.find((u) => u.id === inv.created_by)?.name || null) : null;
 
@@ -129,11 +150,12 @@ const InvoiceDetail = () => {
   const quickAmount = quick === 'full' ? String(out) : other;
   const cardCheck = paymentCheck(inv, quickAmount);
   const submitCard = async () => {
-    if (!cardCheck.ok || cardBusy) return;
+    if (!cardCheck.ok || cardBusy || payOpen) return;
     setCardBusy(true); setCardErr(null);
-    const res = await actions.recordPayment(inv, cardCheck.amount);
+    const res = await pay(cardCheck.amount);
     setCardBusy(false);
     if (res?.error) { setCardErr(res.error); return; }
+    if (res?.checking || res?.stopped) return;   // `hold` says it, or the person said no
     setOther(''); setQuick('full');
   };
 
@@ -148,7 +170,8 @@ const InvoiceDetail = () => {
         <div className="min-w-0">
           <BackLink onClick={() => navigate('/invoices')} />
           <h3 className="mt-2 flex flex-wrap items-center gap-2 font-tight text-[24px] font-semibold tracking-[-0.02em] text-ink">
-            {inv.invoice_number || 'Invoice'}
+            {waiting ? WAITING_NUMBER : (inv.invoice_number || 'Invoice')}
+            {waiting && <Badge tone="info" className="tracking-normal">Waiting to sync</Badge>}
             <InvoiceStatusPills inv={inv} status={status} showEway={false} className="flex flex-wrap gap-1 tracking-normal" />
           </h3>
           <p className="mt-1 text-[13px] text-body">
@@ -159,9 +182,9 @@ const InvoiceDetail = () => {
           </p>
         </div>
         <div className="ml-auto mt-1 flex flex-wrap items-center gap-2">
-          {unpaid && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
-          <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>
-          <div className="inline-flex gap-px">
+          {unpaid && !waiting && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
+          {!waiting && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
+          {!waiting && <div className="inline-flex gap-px">
             <Button variant="secondary" className="rounded-r-none pr-3" onClick={() => openPrint(view)}><Printer /> Print</Button>
             <RowMenu label="Print options" width={200} trigger={({ ref, onClick, open }) => (
               <Button ref={ref} variant="secondary" className="rounded-l-none px-2.5" aria-label="Print options" aria-haspopup="menu" aria-expanded={open} onClick={onClick}>
@@ -175,11 +198,17 @@ const InvoiceDetail = () => {
                 </>
               )}
             </RowMenu>
-          </div>
+          </div>}
           <Button variant="secondary" onClick={duplicate}><Copy /> Duplicate</Button>
-          {unpaid && <Button onClick={() => setPayOpen(true)}>Record payment</Button>}
+          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)} disabled={cardBusy}>Record payment</Button>}
         </div>
       </div>
+
+      {waiting && (
+        <p role="status" className="m-rise mb-3.5 rounded-xl border border-line bg-tile px-3.5 py-2.5 text-[13px] text-body">{WAITING_REASON}</p>
+      )}
+
+      <RefusedPaymentBand payments={refused.get(String(inv.sale_id))} number={inv.invoice_number} customer={client?.name} />
 
       {/* Total / paid / balance */}
       <div className="m-rise mb-[18px] grid grid-cols-2 overflow-hidden rounded-[14px] border border-line lg:grid-cols-4" style={{ '--i': 1 }}>
@@ -223,7 +252,7 @@ const InvoiceDetail = () => {
         </div>
 
         <div className="grid gap-3">
-          {unpaid && (
+          {unpaid && !waiting && (
             <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 3 }}>
               <h3 className="mb-1.5 font-tight text-[14.5px] font-semibold">Record a payment</h3>
               <div className="mt-2 flex gap-1.5">
@@ -243,10 +272,11 @@ const InvoiceDetail = () => {
                     onFocus={() => { if (quick === 'full') { setQuick('other'); setOther(String(out)); } }}
                     className="w-full bg-transparent font-tight text-[13.5px] font-semibold tabular-nums text-ink outline-none" />
                 </label>
-                <Button onClick={submitCard} disabled={!cardCheck.ok || cardBusy}>{cardBusy ? 'Saving…' : 'Record payment'}</Button>
+                <Button onClick={submitCard} disabled={!cardCheck.ok || cardBusy || hold?.state === 'reading'}>{cardBusy ? 'Saving…' : 'Record payment'}</Button>
               </div>
               {!cardCheck.ok && quickAmount !== '' && <p className="mt-2 text-[12.5px] text-bad-text">{cardCheck.error}</p>}
               <WriteFailure error={cardErr} noun="payment" onReread={() => { setCardErr(null); refetch?.(); }} className="mt-2.5" />
+              {!payOpen && <PayHold hold={hold} onCheck={check} className="mt-2.5" />}
               {showAccount && (
                 <div className="mt-3 flex justify-between gap-2 border-t border-sep pt-2.5 text-[12px] text-mute">
                   <span>{client?.name}, total outstanding</span>
@@ -289,7 +319,7 @@ const InvoiceDetail = () => {
             )}
           </Card>
 
-          <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
+          {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
             <Eyebrow className="mb-1">More actions</Eyebrow>
             <ActionLink icon={ReceiptText} hint="Return or price change"
               onClick={() => navigate(`/documents/new?type=CREDIT_NOTE${inv.client_id ? `&client=${encodeURIComponent(inv.client_id)}` : ''}`, { state: { from: inv.invoice_number || 'Invoice' } })}>
@@ -297,7 +327,7 @@ const InvoiceDetail = () => {
             </ActionLink>
             <ActionLink icon={FileText} hint={inv.eway_no ? 'Saved' : null} onClick={() => setEwayOpen(true)}>e-Way bill</ActionLink>
             <ActionLink icon={Copy} hint="New invoice, same items" onClick={duplicate}>Duplicate</ActionLink>
-          </Card>
+          </Card>}
 
           <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 6 }}>
             <h3 className="mb-1.5 font-tight text-[14.5px] font-semibold">Activity</h3>
@@ -326,8 +356,8 @@ const InvoiceDetail = () => {
             </dl>
           </Card>
 
-          <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 8 }}>
-            <StatusRow label="E-invoice IRN"
+          {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 8 }}>
+            {!E_INVOICING_LIVE ? <StatusRow label="E-invoice IRN" value={E_INVOICING_NOT_YET} /> : <StatusRow label="E-invoice IRN"
               value={inv.irn_status === 'SUCCESS' ? `Generated · ${String(inv.irn || '').slice(0, 16)}…`
                 : inv.irn_status === 'FAILED' ? 'Failed'
                 : inv.irn_status === 'PENDING' ? 'Queued for NIC'
@@ -336,7 +366,7 @@ const InvoiceDetail = () => {
               sub={inv.ack_no ? `Ack ${inv.ack_no}${inv.ack_date ? ` · ${inv.ack_date}` : ''}` : null}
               action={(!inv.irn_status || inv.irn_status === 'FAILED' || inv.irn_status === 'NOT_APPLICABLE') && (
                 <Button variant="secondary" size="xs" onClick={() => actions.generateIrn(inv)}>Generate IRN</Button>
-              )} />
+              )} />}
             <div className="my-3 border-t border-sep" />
             <StatusRow label="e-Way bill" value={inv.eway_no || 'Not made'} sub={inv.vehicle_no ? `Vehicle ${inv.vehicle_no}` : null}
               action={<Button variant="secondary" size="xs" onClick={() => setEwayOpen(true)}>{inv.eway_no ? 'Open' : 'Make'}</Button>} />
@@ -350,13 +380,13 @@ const InvoiceDetail = () => {
               </div>
               <Switch checked={!!inv.delivery_required} onChange={() => actions.toggleDelivery(inv)} label="Needs delivery" />
             </div>
-          </Card>
+          </Card>}
         </div>
       </div>
 
       {payOpen && (
         <RecordPaymentDialog invoice={inv} clientName={client?.name} onClose={() => setPayOpen(false)}
-          onRecord={(amt) => actions.recordPayment(inv, amt)}
+          onRecord={pay} hold={hold} onCheck={check}
           onReread={() => { refetch?.(); setPayOpen(false); }} />
       )}
       {ewayOpen && (
@@ -403,4 +433,12 @@ const StatusRow = ({ label, value, sub, action }) => (
   </div>
 );
 
-export default InvoiceDetail;
+/** Another invoice in the address is another page: what was typed belongs to the invoice it was for. */
+export default function InvoiceDetailPage() {
+  const { invoiceId } = useParams();
+  const { currentTenantId, currentTenant } = useTenant();
+  // Above the key: it holds the ids of payments without an answer, which must outlive the change
+  // to another invoice, so that the same payment pressed again is booked once.
+  const sales = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  return <InvoiceDetail key={invoiceId} sales={sales} />;
+}

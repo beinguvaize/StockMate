@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { isElectron, fetchWithCache } from '../lib/offline/hookAdapter';
 import { realtimeEnabled } from '../lib/realtime';
+import { withStatus } from '../lib/serverReach';
 
 const ORDER_NUMERIC = ['subtotal', 'discount', 'grand_total'];
 
@@ -75,6 +77,8 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
   useEffect(() => { initialLoadDone.current = false; fetchRef.current?.(); }, [tenantId]);
 
   useRefetchOnFocus(fetchOrders);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchOrders, { loading, error, enabled: !!tenantId });
 
   // ── Realtime ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -92,7 +96,7 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
   // ── CRUD ─────────────────────────────────────────────────────────────
 
   const createOrder = async (payload) => {
-    const { data: id, error } = await supabase.rpc('create_order', {
+    const { data: id, error } = withStatus(await supabase.rpc('create_order', {
       p_tenant_id:     tenantId,
       p_client_id:     payload.clientId     || null,
       p_client_name:   payload.clientName   || '',
@@ -105,43 +109,43 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
       p_notes:         payload.notes        || null,
       p_requested_date: payload.requestedDate || null,
       p_created_by:    payload.createdBy    || null,
-    });
+    }));
     if (!error) await fetchOrders();
     return { success: !error, error, id };
   };
 
   const updateOrder = async (id, updates) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('orders')
       .update({
         ...updates,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchOrders();
     return { success: !error, error };
   };
 
   const advanceStatus = async (orderId, status, opts = {}) => {
-    const { error } = await supabase.rpc('advance_order_status', {
+    const { error } = withStatus(await supabase.rpc('advance_order_status', {
       p_order_id:   orderId,
       p_status:     status,
       p_tenant_id:  tenantId,
       p_route_id:   opts.routeId   || null,
       p_sale_id:    opts.saleId    || null,
       p_invoice_id: opts.invoiceId || null,
-    });
+    }));
     if (!error) await fetchOrders();
     return { success: !error, error };
   };
 
   const deleteOrder = async (id) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('orders')
       .update({ deleted_at: new Date().toISOString() })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) setOrders(prev => prev.filter(o => o.id !== id));
     return { success: !error, error };
   };
@@ -149,7 +153,7 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
   // ── Price lists CRUD ─────────────────────────────────────────────────
 
   const upsertPrice = async ({ productId, tier, minQty = 1, price }) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('price_lists')
       .upsert({
         tenant_id:  tenantId,
@@ -158,19 +162,19 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
         min_qty:    minQty,
         price,
         updated_at: new Date().toISOString(),
-      }, { onConflict: 'tenant_id,tier,product_id,min_qty' });
+      }, { onConflict: 'tenant_id,tier,product_id,min_qty' }));
     if (!error) await fetchOrders();
     return { success: !error, error };
   };
 
   const deletePrice = async ({ productId, tier, minQty = 1 }) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('price_lists')
       .delete()
       .eq('tenant_id',  tenantId)
       .eq('product_id', productId)
       .eq('tier',       tier.toUpperCase())
-      .eq('min_qty',    minQty);
+      .eq('min_qty',    minQty));
     if (!error) await fetchOrders();
     return { success: !error, error };
   };

@@ -5,6 +5,8 @@ import { loadError } from '../../lib/reportsView';
 import { useTenant } from '../../context/TenantContext';
 import useDateWindow from './useDateWindow';
 import PremiumReportView from './PremiumReportView';
+import { shopDayOf } from '../../lib/gstPeriod';
+import { payrollWithMoney } from './salaryLines';
 import { ReportButton } from './frame';
 import { Eyebrow } from '../ui/FigureStrip';
 import { Badge } from '../ui/badge';
@@ -35,11 +37,9 @@ import { migrateLocalBudgetsOnce } from '../../lib/budgetMigration';
  * entries into the Supabase table, then clear them.
  */
 
-const monthKey = (date) => {
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return null;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
+// The month of the row's shop day: a plain date is that day wherever the
+// browser is.
+const monthKey = (date) => shopDayOf(date).slice(0, 7) || null;
 
 const classifyVariance = (budget, actual, type) => {
   if (!budget || budget <= 0) return { status: 'NO_BUDGET', color: 'gray' };
@@ -78,7 +78,7 @@ const BADGE_CLS = {
 
 const BudgetVsActualReport = () => {
   const { currentTenantId } = useTenant();
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   const periods = useMemo(() => recentPeriods(12), []);
@@ -141,7 +141,7 @@ const BudgetVsActualReport = () => {
       const b = touch(m);
       b.expense[cat] = (b.expense[cat] || 0) + (Number(e.amount) || 0);
     });
-    payroll.forEach((p) => {
+    payrollWithMoney(payroll).forEach((p) => {
       const m = monthKey(p.processed_at); if (!m) return;
       const b = touch(m);
       b.expense['PAYROLL'] = (b.expense['PAYROLL'] || 0) + (Number(p.amount) || 0);

@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -25,7 +26,13 @@ import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm
 import 'package:mobile_app/features/clients_suppliers/presentation/statement_pdf_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/widgets/client_products_card.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/refunds/data/client_refund.dart';
+import 'package:mobile_app/features/refunds/data/refunds_api.dart';
+import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart'
+    show kOut, kOutSoft, kOutIcon, kReturnIcon, dayAndTime, refundTitle, showRefundSheet;
+import 'package:mobile_app/features/clients_suppliers/data/statement_live.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
@@ -63,7 +70,7 @@ class _StatementRow {
   final String description;
   final double debit;   // money owed (sale or invoice)
   final double credit;  // money paid
-  final String type;    // 'SALE' | 'INVOICE' | 'PAYMENT'
+  final String type;    // 'SALE' | 'INVOICE' | 'PAYMENT' | 'RETURN' | 'REFUND'
   double balance = 0;   // filled after sort
 
   /// The bill this row is about, so tapping it can open the thing itself
@@ -89,6 +96,14 @@ class _StatementRow {
   /// INVOICE row). Null on payments and on a credit worked out from a sale.
   final BillTarget? target;
 
+  /// The money paid back this row IS (a REFUND row): tapping it opens the
+  /// refund's sheet (Phone 9).
+  final ClientRefund? refund;
+
+  /// What the second line starts with instead of the date (a refund shows
+  /// its time too).
+  final String? when;
+
   _StatementRow({
     required this.date,
     required this.title,
@@ -100,14 +115,28 @@ class _StatementRow {
     this.bill,
     this.payment,
     this.target,
+    this.refund,
+    this.when,
   });
 
-  bool get isPayment => type == 'PAYMENT';
+  /// Under "Payments" in the switch: money in, and money paid back.
+  bool get isPayment => type == 'PAYMENT' || type == 'REFUND';
+  bool get isRefund => type == 'REFUND';
+  bool get isReturn => type == 'RETURN';
+
+  LedgerKind get kind => switch (type) {
+        'PAYMENT' => LedgerKind.payment,
+        'REFUND' => LedgerKind.refund,
+        'RETURN' => LedgerKind.ret,
+        _ => LedgerKind.bill,
+      };
 }
 
 List<LedgerEntry> _entries(List<_StatementRow> rows) => [
       for (final r in rows) (date: r.date, debit: r.debit, credit: r.credit),
     ];
+
+List<LedgerKind> _kinds(List<_StatementRow> rows) => [for (final r in rows) r.kind];
 
 // ─── Helper: payment method label ────────────────────────────────────────────
 String _methodLabel(String method) {
@@ -170,7 +199,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   void _applyPreset(int i) {
-    final now = DateTime.now();
+    final now = shopNow(); // bills carry the shop's day
     final today = DateTime(now.year, now.month, now.day);
     _preset = i;
     switch (i) {
@@ -187,12 +216,13 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   Future<void> _pickRange() async {
-    final now = DateTime.now();
+    final now = shopNow();
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime(now.year, now.month, now.day),
+      lastDate: pickerCap(_to),
       initialDateRange: DateTimeRange(start: _from, end: _to),
+      currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -217,6 +247,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 
   /// The rows and window of the last build, so a statement made after a
   /// send uses the re-read figures.
+  String? _shortNote;
   List<_StatementRow>? _lastRows;
   StatementWindow? _lastWindow;
 
@@ -238,7 +269,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         await Future.wait([
           ref.read(saleReceiptsForClientProvider(client.id).future),
           ref.read(clientPaymentsForClientProvider(client.id).future),
-          ref.read(recentSalesProvider.future),
+          ref.read(clientSalesProvider(client.id).future),
           ref.read(invoicesProvider.future),
         ]);
       } catch (_) {/* the build shows the error */}
@@ -261,6 +292,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         data: StatementPdfData(
           shopName: shop.isEmpty ? 'Statement' : shop,
           shopLines: [
+            ?_shortNote,
             if ((biz?.address ?? '').trim().isNotEmpty) biz!.address!.trim(),
             if (gst.isNotEmpty || shopPhone.isNotEmpty)
               [if (gst.isNotEmpty) 'GSTIN $gst', if (shopPhone.isNotEmpty) shopPhone]
@@ -276,8 +308,12 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           openingDate: _short(_iso(_from)),
           opening: w.opening,
           closing: w.closing,
-          billed: w.billed,
-          received: w.received,
+          // The printed statement has two money columns: a refund is money
+          // going to the client (Billed side), a return is a credit
+          // (Received side), each named on its line, so the totals still
+          // add up to the closing balance.
+          billed: w.billed + w.paidBack,
+          received: w.received + w.returned,
           lines: [
             for (final r in inRange)
               (
@@ -394,9 +430,18 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             builder: (_) => AddClientScreen(client: client)));
         if (mounted) ref.invalidate(clientsProvider);
       case 'delete':
-        final unpaid = (ref.read(recentSalesProvider).valueOrNull ?? const [])
+        List<Sale> bills;
+        try {
+          bills = await ref.read(clientSalesProvider(client.id).future);
+        } catch (e) {
+          debugPrint('[delete client] bills could not be read: $e');
+          bills = PartialBills(
+              ref.read(recentSalesProvider).valueOrNull ?? const [],
+              offline: false);
+        }
+        if (!mounted) return;
+        final unpaid = bills
             .where((s) =>
-                s.shopId == client.id &&
                 !const ['VOIDED', 'FAILED']
                     .contains((s.paymentStatus ?? '').toUpperCase()) &&
                 (s.totalAmount ?? 0) - (s.paidAmount ?? 0) > 0.5)
@@ -406,6 +451,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         final gone = await confirmDeleteClient(context, ref,
             client: client,
             unpaidBills: unpaid,
+            billsNote: billsShortNote(bills),
             onCollect: () => nav
                 .push(MaterialPageRoute(
                     builder: (_) => ClientSettlementScreen(client: client)))
@@ -428,8 +474,8 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         (target != null &&
             _menuOpenFor == 'bill:${target.saleId}:${row.title}');
     final sub = [
-      _short(row.date),
-      if (row.isPayment && row.detail.isNotEmpty) row.detail,
+      row.when ?? _short(row.date),
+      if ((row.isPayment || row.isReturn) && row.detail.isNotEmpty) row.detail,
       if (!row.isPayment && items > 0) '$items item${items == 1 ? '' : 's'}',
     ].join(' · ');
     // Every row ends in the same 30-wide slot, so the amounts line up whether
@@ -447,10 +493,26 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             height: 36,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-                color: row.isPayment ? const Color(0xFFE3F5EA) : Bl.well,
+                color: row.isRefund
+                    ? kOutSoft
+                    : row.isPayment
+                        ? const Color(0xFFE3F5EA)
+                        : Bl.well,
                 shape: BoxShape.circle),
-            child: BlIcon(row.isPayment ? BlIcons.check : BlIcons.doc,
-                size: 16, color: row.isPayment ? _greenDeep : Bl.ink),
+            child: BlIcon(
+                row.isRefund
+                    ? kOutIcon
+                    : row.isReturn
+                        ? kReturnIcon
+                        : row.isPayment
+                            ? BlIcons.check
+                            : BlIcons.doc,
+                size: 16,
+                color: row.isRefund
+                    ? kOut
+                    : row.isPayment
+                        ? _greenDeep
+                        : Bl.ink),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -474,12 +536,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                  row.isPayment
+                  row.credit > 0
                       ? '− ${Money.inr(row.credit)}'
                       : '+ ${Money.inr(row.debit)}',
                   style: Bl.tight(14.5,
                       w: FontWeight.w600,
-                      c: row.isPayment ? _greenDeep : Bl.ink)),
+                      c: row.isRefund
+                          ? kOut
+                          : row.credit > 0
+                              ? _greenDeep
+                              : Bl.ink)),
               const SizedBox(height: 1),
               Text(
                   row.balance < -0.5
@@ -491,7 +557,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           const SizedBox(width: 4),
           SizedBox(
             width: _slotW,
-            child: row.bill != null && target == null
+            child: (row.bill != null && target == null) || row.refund != null
                 ? const BlIcon(BlIcons.chevronRight, size: 16, color: Bl.faint)
                 : null,
           ),
@@ -503,6 +569,13 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     // A bill row opens the bill (its ⋮, or a long press, has the rest); a
     // real payment opens its editor. A credit worked out from a sale is not
     // a record, so it opens nothing.
+    if (row.refund != null) {
+      return BlTap(
+        key: ValueKey('refund-row-${row.refund!.id}'),
+        onTap: () => _openRefund(row, owedNow),
+        child: body,
+      );
+    }
     if (row.bill != null) {
       if (target == null) {
         return BlTap(onTap: () => _openBill(row.bill!), child: body);
@@ -563,6 +636,19 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     return body;
   }
 
+  /// Phone 9: the refund's sheet. Delete (owner) re-reads the statement.
+  Future<void> _openRefund(_StatementRow row, double? owedNow) async {
+    final gone = await showRefundSheet(context,
+        refund: row.refund!,
+        clientName: client.name ?? 'This client',
+        owedNow: owedNow,
+        returnName: row.detail.isEmpty ? null : row.detail);
+    if (gone && mounted) {
+      ref.invalidate(clientMoneyBackProvider(client.id));
+      _refresh();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // What the client owes today, only when it is actually known: the
@@ -585,7 +671,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     // taxRate} — so the unit comes from the product, or every quantity reads
     // as a bare number.
     final productsAsync = ref.watch(productsProvider);
-    final salesAsync    = ref.watch(recentSalesProvider);
+    final salesAsync    = ref.watch(clientSalesProvider(client.id));
+    // Returns and money paid back are read from the server when the
+    // statement opens (they are not in the phone's synced tables). Like the
+    // receipts, a failure does not block the statement: it says so below.
+    final moneyBackAsync = ref.watch(clientMoneyBackProvider(client.id));
     ref.watch(businessProfileProvider); // warmed for the PDF header
 
     // Determine loading / error states. Sales load is needed to resolve each
@@ -598,9 +688,20 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     final isLoading = (invoicesAsync.isLoading && !invoicesAsync.hasValue) ||
         (paymentsAsync.isLoading && !paymentsAsync.hasValue) ||
         (salesAsync.isLoading && !salesAsync.hasValue) ||
-        (receiptsAsync.isLoading && !receiptsAsync.hasValue);
+        (receiptsAsync.isLoading && !receiptsAsync.hasValue) ||
+        (moneyBackAsync.isLoading && !moneyBackAsync.hasValue && !moneyBackAsync.hasError);
 
     final error = invoicesAsync.error ?? paymentsAsync.error ?? salesAsync.error;
+
+    // Said on the statement and its PDF when part of it could not be read.
+    final shortNote = billsShortNote(salesAsync.valueOrNull) ??
+        (paymentsAsync.valueOrNull is PartialPayments
+            ? 'This statement is not complete: some payments may be missing.'
+            : null) ??
+        (receiptsAsync.hasError
+            ? 'This statement is not complete: when some money was received could not be read, so it is shown on the bill date.'
+            : null);
+    _shortNote = shortNote;
 
     // ── Build statement rows (mirrors web ClientSettlement.jsx exactly) ──────
     final rows = <_StatementRow>[];
@@ -692,13 +793,18 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       // 1. Invoice rows (single source of truth for DR).
       //    Credit sales that also appear as invoices must NOT be added as
       //    a separate "Credit Sale" row — that causes double-counting.
-      final invoices = invoicesAsync.valueOrNull ?? const [];
-      for (final inv in invoices) {
-        if (inv.clientId != client.id) continue;
-        if (inv.saleId != null) {
-          invoicedSaleIds.add(inv.saleId!);
+      // Voided bills are not in the stored balance, so neither they nor
+      // their cancelled invoices are rows here (statement_live.dart). A
+      // receipt still names the invoice its money was put on.
+      final allInvoices = invoicesAsync.valueOrNull ?? const <Invoice>[];
+      for (final inv in allInvoices) {
+        if (inv.clientId == client.id && inv.saleId != null) {
           billNames[inv.saleId!] = 'Bill ${inv.displayNumber}';
         }
+      }
+      for (final inv in liveInvoices(allInvoices, sales)) {
+        if (inv.clientId != client.id) continue;
+        if (inv.saleId != null) invoicedSaleIds.add(inv.saleId!);
         final dateStr = inv.invoiceDate ??
             inv.createdAt?.toIso8601String().substring(0, 10) ??
             '';
@@ -759,7 +865,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       //     closing figure are unchanged. Crediting less than the debit here
       //     would invent a debt they do not owe.
       for (final s in sales) {
-        if (s.shopId != client.id) continue;
+        if (s.shopId != client.id || !isLiveBill(s)) continue;
         final method = (s.paymentMethod ?? '').toUpperCase();
         if (invoicedSaleIds.contains(s.id)) continue;
         final saleDate = s.date ?? s.createdAt?.toIso8601String().substring(0, 10) ?? '';
@@ -839,8 +945,71 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         ));
       }
 
+      // 3. Sales returns (credit notes) and money paid back (refunds).
+      // A return of a bill this phone knows was voided is left out: the
+      // server's balance leaves it out too.
+      final moneyBack = moneyBackAsync.valueOrNull;
+      if (moneyBack != null) {
+        final returnBill = <String, String>{};
+        for (final r in moneyBack.returns) {
+          final saleId = r['sale_id']?.toString();
+          final sale = saleId == null ? null : saleById[saleId];
+          if (sale != null &&
+              ((sale.status ?? '').toUpperCase() == 'VOIDED' ||
+                  (sale.paymentStatus ?? '').toUpperCase() == 'VOIDED')) {
+            continue;
+          }
+          final billName = (saleId == null ? null : billNames[saleId])
+                  ?.replaceFirst('Bill ', '') ??
+              (saleId == null ? null : '#${saleId.split('-').last}');
+          final id = r['id']?.toString() ?? '';
+          if (billName != null) returnBill[id] = billName;
+          final items = r['items'];
+          var units = 0.0;
+          if (items is List) {
+            for (final it in items) {
+              if (it is Map) units += (it['quantity'] as num?)?.toDouble() ?? 0;
+            }
+          }
+          final unitsText = units == units.roundToDouble()
+              ? units.toStringAsFixed(0)
+              : units.toStringAsFixed(2);
+          final title =
+              billName == null ? 'Sales return' : 'Sales return · $billName';
+          rows.add(_StatementRow(
+            date: (r['date'] ?? '').toString(),
+            title: title,
+            detail: units > 0 ? '$unitsText unit${units == 1 ? '' : 's'}' : '',
+            description: title,
+            debit: 0,
+            credit: (r['total_amount'] as num?)?.toDouble() ?? 0,
+            type: 'RETURN',
+          ));
+        }
+        for (final f in moneyBack.refunds) {
+          final forBill = f.returnId == null ? null : returnBill[f.returnId];
+          rows.add(_StatementRow(
+            date: f.date,
+            title: refundTitle(f),
+            detail: forBill == null ? '' : 'for $forBill return',
+            when: dayAndTime(f.date, f.createdAt),
+            description: refundTitle(f),
+            debit: f.amount,
+            credit: 0,
+            type: 'REFUND',
+            refund: f,
+          ));
+        }
+      }
+
       // Sort ascending by date string (ISO YYYY-MM-DD sorts lexicographically).
-      rows.sort((a, b) => a.date.compareTo(b.date));
+      // Stable on the order added, so on the same day a refund (added after
+      // the returns) sorts after the return it settles, as on the web.
+      final order = {for (var i = 0; i < rows.length; i++) rows[i]: i};
+      rows.sort((a, b) {
+        final c = a.date.compareTo(b.date);
+        return c != 0 ? c : order[a]!.compareTo(order[b]!);
+      });
 
       // Running balance. Bills older than this phone holds are carried in
       // front, so the last balance is what the client owes today.
@@ -852,7 +1021,8 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 
 
     final fromIso = _iso(_from), toIso = _iso(_to);
-    final window = statementWindow(_entries(rows), owedNow, fromIso, toIso);
+    final window = statementWindow(_entries(rows), owedNow, fromIso, toIso,
+        kinds: _kinds(rows));
     final inRange = [
       for (final r in rows)
         if (inStatementRange(r.date, fromIso, toIso)) r,
@@ -1068,6 +1238,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                                       'Received · ${window.payments} payment${window.payments == 1 ? '' : 's'}',
                                       '− ${Money.inr(window.received)}',
                                       color: _greenDeep),
+                                  if (window.returns > 0)
+                                    _sumRow(
+                                        'Returned · ${window.returns} return${window.returns == 1 ? '' : 's'}',
+                                        '− ${Money.inr(window.returned)}',
+                                        color: _greenDeep),
+                                  if (window.refunds > 0)
+                                    _sumRow(
+                                        'Paid back · ${window.refunds} refund${window.refunds == 1 ? '' : 's'}',
+                                        '+ ${Money.inr(window.paidBack)}',
+                                        color: kOut),
                                   _sumRow(
                                       'Closing balance · ${_short(toIso)}',
                                       _owed(window.closing),
@@ -1099,6 +1279,25 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                             // not their effect; recomputing over what is
                             // visible would show a balance this client never
                             // had.
+                            if (shortNote != null)
+                              Padding(
+                                key: const ValueKey('statement-incomplete'),
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 10, 18, 0),
+                                child: Text(shortNote,
+                                    style: Bl.inter(12,
+                                        c: Bl.redDeep, h: 1.4)),
+                              ),
+                            if (moneyBackAsync.hasError &&
+                                !moneyBackAsync.hasValue)
+                              Padding(
+                                key: const ValueKey('statement-moneyback-unread'),
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 10, 18, 0),
+                                child: Text(
+                                    'Returns and money paid back could not be read, so they are not listed. The balance is still right. Connect to the internet to see them.',
+                                    style: Bl.inter(12, c: _grey, h: 1.4)),
+                              ),
                             if (_kind != 0 && shown.isNotEmpty)
                               Padding(
                                 padding:

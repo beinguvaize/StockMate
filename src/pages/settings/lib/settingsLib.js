@@ -85,6 +85,10 @@ export function businessFormFrom(profile = {}) {
     website: p.website || '',
     phone: p.phone || '',
     address: p.address || '',
+    // GST registration type (20270162). Only when the profile has the column:
+    // a save carrying it to a database without it would be refused whole.
+    // null = not chosen, worked out from the GSTIN and tax mode as before.
+    ...('gst_registration_type' in p ? { gst_registration_type: p.gst_registration_type || null } : {}),
   };
 }
 

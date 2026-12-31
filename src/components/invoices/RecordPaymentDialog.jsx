@@ -5,16 +5,17 @@ import { Badge } from '../ui/badge';
 import { formatCurrency } from '../../lib/utils';
 import { paymentCheck, STATUS_LABEL } from '../../lib/invoiceList';
 import WriteFailure from './WriteFailure';
+import PayHold from './PayHold';
 
 /**
  * Record payment on one invoice (approved mockup invoices-05).
  *
- * Only the look is new. The amount goes to `onRecord`, which is the Invoices
- * page's own settle step, unchanged: the full balance marks the invoice paid
- * (markInvoicePaid), anything less updates its paid amount. Whatever the
- * server says when it refuses is shown here in its own words.
+ * The amount goes to `onRecord`, the Invoices page's settle step: one call to
+ * the server's payment function, full or part (lib/invoicePayment). Whatever
+ * the server says when it refuses is shown here in its own words.
+ * `hold` and `onCheck`: hooks/useInvoicePay, after a payment without a plain yes.
  */
-export default function RecordPaymentDialog({ invoice, clientName, onClose, onRecord, onReread }) {
+export default function RecordPaymentDialog({ invoice, clientName, onClose, onRecord, onReread, hold, onCheck }) {
   const [amount, setAmount] = useState(() => String(Math.max(0, (Number(invoice?.grand_total) || 0) - (Number(invoice?.paid_amount) || 0)) || ''));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
@@ -22,25 +23,29 @@ export default function RecordPaymentDialog({ invoice, clientName, onClose, onRe
   const check = paymentCheck(invoice, amount);
   const total = Number(invoice.grand_total) || 0;
   const paid = Number(invoice.paid_amount) || 0;
+  const reading = hold?.state === 'reading';
 
+  // Not closed before the answer: opened again, it would take a second payment on the old figures.
+  const close = () => { if (!busy) onClose(); };
   const submit = async (e) => {
     e?.preventDefault?.();
-    if (!check.ok || busy) return;
+    if (!check.ok || busy || reading) return;
     setBusy(true);
     setFailure(null);
     const res = await onRecord(check.amount, check);
     setBusy(false);
     if (res?.error) { setFailure(res.error); return; }
+    if (res?.checking || res?.stopped) return;   // `hold` says it, or the person said no
     onClose();
   };
 
   return (
-    <Dialog open onClose={onClose} width={440} title="Record payment"
+    <Dialog open onClose={close} width={440} title="Record payment"
       subtitle={`${invoice.invoice_number ? invoice.invoice_number : 'Invoice'} · ${clientName || 'Walk-in'}`}
       footer={(
         <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={!check.ok || busy}>
+          <Button variant="secondary" onClick={close} disabled={busy}>Cancel</Button>
+          <Button onClick={submit} disabled={!check.ok || busy || reading}>
             {busy ? 'Saving…' : check.ok ? `Record ${formatCurrency(check.amount)}` : 'Record payment'}
           </Button>
         </>
@@ -70,6 +75,7 @@ export default function RecordPaymentDialog({ invoice, clientName, onClose, onRe
           </div>
         )}
         <WriteFailure error={failure} noun="payment" onReread={onReread} className="mt-3" />
+        <PayHold hold={hold} onCheck={onCheck} className="mt-3" />
       </form>
     </Dialog>
   );

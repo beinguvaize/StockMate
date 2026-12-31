@@ -3,7 +3,7 @@ import { useTenant } from '../../context/TenantContext';
 import { Button } from '../../components/ui/button';
 import { SCard, FormRow, Note, TextLink, fieldCls } from './parts';
 import { rereadSaved } from './lib/reread';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { INDIAN_STATES, stateCodeFor } from '../../lib/gstStates';
 import {
   addressFooterWords, addressFormFrom, addressReadLines, isOlderShopAddress, partsForServer, settingsAddressErrors,
@@ -111,11 +111,11 @@ export default function BusinessDetailsCard({ children, startEditing = false }) 
       if (res?.success) { setEditing(false); setSaved(true); return; }
       const err = res?.error || new Error('The server refused it and gave no reason.');
       console.error('[settings] address save failed', err);
-      const f = classifyWriteFailure(err, { noun: 'save' });
+      const f = classifyWrite(err, { noun: 'save' });
       setFailure({ kind: f.kind, detail: f.detail });
     } catch (e) {
       console.error('[settings] address save threw', e);
-      const f = classifyWriteFailure(e, { noun: 'save' });
+      const f = classifyWrite(e, { noun: 'save' });
       setFailure({ kind: f.kind, detail: f.detail });
     } finally {
       setBusy(false);

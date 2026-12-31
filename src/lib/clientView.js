@@ -14,7 +14,8 @@
  * clientSummary and reminderText are new and read-only.
  */
 import { isCountableSale } from '../components/reports/reportUtils';
-import { clientAgingByBill, overdueAmount } from './overdue';
+import { clientAgingByBill, isLiveBill, overdueAmount } from './overdue';
+import { balanceState } from './balanceState';
 
 const DAY = 86400000;
 const num = (v) => Number(v) || 0;
@@ -55,8 +56,10 @@ export const initialsOf = (name) => {
 /**
  * Per-client money facts: unpaid bills (oldest first), payments (newest
  * first), the oldest unpaid bill's date and the last activity.
- * Moved from ClientWorkspace unchanged: sales are matched on `shopId`,
+ * Moved from ClientWorkspace: sales are matched on `shopId`,
  * receipts on `client_id`, and a bill is unpaid when total − paid > 0.01.
+ * A voided, deleted or failed bill is never unpaid, nor a last activity
+ * (isLiveBill).
  */
 export function clientFacts(clients = [], sales = [], clientPayments = [], now = Date.now()) {
   const byClient = {};
@@ -71,11 +74,11 @@ export function clientFacts(clients = [], sales = [], clientPayments = [], now =
     const total = num(s.totalAmount);
     const paid = num(s.paidAmount);
     const due = Math.max(0, total - paid);
-    if (due > 0.01) {
+    if (due > 0.01 && isLiveBill(s)) {
       f.unpaid.push({ id: s.id, date: s.date, createdAt: s.created_at || null, total, paid, due });
       if (!f.oldestUnpaid || String(s.date) < String(f.oldestUnpaid)) f.oldestUnpaid = s.date;
     }
-    if (!f.lastActivity || String(s.date) > String(f.lastActivity)) {
+    if (isLiveBill(s) && (!f.lastActivity || String(s.date) > String(f.lastActivity))) {
       f.lastActivity = s.date; f.lastActivityAt = s.created_at || null; f.lastKind = 'Sale';
     }
   });
@@ -123,18 +126,24 @@ export function clientRows(clients = [], facts = {}, now = Date.now()) {
 /** The list's filter chips and search, as today: Owing · Overdue · All. */
 export function filterClientRows(rows = [], { filter = 'OWING', query = '' } = {}) {
   const term = String(query || '').trim().toLowerCase();
-  return rows.filter((c) => {
-    if (filter === 'OWING' && c._out <= 0) return false;
+  const kept = rows.filter((c) => {
+    if (filter === 'OWING' && balanceState(c._out).state !== 'owes') return false;
     if (filter === 'OVERDUE' && !isOverdue(c)) return false;
+    if (filter === 'ADVANCE' && balanceState(c._out).state !== 'advance') return false;
+    if (filter === 'SETTLED' && balanceState(c._out).state !== 'settled') return false;
     if (!term) return true;
     return [c.name, c.contact, c.phone, c.gstin].some((v) => String(v || '').toLowerCase().includes(term));
   });
+  // Advances: the biggest advance first (rows arrive biggest debt first).
+  return filter === 'ADVANCE' ? kept.sort((a, b) => a._out - b._out) : kept;
 }
 
 export function chipCounts(rows = []) {
   return {
-    OWING: rows.filter((r) => r._out > 0).length,
+    OWING: rows.filter((r) => balanceState(r._out).state === 'owes').length,
+    SETTLED: rows.filter((r) => balanceState(r._out).state === 'settled').length,
     OVERDUE: rows.filter(isOverdue).length,
+    ADVANCE: rows.filter((r) => balanceState(r._out).state === 'advance').length,
     ALL: rows.length,
   };
 }
@@ -149,7 +158,7 @@ export function clientKpis(clients = [], facts = {}, clientPayments = [], { now 
   let receivable = 0, overdue = 0, owingCount = 0, overdueCount = 0, oldest = null, oldestName = '';
   (clients || []).forEach((c) => {
     const out = num(c.outstanding_balance);
-    if (out <= 0) return;
+    if (balanceState(out).state !== 'owes') return;
     receivable += out; owingCount += 1;
     const age = daysSince(facts[c.id]?.oldestUnpaid, now);
     const late = overdueAmount(facts[c.id]?.aging, out);
@@ -158,7 +167,13 @@ export function clientKpis(clients = [], facts = {}, clientPayments = [], { now 
   });
   const inMonth = (clientPayments || []).filter((p) => String(p.date || '').slice(0, 10) >= monthStart);
   const collected = inMonth.reduce((s, p) => s + num(p.amount), 0);
-  return { receivable, overdue, overdueCount, owingCount, oldest, oldestName, collected, receipts: inMonth.length };
+  // Advances held: what clients have paid ahead, from the rows already loaded.
+  let advances = 0, advanceCount = 0;
+  (clients || []).forEach((c) => {
+    const a = balanceState(c.outstanding_balance);
+    if (a.state === 'advance') { advances += a.abs; advanceCount += 1; }
+  });
+  return { advances, advanceCount, receivable, overdue, overdueCount, owingCount, oldest, oldestName, collected, receipts: inMonth.length };
 }
 
 /** "B2B · Wholesale price". */
@@ -293,8 +308,12 @@ export const smsUrl = (phone, text) => `sms:${phoneDigits(phone)}?body=${encodeU
  * window), the rows inside it, what was billed and received inside it, and
  * the closing balance across all history. Moved from ClientSettlement
  * unchanged; nothing is recomputed, every balance is the statement's own.
+ * With `rangeEnd` (the Client Statement report) the account stops after that
+ * day, and `closing` is the balance on it.
  */
-export function ledgerWindow(statementRows = [], rangeStart = null) {
+export function ledgerWindow(allRows = [], rangeStart = null, rangeEnd = null) {
+  // The rows are in date order, so what is left are the first of them, each with its own balance.
+  const statementRows = rangeEnd ? allRows.filter((r) => String(r.date || '').slice(0, 10) <= rangeEnd) : allRows;
   let opening = 0;
   if (rangeStart) statementRows.forEach((r) => { if (String(r.date || '') < rangeStart) opening = r.balance; });
   const inRange = rangeStart ? statementRows.filter((r) => String(r.date || '') >= rangeStart) : statementRows;
@@ -305,5 +324,7 @@ export function ledgerWindow(statementRows = [], rangeStart = null) {
     closing: statementRows.length ? statementRows[statementRows.length - 1].balance : 0,
     debit: inRange.reduce((s, r) => s + (r.debit || 0), 0),
     credit: inRange.reduce((s, r) => s + (r.credit || 0), 0),
+    // Money paid back to the client (refunds), its own column.
+    paidBack: inRange.reduce((s, r) => s + (r.paidBack || 0), 0),
   };
 }

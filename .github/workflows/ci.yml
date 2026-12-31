@@ -40,6 +40,8 @@ jobs:
   web:
     name: Web — the deploy build
     runs-on: ubuntu-latest
+    # Usually 2 to 3 minutes. Without a limit a stuck run sat for 47 minutes.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,7 +53,11 @@ jobs:
       # The exact command Cloudflare Pages runs. Do not "optimise" this into
       # its parts: the prebuild hook is the half that broke, and calling vite
       # directly is what hid it.
+      # Nothing limits the whole of a unit test run (a test stuck in a loop is
+      # not stopped by its own time limit), so the step has one. It fails with
+      # "has timed out after 8 minutes" against this step's name.
       - name: npm run build (prebuild hook included)
+        timeout-minutes: 8
         run: npm run build
 
   mobile:
@@ -82,6 +88,42 @@ jobs:
       - name: flutter test
         run: flutter test
         working-directory: mobile_app
+
+      # The run above is the GitHub APK. A Play build words the update advice
+      # differently, and only a run with the define checks it. One test is left
+      # out by name: it asserts there is no define at all.
+      - name: flutter test (Play build)
+        run: >-
+          flutter test test/error_codes_test.dart test/distribution_test.dart
+          --dart-define=DISTRIBUTION=play
+          --name '^(?!.*a plain build)'
+        working-directory: mobile_app
+
+  functions:
+    name: Edge functions — type-check
+    # Nothing else ever type-checks supabase/functions: vitest strips the
+    # types of the handlers it runs, and functions are deployed by hand.
+    # continue-on-error while the first runs show what already fails; the
+    # findings get fixed in their own PRs, then this flag comes off.
+    # No secrets, no deploy: deno check only reads the code and its imports.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: deno check (every function)
+        run: |
+          status=0
+          for f in supabase/functions/*/index.ts; do
+            echo "::group::$f"
+            # node_modules mode on the command only (no deno.json, which the
+            # deploy bundler could pick up): fetch npm packages as needed.
+            deno check --node-modules-dir=auto "$f" || { echo "::error file=$f::deno check failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
 
   future:
     name: Web — suite still true next year

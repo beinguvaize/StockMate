@@ -49,7 +49,16 @@ async function loadContext(db: any) {
   const [tenantId, isOwner] = await Promise.all([must(db, "current_tenant_id"), must(db, "is_tenant_admin")]);
   if (!tenantId) return { tenantId: null };
   const plan = await must(db, "get_my_effective_plan");
-  const modules: string[] = (await must(db, "plan_modules", { p_plan: plan })) || [];
+  const modules: string[] = [...((await must(db, "plan_modules", { p_plan: plan })) || [])];
+  // Payroll moved to Pro; a Growth shop that used it before the cut-over keeps
+  // it to the end of its paid period (migration 20270180). Same rule as
+  // has_module_access. A failed check keeps the plan's own list: it only ever
+  // widens access, so not knowing must not open payroll.
+  if (!modules.includes("payroll")) {
+    const kept = await db.rpc("payroll_grandfathered");
+    if (kept?.error) console.warn("[ai-ask] payroll_grandfathered:", kept.error.message);
+    else if (kept?.data === true) modules.push("payroll");
+  }
   const t = await db.from("tenants").select("status, settings").eq("id", tenantId).maybeSingle();
   if (t.error) throw new ReadFailed(`tenants: ${t.error.message}`);
   const bp = await db.from("business_profile").select("tax_mode, timezone")

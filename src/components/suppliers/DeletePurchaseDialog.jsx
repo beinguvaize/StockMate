@@ -3,8 +3,9 @@ import { Trash2, Clock } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { purchaseDeleteFacts } from '../../lib/purchaseDelete';
+import { billNoAll, billNoShort } from '../../lib/billNumbers';
 import { runPaymentWrite } from '../clients/paymentActions';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { money } from './parts';
@@ -54,11 +55,12 @@ export default function DeletePurchaseDialog({ target, cur = '₹', owed = null,
 
 export function DeletePurchaseView({ target, facts: f, cur, productName, busy, failure, onConfirm, onClose, onReread }) {
   const b = target.bill;
-  const unconfirmed = !!failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = !!failure && classifyWrite(failure).maySaved;
   const refused = !!failure && !unconfirmed;
-  const ref = b.bill_no || `#${String(b.id || '').slice(-8).toUpperCase()}`;
   const supplier = b.supplier_name || 'the supplier';
   const oneLine = target.line && !f.wholeBill;
+  // Every number that goes with the whole bill; one line's bill is only named.
+  const ref = (oneLine ? billNoShort(b) : billNoAll(b)) || `#${String(b.id || '').slice(-8).toUpperCase()}`;
   const title = oneLine ? `Delete ${productName(target.line) || 'this line'} from bill ${ref}?` : `Delete bill ${ref}?`;
   const what = oneLine ? `This line of ${money(f.total, cur)}` : `The ${money(f.total, cur)} bill`;
   const stock = f.products > 0 ? ` Its ${fmtQty(f.pieces)} ${f.pieces === 1 ? 'piece comes' : 'pieces come'} back out of stock` : '';
@@ -72,7 +74,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
         header={(
           <div className="flex items-center gap-3">
             <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-tile text-mute"><Clock size={17} /></span>
-            <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">{oneLine ? 'This line cannot be deleted yet' : `Bill ${ref} cannot be deleted yet`}</h3>
+            <h3 className="min-w-0 break-words font-tight text-[18px] font-semibold tracking-[-0.01em]">{oneLine ? 'This line cannot be deleted yet' : `Bill ${ref} cannot be deleted yet`}</h3>
           </div>
         )}
         footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
@@ -87,7 +89,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
         <div className="flex items-center gap-3">
           <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-bad-soft text-bad-text"><Trash2 size={17} /></span>
           <div className="min-w-0">
-            <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">{title}</h3>
+            <h3 className="break-words font-tight text-[18px] font-semibold tracking-[-0.01em]">{title}</h3>
             <p className="mt-0.5 text-[12.5px] text-body">{[f.credit ? 'Credit bill' : 'Paid bill', date, supplier].filter(Boolean).join(' · ')}</p>
           </div>
         </div>
@@ -117,7 +119,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
       {refused && (
         <div role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">
           <b className="block font-tight font-semibold">Not deleted</b>
-          <span className="block break-words">{classifyWriteFailure(failure, { noun: 'delete' }).detail}</span>
+          <span className="block break-words">{classifyWrite(failure, { noun: 'delete' }).detail}</span>
         </div>
       )}
       {unconfirmed && <WriteFailure error={failure} noun="delete" className="mt-3" onReread={onReread} />}
@@ -129,7 +131,7 @@ const fmtQty = (n) => (Number.isInteger(n) ? String(n) : Number(n).toLocaleStrin
 
 const Detail = ({ label, sub, children }) => (
   <div className="flex justify-between gap-3 border-t border-sep px-3.5 py-2.5 text-[13px] first:border-t-0">
-    <dt className="text-body">{label}</dt>
+    <dt className="min-w-0 text-body">{label}</dt>
     <dd className="m-0 text-right font-tight font-semibold text-ink tabular-nums">
       {children}
       {sub && <small className="block font-sans text-[12px] font-medium text-mute">{sub}</small>}

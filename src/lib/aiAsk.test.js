@@ -71,47 +71,27 @@ describe('number guard: allowed', () => {
   });
 });
 
-describe('gst_collected gaps with the GSTR-3B screen', () => {
+describe('gst_collected gap with the GSTR-3B screen', () => {
   const f = (extra) => ({ period_from: '2026-05-01', period_to: '2026-05-31', output_gst: 12381.21, taxable_sales: 147678.79,
     last_month_output_gst: 0, last_month_from: '2026-04-01', gstr3b_books_gst: 12381.21, gstr3b_bill_count: 149, ...extra });
-  it('states the GST gap and the rounding gap, each with its size, when both exist', () => {
-    const card = buildCard('gst_collected', f({ gstr3b_gst: 12381.5, bill_rounding: 6.79 }), strings.en);
-    expect(card.footnote).toBe("GSTR-3B shows ₹0.29 more GST: it rounds CGST and SGST for each tax rate on a bill; your bills round GST once per bill. ₹6.79 of bill totals is rounding not recorded as round-off, so the sales row above is ₹6.79 more than GSTR-3B's taxable value.");
+  it('states the gap with its size and the screen\'s rule, never rounding', () => {
+    expect(buildCard('gst_collected', f({ gstr3b_gst: 12383.21 }), strings.en).footnote)
+      .toBe("GSTR-3B shows ₹2.00 more GST: it takes each bill's GST as the bill or its invoice saved it.");
+    expect(buildCard('gst_collected', f({ gstr3b_gst: 12001.21 }), strings.en).footnote)
+      .toBe('GSTR-3B shows ₹380.00 less GST: it takes off returns and leaves out bills whose GST cannot be read.');
+    expect(buildCard('gst_collected', f({ gstr3b_gst: 12380.21 }), strings.hi).footnote).toMatch(/^GSTR-3B में GST ₹1\.00 कम दिखता है/);
   });
-  it('a gap of rupees within the rounding limit is stated as it is', () => {
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12383.21, bill_rounding: 0 }), strings.en).footnote)
-      .toBe('GSTR-3B shows ₹2.00 more GST: it rounds CGST and SGST for each tax rate on a bill; your bills round GST once per bill.');
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12380.21, bill_rounding: 0 }), strings.hi).footnote)
-      .toBe('GSTR-3B में GST ₹1.00 कम दिखता है: वह हर बिल पर हर टैक्स दर के लिए CGST और SGST अलग-अलग राउंड करता है; आपके बिल GST को पूरे बिल पर एक बार राउंड करते हैं।');
+  const PLAIN = 'This figure could not be checked against GSTR-3B for this period.';
+  it('the check read a different GST from the card, so one plain line', () => {
+    expect(gstScreenChecks(f({ gstr3b_gst: 12390.29, gstr3b_books_gst: 12390 }))).toEqual(['books_gst_matches_card']);
+    expect(buildCard('gst_collected', f({ gstr3b_gst: 12390.29, gstr3b_books_gst: 12390 }), strings.en).footnote).toBe(PLAIN);
   });
-  it('only the rounding line when GST agrees', () => {
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12381.21, bill_rounding: 6.79 }), strings.en).footnote)
-      .toMatch(/^₹6\.79 of bill totals/);
+  it('a big gap is stated, not hidden: the screen no longer invents GST', () => {
+    expect(gstScreenChecks(f({ gstr3b_gst: 3408.3 }))).toEqual([]);
+    expect(gstScreenChecks(f({ gstr3b_gst: undefined }))).toEqual(['screen_gst_read']);
   });
-  const PLAIN = "GSTR-3B works GST out again from each bill's lines, and does not match this figure for this period.";
-  it('check (a): the check read a different GST from the card, so one plain line', () => {
-    expect(gstScreenChecks(f({ gstr3b_gst: 12390.29, bill_rounding: 6.79, gstr3b_books_gst: 12390 }))).toEqual(['books_gst_matches_card']);
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12390.29, bill_rounding: 6.79, gstr3b_books_gst: 12390 }), strings.en).footnote).toBe(PLAIN);
-  });
-  it('check (b): a GST gap over 2 paise a bill is not rounding', () => {
-    // 149 bills allow ₹2.98; ₹3.00 does not pass.
-    expect(gstScreenChecks(f({ gstr3b_gst: 12384.19, bill_rounding: 0 }))).toEqual([]);
-    expect(gstScreenChecks(f({ gstr3b_gst: 12384.21, bill_rounding: 0 }))).toEqual(['screen_gap_within_rounding']);
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12384.21, bill_rounding: 0 }), strings.en).footnote).toBe(PLAIN);
-  });
-  it('check (c): unrecorded rounding over 50 paise a bill is not rounding', () => {
-    expect(gstScreenChecks(f({ gstr3b_gst: 12381.21, bill_rounding: 74.5 }))).toEqual([]);
-    expect(gstScreenChecks(f({ gstr3b_gst: 12381.21, bill_rounding: 74.51 }))).toEqual(['bill_rounding_within_limit']);
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12381.21, bill_rounding: 74.51 }), strings.hi).footnote)
-      .toBe('GSTR-3B हर बिल की लाइनों से GST दोबारा निकालता है, और इस अवधि में यह आँकड़ा उससे मेल नहीं खाता।');
-  });
-  it('dev: no GST in the books but 18% invented by the screen fails (b) and (c)', () => {
-    expect(gstScreenChecks(f({ output_gst: 0, gstr3b_books_gst: 0, gstr3b_gst: 3408.3, bill_rounding: 4925, gstr3b_bill_count: 18 })))
-      .toEqual(['screen_gap_within_rounding', 'bill_rounding_within_limit']);
-  });
-
-  it('no footnote when both gaps are under a paisa', () => {
-    expect(buildCard('gst_collected', f({ gstr3b_gst: 12381.214, bill_rounding: 0.004 }), strings.en).footnote).toBeNull();
+  it('no footnote when the gap is under a paisa', () => {
+    expect(buildCard('gst_collected', f({ gstr3b_gst: 12381.214 }), strings.en).footnote).toBeNull();
   });
 });
 
@@ -867,38 +847,23 @@ describe('sales and stock, second set', () => {
 // Figures below are what the new read functions returned, read-only, on prod
 // (Demo Kirana Store, FUTURE DISPO) and on dev, for the dates shown.
 
-// PurchaseRegisterReport.jsx's row and total maths, copied as it is, so the
-// tie-out is proved against the screen's own arithmetic.
-const registerTotals = (rows, home) => {
-  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  const rs = rows.map((p) => {
-    const gross = Number(p.total_amount || 0);
-    const taxRate = Number(p.tax_rate ?? p.taxRate ?? 18);
-    const taxable = gross / (1 + taxRate / 100);
-    const tax = gross - taxable;
-    const inter = p.gstin ? String(p.gstin).slice(0, 2) !== String(home || '').slice(0, 2) : false;
-    return { taxable: r2(taxable), cgst: inter ? 0 : r2(tax / 2), sgst: inter ? 0 : r2(tax / 2), igst: inter ? r2(tax) : 0, gross: r2(gross) };
-  });
-  const t = rs.reduce((a, x) => ({ taxable: a.taxable + x.taxable, cgst: a.cgst + x.cgst, sgst: a.sgst + x.sgst, igst: a.igst + x.igst, gross: a.gross + x.gross }),
-    { taxable: 0, cgst: 0, sgst: 0, igst: 0, gross: 0 });
-  return { bills: rs.length, gross: r2(t.gross), taxable: r2(t.taxable), itc: r2(t.cgst + t.sgst + t.igst) };
+const ITC_DEMO_JUN = {  // Demo Kirana Store, June 2026: no purchase line saved any GST
+  period_from: '2026-06-01', period_to: '2026-06-30', as_of: 'x', bill_count: 12, invoice_value: 88048,
+  recorded_bills: 0, recorded_value: 0, taxable_value: 0, cgst: 0, sgst: 0, igst: 0, input_gst: 0,
+  not_recorded_bills: 12, not_recorded_value: 88048, no_gstin_bills: 0, no_gstin_gst: 0,
+  no_bill_no_bills: 0, no_bill_no_gst: 0, not_claimable_gst: 0, returns_gst: 0, gstr3b_itc: 0,
 };
-
-const ITC_FD_NOV = {   // FUTURE DISPO, 1-10 Nov 2026: ai_gst_input
-  period_from: '2026-11-01', period_to: '2026-11-10', as_of: 'x', assumed_rate: 18, bill_count: 10,
-  invoice_value: 49500, taxable_value: 41949.15, cgst: 3775.42, sgst: 3775.42, igst: 0, input_gst: 7550.84,
-  no_gstin_bills: 10, no_gstin_gst: 7550.84, no_bill_no_bills: 10, no_bill_no_gst: 7550.84,
-  in_doubt_bills: 10, in_doubt_gst: 7550.84, gstr3b_itc: 0,
-};
-const ITC_DEMO_JUN = {  // Demo Kirana Store, June 2026
-  period_from: '2026-06-01', period_to: '2026-06-30', as_of: 'x', assumed_rate: 18, bill_count: 13,
-  invoice_value: 88048, taxable_value: 74616.95, cgst: 6715.52, sgst: 6715.52, igst: 0, input_gst: 13431.04,
-  no_gstin_bills: 0, no_gstin_gst: 0, no_bill_no_bills: 2, no_bill_no_gst: 506.14, in_doubt_bills: 2, in_doubt_gst: 506.14, gstr3b_itc: 13431.06,
+const ITC_MADE_UP = {  // made up: some bills saved GST, one from a supplier with no GSTIN, one returned
+  period_from: '2026-11-01', period_to: '2026-11-10', as_of: 'x', bill_count: 6, invoice_value: 12980,
+  recorded_bills: 4, recorded_value: 9440, taxable_value: 8000, cgst: 720, sgst: 720, igst: 0, input_gst: 1440,
+  not_recorded_bills: 2, not_recorded_value: 3540, no_gstin_bills: 1, no_gstin_gst: 360,
+  no_bill_no_bills: 1, no_bill_no_gst: 180, not_claimable_gst: 360, returns_gst: 90, gstr3b_itc: 990,
 };
 const NET_DEMO_MAY = {  // Demo, May 2026: get_pl_ranged, ai_gst_input, ai_gst_screen_check
   period_from: '2026-05-01', period_to: '2026-05-31', as_of: 'x', tax_mode: 'EXCLUSIVE',
-  output_gst: 12381.21, input_gst: 8455.28, net_estimate: 3925.93, assumed_rate: 18, purchase_bill_count: 13,
-  no_gstin_gst: 0, gstr3b_itc: 8455.28, gstr3b_gst: 12381.5, bill_rounding: 6.79, gstr3b_books_gst: 12381.21, gstr3b_bill_count: 149,
+  output_gst: 12381.21, input_gst: 0, net_estimate: 12381.21, purchase_bill_count: 13,
+  not_recorded_bills: 13, not_recorded_value: 55429, not_claimable_gst: 0, returns_gst: 0, gstr3b_itc: 0,
+  gstr3b_gst: 12381.21, gstr3b_books_gst: 12381.21, gstr3b_bill_count: 149,
 };
 const RATE_DEMO_MAY = {  // Demo, May 2026: ai_gst_by_rate
   period_from: '2026-05-01', period_to: '2026-05-31', as_of: 'x', tax_mode: 'EXCLUSIVE', bill_count: 149, line_count: 377,
@@ -917,46 +882,43 @@ const RATE_FD_MAY = {  // FUTURE DISPO, May 2026: every line saved with no rate
   rates: [{ rate: null, rate_not_set: true, lines: 206, bills: 76, taxable: 110009, gst: 0 }], output_gst: 0, returns_gst: 0,
 };
 
-describe('gst_itc_month ties to the Purchase Register', () => {
-  it('equals the register maths for the same purchases', () => {
-    const fdNov = [13800, 8280, 5550, 5700, 2820, 1000, 1710, 1710, 3480, 5450].map((t) => ({ total_amount: t }));
-    expect(registerTotals(fdNov, '32')).toEqual({ bills: 10, gross: 49500, taxable: 41949.15, itc: 7550.84 });
-    const f = ITC_FD_NOV;
-    expect([f.bill_count, f.invoice_value, f.taxable_value, f.input_gst]).toEqual([10, 49500, 41949.15, 7550.84]);
-    // Another state's GSTIN goes to IGST, as on the screen.
-    expect(registerTotals([{ total_amount: 1180, gstin: '29ABCDE1234F1Z5' }], '32').itc).toBe(180);
+describe('gst_itc_month is GST as each purchase bill saved it', () => {
+  it('Demo June: no bill saved GST, so ₹0 and every bill counted, never 18%', () => {
+    const card = buildCard('gst_itc_month', ITC_DEMO_JUN, strings.en);
+    expect(card.hero).toMatchObject({ value: 0, kind: 'money', caption: 'GST on purchases, 1 to 30 Jun, 12 bills' });
+    expect(card.rows_after[0]).toMatchObject({ label: 'No GST saved, 12 bills', value: 88048 });
+    expect(JSON.stringify(card)).not.toMatch(/18%/);
   });
 
-  it('shows the split, the bills in doubt, and says the 18% is assumed', () => {
-    const card = buildCard('gst_itc_month', ITC_DEMO_JUN, strings.en);
-    expect(card.hero).toMatchObject({ value: 13431.04, kind: 'money', caption: 'GST on purchases, 1 to 30 Jun, 13 bills' });
-    expect(card.rows.map((r) => r.label)).toEqual(['Purchase bills, with GST', 'Before GST, at 18%', 'CGST', 'SGST', 'GST on purchases']);
+  it('shows the split, what the books cannot back, and what GSTR-3B counts', () => {
+    const card = buildCard('gst_itc_month', ITC_MADE_UP, strings.en);
+    expect(card.rows.map((r) => r.label)).toEqual(['Purchase bills, with GST', 'Before GST, on bills that saved GST', 'CGST', 'SGST', 'GST the bills saved']);
     expect(card.rows_after.map((r) => [r.label, r.value])).toEqual([
-      ['No valid supplier GSTIN, 0 bills', 0], ['No bill number, 2 bills', 506.14], ['Credit in doubt, either reason, 2 bills', 506.14]]);
-    expect(card.note).toContain('take it as 18% of each bill total');
-    expect(card.footnote).toBe('Purchase Register shows the same ₹13,431.04 as Tax (ITC candidate) for these dates. It does not mark which bills are in doubt.');
+      ['No GST saved, 2 bills', 3540], ['No valid supplier GSTIN, 1 bills', 360], ['No bill number, 1 bills', 180],
+      ['Input credit GSTR-3B counts', 990]]);
+    expect(card.note).toContain('never at a guessed rate');
+    expect(card.footnote).toBe('GSTR-3B section 4 shows ₹990.00 for these dates: it counts only bills that give credit, less purchase returns.');
   });
 
   it('an IGST row appears only when there is IGST', () => {
-    expect(buildCard('gst_itc_month', { ...ITC_DEMO_JUN, igst: 90 }, strings.en).rows.map((r) => r.label)).toContain('IGST');
+    expect(buildCard('gst_itc_month', { ...ITC_MADE_UP, igst: 90 }, strings.en).rows.map((r) => r.label)).toContain('IGST');
   });
 });
 
 describe('gst_net_month is an estimate, and says why GSTR-3B can differ', () => {
-  it('Demo May: the sales gap is rounding, the purchase side agrees', () => {
+  it('Demo May: no purchase GST saved, so the purchase side is ₹0 and says why', () => {
     const card = buildCard('gst_net_month', NET_DEMO_MAY, strings.en);
-    expect(card.hero).toMatchObject({ value: 3925.93, caption: 'Rough GST on sales less GST on purchases, 1 to 31 May' });
-    expect(card.rows.map((r) => r.value)).toEqual([12381.21, 8455.28, 3925.93]);
+    expect(card.hero).toMatchObject({ value: 12381.21, caption: 'Rough GST on sales less GST on purchases, 1 to 31 May' });
+    expect(card.rows.map((r) => r.value)).toEqual([12381.21, 0, 12381.21]);
     expect(card.note).toContain('not what to file or pay');
-    expect(card.footnote).toBe('GSTR-3B shows ₹0.29 more GST on sales: it rounds CGST and SGST for each tax rate on a bill; your bills round GST once per bill. '
+    expect(card.footnote).toBe('13 purchase bills (₹55,429.00) saved no GST: they count as none, here and in GSTR-3B. '
       + 'GSTR-3B also sets each tax head against its own credit and never shows one below zero.');
   });
 
-  it('names the input credit GSTR-3B counts, with its cause', () => {
-    const round = buildCard('gst_net_month', { ...NET_DEMO_MAY, input_gst: 13431.04, gstr3b_itc: 13431.06, net_estimate: -1049.83 }, strings.en);
-    expect(round.footnote).toContain('GSTR-3B counts input credit of ₹13,431.06: it rounds CGST and SGST once for the month; here each bill is rounded.');
-    const left = buildCard('gst_net_month', { ...NET_DEMO_MAY, input_gst: 7550.84, gstr3b_itc: 0, no_gstin_gst: 7550.84 }, strings.en);
-    expect(left.footnote).toContain('GSTR-3B counts input credit of ₹0.00: it leaves out bills from suppliers with no valid GSTIN (₹7,550.84 here)');
+  it('names the input credit GSTR-3B counts, with its causes', () => {
+    const f = { ...NET_DEMO_MAY, input_gst: 1440, gstr3b_itc: 990, not_claimable_gst: 360, returns_gst: 90, not_recorded_bills: 0, net_estimate: 10941.21 };
+    expect(buildCard('gst_net_month', f, strings.en).footnote)
+      .toContain('GSTR-3B counts input credit of ₹990.00: it leaves out GST that gives no credit (₹360.00 here) and takes off purchase returns (₹90.00 here).');
   });
 
   it('more GST on purchases than on sales reads as that, never as a minus', () => {
@@ -964,8 +926,8 @@ describe('gst_net_month is an estimate, and says why GSTR-3B can differ', () => 
     expect(card.hero).toMatchObject({ value: 1049.83, caption: 'GST on purchases is more than on sales by this, 1 to 31 May' });
   });
 
-  it('a sales gap bigger than rounding gets the one plain line', () => {
-    const card = buildCard('gst_net_month', { ...NET_DEMO_MAY, gstr3b_gst: 32182.83 }, strings.en);
+  it('a books figure the check cannot match gets the one plain line', () => {
+    const card = buildCard('gst_net_month', { ...NET_DEMO_MAY, gstr3b_books_gst: 32182.83 }, strings.en);
     expect(card.footnote.startsWith(strings.en.footnotes.gst_screen_unmatched)).toBe(true);
   });
 
@@ -973,8 +935,8 @@ describe('gst_net_month is an estimate, and says why GSTR-3B can differ', () => 
     const seen = [];
     const data = {
       get_pl_ranged: [{ output_gst: 12381.21, revenue_net: 1 }],
-      ai_gst_input: { input_gst: 8455.28, bill_count: 13, assumed_rate: 18, no_gstin_gst: 0, gstr3b_itc: 8455.28 },
-      ai_gst_screen_check: { screen_gst: 12381.5, bill_rounding: 6.79, books_gst: 12381.21, bill_count: 149 },
+      ai_gst_input: { input_gst: 8455.28, bill_count: 13, not_recorded_bills: 0, not_recorded_value: 0, not_claimable_gst: 0, returns_gst: 0, gstr3b_itc: 8455.28 },
+      ai_gst_screen_check: { screen_gst: 12381.5, books_gst: 12381.21, bill_count: 149 },
     };
     const db = { rpc: async (name, args) => { seen.push([name, args]); return { data: data[name], error: null }; } };
     const r = await runQuestion('gst_net_month', db, { tenantId: 'T', today: '2026-11-11', taxMode: 'EXCLUSIVE' });
@@ -1000,7 +962,7 @@ describe('gst_by_rate', () => {
     expect(card.table.rows).toEqual([['Rate not set', 206, 110009, 0]]);
     expect(card.table.tones).toEqual(['strong']);
     expect(card.hero.detail).toBe('206 lines worth ₹1,10,009.00 have no GST rate set');
-    expect(card.footnote).toContain('GSTR-3B counts a line with no rate set as 18%');
+    expect(card.footnote).toContain('GSTR-3B never guesses a rate for these lines');
   });
 
   it('returns and per-bill rounding are each shown with their size', () => {
@@ -1017,7 +979,7 @@ describe('gst_by_rate', () => {
   });
 
   it('every new card has its strings in both languages', () => {
-    for (const [id, f] of [['gst_itc_month', ITC_DEMO_JUN], ['gst_net_month', NET_DEMO_MAY], ['gst_by_rate', RATE_FD_MAY]]) {
+    for (const [id, f] of [['gst_itc_month', ITC_MADE_UP], ['gst_net_month', NET_DEMO_MAY], ['gst_by_rate', RATE_FD_MAY]]) {
       for (const lang of ['en', 'hi']) {
         const c = buildCard(id, f, strings[lang]);
         expect(c.title).toBeTruthy();
@@ -1028,9 +990,9 @@ describe('gst_by_rate', () => {
     }
   });
 
-  it('the guard allows the assumed rate and stored rates, and nothing invented', () => {
-    expect(checkReply('GST on your purchases is ₹7,550.84, taken as 18% of each bill total.', ITC_FD_NOV, {}).ok).toBe(true);
-    expect(checkReply('GST on purchases is ₹7,550.84 at 28%.', ITC_FD_NOV, {}).ok).toBe(false);
+  it('the guard allows stored figures, and no rate the figures do not give', () => {
+    expect(checkReply('GST the purchase bills saved is ₹1,440.00; 2 bills saved none.', ITC_MADE_UP, {}).ok).toBe(true);
+    expect(checkReply('GST on purchases is ₹1,440.00, taken as 18% of each bill total.', ITC_MADE_UP, {}).ok).toBe(false);
     expect(checkReply('206 lines worth ₹1,10,009 have no rate set.', RATE_FD_MAY, {}).ok).toBe(true);
     expect(checkReply('At 18% they would carry ₹19,801.62 of GST.', RATE_FD_MAY, {}).ok).toBe(false);
   });

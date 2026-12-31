@@ -22,6 +22,8 @@
  * Phase 5 removes the fallback, once the blob is no longer written.
  */
 
+import { withSaleDiscount } from './invoiceBillDiscount.js';
+
 /**
  * Map one sale_items row to the line shape the readers expect.
  *
@@ -133,18 +135,22 @@ export function hydrateInvoicesFromSales(invoices, sales) {
   if (!Array.isArray(sales) || sales.length === 0) return invoices;
 
   const linesBySaleId = new Map();
+  const saleById = new Map();
   for (const s of sales) {
-    if (s?.id && Array.isArray(s.items) && s.items.length) {
-      linesBySaleId.set(s.id, s.items);
-    }
+    if (!s?.id) continue;
+    if (Array.isArray(s.items) && s.items.length) linesBySaleId.set(s.id, s.items);
+    if ((Number(s.discount) || 0) > 0) saleById.set(s.id, s);
   }
-  if (linesBySaleId.size === 0) return invoices;
+  if (linesBySaleId.size === 0 && saleById.size === 0) return invoices;
 
   return invoices.map((inv) => {
     const saleId = inv?.sale_id;
     if (!saleId) return inv;
     const lines = linesBySaleId.get(saleId);
-    if (!lines) return inv;
-    return { ...inv, items: lines };
+    const withLines = lines ? { ...inv, items: lines } : inv;
+    // The bill's discount, which no invoice row keeps (lib/invoiceBillDiscount).
+    // In memory only, for the printed totals.
+    const sale = saleById.get(saleId);
+    return sale ? withSaleDiscount(withLines, sale) : withLines;
   });
 }

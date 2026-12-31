@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { supabase, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { todayISOInAppTZ } from '../lib/utils';
+import { withStatus } from '../lib/serverReach';
 
 export function useAppointments(tenantId) {
   const { currentUser } = useAuth();
@@ -29,7 +30,7 @@ export function useAppointments(tenantId) {
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
   const book = async (appt) => {
-    const { error } = await supabase.from('appointments').insert({
+    const { error } = withStatus(await supabase.from('appointments').insert({
       tenant_id: tenantId,
       client_id: appt.clientId || null,
       client_name: appt.clientName || null,
@@ -41,7 +42,7 @@ export function useAppointments(tenantId) {
       price: Number(appt.price) || 0,
       notes: appt.notes || null,
       status: 'BOOKED',
-    });
+    }));
     if (!error) await fetchAll();
     return { error };
   };
@@ -66,8 +67,8 @@ export function useAppointments(tenantId) {
     for (const k of allowed) if (k in patch) row[k] = patch[k];
     if (Object.keys(row).length === 0) return { error: null };
 
-    const { error } = await supabase.from('appointments')
-      .update(row).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('appointments')
+      .update(row).eq('id', id).eq('tenant_id', tenantId));
     // Refetch on success only. On failure the caller surfaces the real reason
     // and the list still shows what the database actually holds.
     if (!error) await fetchAll();
@@ -108,15 +109,15 @@ export function useAppointments(tenantId) {
     // on screen while the database still said BOOKED.
     const before = appointments;
     setAppointments(prev => prev.map(a => (a.id === id ? { ...a, status } : a)));
-    const { error } = await supabase.from('appointments')
-      .update({ status }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('appointments')
+      .update({ status }).eq('id', id).eq('tenant_id', tenantId));
     if (error) setAppointments(before);
     else await fetchAll();
     return { error };
   };
 
   const remove = async (id) => {
-    const { error } = await supabase.from('appointments').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('appointments').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchAll();
     return { error };
   };

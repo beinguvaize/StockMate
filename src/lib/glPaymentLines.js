@@ -83,3 +83,24 @@ export function clientPaymentGlEntry(cp) {
     ],
   };
 }
+
+/**
+ * Money paid back to a named client (client_refunds, 20270187
+ * gl_post_client_refund_row): Dr 1100 Accounts Receivable / Cr 1000 Cash &
+ * Bank, on COALESCE(date, created_at). A walk-in refund (no client) posts
+ * NOTHING: the walk-in return's own journal already credited Cash in full.
+ *
+ * @param rf client_refunds row: id, client_id, amount, date, created_at, deleted_at
+ */
+export function clientRefundGlEntry(rf) {
+  if (!live(rf) || !String(rf.client_id || '').trim()) return null;
+  const amount = r2(rf.amount);
+  const description = 'Refund paid to client';
+  return {
+    date: dayOf(rf.date) ?? dayOf(rf.created_at),
+    lines: [
+      { account: 'Accounts Receivable', accountCode: '1100', debit: amount, credit: 0, description },
+      { account: 'Cash & Bank', accountCode: '1000', debit: 0, credit: amount, description },
+    ],
+  };
+}

@@ -1,0 +1,72 @@
+// The printed receipt's words (src/receipt.rs lays them out). Rust reads these once at
+// start, so the slip is in the till's language; "{}" is where the data goes.
+// The English text here must match receipt::Words::english() (the self-test checks).
+
+export global RcptWords {
+    out property <string> cash-bill: @tr("Cash Bill");
+    out property <string> credit-bill: @tr("Credit Bill");
+    out property <string> return-slip: @tr("Return");
+    out property <string> bill-no: @tr("Bill #{}", "{}");
+    out property <string> return-no: @tr("Return #{}", "{}");
+    out property <string> against: @tr("Against bill #{}", "{}");
+    out property <string> cust: @tr("Cust: {}", "{}");
+    out property <string> walk-in: @tr("Walk-in");
+    out property <string> pay: @tr("Pay: {}", "{}");
+    out property <string> refund-by: @tr("Refund: {}", "{}");
+    out property <string> cashier: @tr("Cashier: {}", "{}");
+    out property <string> item: @tr("Item");
+    out property <string> qty: @tr("Qty");
+    out property <string> rate: @tr("Rate");
+    out property <string> amt: @tr("Amt");
+    out property <string> items-qty: @tr("Items / Qty");
+    out property <string> subtotal: @tr("Subtotal");
+    out property <string> discount: @tr("Discount");
+    // "{}" is the tax's name (GST, VAT)
+    out property <string> tax-added: @tr("{}", "{}");
+    out property <string> tax-incl: @tr("Incl. {}", "{}");
+    out property <string> total: @tr("TOTAL");
+    out property <string> refund-total: @tr("REFUND");
+    out property <string> paid: @tr("Paid");
+    out property <string> balance-due: @tr("Balance due");
+    out property <string> cash-received: @tr("Cash received");
+    out property <string> change-returned: @tr("Change returned");
+    out property <string> footer-cash: @tr("This is a cash bill. Not a tax invoice.");
+    out property <string> footer-credit: @tr("Not a tax invoice.");
+    out property <string> tel: @tr("Tel: {}", "{}");
+    out property <string> upi: @tr("UPI: {}", "{}");
+    out property <string> thanks: @tr("Thank you! Visit again.");
+    out property <string> voided: @tr("*** VOIDED ***");
+    out property <string> test-title: @tr("Printer test");
+    out property <string> test-paper: @tr("Paper: {} mm", "{}");
+    out property <string> test-ok: @tr("If this is clear, the printer is ready.");
+    // the shift summary slip (close shift, Ctrl P); labels as on the close shift screen
+    out property <string> shift-title: @tr("Shift summary");
+    out property <string> shift-opened: @tr("Opened: {}", "{}");
+    out property <string> shift-printed: @tr("Printed: {}", "{}");
+    out property <string> shift-still-open: @tr("Printed before the shift was closed.");
+    out property <string> paid-by: @tr("Paid by");
+    out property <string> expected: @tr("Expected");
+    out property <string> opening-cash: @tr("Opening cash");
+    out property <string> cash-sales: @tr("Cash sales");
+    out property <string> cash-refunds: @tr("Cash refunds");
+    out property <string> expected-drawer: @tr("Expected in drawer");
+    out property <string> counted: @tr("Counted");
+    out property <string> not-counted: @tr("Not typed yet");
+    out property <string> difference: @tr("Difference");
+    out property <string> cash-matches: @tr("Counted cash matches.");
+    out property <string> short-by: @tr("Short by {}", "{}");
+    out property <string> over-by: @tr("Over by {}", "{}");
+    out property <string> note: @tr("Note: {}", "{}");
+    out property <string> bills-returns: @tr("Bills / Returns");
+    out property <string> sales: @tr("Sales");
+    out property <string> returns: @tr("Returns");
+    out property <string> discounts-given: @tr("Discounts given");
+    out property <string> net: @tr("NET");
+    out property <string> waiting-send: @tr("Bills waiting to send");
+    out property <string> held-left: @tr("Held bills left");
+    // on the slip in capitals (the web prints the method upper-case)
+    out property <[string]> methods: [@tr("CASH"), @tr("UPI"), @tr("CARD"), @tr("CREDIT")];
+    out property <[string]> months: [@tr("Jan"), @tr("Feb"), @tr("Mar"), @tr("Apr"), @tr("May"), @tr("Jun"), @tr("Jul"), @tr("Aug"), @tr("Sep"), @tr("Oct"), @tr("Nov"), @tr("Dec")];
+    out property <string> am: @tr("am");
+    out property <string> pm: @tr("pm");
+}

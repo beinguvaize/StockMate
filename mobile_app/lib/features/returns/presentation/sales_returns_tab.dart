@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart'
+    show rupees, refundMethodFromWire, RefundMethodText;
+import 'package:mobile_app/features/refunds/data/refunds_api.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/widgets/motion/expand_reveal.dart';
 import 'package:mobile_app/features/returns/data/models/sales_return.dart';
@@ -144,15 +148,15 @@ class SalesReturnsTab extends ConsumerWidget {
   }
 }
 
-class SalesReturnRow extends StatefulWidget {
+class SalesReturnRow extends ConsumerStatefulWidget {
   final SalesReturn ret;
   const SalesReturnRow({super.key, required this.ret});
 
   @override
-  State<SalesReturnRow> createState() => _SalesReturnRowState();
+  ConsumerState<SalesReturnRow> createState() => _SalesReturnRowState();
 }
 
-class _SalesReturnRowState extends State<SalesReturnRow> {
+class _SalesReturnRowState extends ConsumerState<SalesReturnRow> {
   bool _open = false;
   bool _everOpen = false; // keep lines mounted so collapse can animate
 
@@ -174,6 +178,13 @@ class _SalesReturnRowState extends State<SalesReturnRow> {
         ? 'Walk-in'
         : r.clientName!;
     final n = r.items.length;
+    // Money paid back on this return (read from the server with the list;
+    // nothing shown when it could not be read or there is none).
+    final tenantId = ref.watch(tenantContextProvider).valueOrNull?.tenantId;
+    final paid = tenantId == null
+        ? null
+        : ref.watch(returnRefundsProvider(tenantId)).valueOrNull?[r.id];
+    final paidTotal = paid?.fold<double>(0, (t, f) => t + f.amount) ?? 0;
 
     return Semantics(
       button: true,
@@ -213,6 +224,17 @@ class _SalesReturnRowState extends State<SalesReturnRow> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Bl.inter(12, c: const Color(0xFF7A8088))),
+                    if (paidTotal > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                            '${rupees(paidTotal)} paid back'
+                            '${paid!.length == 1 ? ' ${refundMethodFromWire(paid.single.method).phrase}' : ''}',
+                            key: ValueKey('return-paid-back-${r.id}'),
+                            style: Bl.inter(12,
+                                w: FontWeight.w600,
+                                c: const Color(0xFF3B4552))),
+                      ),
                     if (_everOpen)
                       ExpandReveal(
                         expanded: _open,

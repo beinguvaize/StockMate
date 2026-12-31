@@ -22,6 +22,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
+import 'package:mobile_app/features/refunds/data/refunds_api.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 
 /// The synced copies a money correction can change.
@@ -59,7 +60,11 @@ void invalidateMoneyScreens(WidgetRef ref, {String? clientId}) {
   if (clientId != null) {
     ref.invalidate(clientPaymentsForClientProvider(clientId));
     ref.invalidate(saleReceiptsForClientProvider(clientId));
+    ref.invalidate(clientMoneyBackProvider(clientId));
   }
+  // Returns and refunds are read from the server, never synced: re-read.
+  final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+  if (tenantId != null) ref.invalidate(returnRefundsProvider(tenantId));
   ref.invalidate(clientPaymentsProvider);
   ref.invalidate(recentSalesProvider);
   ref.invalidate(salesHistoryProvider);

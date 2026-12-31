@@ -302,7 +302,7 @@ describe('staff: number guard', () => {
 });
 
 describe('staff: the whole flow', () => {
-  const dbFor = (modules, calls = []) => ({
+  const dbFor = (modules, calls = [], extra = {}) => ({
     auth: { getUser: async () => ({ data: { user: { id: 'USER' } } }) },
     from: (table) => {
       const rows = { tenants: { status: 'ACTIVE', settings: { ai_enabled: true, ai_chat_available: true } },
@@ -317,6 +317,7 @@ describe('staff: the whole flow', () => {
       const h = {
         current_tenant_id: () => 'T1', is_tenant_admin: () => true, get_my_effective_plan: () => 'GROWTH',
         plan_modules: () => modules, ai_staff_pay: () => PAY, ai_usage_claim: () => ({ ok: true, id: 'U1' }), ai_usage_status: () => null,
+        ...extra,
       };
       return { data: h[name]?.(args) ?? null, error: null };
     },
@@ -344,5 +345,14 @@ describe('staff: the whole flow', () => {
     const res = await post({ action: 'ask', question_id: 'payroll_month', lang: 'en' }, dbFor(['sales']));
     expect(res.status).toBe(403);
     expect((await res.json()).reason).toBe('module_locked');
+  });
+
+  it('a Growth shop the server grandfathers on payroll still gets the staff questions', async () => {
+    // Payroll moved to Pro; payroll_grandfathered() keeps it for a Growth shop
+    // that used it before the cut-over, until its paid period ends.
+    const kept = await (await post({ action: 'list', lang: 'en' }, dbFor(['sales'], [], { payroll_grandfathered: () => true }))).json();
+    expect(kept.questions.filter((q) => q.category === 'staff').map((q) => q.id)).toEqual(IDS);
+    const notKept = await (await post({ action: 'list', lang: 'en' }, dbFor(['sales'], [], { payroll_grandfathered: () => false }))).json();
+    expect(notKept.questions.filter((q) => q.category === 'staff')).toEqual([]);
   });
 });

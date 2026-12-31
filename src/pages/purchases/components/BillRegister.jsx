@@ -6,11 +6,13 @@ import {
   Banknote, FileText, LineChart, Copy, RotateCcw, Pencil, Trash2, Check, Receipt,
 } from 'lucide-react';
 import {
-  TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, STATE_LABEL,
+  TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, stateText,
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
-  MARKABLE_STATUSES,
+  MARKABLE_STATUSES, NOT_SENT, billNumbers, canBePaid,
 } from '../lib/register';
+import { billNoAll, billNoShort } from '../../../lib/billNumbers';
 import { Figure } from '../../../components/ui/FigureStrip';
+import { dialogOpen, pageCovered } from '../../../hooks/useCoversPage';
 import './BillRegister.css';
 
 const nf = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -82,13 +84,14 @@ const MenuItem = ({ icon: Icon, children, hint, onSelect, danger, disabled, role
 function rowActions(b, h) {
   const one = b.lines.length === 1 ? b.lines[0] : null;
   return [
-    b.due >= 0.5 && b.state !== 'cancelled' && { key: 'p', label: 'Record payment', icon: Banknote, run: () => h.onPay?.(b) },
+    canBePaid(b) && { key: 'p', label: 'Record payment', icon: Banknote, run: () => h.onPay?.(b) },
     { key: 'v', label: 'Open bill', icon: FileText, run: () => h.onOpenBill?.(b) },
     b.paid > 0.005 && { key: null, label: 'Payments', icon: Receipt, run: () => h.onPayments?.(b) },
     one && { key: 'h', label: 'Price history', icon: LineChart, run: () => h.onHistory?.(one) },
     one && { key: 'd', label: 'Duplicate', icon: Copy, run: () => h.onDuplicate?.(one) },
     one && { key: 'r', label: 'Return', icon: RotateCcw, run: () => h.onReturn?.(one) },
-    { key: 'e', label: 'Edit bill', icon: Pencil, run: () => h.onEdit?.(b) },
+    // Edit bill can take a payment too.
+    !b.notSent && { key: 'e', label: 'Edit bill', icon: Pencil, run: () => h.onEdit?.(b) },
     // The whole bill, on the server (delete_purchase); a page without the
     // bill-level handler keeps the old one-line delete.
     h.onDeleteBill
@@ -106,7 +109,8 @@ function rowActions(b, h) {
  */
 export default function BillRegister({
   bills, today, productById = {}, voucherNoOf = () => '', suppliers = [], month = null,
-  onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
+  onNew, onPay, onBulkPay, paying = false, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
+  onNoGst = null,
 }) {
   const presets = useMemo(() => datePresets(today), [today]);
   const nameOf = useCallback((id) => productById[id]?.name || '', [productById]);
@@ -180,7 +184,7 @@ export default function BillRegister({
 
   // Selection only ever holds rows on screen.
   const shownIds = useMemo(() => new Set(shown.map((b) => b.id)), [shown]);
-  const selected = useMemo(() => shown.filter((b) => sel.has(b.id)), [shown, sel]);
+  const selected = useMemo(() => shown.filter((b) => sel.has(b.id) && !b.notSent), [shown, sel]);
 
   /**
    * Change what is shown. If that hides any selected bill, the selection is
@@ -205,7 +209,7 @@ export default function BillRegister({
     if (!toast?.run) return undefined;
     const k = (e) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z' || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (dialogOpen()) return;
       e.preventDefault(); toast.run();
     };
     document.addEventListener('keydown', k);
@@ -217,11 +221,14 @@ export default function BillRegister({
   const closeMenu = useCallback((refocus) => {
     setMenu((m) => { if (refocus && m?.anchor) setTimeout(() => m.anchor.focus?.({ preventScroll: true }), 0); return null; });
   }, []);
+  // Chosen: the focus goes to the menu's button first, so a dialog the choice opens gives it back there.
+  const chosen = () => { menu?.anchor?.focus?.({ preventScroll: true }); closeMenu(); };
   const openMenu = (kind, e, extra = {}) => {
     const anchor = e.currentTarget;
     setMenu((m) => (m?.kind === kind && m.anchor === anchor ? null : { kind, anchor, ...extra }));
   };
-  const handlers = { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill };
+  // The rows and their buttons stay within reach of Tab behind an open pay dialog: none of them acts then.
+  const handlers = paying ? {} : { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus };
 
   // ── export ───────────────────────────────────────────────────────────────
   const exportCsv = (list) => {
@@ -238,11 +245,11 @@ export default function BillRegister({
     if (!w) { setToast({ text: 'Allow pop-ups to save the PDF' }); return; }
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const t = totals(list);
-    const rows = list.map((b) => `<tr><td>${esc(b.bill_no || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(STATE_LABEL[b.state])}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
+    const rows = list.map((b) => `<tr><td>${esc(billNoAll(b) || voucherNoOf(b))}</td><td>${esc(fmtDate(b.date))}</td><td>${esc(b.supplier_name)}</td><td>${esc(stateText(b))}</td><td class=r>${money(b.total)}</td><td class=r>${money(b.paid)}</td><td class=r>${money(b.due)}</td></tr>`).join('');
     w.document.write(`<!doctype html><title>Purchase bills</title><style>body{font:12px/1.4 Manrope,Arial,sans-serif;margin:24px;color:#111}h1{font-size:16px;margin:0 0 4px}p{color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid #ddd;text-align:left}th{background:#f6f5f3}.r{text-align:right;font-variant-numeric:tabular-nums}tfoot td{font-weight:700}</style>
       <h1>Purchase bills · ${esc(tabDef.label)}</h1><p>${isOpenTab ? 'Every open bill, any date' : `${esc(range.label)} · ${esc(fmtDate(range.from))} – ${esc(fmtDate(range.to))}`} · ${billsWord(list.length)}</p>
       <table><thead><tr><th>Bill no.</th><th>Date</th><th>Supplier</th><th>Status</th><th class=r>Amount</th><th class=r>Paid</th><th class=r>Due</th></tr></thead><tbody>${rows}</tbody>
-      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()</' + 'script>`);
+      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()<\/script>`);
     w.document.close();
   };
 
@@ -252,24 +259,25 @@ export default function BillRegister({
     const row = e.target.closest?.('.row');
     // Keys belong to the row itself. On its own buttons and checkbox, Enter
     // and Space must do what those controls do.
-    if (!row || e.target !== row || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (pageCovered() || !row || e.target !== row || e.metaKey || e.ctrlKey || e.altKey) return;
     const b = shown.find((x) => x.id === row.dataset.id);
     if (!b) return;
     const k = e.key;
     const move = (d) => { const rs = rowsOnScreen(); const i = rs.indexOf(row); rs[Math.max(0, Math.min(rs.length - 1, i + d))]?.focus(); };
     if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); return; }
     if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); return; }
-    if (k === 'x' || k === ' ') { e.preventDefault(); toggle(setSel, b.id); return; }
+    if (k === 'x' || k === ' ') { e.preventDefault(); if (b.notSent) setToast({ text: NOT_SENT }); else toggle(setSel, b.id); return; }
     if (k === 'Enter' || k === 'ArrowRight') { e.preventDefault(); setOpen((s) => new Set(s).add(b.id)); return; }
     if (k === 'ArrowLeft') { e.preventDefault(); setOpen((s) => { const n = new Set(s); n.delete(b.id); return n; }); return; }
     if (k === '.') { e.preventDefault(); const btn = row.querySelector('.morebtn'); setMenu({ kind: 'row', anchor: btn, bill: b }); return; }
     const act = rowActions(b, handlers).find((a) => a.key && (a.key === k || a.key === k.toLowerCase() || (a.key === 'Delete' && k === 'Backspace')));
     if (act) { e.preventDefault(); act.run(); }
+    else if (b.notSent && /^[pe]$/i.test(k)) setToast({ text: NOT_SENT });
   };
   useEffect(() => {
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"], .breg-pop')) return;
+      if (dialogOpen() || document.querySelector('.breg-pop')) return;
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); onNew?.(); }
     };
@@ -316,8 +324,9 @@ export default function BillRegister({
             sub={`${fmtDate(month.monthStart, { year: false })} to ${fmtDate(today, { year: false })}, every bill`} />
         )}
         {month && (
-          <Figure label="ITC this month" value={<span className="text-good-text">{wholeRupee(month.itc)}</span>}
-            sub={month.itcUnverified > 0
+          <Figure label="ITC this month" value={month.itc === null ? <span className="text-mute">—</span> : <span className="text-good-text">{wholeRupee(month.itc)}</span>}
+            sub={month.itc === null ? 'from the GSTR-3B figures'
+              : month.itcUnverified > 0
               ? <span title={`${month.missingGstinSuppliers} supplier${month.missingGstinSuppliers === 1 ? '' : 's'} have no GSTIN on file`}>
                   + <b className="font-tight font-semibold text-ink-2">{wholeRupee(month.itcUnverified)}</b> pending · {month.missingGstinSuppliers} without GSTIN
                 </span>
@@ -354,6 +363,12 @@ export default function BillRegister({
         <button type="button" className="fbtn sm-only" aria-haspopup="menu" onClick={(e) => openMenu('view', e)}>
           <ArrowUpDown size={14} />View<ChevronDown size={14} className="chev" />
         </button>
+        {/* The bills GSTR-3B counts as "no GST recorded" (board wpgst-06). */}
+        {onNoGst && (
+          <button type="button" className="fbtn dflt" data-testid="no-gst-filter" onClick={onNoGst}>
+            <span className="v">No GST recorded</span>
+          </button>
+        )}
         <div className="tb-right">
           <button type="button" className="fbtn" aria-haspopup="menu" aria-expanded={menu?.kind === 'sort'} onClick={(e) => openMenu('sort', e)}>
             <span className="lbl">Sort</span><span>{SORTS[view.sort]?.label}</span><ChevronDown size={14} className="chev" />
@@ -421,11 +436,11 @@ export default function BillRegister({
         selected={selected} handlers={handlers} productById={productById} voucherNoOf={voucherNoOf}
         menu={menu} setMenu={setMenu} bodyRef={bodyRef} onKeyDown={onRegisterKey}
         sortOn={sortOn} ariaSort={ariaSort} headSort={headSort} paged={paged}
-        onMore={() => setLimit((l) => l + PAGE)} onBulkPay={onBulkPay} onBulkExport={() => exportCsv(selected)}
+        onMore={() => setLimit((l) => l + PAGE)} onBulkPay={paying ? undefined : onBulkPay} onBulkExport={() => exportCsv(selected)}
         range={range} q={q} hasFilters={q || sups.length || terms.length}
         onClear={() => changeView(() => { setQ(''); setSups([]); setTerms([]); })}
         filteredDue={stats.due.due}
-        drawnIds={drawn.map((b) => b.id)}
+        drawnIds={drawn.filter((b) => !b.notSent).map((b) => b.id)}
       />
 
       <div className="foot-note">
@@ -501,21 +516,22 @@ export default function BillRegister({
         </Pop>
       )}
       {menu?.kind === 'row' && menu.bill && (
-        <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${menu.bill.bill_no || voucherNoOf(menu.bill)}`}>
+        <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${billNoShort(menu.bill) || voucherNoOf(menu.bill)}`}>
           {rowActions(menu.bill, handlers).map((a, i, all) => (
             <React.Fragment key={a.label}>
               {a.danger && i > 0 && !all[i - 1].danger && <div className="sep" />}
               <MenuItem icon={a.icon} danger={a.danger} hint={a.key ? <kbd>{a.key === 'Delete' ? '⌫' : a.key.toUpperCase()}</kbd> : undefined}
-                onSelect={() => { closeMenu(); a.run(); }}>{a.label}</MenuItem>
+                onSelect={() => { chosen(); a.run(); }}>{a.label}</MenuItem>
             </React.Fragment>
           ))}
-          {onSetStatus && (
+          {menu.bill.notSent && <div className="ft">{NOT_SENT}</div>}
+          {handlers.onSetStatus && (
             <>
               <div className="sep" />
               <div className="hd">Mark as</div>
               {MARKABLE_STATUSES.map((st) => (
                 <MenuItem key={st} role="menuitemradio" checked={String(menu.bill.status || 'RECEIVED').toUpperCase() === st}
-                  onSelect={() => { closeMenu(); onSetStatus(menu.bill, st); }}>{st.charAt(0) + st.slice(1).toLowerCase()}</MenuItem>
+                  onSelect={() => { chosen(); handlers.onSetStatus?.(menu.bill, st); }}>{st.charAt(0) + st.slice(1).toLowerCase()}</MenuItem>
               ))}
             </>
           )}
@@ -525,11 +541,11 @@ export default function BillRegister({
       {menu?.kind === 'line' && menu.line && (
         <Pop anchor={menu.anchor} onClose={closeMenu} label={`Actions for ${nameOf(menu.line.linked_product_id) || 'line'}`}>
           <div className="hd">{nameOf(menu.line.linked_product_id) || 'This line'}</div>
-          <MenuItem icon={LineChart} onSelect={() => { closeMenu(); onHistory?.(menu.line); }}>Price history</MenuItem>
-          <MenuItem icon={Copy} onSelect={() => { closeMenu(); onDuplicate?.(menu.line); }}>Duplicate as a new purchase</MenuItem>
-          <MenuItem icon={RotateCcw} onSelect={() => { closeMenu(); onReturn?.(menu.line); }}>Return to supplier</MenuItem>
+          <MenuItem icon={LineChart} onSelect={() => { chosen(); handlers.onHistory?.(menu.line); }}>Price history</MenuItem>
+          <MenuItem icon={Copy} onSelect={() => { chosen(); handlers.onDuplicate?.(menu.line); }}>Duplicate as a new purchase</MenuItem>
+          <MenuItem icon={RotateCcw} onSelect={() => { chosen(); handlers.onReturn?.(menu.line); }}>Return to supplier</MenuItem>
           <div className="sep" />
-          <MenuItem icon={Trash2} danger onSelect={() => { closeMenu(); onDelete?.(menu.line); }}>Delete this line</MenuItem>
+          <MenuItem icon={Trash2} danger onSelect={() => { chosen(); handlers.onDelete?.(menu.line); }}>Delete this line</MenuItem>
         </Pop>
       )}
 
@@ -574,6 +590,8 @@ function StatusCell({ b }) {
   } else if (b.state === 'paid') {
     cls = 'paid'; t = 'Paid';
     m = `${term === 'CREDIT' ? 'Credit · settled' : mode}${b.paidOn ? ` ${fmtDate(b.paidOn, { year: false })}` : ''}`;
+  } else if (b.state === 'waiting') {
+    cls = 'part'; t = 'Waiting to send'; m = 'Payment not on the server yet';
   } else if (b.state === 'over') {
     cls = 'over'; t = `Overdue ${-b.dleft}d`;
     m = part ? <>Part paid · {left}</> : `Was due ${fmtDate(b.dueOn, { year: false })}`;
@@ -587,7 +605,7 @@ function StatusCell({ b }) {
   const tip = term === 'CREDIT' ? `${b.credit} days credit · due ${fmtDate(b.dueOn)}` : `${mode} purchase`;
   return (
     <div className={`st ${cls}`} title={tip} data-state={b.state}>
-      <span className="t"><span className="pill">{t}</span>{part && <span className="dueamt">{money(b.due)} left</span>}</span>
+      <span className="t"><span className="pill">{t}</span>{b.notSent && <span className="pill unsent" title={NOT_SENT}>Not sent yet</span>}{b.waitingPay > 0 && b.state !== 'waiting' && <span className="pill unsent" title="Covered by a payment that waits to be sent from this computer. It is taken off what is due.">{money(b.waitingPay)} waiting</span>}{b.refusedPay?.length > 0 && <span className="pill unsent" title={b.refusedPay.map((w) => w.reason).join(' ')}>Payment refused</span>}{part && <span className="dueamt">{money(b.due)} left</span>}</span>
       <span className="m">{m}</span>
     </div>
   );
@@ -613,7 +631,9 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
   const first = b.lines[0];
   const more = b.lines.length - 1;
   const pv = voucherNoOf(b);
-  const ref = b.bill_no || pv;
+  const nos = billNumbers(b);
+  const no = b.bill_no || nos[0];
+  const ref = no || pv;
   const sup = b.supplier || {};
   const unit = productById[first?.linked_product_id]?.unit || '';
   const creep = b.dearer
@@ -629,7 +649,7 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
         // hidden and this is the only way to reach a bill's lines.
         onClick={(e) => { if (!e.target.closest('button, input, a, label')) onToggleOpen(); }}
         aria-label={`${ref}, ${b.supplier_name || ''}, ${money(b.total)}`}>
-        <div className="cb" role="cell"><input type="checkbox" checked={isSel} onChange={onToggleSel} aria-label={`Select bill ${ref}`} /></div>
+        <div className="cb" role="cell"><input type="checkbox" checked={isSel} onChange={onToggleSel} disabled={b.notSent} title={b.notSent ? NOT_SENT : undefined} aria-label={`Select bill ${ref}`} /></div>
         <div className="chev" role="cell">
           <button className="chevbtn" type="button" onClick={onToggleOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${b.lines.length} line${b.lines.length > 1 ? 's' : ''} of ${ref}`}>
             <ChevronRight size={14} />
@@ -637,9 +657,9 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
         </div>
         <div className="c-bill" role="cell">
           <div className="two">
-            {b.bill_no ? <span className="t billno">{b.bill_no}</span> : <span className="t billno pv">{pv}</span>}
+            {no ? <span className="t billno" title={nos.length > 1 ? `Bill numbers: ${nos.join(', ')}` : undefined}>{no}{nos.length > 1 && <span className="more"> +{nos.length - 1} more</span>}</span> : <span className="t billno pv">{pv}</span>}
             <span className="m">
-              {!b.bill_no ? <span title="No supplier bill number recorded">{group !== 'day' && <>{fmtDate(b.date, { year: false })} · </>}no bill no.</span>
+              {!no ? <span title="No supplier bill number recorded">{group !== 'day' && <>{fmtDate(b.date, { year: false })} · </>}no bill no.</span>
                 : group === 'day' ? pv
                   : <><span className="dl">{fmtDate(b.date, { year: yearInDate })}</span><span className="ds">{fmtDate(b.date, { year: false })}</span><span className="pvs"> · {pv}</span></>}
             </span>
@@ -684,6 +704,7 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
                 <div className="cb" /><div className="rail" />
                 <div className="nm" role="cell">
                   <span className="t">{name(l)}</span>
+                  {nos.length > 1 && <span className="h bno">{l.bill_no ? `Bill no. ${l.bill_no}` : 'No bill no.'}</span>}
                   {(p.hsn_code || p.taxRate) && <span className="h">{p.hsn_code ? `HSN ${p.hsn_code}` : ''}{p.hsn_code && p.taxRate ? ' · ' : ''}{p.taxRate ? `${p.taxRate}%` : ''}</span>}
                 </div>
                 <div className="qty" role="cell">{qty.toLocaleString('en-IN')} {p.unit || ''} <u>×</u> {money(rate)}</div>
@@ -706,11 +727,14 @@ function BillRow({ b, group, isOpen, isSel, onToggleOpen, onToggleSel, productBy
               <span>Taxable <b>{money(b.total - b.tax)}</b></span>
               <span>{b.tax > 0.005 ? <>{b.interstate ? 'IGST' : 'CGST + SGST'} <b>{money(b.tax)}</b></> : sup.gstin ? 'No GST on these items' : 'No GST claimed · supplier has no GSTIN'}</span>
               <span>{b.paid > 0.005 ? <>Paid <b>{money(b.paid)}</b>{b.paidVia ? ` by ${b.paidVia}` : ''}{b.paidOn ? ` on ${fmtDate(b.paidOn, { year: false })}` : ''}</> : 'Nothing paid yet'}</span>
+              {b.waitingPay > 0 && <span><b>{money(b.waitingPay)}</b> covered by a waiting payment</span>}
+              {b.refusedPay?.map((w) => <span key={w.id}>Payment of <b>{money(w.amount)}</b> not recorded: {w.reason}</span>)}
               {b.due >= 0.5 && <span>Balance <b>{money(b.due)}</b> due {fmtDate(b.dueOn, { year: false })}</span>}
               <span>{pv}<CopyButton value={ref} label={`Copy ${ref}`} size={12} className="ml-1 align-middle" /></span>
             </div>
             <div className="go">
-              {b.due >= 0.5 && b.state !== 'cancelled' && <button className="linkbtn" type="button" onClick={() => handlers.onPay?.(b)}>Record payment</button>}
+              {b.notSent && <span className="muted">{NOT_SENT}</span>}
+              {canBePaid(b) && <button className="linkbtn" type="button" onClick={() => handlers.onPay?.(b)}>Record payment</button>}
               <button className="linkbtn" type="button" onClick={() => handlers.onOpenBill?.(b)}>Open bill</button>
             </div>
           </div>
@@ -809,7 +833,7 @@ function Register({
           <section key={band.key} role="rowgroup">
             {view.group !== 'none' && <Band band={band} group={view.group} isOpenTab={isOpenTab} />}
             {band.bills.map((b) => (
-              <BillRow key={b.id} b={b} group={view.group} isOpen={open.has(b.id)} isSel={sel.has(b.id) && shownIds.has(b.id)}
+              <BillRow key={b.id} b={b} group={view.group} isOpen={open.has(b.id)} isSel={sel.has(b.id) && shownIds.has(b.id) && !b.notSent}
                 onToggleOpen={() => toggle(setOpen, b.id)} onToggleSel={() => toggle(setSel, b.id)}
                 productById={productById} voucherNoOf={voucherNoOf} handlers={handlers} menu={menu} setMenu={setMenu} />
             ))}
@@ -835,7 +859,7 @@ function Register({
             {/* On a phone the bar shows what Record payment would pay. */}
             <span className="mob tot">{selSum.due >= 0.5 ? `${rupee(selSum.due)} due` : rupee(selSum.total)}</span>
             <span className="div" /><span className="note">{why}</span><span className="sp" />
-            <button type="button" className="primary" disabled={!onePay} title={why} onClick={() => onBulkPay?.(selected.filter((b) => b.due >= 0.5 && b.state !== 'cancelled'))}>
+            <button type="button" className="primary" disabled={!onePay} title={why} onClick={() => onBulkPay?.(selected.filter(canBePaid))}>
               <Banknote size={15} /><span className="pay-long">Record payment</span><span className="pay-short">Pay</span>
             </button>
             <button type="button" onClick={onBulkExport} aria-label="Export selected"><Download size={15} /><span className="hide-sm">Export</span></button>

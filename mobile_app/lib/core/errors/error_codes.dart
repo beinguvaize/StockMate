@@ -21,6 +21,7 @@ import 'dart:async' show TimeoutException;
 import 'dart:io' show SocketException, HandshakeException, TlsException;
 
 import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/update/distribution.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
     show
         PostgrestException,
@@ -97,6 +98,10 @@ const List<ErrorCodeInfo> kErrorCatalogue = [
       'It was deleted on another device. Go back and refresh.'),
   ErrorCodeInfo('DB-06', 'Shop rule stopped it', _no,
       'Read the reason shown. Fix it and try again.'),
+  ErrorCodeInfo('PLAN-01', 'Monthly bill limit reached', _no,
+      'Upgrade the plan to keep billing this month. Bills already made are kept.'),
+  ErrorCodeInfo('PLAN-02', 'Login limit reached', _no,
+      'Upgrade the plan, or switch off a login first.'),
   ErrorCodeInfo('VAL-01', 'Check what you typed', _sent,
       'Fix the highlighted field.'),
   ErrorCodeInfo('VAL-02', 'Server could not read a value', _no,
@@ -117,8 +122,19 @@ const List<ErrorCodeInfo> kErrorCatalogue = [
       'Check the printer or the app you shared to, then try again.'),
 ];
 
+/// The catalogue as one build words it. A Play build has no Update screen:
+/// Google Play delivers its updates (core/update/distribution.dart).
+List<ErrorCodeInfo> errorCatalogueFor(Distribution d) => [
+      for (final c in kErrorCatalogue)
+        if (d == Distribution.play && c.code == 'SRV-03')
+          ErrorCodeInfo(c.code, c.title, c.outcome,
+              'Update the app from the Play Store, then try again.')
+        else
+          c,
+    ];
+
 final Map<String, ErrorCodeInfo> _byCode = {
-  for (final c in kErrorCatalogue) c.code: c,
+  for (final c in errorCatalogueFor(kDistribution)) c.code: c,
 };
 
 ErrorCodeInfo errorCodeInfo(String code) =>
@@ -305,6 +321,9 @@ const _badValue = {'22P02', '22003', '22007', '22008', '22001'};
   if (code.startsWith('08')) return ('SRV-01', null);
   if (_busy.contains(code)) return ('SRV-02', null);
   if (_outOfStep.contains(code)) return ('SRV-03', null);
+  // Plan limits (20270207): before the stock rule, which also keys on 23514.
+  if (raw.contains('PLAN_BILL_LIMIT')) return ('PLAN-01', reason());
+  if (raw.contains('PLAN_USER_LIMIT')) return ('PLAN-02', reason());
   if (raw.contains('NEGATIVE_STOCK_BLOCKED') ||
       (code == '23514' && lower.contains('stock'))) {
     return ('DB-03', reason());

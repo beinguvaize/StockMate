@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -28,6 +29,27 @@ class _HRScreenState extends ConsumerState<HRScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Payroll is a Pro module (tenancy.js PLANS); a Growth shop keeps it only
+    // under the grandfather rule. Checked here too, not only on the menu
+    // tile, so no other way in opens it.
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
+    if (ctx != null && !planMeetsRequirement('payroll', ctx.plan, payrollKept: kept)) {
+      // Payroll left the plan (Director, 17 Dec): past pay stays readable.
+      // History only: no Employees or Attendance tab, no runs, no edits.
+      return Scaffold(
+        key: const Key('payroll-plan-locked'),
+        backgroundColor: Bl.white,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const BlBackHeader(title: 'Payroll'),
+              Expanded(child: _HistoryTab(tabs: PayrollPlanNote(plan: requiredPlanFor('payroll')))),
+            ],
+          ),
+        ),
+      );
+    }
     final tabs = Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: BlSegmented(
@@ -51,6 +73,44 @@ class _HRScreenState extends ConsumerState<HRScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The line over a read-only pay history when Payroll is not on the plan.
+class PayrollPlanNote extends StatelessWidget {
+  const PayrollPlanNote({super.key, required this.plan});
+  final String plan;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = plan.isEmpty ? plan : '${plan[0]}${plan.substring(1).toLowerCase()}';
+    return Container(
+      key: const Key('payroll-history-only'),
+      margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Bl.sep),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const BlIcon(BlIcons.lock, size: 18, color: _grey),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Payroll is on the $name plan', style: Bl.tight(14, w: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text('Past pay stays here to read. New pay runs and changes need $name.',
+                    style: Bl.inter(12, c: _grey)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -110,7 +170,7 @@ class _EmployeesTab extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
               child: Text(
-                  'Pay figures need a connection. (${payrollError(month.error!)})',
+                  payrollProblem(month.error!, 'Pay figures could not be loaded.'),
                   style: Bl.inter(12, c: Bl.amberDeep)),
             ),
           tabs,
@@ -178,7 +238,7 @@ class _EmployeesTab extends ConsumerWidget {
           else if (employees.hasError && list.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: PayError('Could not load employees. (${employees.error})'),
+              child: PayError(payrollProblem(employees.error!, 'Could not load employees.')),
             )
           else if (list.isEmpty)
             const BlEmpty(
@@ -275,6 +335,8 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
   /// Kept for the life of the sheet, so a second slide after a lost reply
   /// returns the payment already saved instead of making another.
   final String _runId = const Uuid().v4();
+  // The last slide of THIS run id may have saved (its reply was lost).
+  bool _maySavedBefore = false;
 
   Employee get emp => widget.employee;
 
@@ -293,12 +355,25 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       final now = DateTime.now();
       // Costed again at the moment of paying, with this person switched in
       // even when on leave: sliding here is the decision to pay them.
-      final run = await fetchPayRun(
-        tenantId: ctx.tenantId,
-        from: isoDay(DateTime(now.year, now.month, 1)),
-        to: isoDay(DateTime(now.year, now.month + 1, 0)),
-        includeOnLeave: [emp.id],
-      );
+      final PayRun run;
+      try {
+        run = await fetchPayRun(
+          tenantId: ctx.tenantId,
+          from: isoDay(DateTime(now.year, now.month, 1)),
+          to: isoDay(DateTime(now.year, now.month + 1, 0)),
+          includeOnLeave: [emp.id],
+        );
+      } catch (e) {
+        // Nothing was sent to be saved: never "may not have saved".
+        debugPrint('[payroll] costing a single payment failed: $e');
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          // Keep "may already be saved" from the slide before: this one sent nothing.
+          _error = payCostFailureText(e, maySavedBefore: _maySavedBefore);
+        });
+        return;
+      }
       PayLine? line;
       for (final l in run.items) {
         if (l.employeeId == emp.id) line = l;
@@ -334,6 +409,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _maySavedBefore = true;
         _error = 'May not have saved. Slide again: if it did go through, '
             'they are not paid twice. (${payrollError(e)})';
       });
@@ -480,7 +556,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
             strong: true, last: true),
         if (month.hasError && !month.isLoading) ...[
           const SizedBox(height: 4),
-          Text('Pay figures need a connection.',
+          Text(payrollProblem(month.error!, 'Pay figures could not be loaded.'),
               style: Bl.inter(12, c: Bl.amberDeep)),
         ],
         if (_error != null) ...[
@@ -960,7 +1036,7 @@ class _HistoryTab extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
               child: PayError(
-                  'Could not load pay history. (${payrollError(async.error!)})'),
+                  payrollProblem(async.error!, 'Could not load pay history.')),
             )
           else if (!async.isLoading && rows.isEmpty)
             const BlEmpty(

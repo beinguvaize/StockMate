@@ -1,0 +1,511 @@
+{
+ "_about": "The GST split of one purchase line. src/lib/purchaseLineTax.js (web) and mobile_app/lib/features/purchases/data/purchase_gst.dart (phone) must both pass every case. Add a case here, not in either test file. input.inclusive is the bill's \"Prices on the bill are With GST\"; the web reads it from tax_mode. expect.stockAmount is what the server costs the line on when it is saved with \"Prices on the bill are\" and no round-off (purchase_line_stock_amount, 20270163): before GST exactly when the GST is claimed (itcEligible), else what is paid.",
+ "cases": [
+  {
+   "why": "before GST, same state, 5%",
+   "input": {
+    "amount": 9000,
+    "rate": 5,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 5,
+    "taxable": 9000,
+    "cgst": 225,
+    "sgst": 225,
+    "igst": 0,
+    "tax": 450,
+    "billTotal": 9450,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 9000.0
+   }
+  },
+  {
+   "why": "before GST, same state, 18%",
+   "input": {
+    "amount": 3060,
+    "rate": 18,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 3060,
+    "cgst": 275.4,
+    "sgst": 275.4,
+    "igst": 0,
+    "tax": 550.8,
+    "billTotal": 3610.8,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 3060.0
+   }
+  },
+  {
+   "why": "before GST, odd paisa goes to SGST",
+   "input": {
+    "amount": 100.05,
+    "rate": 5,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 5,
+    "taxable": 100.05,
+    "cgst": 2.5,
+    "sgst": 2.5,
+    "igst": 0,
+    "tax": 5,
+    "billTotal": 105.05,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 100.05
+   }
+  },
+  {
+   "why": "with GST, same state, 5%",
+   "input": {
+    "amount": 9450,
+    "rate": 5,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 5,
+    "taxable": 9000,
+    "cgst": 225,
+    "sgst": 225,
+    "igst": 0,
+    "tax": 450,
+    "billTotal": 9450,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 9000.0
+   }
+  },
+  {
+   "why": "with GST, same state, 18%: taxable absorbs rounding",
+   "input": {
+    "amount": 1708,
+    "rate": 18,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 1447.46,
+    "cgst": 130.27,
+    "sgst": 130.27,
+    "igst": 0,
+    "tax": 260.54,
+    "billTotal": 1708,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 1447.46
+   }
+  },
+  {
+   "why": "with GST, 12%",
+   "input": {
+    "amount": 1000,
+    "rate": 12,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 12,
+    "taxable": 892.86,
+    "cgst": 53.57,
+    "sgst": 53.57,
+    "igst": 0,
+    "tax": 107.14,
+    "billTotal": 1000,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 892.86
+   }
+  },
+  {
+   "why": "other state: IGST",
+   "input": {
+    "amount": 5000,
+    "rate": 18,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "33AABCT1332L1ZZ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": true,
+    "taxRate": 18,
+    "taxable": 5000,
+    "cgst": 0,
+    "sgst": 0,
+    "igst": 900,
+    "tax": 900,
+    "billTotal": 5900,
+    "itcEligible": true,
+    "supplierGstin": "33AABCT1332L1ZZ",
+    "placeOfSupply": "32",
+    "stockAmount": 5000.0
+   }
+  },
+  {
+   "why": "other state, with GST: IGST",
+   "input": {
+    "amount": 5900,
+    "rate": 18,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "33AABCT1332L1ZZ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": true,
+    "taxRate": 18,
+    "taxable": 5000,
+    "cgst": 0,
+    "sgst": 0,
+    "igst": 900,
+    "tax": 900,
+    "billTotal": 5900,
+    "itcEligible": true,
+    "supplierGstin": "33AABCT1332L1ZZ",
+    "placeOfSupply": "32",
+    "stockAmount": 5000.0
+   }
+  },
+  {
+   "why": "0% is a real rate",
+   "input": {
+    "amount": 750,
+    "rate": 0,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 0,
+    "taxable": 750,
+    "cgst": 0,
+    "sgst": 0,
+    "igst": 0,
+    "tax": 0,
+    "billTotal": 750,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 750.0
+   }
+  },
+  {
+   "why": "no rate: nothing recorded",
+   "input": {
+    "amount": 1200,
+    "rate": null,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": false,
+    "interstate": false,
+    "taxRate": null,
+    "taxable": 1200,
+    "cgst": 0,
+    "sgst": 0,
+    "igst": 0,
+    "tax": 0,
+    "billTotal": 1200,
+    "itcEligible": false,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 1200
+   }
+  },
+  {
+   "why": "supplier with no GSTIN: tax recorded, no credit",
+   "input": {
+    "amount": 1000,
+    "rate": 18,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": ""
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 1000,
+    "cgst": 90,
+    "sgst": 90,
+    "igst": 0,
+    "tax": 180,
+    "billTotal": 1180,
+    "itcEligible": false,
+    "supplierGstin": null,
+    "placeOfSupply": "32",
+    "stockAmount": 1180
+   }
+  },
+  {
+   "why": "with GST, supplier with no GSTIN: stock costs what is paid, GST included",
+   "input": {
+    "amount": 1180,
+    "rate": 18,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": ""
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 1000,
+    "cgst": 90,
+    "sgst": 90,
+    "igst": 0,
+    "tax": 180,
+    "billTotal": 1180,
+    "itcEligible": false,
+    "supplierGstin": null,
+    "placeOfSupply": "32",
+    "stockAmount": 1180
+   }
+  },
+  {
+   "why": "supplier GSTIN malformed: treated as none",
+   "input": {
+    "amount": 1000,
+    "rate": 18,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32ABC"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 1000,
+    "cgst": 90,
+    "sgst": 90,
+    "igst": 0,
+    "tax": 180,
+    "billTotal": 1180,
+    "itcEligible": false,
+    "supplierGstin": null,
+    "placeOfSupply": "32",
+    "stockAmount": 1180
+   }
+  },
+  {
+   "why": "composition shop: tax recorded, no credit",
+   "input": {
+    "amount": 1000,
+    "rate": 5,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32",
+     "gst_registration_type": "COMPOSITION"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 5,
+    "taxable": 1000,
+    "cgst": 25,
+    "sgst": 25,
+    "igst": 0,
+    "tax": 50,
+    "billTotal": 1050,
+    "itcEligible": false,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 1050
+   }
+  },
+  {
+   "why": "shop state from GSTIN when state_code is blank",
+   "input": {
+    "amount": 2000,
+    "rate": 28,
+    "inclusive": false,
+    "business": {
+     "gst_no": "33AABCU9603R1ZM",
+     "state_code": ""
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": true,
+    "taxRate": 28,
+    "taxable": 2000,
+    "cgst": 0,
+    "sgst": 0,
+    "igst": 560,
+    "tax": 560,
+    "billTotal": 2560,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "33",
+    "stockAmount": 2000.0
+   }
+  },
+  {
+   "why": "shop state unknown: counts as same state",
+   "input": {
+    "amount": 2000,
+    "rate": 18,
+    "inclusive": false,
+    "business": {
+     "gst_no": "",
+     "state_code": "",
+     "gst_registration_type": "REGULAR"
+    },
+    "supplierGstin": "33AABCT1332L1ZZ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 18,
+    "taxable": 2000,
+    "cgst": 180,
+    "sgst": 180,
+    "igst": 0,
+    "tax": 360,
+    "billTotal": 2360,
+    "itcEligible": true,
+    "supplierGstin": "33AABCT1332L1ZZ",
+    "placeOfSupply": null,
+    "stockAmount": 2000.0
+   }
+  },
+  {
+   "why": "with GST, 28%, small amount",
+   "input": {
+    "amount": 99.99,
+    "rate": 28,
+    "inclusive": true,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": "32AAKFM4821C1ZQ"
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 28,
+    "taxable": 78.12,
+    "cgst": 10.94,
+    "sgst": 10.93,
+    "igst": 0,
+    "tax": 21.87,
+    "billTotal": 99.99,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 78.12
+   }
+  },
+  {
+   "why": "lowercase GSTIN with spaces is cleaned",
+   "input": {
+    "amount": 500,
+    "rate": 12,
+    "inclusive": false,
+    "business": {
+     "gst_no": "32AAACK1234L1Z5",
+     "state_code": "32"
+    },
+    "supplierGstin": " 32aakfm4821c1zq "
+   },
+   "expect": {
+    "recorded": true,
+    "interstate": false,
+    "taxRate": 12,
+    "taxable": 500,
+    "cgst": 30,
+    "sgst": 30,
+    "igst": 0,
+    "tax": 60,
+    "billTotal": 560,
+    "itcEligible": true,
+    "supplierGstin": "32AAKFM4821C1ZQ",
+    "placeOfSupply": "32",
+    "stockAmount": 500.0
+   }
+  }
+ ]
+}

@@ -42,6 +42,10 @@ export function isTransportFailure(err) {
   // while offline: nothing left this computer, so "Not saved" is the truth.
   // See offline/outbox.js LocalWriteError.
   if (err.code === 'LOCAL_WRITE_FAILED') return false;
+  // A write held back because its bill is still in this device's outbox
+  // (lib/returnWaitsForBill): it was never sent, so it did not go through,
+  // offline or not.
+  if (err.code === 'BILL_NOT_UPLOADED') return false;
   const msg = String(err.message || err).toLowerCase();
   if (
     msg.includes('network') ||
@@ -67,8 +71,17 @@ export function isTransportFailure(err) {
  * matters: when it is true the screen must not claim the write was lost, and
  * must offer a re-read rather than a discard.
  */
+/**
+ * A plan-limit refusal on screen: the server's sentence without its
+ * PLAN_BILL_LIMIT: / PLAN_USER_LIMIT: tag (the tag is for code, not people).
+ * Any other text comes back unchanged. Re-exported by lib/errorCodes.
+ */
+export function stripPlanTag(text) {
+  return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:BILL|USER)_LIMIT:\s*/, '');
+}
+
 export function classifyWriteFailure(error, { noun = 'change' } = {}) {
-  const detail = String(error?.message || error || '').trim();
+  const detail = stripPlanTag(String(error?.message || error || '').trim());
 
   if (isTransportFailure(error)) {
     return {

@@ -13,9 +13,17 @@
  */
 import { calculateGST } from './gstEngine';
 
-/** Live GST totals for the builder's lines (calculateGST, as the page called it). */
+/**
+ * Live GST totals for the builder's lines (calculateGST, as the page called it).
+ *
+ * gst.items is what Invoice only, Quotation, Proforma and Delivery challan
+ * SAVE as their lines, so each line carries its name and product id through.
+ * Until Dec 2026 they were dropped here (since the Manual bill, June 2026),
+ * and every saved line printed as "Unnamed Product". No figure changes.
+ */
 export const documentGst = (lines, gstOn, businessState, partyState, taxMode) => calculateGST(
   lines.map((l) => ({
+    name: l.name || '', productId: l.productId ?? null,
     qty: l.qty, rate: l.rate, discountPercent: l.disc,
     taxRate: gstOn ? l.taxRate : 0, hsn_code: l.hsn,
   })),
@@ -23,9 +31,37 @@ export const documentGst = (lines, gstOn, businessState, partyState, taxMode) =>
   { taxMode: gstOn ? taxMode : 'NONE' },
 );
 
+/**
+ * A blank manual line (the "Add a line" row). Its GST rate starts at 0 and is
+ * typed in the line's rate box -- no rate is assumed (owner, Dec 2026; it
+ * started at 18% on a GST document).
+ */
+export const blankDocLine = (n) => ({
+  uid: `MB-${Date.now()}-${n}`, productId: null, name: '',
+  hsn: '', qty: 1, rate: 0, disc: 0, taxRate: 0,
+});
+
 /** Final payable = line totals + extra charges − bill discount. */
 export const documentFinalTotal = (gst, charges, billDiscount) =>
   Math.max(0, (Number(gst.grandTotal) || 0) + (Number(charges) || 0) - (Number(billDiscount) || 0));
+
+/** discount_total of an estimates row: the lines' discounts and the bill's. */
+export const documentDiscountTotal = (gst, billDiscount) =>
+  Math.round(((Number(gst.discount) || 0) + (Number(billDiscount) || 0)) * 100) / 100;
+
+/**
+ * discount_total as an estimates row saves it. A total is never below 0, and
+ * the charges have no column of their own: saved whole, a discount that stops
+ * the total at 0 would hide them, and they would be gone on the next edit. So
+ * there the charges are taken off the bill discount first, which leaves the
+ * discount the goods still have to cover. Invoices keep documentDiscountTotal.
+ */
+export const estimateDiscountTotal = (gst, charges, billDiscount) => {
+  const c = Number(charges) || 0;
+  const d = Number(billDiscount) || 0;
+  const stopped = (Number(gst.grandTotal) || 0) + c - d <= 0;
+  return documentDiscountTotal(gst, stopped ? Math.max(0, d - c) : d);
+};
 
 /** What a sales invoice says was paid now. */
 export const documentPaidNow = (markPaid, finalTotal, received) => (markPaid ? finalTotal : (Number(received) || 0));

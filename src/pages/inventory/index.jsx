@@ -19,6 +19,7 @@ import StockTable from './components/StockTable';
 import { HeldButton, RefreshBar, RefreshFailedStrip, SavedTag } from '../../components/UpdatingState';
 import { savedTime } from '../../lib/updatingView';
 import AddItemModal from './components/AddItemModal';
+import { barcodeTaken } from '../../lib/catalogLookup';
 import BatchesModal from './components/BatchesModal';
 import PriceListsTab from './components/PriceListsTab';
 import StockAdjustModal from './components/StockAdjustModal';
@@ -215,6 +216,11 @@ const Inventory = () => {
   const toggleStock = (k) => setStockFilter(f => (f === k ? 'ALL' : k));
   const openAdd = () => { setViewing(null); setForm({ product: null }); };
   const openEdit = (p) => { setViewing(null); setForm({ product: p }); };
+  // "You already have a product with this barcode · See it"
+  const seeBarcode = (code) => {
+    const product = products.find(p => p.barcode && barcodeTaken(code, new Set([p.barcode])));
+    if (product) { setForm(null); setViewing({ product, items: [product] }); }
+  };
   const bar = stockBarParts(kpis);
 
   // Add / Edit product takes the page over (approved inventory-10, -11).
@@ -230,6 +236,7 @@ const Inventory = () => {
         /* So "Assign" cannot mint a code another product already has. */
         existingBarcodes={existingBarcodes}
         onReread={refetch}
+        onSeeBarcode={seeBarcode}
       />
     );
   }
@@ -472,6 +479,7 @@ const Inventory = () => {
       {adjustingProduct && (
         <StockAdjustModal
           product={adjustingProduct}
+          tenantId={currentTenantId}
           currentStock={getStock(adjustingProduct)}
           onConfirm={handleAdjust}
           onClose={() => setAdjustingProduct(null)}

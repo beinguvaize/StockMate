@@ -1,4 +1,4 @@
-import { formatQty } from '../../lib/units';
+import { formatPrintQty } from '../../lib/units';
 import React, { useEffect } from 'react';
 import { useDialogClose } from '../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
@@ -6,64 +6,62 @@ import { X, Printer } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
+import ShadowProbe from '../../lib/rustcore/ShadowProbe';
+import { receiptDiscountRows, chargeRows } from './receiptTotals';
+import { invoiceBillDiscount } from '../../lib/invoiceBillDiscount';
+import { roundPaisa } from '../../lib/orderDiscount';
+import { splitGst } from '../../pages/sales/lib/posTotals';
+import { noNegZero } from '../../lib/utils';
+import { resolveBillSettings, billLabel } from '../../lib/billSettings';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
+// A word too long for 58 mm paper (a UPI ID, a name typed without spaces) goes
+// on to the next line instead of off the paper. Any other text prints with the
+// very markup it always had, and a figure never breaks.
+const breakLong = (...texts) => (texts.some((t) => /\S{20,}/.test(String(t ?? ''))) ? { overflowWrap: 'anywhere' } : undefined);
 
-/** Merge tenant bill_settings with safe defaults so all keys are always defined. */
-const resolveSettings = (raw) => { raw = raw ?? {}; return ({
-  show_business_name:  raw.show_business_name  ?? true,
-  show_address:        raw.show_address        ?? true,
-  show_phone:          raw.show_phone          ?? true,
-  show_gstin:          raw.show_gstin          ?? true,
-  show_customer_name:  raw.show_customer_name  ?? true,
-  show_customer_gstin: raw.show_customer_gstin ?? true,
-  show_tax_breakdown:  raw.show_tax_breakdown  ?? true,
-  show_upi:            raw.show_upi            ?? true,
-  // Separate toggle so business can put a QR on the GST invoice but not
-  // on every thermal POS slip (or vice versa).
-  show_upi_invoice:    raw.show_upi_invoice    ?? true,
-  show_discount:       raw.show_discount       ?? true,
-  show_party_balance:  raw.show_party_balance  ?? true,
-  // Every field is independently toggleable.
-  show_bill_no:        raw.show_bill_no        ?? true,
-  show_date:           raw.show_date           ?? true,
-  show_customer_phone: raw.show_customer_phone ?? true,
-  show_payment_status: raw.show_payment_status ?? true,
-  show_footer:         raw.show_footer         ?? true,
-  // The bill's own number as a scannable code. On by default: the counter
-  // already has a scanner, and finding a returned bill by reading digits
-  // off paper is the slow half of a return.
-  show_barcode:        raw.show_barcode        ?? true,
-  show_terms:          raw.show_terms          ?? true,
-  // Thermal paper width: '80' (302px) or '58' (219px). Drives the print @page.
-  paper_width:         raw.paper_width         || '80',
-  bill_title:          raw.bill_title          || 'TAX INVOICE',
-  footer_message:      raw.footer_message      || 'Thank You for Your Business!',
-  // Editable prefix labels (fall back to defaults when blank).
-  labels:              raw.labels              || {},
-}); };
-
-// Prefix-label resolver — tenant override or the default text.
-const lbl = (labels, key, def) => {
-  const v = labels?.[key];
-  return (typeof v === 'string' && v.trim() !== '') ? v : def;
+/**
+ * How a line sold by the packet prints: the packets and the packet price the
+ * customer bought, not the base units it is stored in. Only when the packet
+ * figures are whole and come to the same money as the line; else null.
+ */
+const packView = (i) => {
+  const unit = String(i.sellUnitName || '').trim();
+  const qty = Number(i.sellQty);
+  const rate = Number(i.sellUnitPrice);
+  if (!unit || !(qty > 0) || !(rate > 0)) return null;
+  const line = parseFloat(i.qty || i.quantity || 1) * parseFloat(i.rate || i.price || 0);
+  return Math.abs(qty * rate - line) < 0.05 ? { unit, qty, rate } : null;
 };
 
 // tendered: optional transient value (number) — when set + > grand total,
 // receipt renders "Tendered / Change" rows. Lost after print since cash
 // tendered isn't stored on the sale row.
-const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false }) => {
+// shadowSale: the saved sales row this receipt prints, from the callers that
+// print a saved sale (SalePrintDispatcher, /embed/receipt). Only the Rust core
+// shadow reads it (lib/rustcore, off unless the demo shop and the browser
+// flag); nothing on the receipt comes from it.
+// slip: set only by the slip printed right after a sale (CashBillPrint), built
+// by slipReceipt() from the bill as it was saved: { title, notice, pay, items,
+// qty, named, charges }. That slip keeps its own title and its "Not a tax
+// invoice" line, never prints the customer's account (their balance is not
+// known at that moment), and leaves the shop's terms to the reprint: every shop
+// row starts with a standard terms text, and this slip has never carried one. A reprint (no slip) prints as always.
+const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false, shadowSale = null, slip = null, currencySymbol = '₹' }) => {
   useDialogClose(onClose, { enabled: !bare }); // bare renders inline, not as an overlay
   const biz = businessProfile || {};
   const cli = client || { name: invoice?.client_name || 'Walk-in' };
-  const s   = resolveSettings(biz.bill_settings);
-  const L   = (k, def) => lbl(s.labels, k, def);
+  const s   = resolveBillSettings(biz.bill_settings);
+  const L   = (k, def) => billLabel(s.labels, k, def);
   // Thermal paper geometry — 58mm or 80mm, no distortion.
   const pwMM = s.paper_width === '58' ? 58 : 80;
   const pwPx = s.paper_width === '58' ? 219 : 302;
 
+  // The receipt window's own print rules: they hide everything but that window, so a
+  // receipt shown inline must not bring them.
   useEffect(() => {
+    if (bare) return undefined;
     const style = document.createElement('style');
     style.id = 'pos-receipt-print-css';
     style.textContent = `
@@ -91,7 +89,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
     `;
     document.head.appendChild(style);
     return () => { const el = document.getElementById('pos-receipt-print-css'); if (el) el.remove(); };
-  }, [pwMM]);
+  }, [pwMM, bare]);
 
   if (!invoice) return null;
 
@@ -109,6 +107,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
     rate:    parseFloat(i.rate || i.price || 0),
     taxRate: parseFloat(i.taxRate ?? 0),
     imeis:   Array.isArray(i.imeis) ? i.imeis.filter(Boolean) : [],
+    pack:    packView(i),
   }));
 
   const taxable = items.reduce((s, i) => {
@@ -148,8 +147,54 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   const discount = Math.max(0, parseFloat(
     invoice.discount_total ?? invoice.discountTotal ?? invoice.discount ?? 0
   ));
+  // A saved sale with a bill discount: the rows between Subtotal and TOTAL
+  // follow the rule the bill was saved under (sales.gst_after_discount) and
+  // add up to the stored total (receiptTotals.js). An invoice raised from a
+  // discounted bill prints the same way, from the bill's discount copied on
+  // to it (lib/invoiceBillDiscount: the invoice row keeps none). Any other
+  // receipt, and a bill with no discount, prints as before.
+  const billDisc = invoice.from_sale === true
+    ? { discount, gstAfterDiscount: invoice.gst_after_discount === true, delivery: invoice.is_delivery === true }
+    : invoiceBillDiscount(invoice);
+  const saleTotals = billDisc && billDisc.discount > 0
+    ? receiptDiscountRows({
+      items, taxMode, discount: billDisc.discount,
+      gstAfterDiscount: billDisc.gstAfterDiscount,
+      grandTotal,
+      delivery: billDisc.delivery,
+      charges: slip?.charges,
+      showDiscount: s.show_discount,
+      showTaxBreakdown: s.show_tax_breakdown,
+    })
+    : null;
 
-  const fmt  = (n) => n.toFixed(2);
+  // No bill discount: the GST is rounded to the paisa once and split with the
+  // odd paisa on CGST (posTotals splitGst), so CGST + SGST add up to the GST
+  // the total holds. Halving the unrounded GST printed 41.52 + 41.52 under a
+  // GST of 83.05. On an INCLUSIVE shop the taxable value printed is the
+  // lines less that same rounded GST, so Subtotal + CGST + SGST = the lines.
+  const gstPrinted = roundPaisa(totalTax);
+  const { cgst: cgstPrinted, sgst: sgstPrinted } = splitGst(gstPrinted);
+  const itemsTotal = items.reduce((acc, i) => acc + i.qty * i.rate, 0);
+  const taxablePrinted = inclusive ? roundPaisa(roundPaisa(itemsTotal) - gstPrinted) : taxable;
+
+  // No bill discount: what the stored total holds beyond the lines (delivery,
+  // service charge) prints as its own row, so the slip adds up. On a reprint
+  // only money on top is named; an old bill saved below its lines prints as
+  // it always has. A saved bill does not keep the GST mode it was made in, so
+  // on a shop that does not add GST today, a gap as big as the GST its lines
+  // would add may BE that GST: it is left without a row, never misnamed.
+  const showTaxRows = s.show_tax_breakdown && totalTax > 0;
+  const subtotalPrinted = showTaxRows ? taxablePrinted : taxable + totalTax;
+  const rest = grandTotal - roundPaisa(subtotalPrinted) - (showTaxRows ? cgstPrinted + sgstPrinted : 0);
+  const gstOnTop = roundPaisa(items.reduce((acc, i) => acc + i.qty * i.rate * i.taxRate / 100, 0));
+  const mayBeGst = (inclusive || noGst) && gstOnTop > 0 && rest > gstOnTop - 0.02;
+  const extraRows = !saleTotals && (slip || (invoice.from_sale === true && rest > 0.004 && !mayBeGst))
+    ? chargeRows(roundPaisa(rest), { delivery: invoice.is_delivery === true, charges: slip?.charges, deliveryLabel: 'Delivery / other charges' })
+    : [];
+
+  // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
+  const fmt  = (n) => noNegZero(n).toFixed(2);
 
   // The actual receipt body — same markup in both modes.
   const sheet = (
@@ -160,8 +205,13 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         : 'bg-white font-mono text-[11px] leading-tight px-3 py-4 shadow-2xl'}
       style={{ fontFamily: "'Courier New', Courier, monospace", width: `${pwPx}px` }}
     >
+        {/* Rust core second opinion on this saved sale (renders nothing). */}
+        {shadowSale && (
+          <ShadowProbe where="receipt" tenantId={shadowSale.tenant_id || biz.tenant_id} billId={shadowSale.id}
+            build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable: taxablePrinted, totalTax, cgst: cgstPrinted, sgst: sgstPrinted, grandTotal, discount, rows: saleTotals?.rows })} />
+        )}
         {/* ── Business Header ─────────────────────────────── */}
-        <div className="text-center mb-1">
+        <div className="text-center mb-1" style={breakLong(biz.name, biz.address, biz.phone, biz.gst_no)}>
           {s.show_business_name && <div className="text-[14px] font-black uppercase tracking-wide">{biz.name || 'BUSINESS NAME'}</div>}
           {s.show_address  && biz.address && <div className="text-[10px] mt-0.5 whitespace-pre-wrap">{biz.address}</div>}
           {s.show_phone    && biz.phone   && <div className="text-[10px]">{L('phone', 'Ph:')} {biz.phone}</div>}
@@ -169,7 +219,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         </div>
 
         <div className="text-center text-[10px] my-1">{DLINE}</div>
-        <div className="text-center text-[11px] font-bold uppercase tracking-widest">{s.bill_title}</div>
+        <div className="text-center text-[11px] font-bold uppercase tracking-widest" style={breakLong(slip ? slip.title : s.bill_title)}>{slip ? slip.title : s.bill_title}</div>
         <div className="text-center text-[10px]">{LINE}</div>
 
         {/* ── Invoice Meta ─────────────────────────────────── */}
@@ -188,10 +238,12 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
 
         {/* ── Customer ─────────────────────────────────────── */}
         {s.show_customer_name && cli.name && cli.name !== 'Walk-in' && (
-          <div className="text-[10px] mt-0.5">{L('billTo', 'Bill To:')} <span className="font-bold">{cli.name}</span></div>
+          <div className="text-[10px] mt-0.5" style={breakLong(cli.name)}>{L('billTo', 'Bill To:')} <span className="font-bold">{cli.name}</span></div>
         )}
         {s.show_customer_phone && cli.phone && <div className="text-[10px]">{L('phone', 'Ph:')} {cli.phone}</div>}
-        {s.show_customer_gstin && cli.gstin && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin}</div>}
+        {s.show_customer_gstin && (cli.gstin || cli.gst_no) && <div className="text-[10px]">{L('gstin', 'GSTIN:')} {cli.gstin || cli.gst_no}</div>}
+
+        {slip?.pay && <div className="text-[10px]">Pay: {slip.pay}</div>}
 
         <div className="text-[10px] my-1">{LINE}</div>
 
@@ -207,9 +259,12 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         {/* ── Items ────────────────────────────────────────── */}
         {items.map((item, idx) => {
           const amt = item.qty * item.rate;
+          const rate = fmt(item.pack ? item.pack.rate : item.rate);
+          // Rs 1 lakh and more fills its column: the columns grow, with a gap.
+          const col = Math.max(rate.length, fmt(amt).length) > 8 ? 'min-w-14 shrink-0 pl-1' : 'w-14';
           return (
             <div key={idx} className="text-[10px]">
-              <div className="font-semibold truncate">{item.name}</div>
+              <div className={breakLong(item.name) ? 'font-semibold' : 'font-semibold truncate'} style={breakLong(item.name)}>{item.name}{item.pack ? ` · ${formatPrintQty(item.pack.qty)} ${item.pack.unit}` : ''}</div>
               <div className="flex">
                 {/* No per-line GST label when the business isn't charging or
                     filing GST (tax mode NONE) — the totals already show no
@@ -217,9 +272,9 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
                 <span className="flex-1 text-[9px] text-gray-500">
                   {!noGst && item.taxRate > 0 ? `GST ${item.taxRate}%` : ''}
                 </span>
-                <span className="w-8 text-right">{formatQty(item.qty, item.unit)}</span>
-                <span className="w-14 text-right">{fmt(item.rate)}</span>
-                <span className="w-14 text-right font-semibold">{fmt(amt)}</span>
+                <span className="w-8 text-right">{formatPrintQty(item.pack ? item.pack.qty : item.qty)}</span>
+                <span className={`${col} text-right`}>{rate}</span>
+                <span className={`${col} text-right font-semibold`}>{fmt(amt)}</span>
               </div>
               {item.imeis.length > 0 && (
                 <div className="text-[8px] text-gray-500 leading-tight">
@@ -232,16 +287,30 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
 
         <div className="text-[10px] mt-1">{LINE}</div>
 
+        {slip && (
+          <div className="text-[10px] flex justify-between"><span>Items / Qty</span><span>{slip.items} / {formatPrintQty(slip.qty)}</span></div>
+        )}
+
         {/* ── Totals ───────────────────────────────────────── */}
         {/* Subtotal must tie with TOTAL on the slip. When the CGST/SGST
             breakdown is shown, subtotal is the taxable base (base + taxes
             = total). When the breakdown is HIDDEN, printing the base made
             the receipt look wrong (e.g. Subtotal 4894.07 → TOTAL 5775 with
             nothing in between) — show the gross sum instead. */}
+        {saleTotals ? (
+          <div className="text-[10px] space-y-0.5">
+            {saleTotals.rows.map((r) => (
+              <div key={r.key} className="flex justify-between">
+                <span>{r.key === 'subtotal' ? L('subtotal', 'Subtotal') : r.label}</span>
+                <span>{r.sign === '-' ? `- ${fmt(r.amount)}` : fmt(r.amount)}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className="text-[10px] space-y-0.5">
           <div className="flex justify-between">
             <span>{L('subtotal', 'Subtotal')}</span>
-            <span>{fmt(s.show_tax_breakdown && totalTax > 0 ? taxable : taxable + totalTax)}</span>
+            <span>{fmt(subtotalPrinted)}</span>
           </div>
           {s.show_discount && discount > 0 && (
             <div className="flex justify-between">
@@ -249,18 +318,24 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
               <span>- {fmt(discount)}</span>
             </div>
           )}
-          {s.show_tax_breakdown && totalTax > 0 && (
+          {showTaxRows && (
             <>
               <div className="flex justify-between">
                 <span>CGST</span>
-                <span>{fmt(totalTax / 2)}</span>
+                <span>{fmt(cgstPrinted)}</span>
               </div>
               <div className="flex justify-between">
                 <span>SGST</span>
-                <span>{fmt(totalTax / 2)}</span>
+                <span>{fmt(sgstPrinted)}</span>
               </div>
             </>
           )}
+          {extraRows.map((r) => (
+            <div key={r.key} className="flex justify-between">
+              <span>{r.label}</span>
+              <span>{fmt(r.amount)}</span>
+            </div>
+          ))}
           {invoice.round_off !== 0 && invoice.round_off && (
             <div className="flex justify-between">
               <span>Round Off</span>
@@ -268,11 +343,12 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             </div>
           )}
         </div>
+        )}
 
         <div className="text-[10px] my-1">{DLINE}</div>
         <div className="flex justify-between text-[13px] font-black">
           <span>{L('total', 'TOTAL')}</span>
-          <span>&#8377;{fmt(grandTotal)}</span>
+          <span>{currencySymbol}{fmt(grandTotal)}</span>
         </div>
 
         {/* ── Money summary ────────────────────────────────────
@@ -290,7 +366,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
           // as proof. Keying this off a non-zero balance hid the summary at
           // exactly that moment and mislabelled the extra as change.
           const isRegistered = !!(cli?.id || invoice?.client_id);
-          const showAccount  = s.show_party_balance && isRegistered;
+          const showAccount  = !slip && s.show_party_balance && isRegistered;
           return (
             <>
               <div className="text-[10px] my-0.5">{LINE}</div>
@@ -333,7 +409,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
                             balance speak — same wording as the invoice screen
                             (surplusLabel in checkoutMoney.js). A walk-in has no
                             account, so for them the surplus IS change. */}
-                        <span>{showAccount ? 'Paid over this bill' : 'Change returned'}</span>
+                        <span>{showAccount || slip?.named ? 'Paid over this bill' : 'Change returned'}</span>
                         <span>{fmt(excess)}</span>
                       </div>
                     )}
@@ -386,8 +462,9 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
 
         {/* ── Footer ───────────────────────────────────────── */}
         <div className="text-[10px] my-1">{LINE}</div>
-        <div className="text-center text-[10px] space-y-0.5">
+        <div className="text-center text-[10px] space-y-0.5" style={breakLong(s.footer_message, biz.upi_id, biz.invoice_terms)}>
           {s.show_footer && s.footer_message && <div className="font-bold">{s.footer_message}</div>}
+          {slip?.notice && <div>{slip.notice}</div>}
           {s.show_upi && biz.upi_id && (() => {
             // Only render a "Scan to pay" QR when something is actually
             // owed — paid sales hide the QR entirely (avoids confused
@@ -421,7 +498,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
               </>
             );
           })()}
-          {s.show_terms && biz.invoice_terms && (() => {
+          {!slip && s.show_terms && biz.invoice_terms && (() => {
             // Drop the "payment due within N days" sentence when there is
             // nothing left to pay — it read oddly under *** PAID ***. The
             // rest of the terms (return policy, jurisdiction) still print.

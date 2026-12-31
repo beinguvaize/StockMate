@@ -305,3 +305,17 @@ export function newSupplierPaymentId(now = Date.now(), rand = cryptoRand) {
   for (let i = 0; i < 3; i += 1) tail += Math.floor(rand() * 36).toString(36);
   return `SUPP-${now.toString(36)}${tail}`.toUpperCase();
 }
+
+/**
+ * GST recorded on a purchase line: a rate (0 counts) or any tax amount. The
+ * same rule get_gstr3b_inward uses for its "no GST recorded" count, so the
+ * filtered bills list and the GSTR-3B reminder agree.
+ */
+export const lineHasGst = (p) =>
+  p?.tax_rate != null || p?.cgst_amount != null || p?.sgst_amount != null || p?.igst_amount != null;
+
+/** A bill (grouped, with .items, or an array of rows) with any line lacking GST. */
+export function billMissingGst(bill) {
+  const rows = Array.isArray(bill) ? bill : (bill?.items || []);
+  return rows.some((p) => !lineHasGst(p));
+}

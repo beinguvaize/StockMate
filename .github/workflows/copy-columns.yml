@@ -1,0 +1,41 @@
+name: copy-columns
+
+# The till keeps a copy of the shop's tables. A migration that adds or changes a column leaves that
+# copy behind without anyone seeing it, and the big Windows job does not run for a migration alone.
+# This one does: it only reads the SQL files (desktop-rs/core/tests/shop_columns.rs says what to do
+# when it is red) and needs neither a database nor the till.
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/reference/**'
+      - 'desktop-rs/store/src/shop*.sql'
+      - 'desktop-rs/core/tests/shop_columns.rs'
+      - '.github/workflows/copy-columns.yml'
+  push:
+    branches: ['main']
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/reference/**'
+      - 'desktop-rs/store/src/shop*.sql'
+      - 'desktop-rs/core/tests/shop_columns.rs'
+      - '.github/workflows/copy-columns.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copy-columns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Every column of the server is in the till's copy, or left out on purpose
+        run: cargo test --locked -p bookledger-core --test shop_columns
