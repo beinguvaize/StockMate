@@ -7,8 +7,9 @@
 #   3. applied for real: the owner's switches and the shop's data stay
 #   4. refused, each with its code: not the owner, another shop, unknown, not ready
 #   5. one switch: on, off, the same as the default, back to the default, not in the plan
-#   6. two changes at the same moment: both are kept
-#   7. rights, run twice, the check file, undone
+#   6. an open van route: vehicles are not hidden, by a change or by the switch
+#   7. two changes at the same moment: both are kept
+#   8. rights, run twice, the check file, undone
 #
 #   supabase/tests/business_kinds_local.sh [port, default 54379]
 set -eu
@@ -64,7 +65,7 @@ q <<'SQL'
 SELECT t.want('2. to grocery', t.lists(t.call('owner shop', $$change_business_type('RETAIL', 'grocery')$$)),
   'show ["supermarket"] | hide ["manufacturing", "vehicles"] | stay ["inventory", "payroll"] | own [] | plan []');
 SELECT t.want('2. to wholesale', t.lists(t.call('owner shop', $$change_business_type('wholesale')$$)),
-  'show [] | hide [] | stay ["inventory", "manufacturing", "payroll", "vehicles"] | own [] | plan []');
+  'show [] | hide ["manufacturing"] | stay ["inventory", "payroll", "vehicles"] | own [] | plan []');
 SELECT t.want('2. the owner set vehicles by hand', t.lists(t.call('owner own', $$change_business_type('RETAIL', 'grocery')$$)),
   'show ["supermarket"] | hide ["manufacturing"] | stay ["inventory", "vehicles"] | own ["payroll", "vehicles"] | plan []');
 SELECT t.want('2. what the plan leaves out is said', ((t.call('owner free', $$change_business_type('WHOLESALE')$$)::jsonb -> 'needs_plan') ? 'vehicles')::text, 'true');
@@ -74,7 +75,7 @@ SELECT t.want('3. applied', t.call('owner own', $$change_business_type('RETAIL',
 SELECT t.want('3. the row', t.row('own'), 'RETAIL grocery {"pos": false, "payroll": false, "vehicles": true}');
 SELECT t.want('3. van / wholesale has no sells', t.call('owner shop', $$change_business_type('WHOLESALE', 'grocery', true)$$)::jsonb ->> 'type', 'WHOLESALE');
 SELECT t.want('3. the row', t.row('shop'), 'WHOLESALE - {}');
-SELECT t.want('3. to a grocery: the van stays in the data', t.call('owner shop', $$change_business_type('RETAIL', 'grocery', true)$$)::jsonb ->> 'hide' || (SELECT name FROM public.vehicles WHERE id = 'V1' AND deleted_at IS NULL), '["manufacturing", "vehicles"]Van');
+SELECT t.want('3. to a grocery: the van stays in the data', t.call('owner shop', $$change_business_type('RETAIL', 'grocery', true)$$)::jsonb ->> 'hide' || (SELECT name FROM public.vehicles WHERE id = 'V1' AND deleted_at IS NULL), '["vehicles"]Van');
 SELECT t.want('3. services stays services', t.call('owner salon', $$change_business_type('SERVICES', NULL, true)$$)::jsonb ->> 'type', 'SERVICES');
 SELECT t.want('3. services to a shop', t.lists(t.call('owner salon', $$change_business_type('RETAIL', 'other', true)$$)),
   'show ["manufacturing", "vehicles"] | hide ["appointments"] | stay ["inventory", "payroll", "supermarket"] | own ["supermarket"] | plan []');
@@ -103,24 +104,54 @@ echo "ok 3  applied: the owner's switches and the shop's data stay"
 echo "ok 4  refused: not the owner, no shop, unknown, not ready"
 echo "ok 5  one switch: on, off, as the default, the default again, not in the plan"
 
+q <<'SQL'
+SELECT t.shop('route', 'RETAIL', '{}'), t.shop('other', 'RETAIL', '{}'), t.shop('lapsed', 'RETAIL', '{}', 'FREE'), t.shop('hidden', 'RETAIL', '{"vehicles": false}');
+CREATE FUNCTION t.route(n text, s text) RETURNS void LANGUAGE sql AS $$
+  DELETE FROM public.routes WHERE tenant_id = t.id(n); INSERT INTO public.routes (id, tenant_id, "vehicleId", status) VALUES (t.id('route ' || n)::text, t.id(n), 'V', s); $$;
+CREATE FUNCTION t.blocked(n text) RETURNS text LANGUAGE sql AS $$ SELECT t.call('owner ' || n, $q$change_business_type('RETAIL', 'grocery')$q$)::jsonb ->> 'blocked' $$;
+SELECT t.route('route', 'ACTIVE'), t.route('lapsed', 'ACTIVE'), t.route('hidden', 'ACTIVE');
+SELECT t.want('6. the preview says it', t.call('owner route', $$change_business_type('RETAIL', 'grocery')$$)::jsonb -> 'blocked' #>> '{}',
+  '{"code": "ROUTE_OPEN", "message": "A van route is still open. Finish it first, then change."}');
+SELECT t.want('6. refused: ' || f, t.call('owner route', f), '22023 ROUTE_OPEN A van route is still open. Finish it first, then change.')
+  FROM unnest(ARRAY['change_business_type(''RETAIL'', ''grocery'', true)', 'set_shop_switch(''vehicles'', false)']) f;
+SELECT t.want('6. nothing written', t.row('route'), 'RETAIL - {}');
+SELECT t.want('6. a change that keeps vehicles is not stopped', (t.call('owner route', $$change_business_type('RETAIL', 'hardware', true)$$)::jsonb -> 'blocked')::text, 'null');
+SELECT t.want('6. nor another switch', t.call('owner route', $$set_shop_switch('payroll', false)$$)::jsonb ->> 'on', 'false');
+SELECT t.want('6. kept on by hand: changes freely, but not back to a hidden default',
+  concat_ws(' ', (t.call('owner route', $$set_shop_switch('vehicles', true)$$)::jsonb ->> 'on'), (t.call('owner route', $$change_business_type('RETAIL', 'grocery', true)$$)::jsonb ->> 'applied'), t.call('owner route', $$set_shop_switch('vehicles', NULL)$$)),
+  'true true 22023 ROUTE_OPEN A van route is still open. Finish it first, then change.');
+SELECT t.want('6. another shop''s route does not count', t.blocked('other'), NULL);
+SELECT t.want('6. hidden by the plan already', t.blocked('lapsed'), NULL);
+SELECT t.want('6. hidden by the owner already', t.blocked('hidden'), NULL);
+SELECT t.want('6. the hidden switch again', t.call('owner hidden', $$set_shop_switch('vehicles', false)$$)::jsonb ->> 'on', 'false');
+DO $$ DECLARE s text; BEGIN
+  FOREACH s IN ARRAY ARRAY['PLANNED', 'in_transit', ' Active '] LOOP PERFORM t.route('other', s); PERFORM t.want('6. open: ' || s, t.blocked('other')::jsonb ->> 'code', 'ROUTE_OPEN'); END LOOP;
+  FOREACH s IN ARRAY ARRAY['RECONCILED', 'COMPLETED', 'CLOSED', 'CANCELLED', NULL] LOOP PERFORM t.route('other', s); PERFORM t.want('6. finished: ' || COALESCE(s, 'none'), t.blocked('other'), NULL); END LOOP;
+  PERFORM t.route('other', 'ACTIVE'); UPDATE public.routes SET deleted_at = now() WHERE tenant_id = t.id('other');
+  PERFORM t.want('6. deleted', t.blocked('other'), NULL);
+END $$;
+DELETE FROM public.routes; DELETE FROM public.users WHERE tenant_id IN (t.id('route'), t.id('other'), t.id('lapsed'), t.id('hidden')); DELETE FROM public.tenants WHERE id IN (t.id('route'), t.id('other'), t.id('lapsed'), t.id('hidden'));
+SQL
+echo "ok 6  an open van route: vehicles are not hidden, by a change or by the switch"
+
 q -c "BEGIN; SELECT t.call('owner own', \$\$set_shop_switch('payroll', false)\$\$); SELECT pg_sleep(2); COMMIT;" >/dev/null & A=$!
 sleep 1
 q -c "SELECT t.call('owner own', \$\$change_business_type('WHOLESALE', NULL, true)\$\$)" >/dev/null
 q -c "SELECT t.call('owner own', \$\$set_shop_switch('inventory', true)\$\$)" >/dev/null
 wait $A
-W=$(q -c "SELECT t.row('own')"); [ "$W" = 'WHOLESALE - {"pos": false, "payroll": false, "vehicles": true, "inventory": true}' ] || die "6. $W"
-echo "ok 6  two changes at the same moment: both kept"
+W=$(q -c "SELECT t.row('own')"); [ "$W" = 'WHOLESALE - {"pos": false, "payroll": false, "vehicles": true, "inventory": true}' ] || die "7. $W"
+echo "ok 7  two changes at the same moment: both kept"
 
 R1=$(q -c "SELECT md5(string_agg(x::text, '' ORDER BY id)) FROM public.tenants x"); q -1 -f "$M" 2>/dev/null
-[ "$(q -c "SELECT md5(string_agg(x::text, '' ORDER BY id)) FROM public.tenants x")" = "$R1" ] || die "7. a second run changed a shop"
+[ "$(q -c "SELECT md5(string_agg(x::text, '' ORDER BY id)) FROM public.tenants x")" = "$R1" ] || die "8. a second run changed a shop"
 C1=$(q -f "$CHECK"); MD=$(echo "$C1" | cut -d'|' -f3)
-grep -q "$MD" "$CHECK" || die "7. the check file does not say $MD"
-case "$C1" in *WHOLESALE*"|$MD|change_business_type,set_shop_switch|f|"*) ;; *) die "7. check after: $C1";; esac
-case "$C0" in *WHOLESALE*) die "7. check before: $C0";; *"||||f|4|RETAIL 3, SERVICES 1|2|"*) ;; *) die "7. check before: $C0";; esac
-[ "$(q -c "SELECT count(*) FROM pg_proc WHERE proname IN ('change_business_type','set_shop_switch','shop_of_owner','switches_beyond_plan','shop_switches_by_hand','shop_switch_defaults') AND has_function_privilege('anon', oid, 'EXECUTE')")" = 0 ] || die "7. anon"
-q -1 -f "$UNDO" 2>&1 | grep -q "1 shops went from WHOLESALE to RETAIL" || die "7. the undo does not say what it did"
-W=$(q -c "SELECT t.row('own')"); [ "$W" = 'RETAIL - {"pos": false, "payroll": false, "vehicles": true, "inventory": true}' ] || die "7. undone: $W"
-q -c "UPDATE public.tenants SET business_type = 'WHOLESALE'" 2>/dev/null && die "7. the older rule is not back"
-[ "$(q -c "SELECT t.row('shop')")" = 'RETAIL grocery {"supermarket": true}' ] || die "7. the undo dropped what a shop sells"
-echo "ok 7  rights, run twice, check file, undone"
+grep -q "$MD" "$CHECK" || die "8. the check file does not say $MD"
+case "$C1" in *WHOLESALE*"|$MD|change_business_type,set_shop_switch|f|"*) ;; *) die "8. check after: $C1";; esac
+case "$C0" in *WHOLESALE*) die "8. check before: $C0";; *"||||f|4|RETAIL 3, SERVICES 1|2|"*) ;; *) die "8. check before: $C0";; esac
+[ "$(q -c "SELECT count(*) FROM pg_proc WHERE proname IN ('change_business_type','set_shop_switch','shop_of_owner','vehicles_hide_block','switches_beyond_plan','shop_switches_by_hand','shop_switch_defaults') AND has_function_privilege('anon', oid, 'EXECUTE')")" = 0 ] || die "8. anon"
+q -1 -f "$UNDO" 2>&1 | grep -q "1 shops went from WHOLESALE to RETAIL" || die "8. the undo does not say what it did"
+W=$(q -c "SELECT t.row('own')"); [ "$W" = 'RETAIL - {"pos": false, "payroll": false, "vehicles": true, "inventory": true}' ] || die "8. undone: $W"
+q -c "UPDATE public.tenants SET business_type = 'WHOLESALE'" 2>/dev/null && die "8. the older rule is not back"
+[ "$(q -c "SELECT t.row('shop')")" = 'RETAIL grocery {"supermarket": true}' ] || die "8. the undo dropped what a shop sells"
+echo "ok 8  rights, run twice, check file, undone"
 echo "ALL OK"
