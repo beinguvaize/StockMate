@@ -50,6 +50,19 @@ String formatQty(num? qty, String? unit) {
   return s.isEmpty ? '0' : s;
 }
 
+/// The quantity on a printed bill: what was sold, whatever the unit says.
+///
+/// A saved line carries no unit, so [formatQty] rounded it: 0.25 KG printed
+/// "0" beside the right amount. Up to three decimals always print and trailing
+/// zeros are dropped, as the web's formatPrintQty does. Entry fields and stock
+/// warnings keep [formatQty].
+String formatPrintQty(num? qty) {
+  final n = (qty ?? 0).toDouble();
+  if (!n.isFinite) return '0';
+  final s = n.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+  return s == '-0' ? '0' : s;
+}
+
 /// Quantity with its unit, e.g. "0.25 KG".
 String formatQtyWithUnit(num? qty, String? unit) {
   final u = (unit ?? '').trim();

@@ -66,6 +66,7 @@ pub fn named_press(name: &str) -> Option<(Key, Mods)> {
         "Enter" => (Key::Enter, none),
         "Esc" => (Key::Esc, none),
         "Del" => (Key::Delete, none),
+        "Space" => (Key::Char(" ".into()), none),
         "Plus" => (Key::Char("+".into()), none),
         "Ctrl+P" => (Key::Char("p".into()), ctrl),
         "Ctrl+W" => (Key::Char("w".into()), ctrl),
@@ -85,6 +86,66 @@ fn pct(bp: u32) -> String {
     } else {
         format!("{}.{}%", bp / 100, (bp % 100) / 10)
     }
+}
+
+/// The question before a pay-out names the goods that come back in this many characters, about five lines: with
+/// more its buttons would leave the smallest window.
+const LIST_CHARS: usize = 240;
+/// And one name in this many.
+const NAME_CHARS: usize = 80;
+
+/// The first goods that come back, "Sugar 1 kg × 1, ...", and how many are not named.
+fn short_list(back: &[(&str, i64)]) -> (String, usize) {
+    let mut said = String::new();
+    for (i, (name, qty)) in back.iter().enumerate() {
+        let name = one_line(name);
+        let short = if name.chars().count() > NAME_CHARS { name.chars().take(NAME_CHARS - 1).chain(['…']).collect() } else { name };
+        let one = format!("{} × {}", breakable(&short), format_qty(*qty));
+        if i > 0 && said.chars().count() + one.chars().count() > LIST_CHARS {
+            return (said, back.len() - i);
+        }
+        if i > 0 {
+            said.push_str(", ");
+        }
+        said.push_str(&one);
+    }
+    (said, 0)
+}
+
+/// A name typed or copied with line breaks in it, in one line.
+fn one_line(name: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !name.contains(breaks) {
+        return name.to_string();
+    }
+    name.split(breaks).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A line breaks between words only: a longer word than this gets places to break that are not seen (U+200B).
+const WORD_CHARS: usize = 24;
+
+fn breakable(name: &str) -> String {
+    let name = one_line(name);
+    // the Indian scripts lie in blocks of 128 with their letters in the same places: a sign stays with its letter,
+    // and a letter that is joined to the one before it stays there
+    let indian = |c: char| (0x0900..0x0d80).contains(&(c as u32)).then_some(c as u32 & 0x7f);
+    let mut out = String::with_capacity(name.len());
+    let (mut run, mut last) = (0, ' ');
+    for c in name.chars() {
+        let starts = c.is_ascii_alphanumeric() || indian(c).is_some_and(|o| (0x05..=0x39).contains(&o));
+        let joined = indian(last) == Some(0x4d) || matches!(last, '\u{200c}' | '\u{200d}');
+        if c.is_whitespace() {
+            run = 0;
+        } else if run >= WORD_CHARS && starts && !joined {
+            out.push('\u{200b}');
+            run = 1;
+        } else {
+            run += 1;
+        }
+        out.push(c);
+        last = c;
+    }
+    out
 }
 
 fn initials(name: &str) -> String {
@@ -180,7 +241,7 @@ fn render_people(t: &Till, s: &S) {
         s.set_people_sure(t.staff.sure);
     }
     s.set_ask_open(t.staff.ask.is_some());
-    s.set_ask_len(t.staff.ask.as_ref().map_or(0, String::len) as i32);
+    s.set_ask_len(t.staff.ask.as_ref().map_or(0, |p| p.len().min(8)) as i32);
 }
 
 /// Copies the whole till state into the window.
@@ -283,7 +344,6 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 s.set_sync_sent(sent.min(total) as i32);
             }
             let refused = if waiting.refused > 0 { t.store.refused() } else { vec![] };
-            s.set_problem_code(waiting.problem_code.clone().into());
             s.set_problem_ref(refused.first().map(|r| format!("{}", r.seq)).unwrap_or_default().into());
             let last = t.store.offline_clock().last_sync_unix;
             s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());
@@ -310,6 +370,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
         .into(),
     );
+    s.set_si_why(if net.link_error.is_empty() && !net.sign_in_error.is_empty() { net.sign_in_no as i32 } else { -1 });
     s.set_si_relink(net.linked && net.phase.needs_sign_in());
     s.set_si_confirm(t.si_confirm);
     s.set_si_dead(t.sign_in_dead());
@@ -322,9 +383,11 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
+    s.set_banner_near(view.limit_is_near());
     s.set_banner_day(view.since.day as i32);
     s.set_banner_mon(view.since.month as i32);
     s.set_banner_time(view.since.hhmm().into());
+    s.set_banner_ahead(view.ahead.clamp(-i64::from(i32::MAX), i64::from(i32::MAX)) as i32);
     let _ = Banner::None;
     s.set_printer_bad(t.printer_bad);
     s.set_drawer_bad(t.drawer_bad);
@@ -357,7 +420,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     render_people(t, &s);
     render_setup(t, &s);
     s.set_pin_step(t.pin_step);
-    s.set_pin_len(t.pin.len() as i32);
+    s.set_pin_len(t.pin.len().min(t.pin_max()) as i32);
 
     // open shift
     if t.screen == Screen::OpenShift {
@@ -393,6 +456,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // billing
+    s.set_searching(t.searching());
     if t.search_dirty {
         s.set_search_text(t.search.clone().into());
         t.search_dirty = false;
@@ -412,6 +476,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 tax: pct(l.tax_bp).into(),
                 amount: f(l.amount()),
                 below_zero: t.line_below_zero(i),
+                small: crate::qty::small_weight(l.qty, t.store.product(l.product_id).and_then(|p| p.unit)).into(),
             })
             .collect(),
     ));
@@ -445,6 +510,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_discount(f(-tot.discount));
     s.set_has_discount(tot.discount > 0);
     s.set_taxable(f(tot.taxable));
+    s.set_bill_way(t.bill.mode as i32);
     s.set_tax_a(f(tot.tax_halves.0));
     s.set_tax_b(f(tot.tax_halves.1));
     s.set_tax_total(f(tot.tax));
@@ -470,8 +536,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             })
             .collect(),
     ));
-    s.set_drop_cur(t.drop_cur as i32);
+    s.set_drop_cur(t.drop_row().map_or(-1, |i| i as i32));
     s.set_drop_total(t.drop_total as i32);
+    s.set_drop_adds(crate::qty::weight_prefix(&t.search).map(|(w, _)| w.label()).unwrap_or_default().into());
     s.set_catalog_size(t.store.product_count() as i32);
 
     // qty dialog
@@ -543,6 +610,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_p_got((got as f32 / whole).clamp(0.0, 1.0));
         s.set_p_now((take.max(0) as f32 / whole).clamp(0.0, 1.0));
         match t.p_result() {
+            PayResult::Nothing => s.set_p_state(3),
             PayResult::NoChange => {
                 s.set_p_state(0);
                 s.set_p_change(f(0));
@@ -652,7 +720,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     }
 
     // bills on this PC (F9)
-    if matches!(t.dialog, Dialog::Bills | Dialog::Void) {
+    if matches!(t.dialog, Dialog::Bills | Dialog::Void | Dialog::Receipt) {
         s.set_b_query(t.b_query.clone().into());
         s.set_b_rows(model(
             t.b_rows
@@ -684,15 +752,27 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 .collect(),
         ));
         s.set_b_cur(t.b_cur as i32);
+        s.set_b_slip_step(t.b_slip_step);
+        if let Some(bm) = &t.b_slip {
+            s.set_b_slip(slip_parts(t.r_slip_seq, bm));
+            s.set_b_slip_w(bm.w as i32);
+            s.set_b_slip_h(bm.h as i32);
+        }
     }
     if t.dialog == Dialog::Void {
         if let Some(b) = t.b_rows.get(t.b_cur) {
             s.set_v_number(b.number.clone().into());
             s.set_v_total(f(b.totals.total));
         }
-        s.set_v_pin_len(t.v_pin.len() as i32);
+        s.set_v_pin_len(t.v_pin.len().min(t.pin_max()) as i32);
         s.set_v_reason(t.v_reason.clone().into());
         s.set_v_field(t.v_field as i32);
+    }
+    if let (Dialog::NewGst, Some(b)) = (t.dialog, &t.new_gst) {
+        s.set_g_old(f(t.bill.totals().total));
+        s.set_g_new(f(b.totals().total));
+        s.set_g_discount(if b.discount > 0 { f(b.discount) } else { SharedString::new() });
+        s.set_g_way(b.mode as i32);
     }
     // return mode, its confirm and its done screen
     if matches!(t.dialog, Dialog::Return | Dialog::ReturnConfirm | Dialog::ReturnDone) {
@@ -707,7 +787,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_bill_mon(b.at.month as i32);
             s.set_r_bill_at(b.at.hhmm().into());
             s.set_r_bill_total(f(b.totals.total));
-            s.set_r_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+            s.set_r_cust(cust.as_ref().map(|c| breakable(&c.name)).unwrap_or_default().into());
             s.set_r_cust_initials(cust.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
             s.set_r_has_customer(cust.is_some());
             s.set_r_rows(model(
@@ -735,23 +815,40 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_r_cur(t.r_cur as i32);
             s.set_r_fresh(t.r_fresh);
             s.set_r_method(t.r_method as i32);
+            s.set_r_shut(model((0..4).map(|m| t.r_shut(Method::from_index(m)).map_or(0, |w| w as i32)).collect()));
             let total = t.r_total();
             s.set_r_total(f(total));
+            // on the account: first off what the customer owes, the rest is credit
+            let (off, kept) = t.r_account();
+            s.set_r_owed(if off == 0 { 0 } else if kept == 0 { 1 } else { 2 });
+            s.set_r_off(f(off));
+            s.set_r_kept(f(kept));
             s.set_r_can_pay(t.r_can_pay());
-            // what comes back: lines, and units (a weighed line counts as 1)
+            s.set_r_stopped(t.r_stopped().is_some());
+            let holder = t.r_holder();
+            s.set_r_holder_other(holder.is_some());
+            s.set_r_holder_none(holder == Some(None));
+            s.set_r_holder(holder.flatten().unwrap_or_default().into());
+            s.set_r_not_checked(t.r_not_checked());
+            s.set_r_warned(t.r_warned);
+            s.set_r_checked(t.r_checked());
+            s.set_r_was(t.r_was().map(&f).unwrap_or_default());
+            s.set_r_early(t.r_early);
+            // what comes back: lines, and their quantities added up, as "Items / Qty" on the slip
             let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
             s.set_r_items(back.len() as i32);
-            s.set_r_units(back.iter().map(|(l, q)| if l.loose { 1 } else { q / MILLI }).sum::<i64>() as i32);
-            s.set_r_back_list(back.iter().map(|(l, q)| format!("{} × {}", l.name, format_qty(*q))).collect::<Vec<_>>().join(", ").into());
+            s.set_r_units(format_qty(back.iter().map(|(_, q)| q).sum()).into());
+            let (named, more) = short_list(&back.iter().map(|(l, q)| (l.name.as_str(), *q)).collect::<Vec<_>>());
+            s.set_r_back_list(named.into());
+            s.set_r_back_more(more as i32);
             // the drawer: expected now, and after a cash pay-out (the shift's own rule:
             // cash refunds come out of the expected cash)
             let now_cash = t.expected_cash();
             s.set_r_drawer_now(f(now_cash));
             s.set_r_drawer_after(f(if t.r_method == Method::Cash { now_cash - total } else { now_cash }));
-            s.set_r_kick(t.r_will_kick());
+            s.set_r_kick(total > 0 && t.r_will_kick());
             let earlier = t.store.returned_amount(&b.id);
-            let earlier_n = t.r_before.iter().any(|q| *q > 0);
-            s.set_r_before_any(earlier_n);
+            s.set_r_before_any(earlier > 0);
             s.set_r_before_amount(f(earlier));
         }
         if t.dialog == Dialog::ReturnDone {
@@ -772,7 +869,9 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             });
             s.set_rd_has_slip(t.r_slip.is_some());
             if let Some(bm) = &t.r_slip {
-                s.set_rd_slip(slip_image(t.r_slip_seq, bm));
+                s.set_rd_slip(slip_parts(t.r_slip_seq, bm));
+                s.set_rd_slip_w(bm.w as i32);
+                s.set_rd_slip_h(bm.h as i32);
             }
         }
     }
@@ -795,7 +894,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_pf_motion(p.motion as i32);
     }
     if t.dialog == Dialog::NoSale {
-        s.set_ns_pin_len(t.ns_pin.len() as i32);
+        s.set_ns_pin_len(t.ns_pin.len().min(t.pin_max()) as i32);
         s.set_ns_reason(t.ns_reason.clone().into());
         s.set_ns_field(t.ns_field as i32);
     }
@@ -822,11 +921,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 }
 
 thread_local! {
-    /// The slip preview as a picture, made once per saved return.
-    static SLIP: RefCell<Option<(u64, slint::Image)>> = const { RefCell::new(None) };
+    /// The slip preview as a picture, made once per slip or receipt.
+    static SLIP: RefCell<Option<(u64, ModelRc<slint::Image>)>> = const { RefCell::new(None) };
 }
 
-/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
 /// The time of day in minutes, and the day beside today: 0 today, 1 yesterday, 2 another day.
 fn moment(at: &Stamp, now: &Stamp) -> (i32, i32, i32, i32) {
     let day = |s: &Stamp| (s.unix - i64::from(s.hour * 3600 + s.minute * 60)).div_euclid(60);
@@ -927,7 +1025,7 @@ fn render_backup(t: &Till, s: &S, now: &Stamp) {
     s.set_bk_copies(model(rows));
     // choosing a drive
     s.set_bk_pick(t.bk_pick);
-    s.set_bk_pin(t.bk_pin.as_ref().map_or(-1, |p| p.len() as i32));
+    s.set_bk_pin(t.bk_pin.as_ref().map_or(-1, |p| p.len().min(8) as i32));
     s.set_bk_cur(t.bk_cur as i32);
     s.set_bk_busy(t.bk_busy);
     s.set_bk_looking(v.drives.is_none());
@@ -985,6 +1083,8 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
             by: r.by.into(),
             made: MomentRow { when, day, mon, min },
             amount: r.amount.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            booked: r.booked.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            credit: r.credit,
             state: if r.held { 9 } else { send_code(r.state) },
             holds: r.holds as i32,
             why: refusal(&r.code),
@@ -1012,7 +1112,7 @@ fn refusal(code: &str) -> i32 {
         "TILL_DEVICE_UNKNOWN" => 2,
         "TILL_CUSTOMER_UNKNOWN" => 3,
         "TILL_PRODUCT_UNKNOWN" => 4,
-        "TILL_BILL_SERIES_MISMATCH" | "BILL_NO_INVALID" => 5,
+        "TILL_BILL_SERIES_MISMATCH" | "BILL_NO_INVALID" | "BILL_NO_UNKNOWN_SERIES" => 5,
         "TILL_SALE_UNKNOWN" => 6,
         "TILL_RETURN_TOO_MANY" => 7,
         "TILL_RETURN_ON_VOID" => 8,
@@ -1036,20 +1136,27 @@ fn backup_state(v: &BackupView) -> i32 {
     }
 }
 
-fn slip_image(seq: u64, bm: &crate::raster::Bitmap) -> slint::Image {
+/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
+/// It is cut into parts of 1,152 rows, one under the other (`SlipPaper`): Slint's software renderer cannot
+/// start further down in a picture than row 4,096 and left the end of a long bill white. 1,152 rows are a
+/// whole number of pixels in both places that show a slip, so no line is seen between two parts.
+fn slip_parts(seq: u64, bm: &crate::raster::Bitmap) -> ModelRc<slint::Image> {
     SLIP.with(|c| {
-        if let Some((s, img)) = c.borrow().as_ref() {
+        if let Some((s, parts)) = c.borrow().as_ref() {
             if *s == seq {
-                return img.clone();
+                return parts.clone();
             }
         }
-        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, bm.h as u32);
-        for (px, on) in buf.make_mut_slice().iter_mut().zip(&bm.px) {
-            *px = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
-        }
-        let img = slint::Image::from_rgb8(buf);
-        *c.borrow_mut() = Some((seq, img.clone()));
-        img
+        let part = |px: &[bool]| {
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, (px.len() / bm.w.max(1)) as u32);
+            for (to, on) in buf.make_mut_slice().iter_mut().zip(px) {
+                *to = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
+            }
+            slint::Image::from_rgb8(buf)
+        };
+        let parts = model(bm.px.chunks(bm.w.max(1) * 1152).map(part).collect());
+        *c.borrow_mut() = Some((seq, parts.clone()));
+        parts
     })
 }
 
@@ -1179,19 +1286,22 @@ impl Ui {
         };
         // its times are beside today's, and the next try follows the PC's clock when that is set
         let later = self.centre_minute.replace(minute) != minute && minute != 0;
+        if self.take_news() || later {
+            self.after();
+        }
+    }
+
+    /// Copies the network part's state in. False: there is nothing new.
+    fn take_news(&self) -> bool {
         let news = self.sync.as_ref().map(|h| h.status()).filter(|st| st.seq != self.sync_seq.get());
-        let Some(st) = news else {
-            if later {
-                self.after();
-            }
-            return;
-        };
+        let Some(st) = news else { return false };
         self.sync_seq.set(st.seq);
         self.till.borrow_mut().set_net(NetView {
             phase: st.phase,
             online: st.online,
             sending: st.sending,
             sign_in_error: st.sign_in_error,
+            sign_in_no: st.sign_in_no,
             link_error: st.link_error,
             error: st.error,
             ready: st.ready,
@@ -1203,9 +1313,32 @@ impl Ui {
             take_out: st.take_out,
             stopped: st.stopped,
             next_try: st.next_try,
+            returned: st.returned,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
-        self.after();
+        true
+    }
+
+    /// Before Enter counts on a return: what the server said since the screen was drawn. False: the question before
+    /// the pay-out is another one now, or gone, or it was drawn a moment ago. The cashier answered what stood
+    /// there before, so this Enter pays nothing, and the question says that it did not count.
+    fn still_asked(self: &Rc<Self>) -> bool {
+        let before = self.till.borrow().r_question();
+        if self.take_news() {
+            self.after();
+        }
+        let (now, reading) = {
+            let t = self.till.borrow();
+            (t.r_question(), !t.r_reading().is_zero())
+        };
+        if before.is_none() || (now == before && !reading) {
+            return true;
+        }
+        if now.is_some() {
+            self.till.borrow_mut().r_early = true;
+            self.after();
+        }
+        false
     }
 
     pub fn poll_backup(self: &Rc<Self>) {
@@ -1228,6 +1361,9 @@ impl Ui {
     }
 
     pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        if k == Key::Enter && self.till.borrow().r_open() && !self.still_asked() {
+            return true;
+        }
         let echo = echo_id(&k, m);
         let used = self.till.borrow_mut().key(k, m);
         self.after_input(true);
@@ -1284,6 +1420,9 @@ impl Ui {
                     let v = NetView { take_out: crate::sync::TakeOut::Asking, ..t.net.clone().unwrap_or_default() };
                     t.set_net(v);
                 }
+                if let Some(bill) = t.to_ask.take() {
+                    h.ask_returned(bill);
+                }
                 if std::mem::take(&mut t.wake) {
                     h.wake();
                 }
@@ -1306,6 +1445,7 @@ impl Ui {
                 // there is no loop in the self-test
                 let _ = slint::quit_event_loop();
             }
+            t.r_note_question();
             render(&mut t, &win);
             let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
             let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };
@@ -1369,8 +1509,9 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
     ui.till.borrow().spool.set_words(receipt_words(win));
     {
         let me = Rc::downgrade(&ui);
-        ui.print_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(300), move || {
+        ui.print_timer.start(slint::TimerMode::Repeated, crate::app::people::ALIVE, move || {
             if let Some(me) = me.upgrade() {
+                me.till.borrow_mut().alive();
                 me.poll_print();
             }
         });
@@ -1417,6 +1558,43 @@ pub fn wire_with(win: &TillWindow, mut till: Till, sync: Option<crate::sync::Syn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every item is named or counted, and the names take a few lines at most.
+    #[test]
+    fn the_list_of_what_comes_back_is_short_and_loses_none() {
+        assert_eq!(short_list(&[("Rice", 1_000)]), ("Rice × 1".into(), 0));
+        assert_eq!(short_list(&[("Rice", 1_000), ("Oil", 2_500)]), ("Rice × 1, Oil × 2.5".into(), 0));
+        let long = "x".repeat(300);
+        for name in ["Rice", "Extra item number 100 family pack", long.as_str(), "കുത്തരി മട്ട അരി പ്രത്യേക കുടുംബ പാക്കറ്റ്"] {
+            for n in [1, 2, 7, 10, 40, 120] {
+                let (said, more) = short_list(&vec![(name, 1_000); n]);
+                assert_eq!(said.matches(" × 1").count() + more, n, "{name} {n}: {said}");
+                assert!(said.matches(" × 1").count() > 0 && said.chars().count() <= LIST_CHARS + 2, "{name} {n}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_with_line_breaks_stays_in_its_line() {
+        assert_eq!(short_list(&[("Tea\n250 g", 1_000), ("Oil\r\n\n1 l\n", 2_000)]), ("Tea 250 g × 1, Oil 1 l × 2".into(), 0));
+        assert_eq!(breakable("Anil\nStores\u{2028}Chalai\u{85}Bazaar\tEast\u{b}Fort"), "Anil Stores Chalai Bazaar East Fort");
+        assert_eq!(breakable("Two  spaces "), "Two  spaces ", "what is no line break stays");
+    }
+
+    #[test]
+    fn only_a_very_long_word_gets_places_to_break() {
+        for same in ["", "Anil Stores", "Sree Padmanabha Traders and Wholesale Provision Merchants", "ശ്രീ പത്മനാഭ ട്രേഡേഴ്സ് ആൻഡ് ഹോൾസെയിൽ പ്രൊവിഷൻ"] {
+            assert_eq!(breakable(same), same);
+        }
+        assert_eq!(breakable(&"a".repeat(50)), format!("{0}\u{200b}{0}\u{200b}aa", "a".repeat(24)));
+        // no sign is torn from its letter, no joined letter from the one before it
+        let word = "ട്രേഡേഴ്സ്".repeat(8);
+        let parts: Vec<String> = breakable(&word).split('\u{200b}').map(String::from).collect();
+        assert!(parts.len() > 2 && parts.concat() == word, "{parts:?}");
+        for w in parts.windows(2) {
+            assert!(!w[0].ends_with('\u{d4d}') && matches!(w[1].chars().next(), Some('\u{d05}'..='\u{d39}')), "{parts:?}");
+        }
+    }
 
     #[test]
     fn decodes_special_keys() {

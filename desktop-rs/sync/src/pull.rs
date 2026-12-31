@@ -24,11 +24,14 @@
 
 use crate::api::{reason, Api, Reply};
 use crate::store::{SqlStore, TillStore};
+use crate::units::loose;
 use crate::wire::{iso, js, parse_ts, scaled};
 use crate::bill::TaxMode;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 
+/// Setting: when the shop's settings were last changed, as far as this PC has read them.
+pub const SHOP_ROW_AT: &str = "shop_row_at";
 /// Tables read through the probe, in apply order.
 pub const PROBED: &[&str] = &["business_profile", "inventory_locations", "products", "clients", "inventory_balances"];
 /// Tables read without a probe (contract s11 step 3).
@@ -64,6 +67,7 @@ pub struct PullReport {
     /// (table, rows applied)
     pub rows: Vec<(String, usize)>,
     /// Tables that could not be read this round, with the server's reason.
+    /// As `faults::part` says it, for the log.
     pub skipped: Vec<String>,
     pub server_now: Option<i64>,
 }
@@ -72,12 +76,12 @@ pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
         // 206: PostgREST's word for a page of a counted list
         Reply::Http(200 | 206, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
-        Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
+        Reply::Http(401, b) => Err(PullError::Auth(format!("HTTP 401: {}", reason(&b)))),
         Reply::Http(s, b) if s == 408 || s == 429 || s >= 500 => Err(PullError::Transport(format!("HTTP {s}: {}", reason(&b)))),
         Reply::Http(s, b) => {
             let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
             if v["code"].as_str() == Some("PGRST301") {
-                return Err(PullError::Auth(reason(&b)));
+                return Err(PullError::Auth(format!("HTTP {s}: {}", reason(&b))));
             }
             Err(PullError::Other(format!("HTTP {s}: {}", reason(&b))))
         }
@@ -130,9 +134,18 @@ fn billed_price(price: i64, bp: i64, price_inclusive: bool, mode: TaxMode) -> i6
     }
 }
 
-/// Sold by weight or volume (fractional quantities allowed).
-fn loose_unit(unit: &str) -> bool {
-    matches!(unit.trim().to_ascii_lowercase().as_str(), "kg" | "kgs" | "g" | "gm" | "gms" | "gram" | "grams" | "l" | "ltr" | "litre" | "liter" | "ml" | "m" | "mtr" | "meter" | "metre")
+/// Every product's rate for another GST way, from the price as the shop typed it. In the transaction
+/// that changes the way, so that no rate of the one way is ever read beside the other.
+pub(crate) fn price_all(tx: &Transaction, mode: TaxMode) -> rusqlite::Result<()> {
+    let mut read = tx.prepare("SELECT id, price, tax_bp, price_inclusive, rate FROM products WHERE price IS NOT NULL")?;
+    let mut write = tx.prepare("UPDATE products SET rate = ?2 WHERE id = ?1")?;
+    let rows: Vec<(i64, i64, i64)> = read
+        .query_map([], |r| Ok((r.get(0)?, billed_price(r.get(1)?, r.get(2)?, r.get(3)?, mode), r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, rate, _) in rows.iter().filter(|(_, new, old)| new != old) {
+        write.execute(params![id, rate])?;
+    }
+    Ok(())
 }
 
 fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite::Result<()> {
@@ -147,12 +160,13 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             let cost = v.get("costPrice").and_then(|x| scaled(x, 2)).unwrap_or(0);
             let barcode = s("barcode");
             tx.execute(
-                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10)
+                "INSERT INTO products (server_id, name, code, barcode, rate, tax_bp, stock_milli, cost, loose, hsn, deleted, price, price_inclusive, unit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (server_id) WHERE server_id IS NOT NULL DO UPDATE SET
                    name = excluded.name, code = excluded.code, barcode = excluded.barcode, rate = excluded.rate,
-                   tax_bp = excluded.tax_bp, cost = excluded.cost, loose = excluded.loose, hsn = excluded.hsn, deleted = excluded.deleted",
-                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose_unit(&s("unit")), s("hsn_code"), deleted],
+                   tax_bp = excluded.tax_bp, cost = excluded.cost, loose = excluded.loose, hsn = excluded.hsn, deleted = excluded.deleted,
+                   price = excluded.price, price_inclusive = excluded.price_inclusive, unit = excluded.unit",
+                params![s("id"), s("name"), s("sku"), if barcode.is_empty() { None } else { Some(barcode) }, rate, bp, cost, loose(&s("unit")), s("hsn_code"), deleted, price, incl, s("unit").trim()],
             )?;
         }
         "clients" => {
@@ -191,7 +205,7 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
             // What the web's receipt prints under the name (CashBillPrint), and its
             // footer text (print_settings.docTexts.rcptFooter). Empty clears.
             let footer = v.pointer("/print_settings/docTexts/rcptFooter").and_then(Value::as_str).unwrap_or("").to_string();
-            for (key, val) in [("shop_address", s("address")), ("shop_phone", s("phone")), ("shop_upi_id", s("upi_id")), ("receipt_footer", footer)] {
+            for (key, val) in [(SHOP_ROW_AT, s("updated_at")), ("shop_address", s("address")), ("shop_phone", s("phone")), ("shop_upi_id", s("upi_id")), ("receipt_footer", footer)] {
                 tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, val])?;
             }
         }
@@ -205,16 +219,8 @@ fn apply_row(tx: &Transaction, tbl: &str, v: &Value, mode: TaxMode) -> rusqlite:
     Ok(())
 }
 
-/// Recomputes the till's stock figures: the server's balance at the till's location
-/// minus what this till sold that the server has not booked yet (plus unsent returns,
-/// and voids of sent bills that are not sent yet).
-pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
-    let loc: Option<String> = store
-        .conn()
-        .query_row("SELECT id FROM stock_locations WHERE type = 'WAREHOUSE' AND deleted = 0 ORDER BY created_at ASC, id LIMIT 1", [], |r| r.get(0))
-        .optional()?;
-    store.conn().execute(
-        "WITH pend(pid, q) AS (
+/// `+`: see `outbox::RECHECKS`.
+pub(crate) const STOCK: &str = "WITH pend(pid, q) AS (
             SELECT l.product_id, l.qty_milli FROM bill_lines l JOIN bills b ON b.id = l.bill_id
               JOIN outbox o ON o.op_id = b.id AND o.kind = 'sale'
              WHERE b.status = 'saved' AND o.state <> 'sent'
@@ -222,7 +228,7 @@ pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
             SELECT l.product_id, -l.qty_milli FROM bill_lines l JOIN bills b ON b.id = l.bill_id
               JOIN outbox o ON o.op_id = b.id AND o.kind = 'sale'
               JOIN outbox v ON v.ref_id = b.id AND v.kind = 'void'
-             WHERE b.status = 'void' AND o.state = 'sent' AND v.state <> 'sent'
+             WHERE b.status = 'void' AND +o.state = 'sent' AND v.state <> 'sent'
             UNION ALL
             SELECT bl.product_id, -rl.qty_milli FROM return_lines rl JOIN returns r ON r.id = rl.return_id
               JOIN bill_lines bl ON bl.bill_id = r.bill_id AND bl.line_no = rl.line_no
@@ -234,7 +240,18 @@ pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
            server_stock_milli = COALESCE((SELECT q FROM srv WHERE srv.sid = products.server_id), 0),
            stock_milli = COALESCE((SELECT q FROM srv WHERE srv.sid = products.server_id), 0)
                        - COALESCE((SELECT SUM(q) FROM pend WHERE pend.pid = products.id), 0)
-         WHERE server_id IS NOT NULL",
+         WHERE server_id IS NOT NULL";
+
+/// Recomputes the till's stock figures: the server's balance at the till's location
+/// minus what this till sold that the server has not booked yet (plus unsent returns,
+/// and voids of sent bills that are not sent yet).
+pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
+    let loc: Option<String> = store
+        .conn()
+        .query_row("SELECT id FROM stock_locations WHERE type = 'WAREHOUSE' AND deleted = 0 ORDER BY created_at ASC, id LIMIT 1", [], |r| r.get(0))
+        .optional()?;
+    store.conn().execute(
+        STOCK,
         params![loc],
     )
 }
@@ -337,7 +354,7 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),
             Err(PullError::DiskFull) => return Err(PullError::DiskFull),
             // A table this server does not have (or cannot be read by updated_at): skip it.
-            Err(PullError::Other(m)) => rep.skipped.push(format!("{tbl}: {m}")),
+            Err(PullError::Other(m)) => rep.skipped.push(crate::faults::part(tbl, &m)),
         }
     }
     if stock_changed {
@@ -446,6 +463,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The unit is kept as the shop typed it, and a product whose unit changes in the shop changes here.
+    #[test]
+    fn the_unit_of_a_product_comes_with_it() {
+        let mut s = crate::store::MemoryStore::sample();
+        let row = |id: &str, unit: Value| serde_json::json!({"id": id, "name": id, "sku": id, "unit": unit, "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"});
+        let rows = [row("a", "kg".into()), row("b", " LITRE ".into()), row("c", "Ps".into()), row("d", Value::Null)];
+        save_page(&mut s, "products", &rows, (EPOCH, None)).unwrap();
+        let units = |s: &crate::store::SqlStore| -> Vec<(String, bool)> {
+            let mut st = s.conn().prepare("SELECT unit, loose FROM products WHERE server_id IS NOT NULL ORDER BY server_id").unwrap();
+            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            r
+        };
+        assert_eq!(units(&s), [("kg".into(), true), ("LITRE".into(), true), ("Ps".into(), false), (String::new(), false)]);
+        save_page(&mut s, "products", &[row("a", "PCS".into())], (EPOCH, None)).unwrap();
+        assert_eq!(units(&s)[0], ("PCS".into(), false));
+    }
+
     #[test]
     fn prices_follow_the_shop_mode() {
         // ₹100 + 18% shown in an inclusive till as ₹118
@@ -455,7 +489,6 @@ mod tests {
         assert_eq!(billed_price(6_563, 500, true, TaxMode::Exclusive), 6_250);
         assert_eq!(billed_price(6_250, 500, false, TaxMode::Exclusive), 6_250);
         assert_eq!(billed_price(6_250, 0, false, TaxMode::Inclusive), 6_250);
-        assert!(loose_unit("KG") && loose_unit(" ltr ") && !loose_unit("pcs") && !loose_unit(""));
         assert_eq!(enc("2026-12-12T05:11:00+00:00"), "2026-12-12T05%3A11%3A00%2B00%3A00");
     }
 }

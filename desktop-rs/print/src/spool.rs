@@ -301,7 +301,7 @@ fn note_late(st: &mut Status, job: &Job, res: &Result<(), Fault>) {
     match (job, res) {
         (Job::Receipt(r), Ok(())) => st.missed.retain(|n| n != &r.number),
         (_, Ok(())) => {}
-        (_, Err(f)) => eprintln!("bookledger till: the printer before this one: {f}"),
+        (_, Err(f)) => log::warn!("the printer before this one: {f}"),
     }
 }
 
@@ -312,7 +312,7 @@ fn note(st: &mut Status, job: Job, res: Result<(), Fault>) {
             st.kicked += 1;
         }
         (Job::Kick, Err(f)) => {
-            eprintln!("bookledger till: drawer did not open: {f}");
+            log::warn!("drawer did not open: {f}");
             st.drawer = Some(f);
         }
         (Job::Receipt(r), Ok(())) => {
@@ -333,7 +333,7 @@ fn note(st: &mut Status, job: Job, res: Result<(), Fault>) {
             st.printed += 1;
         }
         (Job::Test(..), Err(f)) => {
-            eprintln!("bookledger till: test slip did not print: {f}");
+            log::warn!("test slip did not print: {f}");
             st.printer = Some(f);
         }
         (Job::Slip(..), Ok(())) => {
@@ -341,11 +341,11 @@ fn note(st: &mut Status, job: Job, res: Result<(), Fault>) {
             st.printed += 1;
         }
         (Job::Slip(name, _), Err(f)) => {
-            eprintln!("bookledger till: {name} did not print: {f}");
+            log::warn!("{name} did not print: {f}");
             st.printer = Some(f);
         }
         (Job::Receipt(r), Err(f)) => {
-            eprintln!("bookledger till: receipt {} did not print: {f}", r.number);
+            log::warn!("receipt {} did not print: {f}", r.number);
             st.printer = Some(f);
             if let Some(old) = st.failed.take() {
                 if old.number != r.number && !st.missed.contains(&old.number) {

@@ -31,7 +31,7 @@ component Fields inherits VerticalLayout {
 
 export component TakeOutScreen inherits Rectangle {
     pure function why(n: int) -> string {
-        n == 1 ? @tr("This email and password were not accepted. Nothing has changed.")
+        n == 1 ? @tr("The email or password is wrong. Nothing has changed.")
         : n == 2 ? @tr("This sign-in belongs to another shop. Sign in as the owner of the shop above.")
         : n == 3 ? @tr("Only the owner of the shop can do this. Nothing has changed.")
         : n == 4 ? @tr("A bill, a return or a shift was made on this PC, so it stays in the shop. Nothing has changed.")

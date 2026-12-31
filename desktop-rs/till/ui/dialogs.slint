@@ -1,6 +1,6 @@
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, DialogShell, DialogFooter, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
-import { S, Words } from "state.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, DialogShell, DialogFooter, Avatar, Hint, SumRow, SlipPaper, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { S, Words, BillRow } from "state.slint";
 import { AboutSlint } from "std-widgets.slint";
 
 component ErrorText inherits UiText {
@@ -382,16 +382,63 @@ export component BillsDialog inherits DialogShell {
     }
     UiText { text: @tr("A returned bill keeps its number and total; the mark shows how much has come back. Void works only while a bill is still waiting on this PC, with a supervisor's PIN."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
     DialogFooter {
-        Btn { text: @tr("Reprint"); key: @tr("Ctrl P"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Ctrl+P"); } }
-        Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Del"); } }
+        Btn { text: @tr("See receipt"); key: @tr("Space"); kind: 1; disabled: S.b-rows.length == 0; width: (parent.width - 24px) / 4; clicked => { S.press("Space"); } }
+        Btn { text: @tr("Reprint"); key: @tr("Ctrl P"); kind: 1; width: (parent.width - 24px) / 4; clicked => { S.press("Ctrl+P"); } }
+        Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; width: (parent.width - 24px) / 4; clicked => { S.press("Del"); } }
         Btn {
             text: @tr("Return items");
             key: @tr("Enter");
             disabled: S.b-rows.length == 0 || S.b-rows[S.b-cur].state == 4 || S.b-rows[S.b-cur].ret == 2;
-            width: (parent.width - 16px) / 3;
+            width: (parent.width - 24px) / 4;
             clicked => { S.press("Enter"); }
         }
     }
+}
+
+// ------------------------------------------------------------------ a bill's receipt (from F9, Space)
+
+// Only to look at: no key or button here prints, saves or sends (src/app.rs, key_receipt).
+export component ReceiptDialog inherits DialogShell {
+    property <BillRow> bill: S.b-rows[S.b-cur];
+    // 360 px for 80 mm paper (576 dots), 240 px for 58 mm
+    property <length> paper-w: S.b-slip-w * 0.625px;
+    property <length> paper-h: S.b-slip-h * 0.625px;
+    property <length> room: root.height - (root.bill.ret != 0 ? 330px : 300px);
+    property <bool> scrolls: root.paper-h + 40px > root.room;
+    title: @tr("Receipt of bill {}", root.bill.number);
+    subtitle: @tr("Total {} · only to look at, nothing is printed here", root.bill.total);
+    card-width: 540px;
+    close => { S.press("Esc"); }
+    Rectangle {
+        height: min(root.paper-h + 40px, root.room);
+        background: Tok.tile;
+        border-radius: Tok.r-card;
+        clip: true;
+        // a long receipt moves with Up and Down, or the mouse wheel
+        paper := Flickable {
+            content-height: root.paper-h + 40px;
+            property <int> step: S.b-slip-step;
+            property <int> seen;
+            init => { self.seen = S.b-slip-step; }
+            changed step => {
+                self.content-y = min(0px, max(self.height - self.content-height, self.content-y - (self.step - self.seen) * 80px));
+                self.seen = self.step;
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 8px;
+                width: root.paper-w + 24px;
+                height: root.paper-h + 24px;
+                background: Tok.surface;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-blur: 8px;
+                drop-shadow-color: #1114181A;
+                SlipPaper { x: 12px; y: 12px; parts: S.b-slip; dot: 0.625px; width: root.paper-w; height: root.paper-h; }
+            }
+        }
+    }
+    if root.bill.ret != 0: UiText { text: root.bill.ret == 2 ? @tr("Returned · {}. The receipt is as the bill was sold; it does not show returns.", root.bill.ret-amount) : @tr("Part returned · {}. The receipt is as the bill was sold; it does not show returns.", root.bill.ret-amount); font-size: 13px; color: Tok.body; wrap: word-wrap; }
+    UiText { text: root.scrolls ? @tr("↑ ↓ or the mouse wheel moves the paper · Esc or Space goes back to the list") : @tr("Esc or Space goes back to the list"); font-size: 12px; color: Tok.mute; }
 }
 
 // ------------------------------------------------------------------ void (from F9, Del)

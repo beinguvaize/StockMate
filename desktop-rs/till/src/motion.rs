@@ -415,7 +415,7 @@ impl Fx {
         runs.push(run);
         if runs.len() == PROBE_RUNS {
             if let Some(ms) = verdict(&runs) {
-                eprintln!("bookledger till: motion auto-off: median {ms} ms/frame (software renderer)");
+                log::warn!("motion auto-off: median {ms} ms/frame (software renderer)");
                 self.slow.set(Some(ms));
             }
         }

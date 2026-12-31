@@ -281,7 +281,22 @@ export component ShopSignInScreen inherits Rectangle {
                     PasswordBox { }
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
                     if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
-                    if S.si-error != "": UiText { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    if S.si-error != "" && S.si-why != 8: UiText {
+                        text: S.si-why == 1 ? @tr("The email or password is wrong.")
+                            : S.si-why == 2 ? @tr("The server did not answer. Check the internet and try again.")
+                            : S.si-why == 3 ? @tr("The server cannot check it right now. Try again in a few minutes.")
+                            : S.si-why == 4 ? @tr("Too many tries. Wait a few minutes and try again.")
+                            : S.si-why == 5 ? @tr("This email is not confirmed yet. Open the link that was sent to it, then sign in here.")
+                            : S.si-why == 6 ? @tr("This sign-in is switched off. Ask the shop's owner.")
+                            : S.si-why == 7 ? @tr("The sign-in was right, but this PC could not keep it. Try again. If it stays like this, call bookledger support.")
+                            : S.si-why == 0 ? @tr("The sign-in did not work. Try again. If it stays like this, call bookledger support.")
+                            : S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error;
+                        font-size: 13px;
+                        color: Tok.red-text;
+                        wrap: word-wrap;
+                    }
+                    // the server's or the system's own words, not translated
+                    if S.si-error != "" && S.si-why >= 0 && S.si-why != 1: UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
                     Rectangle { height: S.msg != 0 && !S.si-busy ? 12px : 0; }
                     ErrorLine { code: S.si-busy ? 0 : S.msg; }
                     Rectangle { height: 22px; }
@@ -421,20 +436,22 @@ export component OpenShiftScreen inherits Rectangle {
 component Banner inherits Rectangle {
     // 1 offline, 2 sending, 3 checking, 4 refused, 5 no contact 24 h+,
     // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out,
-    // 10 no daily backup
+    // 10 no daily backup, 13 clock wrong at the last contact, 14 very many bills waiting for the internet
     in property <int> kind;
     // arrival (spec 5.6): 0 -> 1 as the banner arrives; the text slides in 6 px. Its height
     // is instant: animating it would slide the whole cart under the cashier.
     in property <float> reveal: 1;
     property <bool> stop: kind == 6 || kind == 8;
+    // these lines hide the one that counts the days without a contact: near the limit they say them, in fewer words of their own
+    property <bool> days: S.banner-near && (kind == 4 || kind == 7 || kind == 9 || kind == 12);
     height: 38px;
     opacity: root.reveal;
     border-radius: Tok.r-card;
-    background: kind == 1 || kind == 5 || kind == 7 || kind == 10 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    background: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
     animate background { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     border-width: kind == 3 ? 1px : 0;
     border-color: Tok.line;
-    property <color> fg: kind == 1 || kind == 5 || kind == 7 || kind == 10 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    property <color> fg: kind == 1 || kind == 5 || kind == 7 || kind == 10 || kind == 12 || kind == 13 || kind == 14 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
     animate fg { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     HorizontalLayout {
         x: (1 - root.reveal) * -6px;
@@ -443,7 +460,7 @@ component Banner inherits Rectangle {
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 || kind == 14 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 || kind == 13 ? Icons.clock : Icons.alert; }
         }
         UiText {
             horizontal-stretch: 1;
@@ -451,20 +468,23 @@ component Banner inherits Rectangle {
             font-size: 13.5px;
             color: root.fg;
             overflow: elide;
-            text: kind == 1 ? @tr("Working offline — {} bills waiting to send. Billing carries on; they send by themselves when the internet is back.", S.sync-waiting)
+            text: kind == 1 ? Words.offline(S.sync-waiting)
                 : kind == 2 ? @tr("Back online — sending bills: {} of {} sent.", S.sync-sent, S.sync-waiting)
-                : kind == 3 ? @tr("{} is not confirmed yet — checking with the server. The bill is on this PC; don't bill it again.", S.problem-bill)
-                : kind == 4 ? @tr("{} was refused by the server (code {}). It stays on this PC. Needs the owner.", S.problem-bill, S.problem-code)
-                : kind == 5 ? @tr("No contact with the server since {}. Billing carries on; {} bills are safe on this PC.", Words.day-time(S.banner-day, S.banner-mon, S.banner-time), S.sync-waiting)
+                : kind == 3 ? @tr("{} is not confirmed yet. It is on this PC; don't bill it again.", S.problem-bill)
+                : kind == 4 ? (root.days ? @tr("{} was refused by the server. Needs the owner.", S.problem-bill) : @tr("{} was refused by the server. It stays on this PC. Needs the owner.", S.problem-bill))
+                : kind == 5 ? Words.no-contact(S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time))
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
+                : kind == 13 ? Words.clock-wrong(S.banner-ahead)
+                : kind == 14 ? (S.banner-days == 0 ? @tr("{} bills are waiting to send. Connect to the internet soon. Billing carries on.", S.sync-waiting) : @tr("{} bills wait, no contact since {}. Connect to the internet soon. Billing carries on.", S.sync-waiting, Words.day-time(S.banner-day, S.banner-mon, S.banner-time)))
                 : kind == 10 ? (!S.bk-ever ? @tr("There is no backup yet. Billing carries on. Please tell the owner.") : S.bk-days >= 2 ? @tr("No backup for {} days. Billing carries on. Please tell the owner.", S.bk-days) : @tr("The daily backup did not work. Billing carries on. Please tell the owner."))
+                : kind == 12 ? (root.days ? @tr("GST setting changed, new prices not here yet. Bills made now may need the owner's check.") : @tr("The shop's GST setting has changed, but the new prices are not here yet. Bills made now may need the owner's check."))
                 : kind == 11 ? @tr("This PC was taken out of the shop: no new bills. Not sent: {}. Do not delete anything. Call bookledger support.", S.taken-left)
-                : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
-                : @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once.");
+                : kind == 9 ? (root.days ? Words.signed-out-near(S.sync-waiting) : Words.signed-out(S.sync-waiting))
+                : @tr("New bills are stopped: the clock is behind the last bill. Fix the date and time. If right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-        if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 5 || (kind == 14 && S.banner-days > 0): UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 2: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -501,6 +521,7 @@ component Banner inherits Rectangle {
             VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl Shift S"); } }
             UiText { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
+        if root.days: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
     }
 }
 
@@ -677,11 +698,11 @@ export component BillingScreen inherits Rectangle {
                                         UiText { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
                                         if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
                                         if l.below-zero: Rectangle { horizontal-stretch: 1; }
-                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0: VerticalLayout {
+                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0 && S.qe-msg != 4: VerticalLayout {
                                             alignment: center;
                                             Pill {
                                                 kind: 2;
-                                                text: S.qe-msg == 1 ? @tr("Whole numbers only") : S.qe-msg == 2 ? @tr("0 is not a quantity: Del removes the line") : @tr("Type a quantity (weighed items: up to 3 decimals)");
+                                                text: S.qe-msg == 1 ? @tr("Whole numbers only") : S.qe-msg == 2 ? @tr("0 is not a quantity: Del removes the line") : @tr("Not a quantity");
                                             }
                                         }
                                     }
@@ -689,12 +710,13 @@ export component BillingScreen inherits Rectangle {
                                     Rectangle {
                                         width: Col.qty;
                                         property <bool> editing: S.qe-active && S.qe-line == i;
-                                        if !editing: NumText { x: 0; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing && l.small != "": UiNumText { x: 0; y: parent.height / 2 + 2px; width: parent.width; height: 14px; text: l.small; font-size: 11px; color: Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing: NumText { x: 0; y: l.small != "" ? -7px : 0px; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                         if !editing: TouchArea { enabled: !root.locked; clicked => { S.pick("line-qty", i); } mouse-cursor: root.locked ? default : text; }
                                         if editing: Rectangle {
-                                            x: 8px;
+                                            x: parent.width - self.width; // "1.250 kg" needs more than the column
                                             y: (parent.height - 30px) / 2;
-                                            width: parent.width - 8px;
+                                            width: max(parent.width - 8px, typed.preferred-width + 20px);
                                             height: 30px;
                                             border-radius: Tok.r-input;
                                             background: Tok.surface;
@@ -714,7 +736,7 @@ export component BillingScreen inherits Rectangle {
                                                         height: 20px;
                                                         background: S.qe-fresh ? Tok.amber-select : transparent;
                                                         border-radius: 3px;
-                                                        HorizontalLayout { NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
+                                                        HorizontalLayout { typed := NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
                                                     }
                                                 }
                                                 if !S.qe-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
@@ -845,9 +867,11 @@ export component BillingScreen inherits Rectangle {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 16px;
-                        Hint { key: "↑ ↓"; label: @tr("move"); }
-                        Hint { key: @tr("Enter"); label: @tr("add 1"); }
-                        Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
+                        property <bool> near: S.drop-cur == -1 && S.drop.length > 0;
+                        if near: TightText { text: Words.msg(113, ""); font-weight: 600; font-size: 12.5px; color: Tok.ink; vertical-alignment: center; }
+                        if !near: Hint { key: "↑ ↓"; label: @tr("move"); }
+                        if !near: Hint { key: @tr("Enter"); label: S.drop-adds == "" ? @tr("add 1") : @tr("add {}", S.drop-adds); }
+                        if !near && S.drop-adds == "": Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
                         Hint { key: @tr("Esc"); label: @tr("close"); }
                         Rectangle { horizontal-stretch: 1; }
                         UiText { text: @tr("{} of {} items", S.drop-total, S.catalog-size); font-size: 12px; color: Tok.body; vertical-alignment: center; }
@@ -958,7 +982,7 @@ export component BillingScreen inherits Rectangle {
                         if S.tax-split: SumRow { label: @tr("CGST"); value: S.tax-a; }
                         if S.tax-split: SumRow { label: @tr("SGST"); value: S.tax-b; }
                         if !S.tax-split: SumRow { label: S.tax-label; value: S.tax-total; }
-                        UiText { text: @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
+                        if S.bill-way != 2: UiText { text: S.bill-way == 1 ? @tr("{} is added to the prices.", S.tax-label) : @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
                     }
                 }
                 // device notes

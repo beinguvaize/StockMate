@@ -45,10 +45,20 @@ export const SEALED_LISTS = Object.freeze([
 
 const sealKey = (table) => `seal:${table}`;
 const editKey = (table) => `localEdit:${table}`;
-/** A question answered this long after the list was read says nothing about it. */
+/** A question answered this long after the read began says nothing about it. */
 const MAX_GAP_MS = 60_000;
-/** The question is asked beside the read and may be answered a little after it began. */
+/** Added to the time the answer took: a change saved a moment before counts as during the read. */
 const READ_MARGIN_MS = 10_000;
+
+/**
+ * How long ago, on this device. Two clocks, the longer of the two: the wall
+ * clock can be set back, and the other one can stand still while the computer
+ * sleeps. Too long only means a list is not sealed.
+ */
+const stopwatch = () => {
+  const wall = Date.now(); const steady = performance.now();
+  return () => Math.max(Date.now() - wall, performance.now() - steady);
+};
 
 /** This device changed its own copy of `table`: the next open reads it whole. */
 export async function noteLocalEdit(table) {
@@ -151,6 +161,9 @@ export async function readList({ table, query, opts, scope }) {
   /** Seal what is now on this device, if it is all there and nobody touched it. */
   const sealer = (rows, at, day) => async () => {
     const copy = new Map((await getRecords(table)).map((r) => [r.id, r]));
+    // A row given twice: two rows alike in the sort changed places between two
+    // pages, so another row may have been left out though nothing changed.
+    if (new Set(rows.map((r) => r.id)).size !== rows.length) return;
     const allThere = rows.every((r) => copy.has(r.id) && copy.get(r.id).updated_at === r.updated_at);
     if (!at || !allThere || ((await getMeta(editKey(table))) || null) !== edit) return;
     const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
@@ -161,11 +174,12 @@ export async function readList({ table, query, opts, scope }) {
    * Pages are cut by position, so a row added, renamed or deleted while a long
    * list was being read can leave out one nobody touched, and no "changed
    * since" question would ever bring it back. Such a list is sealed only if
-   * the server says nothing in it moved during the read.
+   * the server says nothing in it moved during the read. `at` is the server's
+   * time, given at most `afterMs` after the read began.
    */
-  const heldStill = async (rows, at) => {
+  const heldStill = async (rows, at, afterMs) => {
     if (rows.length < PAGE_SIZE) return true;
-    const since = new Date(Date.parse(at) - READ_MARGIN_MS).toISOString();
+    const since = new Date(Date.parse(at) - afterMs - READ_MARGIN_MS).toISOString();
     const said = decide((await probe.ask(tenantId, { [table]: { t: table, s: since } }, client)).t?.[table], table);
     return said.kind === 'none' && !said.tombstones.length;
   };
@@ -189,19 +203,19 @@ export async function readList({ table, query, opts, scope }) {
     if (res.error || res.complete === false || !ans) return res;
     // Sealed again as of the question, which was answered before this read
     // began: anything that changes from then on is asked for next time.
-    return { ...res, seal: async () => { if (await heldStill(res.store, ans.now)) await sealer(res.store, ans.now, today)(); } };
+    return { ...res, seal: async () => { if (await heldStill(res.store, ans.now, 0)) await sealer(res.store, ans.now, today)(); } };
   }
 
   // Read whole, and ask the server's time beside it for the seal.
-  const asked = ask().then((ans) => ({ at: ans.now, when: Date.now() }), () => null);
+  const sinceStart = stopwatch();
+  const asked = ask().then((ans) => ({ at: ans.now, tookMs: sinceStart() }), () => null);
   const res = await whole();
   if (res.error || res.complete === false) return res;
-  const readAt = Date.now();
   return {
     ...res,
     seal: async () => {
       const t = await asked;
-      if (t?.at && Math.abs(t.when - readAt) < MAX_GAP_MS && await heldStill(res.store, t.at)) await sealer(res.store, t.at, today)();
+      if (t?.at && t.tookMs < MAX_GAP_MS && await heldStill(res.store, t.at, t.tookMs)) await sealer(res.store, t.at, today)();
     },
   };
 }

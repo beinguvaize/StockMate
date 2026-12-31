@@ -134,7 +134,8 @@ export const zonePills = (pending) => {
 
 export const filterByZone = (pending, zone) => (zone === 'ALL' ? pending : pending.filter((i) => zoneOf(i) === zone));
 
-export const invoiceNo = (inv) => String(inv?.invoice_number || inv?.id || '').replace(/^#+/, '');
+/** The invoice's number. An invoice without one says "Invoice", never the id behind it. */
+export const invoiceNo = (inv) => String(inv?.invoice_number || '').replace(/^#+/, '') || 'Invoice';
 
 /** Sum of grand totals of the given invoice ids (the dispatch target, as before). */
 export const selectedTotal = (ids, deliveryInvoices) => ids.reduce((s, id) => {

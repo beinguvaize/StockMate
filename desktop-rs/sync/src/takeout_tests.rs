@@ -102,6 +102,20 @@ fn a_no_changes_nothing() {
     };
     h.take_out(EMAIL.into(), "wrong".into());
     assert!(matches!(ended(&h), TakeOut::No(NotOut::SignIn(_))), "{:?}", h.status().take_out);
+    // the server could not check it, or would not: that says nothing about the password
+    for (code, words) in [(503, r#"{"msg":"upstream"}"#), (429, r#"{"msg":"rate limit"}"#), (403, r#"{"error_code":"new","msg":"no"}"#)] {
+        pc.m.with(|s| s.sign_in_answer = Some((code, words.into())));
+        assert!(matches!(ask(&h), TakeOut::No(NotOut::Other(_))), "{code} {:?}", h.status().take_out);
+        assert_eq!(pc.far(), None);
+    }
+    // an answer that repeats the request, and one with a session in it
+    for (code, words) in [(400, json!({ "email": EMAIL, "password": PASSWORD })), (201, json!({ "access_token": "ACCESS-1", "refresh_token": "REFRESH-1" }))] {
+        pc.m.with(|s| s.sign_in_answer = Some((code, words.to_string())));
+        ask(&h);
+        let all = format!("{:?}", h.status());
+        assert!(matches!(h.status().take_out, TakeOut::No(NotOut::Other(_))) && ![PASSWORD, "ACCESS-1", "REFRESH-1"].iter().any(|x| all.contains(x)), "{all}");
+    }
+    pc.m.with(|s| s.sign_in_answer = None);
     pc.m.with(|s| s.not_owners.insert(OWNER.into()));
     ask(&h);
     said(&h, NotOut::NotOwner);
@@ -313,7 +327,7 @@ fn it_is_noticed_while_a_shift_is_open() {
     for _ in 0..2 {
         let p = s.search_products("Item", 1).0.remove(0);
         let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
-        let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
+        let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: s.tax_mode() };
         let total = b.totals().total;
         s.save_bill(crate::clock::Stamp::from_unix(1_798_000_100, 330), b, vec![(crate::store::Method::Cash, total)], 0).unwrap();
     }

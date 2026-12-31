@@ -62,6 +62,19 @@ export const formatQty = (qty, unit) => {
   return String(Number(n.toFixed(3)));
 };
 
+/**
+ * The quantity on a printed bill: what was sold, whatever the unit says.
+ *
+ * A saved POS line carries no unit, so formatQty rounded it: 0.25 KG printed
+ * "0" beside the right amount. Paper must agree with its own money, so up to
+ * three decimals always print and trailing zeros are dropped. Entry fields
+ * and stock warnings keep formatQty.
+ */
+export const formatPrintQty = (qty) => {
+  const n = Number(qty);
+  return Number.isFinite(n) ? String(Number(n.toFixed(3))) : '0';
+};
+
 /** Quantity with its unit, e.g. "0.25 KG". Falls back cleanly when unit is unset. */
 export const formatQtyWithUnit = (qty, unit) => {
   const u = String(unit ?? '').trim();
