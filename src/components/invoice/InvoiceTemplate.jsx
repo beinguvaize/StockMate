@@ -123,7 +123,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     ? { ...DEFAULT_DOC_TEXTS, ...textsOverride }
     : { ...DEFAULT_DOC_TEXTS, ...older.texts };
 
-  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}) };
+  // A cancelled invoice asks for no money: no due date, balance, pay QR, UPI or bank details.
+  const cancelled = isCancelledInvoice(invoice);
+  const invOpts = { ...DEFAULT_INV_OPTS, ...older.opts, ...(optsOverride || {}), ...(cancelled && { bank: false }) };
 
   // What the column registry needs to decide which columns exist: the bill
   // (interstate or not) and the print options (HSN on or off).
@@ -188,8 +190,6 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const grandTotal    = parseFloat(invoice.grand_total ?? invoice.grandTotal ?? 0);
   const roundOff      = parseFloat(invoice.round_off ?? invoice.roundOff ?? 0);
   const paidAmount    = parseFloat(invoice.paid_amount ?? 0);
-  // A cancelled invoice asks for no money: no due date, balance or pay QR.
-  const cancelled = isCancelledInvoice(invoice);
   const outstandingBalance = cancelled ? 0 : parseFloat(safeClient.outstanding_balance ?? safeClient.outstanding ?? 0);
 
   const derivedTaxable = items.reduce((s, i) => s + i.taxable,   0);

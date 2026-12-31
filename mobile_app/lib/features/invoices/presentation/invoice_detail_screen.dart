@@ -271,7 +271,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
         irnStatus == 'FAILED' ||
         irnStatus == 'NOT_APPLICABLE';
 
-    final canReturn = invoice.items != null && invoice.items!.isNotEmpty;
+    // Nothing goes back, and no tax invoice is made, on a voided bill.
+    final canReturn = !invoice.isVoided && invoice.items != null && invoice.items!.isNotEmpty;
 
     // Waiting on this phone (send_bills_mode, sync-11): marked, Print and
     // Share closed until it is on the server, with Send now. When the send
@@ -606,9 +607,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             ? (irnStatus == 'FAILED' ? 'Retry' : 'Generate')
                             : null,
                       ),
-                    if (isSale && !hasLinked && waiting)
+                    if (isSale && !hasLinked && waiting && !invoice.isVoided)
                       _linkRow('GST invoice', SyncStrings.gstAfterSend),
-                    if (isSale && !hasLinked && !waiting)
+                    if (isSale && !hasLinked && !waiting && !invoice.isVoided)
                       _linkRow('GST invoice',
                           'Issue a tax invoice for this sale',
                           onTap: () => _convertToInvoice(context, ref)),
@@ -1768,16 +1769,18 @@ class InvoiceDetailScreen extends ConsumerWidget {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text('BANK / UPI',
-                              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
-                          pw.SizedBox(height: 6),
-                          if (biz?.upiId?.isNotEmpty == true)
-                            _bankRow('UPI', biz!.upiId!, subtle, ink),
-                          _bankRow('Bank', 'N/A', subtle, ink),
-                          _bankRow('A/C', 'N/A', subtle, ink),
-                          _bankRow('IFSC', 'N/A', subtle, ink),
+                          if (!invoice.isVoided) ...[
+                            pw.Text('BANK / UPI',
+                                style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
+                            pw.SizedBox(height: 6),
+                            if (biz?.upiId?.isNotEmpty == true)
+                              _bankRow('UPI', biz!.upiId!, subtle, ink),
+                            _bankRow('Bank', 'N/A', subtle, ink),
+                            _bankRow('A/C', 'N/A', subtle, ink),
+                            _bankRow('IFSC', 'N/A', subtle, ink),
+                          ],
                           if (terms != null) ...[
-                            pw.SizedBox(height: 14),
+                            if (!invoice.isVoided) pw.SizedBox(height: 14),
                             pw.Text('TERMS & CONDITIONS',
                                 style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink, letterSpacing: 0.5)),
                             pw.SizedBox(height: 4),

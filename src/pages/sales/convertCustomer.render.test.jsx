@@ -179,10 +179,10 @@ describe('the bill list', () => {
     const { createRoot } = await import('react-dom/client');
     const r = createRoot(el);
     const sale = { id: 'SAL-1', date: '2026-12-23', totalAmount: 100, paymentStatus: 'PAID', status: 'COMPLETED', items: [], ...over };
-    await act(async () => { r.render(<MemoryRouter><InvoiceList sales={[sale]} clients={[]} initialDetailId="SAL-1" onConvertToInvoice={none} /></MemoryRouter>); });
+    await act(async () => { r.render(<MemoryRouter><InvoiceList sales={[sale]} clients={[]} initialDetailId="SAL-1" onConvertToInvoice={none} onReturn={none} /></MemoryRouter>); });
     const t = document.body.textContent; // the bill's panel is drawn there
     await act(async () => r.unmount());
-    return { offer: t.includes('Issue GST invoice'), issued: t.includes('GST invoice issued') };
+    return { offer: t.includes('Issue GST invoice'), issued: t.includes('GST invoice issued'), back: t.includes('Return items') };
   };
   it('offers a GST invoice on a standing or a refunded bill, not on a voided one', async () => {
     expect(await offered({})).toMatchObject({ offer: true });
@@ -190,6 +190,13 @@ describe('the bill list', () => {
     expect(await offered({ voided_at: '2026-12-23T07:00:00Z' })).toMatchObject({ offer: false, issued: false });
     expect(await offered({ status: 'VOIDED' })).toMatchObject({ offer: false });
     expect(await offered({ paymentStatus: 'VOIDED' })).toMatchObject({ offer: false });
+  });
+  it('takes goods back on a standing bill, not on a voided or cancelled one', async () => {
+    const items = [{ id: 'a', name: 'Rice', quantity: 1, rate: 100 }];
+    expect(await offered({ items })).toMatchObject({ back: true });
+    for (const gone of [{ voided_at: '2026-12-23T07:00:00Z' }, ...['VOIDED', 'VOID', 'CANCELLED'].flatMap((s) => [{ status: s }, { paymentStatus: s }])]) {
+      expect(await offered({ items, ...gone })).toMatchObject({ back: false, offer: false });
+    }
   });
   it('a voided bill that has one still says so', async () => {
     expect(await offered({ status: 'VOIDED', invoice_id: 'i' })).toMatchObject({ offer: false, issued: true });

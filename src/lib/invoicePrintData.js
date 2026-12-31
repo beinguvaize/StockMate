@@ -58,9 +58,9 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
 
   const rules = documentRules(biz, { kind: 'invoice' });
   const docKey = DOC_TYPE_KEYS[rules.regType] || 'TAX_INVOICE';
-  // A cancelled invoice asks for no money: no due date, balance or pay QR.
+  // A cancelled invoice asks for no money: no due date, balance, pay QR, UPI or bank details.
   const cancelled = isCancelledInvoice(inv);
-  const show = { ...opts, ...lockedOptsFor(docKey), ...(cancelled && { partyBalance: false }) };
+  const show = { ...opts, ...lockedOptsFor(docKey), ...(cancelled && { partyBalance: false, bank: false }) };
   const showTax = rules.showTax;
 
   const taxMode = String(biz.tax_mode || inv.tax_mode || 'EXCLUSIVE').toUpperCase();
