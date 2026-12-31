@@ -132,17 +132,38 @@ describe.each(Object.entries(PAGES))('%s', (_name, page) => {
       expect(dom.document.activeElement).toBe(box());
     });
 
-    it('an address that has an account shows exactly the same screen', async () => {
+    it('switch on, an address that has an account shows exactly the same screen', async () => {
       await signUp(NEW);
       const fresh = text();
       for (const answer of [
         { data: { user: { id: 'x', identities: [] }, session: null }, error: null },
-        no(refusal('user_already_exists', 422, 'User already registered')),
         no(GAP),
       ]) {
         await act(async () => root.unmount());
         await signUp(answer);
         expect(text()).toBe(fresh);
+      }
+    });
+
+    it('switch off, an address that has an account: stays on the form, promises no code, keeps what was typed', async () => {
+      for (const err of [
+        refusal('user_already_exists', 422, 'User already registered'),
+        refusal('email_exists', 422, 'A user with this email address has already been registered'),
+        refusal(undefined, 400, 'User already registered'),
+      ]) {
+        await signUp(no(err));
+        expect(seen.at.pathname).toBe(page.path);
+        expect(box()).toBeUndefined();
+        expect(role('alert')).toBe('Could not create an account with this email. If you already have one, sign in or reset your password.');
+        expect(text()).not.toMatch(/sent|check your email/i);
+        expect(auth.resend).not.toHaveBeenCalled();
+        const typed = { name: 'New Owner', email: EMAIL, password: 'a-long-password', confirm: 'a-long-password' };
+        for (const [f, v] of Object.entries(typed)) expect(props(byId(`${page.signUp}-${f}`)).value).toBe(v);
+        // The password is not what is wrong: its boxes stay plain.
+        for (const f of ['password', 'confirm']) expect(byId(`${page.signUp}-${f}`).getAttribute('aria-invalid')).toBeNull();
+        await click('Sign in');
+        expect(byId(`${page.signIn}-email`)).toBeTruthy();
+        await act(async () => root.unmount());
       }
     });
 
@@ -286,6 +307,7 @@ describe.each(Object.entries(PAGES))('%s', (_name, page) => {
       await click('Change email');
       expect(props(byId(`${page.signUp}-name`)).value).toBe('New Owner');
       expect(props(byId(`${page.signUp}-email`)).value).toBe(EMAIL);
+      expect(dom.document.activeElement).toBe(byId(`${page.signUp}-email`));
     });
 
     it('Sign in: the sign-in form with the email filled', async () => {
@@ -317,6 +339,18 @@ describe.each(Object.entries(PAGES))('%s', (_name, page) => {
       expect(text()).not.toContain('If this email is new');
       await click('Change email');
       expect(props(byId(`${page.signIn}-email`)).value).toBe(EMAIL);
+      expect(dom.document.activeElement).toBe(byId(`${page.signIn}-email`));
+    });
+
+    it('while the new code is being sent the button is busy', async () => {
+      let sent;
+      auth.resend.mockReturnValue(new Promise((r) => { sent = r; }));
+      await signIn(no(refusal('invalid_credentials', 400, 'Invalid login credentials')));
+      auth.signInWithPassword.mockResolvedValue(no(UNCONFIRMED));
+      await act(async () => { props(find((n) => n.nodeName === 'FORM')).onSubmit(ev()); }); // not awaited: it waits for the mail
+      expect(props(button('Sign in')).disabled).toBe(true);
+      await act(async () => sent(no(null)));
+      expect(box()).toBeTruthy();
     });
 
     it('a code went out less than a minute ago: use that one', async () => {

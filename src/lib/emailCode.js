@@ -17,6 +17,7 @@ export const RESEND_GAP = 60;
 
 export const WRONG_CODE = 'Code is wrong or expired';
 export const CODE_SENT = 'New code sent';
+export const EMAIL_TAKEN = 'Could not create an account with this email. If you already have one, sign in or reset your password.';
 export const TOO_MANY = 'Too many tries. Wait a little and try again.';
 
 const RATE_CODES = new Set(['over_email_send_rate_limit', 'over_request_rate_limit']);
@@ -55,9 +56,10 @@ const ask = async (what, call) => {
  *                      always the full gap, the same for every address
  *   { error }          stay on the form and say this
  *
- * An address that already has an account opens the code screen like any other,
- * so the page never tells whether an address is known. Supabase answers it
- * with a made-up user, or with user_already_exists.
+ * An address that already has an account: with the switch on Supabase answers
+ * with a made-up user, and the code screen opens like for any other address.
+ * With it off Supabase refuses (user_already_exists) and never sends a mail,
+ * so no code may be promised: stay on the form.
  */
 export async function signUpWithCode({ email, password, name }) {
   const { data, error } = await ask('sign-up', () => supabase.auth.signUp({
@@ -65,7 +67,7 @@ export async function signUpWithCode({ email, password, name }) {
   }));
   if (!error) return data?.session ? { session: true } : { wait: RESEND_GAP };
   if (error.code === 'user_already_exists' || error.code === 'email_exists'
-    || (!error.code && /already registered/i.test(error.message || ''))) return { wait: RESEND_GAP };
+    || (!error.code && /already registered/i.test(error.message || ''))) return { error: EMAIL_TAKEN };
   // Signed up a moment ago, went back and sent the same address again.
   if (gapLeft(error)) return { wait: RESEND_GAP };
   if (isRateLimited(error)) return { error: TOO_MANY };

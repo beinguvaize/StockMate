@@ -6,7 +6,7 @@ import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscription
 import { peekSignOutReason, clearSignOutReason } from '../lib/offline/statusBlock.js';
 import { sendLoginOtp, verifyLoginOtp, formatPhone, toE164 } from '../lib/phoneAuth';
 import { WHATSAPP_SIGN_IN_ON } from '../lib/whatsappSignIn';
-import { codeForSignIn, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
+import { codeForSignIn, EMAIL_TAKEN, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
 import EmailCodeScreen from '../components/auth/EmailCodeScreen';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, PhonePrefix, AuthNote,
@@ -48,6 +48,9 @@ const Login = () => {
   // The code screen: { email, note, wait }. The form under it keeps what was typed.
   const [code, setCode] = useState(null);
   const openingCode = useRef(false);
+  const [sendingCode, setSendingCode] = useState(false);
+  // Back from the code screen with "Change email".
+  const [emailFocus, setEmailFocus] = useState(false);
 
   const handleSignUp = async (e) => {
     e.preventDefault();
@@ -258,8 +261,10 @@ const Login = () => {
       // A second press while the code is being sent must not send another.
       if (openingCode.current) return;
       openingCode.current = true;
+      setSendingCode(true);
       const next = await codeForSignIn(credentials.email);
       openingCode.current = false;
+      setSendingCode(false);
       setCode({ email: credentials.email, ...next });
     } else {
       setError(result.error || 'Invalid email or password');
@@ -267,9 +272,9 @@ const Login = () => {
   };
 
 
-  const clearMsgs = () => { setError(''); setInfo(''); };
+  const clearMsgs = () => { setError(''); setInfo(''); setEmailFocus(false); };
   const offlineBlocked = desktopOfflineFirstSignIn || desktopOfflineGraceExpired || desktopOfflineSubscriptionBlocked;
-  const signupPwBad = !!error && /password/i.test(error);
+  const signupPwBad = !!error && error !== EMAIL_TAKEN && /password/i.test(error);
 
   // Desktop app, no connection: say so above the form (auth-03).
   const offlineNote = offlineState.desktop && !offlineState.online && (
@@ -296,7 +301,7 @@ const Login = () => {
       setMode(m); clearMsgs(); setCode(null);
     };
     body = (
-      <EmailCodeScreen {...code} onChangeEmail={() => { clearMsgs(); setCode(null); }}
+      <EmailCodeScreen {...code} onChangeEmail={() => { clearMsgs(); setCode(null); setEmailFocus(true); }}
         onSignIn={() => leaveTo('login')} onForgot={() => leaveTo('forgot')} />
     );
   } else if (mode === 'forgot' && info) {
@@ -317,7 +322,7 @@ const Login = () => {
         {offlineNote}
         <form onSubmit={handleSubmit}>
           <AuthField label="Email" htmlFor="login-email">
-            <AuthInput id="login-email" type="email" placeholder="you@business.com" autoComplete="off" required bad={!!error}
+            <AuthInput id="login-email" type="email" placeholder="you@business.com" autoComplete="off" required autoFocus={emailFocus} bad={!!error}
               value={credentials.email} onChange={(e) => setCredentials({ ...credentials, email: e.target.value })} />
           </AuthField>
           <AuthField label="Password" htmlFor="login-password"
@@ -326,7 +331,7 @@ const Login = () => {
               value={credentials.password} onChange={(e) => setCredentials({ ...credentials, password: e.target.value })} />
           </AuthField>
           {error && <AuthNote tone="rd">{error}</AuthNote>}
-          <AuthButton type="submit" disabled={loading || googleLoading}>Sign in</AuthButton>
+          <AuthButton type="submit" disabled={loading || googleLoading || sendingCode} busy={sendingCode}>Sign in</AuthButton>
           {/* Passwords are the main way people get locked out of this app. A number
               they already have on WhatsApp is the fallback. */}
           {WHATSAPP_SIGN_IN_ON && <AuthButton variant="wa" onClick={goPhoneMode}><Icon.chat />Sign in with WhatsApp</AuthButton>}
@@ -394,7 +399,7 @@ const Login = () => {
               value={signup.name} onChange={(e) => setSignup({ ...signup, name: e.target.value })} />
           </AuthField>
           <AuthField label="Email" htmlFor="signup-email">
-            <AuthInput id="signup-email" type="email" placeholder="you@business.com" autoComplete="off" required
+            <AuthInput id="signup-email" type="email" placeholder="you@business.com" autoComplete="off" required autoFocus={emailFocus}
               value={signup.email} onChange={(e) => setSignup({ ...signup, email: e.target.value })} />
           </AuthField>
           <AuthField label="Password" htmlFor="signup-password">

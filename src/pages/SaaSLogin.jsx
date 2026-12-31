@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { codeForSignIn, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
+import { codeForSignIn, EMAIL_TAKEN, isUnconfirmed, signUpWithCode } from '../lib/emailCode';
 import EmailCodeScreen from '../components/auth/EmailCodeScreen';
 import {
   AuthShell, AuthTitle, AuthField, AuthInput, PasswordInput, AuthNote,
@@ -18,6 +18,8 @@ const SaaSLogin = () => {
   const [error, setError] = useState('');
   // The code screen: { email, note, wait }. The form under it keeps what was typed.
   const [code, setCode] = useState(null);
+  // Back from the code screen with "Change email".
+  const [emailFocus, setEmailFocus] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
@@ -70,8 +72,8 @@ const SaaSLogin = () => {
     navigate('/welcome');
   };
 
-  const switchTo = (m) => { setMode(m); setError(''); setCode(null); };
-  const pwBad = !!error && /password/i.test(error);
+  const switchTo = (m) => { setMode(m); setError(''); setCode(null); setEmailFocus(false); };
+  const pwBad = !!error && error !== EMAIL_TAKEN && /password/i.test(error);
 
   const google = (
     <AuthButton variant="gg" onClick={handleGoogleSignIn} disabled={googleLoading || loading} busy={googleLoading}>
@@ -82,7 +84,7 @@ const SaaSLogin = () => {
   let body;
   if (code) {
     body = (
-      <EmailCodeScreen {...code} onChangeEmail={() => switchTo(mode)} onSignIn={() => switchTo('login')}
+      <EmailCodeScreen {...code} onChangeEmail={() => { switchTo(mode); setEmailFocus(true); }} onSignIn={() => switchTo('login')}
         // Password reset lives on the sign-in page.
         onForgot={() => navigate('/login', { state: { mode: 'forgot', email: code.email } })} />
     );
@@ -92,7 +94,7 @@ const SaaSLogin = () => {
         <AuthTitle title="Welcome back" sub="Sign in to your shop." />
         <form onSubmit={handleLogin}>
           <AuthField label="Email" htmlFor="reg-login-email">
-            <AuthInput id="reg-login-email" type="email" placeholder="you@business.com" required bad={!!error}
+            <AuthInput id="reg-login-email" type="email" placeholder="you@business.com" required autoFocus={emailFocus} bad={!!error}
               value={email} onChange={e => setEmail(e.target.value)} />
           </AuthField>
           <AuthField label="Password" htmlFor="reg-login-password">
@@ -117,7 +119,7 @@ const SaaSLogin = () => {
               value={name} onChange={e => setName(e.target.value)} />
           </AuthField>
           <AuthField label="Email" htmlFor="reg-email">
-            <AuthInput id="reg-email" type="email" placeholder="you@business.com" required
+            <AuthInput id="reg-email" type="email" placeholder="you@business.com" required autoFocus={emailFocus}
               value={email} onChange={e => setEmail(e.target.value)} />
           </AuthField>
           <AuthField label="Password" htmlFor="reg-password">
