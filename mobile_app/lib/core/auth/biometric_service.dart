@@ -31,7 +31,7 @@ class BiometricService {
         ),
         authMessages: const <AuthMessages>[
           AndroidAuthMessages(
-            signInTitle: 'Ledgr Security',
+            signInTitle: 'bookledger',
             biometricHint: 'Verify your identity',
           ),
           IOSAuthMessages(

@@ -17,6 +17,20 @@ class _Auth extends Fake implements LocalAuthentication {
 }
 
 void main() {
+  test('the start screen stays white, and black in dark mode', () {
+    for (final (folder, colour) in [('values', 'white'), ('values-night', 'black')]) {
+      final styles = File('android/app/src/main/res/$folder/styles.xml').readAsStringSync();
+      expect('<item name="android:colorBackground">@android:color/$colour</item>'.allMatches(styles).length, 2,
+          reason: folder);
+    }
+  });
+
+  test('the prompt and the recent-apps card say bookledger', () {
+    for (final f in ['lib/core/auth/biometric_service.dart', 'lib/main.dart']) {
+      expect(File(f).readAsStringSync(), isNot(matches(RegExp(r"(signInTitle|title): '[^']*(Ledgr|StockMate)"))), reason: f);
+    }
+  });
+
   test('a failure keeps the reason to show', () async {
     final s = BiometricService(_Auth(PlatformException(code: 'NotEnrolled', message: 'No fingerprint is set up.')));
     expect(await s.authenticate(), isFalse);
