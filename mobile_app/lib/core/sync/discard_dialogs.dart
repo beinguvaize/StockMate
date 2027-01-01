@@ -10,7 +10,7 @@ import 'package:mobile_app/core/utils/money.dart';
 String _named(DiscardOutcome o) => switch (o.what) {
       'bill' => 'Bill ${o.id}',
       'payment' => 'This payment',
-      'purchase' || 'expense' => 'This ${o.what}',
+      'purchase' || 'expense' || 'product' => 'This ${o.what}',
       _ => 'This change',
     };
 
@@ -27,7 +27,7 @@ String _named(DiscardOutcome o) => switch (o.what) {
           title: 'Nothing was discarded',
           message: '${_named(o)} is already saved. The server has it'
               '${o.amount == null ? '' : ', for ${Money.inrExact(o.amount!)}'}. '
-              '${o.gone == null ? 'It is in your books.\n\nDo not enter it again.' : 'It was ${o.gone} since.\n\nLook at it before you enter it again.'}',
+              '${o.gone == null ? 'It is in your ${o.what == 'product' ? 'list' : 'books'}.\n\nDo not enter it again.' : 'It was ${o.gone} since.\n\nLook at it before you enter it again.'}',
         ),
       DiscardKind.kept => (
           title: 'Nothing was discarded',

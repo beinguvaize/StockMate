@@ -119,6 +119,15 @@ void main() {
       expect(await states(), {'B1': 'DISCARDED'});
     });
 
+    test('once more on one that is saved: "already saved" again', () async {
+      look.tables['sales']!.add({'id': 'B1', 'tenant_id': 'T1', 'totalAmount': 340});
+      final id = await bill('B1');
+      await svc.discardJob(id);
+      await svc.discardJob(id);
+      expect(said.map((o) => o.kind), [DiscardKind.saved, DiscardKind.saved]);
+      expect(discardWords(said.last)!.message, startsWith('Bill B1 is already saved.'));
+    });
+
     test('once more after it is gone: still "discarded"', () async {
       final id = await bill('B1');
       await svc.discardJob(id);
@@ -154,9 +163,42 @@ void main() {
       test('$name of another shop, which it does not name: kept', () async {
         look.tables['sales']!.add({'id': 'X9', 'tenant_id': 'T2'});
         expect(await after(table, action, p, rpc: rpc), 'FAILED');
-        expect(said.single.why, contains('does not say which shop'));
+        expect(said.single.why, contains('If you have another shop, sign in there. If not, share the export with support'));
       });
     }
+    test('nothing known of it: it says what the server does not have', () async {
+      await after('products', 'update', {'id': 'GONE', 'fields': <String, dynamic>{}});
+      expect(said.single.why, startsWith('the server does not have this product.'));
+      await after('rpc:void_sale', 'rpc', {'p_id': 'GONE'}, rpc: 'void_sale');
+      expect(said.last.why, startsWith('the server does not have this bill.'));
+    });
+    test('its bill was discarded on this phone: a later change and a cancelling go too', () async {
+      await svc.discardJob(await bill('B1'));
+      expect(await after('sales', 'update', {'id': 'B1', 'fields': <String, dynamic>{}}), 'DISCARDED');
+      expect(await after('rpc:void_sale', 'rpc', {'p_id': 'B1'}, rpc: 'void_sale'), 'DISCARDED');
+    });
+    test('its bill was made on this phone in another shop: kept, and it says so', () async {
+      await bill('B7', shop: 'T2', status: 'DISCARDED');
+      expect(await after('sales', 'update', {'id': 'B7', 'fields': <String, dynamic>{}}), 'FAILED');
+      expect(said.single.why, contains('another shop than the one signed in'));
+    });
+    for (final (name, price) in [('differs from', 120), ('equals', 100)]) {
+      test('the edit of a product as 1.7.53 queued it, $name the server row: never "already saved"', () async {
+        Map<String, dynamic> row(num price) => {
+              'id': 'P1', 'tenant_id': 'T1', 'name': 'Rice', 'sku': 'R1', 'category': 'Food', 'unit': 'kg',
+              'costPrice': 80, 'sellingPrice': price, 'stock': 10, 'taxRate': 5, 'cess_rate': 0,
+              'hsn_code': null, 'image': null,
+            };
+        look.tables['products']!.add(row(100));
+        await db.into(db.products).insert(ProductsCompanion.insert(id: 'P1', tenantId: 'T1', name: 'Rice'));
+        expect(await after('products', 'upsert', row(price)), 'DISCARDED');
+        expect(said.single.kind, DiscardKind.discarded);
+        expect(await db.select(db.products).get(), hasLength(1));
+        expect(discardQuestion((await db.select(db.syncMutations).get()).single).message,
+            contains('We cannot check this one with the server'));
+      });
+    }
+
     test('a change of a bill of this shop goes', () async {
       expect(await after('sales', 'update', {'id': 'OLD', 'fields': <String, dynamic>{}}), 'DISCARDED');
     });
