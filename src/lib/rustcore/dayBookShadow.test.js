@@ -6,6 +6,8 @@ import { ALL_STORES, buildDayLedger } from '../dayBookView';
 import { toCoreDay, compareDay, shadowDayBook } from './dayBookShadow';
 import { shadowStats, shadowDifferences, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int } from './genBills';
+import { otherCashRows } from '../dayBook';
+import otherCases from '../../../shared/fixtures/day_book_other_cash.json';
 import * as core from './pkg/bookledger_core_wasm.js';
 
 const file = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -158,6 +160,23 @@ describe('a day of the Day Book: the Rust core against the page', () => {
     const [now] = ledger.closingBal < 0 ? [1] : [-1];
     expect(compareDay(core, mapped, { ...ledger, closingBal: now }).cls).toBe('unexplained');
   });
+  it('other cash, which the core has no kind for, agrees too', () => {
+    for (const { name, date: selectedDate, rows } of [...otherCases.days, ...otherCases.carry]) {
+      const book = rows.account_transactions || [];
+      const all = {
+        ...lists(), expenses: rows.expenses || [], clientPayments: rows.client_payments || [], supplierPayments: rows.supplier_payments || [],
+        purchaseMoney: book.filter((t) => t.ref_type === 'PURCHASE'), otherCash: otherCashRows(book, rows.accounts),
+      };
+      const on = (test) => Object.fromEntries(Object.entries(all).map(([k, l]) => [k, l.filter((x) => test(x.date))]));
+      const given = {
+        ...on((d) => d === selectedDate), gap: on((d) => d !== selectedDate), selectedDate, storeFilter: ALL_STORES,
+        dayBook: rows.day_book, record: rows.day_book.find((b) => b.date === selectedDate),
+      };
+      const ledger = buildDayLedger(given);
+      expect([name, compareDay(core, toCoreDay(given), ledger)]).toEqual([name, { status: 'same', fields: [] }]);
+      expect(compareDay(core, toCoreDay(given), { ...ledger, otherCashOut: ledger.otherCashOut + 1 }).cls).toBe('unexplained');
+    }
+  });
   it('an old day saved with binary noise is compared, not skipped', () => {
     const book = [{ date: date(3), is_closed: true, closing_balance: 0.1 + 0.2 }, { date: date(19), is_closed: true, closing_balance: 100.1 + 200.2 - 300.3 }];
     const given = { ...lists(), selectedDate: date(TODAY), storeFilter: ALL_STORES, gap: lists(), dayBook: book, record: { id: 'x', opening_balance: 0.1 + 0.2 } };
@@ -198,7 +217,7 @@ describe('the switch', () => {
   it('the page asks once the day is read, and never waits for it', () => {
     const src = readFileSync(file('../../pages/DayBook.jsx'), 'utf8');
     expect(src).toContain('if (dayRead) shadowDayBook(');
-    expect(src).toContain('const dayRead = !dbLoading && !unread;');
+    expect(src).toContain('const dayRead = !dbLoading && !unread && !noCarry;');
     expect(src).not.toMatch(/(await|=) shadowDayBook\(/);
   });
 });

@@ -13,7 +13,7 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
   const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
@@ -42,6 +42,7 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
           value={pc} onChange={(e) => setPc(e.target.value)} />
       </label>
       <UncountedCash cash={notCounted} cy={cy} counting className="mt-2" />
+      {refusedBefore && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{refusedBefore}</p>}
 
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />
       {look && !look.exact && (

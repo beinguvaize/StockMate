@@ -441,3 +441,117 @@ describe('money collected that is still here', () => {
     });
   });
 });
+
+/** The day before was not closed, the one before it was: 1000 in the drawer then. */
+describe('a day before that nobody closed', () => {
+  const back = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
+  const gapDay = back(1);
+  const D0 = { id: 'D0', tenant_id: 't1', location_id: ALL, date: back(2), deleted_at: null, closing_balance: 1000, is_closed: true };
+  const purchase = (more) => outbox.enqueue({ table: 'process_purchase', type: 'rpc', payload: { p_id: 'P1', p_tenant_id: 't1', p_total_amount: 100, p_payment_type: 'CASH', p_date: gapDay, ...more } });
+  const drop = async () => {
+    await outbox.clearOps();
+    pg.db.account_transactions.push({ id: 'tx-P1', tenant_id: 't1', ref_type: 'PURCHASE', ref_id: 'P1', direction: 'OUT', amount: 100, mode: 'CASH', date: gapDay });
+  };
+  const USE = /^\s*Use the/;
+  const fresh = async () => { pg.db.day_book = [D0]; await reload(); await settle(); };
+
+  describe('its opening', () => {
+    it('closed the day before: no days between, so nothing is read or asked for them', async () => {
+      const reads = async (n) => {
+        pg.db.day_book = [{ ...D0, date: back(n) }]; await reload(); pg.requests.length = 0; await reload();
+        expect(button(USE).textContent).toContain('1,000');
+        return pg.requests.filter((r) => r.method === 'GET' && r.table !== 'day_book').length;
+      };
+      await outbox.enqueue({ table: 'expenses', type: 'delete', payload: { id: 'E1' } });
+      expect(await reads(1)).toBe(10);
+      expect(S.syncNow).not.toHaveBeenCalled();
+      await outbox.clearOps();
+      expect(await reads(2)).toBe(20);
+    });
+    it('nothing waits: offered as before, nothing sent', async () => {
+      await fresh();
+      expect(button(USE).textContent).toContain('1,000');
+      expect(props(button(USE)).disabled).toBe(false);
+      expect(S.syncNow).not.toHaveBeenCalled();
+    });
+    it('a purchase waits: sent first, and the opening has it', async () => {
+      await purchase(); S.syncNow.mockImplementation(drop);
+      await fresh();
+      expect(S.syncNow).toHaveBeenCalledTimes(1);
+      expect(button(USE).textContent).toContain('900');
+    });
+    it('it cannot be sent: nothing offered, the reason said, and Try again sends it', async () => {
+      await purchase(); await bill('B1', { p_date: gapDay });
+      await fresh();
+      expect(button(USE)).toBeUndefined();
+      expect(text()).toContain('not on the server yet: 1 purchase and 1 bill.');
+      expect(S.syncNow).toHaveBeenCalledTimes(1);
+      S.syncNow.mockImplementation(drop);
+      await press(/^Try again$/); await settle();
+      expect(button(USE).textContent).toContain('900');
+    });
+    it('it goes by itself: offered with it', async () => {
+      await purchase(); S.counts = { pendingCount: 1, failedCount: 0 };
+      await fresh();
+      expect(button(USE)).toBeUndefined();
+      await drop(); S.counts = { pendingCount: 0, failedCount: 0 };
+      await render(); await settle(); await settle();
+      expect(button(USE).textContent).toContain('900');
+    });
+    it.each([
+      ['of the closed day', () => purchase({ p_date: back(2) })],
+      ['of the day itself', () => purchase({ p_date: today })],
+      ['of another shop', () => purchase({ p_tenant_id: 't2' })],
+      ['a new client', () => outbox.enqueue({ table: 'clients', type: 'insert', payload: { id: 'C9', tenant_id: 't1' } })],
+      ['refused', async () => { await purchase(); await refuse('P1'); }],
+    ])('%s: does not hold it', async (_, put) => {
+      await put(); await fresh();
+      expect(button(USE).textContent).toContain('1,000');
+      expect(S.syncNow).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('an entry of it the server refused is named where the cash is counted', () => {
+    const openedWith = async (opening) => {
+      pg.db.day_book = [{ id: 'D1', tenant_id: 't1', location_id: ALL, date: today, deleted_at: null, opening_balance: opening, is_closed: false }, D0];
+      await reload(); await press(CLOSE);
+    };
+    const refusedBill = async () => { await bill('B1', { p_date: gapDay, p_paid_amount: 500 }); await refuse('B1'); };
+    it('the opening is the cash carried: put its cash in the opening first', async () => {
+      await refusedBill(); await openedWith(1000);
+      expect(text()).toMatch(/The server refused 1 bill of ₹500\.00 \(.+\), of a day nobody closed\. Its cash is not in this day's opening\. Press Cancel, add ₹500\.00 to the opening and save it, then close\. It goes to its own day when sent again\./);
+      await press(LOCK);
+      expect(saved()[0].p_closing).toBe(1000);
+    });
+    it('the opening has it: the drawer is counted as it is', async () => {
+      await refusedBill(); await openedWith(1500);
+      expect(text()).toContain("Its cash is in this day's opening already: count the drawer as it is.");
+    });
+    it('any other opening: only the person knows', async () => {
+      await refusedBill(); await openedWith(1200);
+      expect(text()).toContain("If this day's opening was counted in the drawer, count it now as it is. If not, press Cancel, add ₹500.00 to the opening");
+    });
+    it('paid out as well: one amount', async () => {
+      await refusedBill(); await purchase(); await refuse('P1'); await openedWith(1000);
+      expect(text()).toMatch(/refused 1 bill of ₹500\.00 \(.+\) and 1 purchase of ₹100\.00 \(.+\), of a day nobody closed\. Their cash is not/);
+      expect(text()).toContain('add ₹400.00 to the opening');
+    });
+    it('paid by UPI: named, nothing about cash', async () => {
+      await bill('B1', { p_date: gapDay, p_payment_method: 'UPI' }); await refuse('B1'); await openedWith(1000);
+      expect(text()).toMatch(/of a day nobody closed\./);
+      expect(text()).not.toContain("day's opening");
+    });
+    it('of the closed day: not named', async () => {
+      await bill('B1', { p_date: back(2) }); await refuse('B1'); await openedWith(1000);
+      expect(button(LOCK)).toBeTruthy();
+      expect(text()).not.toContain('The server refused');
+    });
+    it('refused while the cash is being counted: shown before anything is saved', async () => {
+      await openedWith(1000); await refusedBill(); await press(LOCK);
+      expect(saved()).toHaveLength(0);
+      expect(text()).toContain('The server refused 1 bill');
+      await press(LOCK);
+      expect(saved()).toHaveLength(1);
+    });
+  });
+});

@@ -13,14 +13,14 @@ import { addUp } from './dayBook';
 
 /** Both kinds of `bills`: how many, their totals, and what was taken on them. */
 const part = (bills) => ({ count: bills.length, total: addUp(...bills.map((b) => b.total)), taken: addUp(...bills.map((b) => b.taken)) });
-const day = (v) => String(v || '').slice(0, 10);
-const method = (m) => String(m || 'CASH').toUpperCase();
-const taken = (total, paid) => Math.min(total, Math.max(0, Number(paid) || 0));
+export const day = (v) => String(v || '').slice(0, 10);
+export const method = (m) => String(m || 'CASH').toUpperCase();
+export const taken = (total, paid) => Math.min(total, Math.max(0, Number(paid) || 0));
 
 /** What a bill not on the server adds to the drawer's figure when it arrives:
  *  counter money on a credit bill is posted as cash for a client, not at all
  *  without one (process_sale). */
-const cashOfNew = (p, paid) => (method(p.p_payment_method) === 'CASH' || (method(p.p_payment_method) === 'CREDIT' && p.p_shop_id) ? paid : 0);
+export const cashOfNew = (p, paid) => (method(p.p_payment_method) === 'CASH' || (method(p.p_payment_method) === 'CREDIT' && p.p_shop_id) ? paid : 0);
 
 /** What a change adds to it, against the bill `row` the page has read; null when
  *  that is not one amount to leave uncounted: cash bill that comes from or goes
@@ -38,7 +38,7 @@ const cashOfChange = (p, row, date) => {
 
 const COLLECT = new Set(['settle_client_payment', 'settle_sale_payment']);
 /** The bills a queued collection names (an invoice list can write SALE:id). */
-const billsOf = (p) => [p.p_sale_id, ...(p.p_bills || [])].filter(Boolean).map((b) => String(b).replace(/^SALE:/, ''));
+export const billsOf = (p) => [p.p_sale_id, ...(p.p_bills || [])].filter(Boolean).map((b) => String(b).replace(/^SALE:/, ''));
 
 /**
  *   bills    the bills, the changes, then the collections, each the oldest

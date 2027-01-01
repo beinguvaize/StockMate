@@ -469,3 +469,30 @@ it('the part paid now on a credit purchase is in the closing sent', async () => 
   await close('60');
   expect(calls()[0]).toMatchObject({ p_opening: 100, p_closing: 60, p_physical: 60 });
 });
+
+describe('cash that moved the drawer outside the other lists', () => {
+  const moved = (id, date, more) => ({ id, tenant_id: 't1', account_id: 'CASH1', date, direction: 'OUT', amount: 40, mode: null, ref_type: 'TRANSFER', ref_id: null, counter_account_id: 'BANK1', note: 'Transfer out', ...more });
+  beforeEach(() => {
+    pg.db.accounts = [
+      { id: 'BANK1', tenant_id: 't1', name: 'Main bank', type: 'BANK', is_default: true, deleted_at: null, created_at: '2020-01-01T00:00:00Z' },
+      { id: 'CASH1', tenant_id: 't1', name: 'Shop cash', type: 'CASH', is_default: false, deleted_at: null, created_at: '2020-01-01T00:00:00Z' },
+    ];
+  });
+
+  it('cash put in the bank is in the closing sent, and named', async () => {
+    pg.db.account_transactions.push(moved('T1', today), moved('T2', today, { account_id: 'BANK1', counter_account_id: 'CASH1', direction: 'IN' }));
+    await reopen();
+    expect(text()).toContain('Other cash out (1)');
+    expect(text()).toContain('Transfer to Main bank');
+    expect(text()).not.toContain('Other cash in');
+    await close('60');
+    expect(calls()[0]).toMatchObject({ p_opening: 100, p_closing: 60, p_physical: 60, p_total_expenses: 0 });
+  });
+
+  it('of a day since the last count, it is in the opening offered', async () => {
+    pg.db.day_book.splice(0, 1, { id: 'D0', tenant_id: 't1', location_id: ALL, date: '2020-01-02', deleted_at: null, opening_balance: 900, closing_balance: 1000, physical_cash: 1000, is_closed: true });
+    pg.db.account_transactions.push(moved('T1', '2020-01-03'), moved('T3', '2020-01-02'));
+    await reopen();
+    expect(button(/Use the/).textContent.trim()).toBe('Use the cash carried forward (₹960.00)');
+  });
+});

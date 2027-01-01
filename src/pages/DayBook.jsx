@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar, Save, ChevronLeft, ChevronRight, ChevronDown, Check,
   RefreshCcw, FileText, Lock, Banknote, Receipt, History,
@@ -22,14 +22,15 @@ import BankReconciliation from '../components/daybook/BankReconciliation';
 import CloseDayDialog from '../components/daybook/CloseDayDialog';
 import BillsNotSentDialog from '../components/daybook/BillsNotSentDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
-import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
+import { Tile, Tiles, Box, Line, OpenLine, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
-  ALL_STORES, buildDayLedger, carriedLabel, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
+  ALL_STORES, buildDayLedger, carriedOpeningFor, carriedLabel, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
-import { addUp } from '../lib/dayBook';
+import { addUp, carryAnchor } from '../lib/dayBook';
 import { billsNotSent } from '../lib/dayCloseQueue';
+import { queuedBetween, refusedBetweenWords } from '../lib/dayBetweenQueue';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
 
@@ -48,7 +49,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, voidedBillIds,
     loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -69,16 +70,67 @@ const DayBook = () => {
   const [failure,        setFailure]       = useState(null); // { error, noun }
 
   const record = getDayBookForDate(selectedDate, storeFilter);
+  const { syncNow, pendingCount, failedCount } = useOffline();
+  const between = useCallback(() => {
+    const drawer = (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter);
+    return queuedBetween(currentTenantId, {
+      after: carryAnchor(selectedDate, drawer)?.date?.slice(0, 10), before: selectedDate, store: storeFilter, sales: gap?.sales || [],
+    });
+  }, [currentTenantId, dayBook, selectedDate, storeFilter, gap]);
+
+  // A carried opening is made of the server's rows. Entries of the days it goes
+  // over that are still in this browser are sent first, once per day opened;
+  // while one cannot go, nothing is offered, and the page says what waits.
+  //   { of, what }  of: the day asked about; what: the words, null for none
+  const [carryWaits, setCarryWaits] = useState({});
+  const [askAgain, setAskAgain] = useState(0);
+  const carryDay = `${currentTenantId}|${selectedDate}|${storeFilter}`;
+  const carries = !dbLoading && !unread && !record?.id && !!carriedOpeningFor({ selectedDate, dayBook, storeFilter, ...gap });
+  const looking = useRef({ day: null, sent: null, busy: false, missed: false, had: false, pending: 0 });
+  looking.current.day = carryDay;
+  const lookBetween = async (again) => {
+    const now = looking.current;
+    if (now.busy) { now.missed = true; return; }
+    now.busy = true;
+    const ask = async () => {
+      try { return (await between()).waiting; } catch (err) {
+        console.error('[daybook] the entries waiting in this browser could not be read:', err);
+        return 'entries this browser could not read';
+      }
+    };
+    try {
+      let what = await ask();
+      if (what && (again || now.sent !== carryDay)) {
+        now.sent = carryDay;
+        now.had = true;
+        setCarryWaits({ of: carryDay, what, sending: true });
+        await syncNow();
+        what = await ask();
+      }
+      // Something went: the day is read again before its cash is offered.
+      if (!what && (now.had || pendingCount < now.pending)) await refetch?.();
+      Object.assign(now, { had: !!what, pending: pendingCount });
+      if (now.day === carryDay) setCarryWaits({ of: carryDay, what });
+    } finally {
+      now.busy = false;
+      // Another day was opened, or the queue or the rows changed, meanwhile.
+      if (now.missed) { now.missed = false; setAskAgain(n => n + 1); }
+    }
+  };
+  useEffect(() => { if (carries) lookBetween(); }, [carries, carryDay, between, pendingCount, failedCount, askAgain]); // eslint-disable-line react-hooks/exhaustive-deps
+  const waitsBefore = carries && carryWaits.of === carryDay ? carryWaits : null;
+  const noCarry = carries && !!waitsBefore?.what;
+
   const ledger = useMemo(() => buildDayLedger({
-    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook,
-    selectedDate, storeFilter, record, gap, voidedBillIds,
-  }), [sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook,
+    selectedDate, storeFilter, record, gap, voidedBillIds, noCarry,
+  }), [noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
 
   // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
-  const dayRead = !dbLoading && !unread;
+  const dayRead = !dbLoading && !unread && !noCarry;
   React.useEffect(() => {
     if (dayRead) shadowDayBook(currentTenantId, {
-      sales, expenses, clientPayments, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      sales, expenses, clientPayments, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook,
       selectedDate, storeFilter, record, gap,
     }, ledger);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,32 +265,36 @@ const DayBook = () => {
   const [notSent, setNotSent] = useState(null);
   const asking = React.useRef(null);        // one answer per question
   const agreed = React.useRef(new Set());   // the bills this close may go without
-  const { syncNow, pendingCount, failedCount } = useOffline();
   const ask = (q) => { asking.current = q && {}; setNotSent(q); };
+  // `before`: the words on entries refused on the days before that nobody closed.
   const lookForBills = async () => {
     try {
-      return await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [], payments: clientPayments || [], receipts: saleReceipts || [] });
+      const found = await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [], payments: clientPayments || [], receipts: saleReceipts || [] });
+      const { refused } = await between();
+      const carried = carriedOpeningFor({ selectedDate, dayBook, storeFilter, ...gap });
+      const before = refusedBetweenWords(refused, { opening: ledger.openingBal, carried: carried ? carried.opening : null, money: v => money(v, cy) });
+      return { ...found, before };
     } catch (err) {
       console.error('[daybook] the bills waiting in this browser could not be read:', err);
       return null;
     }
   };
   // `cash`: what is not to be counted, said where the cash is counted.
-  const openClose = (held, cash) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held, cash }); };
-  const sameCash = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+  const openClose = (held, found) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held, cash: found?.cash, before: found?.before }); };
+  const sameCash = (found, held) => JSON.stringify([found?.cash || null, found?.before || null]) === JSON.stringify([held.cash || null, held.before || null]);
   const startClose = async () => {
     agreed.current = new Set();
     const found = await lookForBills();
-    if (found && !found.ids.length) openClose();
+    if (found && !found.ids.length) openClose(null, found);
     else ask({ day: dayOnScreen, found });
   };
   const confirmClose = async (held) => {
     setCloseModal(null);
     const found = await lookForBills();
     if (found ? found.ids.every(id => agreed.current.has(id)) : agreed.current.has('unread')) {
-      if (!found || sameCash(found.cash, held.cash)) { closeHeldDay(held); return; }
+      if (!found || sameCash(found, held)) { closeHeldDay(held); return; }
       // A bill went meanwhile: the cash that was not to be counted is another.
-      openClose(held, found.cash);
+      openClose(held, found);
       addNotification?.('Something that waited has changed or gone, so the day was not closed. Check the cash count.', 'warning');
       refetch?.();
     } else ask({ day: dayOnScreen, found, held });
@@ -249,8 +305,8 @@ const DayBook = () => {
     agreed.current = new Set(found ? found.ids : ['unread']);
     ask(null);
     // The count typed was made before this cash was named: back to it.
-    if (held && (!found || sameCash(found.cash, held.cash))) closeHeldDay(held);
-    else openClose(held, found?.cash);
+    if (held && (!found || sameCash(found, held))) closeHeldDay(held);
+    else openClose(held, found);
   };
   // A bill named before is gone or changed: it can be in the server's figures
   // now, so the day is read again. None left: on to the close, from those.
@@ -262,7 +318,7 @@ const DayBook = () => {
     const now = new Set(found?.bills.map(b => JSON.stringify(b)));
     if (!before || before.some(b => !now.has(JSON.stringify(b)))) await refetch?.();
     if (!mine || asking.current !== mine) return;
-    if (gone) openClose(notSent.held);
+    if (gone) openClose(notSent.held, found);
     else setNotSent(q => ({ ...q, found }));
   };
   const sendNow = async () => {
@@ -472,6 +528,16 @@ const DayBook = () => {
               ) : canEdit ? (
                 <div className="grid gap-2">
                   {/* A carried figure must never read as a counted one. */}
+                  {noCarry && (
+                    <Banner tone="amber" className="mb-0.5">
+                      <span role="status">
+                        {waitsBefore.sending
+                          ? <>Sending {waitsBefore.what} of the days before. The cash carried forward is shown after that.</>
+                          : <>The cash carried forward is not shown. Of the days before, not on the server yet: {waitsBefore.what}. Check your internet and try again, or count the drawer and enter it.{' '}
+                            <button type="button" className="font-semibold underline" onClick={() => lookBetween(true)}>Try again</button></>}
+                      </span>
+                    </Banner>
+                  )}
                   {ledger.carried && !ledger.hasOpening && (
                     <Banner tone="amber" className="mb-0.5">
                       <Eyebrow className="text-amber-text">Carried forward</Eyebrow><br />
@@ -480,7 +546,7 @@ const DayBook = () => {
                     </Banner>
                   )}
                   {ledger.carried && !ledger.hasOpening && (
-                    <Button variant="outline" size="sm" className="w-full" onClick={handleUseCarried} disabled={isSaving}>
+                    <Button variant="outline" size="sm" className="w-full" onClick={handleUseCarried} disabled={isSaving || !waitsBefore}>
                       <ChevronRight /> {carriedLabel(ledger.carried)} ({money(ledger.carried.opening, cy)})
                     </Button>
                   )}
@@ -503,6 +569,7 @@ const DayBook = () => {
               <Line label="Credit Sales" muted value={<>{money(ledger.creditSales, cy)} <em className="font-sans text-[11px] font-medium not-italic text-mute">(excl.)</em></>} />
               <Line label="Cash Collections" tone={ledger.cashCollect > 0 ? 'good' : 'plain'} value={money(ledger.cashCollect, cy)} />
               <Line label="Bank Collections" tone={ledger.bankCollect > 0 ? 'amber' : 'plain'} value={money(ledger.bankCollect, cy)} />
+              <OpenLine label="Other cash in" tone="good" lines={ledger.otherIn} total={ledger.otherCashIn} cy={cy} />
               <Line label="Total Cash In" total tone="good" value={money(ledger.cashIn, cy)} />
               <Line label="+ Bank / UPI In" value={money(ledger.bankIn, cy)} />
 
@@ -511,6 +578,7 @@ const DayBook = () => {
               <Line label="Purchase Payments" tone={ledger.totalPurchPaid > 0 ? 'amber' : 'plain'} value={money(ledger.totalPurchPaid, cy)} />
               {ledger.totalRefunds > 0 && <Line label="Refunds paid back" value={money(ledger.totalRefunds, cy)} />}
               {ledger.cashReversed > 0 && <Line label="Collections reversed (cash)" value={money(ledger.cashReversed, cy)} />}
+              <OpenLine label="Other cash out" tone="bad" lines={ledger.otherOut} total={ledger.otherCashOut} cy={cy} />
               <Line label="Total Cash Out" total tone="bad" value={money(ledger.cashOut, cy)} />
               <Line label="+ Bank / UPI Purchases" value={money(ledger.bankPurchPaid, cy)} />
               {ledger.bankReversed > 0 && <Line label="+ Bank / UPI collections reversed" value={money(ledger.bankReversed, cy)} />}
@@ -578,7 +646,8 @@ const DayBook = () => {
             isClosing={isClosing || closeHeld}
             onCancel={() => setCloseModal(null)}
             notCounted={closeModal.cash}
-            onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash })}
+            refusedBefore={closeModal.before}
+            onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash, before: closeModal.before })}
           />
         )}
 
