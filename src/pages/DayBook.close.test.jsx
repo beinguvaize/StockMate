@@ -37,10 +37,11 @@ const today = todayISOInAppTZ();
 const said = [];
 let dom; let root; let act; let pg; let posted; let answer; let stampHolds; let saveHolds;
 
+const asked = (p, db) => db.day_book.find((d) => d.date === p.p_date);
 // Also the day's own opening and count, so saving one makes the page's last answer old.
 const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.day_book[0]?.physical_cash ?? null, db.sales, db.expenses, db.account_transactions]);
 const refusal = (p, db) => {
-  const day = db.day_book[0] || {};
+  const day = asked(p, db) || {};
   if (posted.has(p.p_op_id)) return null;
   if (day.is_closed) return ['DAY_CLOSED', CLOSED];
   if (p.p_action !== 'CLOSE') return null;
@@ -49,9 +50,9 @@ const refusal = (p, db) => {
 };
 const saveDayBook = (sent, db) => {
   const p = { ...sent };
-  if (!db.day_book[0]) db.day_book.push({ id: 'D1', tenant_id: 't1', date: p.p_date, location_id: ALL, is_closed: false, deleted_at: null, opening_balance: p.p_opening });
-  if (posted.has(p.p_op_id)) return { duplicate: true, day: db.day_book[0], difference_posted: posted.get(p.p_op_id) };
-  const day = db.day_book[0];
+  if (!asked(p, db)) db.day_book.push({ id: 'D1', tenant_id: 't1', date: p.p_date, location_id: ALL, is_closed: false, deleted_at: null, opening_balance: p.p_opening });
+  if (posted.has(p.p_op_id)) return { duplicate: true, day: asked(p, db), difference_posted: posted.get(p.p_op_id) };
+  const day = asked(p, db);
   if (p.p_opening != null) day.opening_balance = p.p_opening;
   if (p.p_action === 'CLOSE' && p.p_physical == null) p.p_physical = p.p_count_cleared ? null : day.physical_cash ?? null;
   if (p.p_action === 'CLOSE' && p.p_physical == null) Object.assign(day, { physical_cash: null, variance: null });
@@ -425,5 +426,73 @@ describe('another device saved a count while one is typed here', () => {
     await close();
     expect(said).toEqual(['Close failed: Another device saved a count of ₹285.00, so the day was not closed. Check the figures and press Close again.']);
     expect([field(FIELD), day().is_closed]).toEqual(['290', false]);
+  });
+});
+
+describe('the opening offered for a day nobody opened', () => {
+  const book = (more) => ({ id: 'D0', tenant_id: 't1', location_id: ALL, date: '2020-01-02', deleted_at: null, opening_balance: 900, closing_balance: 1000, physical_cash: 1000, is_closed: true, ...more });
+  const paid = (id, date, type, direction, amount, ref) => ({ id, tenant_id: 't1', date, direction, amount, mode: 'CASH', ref_type: type, ref_id: ref, note: null });
+
+  it.each([
+    ['a day since, never opened', []],
+    ['a day since, opened and not closed', [book({ id: 'D9', date: '2020-01-03', opening_balance: 1000, closing_balance: 0, physical_cash: null, is_closed: false })]],
+  ])('%s: the last count, plus what moved since', async (_, more) => {
+    pg.db.day_book.splice(0, 1, book(), ...more);
+    pg.db.account_transactions.push(paid('T1', '2020-01-03', 'SALE', 'IN', 540, 'S1'), paid('T2', '2020-01-03', 'PURCHASE', 'OUT', 40, 'P1'));
+    pg.db.purchases.push({ id: 'P1', tenant_id: 't1', date: '2020-01-03', deleted_at: null, total_amount: 100, payment_type: 'CREDIT' });
+    await reopen();
+    expect(button(/Use the/).textContent.trim()).toBe('Use the cash carried forward (₹1,500.00)');
+    expect(text()).toContain('from the count on Thu 2 Jan 2020, plus every day since.');
+    await press(/Use the cash/);
+    expect(calls()[0]).toMatchObject({ p_action: 'OPENING', p_date: today, p_opening: 1500 });
+    expect(text()).not.toContain('Carried forward');
+  });
+
+  it('nothing moved since: the count, not the closing it differs from', async () => {
+    pg.db.day_book.splice(0, 1, book({ physical_cash: 980 }));
+    await reopen();
+    expect(button(/Use the/).textContent.trim()).toBe('Use the last count (₹980.00)');
+    expect(text()).not.toContain('plus every day since');
+  });
+
+  it('never closed: no button', async () => {
+    pg.db.day_book.splice(0, 1, book({ is_closed: false }));
+    await reopen();
+    expect(button(/Use the/)).toBeUndefined();
+  });
+});
+
+it('the part paid now on a credit purchase is in the closing sent', async () => {
+  pg.db.purchases.push({ id: 'P1', tenant_id: 't1', date: today, deleted_at: null, total_amount: 100, payment_type: 'CREDIT', created_at: `${today}T06:00:00Z` });
+  pg.db.account_transactions.push({ id: 'T1', tenant_id: 't1', date: today, direction: 'OUT', amount: 40, mode: 'CASH', ref_type: 'PURCHASE', ref_id: 'P1', note: null });
+  await reopen();
+  await close('60');
+  expect(calls()[0]).toMatchObject({ p_opening: 100, p_closing: 60, p_physical: 60 });
+});
+
+describe('cash that moved the drawer outside the other lists', () => {
+  const moved = (id, date, more) => ({ id, tenant_id: 't1', account_id: 'CASH1', date, direction: 'OUT', amount: 40, mode: null, ref_type: 'TRANSFER', ref_id: null, counter_account_id: 'BANK1', note: 'Transfer out', ...more });
+  beforeEach(() => {
+    pg.db.accounts = [
+      { id: 'BANK1', tenant_id: 't1', name: 'Main bank', type: 'BANK', is_default: true, deleted_at: null, created_at: '2020-01-01T00:00:00Z' },
+      { id: 'CASH1', tenant_id: 't1', name: 'Shop cash', type: 'CASH', is_default: false, deleted_at: null, created_at: '2020-01-01T00:00:00Z' },
+    ];
+  });
+
+  it('cash put in the bank is in the closing sent, and named', async () => {
+    pg.db.account_transactions.push(moved('T1', today), moved('T2', today, { account_id: 'BANK1', counter_account_id: 'CASH1', direction: 'IN' }));
+    await reopen();
+    expect(text()).toContain('Other cash out (1)');
+    expect(text()).toContain('Transfer to Main bank');
+    expect(text()).not.toContain('Other cash in');
+    await close('60');
+    expect(calls()[0]).toMatchObject({ p_opening: 100, p_closing: 60, p_physical: 60, p_total_expenses: 0 });
+  });
+
+  it('of a day since the last count, it is in the opening offered', async () => {
+    pg.db.day_book.splice(0, 1, { id: 'D0', tenant_id: 't1', location_id: ALL, date: '2020-01-02', deleted_at: null, opening_balance: 900, closing_balance: 1000, physical_cash: 1000, is_closed: true });
+    pg.db.account_transactions.push(moved('T1', '2020-01-03'), moved('T3', '2020-01-02'));
+    await reopen();
+    expect(button(/Use the/).textContent.trim()).toBe('Use the cash carried forward (₹960.00)');
   });
 });

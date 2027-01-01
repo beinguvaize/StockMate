@@ -26,12 +26,14 @@ let failOne = null;   // one read of the day that fails, by table or ref_type
 const rowsFor = (table, q) => {
   const date = q.eq.date || `between:${q.lt.date}`;
   const rowDate = q.eq.date || '2026-12-05';
-  const ref = q.eq.ref_type;
-  return [{ id: `${ref || table}@${date}`, tenant_id: 't1', date: rowDate, ref_type: ref }];
+  const ref = q.eq.ref_type || q.in?.[0];
+  return [{ id: `${ref || table}@${date}`, tenant_id: 't1', date: rowDate, ref_type: ref, account_id: 'CASH1' }];
 };
 const answerFor = (table, q) => {
   if (table === 'day_book') return fail.has('book') ? { data: null, error: { message: 'no book' } } : { data: [ANCHOR] };
   if (table === 'sales' && q.in) return { data: [] };
+  // Of the shop, not of a day.
+  if (table === 'accounts') return { data: [{ id: 'CASH1', tenant_id: 't1', type: 'CASH' }] };
   const key = q.eq.date || q.lt.date;
   const res = () => (fail.has(key) || failOne === (q.eq.ref_type || table) ? { data: null, error: { message: 'no answer' } } : { data: rowsFor(table, q) });
   if (!hold) return res();
@@ -76,7 +78,7 @@ const answer = async (date) => {
   await act(async () => { mine.forEach((h) => h.resolve()); });
   await settle();
 };
-const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPayments', 'saleReceipts', 'clientRefunds'];
+const LISTS = ['sales', 'expenses', 'purchases', 'clientPayments', 'supplierPayments', 'saleReceipts', 'clientRefunds', 'purchaseMoney', 'otherCash'];
 /** The days whose rows are on screen, over every list and the gap. */
 const onScreen = () => [...new Set(LISTS.flatMap((k) => [...seen.data[k], ...(seen.data.gap[k] || [])]).map((r) => r.id.split('@')[1].replace('between:', '')))];
 

@@ -23,7 +23,10 @@ export default function DispatchScreen({
   vehicles, employees, pending, deliveryInvoices, vanStockFor, today, sym, onDispatch, onClose, onDone, onReread,
 }) {
   const [form, setForm] = useState({ vehicleId: vehicles[0]?.id || '', driverId: '', location: '' });
-  const [selected, setSelected] = useState(() => pending.map((i) => i.id));
+  const [ticked, setSelected] = useState(() => pending.map((i) => i.id));
+  // The list can be read again while this is open: one no longer in it (its
+  // bill was voided) is neither counted nor sent.
+  const selected = ticked.filter((id) => pending.some((i) => i.id === id));
   const [problem, setProblem] = useState(null);
   const [failure, setFailure] = useState(null);
   const [busy, setBusy] = useState(false);

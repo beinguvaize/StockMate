@@ -15,7 +15,7 @@
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
 import { ALL_STORES } from '../dayBookView';
-import { isBankMethod, isCollectionReversal, isVoidedBill, settledLater } from '../dayBook';
+import { isBankMethod, isCollectionReversal, isCashIn, isLoanInterest, isVoidedBill, purchaseRowPaid, settledLater } from '../dayBook';
 
 const MOST = 20000; // rows the core takes
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
@@ -48,10 +48,13 @@ export function toCoreDay({ selectedDate, storeFilter = ALL_STORES, record, dayB
     [
       ...all('saleReceipts').filter(here).map(row(saleMoney, 'mode')),
       ...all('clientPayments').map(row(() => 3, 'payment_method')),
-      ...all('expenses').filter(here).map(row(() => 4, 'payment_method')),
-      ...all('purchases').map(row(() => 5, 'payment_type', 'total_amount')),
+      ...all('expenses').filter((e) => here(e) && !isLoanInterest(e)).map(row(() => 4, 'payment_method')),
+      ...all('purchaseMoney').map((r) => ({ ...r, amount: purchaseRowPaid(r) })).map(row(() => 5, 'mode')),
       ...all('supplierPayments').map(row(() => 6, 'payment_method')),
       ...all('clientRefunds').filter((r) => isOut(r, 'OUT')).map(row(() => 7, 'mode')),
+      // The core has no kind for other cash: in goes with the collections, out
+      // with the expenses, and compareDay adds the page's own there too.
+      ...all('otherCash').map((r) => ({ ...r, mode: 'CASH' })).map(row((r) => (isCashIn(r) ? 3 : 4), 'mode')),
     ],
   ];
   if ([lists[0], lists[1], lists[3]].some((rows) => rows.some((r) => r[0] == null))) return { skip: 'date' };
@@ -82,6 +85,8 @@ export function compareDay(core, mapped, ledger) {
   const entries = ledger.entries || [];
   const last = entries.length ? entries[entries.length - 1].runningBalance : ledger.openingBal;
   const web = Object.fromEntries(Object.keys(rust).map((k) => [k, paise(k === 'logEnds' ? last : ledger[k])]));
+  web.cashCollect += paise(ledger.otherCashIn);
+  web.cashExpenses += paise(ledger.otherCashOut);
   web.deficit = flag(ledger.closingBal < 0); // as the page words its closing tile
   const fields = Object.keys(web).filter((k) => web[k] !== rust[k]);
   if (!fields.length) return { status: 'same', fields };
