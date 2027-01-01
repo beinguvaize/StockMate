@@ -1,5 +1,7 @@
 import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
+import 'package:mobile_app/core/sync/bill_sender.dart' show billSenderProvider;
+import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
@@ -179,6 +181,15 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       return false;
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Send now. What could not go is still named on the page.
+  Future<void> _sendHeld() async {
+    try {
+      await ref.read(billSenderProvider).flushNow();
+    } catch (e) {
+      debugPrint('[daybook] the held bills could not be sent: $e');
     }
   }
 
@@ -527,13 +538,18 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               children: [
                 Text(
                     'The cash carried forward is not shown. Of the days before, not on the server yet: $waits. '
-                    'Check your internet and try again, or count the drawer and enter it.',
+                    '${ledger.carriedHeld
+                        ? 'This phone keeps bills until you send them, and a change waits with its bill. Press Send now'
+                        : 'Check your internet and try again'}, or count the drawer and enter it.',
                     style: Bl.inter(13, w: FontWeight.w500, c: _amberText, h: 1.45)),
                 BlTap(
-                  onTap: () => ref.invalidate(dayLedgerProvider(date)),
+                  onTap: () async {
+                    if (ledger.carriedHeld) await _sendHeld();
+                    if (mounted) ref.invalidate(dayLedgerProvider(date));
+                  },
                   child: Padding(
                     padding: const EdgeInsets.only(top: 10, bottom: 2),
-                    child: Text('Try again', style: Bl.tight(14, w: FontWeight.w600)),
+                    child: Text(ledger.carriedHeld ? SyncStrings.sendNow : 'Try again', style: Bl.tight(14, w: FontWeight.w600)),
                   ),
                 ),
               ],

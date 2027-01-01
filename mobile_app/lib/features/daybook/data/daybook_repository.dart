@@ -272,10 +272,14 @@ class DaybookRepository {
 
     // Only for a day known to have no row, as on the web.
     String? carriedWaits;
+    var carriedHeld = false;
     final carrying = hasOpening || dayUnknown
         ? Future<CarriedOpening?>.value()
-        : _carriedInto(tenantId, date, send: send).catchError((Object e) {
-            if (e is _CarriedWaits) carriedWaits = e.what;
+        : _carriedInto(tenantId, date, send: send).catchError((Object e) async {
+            if (e is _CarriedWaits) {
+              carriedWaits = e.what;
+              carriedHeld = await billsHeldBack(_db!);
+            }
             debugPrint('[daybook] the cash carried into $date could not be worked out: $e');
             return null;
           });
@@ -399,6 +403,7 @@ class DaybookRepository {
       hasOpening: hasOpening,
       carried: carried,
       carriedWaits: carriedWaits,
+      carriedHeld: carriedHeld,
       sales: sales,
       expenses: expenses,
       collections: collections,
@@ -461,6 +466,7 @@ DayBookLedger computeDayBookLedger({
   required bool hasOpening,
   CarriedOpening? carried,
   String? carriedWaits,
+  bool carriedHeld = false,
   required List<Map<String, dynamic>> sales,
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
@@ -890,6 +896,7 @@ DayBookLedger computeDayBookLedger({
     savedVariance: rec?.variance,
     carried: carried,
     carriedWaits: carriedWaits,
+    carriedHeld: carriedHeld,
     entries: entries,
   );
 }

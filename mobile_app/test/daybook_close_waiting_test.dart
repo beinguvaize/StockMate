@@ -717,6 +717,22 @@ void main() {
     expect(find.text('Use the last closing'), findsOneWidget);
   });
 
+  check('a held bill of a day before with a change: Send now, which helps, is offered', (t) async {
+    server.tables['day_book'] = [
+      {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'location_id': allStoresLocationId, 'closing_balance': 700, 'is_closed': true},
+    ];
+    await outbox.sendSale(bill('SAL-1', 500, 500)..['p_date'] = '2020-01-03');
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+        targetTable: 'sales', action: 'update', payload: jsonEncode({'id': 'SAL-1', 'tenant_id': 'T1', 'notes': 'x'})));
+    await open(t, []);
+    expect(find.textContaining('not on the server yet: 1 bill change. This phone keeps bills until you send them'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    await press(t, find.text('Send now'));
+    expect(server.recorded.keys, ['SAL-1']);
+    expect(find.textContaining('not on the server yet'), findsNothing);
+    expect(find.text('Use the last closing'), findsOneWidget); // the stand-in server dates the bill today
+  });
+
   check('a small phone with the largest text: the date stays inside its bar', (t) async {
     await open(t, []);
     t.view.physicalSize = const Size(360 * 3, 640 * 3);

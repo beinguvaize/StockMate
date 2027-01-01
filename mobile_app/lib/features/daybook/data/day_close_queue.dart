@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:mobile_app/core/database/database.dart';
-import 'package:mobile_app/core/database/sync_service.dart' show JobStatus;
+import 'package:mobile_app/core/database/sync_service.dart' show JobStatus, SyncService;
 import 'package:mobile_app/core/utils/money.dart';
 
 import 'day_book_rules.dart' show addUp;
@@ -67,6 +67,15 @@ Future<String?> moneyOwed(AppDatabase db, String tenantId, {bool Function(String
   if (count.isEmpty) return null;
   return [for (final MapEntry(:key, :value) in count.entries) '$value ${value == 1 ? key.$1 : key.$2}'].join(', ');
 }
+
+/// Whether this phone holds bills back (Send my bills: end of day, or a timer). A
+/// change to one waits with it, and only Send now lets them go: an ordinary sync
+/// does not.
+Future<bool> billsHeldBack(AppDatabase db) async => (await (db.select(db.syncMutations)
+          ..where((t) => t.targetTable.equals(SyncService.kWaitingSaleTable) & t.status.isIn(JobStatus.owed))
+          ..limit(1))
+        .get())
+    .isNotEmpty;
 
 /// The day of an entry, '' when it says none.
 String _dateOf(Map<String, dynamic> p) => '${p['p_date'] ?? p['date'] ?? ''}'.split('T').first;

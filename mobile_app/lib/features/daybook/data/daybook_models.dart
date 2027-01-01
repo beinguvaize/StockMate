@@ -143,6 +143,10 @@ class DayBookLedger {
   /// Why none is offered when entries of the days before are still on this
   /// phone only: which, in words ("1 purchase").
   final String? carriedWaits;
+
+  /// They can be waiting for a bill this phone holds back: Send now helps, not
+  /// the internet.
+  final bool carriedHeld;
   final List<DayBookEntry> entries;
 
   /// True when the figures came from the local cache because the server could
@@ -187,6 +191,7 @@ class DayBookLedger {
     this.savedVariance,
     this.carried,
     this.carriedWaits,
+    this.carriedHeld = false,
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,
