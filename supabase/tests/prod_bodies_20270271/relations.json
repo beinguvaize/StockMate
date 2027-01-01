@@ -1,0 +1,1075 @@
+[
+ {
+  "acl": [
+   "authenticated=r/postgres",
+   "postgres=arwdDxtm/postgres",
+   "service_role=arwdDxtm/postgres"
+  ],
+  "rls": false,
+  "kind": "v",
+  "name": "staff_advance_balances",
+  "owner": "postgres",
+  "columns": [
+   {
+    "n": 1,
+    "acl": null,
+    "name": "tenant_id",
+    "type": "uuid",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 2,
+    "acl": null,
+    "name": "employee_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 3,
+    "acl": null,
+    "name": "open_advances",
+    "type": "bigint",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 4,
+    "acl": null,
+    "name": "given",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 5,
+    "acl": null,
+    "name": "recovered",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 6,
+    "acl": null,
+    "name": "collected",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 7,
+    "acl": null,
+    "name": "written_off",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 8,
+    "acl": null,
+    "name": "outstanding",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 9,
+    "acl": null,
+    "name": "due_per_run",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 10,
+    "acl": null,
+    "name": "oldest_open_on",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   }
+  ],
+  "comment": null,
+  "indexes": null,
+  "options": [
+   "security_invoker=true"
+  ],
+  "policies": null,
+  "triggers": null,
+  "view_def": " SELECT tenant_id,\n    employee_id,\n    count(*) FILTER (WHERE (outstanding > (0)::numeric)) AS open_advances,\n    sum(amount) AS given,\n    sum(recovered) AS recovered,\n    sum(collected) AS collected,\n    sum(written_off) AS written_off,\n    sum(outstanding) AS outstanding,\n    COALESCE(sum(LEAST(recovery_per_run, outstanding)) FILTER (WHERE (outstanding > (0)::numeric)), (0)::numeric) AS due_per_run,\n    min(given_on) FILTER (WHERE (outstanding > (0)::numeric)) AS oldest_open_on\n   FROM staff_advance_status s\n  GROUP BY tenant_id, employee_id;",
+  "force_rls": false,
+  "constraints": null,
+  "replica_identity": "n"
+ },
+ {
+  "acl": [
+   "authenticated=r/postgres",
+   "postgres=arwdDxtm/postgres",
+   "service_role=arwdDxtm/postgres"
+  ],
+  "rls": true,
+  "kind": "r",
+  "name": "staff_advance_entries",
+  "owner": "postgres",
+  "columns": [
+   {
+    "n": 1,
+    "acl": null,
+    "name": "id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 2,
+    "acl": null,
+    "name": "tenant_id",
+    "type": "uuid",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 3,
+    "acl": null,
+    "name": "advance_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 4,
+    "acl": null,
+    "name": "employee_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 5,
+    "acl": null,
+    "name": "kind",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 6,
+    "acl": null,
+    "name": "amount",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 7,
+    "acl": null,
+    "name": "payroll_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 8,
+    "acl": null,
+    "name": "expense_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 9,
+    "acl": null,
+    "name": "account_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 10,
+    "acl": null,
+    "name": "op_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 11,
+    "acl": null,
+    "name": "on_date",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 12,
+    "acl": null,
+    "name": "note",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 13,
+    "acl": null,
+    "name": "created_by",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 14,
+    "acl": null,
+    "name": "created_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": "now()",
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 15,
+    "acl": null,
+    "name": "deleted_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   }
+  ],
+  "comment": "Movements on an advance: GIVEN, RECOVERY (from a pay run), COLLECTION (cash back), WRITE_OFF. A RECOVERY counts only while its pay run and its PAYADV expense are live.",
+  "indexes": [
+   "CREATE INDEX idx_staff_advance_entries_advance ON public.staff_advance_entries USING btree (advance_id)",
+   "CREATE INDEX idx_staff_advance_entries_payroll ON public.staff_advance_entries USING btree (tenant_id, payroll_id) WHERE (payroll_id IS NOT NULL)",
+   "CREATE INDEX idx_staff_advance_entries_tenant_employee ON public.staff_advance_entries USING btree (tenant_id, employee_id)",
+   "CREATE UNIQUE INDEX staff_advance_entries_one_recovery_per_run ON public.staff_advance_entries USING btree (advance_id, payroll_id) WHERE ((kind = 'RECOVERY'::text) AND (deleted_at IS NULL))",
+   "CREATE UNIQUE INDEX staff_advance_entries_pkey ON public.staff_advance_entries USING btree (id)"
+  ],
+  "options": null,
+  "policies": [
+   {
+    "cmd": "r",
+    "name": "staff_advance_entries_select",
+    "check": null,
+    "roles": [
+     "authenticated"
+    ],
+    "using": "((tenant_id = ( SELECT current_tenant_id() AS current_tenant_id)) AND ( SELECT has_module_access('payroll'::text) AS has_module_access))",
+    "permissive": true
+   }
+  ],
+  "triggers": null,
+  "view_def": null,
+  "force_rls": false,
+  "constraints": [
+   {
+    "def": "FOREIGN KEY (advance_id) REFERENCES staff_advances(id)",
+    "name": "staff_advance_entries_advance_id_fkey",
+    "type": "f",
+    "valid": true
+   },
+   {
+    "def": "CHECK ((amount > (0)::numeric))",
+    "name": "staff_advance_entries_amount_check",
+    "type": "c",
+    "valid": true
+   },
+   {
+    "def": "CHECK ((kind = ANY (ARRAY['GIVEN'::text, 'RECOVERY'::text, 'COLLECTION'::text, 'WRITE_OFF'::text])))",
+    "name": "staff_advance_entries_kind_check",
+    "type": "c",
+    "valid": true
+   },
+   {
+    "def": "PRIMARY KEY (id)",
+    "name": "staff_advance_entries_pkey",
+    "type": "p",
+    "valid": true
+   },
+   {
+    "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)",
+    "name": "staff_advance_entries_tenant_id_fkey",
+    "type": "f",
+    "valid": true
+   }
+  ],
+  "replica_identity": "d"
+ },
+ {
+  "acl": [
+   "authenticated=r/postgres",
+   "postgres=arwdDxtm/postgres",
+   "service_role=arwdDxtm/postgres"
+  ],
+  "rls": false,
+  "kind": "v",
+  "name": "staff_advance_history",
+  "owner": "postgres",
+  "columns": [
+   {
+    "n": 1,
+    "acl": null,
+    "name": "event_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 2,
+    "acl": null,
+    "name": "tenant_id",
+    "type": "uuid",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 3,
+    "acl": null,
+    "name": "advance_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 4,
+    "acl": null,
+    "name": "employee_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 5,
+    "acl": null,
+    "name": "event",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 6,
+    "acl": null,
+    "name": "amount",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 7,
+    "acl": null,
+    "name": "on_date",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 8,
+    "acl": null,
+    "name": "recorded_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 9,
+    "acl": null,
+    "name": "account_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 10,
+    "acl": null,
+    "name": "payroll_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 11,
+    "acl": null,
+    "name": "run_period",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 12,
+    "acl": null,
+    "name": "run_from",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 13,
+    "acl": null,
+    "name": "run_to",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 14,
+    "acl": null,
+    "name": "run_processed_at",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 15,
+    "acl": null,
+    "name": "op_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 16,
+    "acl": null,
+    "name": "expense_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 17,
+    "acl": null,
+    "name": "note",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 18,
+    "acl": null,
+    "name": "advance_given_on",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 19,
+    "acl": null,
+    "name": "advance_amount",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 20,
+    "acl": null,
+    "name": "advance_status",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   }
+  ],
+  "comment": "Every event on a staff advance, cancelled ones included: GIVEN, RECOVERY (run_period/run_from/run_to of its pay run), COLLECTION, WRITE_OFF, CANCELLED. Order by on_date, recorded_at, event_id. Filter payroll_id + event=RECOVERY for a saved pay line's split per advance. Reversed recoveries (pay run deleted) are left out.",
+  "indexes": null,
+  "options": [
+   "security_invoker=true"
+  ],
+  "policies": null,
+  "triggers": null,
+  "view_def": " SELECT e.id AS event_id,\n    e.tenant_id,\n    e.advance_id,\n    e.employee_id,\n    e.kind AS event,\n    e.amount,\n    e.on_date,\n    e.created_at AS recorded_at,\n    e.account_id,\n    e.payroll_id,\n    p.period AS run_period,\n        CASE\n            WHEN (p.period ~ '^\\d{4}-\\d{2}-\\d{2}/\\d{4}-\\d{2}-\\d{2}$'::text) THEN (LEAST(split_part(p.period, '/'::text, 1), split_part(p.period, '/'::text, 2)))::date\n            WHEN (p.period ~ '^\\d{4}-(0[1-9]|1[0-2])$'::text) THEN to_date((p.period || '-01'::text), 'YYYY-MM-DD'::text)\n            ELSE NULL::date\n        END AS run_from,\n        CASE\n            WHEN (p.period ~ '^\\d{4}-\\d{2}-\\d{2}/\\d{4}-\\d{2}-\\d{2}$'::text) THEN (GREATEST(split_part(p.period, '/'::text, 1), split_part(p.period, '/'::text, 2)))::date\n            WHEN (p.period ~ '^\\d{4}-(0[1-9]|1[0-2])$'::text) THEN ((to_date((p.period || '-01'::text), 'YYYY-MM-DD'::text) + '1 mon -1 days'::interval))::date\n            ELSE NULL::date\n        END AS run_to,\n    p.processed_at AS run_processed_at,\n    e.op_id,\n    e.expense_id,\n    e.note,\n    a.given_on AS advance_given_on,\n    a.amount AS advance_amount,\n    a.status AS advance_status\n   FROM ((staff_advance_entries e\n     JOIN staff_advances a ON (((a.id = e.advance_id) AND (a.tenant_id = e.tenant_id))))\n     LEFT JOIN payroll p ON (((p.id = e.payroll_id) AND (p.tenant_id = e.tenant_id))))\n  WHERE (((a.deleted_at IS NULL) OR (a.status = 'CANCELLED'::text)) AND ((e.deleted_at IS NULL) OR ((e.kind = 'GIVEN'::text) AND (a.status = 'CANCELLED'::text))) AND ((e.kind <> 'RECOVERY'::text) OR ((p.id IS NOT NULL) AND (p.deleted_at IS NULL) AND ((e.expense_id IS NULL) OR (EXISTS ( SELECT 1\n           FROM expenses x\n          WHERE ((x.id = e.expense_id) AND (x.tenant_id = e.tenant_id) AND (x.deleted_at IS NULL))))))))\nUNION ALL\n SELECT ('ADVCAN-'::text || a.id) AS event_id,\n    a.tenant_id,\n    a.id AS advance_id,\n    a.employee_id,\n    'CANCELLED'::text AS event,\n    a.amount,\n    ((COALESCE(a.deleted_at, a.updated_at) AT TIME ZONE 'Asia/Kolkata'::text))::date AS on_date,\n    COALESCE(a.deleted_at, a.updated_at) AS recorded_at,\n    a.account_id,\n    NULL::text AS payroll_id,\n    NULL::text AS run_period,\n    NULL::date AS run_from,\n    NULL::date AS run_to,\n    NULL::text AS run_processed_at,\n    NULL::text AS op_id,\n    NULL::text AS expense_id,\n    NULL::text AS note,\n    a.given_on AS advance_given_on,\n    a.amount AS advance_amount,\n    a.status AS advance_status\n   FROM staff_advances a\n  WHERE (a.status = 'CANCELLED'::text);",
+  "force_rls": false,
+  "constraints": null,
+  "replica_identity": "n"
+ },
+ {
+  "acl": [
+   "authenticated=r/postgres",
+   "postgres=arwdDxtm/postgres",
+   "service_role=arwdDxtm/postgres"
+  ],
+  "rls": false,
+  "kind": "v",
+  "name": "staff_advance_status",
+  "owner": "postgres",
+  "columns": [
+   {
+    "n": 1,
+    "acl": null,
+    "name": "advance_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 2,
+    "acl": null,
+    "name": "tenant_id",
+    "type": "uuid",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 3,
+    "acl": null,
+    "name": "employee_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 4,
+    "acl": null,
+    "name": "given_on",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 5,
+    "acl": null,
+    "name": "created_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 6,
+    "acl": null,
+    "name": "amount",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 7,
+    "acl": null,
+    "name": "recovery_per_run",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 8,
+    "acl": null,
+    "name": "account_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 9,
+    "acl": null,
+    "name": "method",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 10,
+    "acl": null,
+    "name": "note",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 11,
+    "acl": null,
+    "name": "recovered",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 12,
+    "acl": null,
+    "name": "collected",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 13,
+    "acl": null,
+    "name": "written_off",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 14,
+    "acl": null,
+    "name": "outstanding",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 15,
+    "acl": null,
+    "name": "status",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 16,
+    "acl": null,
+    "name": "taken_back",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 17,
+    "acl": null,
+    "name": "runs_to_clear",
+    "type": "integer",
+    "comment": "ceil(outstanding / recovery_per_run); 0 when nothing is owed; NULL when recovery_per_run is 0 (nothing is taken automatically). A run with too little net pay takes less, so this is a minimum.",
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 18,
+    "acl": null,
+    "name": "editable",
+    "type": "boolean",
+    "comment": "Amount, account and date can still change (nothing recovered, collected or written off). The per-run amount and note can always change.",
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 19,
+    "acl": null,
+    "name": "cancellable",
+    "type": "boolean",
+    "comment": "cancel_staff_advance would succeed: nothing recovered, collected or written off.",
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   }
+  ],
+  "comment": null,
+  "indexes": null,
+  "options": [
+   "security_invoker=true"
+  ],
+  "policies": null,
+  "triggers": null,
+  "view_def": " SELECT a.id AS advance_id,\n    a.tenant_id,\n    a.employee_id,\n    a.given_on,\n    a.created_at,\n    a.amount,\n    a.recovery_per_run,\n    a.account_id,\n    a.method,\n    a.note,\n    COALESCE(x.recovered, (0)::numeric) AS recovered,\n    COALESCE(x.collected, (0)::numeric) AS collected,\n    COALESCE(x.written_off, (0)::numeric) AS written_off,\n    (((a.amount - COALESCE(x.recovered, (0)::numeric)) - COALESCE(x.collected, (0)::numeric)) - COALESCE(x.written_off, (0)::numeric)) AS outstanding,\n        CASE\n            WHEN ((((a.amount - COALESCE(x.recovered, (0)::numeric)) - COALESCE(x.collected, (0)::numeric)) - COALESCE(x.written_off, (0)::numeric)) > (0)::numeric) THEN 'OPEN'::text\n            WHEN ((COALESCE(x.collected, (0)::numeric) + COALESCE(x.written_off, (0)::numeric)) > (0)::numeric) THEN 'SETTLED'::text\n            ELSE 'CLEARED'::text\n        END AS status,\n    ((COALESCE(x.recovered, (0)::numeric) + COALESCE(x.collected, (0)::numeric)) + COALESCE(x.written_off, (0)::numeric)) AS taken_back,\n        CASE\n            WHEN ((((a.amount - COALESCE(x.recovered, (0)::numeric)) - COALESCE(x.collected, (0)::numeric)) - COALESCE(x.written_off, (0)::numeric)) <= (0)::numeric) THEN 0\n            WHEN (a.recovery_per_run <= (0)::numeric) THEN NULL::integer\n            ELSE (ceil(((((a.amount - COALESCE(x.recovered, (0)::numeric)) - COALESCE(x.collected, (0)::numeric)) - COALESCE(x.written_off, (0)::numeric)) / a.recovery_per_run)))::integer\n        END AS runs_to_clear,\n    (((COALESCE(x.recovered, (0)::numeric) + COALESCE(x.collected, (0)::numeric)) + COALESCE(x.written_off, (0)::numeric)) = (0)::numeric) AS editable,\n    (((COALESCE(x.recovered, (0)::numeric) + COALESCE(x.collected, (0)::numeric)) + COALESCE(x.written_off, (0)::numeric)) = (0)::numeric) AS cancellable\n   FROM (staff_advances a\n     LEFT JOIN LATERAL ( SELECT sum(e.amount) FILTER (WHERE (e.kind = 'RECOVERY'::text)) AS recovered,\n            sum(e.amount) FILTER (WHERE (e.kind = 'COLLECTION'::text)) AS collected,\n            sum(e.amount) FILTER (WHERE (e.kind = 'WRITE_OFF'::text)) AS written_off\n           FROM staff_advance_entries e\n          WHERE ((e.advance_id = a.id) AND (e.tenant_id = a.tenant_id) AND (e.deleted_at IS NULL) AND ((e.kind <> 'RECOVERY'::text) OR ((EXISTS ( SELECT 1\n                   FROM payroll p\n                  WHERE ((p.id = e.payroll_id) AND (p.tenant_id = e.tenant_id) AND (p.deleted_at IS NULL)))) AND ((e.expense_id IS NULL) OR (EXISTS ( SELECT 1\n                   FROM expenses x_1\n                  WHERE ((x_1.id = e.expense_id) AND (x_1.tenant_id = e.tenant_id) AND (x_1.deleted_at IS NULL))))))))) x ON (true))\n  WHERE ((a.deleted_at IS NULL) AND (a.status <> 'CANCELLED'::text));",
+  "force_rls": false,
+  "constraints": null,
+  "replica_identity": "n"
+ },
+ {
+  "acl": [
+   "authenticated=r/postgres",
+   "postgres=arwdDxtm/postgres",
+   "service_role=arwdDxtm/postgres"
+  ],
+  "rls": true,
+  "kind": "r",
+  "name": "staff_advances",
+  "owner": "postgres",
+  "columns": [
+   {
+    "n": 1,
+    "acl": null,
+    "name": "id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 2,
+    "acl": null,
+    "name": "tenant_id",
+    "type": "uuid",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 3,
+    "acl": null,
+    "name": "employee_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 4,
+    "acl": null,
+    "name": "given_on",
+    "type": "date",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 5,
+    "acl": null,
+    "name": "amount",
+    "type": "numeric",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 6,
+    "acl": null,
+    "name": "account_id",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 7,
+    "acl": null,
+    "name": "method",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 8,
+    "acl": null,
+    "name": "recovery_per_run",
+    "type": "numeric",
+    "comment": null,
+    "default": "0",
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 9,
+    "acl": null,
+    "name": "note",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 10,
+    "acl": null,
+    "name": "status",
+    "type": "text",
+    "comment": null,
+    "default": "'OPEN'::text",
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 11,
+    "acl": null,
+    "name": "created_by",
+    "type": "text",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   },
+   {
+    "n": 12,
+    "acl": null,
+    "name": "created_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": "now()",
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 13,
+    "acl": null,
+    "name": "updated_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": "now()",
+    "identity": "",
+    "not_null": true,
+    "generated": ""
+   },
+   {
+    "n": 14,
+    "acl": null,
+    "name": "deleted_at",
+    "type": "timestamp with time zone",
+    "comment": null,
+    "default": null,
+    "identity": "",
+    "not_null": false,
+    "generated": ""
+   }
+  ],
+  "comment": "Money given to an employee ahead of pay. Written only by give_staff_advance / update_staff_advance / cancel_staff_advance; status is refreshed by every function that touches it. What is owed is staff_advance_status.outstanding, not status.",
+  "indexes": [
+   "CREATE INDEX idx_staff_advances_tenant_employee ON public.staff_advances USING btree (tenant_id, employee_id)",
+   "CREATE UNIQUE INDEX staff_advances_pkey ON public.staff_advances USING btree (id)"
+  ],
+  "options": null,
+  "policies": [
+   {
+    "cmd": "r",
+    "name": "staff_advances_select",
+    "check": null,
+    "roles": [
+     "authenticated"
+    ],
+    "using": "((tenant_id = ( SELECT current_tenant_id() AS current_tenant_id)) AND ( SELECT has_module_access('payroll'::text) AS has_module_access))",
+    "permissive": true
+   }
+  ],
+  "triggers": null,
+  "view_def": null,
+  "force_rls": false,
+  "constraints": [
+   {
+    "def": "CHECK ((amount > (0)::numeric))",
+    "name": "staff_advances_amount_check",
+    "type": "c",
+    "valid": true
+   },
+   {
+    "def": "FOREIGN KEY (employee_id) REFERENCES employees(id)",
+    "name": "staff_advances_employee_id_fkey",
+    "type": "f",
+    "valid": true
+   },
+   {
+    "def": "PRIMARY KEY (id)",
+    "name": "staff_advances_pkey",
+    "type": "p",
+    "valid": true
+   },
+   {
+    "def": "CHECK ((recovery_per_run >= (0)::numeric))",
+    "name": "staff_advances_recovery_per_run_check",
+    "type": "c",
+    "valid": true
+   },
+   {
+    "def": "CHECK ((status = ANY (ARRAY['OPEN'::text, 'CLEARED'::text, 'SETTLED'::text, 'CANCELLED'::text])))",
+    "name": "staff_advances_status_check",
+    "type": "c",
+    "valid": true
+   },
+   {
+    "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)",
+    "name": "staff_advances_tenant_id_fkey",
+    "type": "f",
+    "valid": true
+   }
+  ],
+  "replica_identity": "d"
+ }
+]
