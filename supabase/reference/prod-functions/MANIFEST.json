@@ -740,7 +740,8 @@
         "20270156_purchase_cancel_is_a_delete.sql",
         "20270163_purchase_bill_total_with_gst.sql",
         "20270165_input_gst_receivable_account.sql",
-        "20270190_sales_refund_guard.sql"
+        "20270190_sales_refund_guard.sql",
+        "20270220_pay_loan_emi.sql"
       ]
     },
     {
@@ -1677,34 +1678,38 @@
     {
       "name": "save_day_book",
       "args": "p_tenant_id uuid, p_action text, p_date date, p_op_id text, p_location_id uuid, p_opening numeric, p_closing numeric, p_physical numeric, p_total_sales numeric, p_total_expenses numeric, p_note text, p_seen text, p_count_cleared boolean",
-      "md5": "9b5d3ccaed57b158ca82848f07c34dd6",
+      "md5": "b3391880e060ee908bb4ab3b98f5a50d",
       "file": "prod-functions/save_day_book.sql",
       "captured_at": "2026-12-25",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270269 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "prosrc_md5": "803e1fe6307dbdc7efa02379c40d56b4",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the md5 20270316 writes; 20270316 is on production since 1 Jan 2027.",
+      "prosrc_md5": "82dce9cf718636afe25ceba635af1adf",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
       "covers": [
-        "20270269_day_book_close_rule.sql"
-      ]
+        "20270269_day_book_close_rule.sql",
+        "20270316_day_book_late_cash.sql"
+      ],
+      "previous_md5": "9b5d3ccaed57b158ca82848f07c34dd6"
     },
     {
       "name": "day_book_stamp",
       "args": "p_tenant_id uuid, p_date date, p_location_id uuid, p_opened boolean",
-      "md5": "5fab2558572127220cc0c3955413d643",
+      "md5": "99735de27096c28461d6953900fbb408",
       "file": "prod-functions/day_book_stamp.sql",
       "captured_at": "2026-12-25",
-      "derived_at": "2026-12-25",
-      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after 20270269 (supabase/migrations). Body compared with production: read on production by the Director, 25 Dec 2026 (md5 of the body).",
-      "prosrc_md5": "fa7ecbf87561cce6f89b1acd49fcbe99",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the md5 20270316 writes; 20270316 is on production since 1 Jan 2027.",
+      "prosrc_md5": "30a189dc8a4df20f49e2f7c1ad82dc4d",
       "prosrc_checked": true,
       "requested": false,
       "added_because": "live on production since 25 Dec 2026",
       "covers": [
-        "20270269_day_book_close_rule.sql"
-      ]
+        "20270269_day_book_close_rule.sql",
+        "20270316_day_book_late_cash.sql"
+      ],
+      "previous_md5": "5fab2558572127220cc0c3955413d643"
     },
     {
       "name": "tg_day_book_stays_closed",
@@ -1720,6 +1725,130 @@
       "added_because": "live on production since 25 Dec 2026",
       "covers": [
         "20270269_day_book_close_rule.sql"
+      ]
+    },
+    {
+      "name": "day_book_drawer",
+      "args": "p_tenant_id uuid",
+      "md5": "410ffc50ae1d55289d1541cd8b76fa44",
+      "file": "prod-functions/day_book_drawer.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Made by 20270316, on production since 1 Jan 2027. Its body has not been compared with production.",
+      "prosrc_md5": "be9179230671b3430d8c8b5526a87752",
+      "prosrc_checked": false,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20270316_day_book_late_cash.sql"
+      ]
+    },
+    {
+      "name": "day_book_cash_total",
+      "args": "p_tenant_id uuid, p_from date, p_to date, p_location_id uuid, p_account_id text",
+      "md5": "255509d2b7a34946b2711ede2d59d2b0",
+      "file": "prod-functions/day_book_cash_total.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Made by 20270316, on production since 1 Jan 2027. Its body has not been compared with production.",
+      "prosrc_md5": "8ecf7e889e58642e53e3ec091d7a1992",
+      "prosrc_checked": false,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20270316_day_book_late_cash.sql"
+      ]
+    },
+    {
+      "name": "day_book_late_cash",
+      "args": "p_tenant_id uuid, p_date date, p_location_id uuid, p_opened boolean",
+      "md5": "12a125fab8ac2c576aa4af3b66d969c7",
+      "file": "prod-functions/day_book_late_cash.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Made by 20270316, on production since 1 Jan 2027. Its body has not been compared with production.",
+      "prosrc_md5": "f94f92ac6b2f3869fd0fee64f12f3cdc",
+      "prosrc_checked": false,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20270316_day_book_late_cash.sql"
+      ]
+    },
+    {
+      "name": "post_expense_to_ledger",
+      "args": "",
+      "md5": "aa234b17f564895e257a581ff8ac6dca",
+      "file": "prod-functions/post_expense_to_ledger.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the one 20270271 records as read from production on 24 Dec 2026; 20270271 is on production since 1 Jan 2027.",
+      "prosrc_md5": "b93b80d3b3e83e493fe7b8f8949a8dce",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20261007_the_triggers_that_post_money.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270220_pay_loan_emi.sql",
+        "20270271_record_expense_payroll_and_staff_advances.sql"
+      ]
+    },
+    {
+      "name": "gl_post_expenses",
+      "args": "",
+      "md5": "6239b42c0e8733ddaf37cb0b6d4f9a9f",
+      "file": "prod-functions/gl_post_expenses.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the one 20270271 records as read from production on 24 Dec 2026; 20270271 is on production since 1 Jan 2027.",
+      "prosrc_md5": "9b263a96f22777519beed1288c282318",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20260417_gl01_triggers.sql",
+        "20260922_gl_journals_carry_the_transaction_date.sql",
+        "20261022_restore_a_shop_exactly.sql",
+        "20270220_pay_loan_emi.sql",
+        "20270271_record_expense_payroll_and_staff_advances.sql"
+      ]
+    },
+    {
+      "name": "seed_tenant_chart_of_accounts",
+      "args": "",
+      "md5": "55011305fac07c70d596f4947594461e",
+      "file": "prod-functions/seed_tenant_chart_of_accounts.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the one 20270271 records as read from production on 24 Dec 2026; 20270271 is on production since 1 Jan 2027.",
+      "prosrc_md5": "e17dcad3660f978dbfdfc5ff7b53e22c",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20260417_gl01_schema.sql",
+        "20270165_input_gst_receivable_account.sql",
+        "20270205_definer_functions_fixed_search_path.sql",
+        "20270220_pay_loan_emi.sql",
+        "20270271_record_expense_payroll_and_staff_advances.sql"
+      ]
+    },
+    {
+      "name": "process_payroll_run",
+      "args": "p_tenant_id uuid, p_run_id text, p_period text, p_payment_method text, p_items jsonb, p_processed_at text, p_options jsonb",
+      "md5": "740d2648598a9d50ad9704a9ca4a144e",
+      "file": "prod-functions/process_payroll_run.sql",
+      "captured_at": "2027-01-01",
+      "derived_at": "2027-01-01",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy of the migrations on main. Body equals the one 20270271 records as read from production on 24 Dec 2026; 20270271 is on production since 1 Jan 2027.",
+      "prosrc_md5": "ea4d80518f29b10c6f9293c268d9a1c2",
+      "prosrc_checked": true,
+      "requested": false,
+      "added_because": "live on production since 1 Jan 2027",
+      "covers": [
+        "20261126_payroll_sick_leave_and_atomic_run.sql",
+        "20270271_record_expense_payroll_and_staff_advances.sql"
       ]
     }
   ]
