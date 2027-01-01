@@ -177,6 +177,16 @@ describe('a day of the Day Book: the Rust core against the page', () => {
       expect(compareDay(core, toCoreDay(given), { ...ledger, otherCashOut: ledger.otherCashOut + 1 }).cls).toBe('unexplained');
     }
   });
+  it('late cash, which the core does not know, is left out of the comparing', () => {
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const { given } = shop(rng(seed));
+      for (const late of [200.2, -50, -999999]) {
+        const ledger = buildDayLedger({ ...given, late });
+        expect(compareDay(core, toCoreDay(given), ledger)).toEqual({ status: 'same', fields: [] });
+        expect(compareDay(core, toCoreDay(given), { ...ledger, closingBal: ledger.closingBal + 1 }).cls).toBe('unexplained');
+      }
+    }
+  });
   it('an old day saved with binary noise is compared, not skipped', () => {
     const book = [{ date: date(3), is_closed: true, closing_balance: 0.1 + 0.2 }, { date: date(19), is_closed: true, closing_balance: 100.1 + 200.2 - 300.3 }];
     const given = { ...lists(), selectedDate: date(TODAY), storeFilter: ALL_STORES, gap: lists(), dayBook: book, record: { id: 'x', opening_balance: 0.1 + 0.2 } };

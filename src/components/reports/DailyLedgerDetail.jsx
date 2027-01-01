@@ -100,12 +100,13 @@ const DailyLedgerDetail = ({
               ['Purchase & supplier payments', L.totalPurchPaid],
               ...(Number(L.otherCashIn) > 0 ? [['Other cash in', L.otherCashIn]] : []),
               ...(Number(L.otherCashOut) > 0 ? [['Other cash out', L.otherCashOut]] : []),
+              ...(Number(L.lateCash) ? [['Arrived after the close', L.lateCash]] : []),
               ...(Number(L.cashReversed) > 0 ? [['Collections reversed (cash)', L.cashReversed]] : []),
               ...(Number(L.bankReversed) > 0 ? [['Bank / UPI collections reversed', L.bankReversed]] : []),
             ].map(([label, v]) => (
               <div key={label} className="flex justify-between border-b border-sep py-1">
                 <span className="text-body">{label}</span>
-                <b className="font-tight font-semibold tabular-nums">{money(v)}</b>
+                <b className="font-tight font-semibold tabular-nums">{Number(v) < 0 ? '−' : ''}{money(Math.abs(Number(v) || 0))}</b>
               </div>
             ))}
           </div>

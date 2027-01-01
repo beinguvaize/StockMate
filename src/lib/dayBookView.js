@@ -201,11 +201,14 @@ function purchaseLines(purchases, money, selectedDate) {
  * book (what was paid; `purchases` only names the lines); `otherCash` holds
  * otherCashRows; `gap` holds the
  * money rows of the days between the last count and this day, for the
- * carried opening.
+ * carried opening. `late` is the server's late cash for this day (20270316):
+ * what reached the cash book for days already closed. It is no part of any
+ * opening, saved or carried, so it is added beside it; null when the server
+ * has none to tell.
  */
 export function buildDayLedger({
   sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds = [], otherCash = [], dayBook,
-  selectedDate, storeFilter = ALL_STORES, record, gap = {}, voidedBillIds = [], noCarry = false,
+  selectedDate, storeFilter = ALL_STORES, record, gap = {}, voidedBillIds = [], noCarry = false, late = null,
 }) {
   const storeMatch = (s) => storeFilter === ALL_STORES || (s.location_id || ALL_STORES) === storeFilter;
   const onDay = (r) => r && dayOf(r.date) === selectedDate;
@@ -258,7 +261,8 @@ export function buildDayLedger({
   const openingBal  = record?.id
     ? addUp(record.opening_balance)   // a day saved before the sums were in paise can hold a hair
     : (carried ? carried.opening : 0);
-  const closingBal  = addUp(openingBal, cashIn, -cashOut);
+  const lateCash    = noCarry ? 0 : addUp(late);
+  const closingBal  = addUp(openingBal, lateCash, cashIn, -cashOut);
   const isLocked          = !!record?.is_closed;
   const closedAt          = record?.closed_at || null;
   const hasOpening        = !!record?.id;
@@ -377,7 +381,7 @@ export function buildDayLedger({
   // line changed it, so the table can draw the unchanged ones quietly.
   // Each line's `cash` is its share of cash in − cash out, so the last
   // running balance is the closing on every day.
-  let running = openingBal;
+  let running = addUp(openingBal, lateCash);
   const entriesWithBal = entries.map(e => {
     const movesCash = Math.abs(e.cash) >= 0.005;
     running = addUp(running, e.cash);
@@ -385,7 +389,7 @@ export function buildDayLedger({
   });
 
   return {
-    openingBal, closingBal, isLocked, closedAt, hasOpening, carried,
+    openingBal, lateCash, closingBal, isLocked, closedAt, hasOpening, carried,
     savedPhysicalCash, savedVariance,
     cashSales, bankSales, creditSales,
     cashCollect, bankCollect,

@@ -95,12 +95,15 @@ export async function queuedBetween(tenantId, { after = null, before, store = AL
 /**
  * The words where the cash is counted, for `refused` of queuedBetween; null for
  * none. The entry goes to its own day when it is sent again, by hand or by any
- * later sync, and the opening of the day being closed does not follow. So the
- * opening has to have its cash, and then the drawer is counted as it is.
+ * later sync, and the opening of the day being closed does not follow.
+ *   kept     the server adds it to the next open day itself (20270316). So neither
+ *            the opening nor the count may have its cash. False, an older server:
+ *            the opening has to have it, and then the drawer is counted as it is.
+ *            Null, not known: only the entries are named.
  *   opening  the day's own
  *   carried  the cash carried into it, which cannot have the refused; null: none
  */
-export function refusedBetweenWords(refused, { opening, carried, money }) {
+export function refusedBetweenWords(refused, { opening, carried, kept, money }) {
   if (!refused?.length) return null;
   const groups = new Map();
   for (const e of refused) {
@@ -111,11 +114,19 @@ export function refusedBetweenWords(refused, { opening, carried, money }) {
     `${g.length} ${g.length === 1 ? g[0].name[0] : g[0].name[1]} of ${money(addUp(...g.map((e) => e.total)))}${g.length > 1 ? ' in all' : ''} (${dayLabel(g[0].date, { year: false })})`));
   const start = `The server refused ${list}, of ${new Set(refused.map((e) => e.date)).size > 1 ? 'days' : 'a day'} nobody closed.`;
   const net = addUp(...refused.map((e) => e.cash));
-  if (net === 0) return start;
+  if (net === 0 || kept == null) return start;
   const [its, it, goes] = refused.length > 1 ? ['Their', 'They', 'go to their own days'] : ['Its', 'It', 'goes to its own day'];
+  const has = carried === null ? null : addUp(carried, net) === addUp(opening) ? true : addUp(carried) === addUp(opening) ? false : null;
+  if (kept) {
+    const off = `press Cancel, ${net > 0 ? `take ${money(net)} off` : `add ${money(-net)} to`} the opening and save it, then close.`;
+    const first = has ? `${its} cash is in this day's opening already: ${off}`
+      : has === false ? `${its} cash is not in this day's opening.` : `If this day's opening was counted with ${its.toLowerCase()} cash, ${off}`;
+    return `${start} ${first} ${net > 0 ? `Do not count the ${money(net)} cash` : `Count the ${money(-net)} paid out as if it were still there`}: `
+      + `once sent again, it is ${net > 0 ? 'added to' : 'taken off'} the next day by itself.`;
+  }
   const put = net > 0 ? `add ${money(net)} to` : `take ${money(-net)} off`;
   const later = `${it} ${goes} when sent again.`;
-  if (carried !== null && addUp(carried, net) === addUp(opening)) return `${start} ${its} cash is in this day's opening already: count the drawer as it is. ${later}`;
-  if (carried !== null && addUp(carried) === addUp(opening)) return `${start} ${its} cash is not in this day's opening. Press Cancel, ${put} the opening and save it, then close. ${later}`;
+  if (has) return `${start} ${its} cash is in this day's opening already: count the drawer as it is. ${later}`;
+  if (has === false) return `${start} ${its} cash is not in this day's opening. Press Cancel, ${put} the opening and save it, then close. ${later}`;
   return `${start} If this day's opening was counted in the drawer, count it now as it is. If not, press Cancel, ${put} the opening and save it, then close. ${later}`;
 }

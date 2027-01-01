@@ -15,7 +15,7 @@
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
 import { ALL_STORES } from '../dayBookView';
-import { isBankMethod, isCollectionReversal, isCashIn, isLoanInterest, isVoidedBill, purchaseRowPaid, settledLater } from '../dayBook';
+import { addUp, isBankMethod, isCollectionReversal, isCashIn, isLoanInterest, isVoidedBill, purchaseRowPaid, settledLater } from '../dayBook';
 
 const MOST = 20000; // rows the core takes
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
@@ -87,7 +87,11 @@ export function compareDay(core, mapped, ledger) {
   const web = Object.fromEntries(Object.keys(rust).map((k) => [k, paise(k === 'logEnds' ? last : ledger[k])]));
   web.cashCollect += paise(ledger.otherCashIn);
   web.cashExpenses += paise(ledger.otherCashOut);
-  web.deficit = flag(ledger.closingBal < 0); // as the page words its closing tile
+  // Late cash is the server's figure, which the core does not know: left out of both.
+  const late = ledger.lateCash || 0;
+  web.closingBal -= paise(late);
+  web.logEnds -= paise(late);
+  web.deficit = flag((late ? addUp(ledger.closingBal, -late) : ledger.closingBal) < 0); // as the page words its closing tile
   const fields = Object.keys(web).filter((k) => web[k] !== rust[k]);
   if (!fields.length) return { status: 'same', fields };
   const only = (o) => Object.fromEntries(fields.map((k) => [k, o[k]]));

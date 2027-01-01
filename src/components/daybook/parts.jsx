@@ -72,6 +72,21 @@ export function Line({ label, value, tone = 'plain', total = false, muted = fals
   );
 }
 
+/**
+ * Cash that reached the cash book for a day after that day was closed. Its own
+ * line in the next open day, so nobody looks for it in the opening. Nothing
+ * when there is none. `words`: lib/lateCash.
+ */
+export function LateLine({ cash, words, cy }) {
+  if (!cash) return null;
+  return (
+    <div className="py-[3px]">
+      <Line label="Arrived after the close" tone={cash < 0 ? 'bad' : 'good'} value={money(cash, cy, { signed: true, plus: true })} />
+      <small className="block text-[11.5px] leading-[1.4] text-mute">{words}</small>
+    </div>
+  );
+}
+
 /** A breakdown line that opens to the entries it adds up, by name. Nothing without entries. */
 export function OpenLine({ label, lines = [], total, tone = 'plain', cy }) {
   if (!lines.length) return null;

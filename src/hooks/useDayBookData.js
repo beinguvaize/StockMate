@@ -49,7 +49,7 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 // What is shown until the day on screen has been read.
 const UNREAD = {
   key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
-  supplierPayments: [], saleReceipts: [], clientRefunds: [], purchaseMoney: [], otherCash: [], gap: {}, seen: null, no: 0,
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], purchaseMoney: [], otherCash: [], gap: {}, seen: null, late: null, no: 0,
 };
 
 // The server's short text for a day's entries as they are now (20270269), or
@@ -65,6 +65,35 @@ async function readStamp(tenantId, date, locationId) {
   } catch (error) {
     console.error('[daybook] could not ask what the day holds:', error);
     return null;
+  }
+}
+
+// Drawer cash that reached the cash book for days closed before this one, or,
+// for a closed day, what it was closed with (20270316): `cash`, null when there is
+// none to tell. `kept`: the server keeps such cash for the next open day; false on
+// an older one, null when it did not answer: the day is then not fully read, and its
+// stamp is not kept (readDay). The stamp has the cash too, so a close is refused
+// when it changed since.
+// No answer in LATE_WAIT_MS is none: the day is then shown and says so, where the
+// request's own 30 seconds would be a page with nothing on it.
+const LATE_WAIT_MS = 15000;
+async function readLate(tenantId, date, locationId) {
+  let timer;
+  try {
+    const { data, error } = await Promise.race([
+      supabase.rpc('day_book_late_cash', {
+        p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
+      }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no answer in time')), LATE_WAIT_MS); }),
+    ]);
+    if (error) throw error;
+    return { cash: data == null ? null : Number(data), kept: true };
+  } catch (error) {
+    if (error?.code === 'PGRST202') return { cash: null, kept: false };
+    console.error('[daybook] could not ask what arrived after the close:', error);
+    return { cash: null, kept: null };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -212,7 +241,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       const anchor = carryAnchor(selectedDate, drawer);
       const from = anchor ? String(anchor.date).slice(0, 10) : null;
 
-      const [day, between] = await Promise.all([
+      const [asked, day, between] = await Promise.all([
+        readLate(tenantId, selectedDate, locationId),
         readRows((b) => b.eq('date', selectedDate), (d) => d === selectedDate),
         // Closed the day before: no days between, nothing to read.
         from && shiftDay(from, 1) < selectedDate
@@ -220,6 +250,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           : Promise.resolve({}),
       ]);
       if (!current()) return;
+      // A closed day's own row has what the server would answer.
+      const closed = asked.kept === null && !bookError.current && drawer.find(d => d.date === selectedDate && d.is_closed);
+      const late = closed ? { cash: closed.late_cash == null ? null : Number(closed.late_cash), kept: null, unread: false } : { ...asked, unread: asked.kept === null };
 
       // Puts an answer for the day on screen there. `complete` is false when a
       // read failed and these rows are the saved copy's: a day first read so is
@@ -232,7 +265,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
           purchaseMoney: day.purchaseMoney, otherCash: day.otherCash,
-          gap: between, seen, no: mine,
+          // Late cash not answered: the closing may lack it, and the stamp, which has it, would let it pass.
+          gap: between, seen: late.kept === null ? null : seen, late, no: mine,
         }));
         // Not awaited: the page does not wait for a label.
         // A failed one (null) leaves what is already known for the day.
@@ -307,18 +341,29 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
    * A close with physical null uses the count saved on the day, unless
    * countCleared says the person took it out. It is refused when the opening,
    * the count or an entry changed since this page read the day; the day is then
-   * read again here, so the next press goes through.
+   * read again here, so the next press goes through. An opening, and a count that
+   * makes the day's row, say what the page read as well (20270316): the server then
+   * knows which late cash they were made without. Left out when it is not known, or
+   * older than a save of this page's own: saved as before.
    */
   const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note, countCleared }) => {
     if (action === 'CLOSE' && (!mineNow.seen || !readSinceSave)) {
       await fetchDay();
       return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so it was not closed. Close it again.' } };
     }
+    // Its difference is against the closing on the page, which an opening saved
+    // here and not read again has changed. An opening has no such
+    // figure: the server works out itself what it was made without.
+    if (action === 'COUNT' && (!mineNow.seen || !readSinceSave)) {
+      await fetchDay();
+      return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so the count was not saved. Save it again.' } };
+    }
     const params = {
       p_tenant_id: tenantId, p_action: action, p_date: date, p_location_id: loc || ALL_STORES,
       p_opening: opening ?? null, p_closing: closing ?? null, p_physical: physical ?? null,
       p_total_sales: totalSales ?? null, p_total_expenses: totalExpenses ?? null, p_note: note || null,
-      ...(action === 'CLOSE' && { p_seen: mineNow.seen, p_count_cleared: !!countCleared }),
+      ...(action === 'CLOSE' ? { p_seen: mineNow.seen, p_count_cleared: !!countCleared }
+        : mineNow.seen && readSinceSave && (action === 'OPENING' || !getDayBookForDate(date, loc)) && { p_seen: mineNow.seen }),
     };
     const key = JSON.stringify(params);
     if (lastTry.current?.key !== key) lastTry.current = { key, id: generateUUID() };
@@ -355,7 +400,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
     saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
     purchaseMoney: mineNow.purchaseMoney, otherCash: mineNow.otherCash,
-    dayBook, gap: mineNow.gap,
+    dayBook, gap: mineNow.gap, late: mineNow.late?.cash ?? null, lateKept: mineNow.late?.kept ?? null, lateUnread: !!mineNow.late?.unread,
     voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,

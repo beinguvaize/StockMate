@@ -33,6 +33,7 @@ const ALL = '00000000-0000-0000-0000-000000000000';
 const CLOSED = 'This day is already closed. Nothing was changed.';
 const OLD_OPENING = 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.';
 const OLD_ENTRIES = 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.';
+const OLD_PAGE = 'The day changed since this page read it, so nothing was saved. Check the figures and save again.';
 const today = todayISOInAppTZ();
 const said = [];
 let dom; let root; let act; let pg; let posted; let answer; let stampHolds; let saveHolds;
@@ -44,7 +45,8 @@ const refusal = (p, db) => {
   const day = asked(p, db) || {};
   if (posted.has(p.p_op_id)) return null;
   if (day.is_closed) return ['DAY_CLOSED', CLOSED];
-  if (p.p_action !== 'CLOSE') return null;
+  // 20270316: an opening, and a count that makes the day's row, when they say what was read.
+  if (p.p_action !== 'CLOSE') return p.p_seen && (p.p_action === 'OPENING' || !day.id) && p.p_seen !== stamp(p, db) ? ['DAY_CHANGED', OLD_PAGE] : null;
   if (day.id && p.p_opening !== day.opening_balance) return ['OPENING_CHANGED', OLD_OPENING];
   return p.p_seen === stamp(p, db) ? null : ['DAY_CHANGED', OLD_ENTRIES];
 };
@@ -214,6 +216,46 @@ describe('a day nobody opened', () => {
   });
 });
 
+describe('an opening and a first count say what the page read', () => {
+  const openingField = 'Enter opening amount';
+  it('an opening saved twice in a row, each with the day as read by then', async () => {
+    for (const amount of ['120', '130']) { await type(openingField, amount); await press(/Save Opening Balance/); await settle(60); }
+    expect(calls().map((c) => [c.p_action, c.p_opening, JSON.parse(c.p_seen)[0]])).toEqual([['OPENING', 120, 100], ['OPENING', 130, 120]]);
+    expect(day().opening_balance).toBe(130);
+  });
+  it('the day changed since: refused and said, the amount stays, and the next press saves it', async () => {
+    await type(openingField, '120');
+    pg.db.sales.push({ id: 'B1', tenant_id: 't1', date: today, totalAmount: 50, paidAmount: 0, paymentMethod: 'CREDIT', deleted_at: null });
+    await press(/Save Opening Balance/); await settle(60);
+    expect([day().opening_balance, said.at(-1)]).toEqual([100, `Could not save opening balance: ${OLD_PAGE}`]);
+    await press(/Save Opening Balance/);
+    expect(day().opening_balance).toBe(120);
+  });
+  it('the last count used from an old page: refused in the same words as a typed opening', async () => {
+    pg.db.day_book.splice(0, 1, { id: 'D0', tenant_id: 't1', location_id: ALL, date: '2020-01-02', deleted_at: null, opening_balance: 900, closing_balance: 1000, physical_cash: 1000, is_closed: true });
+    await reopen();
+    pg.db.sales.push({ id: 'B1', tenant_id: 't1', date: today, totalAmount: 50, paidAmount: 0, paymentMethod: 'CREDIT', deleted_at: null });
+    await press(/Use the last count/); await settle(60);
+    expect(said.at(-1)).toBe(`Could not save opening balance: ${OLD_PAGE}`);
+    await press(/Use the last count/);
+    expect(calls().map((c) => c.p_opening)).toEqual([1000]); // the stand-in keeps no refused one
+    expect(pg.db.day_book.find((d) => d.date === today).opening_balance).toBe(1000);
+  });
+  it('the count that makes the day\'s row sends it, a later one does not', async () => {
+    pg.db.day_book.length = 0; await reopen();
+    await type(FIELD, '5'); await press(/Save Count/); await settle(60);
+    await type(FIELD, '6'); await press(/Save Count/);
+    expect(calls().map((c) => [c.p_action, 'p_seen' in c])).toEqual([['COUNT', true], ['COUNT', false]]);
+  });
+  it('the server did not say what the day holds: saved as before, without it', async () => {
+    stampHolds.push(Promise.reject(new Error('down'))); stampHolds[0].catch(() => {});
+    await reopen();
+    await type(openingField, '120'); await press(/Save Opening Balance/);
+    expect('p_seen' in calls()[0]).toBe(false);
+    expect(day().opening_balance).toBe(120);
+  });
+});
+
 describe('a saved count and the close', () => {
   const saveCount = async () => { await type(FIELD, '90'); await press(/Save Count/); posted.clear(); };
 
@@ -296,6 +338,20 @@ describe('a close waits for the page\'s own save', () => {
       expect(day().is_closed).toBe(true);
     });
   }
+
+  it('an opening saved: Save Count waits too, its closing would be the one before', async () => {
+    const held = slowStamp();
+    await type(FIELD, '130');
+    await type('Enter opening amount', '120'); await click(/Save Opening Balance/);
+    await wait(30);
+    expect(props(button(/Save Count/)).disabled).toBe(true);
+    await click(/Save Count/);
+    expect(calls().map((c) => c.p_action)).toEqual(['OPENING']);
+    await act(async () => { held(); });
+    await settle(60);
+    await press(/Save Count/);
+    expect(calls().at(-1)).toMatchObject({ p_action: 'COUNT', p_closing: 120, p_physical: 130 });
+  });
 
   it('a focus or refresh read that takes over is waited for too', async () => {
     const first = slowStamp();

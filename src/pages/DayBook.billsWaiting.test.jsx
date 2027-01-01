@@ -51,7 +51,7 @@ const arrive = async (id, taken = 300) => {
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { local: true, told: [], counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
+  Object.assign(S, { late: 'old', local: true, told: [], counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   pg = fakePostgrest({
@@ -59,10 +59,18 @@ beforeEach(async () => {
     sales: [], expenses: [], purchases: [], client_payments: [], supplier_payments: [], account_transactions: [], client_refunds: [],
   }, { rpc: {
     day_book_stamp: (_p, db) => JSON.stringify([db.sales, db.account_transactions]),
-    save_day_book: (p, db) => { Object.assign(db.day_book[0], { is_closed: true, closing_balance: p.p_closing }); return { duplicate: false, day: db.day_book[0] }; },
+    save_day_book: (p, db) => { Object.assign(db.day_book[0], p.p_action === 'OPENING' ? { opening_balance: p.p_opening } : { is_closed: p.p_action === 'CLOSE', closing_balance: p.p_closing }); return { duplicate: false, day: db.day_book[0] }; },
   } });
   const { createClient } = await import('@supabase/supabase-js');
-  S.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch: pg.fetch } });
+  // `S.late`: what day_book_late_cash answers; 'old' for a server without it (before 20270316), as PostgREST says so.
+  const fetch = async (url, init) => {
+    if (!String(url).includes('/rpc/day_book_late_cash')) return pg.fetch(url, init);
+    if (S.late === 'silent') return new Promise(() => {});
+    return S.late === 'old' ? new Response(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function' }), { status: 404 })
+      : S.late === 'down' ? new Response(JSON.stringify({ code: 'XX000', message: 'down' }), { status: 400 })
+        : new Response(JSON.stringify(S.late), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  S.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch } });
   outbox = await import('../lib/offline/outbox');
   outbox.setActiveOwner('t1'); await outbox.clearOps();
   ({ default: DayBook } = await import('./DayBook.jsx'));
@@ -268,6 +276,121 @@ describe('cash of the bills left out is not to be counted', () => {
     expect(text()).not.toContain('Do not count');
     await type('Count cash in drawer', '1300'); await press(LOCK);
     expect(saved()[0]).toMatchObject({ p_physical: 1300, p_closing: 1300 });
+  });
+});
+
+describe('a server that keeps late cash for the next day (20270316)', () => {
+  const ITSELF = 'Once it arrives, it is added to the next day by itself.';
+  it.each([['nothing late', null], ['some late', 40]])('%s: nobody is told to add it to the opening as well', async (_, late) => {
+    S.late = late; await reload();
+    await bill('B1'); await press(CLOSE);
+    const words = `Do not count the ₹300.00 cash taken on the bill left out. ${ITSELF}`;
+    expect(text()).toContain(words);
+    await press(/Close anyway/);
+    expect(button(LOCK)).toBeTruthy();
+    expect(text()).toContain(words);
+    expect(text()).not.toContain("next day's opening");
+  });
+  it('refused: the same', async () => {
+    S.late = null; await reload();
+    await bill('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain(`If you close now, do not count the ₹300.00 cash taken on the bill left out. ${ITSELF} What was refused is sent again by itself.`);
+  });
+  it('it did not answer: nothing is asked about the bill yet, the day is read again', async () => {
+    S.late = 'down'; await reload();
+    await bill('B1'); await press(CLOSE);
+    expect(text()).not.toMatch(/next day|Do not count/);
+    expect(button(LOCK)).toBeUndefined();
+  });
+  it('the late cash has its own line, and the closing sent has it', async () => {
+    S.late = 40; await reload();
+    expect(text()).toContain('Arrived after the close');
+    expect(text()).toContain('Bills, payments or changes of earlier days, saved later.');
+    await press(CLOSE); await press(LOCK);
+    expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1040 });
+  });
+  it.each([['none', 0], ['an older server', 'old']])('%s: no line, and the closing as before', async (_, late) => {
+    S.late = late; await reload();
+    expect(text()).not.toMatch(/after (the )?close/);
+    await press(CLOSE); await press(LOCK);
+    expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1000 });
+  });
+});
+
+describe('the server does not say what came late, and the rest of the day is read', () => {
+  // 200 came late and the drawer has it: 1,200. Closed without it, that would be a false 200 over.
+  beforeEach(async () => { S.late = 'down'; await reload(); });
+  it('the close is refused and nothing is saved; the next read answers, and the close is right', async () => {
+    S.late = 200;
+    await press(CLOSE); await settle();
+    expect(button(LOCK)).toBeUndefined();
+    expect(saved()).toEqual([]);
+    expect(S.told.at(-1)).toContain('This day could not be checked, so it was not closed. Close it again.');
+    expect(text()).toContain('Arrived after the close');
+    await press(CLOSE); await type('Count cash in drawer', '1200'); await press(LOCK);
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0]).toMatchObject({ p_action: 'CLOSE', p_closing: 1200, p_physical: 1200 });
+  });
+  const MISSING = 'Cash that arrived after the close could not be read. The closing below may be without it, so the day cannot be closed yet.';
+  it('the page says the figure is missing, until it is read', async () => {
+    expect(text()).toContain(MISSING);
+    S.late = 200; await press(/^Try again$/); await settle();
+    expect(text()).not.toContain('could not be read'); expect(text()).toContain('Arrived after the close');
+  });
+  it('still no answer: still refused', async () => {
+    for (let i = 0; i < 2; i += 1) { await press(CLOSE); await settle(); expect(button(LOCK)).toBeUndefined(); }
+    expect(saved()).toEqual([]);
+  });
+  const NO_DIFFERENCE = 'The difference is shown once the cash that arrived after the close is read.';
+  it('unread on the read after an opening was saved: said, and the dialog does not open', async () => {
+    S.late = 200; await reload();
+    S.late = 'down';
+    await type('Enter opening amount', '1100'); await press(/Save Opening Balance/); await settle();
+    expect(text()).toContain(MISSING);
+    await press(CLOSE); await settle();
+    expect(button(LOCK)).toBeUndefined();
+    expect(saved().map((c) => c.p_action)).toEqual(['OPENING']);
+  });
+  it('no over or short, and no count to save', async () => {
+    await type('Enter physical cash count', '1200');
+    expect(text()).toContain(NO_DIFFERENCE);
+    expect(button(/Save Count/)).toBeUndefined();
+    expect(text()).not.toMatch(/Cash (Surplus|Over|Short)|Exact|Balanced|₹200\.00/i);
+    S.late = 200; await press(/^Try again$/); await settle();
+    expect(text()).not.toContain(NO_DIFFERENCE);
+    await press(/Save Count/);
+    expect(saved()[0]).toMatchObject({ p_action: 'COUNT', p_closing: 1200, p_physical: 1200 });
+  });
+  it('a closed day has it in its own row: shown, nothing missing', async () => {
+    Object.assign(pg.db.day_book[0], { is_closed: true, closing_balance: 1200, physical_cash: 1200, variance: 0, late_cash: 200 });
+    await reload();
+    expect(text()).toContain('Arrived after the close'); expect(text()).not.toContain('could not be read');
+    await press(/History/);
+    expect(text()).not.toContain('₹200.00');
+  });
+  it('no answer at all: after 15 seconds the day is shown, and says so', async () => {
+    S.late = 'silent';
+    const later = globalThis.setTimeout; const waits = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((f, ms, ...a) => { if (ms === 15000) waits.push(f); return later(f, ms, ...a); });
+    await reload();
+    expect(text()).not.toContain('Cash Reconciliation');
+    await act(async () => { waits.forEach((f) => f()); }); await settle();
+    expect(text()).toContain(MISSING); expect(text()).toContain('Cash Reconciliation');
+  });
+  it('an opening is saved: it has no figure of the page, and the server works out its own', async () => {
+    await type('Enter opening amount', '1100'); await press(/Save Opening Balance/);
+    expect(saved()[0]).toMatchObject({ p_action: 'OPENING', p_opening: 1100 });
+    expect('p_seen' in saved()[0]).toBe(false);
+  });
+});
+
+describe('an opening counted over a day nobody closed, its cash entered later', () => {
+  it('it is the same figure as the cash carried now: still told to save it again', async () => {
+    const [d] = pg.db.day_book;
+    pg.db.day_book = [{ ...d, opening_balance: 1200 }, { ...d, id: 'D0', date: '2020-01-02', is_closed: true, physical_cash: 1000, closing_balance: 1000, variance: 0 }];
+    pg.db.account_transactions.push({ id: 'T1', tenant_id: 't1', date: '2020-01-03', direction: 'IN', amount: 200, mode: 'CASH', ref_type: 'SALE', ref_id: 'B9', note: null });
+    S.late = 200; await reload();
+    expect(text()).toContain('If your opening count already had this cash, save the opening again.');
   });
 });
 
@@ -541,6 +664,11 @@ describe('a day before that nobody closed', () => {
     it('the opening has it: the drawer is counted as it is', async () => {
       await refusedBill(); await openedWith(1500);
       expect(text()).toContain("Its cash is in this day's opening already: count the drawer as it is.");
+    });
+    it('a server that adds it later: not in the opening, not in the count', async () => {
+      S.late = null; await refusedBill(); await openedWith(1000);
+      expect(text()).toContain("Its cash is not in this day's opening. Do not count the ₹500.00 cash: once sent again, it is added to the next day by itself.");
+      expect(text()).not.toContain('to the opening');
     });
     it('any other opening: only the person knows', async () => {
       await refusedBill(); await openedWith(1200);
