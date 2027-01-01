@@ -3,6 +3,10 @@ import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
 import { calm, emptyDevice, rest, tracked } from '../test/calm';
+import { pinClock } from '../test/pinClock.js';
+
+// The rows below are dated December 2026; the ledger opens on "this month".
+pinClock();
 
 /**
  * "Pay" for a whole supplier, on the supplier ledger, the Suppliers list and Purchases:

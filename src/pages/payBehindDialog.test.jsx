@@ -1,6 +1,10 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { pinClock } from '../test/pinClock.js';
+
+// The rows below are dated December 2026; the ledger opens on "this month".
+pinClock();
 
 /**
  * One pay dialog is one payment: a Pay behind it (Tab reaches the page) neither starts it
