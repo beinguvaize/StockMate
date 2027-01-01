@@ -24,9 +24,24 @@ void main() {
     }
   });
 
-  test('one task takes it, and Flutter does not also treat it as a page', () {
+  // Not singleTask: it would close the camera or the photo picker on a tap of
+  // the app icon. MainActivity closes a second copy itself.
+  test('one copy takes it, and Flutter does not also treat it as a page', () {
     expect(manifest, contains('android:launchMode="singleTop"'));
+    expect(manifest, contains('android:taskAffinity=""'));
     expect(manifest, matches(RegExp(r'android:name="flutter_deeplinking_enabled"\s+android:value="false"')));
+    final activity = File('android/app/src/main/kotlin/com/ledgr/mobile_app/MainActivity.kt').readAsStringSync();
+    expect(activity, contains('older.onNewIntent(intent)'));
+    // From another app's task it is brought by its id, and this one closes
+    // only when it is seen in front.
+    expect(manifest, contains('android.permission.REORDER_TASKS'));
+    expect(activity, contains('moveTaskToFront(older.taskId, 0)'));
+    expect(activity, contains('older.inFront -> closeFor(older)'));
+    expect(activity, contains('moveToFront()'));
+    expect(activity, contains('finishAndRemoveTask()'));
+    // The second copy must not run the app before it closes.
+    expect(activity, contains('if (secondCopy) "secondCopy"'));
+    expect(File('lib/main.dart').readAsStringSync(), contains("@pragma('vm:entry-point')\nvoid secondCopy() {}"));
   });
 
   test('the Play manifest removes neither', () {
