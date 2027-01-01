@@ -26,6 +26,8 @@ import 'package:lucide_icons/lucide_icons.dart';
 
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/discard_check.dart';
+import 'package:mobile_app/core/sync/discard_dialogs.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
 import 'package:mobile_app/core/utils/shop_text_style.dart';
@@ -40,8 +42,11 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 });
 
 final syncServiceProvider = Provider<SyncService>((ref) {
-  final svc = SyncService(
+  // Discard asks the server first, wherever it is pressed.
+  final svc = AskingSyncService(
     ref.watch(databaseProvider),
+    look: SupabaseServerLook(),
+    onOutcome: (o) => unawaited(showDiscardOutcome(appNavigatorKey.currentContext, o)),
     // A purchase's expiry date goes on the batch the purchase made.
     transport: PurchaseExpiryTransport(
         SupabaseSyncTransport(), supabaseStampExpiry(() => supabase)),
