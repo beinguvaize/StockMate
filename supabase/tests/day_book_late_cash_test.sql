@@ -137,7 +137,8 @@ BEGIN
           WHEN 'receipt deleted' THEN UPDATE client_payments SET deleted_at = now() WHERE id = 'Z3';
           WHEN 'transfer to the bank' THEN PERFORM t.other('L', t.d(4), 'TRANSFER', 'OUT', 500), t.other('M', t.d(4), 'TRANSFER', 'IN', 500, 'BANK1');
           WHEN 'bank to UPI' THEN PERFORM t.other('L', t.d(4), 'TRANSFER', 'OUT', 500, 'BANK1'), t.other('M', t.d(4), 'TRANSFER', 'IN', 500, 'UPI1');
-          WHEN 'loan payment' THEN PERFORM t.other('L', t.d(4), 'LOAN_EMI', 'OUT', 110, 'CASH1', 'BANK');
+          WHEN 'loan payment' THEN PERFORM set_config('app.loan_emi', 'on', true);  -- as pay_loan_emi writes it (20270220)
+            PERFORM t.other('L', t.d(4), 'LOAN_EMI', 'OUT', 110, 'CASH1', 'BANK'), set_config('app.loan_emi', '', true);
           WHEN 'collection taken back' THEN INSERT INTO account_transactions (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note)
             VALUES ('L', t.x(), 'CASH1', t.d(4), 'OUT', 20, 'CASH', 'SALE', 'B1', 'Collection reversed');
           WHEN 'by hand' THEN PERFORM t.other('L', t.d(4), 'MANUAL', 'IN', 12.5);
@@ -352,7 +353,7 @@ DO $$
 DECLARE c text; s text; n int := 0; o numeric;
 BEGIN
   FOREACH c IN ARRAY ARRAY['typed after', 'typed before', 'typed twice', 'offered', 'offered, then typed', 'count alone', 'count after typed', 'not closed between, opened', 'not closed between, counted',
-      'offline cash counted', 'two late', 'phone 1.7.53 opens', 'phone 1.7.53 changes the opening', 'phone 1.7.53 closes', 'opened before the day before is closed', 'page is old', 'opened again by support', 'a year'] LOOP
+      'offline cash counted', 'two late', 'phone 1.7.53 opens', 'phone 1.7.53 changes the opening', 'phone 1.7.53 closes', 'opened before the day before is closed', 'page is old', 'page is old, opened elsewhere', 'opened again by support', 'a year'] LOOP
     n := n + 1;
     BEGIN
       SET LOCAL session_replication_role = replica;
@@ -449,6 +450,14 @@ BEGIN
           PERFORM t.is(c || ': no row', (SELECT count(*) FROM day_book WHERE tenant_id = t.x() AND date = t.d(63)::text), 0::bigint);
           PERFORM t.open(t.d(63), (t.page(t.d(63)))[1], day_book_stamp(t.x(), t.d(63)));
           PERFORM t.shows(c || ', read again', t.d(63), 0);
+        WHEN 'page is old, opened elsewhere' THEN    -- two devices offer 1,000; one saves it, a bill comes, then the other presses
+          s := day_book_stamp(t.x(), t.d(63));
+          PERFORM t.open(t.d(63), 1000, s), t.bill('L', t.d(62), 200);
+          BEGIN PERFORM t.open(t.d(63), 1000, s);  RAISE EXCEPTION 'FAIL %: saved', c;
+          EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'The day changed since%' THEN RAISE; END IF; END;
+          PERFORM t.is(c, t.page(t.d(63)), ARRAY[1000, 200, 0, 1200]::numeric[]);
+          PERFORM t.open(t.d(63), 1200, day_book_stamp(t.x(), t.d(63)));
+          PERFORM t.is(c || ', read again and counted', t.page(t.d(63)), ARRAY[1200, 0, 0, 1200]::numeric[]);
         WHEN 'opened again by support' THEN
           PERFORM t.bill('L', t.d(61), 200), t.close(t.d(62));
           UPDATE day_book SET is_closed = false WHERE tenant_id = t.x() AND date = t.d(62)::text;

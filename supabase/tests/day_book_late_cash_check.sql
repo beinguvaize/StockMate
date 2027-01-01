@@ -5,7 +5,7 @@
 SELECT 'body of ' || p.proname AS what,
        CASE md5(p.prosrc)
          WHEN 'fa7ecbf87561cce6f89b1acd49fcbe99' THEN '20270269' WHEN '803e1fe6307dbdc7efa02379c40d56b4' THEN '20270269'
-         WHEN '30a189dc8a4df20f49e2f7c1ad82dc4d' THEN '20270316' WHEN 'e133029684e1582535509bfe8f9fa085' THEN '20270316'
+         WHEN '30a189dc8a4df20f49e2f7c1ad82dc4d' THEN '20270316' WHEN '82dce9cf718636afe25ceba635af1adf' THEN '20270316'
          ELSE 'ANOTHER: ' || md5(p.prosrc) END AS says
   FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('day_book_stamp', 'save_day_book')
 UNION ALL

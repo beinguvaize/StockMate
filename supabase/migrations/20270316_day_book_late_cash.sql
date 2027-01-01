@@ -39,7 +39,8 @@
 --    (DAY_CLOSE_VARIANCE) is left out: it is no money that moved, and the close of an
 --    earlier day must not look late on a later one.
 --    It goes back a year and a day, not to the shop's first entry, so a read does not get
---    slower every year. A change to an entry older than that shows as no late cash.
+--    slower every year. A change to an entry older than that shows as no late cash; one whose
+--    date is corrected from before that year into it, or out of it, shows with its amount.
 -- 3. day_book_late_cash(shop, day, store) is the late cash of a day. NULL when nothing was
 --    remembered to compare with. For a closed day, what it was closed with.
 -- 4. save_day_book takes each total in the same statement as the check of what the page
@@ -68,7 +69,7 @@ DECLARE r record;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('public.day_book_stamp(uuid,date,uuid,boolean)', 'fa7ecbf87561cce6f89b1acd49fcbe99', '30a189dc8a4df20f49e2f7c1ad82dc4d'),
-      ('public.save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text,text,boolean)', '803e1fe6307dbdc7efa02379c40d56b4', 'e133029684e1582535509bfe8f9fa085')
+      ('public.save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text,text,boolean)', '803e1fe6307dbdc7efa02379c40d56b4', '82dce9cf718636afe25ceba635af1adf')
     ) x(fn, was, is_now) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(r.fn) AND md5(prosrc) IN (r.was, r.is_now)) THEN
       RAISE EXCEPTION '20270316: % is not the body this was written against (20270269); nothing changed', r.fn;
@@ -350,7 +351,7 @@ BEGIN
   -- in none of these, and so is late. A count on a day that is there leaves its opening alone.
   IF p_action <> 'COUNT' OR v_new THEN
     v_drawer := public.day_book_drawer(p_tenant_id);
-    SELECT CASE WHEN p_action = 'CLOSE' OR (v_new AND p_seen IS NOT NULL) THEN public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) END,
+    SELECT CASE WHEN p_action = 'CLOSE' OR p_seen IS NOT NULL THEN public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) END,
            CASE WHEN p_action = 'CLOSE' THEN public.day_book_cash_total(p_tenant_id, NULL, p_date, v_loc, v_drawer) END,
            public.day_book_cash_total(p_tenant_id, NULL, p_date - 1, v_loc, v_drawer),
            -- an opening is set against the last closed day, also when it is saved again
