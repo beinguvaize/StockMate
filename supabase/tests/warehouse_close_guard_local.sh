@@ -21,6 +21,8 @@ q() { /Applications/Postgres.app/Contents/Versions/17/bin/psql -X -q -At -v ON_E
 die() { echo "FAIL $*" >&2; exit 1; }
 M="$ROOT/supabase/migrations/20270314_warehouse_close_guard.sql"; UNDO="$HERE/warehouse_close_guard_undo.sql"
 q -1 -f "$UNDO"   # the copy has every migration in it; back to the day before this one
+# the shops made below place their own warehouses: without the one sign-up makes since 20270309
+q -c "ALTER TABLE public.tenants DISABLE TRIGGER trg_make_main_warehouse"
 OTHERS="SELECT md5(string_agg(pg_get_functiondef(p.oid) || COALESCE(p.proacl::text, ''), '' ORDER BY p.oid)) FROM pg_proc p WHERE pronamespace = 'public'::regnamespace AND prokind = 'f' AND proname <> 'refuse_warehouse_close'"
 WAS=$(q -c "$OTHERS")
 
