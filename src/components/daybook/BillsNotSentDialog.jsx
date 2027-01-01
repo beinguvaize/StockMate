@@ -15,7 +15,7 @@ const nChanges = (n) => (n === 1 ? '1 change to a bill' : `${n} changes to bills
  * collected that day are still in this browser (lib/dayCloseQueue). `found` null: the queue could not be read.
  * `tried`: Send now was pressed and these are still here.
  */
-export default function BillsNotSentDialog({ date, cy, found, sending, tried, onSend, onWait, onCloseAnyway }) {
+export default function BillsNotSentDialog({ date, cy, found, lateKept, sending, tried, onSend, onWait, onCloseAnyway }) {
   const n = found?.ids.length || 0;
   const changes = found ? found.changes.waiting + found.changes.refused : 0;
   const collections = found ? found.collections.waiting.count + found.collections.refused.count : 0;
@@ -58,7 +58,7 @@ export default function BillsNotSentDialog({ date, cy, found, sending, tried, on
           {change(found.changes.refused, ['was refused', 'were refused'])}
           {row('waiting', found.collections.waiting, nCollections)}
           {row('refused', found.collections.refused, nCollections)}
-          <UncountedCash cash={found.cash} cy={cy} className="mt-2" />
+          <UncountedCash cash={found.cash} cy={cy} kept={lateKept} className="mt-2" />
           <Banner className="mt-3">
             <b className="font-semibold">If you close now, {these && `${these} ${bills + collections === 1 ? 'is' : 'are'} left out`}{these && changes > 0 && ' and '}{changes > 0 && (changes === 1 ? 'the changed bill keeps its old amount' : 'the changed bills keep their old amounts')}.</b>{' '}
             {goesAlone && `${goesAlone} when there is internet. `}

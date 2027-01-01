@@ -13,7 +13,7 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, explain, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, explain, lateKept, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
   const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
@@ -41,7 +41,7 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
         <AmountField cy={cy} step="0.01" placeholder="Count cash in drawer" autoFocus
           value={pc} onChange={(e) => setPc(e.target.value)} />
       </label>
-      <UncountedCash cash={notCounted} cy={cy} counting className="mt-2" />
+      <UncountedCash cash={notCounted} cy={cy} kept={lateKept} counting className="mt-2" />
       {refusedBefore && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{refusedBefore}</p>}
 
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />

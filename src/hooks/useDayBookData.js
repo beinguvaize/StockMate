@@ -69,19 +69,21 @@ async function readStamp(tenantId, date, locationId) {
 }
 
 // Drawer cash that reached the cash book for days closed before this one, or,
-// for a closed day, what it was closed with (20270316). Null when there is none
-// to tell: an older server, a day closed before it, or no answer. The stamp has
-// it too, so a close is refused when it changed since.
+// for a closed day, what it was closed with (20270316): `cash`, null when there is
+// none to tell. `kept`: the server keeps such cash for the next open day; false on
+// an older one, null when it did not answer. The stamp has the cash too, so a
+// close is refused when it changed since.
 async function readLate(tenantId, date, locationId) {
   try {
     const { data, error } = await supabase.rpc('day_book_late_cash', {
       p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
     });
     if (error) throw error;
-    return data == null ? null : Number(data);
+    return { cash: data == null ? null : Number(data), kept: true };
   } catch (error) {
-    if (error?.code !== 'PGRST202') console.error('[daybook] could not ask what arrived after the close:', error);
-    return null;
+    if (error?.code === 'PGRST202') return { cash: null, kept: false };
+    console.error('[daybook] could not ask what arrived after the close:', error);
+    return { cash: null, kept: null };
   }
 }
 
@@ -325,7 +327,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
    * A close with physical null uses the count saved on the day, unless
    * countCleared says the person took it out. It is refused when the opening,
    * the count or an entry changed since this page read the day; the day is then
-   * read again here, so the next press goes through.
+   * read again here, so the next press goes through. An opening, and a count that
+   * makes the day's row, say what the page read as well (20270316): the server then
+   * knows which late cash they were made without. Left out when it is not known, or
+   * older than a save of this page's own: saved as before.
    */
   const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note, countCleared }) => {
     if (action === 'CLOSE' && (!mineNow.seen || !readSinceSave)) {
@@ -336,7 +341,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       p_tenant_id: tenantId, p_action: action, p_date: date, p_location_id: loc || ALL_STORES,
       p_opening: opening ?? null, p_closing: closing ?? null, p_physical: physical ?? null,
       p_total_sales: totalSales ?? null, p_total_expenses: totalExpenses ?? null, p_note: note || null,
-      ...(action === 'CLOSE' && { p_seen: mineNow.seen, p_count_cleared: !!countCleared }),
+      ...(action === 'CLOSE' ? { p_seen: mineNow.seen, p_count_cleared: !!countCleared }
+        : mineNow.seen && readSinceSave && (action === 'OPENING' || !getDayBookForDate(date, loc)) && { p_seen: mineNow.seen }),
     };
     const key = JSON.stringify(params);
     if (lastTry.current?.key !== key) lastTry.current = { key, id: generateUUID() };
@@ -373,7 +379,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
     saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
     purchaseMoney: mineNow.purchaseMoney, otherCash: mineNow.otherCash,
-    dayBook, gap: mineNow.gap, late: mineNow.late,
+    dayBook, gap: mineNow.gap, late: mineNow.late?.cash ?? null, lateKept: mineNow.late?.kept ?? null,
     voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,

@@ -51,7 +51,7 @@ const arrive = async (id, taken = 300) => {
 
 beforeEach(async () => {
   await emptyDevice();
-  Object.assign(S, { local: true, told: [], counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
+  Object.assign(S, { late: 'old', local: true, told: [], counts: { pendingCount: 0, failedCount: 0 }, syncNow: vi.fn(async () => null) });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom(); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   pg = fakePostgrest({
@@ -62,7 +62,14 @@ beforeEach(async () => {
     save_day_book: (p, db) => { Object.assign(db.day_book[0], { is_closed: true, closing_balance: p.p_closing }); return { duplicate: false, day: db.day_book[0] }; },
   } });
   const { createClient } = await import('@supabase/supabase-js');
-  S.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch: pg.fetch } });
+  // `S.late`: what day_book_late_cash answers; 'old' for a server without it (before 20270316), as PostgREST says so.
+  const fetch = async (url, init) => {
+    if (!String(url).includes('/rpc/day_book_late_cash')) return pg.fetch(url, init);
+    return S.late === 'old' ? new Response(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function' }), { status: 404 })
+      : S.late === 'down' ? new Response(JSON.stringify({ code: 'XX000', message: 'down' }), { status: 400 })
+        : new Response(JSON.stringify(S.late), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  S.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch } });
   outbox = await import('../lib/offline/outbox');
   outbox.setActiveOwner('t1'); await outbox.clearOps();
   ({ default: DayBook } = await import('./DayBook.jsx'));
@@ -268,6 +275,44 @@ describe('cash of the bills left out is not to be counted', () => {
     expect(text()).not.toContain('Do not count');
     await type('Count cash in drawer', '1300'); await press(LOCK);
     expect(saved()[0]).toMatchObject({ p_physical: 1300, p_closing: 1300 });
+  });
+});
+
+describe('a server that keeps late cash for the next day (20270316)', () => {
+  const ITSELF = 'Once it arrives, it is added to the next day by itself.';
+  it.each([['nothing late', null], ['some late', 40]])('%s: nobody is told to add it to the opening as well', async (_, late) => {
+    S.late = late; await reload();
+    await bill('B1'); await press(CLOSE);
+    const words = `Do not count the ₹300.00 cash taken on the bill left out. ${ITSELF}`;
+    expect(text()).toContain(words);
+    await press(/Close anyway/);
+    expect(button(LOCK)).toBeTruthy();
+    expect(text()).toContain(words);
+    expect(text()).not.toContain("next day's opening");
+  });
+  it('refused: the same', async () => {
+    S.late = null; await reload();
+    await bill('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain(`If you close now, do not count the ₹300.00 cash taken on the bill left out. ${ITSELF} What was refused is sent again by itself.`);
+  });
+  it('it did not answer: neither is said', async () => {
+    S.late = 'down'; await reload();
+    await bill('B1'); await press(CLOSE);
+    expect(text()).toContain('Do not count the ₹300.00 cash taken on the bill left out.');
+    expect(text()).not.toMatch(/next day/);
+  });
+  it('the late cash has its own line, and the closing sent has it', async () => {
+    S.late = 40; await reload();
+    expect(text()).toContain('Arrived after the close');
+    expect(text()).toContain('Bills, payments or changes of earlier days, saved later.');
+    await press(CLOSE); await press(LOCK);
+    expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1040 });
+  });
+  it.each([['none', 0], ['an older server', 'old'], ['no answer', 'down']])('%s: no line, and the closing as before', async (_, late) => {
+    S.late = late; await reload();
+    expect(text()).not.toContain('after the close'); expect(text()).not.toContain('after close');
+    await press(CLOSE); await press(LOCK);
+    expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1000 });
   });
 });
 
@@ -541,6 +586,11 @@ describe('a day before that nobody closed', () => {
     it('the opening has it: the drawer is counted as it is', async () => {
       await refusedBill(); await openedWith(1500);
       expect(text()).toContain("Its cash is in this day's opening already: count the drawer as it is.");
+    });
+    it('a server that adds it later: not in the opening, not in the count', async () => {
+      S.late = null; await refusedBill(); await openedWith(1000);
+      expect(text()).toContain("Its cash is not in this day's opening. Do not count the ₹500.00 cash: once sent again, it is added to the next day by itself.");
+      expect(text()).not.toContain('to the opening');
     });
     it('any other opening: only the person knows', async () => {
       await refusedBill(); await openedWith(1200);

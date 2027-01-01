@@ -50,7 +50,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, late, voidedBillIds,
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, late, lateKept, voidedBillIds,
     loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -278,7 +278,7 @@ const DayBook = () => {
       const found = await billsNotSent(currentTenantId, { date: selectedDate, store: storeFilter, onServer: sales || [], payments: clientPayments || [], receipts: saleReceipts || [] });
       const { refused } = await between();
       const carried = carriedOpeningFor({ selectedDate, dayBook, storeFilter, ...gap });
-      const before = refusedBetweenWords(refused, { opening: ledger.openingBal, carried: carried ? carried.opening : null, money: v => money(v, cy) });
+      const before = refusedBetweenWords(refused, { opening: ledger.openingBal, carried: carried ? carried.opening : null, kept: lateKept, money: v => money(v, cy) });
       return { ...found, before };
     } catch (err) {
       console.error('[daybook] the bills waiting in this browser could not be read:', err);
@@ -657,12 +657,13 @@ const DayBook = () => {
             notCounted={closeModal.cash}
             refusedBefore={closeModal.before}
             explain={lateCountWords}
+            lateKept={lateKept}
             onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash, before: closeModal.before })}
           />
         )}
 
         {notSent?.day === dayOnScreen && (
-          <BillsNotSentDialog date={selectedDate} cy={cy} found={notSent.found} sending={notSent.sending} tried={notSent.tried}
+          <BillsNotSentDialog date={selectedDate} cy={cy} found={notSent.found} lateKept={lateKept} sending={notSent.sending} tried={notSent.tried}
             onSend={sendNow} onWait={() => ask(null)} onCloseAnyway={closeWithout} />
         )}
 
