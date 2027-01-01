@@ -93,7 +93,9 @@ BEGIN
   PERFORM set_config('rb_test.tenant', t::text, true);
   PERFORM set_config('rb_test.user', u::text, true);
   PERFORM set_config('rb_test.client', c, true);
+  PERFORM set_config('app.restoring', 'on', true);  -- no Main Warehouse from the sign-up trigger (20270309): the test makes its own places
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'Return batch test ' || tag, 'rb-test-' || tag);
+  PERFORM set_config('app.restoring', '', true);
   INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u::text, 'rb owner', t, ARRAY['OWNER']);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', u::text, true);

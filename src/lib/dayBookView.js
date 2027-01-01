@@ -7,7 +7,7 @@
  * opening replays.
  * The rest are display helpers: labels, tones, the history table's rows.
  */
-import { addUp, receivedOnDay, receivableOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal, isVoidedBill } from './dayBook';
+import { addUp, receivedOnDay, receivableOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal, isVoidedBill, purchaseRowPaid, isCashIn, otherCashName, isLoanInterest } from './dayBook';
 import { formatDate, formatTime, formatShortDateTime } from './utils';
 
 export const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -44,23 +44,32 @@ const amt = (r) => Number(r.amount) || 0;
  *        (money taken at the counter on a CREDIT bill: a client's is a client
  *        payment, already in the collections; a bill of no client has no
  *        cash-book row, so it is shown but not counted here)
- *  · out = cash expenses + cash purchases + cash supplier payments
+ *        + other cash in (otherCashRows: a transfer in, an entry by hand, a
+ *          staff advance paid back)
+ *  · out = cash expenses + cash supplier payments
+ *        + cash paid for purchases at the counter (PURCHASE ledger rows): a
+ *          purchase says only its total, and one on credit with a part paid
+ *          now took that part out of the drawer
  *        + cash paid back to customers (refunds: CLIENT_REFUND ledger rows)
  *        + cash collections taken back off a bill (20270230 reversals; kept
  *          out of cash sales so the sales line never goes negative)
+ *        + other cash out (a transfer out, a loan payment in full, an entry by
+ *          hand, a staff advance). The interest expense of a loan payment is
+ *          inside that payment and is not taken out a second time.
  *
  * Bank/UPI and credit are reported beside it, never inside it. Pass rows
  * for one day; `storeFilter` narrows the rows that carry a store.
  */
 export function dayCashFlow({
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds = [],
+  sales, expenses, clientPayments, purchaseMoney, supplierPayments, saleReceipts, clientRefunds = [], otherCash = [],
   storeFilter = ALL_STORES,
 }) {
   const storeMatch = (s) => storeFilter === ALL_STORES || (s.location_id || ALL_STORES) === storeFilter;
   const daySales     = (sales || []).filter(storeMatch);
   const dayExpenses  = (expenses || []).filter(storeMatch);
   const dayCollect   = clientPayments || [];
-  const dayPurchases = purchases || [];
+  // Like the supplier payments, business-wide.
+  const paidRows     = purchaseMoney || [];
   // Supplier repayments: no location_id on the table, so business-wide.
   const daySupPays   = supplierPayments || [];
   const recv = receivedOnDay;
@@ -80,17 +89,19 @@ export function dayCashFlow({
   const creditPaid  = sum(liveSales.filter(s => isWalkInCreditCounter(s, recv)), recv);
   const cashCollect = sum(dayCollect.filter(p => (p.payment_method || '').toUpperCase() === 'CASH'), amt);
   const bankCollect = sum(dayCollect.filter(p => isBankMethod(p.payment_method)), amt);
-  const cashIn        = addUp(cashSales, cashCollect);
+  // Business-wide too: these rows carry no store.
+  const otherCashIn   = sum((otherCash || []).filter(isCashIn), amt);
+  const cashIn        = addUp(cashSales, cashCollect, otherCashIn);
   const bankIn        = addUp(bankSales, bankCollect);
   const totalReceipts = addUp(cashIn, bankIn);
 
   // ── Payments ──────────────────────────────────────────────────────────────
   const totalExpenses  = sum(dayExpenses, amt);
-  const cashExpenses   = sum(dayExpenses.filter(e => isCashM(e.payment_method)), amt);
-  const bankExpenses   = addUp(totalExpenses, -cashExpenses);
-  const purchAmt       = (p) => Number(p.total_amount) || 0;
-  const cashPurchPaid  = sum(dayPurchases.filter(p => (p.payment_type || 'CASH').toUpperCase() === 'CASH'), purchAmt);
-  const bankPurchPaid  = sum(dayPurchases.filter(p => isBankMethod(p.payment_type)), purchAmt);
+  const saidCash       = dayExpenses.filter(e => isCashM(e.payment_method));
+  const cashExpenses   = sum(saidCash, amt);
+  const bankExpenses   = addUp(totalExpenses, -cashExpenses, -sum(dayExpenses.filter(isLoanInterest), amt));
+  const cashPurchPaid  = sum(paidRows.filter(r => isCashM(r.mode)), purchaseRowPaid);
+  const bankPurchPaid  = sum(paidRows.filter(r => isBankMethod(r.mode)), purchaseRowPaid);
   const cashSupPay     = sum(daySupPays.filter(p => isCashM(p.payment_method)), amt);
   const bankSupPay     = sum(daySupPays.filter(p => !isCashM(p.payment_method)), amt);
   const totalPurchPaid = addUp(cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay);
@@ -103,7 +114,8 @@ export function dayCashFlow({
   const cashReversed   = receipts.cashReversed;
   const bankReversed   = receipts.bankReversed;
   const totalReversed  = addUp(cashReversed, bankReversed);
-  const cashOut        = addUp(cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed);
+  const otherCashOut   = sum((otherCash || []).filter(r => !isCashIn(r)), amt);
+  const cashOut        = addUp(cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed, otherCashOut);
   const bankOut        = addUp(bankPurchPaid, bankSupPay, bankExpenses, bankRefunds, bankReversed);
   const totalPayments  = addUp(cashOut, bankOut);
 
@@ -115,6 +127,7 @@ export function dayCashFlow({
     cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay, totalPurchPaid,
     cashRefunds, bankRefunds, totalRefunds,
     cashReversed, bankReversed, totalReversed,
+    otherCashIn, otherCashOut,
     cashOut, bankOut, totalPayments,
     net: addUp(cashIn, -cashOut),
   };
@@ -129,7 +142,7 @@ export function dayCashFlow({
  */
 export function carriedOpeningFor({
   selectedDate, dayBook, storeFilter = ALL_STORES,
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds,
+  sales, expenses, clientPayments, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash,
 }) {
   const drawer = (dayBook || []).filter(r => (r.location_id || ALL_STORES) === (storeFilter || ALL_STORES));
   const anchor = carryAnchor(selectedDate, drawer);
@@ -140,25 +153,59 @@ export function carriedOpeningFor({
   const groups = {};
   const put = (key, list) => (list || []).filter(inGap).forEach(r => {
     const d = dayOf(r.date);
-    (groups[d] ||= { sales: [], expenses: [], clientPayments: [], purchases: [], supplierPayments: [], saleReceipts: [], clientRefunds: [] })[key].push(r);
+    (groups[d] ||= { sales: [], expenses: [], clientPayments: [], purchaseMoney: [], supplierPayments: [], saleReceipts: [], clientRefunds: [], otherCash: [] })[key].push(r);
   });
   put('sales', sales); put('expenses', expenses); put('clientPayments', clientPayments);
-  put('purchases', purchases); put('supplierPayments', supplierPayments); put('saleReceipts', saleReceipts);
-  put('clientRefunds', clientRefunds);
+  put('purchaseMoney', purchaseMoney); put('supplierPayments', supplierPayments); put('saleReceipts', saleReceipts);
+  put('clientRefunds', clientRefunds); put('otherCash', otherCash);
   const netByDay = {};
   for (const [d, g] of Object.entries(groups)) netByDay[d] = dayCashFlow({ ...g, storeFilter }).net;
   return carriedOpening(selectedDate, [anchor], netByDay);
 }
 
 /**
- * The selected day's ledger. `record` / `prevRecord` are the day_book rows
- * the page looked up with getDayBookForDate / getPrevDayBook; `gap` holds
- * the money rows of the days between the last count and this day, for the
+ * The log lines of a day's purchases, what was paid read from the cash book.
+ * A credit purchase keeps its line (moves nothing) and has a second one for
+ * the part paid now. One with no cash-book row shows its total, marked, and
+ * moves nothing; a row no purchase of the day explains has its own line. So
+ * the lines add up to what dayCashFlow takes out of the drawer.
+ */
+function purchaseLines(purchases, money, selectedDate) {
+  const line = (row, amount, method, moves, more = {}) => ({
+    id: row.id, type: 'EXPENSE', category: 'Purchase', title: 'Purchase Payment', note: 'Supplier payment',
+    method: method || 'CASH', amount, cash: moves && isCashM(method) ? -amount : 0,
+    createdAt: row.created_at || row.date || selectedDate, ...more,
+  });
+  const ids = new Set(purchases.map(p => String(p.id)));
+  return [
+    ...purchases.flatMap(p => {
+      const total = Number(p.total_amount) || 0;
+      const rows = money.filter(r => String(r.ref_id ?? '') === String(p.id));
+      const paid = sum(rows, purchaseRowPaid);
+      if (String(p.payment_type || '').toUpperCase() === 'CREDIT') {
+        return [line(p, total, p.payment_type, false),
+          ...(Math.abs(paid) >= 0.005
+            ? [line(p, paid, rows[0].mode, true, { id: `${p.id}-paid`, title: 'Paid on credit purchase' })] : [])];
+      }
+      if (!rows.length) return [line(p, total, p.payment_type, false, { note: 'not in the cash book' })];
+      return [line(p, paid, rows[0].mode, true, addUp(total, -paid) >= 0.01 ? { note: `Paid ${paid} of ${total}` } : {})];
+    }),
+    ...money.filter(r => !ids.has(String(r.ref_id ?? ''))).map(r =>
+      line(r, purchaseRowPaid(r), r.mode, true, { note: r.note || 'Supplier payment' })),
+  ];
+}
+
+/**
+ * The selected day's ledger. `record` is the day_book row the page looked up
+ * with getDayBookForDate; `purchaseMoney` holds the PURCHASE rows of the cash
+ * book (what was paid; `purchases` only names the lines); `otherCash` holds
+ * otherCashRows; `gap` holds the
+ * money rows of the days between the last count and this day, for the
  * carried opening.
  */
 export function buildDayLedger({
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds = [], dayBook,
-  selectedDate, storeFilter = ALL_STORES, record, prevRecord, gap = {}, voidedBillIds = [],
+  sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds = [], otherCash = [], dayBook,
+  selectedDate, storeFilter = ALL_STORES, record, gap = {}, voidedBillIds = [], noCarry = false,
 }) {
   const storeMatch = (s) => storeFilter === ALL_STORES || (s.location_id || ALL_STORES) === storeFilter;
   const onDay = (r) => r && dayOf(r.date) === selectedDate;
@@ -166,20 +213,22 @@ export function buildDayLedger({
   const dayExpenses   = (expenses   || []).filter(e => onDay(e) && storeMatch(e));
   const dayCollect    = (clientPayments || []).filter(onDay);
   const dayPurchases  = (purchases  || []).filter(onDay);
+  const dayPurchMoney = (purchaseMoney || []).filter(onDay);
   const daySupPays    = (supplierPayments || []).filter(onDay);
   const dayRefunds    = (clientRefunds || []).filter(onDay);
+  const dayOther      = (otherCash || []).filter(onDay);
   const recv = receivedOnDay;
   const isCash = isCashM;
 
   const flow = dayCashFlow({
-    sales: daySales, expenses: dayExpenses, clientPayments: dayCollect, purchases: dayPurchases,
-    supplierPayments: daySupPays, saleReceipts: (saleReceipts || []).filter(onDay), clientRefunds: dayRefunds, storeFilter,
+    sales: daySales, expenses: dayExpenses, clientPayments: dayCollect, purchaseMoney: dayPurchMoney,
+    supplierPayments: daySupPays, saleReceipts: (saleReceipts || []).filter(onDay), clientRefunds: dayRefunds, otherCash: dayOther, storeFilter,
   });
   const {
     cashSales, bankSales, creditSales, cashCollect, bankCollect, cashIn, bankIn, totalReceipts,
     totalExpenses, cashExpenses, bankExpenses, cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay,
     totalPurchPaid, cashOut, bankOut, totalPayments, cashRefunds, bankRefunds, totalRefunds,
-    cashReversed, bankReversed, totalReversed,
+    cashReversed, bankReversed, totalReversed, otherCashIn, otherCashOut,
   } = flow;
   // The day's cash-book sale rows (store filter as the totals). Every one of
   // them is on exactly one log line, with the same sign and mode the totals
@@ -203,7 +252,7 @@ export function buildDayLedger({
     tillBySale.set(id, addUp(tillBySale.get(id), signed(r)));
     tillCashBySale.set(id, addUp(tillCashBySale.get(id), isCashRow(r) ? signed(r) : 0));
   }
-  const carried     = record?.id ? null : carriedOpeningFor({
+  const carried     = record?.id || noCarry ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
   });
   const openingBal  = record?.id
@@ -229,6 +278,13 @@ export function buildDayLedger({
   // of other days that today's cash rows belong to: it marks lines, no more.
   const voidedIds = new Set([...daySales.filter(isVoidedBill).map(s => String(s.id)), ...voidedBillIds.map(String)]);
   const voidedMark = (billId) => (voidedIds.has(String(billId ?? '')) ? { voided: true } : {});
+  const otherLine = (r) => {
+    const [title, note] = otherCashName(r);
+    return {
+      id: r.id, type: isCashIn(r) ? 'INCOME' : 'EXPENSE', category: 'Other cash', title, note, method: 'CASH', other: true,
+      amount: amt(r), cash: isCashIn(r) ? amt(r) : -amt(r), createdAt: r.created_at || r.date || selectedDate,
+    };
+  };
   const entries = [
     ...shownSales.map(s => {
       const tot = Number(s.totalAmount) || 0;
@@ -286,17 +342,11 @@ export function buildDayLedger({
     })),
     ...dayExpenses.map(e => ({
       id: e.id, type: 'EXPENSE', category: e.category || 'Expense', title: e.category || 'Expense',
-      note: e.note || '', method: e.payment_method || 'CASH',
+      note: isLoanInterest(e) ? `${e.note} · inside the loan payment` : e.note || '', method: e.payment_method || 'CASH',
       amount: Number(e.amount) || 0, cash: -cashIfM(e.payment_method, amt(e)),
       createdAt: e.created_at || selectedDate,
     })),
-    ...dayPurchases.map(p => ({
-      id: p.id, type: 'EXPENSE', category: 'Purchase', title: 'Purchase Payment',
-      note: 'Supplier payment', method: p.payment_type || 'CASH',
-      amount: Number(p.total_amount) || 0,
-      cash: (p.payment_type || 'CASH').toUpperCase() === 'CASH' ? -(Number(p.total_amount) || 0) : 0,
-      createdAt: p.created_at || selectedDate,
-    })),
+    ...purchaseLines(dayPurchases, dayPurchMoney, selectedDate),
     ...daySupPays.map(p => ({
       id: p.id, type: 'EXPENSE', category: 'Supplier Payment',
       title: p.supplier_name ? `Supplier — ${p.supplier_name}` : 'Supplier Payment',
@@ -320,6 +370,7 @@ export function buildDayLedger({
       amount: Number(r.amount) || 0, cash: isCashRow(r) ? -amt(r) : 0,
       createdAt: r.created_at || r.date || selectedDate,
     })),
+    ...dayOther.map(otherLine),
   ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
   // Running balance: the physical drawer only. `movesCash` says whether this
@@ -342,14 +393,22 @@ export function buildDayLedger({
     cashExpenses, bankExpenses, cashSupPay, bankSupPay,
     cashRefunds, bankRefunds, totalRefunds,
     cashReversed, bankReversed, totalReversed,
+    otherCashIn, otherCashOut,
+    otherIn: entries.filter(e => e.other && e.type === 'INCOME'),
+    otherOut: entries.filter(e => e.other && e.type === 'EXPENSE'),
     totalReceipts, totalExpenses, cashPurchPaid, totalPurchPaid, totalPayments,
     entries: entriesWithBal,
     sales: shownSales, expenses: dayExpenses, collect: dayCollect,
     txCount: entries.filter(e => e.type !== 'CREDIT_SALE').length,
-    prevClosing: addUp(prevRecord?.closing_balance) || null,
     expenseCount: dayExpenses.length,
     collectCount: dayCollect.length,
   };
+}
+
+/** The button that opens a day with the cash carried into it (the phone's card says the same). */
+export function carriedLabel({ counted, moved }) {
+  if (moved) return 'Use the cash carried forward';
+  return counted ? 'Use the last count' : 'Use the last closing';
 }
 
 /** Physical count minus book, to the paisa; null when nothing is entered. */
@@ -397,6 +456,7 @@ export function dayPills({ isLocked, hasOpening, isFuture }) {
 export function methodLabel(method = '') {
   const m = String(method || '').toUpperCase();
   if (m === 'CREDIT') return 'Credit';
+  if (m === 'LOAN_EMI') return 'Loan payment';
   if (['BANK', 'UPI', 'TRANSFER', 'NEFT', 'RTGS'].includes(m)) return m === 'UPI' ? 'UPI' : 'Bank';
   return 'Cash';
 }

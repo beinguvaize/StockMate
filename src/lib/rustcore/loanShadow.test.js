@@ -13,7 +13,7 @@ import * as core from './pkg/bookledger_core_wasm.js';
 const file = (p) => fileURLToPath(new URL(p, import.meta.url));
 beforeAll(() => { core.initSync({ module: readFileSync(file('./pkg/bookledger_core_wasm_bg.wasm')) }); });
 
-/** payEMI's own sums, pinned to the source below. */
+/** A payment by the page's own interest rule (the Pay EMI preview's), as pay_loan_emi does it. */
 function pay(loan, payments, amount) {
   const st = loanStats(loan, payments);
   const interest = monthInterest(st.outstanding, loan.loan_rate);
@@ -92,13 +92,12 @@ describe('a loan: the Rust core against the page', () => {
     }).filter((c) => c.saved.outstanding > 0))).toEqual({ same: 2659, webWrong: 0, mostRupees: 0 });
   }, 60000);
 
-  it('the page still works a repayment out that way', () => {
+  // The server works the payment out since 20270220, by the same rule (its SQL is
+  // pinned in hooks/payLoanEmi.test.js). What it answered is what is compared.
+  it('the page hands over the split the server saved, and nothing for a repeated payment', () => {
     const src = readFileSync(file('../../hooks/useAccounts.js'), 'utf8');
-    for (const s of [
-      'const interest = monthInterest(st.outstanding, loan.loan_rate);',
-      'const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + interest);',
-      'const principal = Math.max(0, amt - interest);',
-    ]) expect(src).toContain(s);
+    expect(src).toContain('if (data && !data.replay) {');
+    expect(src).toContain('amount: data.amount, interest: data.interest, principal: data.principal,');
   });
 });
 

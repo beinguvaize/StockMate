@@ -73,19 +73,19 @@ describe('carriedOpeningFor — last count + every day since', () => {
     clientPayments: [{ id: 'c23', date: '2026-11-23', amount: 300, payment_method: 'CASH' }],
     supplierPayments: [{ id: 'sp23', date: '2026-11-23', amount: 1000, payment_method: 'CASH' }],
     // a bank purchase never moves the drawer
-    purchases: [{ id: 'p22', date: '2026-11-22', total_amount: 9000, payment_type: 'BANK' }],
+    purchaseMoney: [{ id: 'p22', date: '2026-11-22', direction: 'OUT', amount: 9000, mode: 'BANK' }],
   };
 
   it('replays days with no day_book row', () => {
     const r = carriedOpeningFor({ selectedDate: '2026-11-25', dayBook: [closed], ...rows });
-    expect(r).toEqual({ opening: 5000 + 800 - 700, from: '2026-11-20', counted: true });
+    expect(r).toEqual({ opening: 5000 + 800 - 700, from: '2026-11-20', counted: true, moved: true });
   });
 
   it('equals the sum of dayCashFlow per day (one rule)', () => {
     const net = (d) => dayCashFlow({
       sales: rows.sales.filter(r => r.date === d), saleReceipts: rows.saleReceipts.filter(r => r.date === d),
       expenses: rows.expenses.filter(r => r.date === d), clientPayments: rows.clientPayments.filter(r => r.date === d),
-      supplierPayments: rows.supplierPayments.filter(r => r.date === d), purchases: rows.purchases.filter(r => r.date === d),
+      supplierPayments: rows.supplierPayments.filter(r => r.date === d), purchaseMoney: rows.purchaseMoney.filter(r => r.date === d),
     }).net;
     const r = carriedOpeningFor({ selectedDate: '2026-11-25', dayBook: [closed], ...rows });
     expect(r.opening).toBe(5000 + net('2026-11-21') + net('2026-11-22') + net('2026-11-23'));

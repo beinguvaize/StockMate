@@ -138,7 +138,7 @@ export function carriedOpening(selectedDate, dayBookRows = [], netByDay = {}) {
     .sort()
     .forEach(d => { bal = addUp(bal, netByDay[d]); });
 
-  return { opening: bal, from, counted: anchor.physical_cash != null };
+  return { opening: bal, from, counted: anchor.physical_cash != null, moved: bal !== start };
 }
 
 /**
@@ -197,6 +197,14 @@ export function saleReceiptsByMode(rows = []) {
 }
 
 /**
+ * What a purchase's cash-book row (ref_type PURCHASE) says was paid at the
+ * counter: OUT is paid, an IN gives it back. On a credit purchase it is the
+ * part paid now. Money paid to the supplier later is not in it: that is a
+ * supplier payment, with its own row.
+ */
+export const purchaseRowPaid = (r = {}) => (String(r.direction || 'OUT').toUpperCase() === 'IN' ? -num(r.amount) : num(r.amount));
+
+/**
  * A reversing row written by reverse_sale_collection (20270230): an OUT on a
  * sale with the note 'Collection reversed'. Read by the note, not by the
  * reverses_id column, so this works before the column exists on a server.
@@ -205,3 +213,57 @@ export function isCollectionReversal(r) {
   return !!r && String(r.direction || '').toUpperCase() === 'OUT'
     && String(r.note || '').trim() === 'Collection reversed';
 }
+
+/** Cash-book rows of the drawer that no other list of the Day Book holds. */
+export const OTHER_CASH_KINDS = ['TRANSFER', 'LOAN_EMI', 'MANUAL', 'STAFF_ADVANCE'];
+
+/** The drawer's account, the one save_day_book posts to; null in a shop with no cash account. */
+export function cashAccountId(accounts = []) {
+  const [first] = (accounts || [])
+    .filter((a) => a && !a.deleted_at && String(a.type || '').toUpperCase() === 'CASH')
+    .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default)
+      || (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+  return first ? first.id : null;
+}
+
+/**
+ * The rows that moved the drawer outside the Day Book's own lists: transfers,
+ * loan payments, entries by hand, staff advances. The account says it, not the
+ * mode: a transfer and an entry by hand have none, and a loan payment says BANK
+ * whatever account it was paid from. Only a staff advance says how it was paid.
+ * A row with no cash account to match, or of any other kind, is left out: sales,
+ * payments, purchases, expenses and refunds have their own list, and the
+ * difference of a day close (DAY_CLOSE_VARIANCE) is in the count already.
+ */
+export function otherCashRows(rows = [], accounts = []) {
+  const drawer = cashAccountId(accounts);
+  if (!drawer) return [];
+  const names = new Map((accounts || []).map((a) => [a.id, a.name]));
+  return (rows || [])
+    .filter((r) => r && r.account_id === drawer && OTHER_CASH_KINDS.includes(r.ref_type)
+      && !(r.ref_type === 'STAFF_ADVANCE' && isBankMethod(r.mode)))
+    .map((r) => ({ ...r, other_account: names.get(r.counter_account_id) || null }));
+}
+
+export const isCashIn = (r = {}) => String(r.direction || '').toUpperCase() === 'IN';
+
+/** What an "other cash" row is called: [title, note]. The phone says the same (day_book_rules.dart). */
+export function otherCashName(r = {}) {
+  const into = isCashIn(r);
+  const note = String(r.note || '').trim();
+  if (r.ref_type === 'TRANSFER') {
+    const own = note === 'Transfer in' || note === 'Transfer out' ? '' : note;
+    return [r.other_account ? `Transfer ${into ? 'from' : 'to'} ${r.other_account}` : `Transfer ${into ? 'in' : 'out'}`, own];
+  }
+  if (r.ref_type === 'LOAN_EMI') return [note || 'Loan payment', ''];
+  if (r.ref_type === 'STAFF_ADVANCE') return [note || (into ? 'Staff advance paid back' : 'Staff advance'), ''];
+  return note ? [note, 'Entry by hand'] : ['Entry by hand', ''];
+}
+
+/**
+ * The interest of a loan payment (pay_loan_emi), booked as an expense. It is
+ * inside the payment, whose cash-book row holds the full amount, so it is no
+ * money out of its own. An older payment's interest says BANK or CASH: that one
+ * has a cash-book row and did leave an account, as any expense.
+ */
+export const isLoanInterest = (e = {}) => String(e.payment_method || '').toUpperCase() === 'LOAN_EMI';
