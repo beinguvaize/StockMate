@@ -12,6 +12,8 @@ export function editMetaOf(editingSale) {
     // Original amount actually paid — prefilled so the edit keeps the real
     // payment state. Lower it to turn a Paid sale into Pending/Partial.
     paidAmount: Number(editingSale.paidAmount ?? editingSale.paid_amount ?? 0),
+    // The part of it paid with Collect payment for this bill; null when not loaded.
+    receiptPaid: editingSale.receipt_paid == null ? null : Number(editingSale.receipt_paid),
     totalAmount: Number(editingSale.totalAmount ?? editingSale.total_amount ?? 0),
     // The bill's order discount, loaded into the builder. It used to start
     // blank, so saving an edit dropped the discount (and raised the total).
