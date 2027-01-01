@@ -50,7 +50,8 @@ describe('Export to Tally', () => {
     await act(async () => props(button()).onClick());
     expect(text()).toContain('1 bill in this file has GST that was never saved.');
     const from = all(dom.container, (p) => p.type === 'date')[0];
-    await act(async () => props(from).onChange({ target: { value: day } }));
+    // A day that is never the default (on 1 April the period already starts today).
+    await act(async () => props(from).onChange({ target: { value: '2000-01-01' } }));
     expect(text()).not.toContain('never saved');
   });
 
