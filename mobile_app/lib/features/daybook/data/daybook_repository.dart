@@ -71,14 +71,14 @@ class DaybookRepository {
   /// Drawer cash that reached the cash book for days closed before [date], or,
   /// for a closed day, what it was closed with (20270316). 0 when there is none
   /// to tell: an older server, or a day closed before it. Null when it did not
-  /// answer: the day is then not fully read.
+  /// answer, or not in 15 seconds: the day is then not fully read.
   Future<double?> readLate(String tenantId, String date) async {
     try {
       final late = await _client.rpc('day_book_late_cash', get: true, params: {
         'p_tenant_id': tenantId,
         'p_date': date,
         'p_location_id': allStoresLocationId,
-      });
+      }).timeout(const Duration(seconds: 15));
       return late == null ? 0 : _amount(late);
     } catch (e) {
       if (e is PostgrestException && e.code == 'PGRST202') return 0;
@@ -394,21 +394,15 @@ class DaybookRepository {
 
     final carried = await carrying;
     // Without an opening to stand beside, it is no figure of the day.
-    final asked = await lateAsked;
+    // A closed day's own row has what the server would answer.
+    final asked = await lateAsked ?? (isLocked && !rowUnread ? rec?.lateCash ?? 0 : null);
     final late = dayUnknown || carriedWaits != null ? 0.0 : asked ?? 0;
-    final openingIsCarried = late == 0 || !hasOpening
-        ? null
-        : await _carriedInto(tenantId, date).then<bool?>((c) => c?.opening == openingBal, onError: (Object e) {
-            debugPrint('[daybook] the cash carried into $date could not be worked out: $e');
-            return null;
-          });
     return computeDayBookLedger(
       voidedBillIds: voidedBillIds,
       date: date,
       openingBal: openingBal,
       lateCash: late,
       lastClosed: late == 0 ? null : lastClosedIn(dayBookList, date),
-      openingIsCarried: openingIsCarried,
       lateUnread: asked == null && !servedFromCache,
       isLocked: isLocked,
       rec: rec,
@@ -426,7 +420,7 @@ class DaybookRepository {
       otherCash: otherCash ?? const [],
       refunds: refunds,
       // The stamp has the late cash: with it, a closing that lacks it would pass.
-      servedFromCache: servedFromCache || asked == null,
+      servedFromCache: servedFromCache,
       unsynced: unsynced,
       stamp: asked == null ? null : stamp,
       dayUnknown: dayUnknown,
@@ -474,7 +468,6 @@ DayBookLedger computeDayBookLedger({
   required double openingBal,
   double lateCash = 0,
   DayBookRecord? lastClosed,
-  bool? openingIsCarried,
   bool lateUnread = false,
   required bool isLocked,
   required DayBookRecord? rec,
@@ -890,7 +883,7 @@ DayBookLedger computeDayBookLedger({
     stamp: stamp,
     date: date,
     openingBal: openingBal,
-    lateCash: lateCash, lastClosed: lastClosed, openingIsCarried: openingIsCarried, lateUnread: lateUnread,
+    lateCash: lateCash, lastClosed: lastClosed, lateUnread: lateUnread,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
     cashCollect: cashCollect, bankCollect: bankCollect,
     cashIn: cashIn, bankIn: bankIn,

@@ -8,6 +8,9 @@ import 'day_book_rules.dart';
 /// "probably", and never that nothing is missing.
 const _what = 'Bills, payments or changes of earlier days, saved later.';
 
+/// Where over or short would stand, while the server has not said what came late.
+const lateNoDifference = 'The difference is shown once the cash that arrived after the close is read.';
+
 /// What of the last count's difference the late cash explains.
 class LateExplained {
   final String date;
@@ -20,7 +23,9 @@ class LateExplained {
 LateExplained? explainedBy(DayBookLedger l) {
   final late = l.lateCash, last = l.lastClosed, was = last?.variance ?? 0;
   if (late == 0 || was == 0 || (was > 0) != (late > 0) || last?.physicalCash == null) return null;
-  if (l.hasOpening && l.openingIsCarried != true) return null; // counted again since
+  // Only the last count itself is surely not a new one: a figure equal to the cash
+  // carried over days nobody closed can have been counted with the late cash in it.
+  if (l.hasOpening && l.openingBal != last!.physicalCash) return null;
   // Late cash of its own, the other way, was its difference before: only the rest counts.
   final own = last!.lateCash ?? 0;
   final rest = (own > 0) == (was > 0) ? was.abs() : addUp([was.abs(), -own.abs()]);
@@ -29,8 +34,7 @@ LateExplained? explainedBy(DayBookLedger l) {
   return LateExplained(last.date, was, amount, amount == addUp([was.abs()]) && amount == addUp([late.abs()]));
 }
 
-/// Under "Arrived after the close". Saving a carried opening again changes
-/// nothing, so there it is not said; a closed day has no count to come.
+/// Under "Arrived after the close"; a closed day has no count to come.
 String lateWords(DayBookLedger l, {required String Function(double) money, required String Function(String) day}) {
   final e = explainedBy(l), more = l.lateCash > 0;
   if (e != null) {
@@ -39,7 +43,7 @@ String lateWords(DayBookLedger l, {required String Function(double) money, requi
     return '${day(e.date)} was counted ${money(e.was.abs())} $over. This cash $then and entered here later.'
         "${l.isLocked ? '' : " If so, today's count will be ${money(e.amount)} $short, and ${e.whole ? 'the two cancel out' : 'that much cancels out'}."}";
   }
-  if (!l.hasOpening || l.isLocked || l.openingIsCarried != false) return _what;
+  if (!l.hasOpening || l.isLocked) return _what;
   return '$_what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
 }
 

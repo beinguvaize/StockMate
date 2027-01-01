@@ -764,11 +764,12 @@ void main() {
     await slide(t);
     expect(lock, findsNothing);
     expect(find.byType(SnackBar), findsOneWidget);
-    expect(find.textContaining('Reconnect to close this day'), findsOneWidget);
+    expect(find.textContaining('This day cannot be closed until'), findsOneWidget);
     expect([server.saved, server.posted], [isEmpty, isEmpty]);
     server.down.clear();
-    ProviderScope.containerOf(t.element(find.byType(DayBookScreen))).invalidate(dayLedgerProvider(_day));
+    await t.pump(const Duration(seconds: 10)); // the message goes
     await settle(t);
+    await press(t, find.text('Try again').last);
     await slide(t);
     await press(t, lock);
     expect(server.saved.single, containsPair('closing_balance', 1200));
@@ -779,15 +780,44 @@ void main() {
     server.late = 200;
     server.day['physical_cash'] = 1200;
     await open(t, []);
-    server.lateAfter = const Duration(seconds: 15);
+    server.lateAfter = const Duration(seconds: 12);
     await slide(t);
     expect(lock, findsNothing);
-    await t.pump(const Duration(seconds: 15));
+    await t.pump(const Duration(seconds: 12));
     await settle(t);
     server.lateAfter = Duration.zero;
     await press(t, lock);
     expect(server.saved.single, containsPair('closing_balance', 1200));
     expect(server.posted, isEmpty);
+  });
+
+  check('while the day is read again after a save, a count waits', (t) async {
+    await open(t, []);
+    server.lateAfter = const Duration(seconds: 12);
+    ProviderScope.containerOf(t.element(find.byType(DayBookScreen))).invalidate(dayLedgerProvider(_day));
+    await t.pump();
+    await t.enterText(find.byType(TextField).last, '990');
+    await t.pump();
+    expect(find.text('Save count'), findsNothing);
+    expect(find.text('Reading the day…'), findsOneWidget);
+    await t.pump(const Duration(seconds: 12));
+    await settle(t);
+    expect(find.text('Save count'), findsOneWidget);
+  });
+
+  check('no answer about late cash in 15 seconds: the day is shown, and says that it is missing', (t) async {
+    server.late = 200;
+    server.lateAfter = const Duration(seconds: 90);
+    await open(t, []);
+    const missing = 'Cash that arrived after the close could not be read';
+    expect(find.text(missing), findsNothing);
+    await t.pump(const Duration(seconds: 15));
+    await settle(t);
+    expect(find.text(missing), findsOneWidget);
+    expect(find.byType(BlSlide), findsNothing);
+    await press(t, find.text('Try again').last);
+    expect(find.text('Reading the day…'), findsNWidgets(2));
+    await t.pump(const Duration(seconds: 90)); // the stand-in's own timers
   });
 
   check('a small phone with the largest text: the date stays inside its bar', (t) async {

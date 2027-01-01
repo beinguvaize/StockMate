@@ -385,7 +385,7 @@ void main() {
 
   testWidgets('cash that arrived after the close: its line, and its words under the count; none, no line', (t) async {
     DayBookLedger late(double cash) => computeDayBookLedger(
-          date: day, openingBal: 1200, lateCash: cash, openingIsCarried: true, isLocked: false, rec: null, hasOpening: true,
+          date: day, openingBal: 1200, lateCash: cash, isLocked: false, rec: null, hasOpening: true,
           lastClosed: DayBookRecord(
               id: 'D', tenantId: 'T1', date: '2026-12-16', openingBalance: 0, closingBalance: 1000, totalSales: 0,
               totalExpenses: 0, physicalCash: 1200, variance: 200, isClosed: true),

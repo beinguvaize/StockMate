@@ -776,8 +776,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
 
   List<Widget> _count(DayBookLedger ledger, String date) {
     final counted = _counted;
-    final verdict =
-        counted == null ? null : _countVerdict(counted, ledger.closingBal);
+    // Read again after a save: the closing shown is from before it.
+    final reading = ref.read(dayLedgerProvider(date)).isLoading;
+    // Not against a closing that may lack the late cash.
+    final verdict = counted == null || ledger.lateUnread
+        ? null
+        : _countVerdict(counted, ledger.closingBal);
     final saved = counted != null &&
         ledger.savedPhysicalCash != null &&
         (counted - ledger.savedPhysicalCash!).abs() < 0.005;
@@ -890,7 +894,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                   verdict?.$1 ??
                       (ledger.isLocked
                           ? 'No cash count was saved for this day.'
-                          : 'Count the drawer and type the total.'),
+                          : ledger.lateUnread
+                              ? lateNoDifference
+                              : 'Count the drawer and type the total.'),
                   style: verdict == null
                       ? Bl.inter(12.5, c: Bl.body)
                       : Bl.tight(13.5, w: FontWeight.w600, c: tone)),
@@ -899,9 +905,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
               Text('saved', style: Bl.inter(12, w: FontWeight.w500, c: tone))
             // Not on a day that is not completely read: the difference saved
             // would be against a short or long closing.
-            else if (counted != null && !ledger.isLocked && !ledger.fromCache)
+            else if (counted != null && !ledger.isLocked && !ledger.fromCache && !ledger.lateUnread)
               BlTap(
-                onTap: _busy
+                onTap: _busy || reading
                     ? null
                     : () => _write(() => ref
                         .read(daybookMutationsProvider.notifier)
@@ -915,7 +921,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                 child: Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
-                  child: Text('Save count',
+                  child: Text(reading ? 'Reading the day…' : 'Save count',
                       style: Bl.tight(13, w: FontWeight.w700, c: tone)),
                 ),
               ),
@@ -1038,7 +1044,16 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     );
   }
 
-  Widget _notice(String title, String body) => Container(
+  /// Reads the day again; says so meanwhile, as the old figures stay.
+  Widget _tryAgain(String date, bool reading) => BlTap(
+        onTap: reading ? null : () => ref.invalidate(dayLedgerProvider(date)),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 2),
+          child: Text(reading ? 'Reading the day…' : 'Try again', style: Bl.tight(14, w: FontWeight.w600)),
+        ),
+      );
+
+  Widget _notice(String title, String body, {Widget? tryAgain}) => Container(
         margin: const EdgeInsets.fromLTRB(18, 10, 18, 0),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         decoration: BoxDecoration(
@@ -1051,6 +1066,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             const SizedBox(height: 2),
             Text(body,
                 style: Bl.inter(12.5, c: const Color(0xFF7A6A4E), h: 1.45)),
+            ?tryAgain,
           ],
         ),
       );
@@ -1167,7 +1183,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           'Money paid back to clients today is not in these totals. Check your internet and open the day again before counting the till.'),
                     if (ledger.lateUnread)
                       _notice('Cash that arrived after the close could not be read',
-                          'The closing may be without it. Check your internet and open the day again before counting the till.'),
+                          'The closing may be without it. Check your internet and try again before counting the till.',
+                          tryAgain: _tryAgain(selectedDate, ledgerAsync.isLoading)),
                     if (ledger.fromCache)
                       _notice('Showing the last synced data',
                           "Anything recorded since the last sync is missing, so these totals may be short. Don't reconcile the till against this."),
@@ -1209,7 +1226,14 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             if (canClose)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: ledger.fromCache
+                child: ledger.lateUnread
+                    ? Column(children: [
+                        Text('This day cannot be closed until the cash that arrived after the close is read.',
+                            textAlign: TextAlign.center,
+                            style: Bl.inter(12.5, c: Bl.body, h: 1.45)),
+                        _tryAgain(selectedDate, ledgerAsync.isLoading),
+                      ])
+                    : ledger.fromCache
                     ? Text(
                         'Reconnect to close this day. Closing locks it and records a cash difference, which needs the complete day.',
                         textAlign: TextAlign.center,

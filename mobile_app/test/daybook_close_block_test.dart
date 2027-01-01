@@ -17,7 +17,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 const today = '2026-12-17';
 
 /// The day, with the read of [failing] answering [status] and [code].
-Future<DayBookLedger> day({String? failing, String code = 'XX000'}) async {
+Future<DayBookLedger> day({String? failing, String code = 'XX000', Map<String, dynamic> row = const {}}) async {
   final client = SupabaseClient('http://standin.localhost', 'standin-key',
       httpClient: MockClient((req) async {
     if (req.url.pathSegments.last == failing) {
@@ -26,7 +26,7 @@ Future<DayBookLedger> day({String? failing, String code = 'XX000'}) async {
     }
     return http.Response(
         req.url.pathSegments.last == 'day_book'
-            ? jsonEncode([{'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000}])
+            ? jsonEncode([{'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000, ...row}])
             : '[]',
         200,
         request: req, headers: {'content-type': 'application/json'});
@@ -84,7 +84,14 @@ void main() {
 
   test('late cash unread: not complete, and the stamp, which has it, is not handed on', () async {
     final l = await day(failing: 'day_book_late_cash');
-    expect([l.fromCache, l.stamp, l.lateUnread], [true, null, true]);
+    expect([l.fromCache, l.stamp, l.lateUnread], [false, null, true]);
+  });
+
+  test('late cash unread of a closed day: its own row has it', () async {
+    for (final (kept, late) in [(200, 200), (null, 0)]) {
+      final l = await day(failing: 'day_book_late_cash', row: {'is_closed': true, 'late_cash': kept});
+      expect([l.lateCash, l.closingBal, l.lateUnread], [late, 1000 + late, false]);
+    }
   });
 
   test('a server without late cash: complete', () async {
@@ -94,6 +101,7 @@ void main() {
 
   for (final failing in [null, 'day_book', 'day_book_late_cash', 'client_refunds', 'account_transactions']) {
     testWidgets('the lock slide, ${failing ?? 'all'} unread', (tester) async {
+      final late = failing == 'day_book_late_cash';
       tester.view.physicalSize = const Size(1200, 6000);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
@@ -110,9 +118,11 @@ void main() {
       }
       expect(find.byType(BlSlide), failing == null ? findsOneWidget : findsNothing);
       expect(find.textContaining('Reconnect to close this day'),
-          failing == null ? findsNothing : findsOneWidget);
-      expect(find.text('Cash that arrived after the close could not be read'),
-          failing == 'day_book_late_cash' ? findsOneWidget : findsNothing);
+          failing == null || late ? findsNothing : findsOneWidget);
+      expect(find.text('Showing the last synced data'), failing == null || late ? findsNothing : findsOneWidget);
+      expect(find.text('Cash that arrived after the close could not be read'), late ? findsOneWidget : findsNothing);
+      expect(find.textContaining('This day cannot be closed until'), late ? findsOneWidget : findsNothing);
+      expect(find.text('Try again'), late ? findsNWidgets(2) : findsNothing);
     });
   }
 
@@ -141,6 +151,10 @@ void main() {
       await tester.enterText(find.byType(TextField).last, '750');
       await tester.pump();
       expect(find.text('Save count'), failing == null ? findsOneWidget : findsNothing);
+      if (failing == 'day_book_late_cash') {
+        expect(find.textContaining('Cash short'), findsNothing);
+        expect(find.textContaining('The difference is shown once'), findsOneWidget);
+      }
     });
   }
 }

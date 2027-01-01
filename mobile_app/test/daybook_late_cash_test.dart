@@ -53,19 +53,6 @@ void main() {
     }
   });
 
-  test('over a day nobody closed: the opening is the cash carried, or somebody\'s own count', () async {
-    final base = cases('days').first, rows = base['rows'] as Map<String, dynamic>;
-    final [open, closed] = (rows['day_book'] as List).cast<Map<String, dynamic>>();
-    final spent = (rows['expenses'] as List).cast<Map<String, dynamic>>().single; // 30.1, on the day between
-    for (final (opening, carried) in [(1169.9, true), (1200, false)]) {
-      final l = await day({...base, 'date': '2026-12-03', 'rows': {
-        'day_book': [{...open, 'date': '2026-12-03', 'opening_balance': opening}, closed],
-        'expenses': [spent],
-      }});
-      expect(l.openingIsCarried, carried);
-    }
-  });
-
   group('the words:', () {
     for (final kase in cases('words')) {
       test(kase['name'], () {
@@ -73,7 +60,6 @@ void main() {
         final opening = kase['opening'] as num?;
         final l = computeDayBookLedger(
           date: 'D2', openingBal: opening?.toDouble() ?? 0, isLocked: kase['locked'] as bool, rec: null, hasOpening: opening != null,
-          openingIsCarried: opening == null ? null : opening == kase['carried'],
           lateCash: (kase['late'] as num).toDouble(),
           lastClosed: DayBookRecord(
               id: 'D', tenantId: 'T1', date: 'D1', openingBalance: 0, closingBalance: 1000, totalSales: 0,
