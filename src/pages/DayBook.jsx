@@ -30,6 +30,7 @@ import {
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp, carryAnchor } from '../lib/dayBook';
 import { billsNotSent } from '../lib/dayCloseQueue';
+import { countWords, explainedBy, lateWords } from '../lib/lateCash';
 import { queuedBetween, refusedBetweenWords } from '../lib/dayBetweenQueue';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
@@ -126,9 +127,10 @@ const DayBook = () => {
     selectedDate, storeFilter, record, gap, voidedBillIds, noCarry, late,
   }), [late, noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
 
-  const lastCount = carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter))?.physical_cash;
-  const lateSettled = lastCount != null && (!ledger.hasOpening || Number(lastCount) === ledger.openingBal) ? 'counted'
-    : ledger.hasOpening && !ledger.isLocked ? 'typed' : null;
+  // Cash that came after the last count, and what of that count it explains (lib/lateCash).
+  const lateBy = explainedBy(ledger.lateCash, carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter)), ledger.hasOpening ? ledger.openingBal : null);
+  const lateSays = { money: (n) => money(n, cy), day: (d) => dayLabel(d, { year: false }) };
+  const lateCountWords = (diff) => countWords(diff, ledger.lateCash, lateBy, lateSays);
 
   // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
   const dayRead = !dbLoading && !unread && !noCarry;
@@ -520,7 +522,7 @@ const DayBook = () => {
             <Box title="Opening Balance" icon={Lock}>
               <div className="mb-3 border-b border-sep pb-3">
                 <Line label="Opening" value={money(ledger.openingBal, cy)} />
-                <LateLine cash={ledger.lateCash} settled={lateSettled} cy={cy} />
+                <LateLine cash={ledger.lateCash} words={lateWords(ledger.lateCash, lateBy, { ...lateSays, typed: ledger.hasOpening && !ledger.isLocked })} cy={cy} />
                 <Line label="+ Cash Receipts" tone="good" value={money(ledger.cashIn, cy)} />
                 <Line label="− Cash Payments" tone="bad" value={money(ledger.cashOut, cy)} />
                 <Line label="= Closing" total big value={<span className={isDeficit ? 'text-bad-text' : ''}>{money(ledger.closingBal, cy, { signed: true })}</span>} />
@@ -613,6 +615,7 @@ const DayBook = () => {
                     )}
                   </div>
                   <VarianceStrip look={countLook} value={varWords(countLook, variance)} />
+                  {lateCountWords(variance) && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{lateCountWords(variance)}</p>}
                 </>
               )}
             </Box>
@@ -653,6 +656,7 @@ const DayBook = () => {
             onCancel={() => setCloseModal(null)}
             notCounted={closeModal.cash}
             refusedBefore={closeModal.before}
+            explain={lateCountWords}
             onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash, before: closeModal.before })}
           />
         )}
