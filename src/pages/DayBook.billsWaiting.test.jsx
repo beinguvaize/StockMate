@@ -219,6 +219,21 @@ describe('cash of the bills left out is not to be counted', () => {
     await bill('B1'); await bill('B2'); await refuse('B1'); await refuse('B2'); await press(CLOSE);
     expect(text()).toContain(`${RETRY}₹600.00 cash taken on the bills left out. ${NEXT} What was refused is sent again by itself.`);
   });
+  it('changed before it was sent, both refused: the last change, which goes after it', async () => {
+    await bill('B1'); await change('B1', { p_paid_amount: 400 }); await change('B1'); await refuse('B1'); await press(CLOSE);
+    expect(text()).toContain('1 bill refused₹500.00 (₹450.00 taken)');
+    expect(text()).toContain(`${RETRY}₹450.00 cash taken on the bill left out.`);
+  });
+  it('the bill refused, its change not tried yet: the change', async () => {
+    await bill('B1'); await refuse('B1'); await change('B1'); await press(CLOSE);
+    expect(text()).toContain(`${RETRY}₹450.00 cash taken on the bill left out.`);
+  });
+  it('the bill waits, only its change was refused: the bill as it was', async () => {
+    await bill('B1'); await change('B1');
+    for (const op of await outbox.allOps()) if (op.table === 'edit_sale') await outbox.bumpAttempts(op.opId, { status: 'FAILED' });
+    await press(CLOSE);
+    expect(text()).toContain('Do not count the ₹300.00 cash taken on the bill left out.');
+  });
   it('refused, paid by UPI: no line', async () => {
     await bill('B1', { p_payment_method: 'UPI' }); await refuse('B1'); await press(CLOSE);
     expect(text()).toContain('1 bill refused');
@@ -530,6 +545,15 @@ describe('a day before that nobody closed', () => {
     it('any other opening: only the person knows', async () => {
       await refusedBill(); await openedWith(1200);
       expect(text()).toContain("If this day's opening was counted in the drawer, count it now as it is. If not, press Cancel, add ₹500.00 to the opening");
+    });
+    it('changed before it was sent, both refused: the last change', async () => {
+      await bill('B1', { p_date: gapDay }); await change('B1', { p_date: gapDay }); await refuse('B1'); await openedWith(1000);
+      expect(text()).toContain('add ₹450.00 to the opening');
+    });
+    it('changed to the day that is closed now: named as that day\'s, not as one nobody closed', async () => {
+      await bill('B1', { p_date: gapDay }); await change('B1'); await refuse('B1'); await openedWith(1000);
+      expect(text()).toContain('do not count the ₹450.00 cash taken on the bill left out.');
+      expect(text()).not.toContain('The server refused');
     });
     it('paid out as well: one amount', async () => {
       await refusedBill(); await purchase(); await refuse('P1'); await openedWith(1000);

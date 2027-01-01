@@ -132,7 +132,7 @@ export default function SyncControl({ defaultOpen = false }) {
           {view.notSent && (
             <div className="mx-3 mb-1.5 rounded-[10px] bg-bad-soft px-[11px] py-[9px] text-[12.5px] leading-[1.42] text-bad-text" data-testid="sync-refused">
               <b className="mb-px block font-tight text-[13px] font-semibold">The server refused {failedCount === 1 ? 'it' : 'them'}.</b>
-              {failedCount === 1 ? 'It stays' : 'They stay'} on this computer and will not send by {failedCount === 1 ? 'itself' : 'themselves'}. Open Sync Diagnostics to see why.
+              {failedCount === 1 ? 'It stays' : 'They stay'} on this computer and {failedCount === 1 ? 'is' : 'are'} tried again with every sync. Do not enter {failedCount === 1 ? 'it' : 'them'} a second time. Open Sync Diagnostics to see why.
             </div>
           )}
           <div className="flex items-center justify-between gap-2.5 border-t border-sep px-4 py-[9px] text-[13px]">

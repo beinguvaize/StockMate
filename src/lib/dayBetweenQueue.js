@@ -9,7 +9,7 @@ import { getActiveOwner, opBelongsTo, readAllOpsStrict } from './offline/outbox'
 import { outboxEnabled } from './offline/mode';
 import { ALL_STORES, dayLabel, shiftDay } from './dayBookView';
 import { addUp } from './dayBook';
-import { billsOf, cashOfNew, day, method, taken } from './dayCloseQueue';
+import { asSent, billsOf, cashOfNew, day, method, taken } from './dayCloseQueue';
 
 /** Move no money of a day. Anything else counts as money, also a kind added later. */
 const NO_MONEY = new Set(['products', 'suppliers', 'clients', 'users', 'estimates', 'accounts', 'adjust_inventory_atomic', 'purchases', 'sales']);
@@ -69,15 +69,17 @@ export async function queuedBetween(tenantId, { after = null, before, store = AL
   const names = new Map();
   const refused = [];
   for (const op of ops) {
-    const { table, payload: p } = op;
+    const { table } = op;
+    let p = op.payload;
     if (store !== ALL_STORES && place(p) && place(p) !== store) continue;
     if (table === 'process_sale' && read.has(p.p_id)) continue; // its answer was lost
     const collection = table === 'settle_client_payment' || table === 'settle_sale_payment';
     if (table === 'edit_sale' && billRefused(p.p_id)) continue; // goes nowhere without its bill
+    if (table === 'process_sale' && billRefused(p.p_id)) p = asSent(op, ops.filter((o) => o.table === 'edit_sale' && o.payload.p_id === p.p_id));
     const date = day(p.p_date || p.date);
     if (op.status === 'FAILED' || (collection && billsOf(p).some(billRefused))) {
       const bill = bills.get(p.p_sale_id)?.payload;
-      const is = date && on(date) && worth(op, method(bill ? bill.p_payment_method : read.get(p.p_sale_id)?.paymentMethod));
+      const is = date && on(date) && worth({ ...op, payload: p }, method(bill ? bill.p_payment_method : read.get(p.p_sale_id)?.paymentMethod));
       if (is) refused.push({ name: nameOf(table), date, total: is[0], cash: is[1] });
       continue;
     }
