@@ -28,7 +28,7 @@ DayBookLedger day({
       isLocked: false,
       rec: null,
       hasOpening: true,
-      prevClosing: null,
+      purchaseLedger: const [],
       sales: sales,
       expenses: const [],
       collections: const [],
@@ -125,7 +125,7 @@ void main() {
         final asksVoided = req.url.queryParameters.containsKey('or');
         if (asksVoided && fail) return http.Response('{"message":"x"}', 400, request: req);
         final body = table == 'account_transactions'
-            ? [row('T1', 'SAL-OLD', 300, 'Collection on sale')]
+            ? [{...row('T1', 'SAL-OLD', 300, 'Collection on sale'), 'ref_type': 'SALE'}]
             : asksVoided
                 ? [{'id': 'SAL-OLD'}]
                 : <Map<String, dynamic>>[];
