@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { formatShortDateTime } from '../../lib/utils';
 import { amountOf, changeOf } from '../../lib/discardRefused';
-import { count, plainWords, titleOf, withIt } from './queueWords';
+import { count, sentence, titleOf, withIt } from './queueWords';
 
 const Row = ({ label, value }) => (
   <div className="flex justify-between gap-3 border-t border-sep py-2.5 text-[14px] text-ink first:border-t-0">
@@ -56,7 +56,7 @@ export default function DiscardDialog({ card, about, cash, busy, online, result,
     return (
       <Dialog open onClose={onKeep} width={480} title={result.kind === 'unsure' ? 'Look at the list again' : 'Nothing was discarded'} subtitle={subtitle}
         footer={<Button variant="dark" onClick={onKeep}>OK</Button>}>
-        <p role="alert" className="break-words text-[14px] leading-[1.5] text-ink">Why: {plainWords(result.why)}.</p>
+        <p role="alert" className="break-words text-[14px] leading-[1.5] text-ink">Why: {sentence(result.why)}</p>
         {result.kind === 'kept' && <p className="mt-2 text-[13.5px] text-body">{title} is discarded only when the server says that it does not have it.</p>}
       </Dialog>
     );

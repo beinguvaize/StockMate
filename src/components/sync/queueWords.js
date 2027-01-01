@@ -46,6 +46,9 @@ export function stateWords(cards) {
 /** The server's sentence without its tag in front ("NEGATIVE_STOCK_BLOCKED:"), which is for support. */
 export const plainWords = (text) => String(text || '').replace(/^[A-Z][A-Z_]{4,}:\s*/, '');
 
+/** The same as a whole sentence, with one full stop: some of the server's sentences bring their own. */
+export const sentence = (text) => plainWords(text).trim().replace(/[.\s]*$/, '').replace(/([^!?])$/, '$1.');
+
 /** { title, text } of a refusal. */
 export const reasonOf = (op) => ({ title: op.lastCode && op.lastCode !== 'DB-06' ? errorCodeInfo(op.lastCode).title : null, text: plainWords(op.lastError) });
 

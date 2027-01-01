@@ -26,7 +26,7 @@ import useOnline from '../hooks/useOnline';
 import { Button } from '../components/ui/button';
 import QueueCard from '../components/sync/QueueCard';
 import DiscardDialog from '../components/sync/DiscardDialog';
-import { plainWords, sendsWords, stateWords, titleOf, withIt } from '../components/sync/queueWords';
+import { sentence, sendsWords, stateWords, titleOf, withIt } from '../components/sync/queueWords';
 
 const isElectron = () => {
   if (typeof navigator === 'undefined') return false;
@@ -184,7 +184,7 @@ const SyncDiagnostics = () => {
     setSending(op.opId); setStatus(null); setDiscarded(null);
     const name = titleOf(op, aboutOp(op, known));
     const res = await retryOne(op.opId, { client: supabase });
-    setStatus(res.sent ? `${name} was sent.` : `${name} was not sent: ${plainWords(res.why)}.`);
+    setStatus(res.sent ? `${name} was sent.` : `${name} was not sent: ${sentence(res.why)}`);
     await refresh();
     setSending(null);
     if (res.sent) sendRest();
@@ -259,7 +259,7 @@ const SyncDiagnostics = () => {
 
       {status && <p role="status" className="mb-4 break-words rounded-[10px] bg-tile px-4 py-3 text-[14px] text-ink">{status}</p>}
 
-      {unread && <p role="alert" className="mb-4 rounded-[10px] bg-bad-soft px-4 py-3 text-[14px] text-bad-text">This computer's queue could not be read: {unread}. Press Refresh.</p>}
+      {unread && <p role="alert" className="mb-4 rounded-[10px] bg-bad-soft px-4 py-3 text-[14px] text-bad-text">This computer's queue could not be read: {sentence(unread)} Press Refresh.</p>}
       {!unread && jobs && !all.length && (
         <div className="rounded-[14px] border border-line bg-surface p-12 text-center">
           <CheckCircle2 size={40} className="mx-auto mb-3 text-good" aria-hidden="true" />
