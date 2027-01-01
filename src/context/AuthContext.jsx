@@ -1186,8 +1186,8 @@ export const AuthProvider = ({ children }) => {
           path: () => String(window.location.hash || '').replace(/^#/, '') || window.location.pathname,
           modalOpen: () => !!document.querySelector('[aria-modal="true"], [role="dialog"]'),
           sendWaiting: async () => {
-            const { pushOutbox } = await import('../lib/offline/syncEngine.js');
-            await withTimeout(pushOutbox(), 20000, 'send waiting changes');
+            const { sendBeforeSignOut } = await import('../lib/sendBeforeSignOut.js');
+            await sendBeforeSignOut();
           },
           leaveReason: (msg) => leaveSignOutReason(msg),
           signOut: async () => { await logout({ force: true }); },
