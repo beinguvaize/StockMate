@@ -92,9 +92,9 @@ class DayBookLedger {
 
   /// What reached the cash book for days already closed (20270316), beside the
   /// opening and never in it; 0 when there is none or the server cannot tell.
-  /// [lastCount] is the count of the last closed day, null when it had none.
+  /// [lastClosed] is the last closed day, read only when there is some.
   final double lateCash;
-  final double? lastCount;
+  final DayBookRecord? lastClosed;
   final double cashSales;
   final double bankSales;
   final double creditSales;
@@ -172,7 +172,7 @@ class DayBookLedger {
   DayBookLedger({
     required this.date,
     required this.openingBal,
-    this.lateCash = 0, this.lastCount,
+    this.lateCash = 0, this.lastClosed,
     this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,

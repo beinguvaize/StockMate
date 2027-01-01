@@ -12,6 +12,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
+import 'package:mobile_app/features/daybook/data/late_cash.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
@@ -73,20 +74,7 @@ String dayBookDateLabel(String iso, {bool year = true}) {
   return c.counted ? ('Use the last count', 'The $from') : ('Use the last closing', 'The $from');
 }
 
-/// Under "Arrived after the close": what it is, and what to do when the cash was
-/// in the drawer already (the web's LateLine).
-String _lateWords(DayBookLedger l) {
-  const what = 'Bills, payments or changes of earlier days, saved later.';
-  final more = l.lateCash > 0;
-  if (l.lastCount != null && (!l.hasOpening || l.lastCount == l.openingBal)) {
-    final amount = dayBookMoney(l.lateCash.abs());
-    return more
-        ? '$what If the last count already had this cash, today will show $amount short. That is correct: it cancels the extra of that count.'
-        : '$what If the last count was already without this cash, today will show $amount over. That is correct: it cancels the shortage of that count.';
-  }
-  if (!l.hasOpening || l.isLocked) return what;
-  return '$what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
-}
+String _dayShort(String iso) => dayBookDateLabel(iso, year: false);
 
 String _clock(DateTime dt) {
   final l = dt.toLocal();
@@ -682,7 +670,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                   '${ledger.lateCash < 0 ? '−' : '+'} ${dayBookMoney(ledger.lateCash.abs())}',
                   color: ledger.lateCash < 0 ? Bl.redDeep : _greenDeep),
               Text(
-                  _lateWords(ledger),
+                  lateWords(ledger, money: dayBookMoney, day: _dayShort),
                   style: Bl.inter(12, c: _grey)),
             ],
           ),
@@ -781,6 +769,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         ledger.savedPhysicalCash != null &&
         (counted - ledger.savedPhysicalCash!).abs() < 0.005;
     final tone = verdict?.$2 ?? Bl.body;
+    final explained = counted == null || ledger.isLocked ? null
+        : lateCountWords(addUp([counted, -ledger.closingBal]), ledger, money: dayBookMoney, day: _dayShort);
     return [
       const BlGroupHeader('Count your cash'),
       Padding(
@@ -918,6 +908,11 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           ],
         ),
       ),
+      if (explained != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+          child: Text(explained, style: Bl.inter(12.5, c: Bl.body)),
+        ),
     ];
   }
 
