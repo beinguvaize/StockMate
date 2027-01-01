@@ -2,6 +2,10 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { pinClock } from '../test/pinClock.js';
+
+// The bills below carry fixed dates, and "over 30 days" counts from today.
+pinClock();
 
 /**
  * Smoke test: the Clients list, the client account page and Collect Payments
