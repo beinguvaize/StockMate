@@ -1,5 +1,5 @@
 /**
- * Does the server have this bill, payment or expense? Asked before a refused entry is discarded (lib/discardRefused).
+ * Does the server have this bill, payment, expense or product? Asked before a refused entry is discarded (lib/discardRefused).
  *
  *   { is: 'there', row }   it does
  *   { is: 'absent' }       it does not, and this sign-in would have seen it
@@ -15,6 +15,7 @@ const LISTS = {
   bill: { table: 'sales', columns: 'id, "totalAmount", bill_no, deleted_at, voided_at', one: 'bill' },
   payment: { table: 'client_payments', columns: 'id, amount, deleted_at', one: 'payment' },
   expense: { table: 'expenses', columns: 'id, amount, deleted_at', one: 'expense' },
+  product: { table: 'products', columns: 'id, name, deleted_at', one: 'product' },
 };
 const say = (words) => Object.assign(new Error(words), { said: true });
 

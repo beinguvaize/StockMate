@@ -1,11 +1,11 @@
 /** The words of Sync Diagnostics: what a queued entry is, why it was refused, what to do. */
 import { errorCodeInfo } from '../../lib/errorCodes';
 import { refTail } from '../../lib/utils';
-import { canBeAsked, isRefused, kindOf } from '../../lib/discardRefused';
+import { canBeAsked, changeOf, isRefused, kindOf } from '../../lib/discardRefused';
 
 export const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const list = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || '');
-const KINDS = ['bill', 'payment', 'expense', 'change'];
+const KINDS = ['bill', 'payment', 'expense', 'product', 'change'];
 const THINGS = {
   expenses: 'expense', clients: 'client', suppliers: 'supplier', products: 'product', accounts: 'account', users: 'login', estimates: 'estimate',
   account_transactions: 'cash book entry', process_purchase: 'purchase', adjust_inventory_atomic: 'stock change',
@@ -18,6 +18,7 @@ export function titleOf(op, about = {}) {
   if (kind === 'bill') return `Bill ${about.number || refTail(op.payload?.p_id)}`.trim();
   if (kind === 'payment') return about.number ? `Payment on bill ${about.number}` : 'Payment';
   if (kind === 'expense') return 'Expense';
+  if (kind === 'product') return `New product ${op.payload.name || ''}`.trim();
   const thing = THINGS[op.table] || op.table.replace(/_/g, ' ');
   const word = { insert: 'New', update: 'Change to', delete: 'Removal of' }[op.type];
   return word ? `${word} ${thing}` : thing[0].toUpperCase() + thing.slice(1);
@@ -57,7 +58,8 @@ export function adviceOf(op) {
   if (!isRefused(op)) return 'The server gave no clear answer, so it may be saved already. Press Retry: a bill or a payment is not saved twice by that.';
   const fix = FIX[op.lastCode] || 'Correct the reason, then press Retry';
   const kind = kindOf(op);
-  if (kind === 'change' || !canBeAsked(op)) return `${fix}.`;
-  if (kind !== 'bill') return `${fix}. Or press Discard and ${kind === 'payment' ? 'record the payment' : 'enter the expense'} again.`;
+  if (!canBeAsked(op)) return `${fix}.`;
+  if (kind === 'change') return `${fix}. Discard takes it away only when the server does not have the ${changeOf(op).kind}.`;
+  if (kind !== 'bill') return `${fix}. Or press Discard and ${kind === 'payment' ? 'record' : 'enter'} the ${kind} again.`;
   return `${fix}. Or press Discard and enter ${op.lastCode === 'DB-04' ? 'it again as a cash sale' : 'the bill again'}.`;
 }

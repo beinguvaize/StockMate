@@ -3,7 +3,7 @@ import { CheckCircle2, Loader2 } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { formatShortDateTime } from '../../lib/utils';
-import { amountOf } from '../../lib/discardRefused';
+import { amountOf, changeOf } from '../../lib/discardRefused';
 import { count, plainWords, titleOf, withIt } from './queueWords';
 
 const Row = ({ label, value }) => (
@@ -30,7 +30,7 @@ function Saved({ title, subtitle, thing, isBill, result, cash, onKeep, onOpenBil
         <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-good-text" aria-hidden="true" />
         <div>
           <b className="block font-semibold">{title} is already saved</b>
-          The server has it, for {cash(row.totalAmount ?? row.amount)}. {gone ? `${gone}.` : 'It is in your books.'}
+          The server has it{(row.totalAmount ?? row.amount) != null && `, for ${cash(row.totalAmount ?? row.amount)}`}. {gone ? `${gone}.` : thing === 'product' ? 'It is in your list.' : 'It is in your books.'}
         </div>
       </div>
       <p className="mt-3.5 text-[14px] font-semibold text-ink">{gone ? `Look at it before you enter the ${thing} again.` : 'Do not enter it again.'}</p>
@@ -47,6 +47,7 @@ export default function DiscardDialog({ card, about, cash, busy, online, result,
   const { op, payments, changes, shared } = card;
   const isBill = card.kind === 'bill';
   const thing = card.kind;
+  const of = card.kind === 'change' ? changeOf(op)?.kind : null;
   const title = titleOf(op, about);
   const subtitle = [about.customer, formatShortDateTime(op.createdAt)].filter(Boolean).join(' · ');
 
@@ -68,18 +69,19 @@ export default function DiscardDialog({ card, about, cash, busy, online, result,
           <Button variant="destructive" disabled={busy || !online} onClick={onDiscard}>{busy && <Loader2 className="animate-spin" />}{busy ? 'Checking…' : 'Discard'}</Button>
         </>
       )}>
-      <div className="rounded-xl bg-tile px-3.5 py-1">
-        <Row label={`The ${thing}`} value={cash(amountOf(op))} />
+      <div className="rounded-xl bg-tile px-3.5 py-1 empty:hidden">
+        {amountOf(op) > 0 && <Row label={`The ${thing}`} value={cash(amountOf(op))} />}
         {payments.map((p) => <Row key={p.opId} label="Its payment, waiting" value={cash(amountOf(p))} />)}
         {changes.length > 0 && <Row label={`Its ${changes.length === 1 ? 'change' : 'changes'}, waiting`} value={changes.length} />}
       </div>
       <p className="mt-3.5 text-[14px] leading-[1.5] text-ink">
         {isBill ? "This sale is not in your books. If you discard it, it will not be recorded: no stock moves and the customer's account is not changed."
-          : `This ${thing} is not in your books. If you discard it, it will not be recorded${thing === 'payment' ? ": the customer's account is not changed" : ''}.`}
+          : of ? `If you discard it, this change is not made.`
+          : `This ${thing} is not in your ${thing === 'product' ? 'list' : 'books'}. If you discard it, it will not be recorded${thing === 'payment' ? ": the customer's account is not changed" : ''}.`}
       </p>
       {shared.length > 0 && <p className="mt-2 text-[13.5px] text-ink-2">{count(shared.length, 'payment')} for this and other bills {shared.length === 1 ? 'stays' : 'stay'} in the list.</p>}
-      <p className="mt-2.5 text-[14px] font-semibold text-ink">If the {isBill ? 'sale' : thing} was real, enter it again. This cannot be undone.</p>
-      <p className="mt-2.5 text-[13px] text-body">We check with the server first. If it already has the {thing}, nothing is discarded.</p>
+      <p className="mt-2.5 text-[14px] font-semibold text-ink">{!of && `If the ${isBill ? 'sale' : thing} was real, enter it again. `}This cannot be undone.</p>
+      <p className="mt-2.5 text-[13px] text-body">We check with the server first. If it {of ? 'has' : 'already has'} the {of || thing}, nothing is discarded.</p>
     </Dialog>
   );
 }

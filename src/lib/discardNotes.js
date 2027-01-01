@@ -17,7 +17,7 @@ export function discardNotes(tenantId) {
   }
 }
 
-/** { opId, what: 'bill' | 'payment' | 'expense', id, amount, number, customer, code, by, at }. False when the device would not keep it. */
+/** { opId, what: 'bill' | 'payment' | 'expense' | 'product' | 'change', id, name, amount, number, customer, code, by, at }. False when the device would not keep it. */
 export function keepDiscardNote(tenantId, note) {
   try {
     localStorage.setItem(keyOf(tenantId), JSON.stringify([note, ...discardNotes(tenantId)].slice(0, MOST)));

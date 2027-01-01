@@ -128,6 +128,11 @@ describe('the server has it', () => {
     expect(discardNotes(T)).toEqual([]);
   });
 
+  it('pressed once more: it says the same again', async () => {
+    const opId = await bill('B1'); server.sales.push({ id: 'B1', totalAmount: 1840 });
+    await discard(opId); expect(await discard(opId)).toMatchObject({ kind: 'saved', row: { totalAmount: 1840 } });
+  });
+
   it('its own payment is there though the bill is not: nothing is touched', async () => {
     const opId = await bill('B1'); await pay('CP1', ['B1']);
     server.client_payments.push({ id: 'CP1' });
@@ -220,9 +225,39 @@ describe('a new expense', () => {
     const opId = await expense('E1'); server.expenses.push({ id: 'E1', amount: 250 });
     expect(await discard(opId)).toMatchObject({ kind: 'saved', row: { amount: 250 } }); expect(discardNotes(T)).toEqual([]);
   });
-  it('a refused change of a saved expense cannot be asked about', async () => {
+  it('a refused change of a saved expense stays: it can still be sent', async () => {
     const opId = await add('expenses', { id: 'E-OLD', tenant_id: T, amount: 9 }, 'update'); await refuse(opId);
     expect(await discard(opId)).toMatchObject({ kind: 'kept' }); expect(await left()).toHaveLength(1);
+  });
+});
+
+describe('a new product, and changes that stand alone', () => {
+  const product = async (id) => { const opId = await add('products', { id, tenant_id: T, name: 'Rice', stock: 5 }, 'insert'); await refuse(opId, 'PLAN-01'); return opId; };
+  it('a refused new product takes its changes and its stock changes along', async () => {
+    const opId = await product('P9');
+    await refuse(await add('products', { id: 'P9', tenant_id: T, sellingPrice: 9 }, 'update'), 'DB-06');
+    await add('adjust_inventory_atomic', { p_product_id: 'P9', p_amount: 5, p_tenant_id: T }); await add('products', { id: 'P1', tenant_id: T, name: 'x' }, 'update');
+    expect(await discard(opId)).toMatchObject({ kind: 'discarded', changes: 2, whole: true });
+    expect(await left()).toEqual(['products P1']); expect(discardNotes(T)[0]).toMatchObject({ what: 'product', name: 'Rice' });
+  });
+  it('the server has the product: nothing is discarded', async () => {
+    const opId = await product('P1'); expect(await discard(opId)).toMatchObject({ kind: 'saved' });
+  });
+  it.each([
+    ['a change of a bill', 'sales', { id: 'GONE', amount_received: 1 }, 'update'],
+    ['a change of a product, without a shop in it', 'products', { id: 'GONE' }, 'delete'],
+    ['a stock change', 'adjust_inventory_atomic', { p_product_id: 'GONE', p_amount: 5, p_tenant_id: T }, 'rpc'],
+  ])('%s whose bill or product was discarded here goes', async (_w, table, payload, type) => {
+    const opId = await add(table, payload, type); await refuse(opId, 'DB-06');
+    expect(await discard(opId)).toMatchObject({ kind: 'discarded' }); expect(await left()).toEqual([]);
+  });
+  it('the sync gave up because there was no row to change: that is an answer too', async () => {
+    const opId = await change('GONE'); await outbox.bumpAttempts(opId, { lastError: 'No matching row was updated.', lastCode: 'APP-01', status: 'FAILED' });
+    expect(await discard(opId)).toMatchObject({ kind: 'discarded' });
+  });
+  it('a change of a product that the server has stays', async () => {
+    const opId = await add('products', { id: 'P1', tenant_id: T }, 'update'); await refuse(opId, 'DB-06');
+    expect(await discard(opId)).toMatchObject({ kind: 'kept', why: expect.stringMatching(/has the product it changes/) }); expect(await left()).toHaveLength(1);
   });
 });
 

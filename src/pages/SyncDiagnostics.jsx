@@ -2,7 +2,7 @@
  * SyncDiagnostics: desktop, and web shops with local-first saving on.
  *
  * What is still in this computer's queue and why: a bill with its own payments and changes, everything else alone. What
- * the server refused can be sent again, or (a bill, a customer's payment, a new expense) discarded once the server says that it does
+ * the server refused can be sent again, or (a bill, a customer's payment, a new expense or product) discarded once the server says that it does
  * not have it (lib/discardRefused). The queue can be exported for support.
  */
 import React, { useEffect, useState, useCallback, useRef } from 'react';
@@ -41,6 +41,7 @@ const Notice = ({ tone, icon: Icon, iconClass, children }) => (
   </div>
 );
 
+const NOTE_OF = { expense: 'Expense', product: 'Product', change: 'A change' };
 const Discarded = ({ notes, cash }) => (
   <section className="mt-8">
     <h2 className="font-tight text-[15px] font-semibold text-ink">Discarded on this computer</h2>
@@ -48,11 +49,11 @@ const Discarded = ({ notes, cash }) => (
     {notes.map((n) => (
       <div key={`${n.id} ${n.at}`} className="mt-2 flex justify-between gap-3 rounded-[14px] bg-tile px-4 py-3.5">
         <div className="min-w-0 break-words text-[13px] text-body">
-          <b className="block font-tight text-[14px] font-semibold text-ink-2">{n.what === 'bill' ? `Bill ${n.number || refTail(n.id)}` : n.what === 'expense' ? 'Expense' : n.number ? `Payment on bill ${n.number}` : 'Payment'}</b>
+          <b className="block font-tight text-[14px] font-semibold text-ink-2">{n.what === 'bill' ? `Bill ${n.number || refTail(n.id)}` : NOTE_OF[n.what] ? [NOTE_OF[n.what], n.name].filter(Boolean).join(' ') : n.number ? `Payment on bill ${n.number}` : 'Payment'}</b>
           <div>{[n.customer, `discarded${n.by ? ` by ${n.by}` : ''}, ${formatShortDateTime(n.at)}`].filter(Boolean).join(' · ')}</div>
           {n.code && <div>Was refused: {errorCodeInfo(n.code).title.toLowerCase()}</div>}
         </div>
-        <b className="shrink-0 font-tight text-[14px] font-semibold tabular-nums text-ink-2">{cash(n.amount)}</b>
+        <b className="shrink-0 font-tight text-[14px] font-semibold tabular-nums text-ink-2">{n.amount > 0 && cash(n.amount)}</b>
       </div>
     ))}
   </section>
@@ -238,7 +239,7 @@ const SyncDiagnostics = () => {
           {went && `${went} went with it. `}
           {!discarded.whole && 'Some of what waits behind it could not be taken out and is still in the list. '}
           {!discarded.noted && 'This computer could not keep a note of it. '}
-          If the {discarded.kind === 'bill' ? 'sale' : discarded.kind} was real, enter it again.
+          {discarded.kind !== 'change' && `If the ${discarded.kind === 'bill' ? 'sale' : discarded.kind} was real, enter it again.`}
           {discarded.kind === 'bill' && <div className="mt-2"><Button size="sm" className="bg-surface text-ink-2 hover:bg-tile" onClick={() => navigate('/sales')}><Plus /> New sale</Button></div>}
         </Notice>
       ) : cards.some((c) => c.kind === 'bill' && isRefused(c.op)) && (
