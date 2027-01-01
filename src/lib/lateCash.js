@@ -1,8 +1,8 @@
 /**
  * The words for cash that reached the books after a day was settled. The usual
  * case: bills made offline, whose cash was in the drawer at the last count. That
- * count came out over by it, the next one comes out short by it, and nobody took
- * anything. So the words start from that: the count was right.
+ * count came out over by it and the next one comes out short by it. The app sees
+ * the amounts, not the drawer: so "probably", and never that nothing is missing.
  */
 import { addUp } from './dayBook';
 
@@ -28,11 +28,9 @@ export function lateWords(late, explained, { typed = false, money, day }) {
   if (explained) {
     const { date, was, amount, whole } = explained;
     const [over, short] = late > 0 ? ['over', 'short'] : ['short', 'over'];
-    const end = `Today's count will${whole ? '' : ' then'} be ${money(amount)} ${short}, which cancels that.${late > 0 ? ' No cash is missing.' : ''}`;
-    const why = late > 0 ? 'this cash was already in the drawer' : 'this cash was already paid out';
-    return whole
-      ? `Your count of ${day(date)} was right. It was ${money(Math.abs(was))} ${over} because ${why}, and was entered here later. ${end}`
-      : `Your count of ${day(date)} was ${money(Math.abs(was))} ${over}. If ${why}, that count was right. ${end}`;
+    const then = late > 0 ? `${whole ? 'was probably' : 'may have been'} in the drawer then` : `${whole ? 'was probably' : 'may have been'} paid out by then`;
+    return `${day(date)} was counted ${money(Math.abs(was))} ${over}. This cash ${then} and entered here later. `
+      + `If so, today's count will be ${money(amount)} ${short}, and ${whole ? 'the two cancel out' : 'that much cancels out'}.`;
   }
   return typed ? `${WHAT} If your opening count already ${late > 0 ? 'had' : 'was without'} this cash, save the opening again.` : WHAT;
 }
@@ -43,7 +41,8 @@ export function countWords(diff, late, explained, { money, day }) {
   const { date, was, amount } = explained;
   const rest = addUp(Math.abs(diff), -amount);
   if (rest < 0) return null;
-  const then = `the ${money(Math.abs(was))} ${was > 0 ? 'over' : 'short'} of ${day(date)}`;
-  return rest === 0 ? `${late > 0 ? 'No cash is missing. ' : ''}This cancels ${then}.`
-    : `${money(amount)} of this cancels ${then}. The other ${money(rest)} is today's.`;
+  const then = `the ${money(Math.abs(was))} ${was > 0 ? 'over' : 'short'} on ${day(date)}`;
+  const all = addUp(Math.abs(was), -amount) === 0;
+  if (rest > 0) return `${money(amount)} of this is probably ${all ? '' : 'part of '}${then}. The other ${money(rest)} is today's.`;
+  return `${all ? `Same amount as ${then}. The two probably cancel out.` : `Probably part of ${then}.`} If not, check the cash.`;
 }
