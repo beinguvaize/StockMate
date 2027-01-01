@@ -68,6 +68,25 @@ class DaybookRepository {
     }
   }
 
+  /// Drawer cash that reached the cash book for days closed before [date], or,
+  /// for a closed day, what it was closed with (20270316). 0 when there is none
+  /// to tell: an older server, or a day closed before it. Null when it did not
+  /// answer, or not in 15 seconds: the day is then not fully read.
+  Future<double?> readLate(String tenantId, String date) async {
+    try {
+      final late = await _client.rpc('day_book_late_cash', get: true, params: {
+        'p_tenant_id': tenantId,
+        'p_date': date,
+        'p_location_id': allStoresLocationId,
+      }).timeout(const Duration(seconds: 15));
+      return late == null ? 0 : _amount(late);
+    } catch (e) {
+      if (e is PostgrestException && e.code == 'PGRST202') return 0;
+      debugPrint('[daybook] could not ask what arrived after the close: $e');
+      return null;
+    }
+  }
+
   /// Money entries of this phone not delivered yet, in words; null for none.
   Future<String?> stillOwed(String tenantId) async => _db == null ? null : moneyOwed(_db, tenantId);
 
@@ -235,6 +254,7 @@ class DaybookRepository {
     Future<void> Function()? send,
   }) async {
     final stamp = await readStamp(tenantId, date);
+    final lateAsked = readLate(tenantId, date);
     // The day's own row, always asked for after the stamp: the list can be
     // older, and its count would then be closed over the newer one the stamp
     // covers. Unread, the list's row is only shown: no count and no close.
@@ -254,10 +274,14 @@ class DaybookRepository {
 
     // Only for a day known to have no row, as on the web.
     String? carriedWaits;
+    var carriedHeld = false;
     final carrying = hasOpening || dayUnknown
         ? Future<CarriedOpening?>.value()
-        : _carriedInto(tenantId, date, send: send).catchError((Object e) {
-            if (e is _CarriedWaits) carriedWaits = e.what;
+        : _carriedInto(tenantId, date, send: send).catchError((Object e) async {
+            if (e is _CarriedWaits) {
+              carriedWaits = e.what;
+              carriedHeld = await billsHeldBack(_db!);
+            }
             debugPrint('[daybook] the cash carried into $date could not be worked out: $e');
             return null;
           });
@@ -369,15 +393,23 @@ class DaybookRepository {
         : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
 
     final carried = await carrying;
+    // Without an opening to stand beside, it is no figure of the day.
+    // A closed day's own row has what the server would answer.
+    final asked = await lateAsked ?? (isLocked && !rowUnread ? rec?.lateCash ?? 0 : null);
+    final late = dayUnknown || carriedWaits != null ? 0.0 : asked ?? 0;
     return computeDayBookLedger(
       voidedBillIds: voidedBillIds,
       date: date,
       openingBal: openingBal,
+      lateCash: late,
+      lastClosed: late == 0 ? null : lastClosedIn(dayBookList, date),
+      lateUnread: asked == null && !servedFromCache,
       isLocked: isLocked,
       rec: rec,
       hasOpening: hasOpening,
       carried: carried,
       carriedWaits: carriedWaits,
+      carriedHeld: carriedHeld,
       sales: sales,
       expenses: expenses,
       collections: collections,
@@ -387,9 +419,10 @@ class DaybookRepository {
       purchaseLedger: purchaseLedger,
       otherCash: otherCash ?? const [],
       refunds: refunds,
+      // The stamp has the late cash: with it, a closing that lacks it would pass.
       servedFromCache: servedFromCache,
       unsynced: unsynced,
-      stamp: stamp,
+      stamp: asked == null ? null : stamp,
       dayUnknown: dayUnknown,
     );
   }
@@ -433,11 +466,15 @@ class DaybookRepository {
 DayBookLedger computeDayBookLedger({
   required String date,
   required double openingBal,
+  double lateCash = 0,
+  DayBookRecord? lastClosed,
+  bool lateUnread = false,
   required bool isLocked,
   required DayBookRecord? rec,
   required bool hasOpening,
   CarriedOpening? carried,
   String? carriedWaits,
+  bool carriedHeld = false,
   required List<Map<String, dynamic>> sales,
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
@@ -563,7 +600,7 @@ DayBookLedger computeDayBookLedger({
   final bankIn = addUp([bankSales, bankCollect]);
   final cashOut = addUp([cashExpenses, cashPurchPaid, cashSupPay, cashRefunds, cashReversed, otherCashOut]);
   final totalPurchPaid = addUp([cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay]);
-  final closingBal = addUp([openingBal, cashIn, -cashOut]);
+  final closingBal = addUp([openingBal, lateCash, cashIn, -cashOut]);
 
   // Lines of a voided bill are marked (the web's rule, dayBookView.js).
   final voidedIds = <String>{
@@ -831,7 +868,7 @@ DayBookLedger computeDayBookLedger({
 
   // Running balance: each line's drawer effect, the same figures the totals
   // add up, so the last balance is the closing on every day.
-  double running = openingBal;
+  double running = addUp([openingBal, lateCash]);
   for (final e in entries) {
     running = addUp([running, effect[e] ?? 0]);
     e.runningBalance = running;
@@ -846,6 +883,7 @@ DayBookLedger computeDayBookLedger({
     stamp: stamp,
     date: date,
     openingBal: openingBal,
+    lateCash: lateCash, lastClosed: lastClosed, lateUnread: lateUnread,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
     cashCollect: cashCollect, bankCollect: bankCollect,
     cashIn: cashIn, bankIn: bankIn,
@@ -866,8 +904,18 @@ DayBookLedger computeDayBookLedger({
     savedVariance: rec?.variance,
     carried: carried,
     carriedWaits: carriedWaits,
+    carriedHeld: carriedHeld,
     entries: entries,
   );
+}
+
+/// The last closed day before [date] in the list.
+DayBookRecord? lastClosedIn(List<DayBookRecord> days, String date) {
+  DayBookRecord? last;
+  for (final d in days) {
+    if (d.isClosed && d.date.compareTo(date) < 0 && (last == null || d.date.compareTo(last.date) > 0)) last = d;
+  }
+  return last;
 }
 
 /// Bill ids the day's cash-book rows name that the day's sales do not.

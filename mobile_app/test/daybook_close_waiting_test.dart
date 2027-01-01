@@ -58,6 +58,10 @@ class _Server extends FakeSyncTransport {
   /// Tables whose read fails.
   final down = <String>{};
 
+  /// The answer of day_book_late_cash, [lateAfter] the asking; null for an older server.
+  num? late;
+  Duration lateAfter = Duration.zero;
+
   /// A close is refused as one that lost to another device is.
   bool refuseClose = false;
 
@@ -144,6 +148,10 @@ class _Server extends FakeSyncTransport {
     final table = r.url.pathSegments.last;
     if (down.contains(table)) return json({'message': 'down', 'code': 'XX000'}, 400);
     if (table == 'day_book_stamp') return json(stamp());
+    if (table == 'day_book_late_cash') {
+      if (lateAfter > Duration.zero) await Future<void>.delayed(lateAfter);
+      return late == null ? json({'message': 'no such function', 'code': 'PGRST202'}, 404) : json(late!);
+    }
     if (r.method == 'POST') {
       if (table != 'save_day_book') throw StateError('only save_day_book may write the day, not $table');
       if (loseRequest) {
@@ -679,9 +687,9 @@ void main() {
         " Its cash is not in this day's opening. Discard it and enter it again today; do not retry it. "
             'If you close now, do not count the ₹500 taken in cash; the next day, discard it and enter it again.'),
     ('the opening is that and its cash', 1200,
-        " This day's opening has its cash already: count the drawer as it is, and retry it."),
+        " This day's opening has its cash already: retry it before you close, save the opening again, and count the drawer as it is."),
     ('any other opening', 900,
-        " If this day's opening was counted with its cash, count the drawer as it is and retry it. "
+        " If this day's opening was counted with its cash, retry it before you close, save the opening again, and count the drawer as it is. "
             'If it was not, discard it and enter it again today, before you close.'),
   ]) {
     check('refused on a day before that nobody closed, $what', (t) async {
@@ -715,6 +723,101 @@ void main() {
     server.online = true;
     await press(t, find.text('Try again'));
     expect(find.text('Use the last closing'), findsOneWidget);
+  });
+
+  check('a held bill of a day before with a change: Send now, which helps, is offered', (t) async {
+    server.tables['day_book'] = [
+      {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'location_id': allStoresLocationId, 'closing_balance': 700, 'is_closed': true},
+    ];
+    await outbox.sendSale(bill('SAL-1', 500, 500)..['p_date'] = '2020-01-03');
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+        targetTable: 'sales', action: 'update', payload: jsonEncode({'id': 'SAL-1', 'tenant_id': 'T1', 'notes': 'x'})));
+    await open(t, []);
+    expect(find.textContaining('not on the server yet: 1 bill change. This phone keeps bills until you send them'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    await press(t, find.text('Send now'));
+    expect(server.recorded.keys, ['SAL-1']);
+    expect(find.textContaining('not on the server yet'), findsNothing);
+    expect(find.text('Use the last closing'), findsOneWidget); // the stand-in server dates the bill today
+  });
+
+  check('Send now without internet: it says that it did not go', (t) async {
+    server.tables['day_book'] = [
+      {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'location_id': allStoresLocationId, 'closing_balance': 700, 'is_closed': true},
+    ];
+    await outbox.sendSale(bill('SAL-1', 500, 500)..['p_date'] = '2020-01-03');
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+        targetTable: 'sales', action: 'update', payload: jsonEncode({'id': 'SAL-1', 'tenant_id': 'T1', 'notes': 'x'})));
+    await open(t, []);
+    server.online = false;
+    await press(t, find.text('Send now'));
+    expect(find.text('Some bills could not be sent. Check the internet and try again.'), findsOneWidget);
+    expect(find.text('Send now'), findsOneWidget);
+  });
+
+  check('late cash unread at the close: refused, nothing posted; read, the close has it', (t) async {
+    server.late = 200;
+    server.day['physical_cash'] = 1200; // the drawer has it
+    await open(t, []);
+    expect(find.text('Arrived after the close'), findsOneWidget);
+    server.down.add('day_book_late_cash');
+    await slide(t);
+    expect(lock, findsNothing);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.textContaining('This day cannot be closed until'), findsOneWidget);
+    expect([server.saved, server.posted], [isEmpty, isEmpty]);
+    server.down.clear();
+    await t.pump(const Duration(seconds: 10)); // the message goes
+    await settle(t);
+    await press(t, find.text('Try again').last);
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+    expect(server.posted, isEmpty);
+  });
+
+  check('a slow answer about late cash is waited for, never closed without', (t) async {
+    server.late = 200;
+    server.day['physical_cash'] = 1200;
+    await open(t, []);
+    server.lateAfter = const Duration(seconds: 12);
+    await slide(t);
+    expect(lock, findsNothing);
+    await t.pump(const Duration(seconds: 12));
+    await settle(t);
+    server.lateAfter = Duration.zero;
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+    expect(server.posted, isEmpty);
+  });
+
+  check('while the day is read again after a save, a count waits', (t) async {
+    await open(t, []);
+    server.lateAfter = const Duration(seconds: 12);
+    ProviderScope.containerOf(t.element(find.byType(DayBookScreen))).invalidate(dayLedgerProvider(_day));
+    await t.pump();
+    await t.enterText(find.byType(TextField).last, '990');
+    await t.pump();
+    expect(find.text('Save count'), findsNothing);
+    expect(find.text('Reading the day…'), findsOneWidget);
+    await t.pump(const Duration(seconds: 12));
+    await settle(t);
+    expect(find.text('Save count'), findsOneWidget);
+  });
+
+  check('no answer about late cash in 15 seconds: the day is shown, and says that it is missing', (t) async {
+    server.late = 200;
+    server.lateAfter = const Duration(seconds: 90);
+    await open(t, []);
+    const missing = 'Cash that arrived after the close could not be read';
+    expect(find.text(missing), findsNothing);
+    await t.pump(const Duration(seconds: 15));
+    await settle(t);
+    expect(find.text(missing), findsOneWidget);
+    expect(find.byType(BlSlide), findsNothing);
+    await press(t, find.text('Try again').last);
+    expect(find.text('Reading the day…'), findsNWidgets(2));
+    await t.pump(const Duration(seconds: 90)); // the stand-in's own timers
   });
 
   check('a small phone with the largest text: the date stays inside its bar', (t) async {

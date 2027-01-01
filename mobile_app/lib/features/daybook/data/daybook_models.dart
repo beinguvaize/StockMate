@@ -20,6 +20,9 @@ class DayBookRecord {
   final double totalExpenses;
   final double? physicalCash;
   final double? variance;
+
+  /// The late cash a closed day was closed with (20270316); null on other days.
+  final double? lateCash;
   final bool isClosed;
   final DateTime? closedAt;
 
@@ -27,7 +30,7 @@ class DayBookRecord {
     required this.id, required this.tenantId, required this.date,
     required this.openingBalance, required this.closingBalance,
     required this.totalSales, required this.totalExpenses,
-    this.physicalCash, this.variance,
+    this.physicalCash, this.variance, this.lateCash,
     required this.isClosed, this.closedAt,
   });
 
@@ -42,6 +45,7 @@ class DayBookRecord {
     totalExpenses: (m['total_expenses'] as num?)?.toDouble() ?? 0,
     physicalCash: (m['physical_cash'] as num?)?.toDouble(),
     variance: (m['variance'] as num?)?.toDouble(),
+    lateCash: (m['late_cash'] as num?)?.toDouble(),
     isClosed: (m['is_closed'] as bool?) ?? false,
     closedAt: m['closed_at'] != null ? DateTime.tryParse(m['closed_at'] as String) : null,
   );
@@ -89,6 +93,16 @@ class CarriedOpening {
 class DayBookLedger {
   final String date;
   final double openingBal;
+
+  /// What reached the cash book for days already closed (20270316), beside the
+  /// opening and never in it; 0 when there is none or the server cannot tell.
+  /// [lastClosed] is the last closed day, read only when there is some.
+  final double lateCash;
+  final DayBookRecord? lastClosed;
+
+  /// The server did not say what came late, so the closing may lack it: no over or
+  /// short, no count saved and no close. Not set when the day is the saved copy.
+  final bool lateUnread;
   final double cashSales;
   final double bankSales;
   final double creditSales;
@@ -137,6 +151,10 @@ class DayBookLedger {
   /// Why none is offered when entries of the days before are still on this
   /// phone only: which, in words ("1 purchase").
   final String? carriedWaits;
+
+  /// They can be waiting for a bill this phone holds back: Send now helps, not
+  /// the internet.
+  final bool carriedHeld;
   final List<DayBookEntry> entries;
 
   /// True when the figures came from the local cache because the server could
@@ -162,6 +180,7 @@ class DayBookLedger {
   DayBookLedger({
     required this.date,
     required this.openingBal,
+    this.lateCash = 0, this.lastClosed, this.lateUnread = false,
     this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
@@ -180,6 +199,7 @@ class DayBookLedger {
     this.savedVariance,
     this.carried,
     this.carriedWaits,
+    this.carriedHeld = false,
     this.entries = const [],
     this.fromCache = false,
     this.unsyncedEntries = 0,
