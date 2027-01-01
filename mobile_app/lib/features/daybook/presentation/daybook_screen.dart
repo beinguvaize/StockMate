@@ -187,13 +187,19 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
     }
   }
 
-  /// Send now. What could not go is still named on the page.
+  /// Send now. What could not go is still named on the page, and it is said.
   Future<void> _sendHeld() async {
+    var sent = false;
     try {
-      await ref.read(billSenderProvider).flushNow();
+      sent = (await ref.read(billSenderProvider).flushNow()).notSent == 0;
     } catch (e) {
       debugPrint('[daybook] the held bills could not be sent: $e');
     }
+    if (sent || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text(SyncStrings.notSentReason),
+      behavior: SnackBarBehavior.floating,
+    ));
   }
 
   Future<void> _saveOpening(String date, double amount) async {
@@ -401,15 +407,15 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   }
 
   static Widget _kv(String label, String value,
-          {Color color = Bl.ink, bool muted = false}) =>
+          {Color color = Bl.ink, bool muted = false, bool wrap = false}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(
           children: [
             Expanded(
               child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: wrap ? null : 1,
+                  overflow: wrap ? null : TextOverflow.ellipsis,
                   style: Bl.inter(muted ? 13 : 13.5,
                       w: FontWeight.w500,
                       c: muted ? const Color(0xFF9AA0A6) : Bl.body)),
@@ -675,7 +681,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             children: [
               _kv('Arrived after the close',
                   '${ledger.lateCash < 0 ? '−' : '+'} ${dayBookMoney(ledger.lateCash.abs())}',
-                  color: ledger.lateCash < 0 ? Bl.redDeep : _greenDeep),
+                  color: ledger.lateCash < 0 ? Bl.redDeep : _greenDeep, wrap: true),
               Text(
                   lateWords(ledger, money: dayBookMoney, day: _dayShort),
                   style: Bl.inter(12, c: _grey)),

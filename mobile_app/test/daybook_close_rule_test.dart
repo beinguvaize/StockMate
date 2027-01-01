@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io' show SocketException;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -337,6 +338,22 @@ void main() {
     });
   }
 
+  testWidgets('the largest text on a small phone: the late line wraps, it is not cut', (t) async {
+    await show(t, _Saves(), () => computeDayBookLedger(
+        date: day, openingBal: 1200, lateCash: 1234567, isLocked: false, rec: null, hasOpening: true,
+        purchaseLedger: const [], sales: const [], expenses: const [], collections: const [],
+        purchases: const [], saleLedger: const [], refunds: const [], stamp: 'S1'));
+    t.view.physicalSize = const Size(360 * 3, 3000 * 3);
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pump();
+    t.takeException(); // the figure rows are too narrow for the test font
+    final line = t.renderObject<RenderParagraph>(
+        find.descendant(of: find.text('Arrived after the close'), matching: find.byType(RichText)));
+    expect([line.maxLines, line.didExceedMaxLines], [null, false]);
+    expect(line.size.height, greaterThan(40));
+  });
+
   testWidgets('an opening says what the page read; from an old page it is refused in plain words', (t) async {
     final s = _Saves()..refuse = 'DAY_CHANGED';
     await show(t, s, () => computeDayBookLedger(
@@ -368,7 +385,7 @@ void main() {
 
   testWidgets('cash that arrived after the close: its line, and its words under the count; none, no line', (t) async {
     DayBookLedger late(double cash) => computeDayBookLedger(
-          date: day, openingBal: 1200, lateCash: cash, isLocked: false, rec: null, hasOpening: true,
+          date: day, openingBal: 1200, lateCash: cash, openingIsCarried: true, isLocked: false, rec: null, hasOpening: true,
           lastClosed: DayBookRecord(
               id: 'D', tenantId: 'T1', date: '2026-12-16', openingBalance: 0, closingBalance: 1000, totalSales: 0,
               totalExpenses: 0, physicalCash: 1200, variance: 200, isClosed: true),

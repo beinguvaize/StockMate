@@ -58,6 +58,10 @@ class _Server extends FakeSyncTransport {
   /// Tables whose read fails.
   final down = <String>{};
 
+  /// The answer of day_book_late_cash, [lateAfter] the asking; null for an older server.
+  num? late;
+  Duration lateAfter = Duration.zero;
+
   /// A close is refused as one that lost to another device is.
   bool refuseClose = false;
 
@@ -144,6 +148,10 @@ class _Server extends FakeSyncTransport {
     final table = r.url.pathSegments.last;
     if (down.contains(table)) return json({'message': 'down', 'code': 'XX000'}, 400);
     if (table == 'day_book_stamp') return json(stamp());
+    if (table == 'day_book_late_cash') {
+      if (lateAfter > Duration.zero) await Future<void>.delayed(lateAfter);
+      return late == null ? json({'message': 'no such function', 'code': 'PGRST202'}, 404) : json(late!);
+    }
     if (r.method == 'POST') {
       if (table != 'save_day_book') throw StateError('only save_day_book may write the day, not $table');
       if (loseRequest) {
@@ -731,6 +739,55 @@ void main() {
     expect(server.recorded.keys, ['SAL-1']);
     expect(find.textContaining('not on the server yet'), findsNothing);
     expect(find.text('Use the last closing'), findsOneWidget); // the stand-in server dates the bill today
+  });
+
+  check('Send now without internet: it says that it did not go', (t) async {
+    server.tables['day_book'] = [
+      {'id': 'D0', 'tenant_id': 'T1', 'date': '2020-01-01', 'location_id': allStoresLocationId, 'closing_balance': 700, 'is_closed': true},
+    ];
+    await outbox.sendSale(bill('SAL-1', 500, 500)..['p_date'] = '2020-01-03');
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+        targetTable: 'sales', action: 'update', payload: jsonEncode({'id': 'SAL-1', 'tenant_id': 'T1', 'notes': 'x'})));
+    await open(t, []);
+    server.online = false;
+    await press(t, find.text('Send now'));
+    expect(find.text('Some bills could not be sent. Check the internet and try again.'), findsOneWidget);
+    expect(find.text('Send now'), findsOneWidget);
+  });
+
+  check('late cash unread at the close: refused, nothing posted; read, the close has it', (t) async {
+    server.late = 200;
+    server.day['physical_cash'] = 1200; // the drawer has it
+    await open(t, []);
+    expect(find.text('Arrived after the close'), findsOneWidget);
+    server.down.add('day_book_late_cash');
+    await slide(t);
+    expect(lock, findsNothing);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.textContaining('Reconnect to close this day'), findsOneWidget);
+    expect([server.saved, server.posted], [isEmpty, isEmpty]);
+    server.down.clear();
+    ProviderScope.containerOf(t.element(find.byType(DayBookScreen))).invalidate(dayLedgerProvider(_day));
+    await settle(t);
+    await slide(t);
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+    expect(server.posted, isEmpty);
+  });
+
+  check('a slow answer about late cash is waited for, never closed without', (t) async {
+    server.late = 200;
+    server.day['physical_cash'] = 1200;
+    await open(t, []);
+    server.lateAfter = const Duration(seconds: 15);
+    await slide(t);
+    expect(lock, findsNothing);
+    await t.pump(const Duration(seconds: 15));
+    await settle(t);
+    server.lateAfter = Duration.zero;
+    await press(t, lock);
+    expect(server.saved.single, containsPair('closing_balance', 1200));
+    expect(server.posted, isEmpty);
   });
 
   check('a small phone with the largest text: the date stays inside its bar', (t) async {

@@ -20,21 +20,22 @@ class LateExplained {
 LateExplained? explainedBy(DayBookLedger l) {
   final late = l.lateCash, last = l.lastClosed, was = last?.variance ?? 0;
   if (late == 0 || was == 0 || (was > 0) != (late > 0) || last?.physicalCash == null) return null;
-  if (l.hasOpening && l.openingBal != last!.physicalCash) return null; // counted again since
+  if (l.hasOpening && l.openingIsCarried != true) return null; // counted again since
   final amount = was.abs() < late.abs() ? was.abs() : late.abs();
   return LateExplained(last!.date, was, amount, addUp([was, -late]) == 0);
 }
 
-/// Under "Arrived after the close".
+/// Under "Arrived after the close". Saving a carried opening again changes
+/// nothing, so there it is not said; a closed day has no count to come.
 String lateWords(DayBookLedger l, {required String Function(double) money, required String Function(String) day}) {
   final e = explainedBy(l), more = l.lateCash > 0;
   if (e != null) {
     final (over, short) = more ? ('over', 'short') : ('short', 'over');
     final then = '${e.whole ? 'was probably' : 'may have been'} ${more ? 'in the drawer then' : 'paid out by then'}';
-    return '${day(e.date)} was counted ${money(e.was.abs())} $over. This cash $then and entered here later. '
-        "If so, today's count will be ${money(e.amount)} $short, and ${e.whole ? 'the two cancel out' : 'that much cancels out'}.";
+    return '${day(e.date)} was counted ${money(e.was.abs())} $over. This cash $then and entered here later.'
+        "${l.isLocked ? '' : " If so, today's count will be ${money(e.amount)} $short, and ${e.whole ? 'the two cancel out' : 'that much cancels out'}."}";
   }
-  if (!l.hasOpening || l.isLocked) return _what;
+  if (!l.hasOpening || l.isLocked || l.openingIsCarried != false) return _what;
   return '$_what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
 }
 

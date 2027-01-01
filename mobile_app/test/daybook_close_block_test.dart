@@ -82,7 +82,17 @@ void main() {
     expect((await day(failing: 'client_refunds', code: 'PGRST205')).fromCache, false);
   });
 
-  for (final failing in [null, 'day_book', 'client_refunds', 'account_transactions']) {
+  test('late cash unread: not complete, and the stamp, which has it, is not handed on', () async {
+    final l = await day(failing: 'day_book_late_cash');
+    expect([l.fromCache, l.stamp], [true, null]);
+  });
+
+  test('a server without late cash: complete', () async {
+    final l = await day(failing: 'day_book_late_cash', code: 'PGRST202');
+    expect([l.fromCache, l.lateCash], [false, 0]);
+  });
+
+  for (final failing in [null, 'day_book', 'day_book_late_cash', 'client_refunds', 'account_transactions']) {
     testWidgets('the lock slide, ${failing ?? 'all'} unread', (tester) async {
       tester.view.physicalSize = const Size(1200, 6000);
       tester.view.devicePixelRatio = 3;
@@ -106,7 +116,7 @@ void main() {
 
   // The saved count stores a difference against the closing, so it needs the
   // complete day too.
-  for (final failing in [null, 'supplier_payments', 'client_refunds', 'account_transactions']) {
+  for (final failing in [null, 'supplier_payments', 'day_book_late_cash', 'client_refunds', 'account_transactions']) {
     testWidgets('Save count, ${failing ?? 'all'} unread', (tester) async {
       tester.view.physicalSize = const Size(1200, 6000);
       tester.view.devicePixelRatio = 3;

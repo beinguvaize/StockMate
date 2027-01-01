@@ -95,6 +95,11 @@ class DayBookLedger {
   /// [lastClosed] is the last closed day, read only when there is some.
   final double lateCash;
   final DayBookRecord? lastClosed;
+
+  /// Beside late cash: whether the saved opening is the cash carried into the day
+  /// (the server takes it for that when it is the same figure), or somebody's own
+  /// count. Null without a saved opening, and when it could not be worked out.
+  final bool? openingIsCarried;
   final double cashSales;
   final double bankSales;
   final double creditSales;
@@ -172,7 +177,7 @@ class DayBookLedger {
   DayBookLedger({
     required this.date,
     required this.openingBal,
-    this.lateCash = 0, this.lastClosed,
+    this.lateCash = 0, this.lastClosed, this.openingIsCarried,
     this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
