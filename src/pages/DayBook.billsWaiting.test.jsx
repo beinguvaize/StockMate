@@ -308,11 +308,58 @@ describe('a server that keeps late cash for the next day (20270316)', () => {
     await press(CLOSE); await press(LOCK);
     expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1040 });
   });
-  it.each([['none', 0], ['an older server', 'old'], ['no answer', 'down']])('%s: no line, and the closing as before', async (_, late) => {
+  it.each([['none', 0], ['an older server', 'old']])('%s: no line, and the closing as before', async (_, late) => {
     S.late = late; await reload();
     expect(text()).not.toContain('after the close'); expect(text()).not.toContain('after close');
     await press(CLOSE); await press(LOCK);
     expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1000 });
+  });
+});
+
+describe('the server does not say what came late, and the rest of the day is read', () => {
+  // 200 came late and the drawer has it: 1,200. Closed without it, that would be a false 200 over.
+  beforeEach(async () => { S.late = 'down'; await reload(); });
+  it('the close is refused and nothing is saved; the next read answers, and the close is right', async () => {
+    await press(CLOSE); await type('Count cash in drawer', '1200');
+    S.late = 200;
+    await press(LOCK); await settle();
+    expect(saved()).toEqual([]);
+    expect(S.told.at(-1)).toContain('This day could not be checked, so it was not closed. Close it again.');
+    expect(text()).toContain('Arrived after the close');
+    await press(CLOSE); await type('Count cash in drawer', '1200'); await press(LOCK);
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0]).toMatchObject({ p_action: 'CLOSE', p_closing: 1200, p_physical: 1200 });
+  });
+  it('still no answer: still refused', async () => {
+    for (let i = 0; i < 2; i += 1) { await press(CLOSE); await press(LOCK); await settle(); }
+    expect(saved()).toEqual([]);
+  });
+  it.each([['a day with a row', false], ['a day nobody opened', true]])('a count, %s: the same', async (_, none) => {
+    if (none) { pg.db.day_book = [{ ...pg.db.day_book[0], id: 'D0', date: '2020-01-02', is_closed: true, physical_cash: 1000, closing_balance: 1000 }]; await reload(); }
+    await type('Enter physical cash count', '1200');
+    S.late = 200;
+    await press(/Save Count/); await settle();
+    expect(saved()).toEqual([]);
+    expect(text()).toContain('the count was not saved');
+    await press(/Save Count/);
+    expect(saved()[0]).toMatchObject({ p_action: 'COUNT', p_closing: 1200, p_physical: 1200 });
+    expect('p_seen' in saved()[0]).toBe(none);
+  });
+  it('an opening is saved: it has no figure of the page, and the server works out its own', async () => {
+    await type('Enter opening amount', '1100'); await press(/Save Opening Balance/);
+    expect(saved()[0]).toMatchObject({ p_action: 'OPENING', p_opening: 1100 });
+    expect('p_seen' in saved()[0]).toBe(false);
+  });
+});
+
+describe('"save the opening again", only where it changes something', () => {
+  it.each([['the cash carried, over a day nobody closed', 900, false], ['somebody\'s own count', 950, true]])('the opening is %s', async (_, opening, said) => {
+    const [d] = pg.db.day_book;
+    pg.db.day_book = [{ ...d, opening_balance: opening }, { ...d, id: 'D0', date: '2020-01-02', is_closed: true, physical_cash: 1000, closing_balance: 1000, variance: 0 }];
+    pg.db.account_transactions.push({ id: 'T1', tenant_id: 't1', date: '2020-01-03', direction: 'OUT', amount: 100, mode: 'CASH', ref_type: 'PURCHASE', ref_id: 'P1', note: null });
+    S.late = 50; await reload();
+    expect(text()).toContain('Bills, payments or changes of earlier days, saved later.');
+    expect(text().includes('save the opening again')).toBe(said);
   });
 });
 

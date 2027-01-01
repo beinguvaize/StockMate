@@ -12,27 +12,30 @@ const WHAT = 'Bills, payments or changes of earlier days, saved later.';
  * What of the last count's difference the late cash explains; null for none.
  *   late    the day's late cash (below 0: paid out)
  *   last    the last closed day { date, physical_cash, variance }
- *   opening the day's saved opening, null when it has none
+ *   typed   the day's opening is somebody's own count, not the cash carried into it
  * { date, was, amount, whole }: `was` the difference posted then, `amount` how
  * much of it is this cash, `whole` when that is all of both.
  */
-export function explainedBy(late, last, opening = null) {
+export function explainedBy(late, last, typed = false) {
   const was = Number(last?.variance) || 0;
   if (!late || !was || (was > 0) !== (late > 0) || last.physical_cash == null) return null;
-  if (opening !== null && addUp(opening) !== addUp(last.physical_cash)) return null; // counted again since
+  if (typed) return null; // counted again since
   return { date: last.date, was, amount: Math.min(Math.abs(was), Math.abs(late)), whole: addUp(was) === addUp(late) };
 }
 
-/** Under "Arrived after the close". `typed`: the day has an opening somebody entered. */
-export function lateWords(late, explained, { typed = false, money, day }) {
+/**
+ * Under "Arrived after the close". `typed` as above; saving a carried opening again
+ * changes nothing, so there it is not said. `locked`: a closed day has no count to come.
+ */
+export function lateWords(late, explained, { typed = false, locked = false, money, day }) {
   if (explained) {
     const { date, was, amount, whole } = explained;
     const [over, short] = late > 0 ? ['over', 'short'] : ['short', 'over'];
     const then = late > 0 ? `${whole ? 'was probably' : 'may have been'} in the drawer then` : `${whole ? 'was probably' : 'may have been'} paid out by then`;
-    return `${day(date)} was counted ${money(Math.abs(was))} ${over}. This cash ${then} and entered here later. `
-      + `If so, today's count will be ${money(amount)} ${short}, and ${whole ? 'the two cancel out' : 'that much cancels out'}.`;
+    return `${day(date)} was counted ${money(Math.abs(was))} ${over}. This cash ${then} and entered here later.`
+      + (locked ? '' : ` If so, today's count will be ${money(amount)} ${short}, and ${whole ? 'the two cancel out' : 'that much cancels out'}.`);
   }
-  return typed ? `${WHAT} If your opening count already ${late > 0 ? 'had' : 'was without'} this cash, save the opening again.` : WHAT;
+  return typed && !locked ? `${WHAT} If your opening count already ${late > 0 ? 'had' : 'was without'} this cash, save the opening again.` : WHAT;
 }
 
 /** Under the difference of today's count, where somebody would look for the cash; null for nothing to say. */

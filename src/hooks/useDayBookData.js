@@ -71,8 +71,9 @@ async function readStamp(tenantId, date, locationId) {
 // Drawer cash that reached the cash book for days closed before this one, or,
 // for a closed day, what it was closed with (20270316): `cash`, null when there is
 // none to tell. `kept`: the server keeps such cash for the next open day; false on
-// an older one, null when it did not answer. The stamp has the cash too, so a
-// close is refused when it changed since.
+// an older one, null when it did not answer: the day is then not fully read, and its
+// stamp is not kept (readDay). The stamp has the cash too, so a close is refused
+// when it changed since.
 async function readLate(tenantId, date, locationId) {
   try {
     const { data, error } = await supabase.rpc('day_book_late_cash', {
@@ -252,7 +253,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
           purchaseMoney: day.purchaseMoney, otherCash: day.otherCash,
-          gap: between, seen, late, no: mine,
+          // Late cash not answered: the closing may lack it, and the stamp, which has it, would let it pass.
+          gap: between, seen: late.kept === null ? null : seen, late, no: mine,
         }));
         // Not awaited: the page does not wait for a label.
         // A failed one (null) leaves what is already known for the day.
@@ -336,6 +338,12 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     if (action === 'CLOSE' && (!mineNow.seen || !readSinceSave)) {
       await fetchDay();
       return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so it was not closed. Close it again.' } };
+    }
+    // Its difference is against the closing on the page. An opening has no such
+    // figure: the server works out itself what it was made without.
+    if (action === 'COUNT' && !mineNow.seen) {
+      await fetchDay();
+      return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so the count was not saved. Save it again.' } };
     }
     const params = {
       p_tenant_id: tenantId, p_action: action, p_date: date, p_location_id: loc || ALL_STORES,
