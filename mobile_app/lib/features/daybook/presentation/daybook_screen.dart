@@ -1165,6 +1165,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     if (!ledger.refundsRead)
                       _notice('Refunds could not be read',
                           'Money paid back to clients today is not in these totals. Check your internet and open the day again before counting the till.'),
+                    if (ledger.lateUnread)
+                      _notice('Cash that arrived after the close could not be read',
+                          'The closing may be without it. Check your internet and open the day again before counting the till.'),
                     if (ledger.fromCache)
                       _notice('Showing the last synced data',
                           "Anything recorded since the last sync is missing, so these totals may be short. Don't reconcile the till against this."),

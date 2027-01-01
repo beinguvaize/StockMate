@@ -21,8 +21,12 @@ LateExplained? explainedBy(DayBookLedger l) {
   final late = l.lateCash, last = l.lastClosed, was = last?.variance ?? 0;
   if (late == 0 || was == 0 || (was > 0) != (late > 0) || last?.physicalCash == null) return null;
   if (l.hasOpening && l.openingIsCarried != true) return null; // counted again since
-  final amount = was.abs() < late.abs() ? was.abs() : late.abs();
-  return LateExplained(last!.date, was, amount, addUp([was, -late]) == 0);
+  // Late cash of its own, the other way, was its difference before: only the rest counts.
+  final own = last!.lateCash ?? 0;
+  final rest = (own > 0) == (was > 0) ? was.abs() : addUp([was.abs(), -own.abs()]);
+  if (rest <= 0) return null;
+  final amount = rest < late.abs() ? rest : late.abs();
+  return LateExplained(last.date, was, amount, amount == addUp([was.abs()]) && amount == addUp([late.abs()]));
 }
 
 /// Under "Arrived after the close". Saving a carried opening again changes

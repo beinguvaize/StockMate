@@ -20,6 +20,9 @@ class DayBookRecord {
   final double totalExpenses;
   final double? physicalCash;
   final double? variance;
+
+  /// The late cash a closed day was closed with (20270316); null on other days.
+  final double? lateCash;
   final bool isClosed;
   final DateTime? closedAt;
 
@@ -27,7 +30,7 @@ class DayBookRecord {
     required this.id, required this.tenantId, required this.date,
     required this.openingBalance, required this.closingBalance,
     required this.totalSales, required this.totalExpenses,
-    this.physicalCash, this.variance,
+    this.physicalCash, this.variance, this.lateCash,
     required this.isClosed, this.closedAt,
   });
 
@@ -42,6 +45,7 @@ class DayBookRecord {
     totalExpenses: (m['total_expenses'] as num?)?.toDouble() ?? 0,
     physicalCash: (m['physical_cash'] as num?)?.toDouble(),
     variance: (m['variance'] as num?)?.toDouble(),
+    lateCash: (m['late_cash'] as num?)?.toDouble(),
     isClosed: (m['is_closed'] as bool?) ?? false,
     closedAt: m['closed_at'] != null ? DateTime.tryParse(m['closed_at'] as String) : null,
   );
@@ -100,6 +104,9 @@ class DayBookLedger {
   /// (the server takes it for that when it is the same figure), or somebody's own
   /// count. Null without a saved opening, and when it could not be worked out.
   final bool? openingIsCarried;
+
+  /// The server did not say what came late, and the rest was read.
+  final bool lateUnread;
   final double cashSales;
   final double bankSales;
   final double creditSales;
@@ -177,7 +184,7 @@ class DayBookLedger {
   DayBookLedger({
     required this.date,
     required this.openingBal,
-    this.lateCash = 0, this.lastClosed, this.openingIsCarried,
+    this.lateCash = 0, this.lastClosed, this.openingIsCarried, this.lateUnread = false,
     this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,

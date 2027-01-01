@@ -77,7 +77,8 @@ void main() {
           lateCash: (kase['late'] as num).toDouble(),
           lastClosed: DayBookRecord(
               id: 'D', tenantId: 'T1', date: 'D1', openingBalance: 0, closingBalance: 1000, totalSales: 0,
-              totalExpenses: 0, physicalCash: counted?.toDouble(), variance: variance?.toDouble(), isClosed: true),
+              totalExpenses: 0, physicalCash: counted?.toDouble(), variance: variance?.toDouble(),
+              lateCash: (kase['lastLate'] as num?)?.toDouble(), isClosed: true),
           sales: const [], expenses: const [], collections: const [], purchases: const [],
           saleLedger: const [], purchaseLedger: const [], refunds: const [],
         );

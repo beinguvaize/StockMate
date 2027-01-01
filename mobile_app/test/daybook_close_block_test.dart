@@ -84,7 +84,7 @@ void main() {
 
   test('late cash unread: not complete, and the stamp, which has it, is not handed on', () async {
     final l = await day(failing: 'day_book_late_cash');
-    expect([l.fromCache, l.stamp], [true, null]);
+    expect([l.fromCache, l.stamp, l.lateUnread], [true, null, true]);
   });
 
   test('a server without late cash: complete', () async {
@@ -111,6 +111,8 @@ void main() {
       expect(find.byType(BlSlide), failing == null ? findsOneWidget : findsNothing);
       expect(find.textContaining('Reconnect to close this day'),
           failing == null ? findsNothing : findsOneWidget);
+      expect(find.text('Cash that arrived after the close could not be read'),
+          failing == 'day_book_late_cash' ? findsOneWidget : findsNothing);
     });
   }
 
