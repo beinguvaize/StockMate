@@ -74,17 +74,26 @@ async function readStamp(tenantId, date, locationId) {
 // an older one, null when it did not answer: the day is then not fully read, and its
 // stamp is not kept (readDay). The stamp has the cash too, so a close is refused
 // when it changed since.
+// No answer in LATE_WAIT_MS is none: the day is then shown and says so, where the
+// request's own 30 seconds would be a page with nothing on it.
+const LATE_WAIT_MS = 15000;
 async function readLate(tenantId, date, locationId) {
+  let timer;
   try {
-    const { data, error } = await supabase.rpc('day_book_late_cash', {
-      p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
-    });
+    const { data, error } = await Promise.race([
+      supabase.rpc('day_book_late_cash', {
+        p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
+      }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no answer in time')), LATE_WAIT_MS); }),
+    ]);
     if (error) throw error;
     return { cash: data == null ? null : Number(data), kept: true };
   } catch (error) {
     if (error?.code === 'PGRST202') return { cash: null, kept: false };
     console.error('[daybook] could not ask what arrived after the close:', error);
     return { cash: null, kept: null };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -232,7 +241,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       const anchor = carryAnchor(selectedDate, drawer);
       const from = anchor ? String(anchor.date).slice(0, 10) : null;
 
-      const [late, day, between] = await Promise.all([
+      const [asked, day, between] = await Promise.all([
         readLate(tenantId, selectedDate, locationId),
         readRows((b) => b.eq('date', selectedDate), (d) => d === selectedDate),
         // Closed the day before: no days between, nothing to read.
@@ -241,6 +250,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           : Promise.resolve({}),
       ]);
       if (!current()) return;
+      // A closed day's own row has what the server would answer.
+      const closed = asked.kept === null && !bookError.current && drawer.find(d => d.date === selectedDate && d.is_closed);
+      const late = closed ? { cash: closed.late_cash == null ? null : Number(closed.late_cash), kept: null, unread: false } : { ...asked, unread: asked.kept === null };
 
       // Puts an answer for the day on screen there. `complete` is false when a
       // read failed and these rows are the saved copy's: a day first read so is
@@ -339,9 +351,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       await fetchDay();
       return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so it was not closed. Close it again.' } };
     }
-    // Its difference is against the closing on the page. An opening has no such
+    // Its difference is against the closing on the page, which an opening saved
+    // here and not read again has changed. An opening has no such
     // figure: the server works out itself what it was made without.
-    if (action === 'COUNT' && !mineNow.seen) {
+    if (action === 'COUNT' && (!mineNow.seen || !readSinceSave)) {
       await fetchDay();
       return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so the count was not saved. Save it again.' } };
     }
@@ -387,7 +400,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
     saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
     purchaseMoney: mineNow.purchaseMoney, otherCash: mineNow.otherCash,
-    dayBook, gap: mineNow.gap, late: mineNow.late?.cash ?? null, lateKept: mineNow.late?.kept ?? null,
+    dayBook, gap: mineNow.gap, late: mineNow.late?.cash ?? null, lateKept: mineNow.late?.kept ?? null, lateUnread: !!mineNow.late?.unread,
     voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,

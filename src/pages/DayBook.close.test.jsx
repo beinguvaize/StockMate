@@ -339,6 +339,20 @@ describe('a close waits for the page\'s own save', () => {
     });
   }
 
+  it('an opening saved: Save Count waits too, its closing would be the one before', async () => {
+    const held = slowStamp();
+    await type(FIELD, '130');
+    await type('Enter opening amount', '120'); await click(/Save Opening Balance/);
+    await wait(30);
+    expect(props(button(/Save Count/)).disabled).toBe(true);
+    await click(/Save Count/);
+    expect(calls().map((c) => c.p_action)).toEqual(['OPENING']);
+    await act(async () => { held(); });
+    await settle(60);
+    await press(/Save Count/);
+    expect(calls().at(-1)).toMatchObject({ p_action: 'COUNT', p_closing: 120, p_physical: 130 });
+  });
+
   it('a focus or refresh read that takes over is waited for too', async () => {
     const first = slowStamp();
     await type(FIELD, '90');

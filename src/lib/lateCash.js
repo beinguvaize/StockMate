@@ -6,6 +6,8 @@
  */
 import { addUp } from './dayBook';
 
+/** Where over or short would stand, while the server has not said what came late. */
+export const NO_DIFFERENCE = 'The difference is shown once the cash that arrived after the close is read.';
 const WHAT = 'Bills, payments or changes of earlier days, saved later.';
 
 /**
@@ -13,14 +15,16 @@ const WHAT = 'Bills, payments or changes of earlier days, saved later.';
  *   late    the day's late cash (below 0: paid out)
  *   last    the last closed day { date, physical_cash, variance, late_cash }. Late cash
  *           of its own, the other way, was its difference before: only the rest counts.
- *   typed   the day's opening is somebody's own count, not the cash carried into it
+ *   opening the day's saved opening, null when it has none. Only the last count itself
+ *           is surely not a new one: a figure equal to the cash carried over days nobody
+ *           closed can have been counted with the late cash in the drawer.
  * { date, was, amount, whole }: `was` the difference posted then, `amount` how
  * much of it is this cash, `whole` when that is all of both.
  */
-export function explainedBy(late, last, typed = false) {
+export function explainedBy(late, last, opening = null) {
   const was = Number(last?.variance) || 0;
   if (!late || !was || (was > 0) !== (late > 0) || last.physical_cash == null) return null;
-  if (typed) return null; // counted again since
+  if (opening !== null && addUp(opening) !== addUp(last.physical_cash)) return null; // can be counted since
   const own = Number(last.late_cash) || 0;
   const rest = (own > 0) === (was > 0) ? Math.abs(was) : addUp(Math.abs(was), -Math.abs(own));
   if (rest <= 0) return null;
@@ -29,8 +33,8 @@ export function explainedBy(late, last, typed = false) {
 }
 
 /**
- * Under "Arrived after the close". `typed` as above; saving a carried opening again
- * changes nothing, so there it is not said. `locked`: a closed day has no count to come.
+ * Under "Arrived after the close". `typed`: the day has a saved opening. `locked`: a
+ * closed day has no count to come.
  */
 export function lateWords(late, explained, { typed = false, locked = false, money, day }) {
   if (explained) {

@@ -6,6 +6,7 @@ import { Input } from '../ui/input';
 import { Eyebrow } from '../ui/FigureStrip';
 import { AmountField, VarianceStrip, fmt, money } from './parts';
 import UncountedCash from './UncountedCash';
+import { NO_DIFFERENCE } from '../../lib/lateCash';
 import { varianceLook, dayLabel } from '../../lib/dayBookView';
 
 /**
@@ -13,11 +14,11 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, explain, lateKept, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, explain, lateKept, lateUnread = false, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
   const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
-  const v = !isNaN(pcNum) ? Math.round((pcNum - closingBal) * 100) / 100 : null;
+  const v = !isNaN(pcNum) && !lateUnread ? Math.round((pcNum - closingBal) * 100) / 100 : null;
   const look = varianceLook(v, { surplusWord: 'Cash Surplus' });
 
   return (
@@ -44,6 +45,7 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
       <UncountedCash cash={notCounted} cy={cy} kept={lateKept} counting className="mt-2" />
       {refusedBefore && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{refusedBefore}</p>}
 
+      {lateUnread && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{NO_DIFFERENCE}</p>}
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />
       {explain?.(v) && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{explain(v)}</p>}
       {look && !look.exact && (

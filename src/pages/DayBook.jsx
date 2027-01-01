@@ -30,7 +30,7 @@ import {
 import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp, carryAnchor } from '../lib/dayBook';
 import { billsNotSent } from '../lib/dayCloseQueue';
-import { countWords, explainedBy, lateWords } from '../lib/lateCash';
+import { NO_DIFFERENCE, countWords, explainedBy, lateWords } from '../lib/lateCash';
 import { queuedBetween, refusedBetweenWords } from '../lib/dayBetweenQueue';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
@@ -50,7 +50,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, late, lateKept, voidedBillIds,
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, late, lateKept, lateUnread: lateFailed, voidedBillIds,
     loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -128,12 +128,9 @@ const DayBook = () => {
   }), [late, noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
 
   // Cash that came after the last count, and what of that count it explains (lib/lateCash).
-  // The server too takes a saved opening for the carried cash when it is the same figure.
-  const lateTyped = !!ledger.lateCash && ledger.hasOpening
-    && carriedOpeningFor({ selectedDate, dayBook, storeFilter, ...gap })?.opening !== ledger.openingBal;
   // The server did not say: the closing may lack it, and the day is not closed on that.
-  const lateUnread = !dbLoading && !unread && lateKept === null;
-  const lateBy = explainedBy(ledger.lateCash, carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter)), lateTyped);
+  const lateUnread = !!lateFailed && !dbLoading && !unread;
+  const lateBy = explainedBy(ledger.lateCash, carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter)), ledger.hasOpening ? ledger.openingBal : null);
   const lateSays = { money: (n) => money(n, cy), day: (d) => dayLabel(d, { year: false }) };
   const lateCountWords = (diff) => countWords(diff, ledger.lateCash, lateBy, lateSays);
 
@@ -148,7 +145,8 @@ const DayBook = () => {
   }, [dayRead, ledger]);
 
   const isDeficit  = ledger.closingBal < 0;
-  const variance   = varianceOf(physicalCash, ledger.closingBal);
+  // Not against a closing that may lack the late cash.
+  const variance   = lateUnread ? null : varianceOf(physicalCash, ledger.closingBal);
   const isFuture   = selectedDate > today;
   // Every Day Book write (opening, count, close, bank matches) needs the
   // Day Book edit permission; the server enforces the same rule.
@@ -225,7 +223,7 @@ const DayBook = () => {
 
   const handleSavePhysicalCash = async () => {
     const pc = parseFloat(physicalCash);
-    if (!canEdit || isNaN(pc)) return;
+    if (!canEdit || isNaN(pc) || closeHeld) return;
     setFailure(null);
     const res = await save('COUNT', { date: selectedDate, locationId: storeFilter, opening: ledger.openingBal, closing: ledger.closingBal, physical: pc });
     if (res?.error) fail('cash count', res.error);
@@ -294,6 +292,12 @@ const DayBook = () => {
   const openClose = (held, found) => { ask(null); setCloseModal({ day: dayOnScreen, count: shownCount.current, ...held, cash: found?.cash, before: found?.before }); };
   const sameCash = (found, held) => JSON.stringify([found?.cash || null, found?.before || null]) === JSON.stringify([held.cash || null, held.before || null]);
   const startClose = async () => {
+    // Nothing to count against yet: the day is read again instead.
+    if (lateUnread) {
+      addNotification?.('This day could not be checked, so it was not closed. Close it again.', 'warning');
+      await refetch?.();
+      return;
+    }
     agreed.current = new Set();
     const found = await lookForBills();
     if (found && !found.ids.length) openClose(null, found);
@@ -346,7 +350,7 @@ const DayBook = () => {
 
   if (showHistory) {
     return (
-      <DayBookHistory bookNow={unread || dbLoading ? undefined : { date: selectedDate, location: storeFilter, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
+      <DayBookHistory bookNow={unread || lateUnread || dbLoading ? undefined : { date: selectedDate, location: storeFilter, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
         onBack={() => setShowHistory(false)}
         onPick={(d) => { setSelectedDate(d); setShowHistory(false); }} />
     );
@@ -360,7 +364,7 @@ const DayBook = () => {
     savedCounted: ledger.savedPhysicalCash, savedVariance: ledger.savedVariance,
     savedClosing: record?.closing_balance, bookNow: ledger.closingBal,
   }) : null;
-  const savedLook = varianceLook(closedVerdict ? closedVerdict.variance : ledger.savedVariance);
+  const savedLook = lateUnread ? null : varianceLook(closedVerdict ? closedVerdict.variance : ledger.savedVariance);
   const varWords = (look, v) => look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }));
 
   return (
@@ -536,7 +540,7 @@ const DayBook = () => {
             <Box title="Opening Balance" icon={Lock}>
               <div className="mb-3 border-b border-sep pb-3">
                 <Line label="Opening" value={money(ledger.openingBal, cy)} />
-                <LateLine cash={ledger.lateCash} words={lateWords(ledger.lateCash, lateBy, { ...lateSays, typed: lateTyped, locked: ledger.isLocked })} cy={cy} />
+                <LateLine cash={ledger.lateCash} words={lateWords(ledger.lateCash, lateBy, { ...lateSays, typed: ledger.hasOpening, locked: ledger.isLocked })} cy={cy} />
                 <Line label="+ Cash Receipts" tone="good" value={money(ledger.cashIn, cy)} />
                 <Line label="− Cash Payments" tone="bad" value={money(ledger.cashOut, cy)} />
                 <Line label="= Closing" total big value={<span className={isDeficit ? 'text-bad-text' : ''}>{money(ledger.closingBal, cy, { signed: true })}</span>} />
@@ -625,9 +629,10 @@ const DayBook = () => {
                     <AmountField cy={cy} className="min-w-0 flex-1" placeholder="Enter physical cash count" aria-label="Physical cash count"
                       value={physicalCash} onChange={e => setPhysicalCash(e.target.value)} />
                     {variance !== null && !isFuture && canEdit && (
-                      <Button variant="outline" size="sm" className="h-10" onClick={handleSavePhysicalCash}><Save /> Save Count</Button>
+                      <Button variant="outline" size="sm" className="h-10" disabled={closeHeld} onClick={handleSavePhysicalCash}><Save /> Save Count</Button>
                     )}
                   </div>
+                  {lateUnread && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{NO_DIFFERENCE}</p>}
                   <VarianceStrip look={countLook} value={varWords(countLook, variance)} />
                   {lateCountWords(variance) && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{lateCountWords(variance)}</p>}
                 </>
@@ -672,6 +677,7 @@ const DayBook = () => {
             refusedBefore={closeModal.before}
             explain={lateCountWords}
             lateKept={lateKept}
+            lateUnread={lateUnread}
             onConfirm={(pc, note) => confirmClose({ pc, note, count: closeModal.count, cash: closeModal.cash, before: closeModal.before })}
           />
         )}

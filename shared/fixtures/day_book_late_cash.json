@@ -1,5 +1,5 @@
 {
- "about": "Day Book: cash that reached the cash book after its day was closed (20270316). Read by the web (src/lib/lateCash.test.js) and the phone (mobile_app/test/daybook_late_cash_test.dart), so both add it and word it alike. `late`: the server's answer, \"no function\" for an older server. In `words`, `last` is the last closed day's [difference, count] and `lastLate` the late cash it was closed with, `opening` the opening saved today or null, `carried` the cash carried into today, `locked` today is closed, `diff` today's count less the book; `line` stands under \"Arrived after the close\", `count` under today's difference.",
+ "about": "Day Book: cash that reached the cash book after its day was closed (20270316). Read by the web (src/lib/lateCash.test.js) and the phone (mobile_app/test/daybook_late_cash_test.dart), so both add it and word it alike. `late`: the server's answer, \"no function\" for an older server. In `words`, `last` is the last closed day's [difference, count] and `lastLate` the late cash it was closed with, `opening` the opening saved today or null, `locked` today is closed, `diff` today's count less the book; `line` stands under \"Arrived after the close\", `count` under today's difference.",
  "days": [
   {
    "name": "cash that came is added beside the opening",
@@ -347,7 +347,6 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
@@ -362,7 +361,6 @@
     1200
    ],
    "opening": 1200,
-   "carried": 1200,
    "locked": false,
    "diff": -200,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
@@ -377,7 +375,6 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -250,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
@@ -392,7 +389,6 @@
     1230
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "D1 was counted ₹230 over. This cash may have been in the drawer then and entered here later. If so, today's count will be ₹200 short, and that much cancels out.",
@@ -407,7 +403,6 @@
     1230
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -210,
    "line": "D1 was counted ₹230 over. This cash may have been in the drawer then and entered here later. If so, today's count will be ₹200 short, and that much cancels out.",
@@ -422,7 +417,6 @@
     1150
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -150,
    "line": "D1 was counted ₹150 over. This cash may have been in the drawer then and entered here later. If so, today's count will be ₹150 short, and that much cancels out.",
@@ -437,7 +431,6 @@
     950
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 50,
    "line": "D1 was counted ₹50 short. This cash was probably paid out by then and entered here later. If so, today's count will be ₹50 over, and the two cancel out.",
@@ -452,7 +445,6 @@
     920
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 50,
    "line": "D1 was counted ₹80 short. This cash may have been paid out by then and entered here later. If so, today's count will be ₹50 over, and that much cancels out.",
@@ -467,7 +459,6 @@
     1000
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "Bills, payments or changes of earlier days, saved later.",
@@ -482,7 +473,6 @@
     800
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "Bills, payments or changes of earlier days, saved later.",
@@ -497,7 +487,6 @@
     null
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "Bills, payments or changes of earlier days, saved later.",
@@ -512,7 +501,6 @@
     1200
    ],
    "opening": 990,
-   "carried": 1200,
    "locked": false,
    "diff": -200,
    "line": "Bills, payments or changes of earlier days, saved later. If your opening count already had this cash, save the opening again.",
@@ -527,7 +515,6 @@
     950
    ],
    "opening": 990,
-   "carried": 1200,
    "locked": false,
    "diff": 50,
    "line": "Bills, payments or changes of earlier days, saved later. If your opening count already was without this cash, save the opening again.",
@@ -542,7 +529,6 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 200,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
@@ -557,7 +543,6 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -50,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
@@ -572,55 +557,9 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 0,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
-   "count": null,
-   "lastLate": null
-  },
-  {
-   "name": "the last count was over, a day between moved cash, and the opening is the cash carried",
-   "late": 200,
-   "last": [
-    200,
-    1200
-   ],
-   "opening": 1500,
-   "carried": 1500,
-   "locked": false,
-   "diff": -200,
-   "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
-   "count": "Same amount as the ₹200 over on D1. The two probably cancel out. If not, check the cash.",
-   "lastLate": null
-  },
-  {
-   "name": "not explained, and the opening is the cash carried: saving it again would change nothing",
-   "late": 200,
-   "last": [
-    0,
-    1000
-   ],
-   "opening": 1500,
-   "carried": 1500,
-   "locked": false,
-   "diff": -200,
-   "line": "Bills, payments or changes of earlier days, saved later.",
-   "count": null,
-   "lastLate": null
-  },
-  {
-   "name": "the last count as opening, with cash moved on a day between: counted since",
-   "late": 200,
-   "last": [
-    200,
-    1200
-   ],
-   "opening": 1200,
-   "carried": 1500,
-   "locked": false,
-   "diff": -200,
-   "line": "Bills, payments or changes of earlier days, saved later. If your opening count already had this cash, save the opening again.",
    "count": null,
    "lastLate": null
   },
@@ -632,7 +571,6 @@
     1200
    ],
    "opening": 1200,
-   "carried": 1200,
    "locked": true,
    "diff": 0,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later.",
@@ -647,7 +585,6 @@
     1230
    ],
    "opening": 1230,
-   "carried": 1230,
    "locked": true,
    "diff": 0,
    "line": "D1 was counted ₹230 over. This cash may have been in the drawer then and entered here later.",
@@ -662,7 +599,6 @@
     1200
    ],
    "opening": 990,
-   "carried": 1200,
    "locked": true,
    "diff": 0,
    "line": "Bills, payments or changes of earlier days, saved later.",
@@ -677,7 +613,6 @@
     500
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 500,
    "line": "Bills, payments or changes of earlier days, saved later.",
@@ -692,7 +627,6 @@
     500
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": 200,
    "line": "D1 was counted ₹500 short. This cash may have been paid out by then and entered here later. If so, today's count will be ₹200 over, and that much cancels out.",
@@ -707,12 +641,39 @@
     1200
    ],
    "opening": null,
-   "carried": null,
    "locked": false,
    "diff": -200,
    "line": "D1 was counted ₹200 over. This cash was probably in the drawer then and entered here later. If so, today's count will be ₹200 short, and the two cancel out.",
    "count": "Same amount as the ₹200 over on D1. The two probably cancel out. If not, check the cash.",
    "lastLate": 100
+  },
+  {
+   "name": "the opening equals the carried figure, but was counted",
+   "late": 200,
+   "last": [
+    0,
+    1000
+   ],
+   "opening": 1200,
+   "locked": false,
+   "diff": -200,
+   "line": "Bills, payments or changes of earlier days, saved later. If your opening count already had this cash, save the opening again.",
+   "count": null,
+   "lastLate": null
+  },
+  {
+   "name": "the opening equals the carried figure, but was counted, and the last count was over",
+   "late": 200,
+   "last": [
+    200,
+    1000
+   ],
+   "opening": 1200,
+   "locked": false,
+   "diff": -200,
+   "line": "Bills, payments or changes of earlier days, saved later. If your opening count already had this cash, save the opening again.",
+   "count": null,
+   "lastLate": null
   }
  ]
 }
