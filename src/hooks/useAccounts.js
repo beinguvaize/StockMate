@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { withStatus } from '../lib/serverReach';
-import { supabase, restInsert, restUpdate } from '../lib/supabase';
+import { withTimeLimit } from '../lib/writeOutcome';
+import { notSent } from '../lib/paymentOnTheWay';
+import { supabase, restInsert, restUpdate, probeConnectivity } from '../lib/supabase';
 import { isElectron, queueFirst, upsertCachedRow, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
 import { useOnReconnect } from './useNeedsInternet';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
@@ -334,8 +336,14 @@ export function useAccounts(tenantId) {
   // the Dashboard do not show the old figures.
   const refreshExpenses = () => { readStore.refresh(tenantId, ['expenses', 'day_book']).catch(() => {}); };
 
-  const payEMI = async ({ loan, fromAccountId, date, amount, key }) => {
+  // `resend`: an earlier try got no answer, so this payment may be saved.
+  const payEMI = async ({ loan, fromAccountId, date, amount, key, resend = false }) => {
     if (!key) return { error: new Error('The payment has no id. Close the screen and try again.') };
+    // The browser says offline, and the server does not answer a small read
+    // either (the browser can be wrong): nothing is sent, and that is certain.
+    if (!resend && globalThis.navigator?.onLine === false && !(await probeConnectivity())) {
+      return notSent('There is no internet, so the payment was not sent. Connect, then press Pay again.');
+    }
     const from = accounts.find((a) => a.id === fromAccountId);
     const mode = ['CASH', 'UPI', 'BANK', 'CARD'].includes(from?.type) ? from.type : 'BANK';
     const asked = Math.round(Number(amount) || 0);
@@ -354,9 +362,20 @@ export function useAccounts(tenantId) {
     }
     fetchAll();
     refreshExpenses();
-    // A retry of a payment the server already has: nothing new was paid.
-    if (data?.replay && asked > 0 && Number(data.amount) !== asked) {
-      return { error: null, warning: `This payment was already recorded as ₹${data.amount}. Nothing new was paid.` };
+    // A retry of a payment the server already has: nothing new was paid. The
+    // first try may have been for another amount or from another account.
+    if (data?.replay) {
+      let paidFrom = null;
+      try {
+        const row = await withTimeLimit(supabase.from('account_transactions').select('account_id').eq('id', data.transaction_id).limit(1), 5000);
+        if (row.error) throw row.error;
+        paidFrom = row.data?.[0]?.account_id;
+      } catch (err) { console.error('[accounts] the account of the recorded payment could not be read:', err); }
+      const other = paidFrom && paidFrom !== fromAccountId ? accounts.find((a) => a.id === paidFrom)?.name || 'another account' : null;
+      const otherAmount = asked > 0 && Number(data.amount) !== asked;
+      if (other || otherAmount || !paidFrom) {
+        return { error: null, warning: `This payment was already recorded${otherAmount ? ` as ₹${data.amount}` : ''}${other ? ` from ${other}` : ''}. Nothing new was paid.${paidFrom ? '' : ' Look at the loan to see from which account.'}` };
+      }
     }
     return { error: null, result: data };
   };

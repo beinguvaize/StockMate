@@ -49,8 +49,8 @@ describe('payEMI goes through pay_loan_emi', () => {
 describe('one key per payment (lib/loanPayKeys)', () => {
   it('Accounts takes it, sends it with every press, and settles it with the answer', () => {
     const page = read('src', 'pages', 'Accounts.jsx');
-    expect(page).toMatch(/loanPayKeys\.take\(emiFor\.id, loanPayments\?\.\[emiFor\.id\]\)/);
-    expect(page).toMatch(/payEMI\(\{ loan: emiFor, fromAccountId, amount, key \}\)/);
+    expect(page).toMatch(/loanPayKeys\.take\(emiFor\.id\)/);
+    expect(page).toMatch(/payEMI\(\{ loan: emiFor, fromAccountId, amount, key, resend: /);
     expect(page).toMatch(/loanPayKeys\.settle\(emiFor\.id, res\?\.error\)/);
   });
   it('the key fits the server rule', () => {

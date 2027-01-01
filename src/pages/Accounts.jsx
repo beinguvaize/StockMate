@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, ArrowRightLeft, ArrowUpRight, ArrowDownLeft, Pencil, Wallet, AlertTriangle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
@@ -53,6 +53,18 @@ const Accounts = () => {
   const [modal, setModal] = useState(null);       // 'add' | 'txn' | 'transfer' | null
   const [editAcc, setEditAcc] = useState(null);
   const [emiFor, setEmiFor] = useState(null);
+  const [paying, setPaying] = useState(false);    // Pay was pressed, no answer yet
+  const openEmi = (loan) => { loanPayKeys.open(loan.id, loanPayments?.[loan.id]); setEmiFor(loan); };
+  // A payment whose answer was lost turned up in a re-read: this dialog's
+  // payment is done. Left open, its Pay button would pay a second time.
+  useEffect(() => {
+    if (!emiFor || paying) return;
+    const row = loanPayKeys.recorded(emiFor.id, loanPayments?.[emiFor.id]);
+    if (!row) return;
+    const from = accounts.find((a) => a.id === row.account_id)?.name;
+    addNotification(`This payment was recorded: ${inr(row.amount)}${from ? ` from ${from}` : ''}.`, 'success', 15000);
+    setEmiFor(null);
+  }, [emiFor, paying, loanPayments, accounts, addNotification]);
   // "Undo this payment": the EMI being undone, and one key for this undo
   // (a retry after a lost answer is the same undo, not a second one).
   // A refused undo keeps its reason here, shown in the undo bar.
@@ -181,7 +193,7 @@ const Accounts = () => {
               </button>
               <div className="mt-auto flex gap-2 pt-3.5">
                 {isLoan ? (
-                  ls.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="flex-1" onClick={() => setEmiFor(a)}>Pay EMI {inr(ls.emi)}</Button>
+                  ls.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="flex-1" onClick={() => openEmi(a)}>Pay EMI {inr(ls.emi)}</Button>
                 ) : (
                   <>
                     {!a.is_default && <Button variant="outline" size="xs" className="flex-1" onClick={() => makeDefault(a)}>Set as default</Button>}
@@ -240,7 +252,7 @@ const Accounts = () => {
               {activeLoan ? inr(activeLoan.outstanding) : inr(bal(active))}
             </b>
             {!activeLoan && <Button variant="outline" size="xs" className="ml-1.5 [&_svg]:size-[13px]" onClick={() => setModal('txn')}><Plus /> Entry</Button>}
-            {activeLoan && activeLoan.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => setEmiFor(activeAcc)}>Pay</Button>}
+            {activeLoan && activeLoan.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => openEmi(activeAcc)}>Pay</Button>}
             <CloseButton onClick={() => setActive(null)} />
           </div>
 
@@ -383,11 +395,16 @@ const Accounts = () => {
           onSave={async (fromAccountId, amount) => {
             // One id until the server has answered: a second press, or the dialog
             // opened again after a lost answer, cannot pay twice.
-            const key = loanPayKeys.take(emiFor.id, loanPayments?.[emiFor.id]);
-            const res = done(await payEMI({ loan: emiFor, fromAccountId, amount, key }), 'Payment recorded');
+            const key = loanPayKeys.take(emiFor.id);
+            setPaying(true);
+            let res;
+            try {
+              res = await payEMI({ loan: emiFor, fromAccountId, amount, key, resend: loanPayKeys.mayBeSaved(emiFor.id) });
+            } catch (err) { res = { error: err }; }
             loanPayKeys.settle(emiFor.id, res?.error);
+            setPaying(false);
             if (!res?.error) setEmiFor(null);
-            return res;
+            return done(res, 'Payment recorded');
           }} />
       )}
     </div>
