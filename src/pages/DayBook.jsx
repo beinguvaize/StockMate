@@ -120,12 +120,15 @@ const DayBook = () => {
   useEffect(() => { if (carries) lookBetween(); }, [carries, carryDay, between, pendingCount, failedCount, askAgain]); // eslint-disable-line react-hooks/exhaustive-deps
   const waitsBefore = carries && carryWaits.of === carryDay ? carryWaits : null;
   const noCarry = carries && !!waitsBefore?.what;
-  const lastClosed = carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter))?.date;
 
   const ledger = useMemo(() => buildDayLedger({
     sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook,
     selectedDate, storeFilter, record, gap, voidedBillIds, noCarry, late,
   }), [late, noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
+
+  const lastCount = carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter))?.physical_cash;
+  const lateSettled = lastCount != null && (!ledger.hasOpening || Number(lastCount) === ledger.openingBal) ? 'counted'
+    : ledger.hasOpening && !ledger.isLocked ? 'typed' : null;
 
   // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
   const dayRead = !dbLoading && !unread && !noCarry;
@@ -517,7 +520,7 @@ const DayBook = () => {
             <Box title="Opening Balance" icon={Lock}>
               <div className="mb-3 border-b border-sep pb-3">
                 <Line label="Opening" value={money(ledger.openingBal, cy)} />
-                <LateLine cash={ledger.lateCash} closedOn={lastClosed} cy={cy} />
+                <LateLine cash={ledger.lateCash} settled={lateSettled} cy={cy} />
                 <Line label="+ Cash Receipts" tone="good" value={money(ledger.cashIn, cy)} />
                 <Line label="− Cash Payments" tone="bad" value={money(ledger.cashOut, cy)} />
                 <Line label="= Closing" total big value={<span className={isDeficit ? 'text-bad-text' : ''}>{money(ledger.closingBal, cy, { signed: true })}</span>} />

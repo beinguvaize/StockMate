@@ -2,7 +2,6 @@ import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Eyebrow } from '../ui/FigureStrip';
-import { dayLabel } from '../../lib/dayBookView';
 
 /** Day Book building blocks (web redesign, mockups daybook-01 to 12). */
 
@@ -76,15 +75,22 @@ export function Line({ label, value, tone = 'plain', total = false, muted = fals
 /**
  * Cash that reached the cash book for a day after that day was closed. Its own
  * line in the next open day, so nobody looks for it in the opening. Nothing
- * when there is none.
+ * when there is none. `settled`: what the day starts from, for what to do when the
+ * cash was in the drawer already: 'counted' (the last close had a count) or
+ * 'typed' (an opening somebody entered).
  */
-export function LateLine({ cash, closedOn, cy }) {
+export function LateLine({ cash, settled, cy }) {
   if (!cash) return null;
+  const amount = money(Math.abs(cash), cy);
   return (
     <div className="py-[3px]">
       <Line label="Arrived after the close" tone={cash < 0 ? 'bad' : 'good'} value={money(cash, cy, { signed: true, plus: true })} />
       <small className="block text-[11.5px] leading-[1.4] text-mute">
-        Bills, payments or changes dated {closedOn ? `${dayLabel(closedOn, { year: false })} or before` : 'on a closed day'}, saved after the day was closed
+        Bills, payments or changes of earlier days, saved later.
+        {settled === 'counted' && (cash > 0
+          ? ` If the last count already had this cash, today will show ${amount} short. That is correct: it cancels the extra of that count.`
+          : ` If the last count was already without this cash, today will show ${amount} over. That is correct: it cancels the shortage of that count.`)}
+        {settled === 'typed' && ` If your opening count already ${cash > 0 ? 'had' : 'was without'} this cash, save the opening again.`}
       </small>
     </div>
   );
