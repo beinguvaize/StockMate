@@ -73,6 +73,21 @@ String dayBookDateLabel(String iso, {bool year = true}) {
   return c.counted ? ('Use the last count', 'The $from') : ('Use the last closing', 'The $from');
 }
 
+/// Under "Arrived after the close": what it is, and what to do when the cash was
+/// in the drawer already (the web's LateLine).
+String _lateWords(DayBookLedger l) {
+  const what = 'Bills, payments or changes of earlier days, saved later.';
+  final more = l.lateCash > 0;
+  if (l.lastCount != null && (!l.hasOpening || l.lastCount == l.openingBal)) {
+    final amount = dayBookMoney(l.lateCash.abs());
+    return more
+        ? '$what If the last count already had this cash, today will show $amount short. That is correct: it cancels the extra of that count.'
+        : '$what If the last count was already without this cash, today will show $amount over. That is correct: it cancels the shortage of that count.';
+  }
+  if (!l.hasOpening || l.isLocked) return what;
+  return '$what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
+}
+
 String _clock(DateTime dt) {
   final l = dt.toLocal();
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
@@ -667,7 +682,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                   '${ledger.lateCash < 0 ? '−' : '+'} ${dayBookMoney(ledger.lateCash.abs())}',
                   color: ledger.lateCash < 0 ? Bl.redDeep : _greenDeep),
               Text(
-                  'Bills, payments or changes dated ${ledger.lateFrom == null ? 'on a closed day' : '${dayBookDateLabel(ledger.lateFrom!, year: false)} or before'}, saved after the day was closed',
+                  _lateWords(ledger),
                   style: Bl.inter(12, c: _grey)),
             ],
           ),

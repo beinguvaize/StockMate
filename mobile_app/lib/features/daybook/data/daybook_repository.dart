@@ -397,7 +397,7 @@ class DaybookRepository {
       date: date,
       openingBal: openingBal,
       lateCash: late,
-      lateFrom: late == 0 ? null : dayBookList.where((r) => r.isClosed && r.date.compareTo(date) < 0).map((r) => r.date).fold<String?>(null, (a, d) => a == null || d.compareTo(a) > 0 ? d : a),
+      lastCount: late == 0 ? null : lastClosedIn(dayBookList, date)?.physicalCash,
       isLocked: isLocked,
       rec: rec,
       hasOpening: hasOpening,
@@ -460,7 +460,7 @@ DayBookLedger computeDayBookLedger({
   required String date,
   required double openingBal,
   double lateCash = 0,
-  String? lateFrom,
+  double? lastCount,
   required bool isLocked,
   required DayBookRecord? rec,
   required bool hasOpening,
@@ -875,7 +875,7 @@ DayBookLedger computeDayBookLedger({
     stamp: stamp,
     date: date,
     openingBal: openingBal,
-    lateCash: lateCash, lateFrom: lateFrom,
+    lateCash: lateCash, lastCount: lastCount,
     cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
     cashCollect: cashCollect, bankCollect: bankCollect,
     cashIn: cashIn, bankIn: bankIn,
@@ -899,6 +899,15 @@ DayBookLedger computeDayBookLedger({
     carriedHeld: carriedHeld,
     entries: entries,
   );
+}
+
+/// The last closed day before [date] in the list.
+DayBookRecord? lastClosedIn(List<DayBookRecord> days, String date) {
+  DayBookRecord? last;
+  for (final d in days) {
+    if (d.isClosed && d.date.compareTo(date) < 0 && (last == null || d.date.compareTo(last.date) > 0)) last = d;
+  }
+  return last;
 }
 
 /// Bill ids the day's cash-book rows name that the day's sales do not.
