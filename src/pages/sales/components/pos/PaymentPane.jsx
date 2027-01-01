@@ -42,7 +42,7 @@ function accountFigures({ owes, owedAfter, editBill, client, total, paidNow }) {
 
 export default function PaymentPane({
   clientName, itemCount, money, owes, owedAfter, showOwes, paidNow = 0, editBill = null,
-  tiles, method, onMethod, subAccounts, paymentAccountId, onSubAccount,
+  tiles, method, methodNote = '', onMethod, subAccounts, paymentAccountId, onSubAccount,
   amount, onAmount, amountRef, chips, onBack,
   fulfillmentType, onFulfillment, deliveryDetails, setDeliveryDetails, client,
   serialLines, lineImeis, setImei, unitOf,
@@ -100,6 +100,8 @@ export default function PaymentPane({
               );
             })}
           </div>
+
+          {methodNote && <p role="status" className="mt-2.5 text-[12.5px] leading-snug text-amber-text">{methodNote}</p>}
 
           {subAccounts && subAccounts.accs.length > 1 && (
             <div className="mt-2.5 flex items-center gap-2 text-[12.5px] text-body">

@@ -539,30 +539,29 @@ Future<T?> showBlDialog<T>({
     barrierLabel: 'Dismiss',
     barrierColor: Bl.shade,
     transitionDuration: reduce ? Duration.zero : const Duration(milliseconds: 240),
-    pageBuilder: (ctx, _, _) => Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 22),
-        child: Material(
-          color: Bl.white,
-          borderRadius: BorderRadius.circular(26),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(title, style: Bl.tight(16, w: FontWeight.w700)),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Text(message,
-                        style:
-                            Bl.inter(13, c: const Color(0xFF55595F), h: 1.5)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                ...actions(ctx),
-              ],
+    // When it does not fit, the buttons scroll with the words: nobody can press
+    // one before the last line has been on the screen.
+    pageBuilder: (ctx, _, _) => SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+          child: Material(
+            color: Bl.white,
+            borderRadius: BorderRadius.circular(26),
+            clipBehavior: Clip.antiAlias,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(title, style: Bl.tight(16, w: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  Text(message, style: Bl.inter(13, c: const Color(0xFF55595F), h: 1.5)),
+                  const SizedBox(height: 14),
+                  ...actions(ctx),
+                ],
+              ),
             ),
           ),
         ),
