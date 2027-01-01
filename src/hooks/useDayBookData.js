@@ -49,7 +49,7 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 // What is shown until the day on screen has been read.
 const UNREAD = {
   key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
-  supplierPayments: [], saleReceipts: [], clientRefunds: [], purchaseMoney: [], otherCash: [], gap: {}, seen: null, no: 0,
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], purchaseMoney: [], otherCash: [], gap: {}, seen: null, late: null, no: 0,
 };
 
 // The server's short text for a day's entries as they are now (20270269), or
@@ -64,6 +64,23 @@ async function readStamp(tenantId, date, locationId) {
     return data;
   } catch (error) {
     console.error('[daybook] could not ask what the day holds:', error);
+    return null;
+  }
+}
+
+// Drawer cash that reached the cash book for days closed before this one, or,
+// for a closed day, what it was closed with (20270316). Null when there is none
+// to tell: an older server, a day closed before it, or no answer. The stamp has
+// it too, so a close is refused when it changed since.
+async function readLate(tenantId, date, locationId) {
+  try {
+    const { data, error } = await supabase.rpc('day_book_late_cash', {
+      p_tenant_id: tenantId, p_date: date, p_location_id: locationId || ALL_STORES,
+    });
+    if (error) throw error;
+    return data == null ? null : Number(data);
+  } catch (error) {
+    if (error?.code !== 'PGRST202') console.error('[daybook] could not ask what arrived after the close:', error);
     return null;
   }
 }
@@ -212,7 +229,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       const anchor = carryAnchor(selectedDate, drawer);
       const from = anchor ? String(anchor.date).slice(0, 10) : null;
 
-      const [day, between] = await Promise.all([
+      const [late, day, between] = await Promise.all([
+        readLate(tenantId, selectedDate, locationId),
         readRows((b) => b.eq('date', selectedDate), (d) => d === selectedDate),
         // Closed the day before: no days between, nothing to read.
         from && shiftDay(from, 1) < selectedDate
@@ -232,7 +250,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
           purchaseMoney: day.purchaseMoney, otherCash: day.otherCash,
-          gap: between, seen, no: mine,
+          gap: between, seen, late, no: mine,
         }));
         // Not awaited: the page does not wait for a label.
         // A failed one (null) leaves what is already known for the day.
@@ -355,7 +373,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     clientPayments: mineNow.clientPayments, supplierPayments: mineNow.supplierPayments,
     saleReceipts: mineNow.saleReceipts, clientRefunds: mineNow.clientRefunds,
     purchaseMoney: mineNow.purchaseMoney, otherCash: mineNow.otherCash,
-    dayBook, gap: mineNow.gap,
+    dayBook, gap: mineNow.gap, late: mineNow.late,
     voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,

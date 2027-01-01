@@ -2,6 +2,7 @@ import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Eyebrow } from '../ui/FigureStrip';
+import { dayLabel } from '../../lib/dayBookView';
 
 /** Day Book building blocks (web redesign, mockups daybook-01 to 12). */
 
@@ -68,6 +69,23 @@ export function Line({ label, value, tone = 'plain', total = false, muted = fals
       total && 'mt-1 border-t border-sep pt-[7px] font-semibold text-ink', muted && 'opacity-55')}>
       <span>{label}</span>
       <b className={cn('font-tight text-[13.5px] font-semibold tabular-nums', LINE_TONE[tone], big && 'text-[15px] text-ink')}>{value}</b>
+    </div>
+  );
+}
+
+/**
+ * Cash that reached the cash book for a day after that day was closed. Its own
+ * line in the next open day, so nobody looks for it in the opening. Nothing
+ * when there is none.
+ */
+export function LateLine({ cash, closedOn, cy }) {
+  if (!cash) return null;
+  return (
+    <div className="py-[3px]">
+      <Line label="Arrived after the close" tone={cash < 0 ? 'bad' : 'good'} value={money(cash, cy, { signed: true, plus: true })} />
+      <small className="block text-[11.5px] leading-[1.4] text-mute">
+        Bills, payments or changes dated {closedOn ? `${dayLabel(closedOn, { year: false })} or before` : 'on a closed day'}, saved after the day was closed
+      </small>
     </div>
   );
 }

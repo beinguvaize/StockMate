@@ -22,7 +22,7 @@ import BankReconciliation from '../components/daybook/BankReconciliation';
 import CloseDayDialog from '../components/daybook/CloseDayDialog';
 import BillsNotSentDialog from '../components/daybook/BillsNotSentDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
-import { Tile, Tiles, Box, Line, OpenLine, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
+import { Tile, Tiles, Box, Line, LateLine, OpenLine, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
   ALL_STORES, buildDayLedger, carriedOpeningFor, carriedLabel, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
@@ -49,7 +49,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, voidedBillIds,
+    sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, gap, late, voidedBillIds,
     loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -120,11 +120,12 @@ const DayBook = () => {
   useEffect(() => { if (carries) lookBetween(); }, [carries, carryDay, between, pendingCount, failedCount, askAgain]); // eslint-disable-line react-hooks/exhaustive-deps
   const waitsBefore = carries && carryWaits.of === carryDay ? carryWaits : null;
   const noCarry = carries && !!waitsBefore?.what;
+  const lastClosed = carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter))?.date;
 
   const ledger = useMemo(() => buildDayLedger({
     sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook,
-    selectedDate, storeFilter, record, gap, voidedBillIds, noCarry,
-  }), [noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
+    selectedDate, storeFilter, record, gap, voidedBillIds, noCarry, late,
+  }), [late, noCarry, sales, expenses, clientPayments, purchases, purchaseMoney, supplierPayments, saleReceipts, clientRefunds, otherCash, dayBook, selectedDate, storeFilter, record, gap, voidedBillIds]);
 
   // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
   const dayRead = !dbLoading && !unread && !noCarry;
@@ -421,7 +422,8 @@ const DayBook = () => {
 
         {/* ── Balance tiles ─────────────────────────────────────────────────── */}
         <Tiles className="m-rise" style={{ '--i': 2 }}>
-          <Tile label="Opening Balance" value={money(ledger.openingBal, cy)} />
+          <Tile label="Opening Balance" value={money(ledger.openingBal, cy)}
+            sub={ledger.lateCash ? `${money(ledger.lateCash, cy, { signed: true, plus: true })} after close` : undefined} />
           <Tile label="Cash Receipts" tone="pos" value={money(ledger.cashIn, cy)}
             sub={`${ledger.txCount} transactions · bank: ${money(ledger.bankIn, cy)}`} />
           <Tile label="Cash Payments" tone="neg" value={money(ledger.cashOut, cy)}
@@ -515,6 +517,7 @@ const DayBook = () => {
             <Box title="Opening Balance" icon={Lock}>
               <div className="mb-3 border-b border-sep pb-3">
                 <Line label="Opening" value={money(ledger.openingBal, cy)} />
+                <LateLine cash={ledger.lateCash} closedOn={lastClosed} cy={cy} />
                 <Line label="+ Cash Receipts" tone="good" value={money(ledger.cashIn, cy)} />
                 <Line label="− Cash Payments" tone="bad" value={money(ledger.cashOut, cy)} />
                 <Line label="= Closing" total big value={<span className={isDeficit ? 'text-bad-text' : ''}>{money(ledger.closingBal, cy, { signed: true })}</span>} />
