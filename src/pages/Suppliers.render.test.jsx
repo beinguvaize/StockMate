@@ -116,7 +116,8 @@ describe('Supplier ledger', () => {
 
 describe('two suppliers with the same name', () => {
   const twins = [{ id: 'a', name: 'Same Name', phone: '90000 00001' }, { id: 'b', name: 'Same Name', phone: '90000 00002' }];
-  const buy = (id, o) => ({ id, supplier_name: 'Same Name', date: day(3), created_at: `${day(3)}T05:00:00Z`, payment_type: 'CREDIT', paid_amount: 0, bill_no: `BILL-${id}`, ...o });
+  // Dated today: the ledger opens on "this month".
+  const buy = (id, o) => ({ id, supplier_name: 'Same Name', date: day(0), created_at: `${day(0)}T05:00:00Z`, payment_type: 'CREDIT', paid_amount: 0, bill_no: `BILL-${id}`, ...o });
   const page = (path, el, route, purchasesNow) => {
     state.profile = {}; state.perm = () => true;
     state.people = { suppliers: twins, loading: false };
