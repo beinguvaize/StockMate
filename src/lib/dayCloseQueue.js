@@ -47,9 +47,9 @@ export const billsOf = (p) => [p.p_sale_id, ...(p.p_bills || [])].filter(Boolean
  *   refused  { count, total, taken }  bills the server refused for good (FAILED)
  *   changes  { waiting, refused }     how many bills already there have one
  *   collections { waiting, refused }  each { count, total }
- *   cash     { waiting, refused, count, changed, of } cash in the drawer that is
+ *   cash     { waiting, refused, changed, of } cash in the drawer that is
  *            not in the day's figures: of what waits, of the refused bills and
- *            collections (how many), of the refused changes; null when there is
+ *            collections, of the refused changes; null when there is
  *            none; { unclear: true } when something that waits moves cash in a
  *            way no one amount says
  *
@@ -100,7 +100,7 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
   const waits = all.filter((b) => !b.refused);
   const cashOf = (list) => addUp(...list.map((b) => b.cash || 0));
   const again = all.filter((b) => b.refused && !b.change && b.cash);
-  const cash = { waiting: cashOf(waits), refused: cashOf(again), count: again.length, changed: cashOf(changes.filter((b) => b.refused)) };
+  const cash = { waiting: cashOf(waits), refused: cashOf(again), changed: cashOf(changes.filter((b) => b.refused)) };
   const one = (n, word) => `${word}${n === 1 ? '' : 's'}`;
   const of = collections.length
     ? (bills.length || changes.length ? 'of what is left out' : `of the ${one(collections.length, 'collection')} left out`)
