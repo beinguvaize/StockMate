@@ -36,6 +36,11 @@ const cashOfChange = (p, row, date) => {
   return now < before ? null : addUp(now, -before);
 };
 
+/** A bill not on the server as it will be once sent: changed before that, the last
+ *  change counts. A refused one counts only when its bill is refused too: it was
+ *  refused for want of the bill, and goes after it when both are sent again. */
+export const asSent = (bill, changes = []) => changes.filter((c) => bill.status === 'FAILED' || c.status !== 'FAILED').at(-1)?.payload || bill.payload;
+
 const COLLECT = new Set(['settle_client_payment', 'settle_sale_payment']);
 /** The bills a queued collection names (an invoice list can write SALE:id). */
 export const billsOf = (p) => [p.p_sale_id, ...(p.p_bills || [])].filter(Boolean).map((b) => String(b).replace(/^SALE:/, ''));
@@ -68,15 +73,13 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
   const elsewhere = (place) => store !== ALL_STORES && place && place !== store;
   const edits = new Map();
   for (const op of ops) if (op.table === 'edit_sale') edits.set(op.payload.p_id, [...(edits.get(op.payload.p_id) || []), op]);
-  // Changed before it was sent: what is sent last counts.
-  const lastSent = (id) => (edits.get(id) || []).filter((o) => o.status !== 'FAILED').at(-1);
 
   // Bills with a change that moves cash: a collection on one can be in it already.
   const changedCash = new Set();
   const bills = [];
   for (const op of ops) {
     if (op.table !== 'process_sale' || rows.has(op.payload.p_id)) continue;
-    const p = lastSent(op.payload.p_id)?.payload || op.payload;
+    const p = asSent(op, edits.get(op.payload.p_id));
     edits.delete(op.payload.p_id);
     if (day(p.p_date) !== date || elsewhere(op.payload.p_location_id)) continue;
     const total = Number(p.p_total_amount) || 0;
@@ -87,7 +90,7 @@ export async function billsNotSent(tenantId, { date, store = ALL_STORES, onServe
   }
   const changes = [];
   for (const [id, list] of edits) {
-    const op = lastSent(id) || list.at(-1);
+    const op = list.filter((o) => o.status !== 'FAILED').at(-1) || list.at(-1);
     const row = rows.get(id);
     if ((!row && day(op.payload.p_date) !== date) || elsewhere(row?.location_id)) continue;
     const cash = cashOfChange(op.payload, row, date);

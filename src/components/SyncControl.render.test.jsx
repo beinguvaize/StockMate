@@ -152,6 +152,7 @@ describe('SyncControl: the menu', () => {
     expect(html).toMatch(/data-testid="sync-waiting">3</);
     expect(t).toContain('2 bills not sent');
     expect(t).toContain('The server refused them.');
+    expect(t).toContain('They stay on this computer and are tried again with every sync. Do not enter them a second time.');
     // Diagnostics first (red), Sync now second.
     expect(t.indexOf('Open Sync Diagnostics')).toBeLessThan(t.indexOf('Sync now'));
   });
