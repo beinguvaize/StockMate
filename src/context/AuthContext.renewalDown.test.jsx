@@ -136,7 +136,7 @@ const bill = async (id) => {
   return res;
 };
 const press = async (label) => {
-  const find = (n) => (n.nodeName === 'BUTTON' && n.textContent.includes(label) ? n : n.childNodes?.map(find).find(Boolean));
+  const find = (n) => (n.nodeName === 'BUTTON' && n.textContent.trim() === label ? n : n.childNodes?.map(find).find(Boolean));
   const button = find(dom.container);
   await app.act(async () => { button[Object.keys(button).find((k) => k.startsWith('__reactProps$'))].onClick({}); });
 };
@@ -196,18 +196,22 @@ describe.each([['desktop', false], ['browser', true]])('%s: the sign-in cannot b
     expect(shown).toEqual(['C1']);
   });
 
-  it('Replay in Sync Diagnostics: a waiting removal is kept, not taken for done', async () => {
+  it('Retry in Sync Diagnostics: a removal that did not go is kept, not taken for done', async () => {
     await openThenRenewalDown();
-    await app.outbox.enqueue({ table: 'expenses', type: 'delete', payload: { id: 'EXP-1', tenant_id: 'shop-a' } });
+    const opId = await app.outbox.enqueue({ table: 'expenses', type: 'delete', payload: { id: 'EXP-1', tenant_id: 'shop-a' } });
+    const givenUp = () => app.outbox.bumpAttempts(opId, { lastError: 'busy', lastCode: 'SRV-01', status: 'FAILED' });
+    await givenUp();
     await app.act(async () => cap.openDiagnostics());
     await pump(500);
-    await press('Replay');
+    await press('Retry');
     await pump(600_000);
     expect((await app.outbox.allOps()).map((o) => o.payload.id)).toEqual(['EXP-1']);
-    expect(dom.container.textContent).toContain('Replay error');
+    expect(dom.container.textContent).toContain('Removal of expense was not sent');
     srv.renewal = 0; srv.life = 3600;
     await pump(65_000);
-    await press('Replay');
+    await givenUp();
+    await pump(500);
+    await press('Retry');
     await pump(5000);
     expect(srv.changed).toContainEqual(['PATCH', 'expenses']);
     expect(await app.outbox.allOps()).toEqual([]);

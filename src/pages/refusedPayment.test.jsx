@@ -210,7 +210,7 @@ describe('a payment the server refuses', () => {
     await pay('S1', 300);
     await syncNow();
     await open('/sync-diagnostics');
-    expect(page()).toContain('Invoice W/26-27/1 · Client One');
+    expect(page()).toContain('Payment on bill W/26-27/1'); expect(page()).toContain('Client One · ');
     expect(page()).toContain(NO);
   });
 });
