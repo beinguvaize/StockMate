@@ -1,5 +1,4 @@
-// Discarding a bill, a payment, a purchase, an expense or a new product the
-// server refused.
+// Discarding a bill, a payment, a purchase or an expense the server refused.
 //
 // Never one that is saved, or may still be on its way. The answer to an
 // earlier try can have been lost, and the refusal can be of a later one. So
@@ -78,8 +77,9 @@ class DiscardOutcome {
 /// row, the field that says it is done; null when the row itself says it.
 ///
 /// Not among them: a stock change (the server lets no one read the ids it has
-/// taken) and a change of a client, a supplier or the like, which leaves no
-/// mark of its own.
+/// taken) and a change of a client, a supplier or a product, which leaves no
+/// mark of its own. Versions up to 1.7.53 queued the edit of a product as a
+/// whole row ('upsert'), so the row on the server does not say it is saved.
 ({String what, String table, String id, String? done})? askedIn(SyncMutation j) =>
     switch ((j.action, j.rpcName ?? j.targetTable)) {
       ('rpc', 'process_sale') => (what: 'bill', table: 'sales', id: 'p_id', done: null),
@@ -87,7 +87,6 @@ class DiscardOutcome {
       ('rpc', 'process_purchase') => (what: 'purchase', table: 'purchases', id: 'p_id', done: null),
       // The phone queues an expense only when it is new; a change goes at once.
       ('upsert', 'expenses') => (what: 'expense', table: 'expenses', id: 'id', done: null),
-      ('upsert', 'products') => (what: 'product', table: 'products', id: 'id', done: null),
       ('rpc', 'void_sale') => (what: 'void', table: 'sales', id: 'p_id', done: 'voided_at'),
       ('rpc', 'delete_client_payment') =>
         (what: 'removal', table: 'client_payments', id: 'p_payment_id', done: 'deleted_at'),
@@ -177,7 +176,6 @@ class AskingSyncService extends SyncService {
       final of = _shopIn(job) ?? await _shopOfMaker(job);
       final shop = await _signedIn(of);
       final own = job.rpcName == 'process_sale' && id != null ? await _ownPayments(id) : const <SyncMutation>[];
-      final changes = asked?.what == 'product' ? await _changesOf(job) : const <SyncMutation>[];
 
       if (asked != null) {
         if (id == null || id.isEmpty) throw const _Kept('it has no id to ask the server about');
@@ -211,16 +209,14 @@ class AskingSyncService extends SyncService {
           throw const _Kept('it was tried again meanwhile. Look at it again');
         }
         await super.discardJob(jobId);
-        for (final p in [...own, ...changes]) {
+        for (final p in own) {
           await (db.update(db.syncMutations)
                 ..where((t) => t.id.equals(p.id) & t.status.isIn(const [JobStatus.pending, JobStatus.failed])))
-              .write(SyncMutationsCompanion(
-            status: const Value(JobStatus.discarded),
-            lastError: Value('Its ${asked?.what == 'product' ? 'product' : 'sale'} was discarded (discarded by owner)'),
+              .write(const SyncMutationsCompanion(
+            status: Value(JobStatus.discarded),
+            lastError: Value('Its sale was discarded (discarded by owner)'),
           ));
         }
-        // It is nowhere but on this phone: a bill with it would be refused too.
-        if (asked?.what == 'product') await (db.delete(db.products)..where((t) => t.id.equals(id!))).go();
       });
       return DiscardOutcome(DiscardKind.discarded, what: what, id: id);
     } on _Kept catch (k) {
@@ -258,14 +254,6 @@ class AskingSyncService extends SyncService {
     return makers.where((m) => m.id != job.id && _rowOf(m) == row).map(_shopIn).nonNulls.firstOrNull;
   }
 
-  /// Changes of the new product [job] makes that are still here.
-  Future<List<SyncMutation>> _changesOf(SyncMutation job) async {
-    final rows = await (db.select(db.syncMutations)
-          ..where((t) => t.status.isIn([...JobStatus.owed, JobStatus.failed])))
-        .get();
-    return [for (final r in rows) if (r.id != job.id && _rowOf(r) == _rowOf(job)) r];
-  }
-
   /// Payments still here that are for bill [saleId] and no other.
   Future<List<SyncMutation>> _ownPayments(String saleId) async {
     final rows = await (db.select(db.syncMutations)
@@ -288,14 +276,7 @@ class AskingSyncService extends SyncService {
     await (db.update(db.syncMutations)..where((t) => t.id.equals(job.id) & t.status.equals(JobStatus.failed))).write(
         const SyncMutationsCompanion(
             status: Value(JobStatus.success), isSynced: Value(true), lastError: Value(null)));
-    // A change or a payment that was refused because the bill or the product "was not there" goes again.
-    if (what == 'product') {
-      for (final r in await _changesOf(job)) {
-        // One whose outcome is not known is never sent again by itself.
-        if (r.status != JobStatus.failed || (r.lastError ?? '').startsWith(SyncService.kUnconfirmed)) continue;
-        await _again(r);
-      }
-    }
+    // A change or a payment that was refused because the bill "was not there" goes again.
     if (what == 'bill') {
       final failed = await (db.select(db.syncMutations)..where((t) => t.status.equals(JobStatus.failed))).get();
       final own = {for (final p in await _ownPayments(id)) p.id};

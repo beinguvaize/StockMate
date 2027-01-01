@@ -182,27 +182,22 @@ void main() {
       expect(await after('sales', 'update', {'id': 'B7', 'fields': <String, dynamic>{}}), 'FAILED');
       expect(said.single.why, contains('another shop than the one signed in'));
     });
-    test('a refused new product takes its changes along, the others stay', () async {
-      Future<void> put(String table, String action, Map<String, dynamic> p, {String? rpc, String status = 'FAILED'}) =>
-          db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
-              targetTable: table, action: action, payload: _json(p), rpcName: Value(rpc), status: Value(status)));
-      await put('products', 'update', {'id': 'NEW', 'fields': {'name': 'y'}});
-      await put('rpc:adjust_inventory_atomic', 'rpc', {'p_product_id': 'NEW', 'p_tenant_id': 'T1', 'p_amount': 5},
-          rpc: 'adjust_inventory_atomic', status: 'PENDING');
-      await put('products', 'update', {'id': 'OLD', 'fields': {'name': 'z'}});
-      await db.into(db.products).insert(ProductsCompanion.insert(id: 'NEW', tenantId: 'T1', name: 'y'));
-      expect(await after('products', 'upsert', {'id': 'NEW', 'tenant_id': 'T1', 'name': 'x'}), 'DISCARDED');
-      expect([for (final j in await db.select(db.syncMutations).get()) j.status],
-          ['DISCARDED', 'DISCARDED', 'FAILED', 'DISCARDED']);
-      expect(await db.select(db.products).get(), isEmpty);
-      // One made after that.
-      expect(await after('products', 'update', {'id': 'NEW', 'fields': <String, dynamic>{}}), 'DISCARDED');
-    });
-    test('a new product the server has: nothing is discarded', () async {
-      look.tables['products']!.add({'id': 'NEW', 'tenant_id': 'T1'});
-      expect(await after('products', 'upsert', {'id': 'NEW', 'tenant_id': 'T1', 'name': 'x'}), 'SUCCESS');
-      expect(discardWords(said.single)!.message, contains('This product is already saved. The server has it. It is in your list.'));
-    });
+    for (final (name, price) in [('differs from', 120), ('equals', 100)]) {
+      test('the edit of a product as 1.7.53 queued it, $name the server row: never "already saved"', () async {
+        Map<String, dynamic> row(num price) => {
+              'id': 'P1', 'tenant_id': 'T1', 'name': 'Rice', 'sku': 'R1', 'category': 'Food', 'unit': 'kg',
+              'costPrice': 80, 'sellingPrice': price, 'stock': 10, 'taxRate': 5, 'cess_rate': 0,
+              'hsn_code': null, 'image': null,
+            };
+        look.tables['products']!.add(row(100));
+        await db.into(db.products).insert(ProductsCompanion.insert(id: 'P1', tenantId: 'T1', name: 'Rice'));
+        expect(await after('products', 'upsert', row(price)), 'DISCARDED');
+        expect(said.single.kind, DiscardKind.discarded);
+        expect(await db.select(db.products).get(), hasLength(1));
+        expect(discardQuestion((await db.select(db.syncMutations).get()).single).message,
+            contains('We cannot check this one with the server'));
+      });
+    }
 
     test('a change of a bill of this shop goes', () async {
       expect(await after('sales', 'update', {'id': 'OLD', 'fields': <String, dynamic>{}}), 'DISCARDED');
