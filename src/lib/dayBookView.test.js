@@ -28,10 +28,10 @@ const data = (over = {}) => ({
     { id: 'e2', date: D, amount: 1200, payment_method: 'UPI', category: 'Transport', created_at: at('17:10') },
   ],
   purchases: [{ id: 'p1', date: D, total_amount: 9800, payment_type: 'BANK', created_at: at('11:30') }],
+  purchaseMoney: [{ id: 'tp1', date: D, direction: 'OUT', amount: 9800, mode: 'BANK', ref_type: 'PURCHASE', ref_id: 'p1' }],
   supplierPayments: [{ id: 'sp1', date: D, amount: 2500, payment_method: 'CASH', supplier_name: 'Dairy', created_at: at('12:15') }],
   dayBook: [],
   record: { id: 'DB-1', date: D, opening_balance: 12980 },
-  prevRecord: { date: '2026-11-25', closing_balance: 12980 },
   ...over,
 });
 
@@ -61,7 +61,6 @@ describe('buildDayLedger — the figures the page shows', () => {
     expect(l.entries[l.entries.length - 1].runningBalance).toBe(14720);
     expect(l.txCount).toBe(7);
     expect(l.expenseCount).toBe(2);
-    expect(l.prevClosing).toBe(12980);
   });
 
   it('orders the log by time and leaves non-cash lines off the drawer', () => {
@@ -90,7 +89,7 @@ describe('buildDayLedger — the figures the page shows', () => {
       dayBook: [{ id: 'x', date: '2026-11-25', is_closed: true, physical_cash: 12000, closing_balance: 12100 }],
     }));
     expect(l2.hasOpening).toBe(false);
-    expect(l2.carried).toEqual({ opening: 12000, from: '2026-11-25', counted: true });
+    expect(l2.carried).toEqual({ opening: 12000, from: '2026-11-25', counted: true, moved: false });
     expect(l2.openingBal).toBe(12000);
   });
 
@@ -254,6 +253,7 @@ describe("day book log on an ordinary day (Tester run 3): every rupee once, last
       { id: 'P1', date: D3, amount: 400, payment_method: 'CASH', notes: 'Receipt', created_at: ts('13:00') },
     ],
     purchases: [{ id: 'PU1', date: D3, total_amount: 600, payment_type: 'CASH', created_at: ts('14:00') }],
+    purchaseMoney: [{ id: 'T8', date: D3, direction: 'OUT', amount: 600, mode: 'CASH', ref_type: 'PURCHASE', ref_id: 'PU1', created_at: ts('14:00') }],
     expenses: [{ id: 'E1', date: D3, amount: 100, payment_method: 'CASH', category: 'Tea', created_at: ts('15:00') }],
     supplierPayments: [],
     clientRefunds: [
@@ -278,7 +278,7 @@ describe("day book log on an ordinary day (Tester run 3): every rupee once, last
     expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
   });
   it('on every subset of the day too (each line carries its own share)', () => {
-    for (const drop of ['sales', 'saleReceipts', 'clientPayments', 'purchases', 'expenses', 'clientRefunds']) {
+    for (const drop of ['sales', 'saleReceipts', 'clientPayments', 'purchases', 'purchaseMoney', 'expenses', 'clientRefunds']) {
       const one = buildDayLedger({ ...day, [drop]: [] });
       const last = one.entries.length ? one.entries[one.entries.length - 1].runningBalance : one.openingBal;
       expect([drop, last]).toEqual([drop, one.closingBal]);
@@ -286,7 +286,7 @@ describe("day book log on an ordinary day (Tester run 3): every rupee once, last
   });
   it('a credit bill of no client: the counter money is shown, marked, and not in cash in or the closing', () => {
     const w = buildDayLedger({ ...day, sales: [{ id: 'SAL-9', date: D3, totalAmount: 400, paidAmount: 100, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', created_at: ts('17:00') }],
-      saleReceipts: [], clientPayments: [], purchases: [], expenses: [], clientRefunds: [] });
+      saleReceipts: [], clientPayments: [], purchases: [], purchaseMoney: [], expenses: [], clientRefunds: [] });
     const e = w.entries.find(x => x.id === 'SAL-9-paid');
     expect([w.cashIn, w.closingBal, e.amount, e.movesCash, w.entries[w.entries.length - 1].runningBalance]).toEqual([0, 1000, 100, false, 1000]);
     expect(e.note).toContain('not in the cash book');

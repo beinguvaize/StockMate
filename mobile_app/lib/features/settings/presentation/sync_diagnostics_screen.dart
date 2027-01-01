@@ -95,7 +95,7 @@ double _amountOf(SyncMutation j) {
       final thing = bill ? 'sale' : what;
       return (
         title: bill ? 'Discard bill ${jobPayload(j)['p_id']}?' : 'Discard this $what?',
-        message: '${head}This $thing is not in your books. If you discard it, it will not be recorded'
+        message: '${head}This $thing is not in your ${what == 'product' ? 'list' : 'books'}. If you discard it, it will not be recorded'
             '${bill ? ': no stock moves and the customer\'s account is not changed' : ''}.\n\n'
             'If the $thing was real, enter it again. This cannot be undone.\n\n'
             '$ask If it already has the $what, nothing is discarded.',

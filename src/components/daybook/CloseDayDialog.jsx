@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Eyebrow } from '../ui/FigureStrip';
 import { AmountField, VarianceStrip, fmt, money } from './parts';
+import UncountedCash from './UncountedCash';
 import { varianceLook, dayLabel } from '../../lib/dayBookView';
 
 /**
@@ -12,9 +13,9 @@ import { varianceLook, dayLabel } from '../../lib/dayBookView';
  * page's former modal: onConfirm(count or null, note). The variance shown
  * here is display only; the page computes what it saves.
  */
-export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, isClosing, onCancel, onConfirm }) {
+export default function CloseDayDialog({ open, date, closingBal, cy, initialPhysical, initialNote, notCounted, refusedBefore, isClosing, onCancel, onConfirm }) {
   const [pc, setPc] = useState(initialPhysical || '');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialNote || '');
   const pcNum = parseFloat(pc);
   const v = !isNaN(pcNum) ? Math.round((pcNum - closingBal) * 100) / 100 : null;
   const look = varianceLook(v, { surplusWord: 'Cash Surplus' });
@@ -22,13 +23,13 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
   return (
     <Dialog open={open} onClose={onCancel} title="Close Day" subtitle={dayLabel(date)} width={440}
       footer={(
-        <>
+        <div className="flex flex-wrap gap-2 [&>*]:flex-1">
           <Button variant="secondary" onClick={onCancel}>Cancel</Button>
           <Button variant="dark" className="flex-[2]!" disabled={isClosing}
             onClick={() => onConfirm(isNaN(pcNum) ? null : pcNum, note)}>
             {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Confirm &amp; Lock Day
           </Button>
-        </>
+        </div>
       )}>
       <div className="flex items-center justify-between rounded-xl bg-tile px-4 py-3.5">
         <Eyebrow>Expected Cash</Eyebrow>
@@ -40,6 +41,8 @@ export default function CloseDayDialog({ open, date, closingBal, cy, initialPhys
         <AmountField cy={cy} step="0.01" placeholder="Count cash in drawer" autoFocus
           value={pc} onChange={(e) => setPc(e.target.value)} />
       </label>
+      <UncountedCash cash={notCounted} cy={cy} counting className="mt-2" />
+      {refusedBefore && <p className="mt-2 text-[12.5px] leading-[1.45] text-ink">{refusedBefore}</p>}
 
       <VarianceStrip look={look} value={look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }))} />
       {look && !look.exact && (

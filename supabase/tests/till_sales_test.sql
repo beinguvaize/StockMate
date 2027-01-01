@@ -44,7 +44,9 @@ END $$;
 CREATE OR REPLACE FUNCTION pg_temp.mkshop(k text) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE t uuid := gen_random_uuid(); u uuid := gen_random_uuid(); s uuid := gen_random_uuid(); w uuid := gen_random_uuid();
 BEGIN
+  PERFORM set_config('app.restoring', 'on', true);  -- no Main Warehouse from the sign-up trigger (20270309): the test makes its own places
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'Till test ' || k, lower('till-test-' || k));
+  PERFORM set_config('app.restoring', '', true);
   INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u::text, 'till owner', t, ARRAY['OWNER']),
                                                               (s::text, 'till staff', t, ARRAY['STAFF']);
   INSERT INTO public.business_profile (id, tenant_id, tax_mode, block_negative_stock) VALUES (k || 'BP', t, 'EXCLUSIVE', true);

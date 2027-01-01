@@ -85,6 +85,7 @@ export const DEFAULT_CHART_OF_ACCOUNTS = [
   { code: '2000', name: 'Accounts Payable', type: ACCOUNT_TYPES.LIABILITY, category: 'Current Liabilities' },
   { code: '2100', name: 'Accrued Payroll', type: ACCOUNT_TYPES.LIABILITY, category: 'Current Liabilities' },
   { code: '2200', name: 'Tax Payable (GST)', type: ACCOUNT_TYPES.LIABILITY, category: 'Current Liabilities' },
+  { code: '2300', name: 'Loans Payable', type: ACCOUNT_TYPES.LIABILITY, category: 'Non-Current Liabilities' },
   // Equity
   { code: '3000', name: 'Owner Equity', type: ACCOUNT_TYPES.EQUITY, category: 'Equity' },
   { code: '3100', name: 'Retained Earnings', type: ACCOUNT_TYPES.EQUITY, category: 'Equity' },

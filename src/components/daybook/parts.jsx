@@ -1,4 +1,5 @@
 import React from 'react';
+import { ChevronDown } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Eyebrow } from '../ui/FigureStrip';
 
@@ -68,6 +69,28 @@ export function Line({ label, value, tone = 'plain', total = false, muted = fals
       <span>{label}</span>
       <b className={cn('font-tight text-[13.5px] font-semibold tabular-nums', LINE_TONE[tone], big && 'text-[15px] text-ink')}>{value}</b>
     </div>
+  );
+}
+
+/** A breakdown line that opens to the entries it adds up, by name. Nothing without entries. */
+export function OpenLine({ label, lines = [], total, tone = 'plain', cy }) {
+  if (!lines.length) return null;
+  return (
+    <details className="group text-[13px] text-body">
+      <summary className="flex cursor-pointer list-none justify-between gap-3 rounded py-[3px] focus-visible:outline-2 focus-visible:outline-amber [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex items-center gap-1">{label} ({lines.length})
+          <ChevronDown size={13} aria-hidden="true" className="text-mute group-open:rotate-180" /></span>
+        <b className={cn('font-tight text-[13.5px] font-semibold tabular-nums', LINE_TONE[tone])}>{money(total, cy)}</b>
+      </summary>
+      <ul className="mb-1 border-l border-line pl-3">
+        {lines.map((l) => (
+          <li key={l.id} className="flex justify-between gap-3 py-[3px] text-[12.5px]">
+            <span className="min-w-0 break-words">{l.title}{l.note && <small className="block text-[11.5px] text-mute">{l.note}</small>}</span>
+            <b className="font-tight font-semibold tabular-nums text-ink-2">{money(l.amount, cy)}</b>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

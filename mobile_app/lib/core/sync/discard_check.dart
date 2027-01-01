@@ -77,8 +77,9 @@ class DiscardOutcome {
 /// row, the field that says it is done; null when the row itself says it.
 ///
 /// Not among them: a stock change (the server lets no one read the ids it has
-/// taken) and a change of a client, a supplier or the like, which leaves no
-/// mark of its own.
+/// taken) and a change of a client, a supplier or a product, which leaves no
+/// mark of its own. Versions up to 1.7.53 queued the edit of a product as a
+/// whole row ('upsert'), so the row on the server does not say it is saved.
 ({String what, String table, String id, String? done})? askedIn(SyncMutation j) =>
     switch ((j.action, j.rpcName ?? j.targetTable)) {
       ('rpc', 'process_sale') => (what: 'bill', table: 'sales', id: 'p_id', done: null),
@@ -92,7 +93,7 @@ class DiscardOutcome {
       _ => null,
     };
 
-const _rows = {'sales': 'bill', 'client_payments': 'payment', 'purchases': 'purchase', 'expenses': 'expense'};
+const _rows = {'sales': 'bill', 'client_payments': 'payment', 'purchases': 'purchase', 'expenses': 'expense', 'products': 'product'};
 
 Map<String, dynamic> jobPayload(SyncMutation j) {
   try {
@@ -102,9 +103,24 @@ Map<String, dynamic> jobPayload(SyncMutation j) {
   }
 }
 
-/// A cancelling or a change of a bill names no shop. Only its row says whose it is.
-const _otherShop = 'the server does not show it in this shop, and it does not say which shop it is from. '
-    'Sign in to the shop it was made in';
+/// The row a job makes or changes: its table and id.
+(String, String)? _rowOf(SyncMutation j) {
+  final p = jobPayload(j);
+  final (table, id) = switch (j.rpcName) {
+    _ when j.action != 'rpc' => (j.targetTable, p['id']),
+    'process_sale' || 'void_sale' => ('sales', p['p_id']),
+    'settle_client_payment' => ('client_payments', p['p_id']),
+    'delete_client_payment' => ('client_payments', p['p_payment_id']),
+    'adjust_inventory_atomic' => ('products', p['p_product_id']),
+    _ => ('', null),
+  };
+  return id == null || table.isEmpty ? null : (table, '$id');
+}
+
+/// It names no shop, and neither this phone nor the server knows whose it is.
+String _whose(SyncMutation j) =>
+    'the server does not have this ${_rows[_rowOf(j)?.$1] ?? 'record'}. If you have another shop, sign in there. '
+    'If not, share the export with support';
 
 class _Kept implements Exception {
   const _Kept(this.why);
@@ -152,18 +168,19 @@ class AskingSyncService extends SyncService {
       what = asked?.what ?? what;
       id = payload[asked?.id ?? 'p_id']?.toString();
       if (job?.status == JobStatus.discarded) return DiscardOutcome(DiscardKind.discarded, what: what, id: id);
+      if (job?.status == JobStatus.success) return DiscardOutcome(DiscardKind.saved, what: what, id: id);
       if (job == null || job.status != JobStatus.failed) {
         throw const _Kept('it is not refused any more, so it may still be sent');
       }
       if (!await transport.isOnline()) throw const _Kept('there is no internet');
-      final of = payload['p_tenant_id'] ?? payload['tenant_id'];
+      final of = _shopIn(job) ?? await _shopOfMaker(job);
       final shop = await _signedIn(of);
       final own = job.rpcName == 'process_sale' && id != null ? await _ownPayments(id) : const <SyncMutation>[];
 
       if (asked != null) {
         if (id == null || id.isEmpty) throw const _Kept('it has no id to ask the server about');
         final row = await look.row(asked.table, shop, id);
-        if (row == null && of == null) throw const _Kept(_otherShop);
+        if (row == null && of == null) throw _Kept(_whose(job));
         if (row != null && (asked.done == null || row[asked.done] != null)) return await _saved(job, asked.what, id, row);
         for (final p in own) {
           if (await look.row('client_payments', shop, jobPayload(p)['p_id'].toString()) != null) {
@@ -181,7 +198,7 @@ class AskingSyncService extends SyncService {
         }
       } else if (of == null) {
         final row = job.action == 'rpc' ? null : await look.row(job.targetTable, shop, '${payload['id']}');
-        if (row == null) throw const _Kept(_otherShop);
+        if (row == null) throw _Kept(_whose(job));
       }
 
       await db.transaction(() async {
@@ -223,6 +240,20 @@ class AskingSyncService extends SyncService {
     return shop;
   }
 
+  String? _shopIn(SyncMutation j) => (jobPayload(j)['p_tenant_id'] ?? jobPayload(j)['tenant_id'])?.toString();
+
+  /// The shop of the job, sent or discarded ones included, that made the row [job] changes.
+  Future<String?> _shopOfMaker(SyncMutation job) async {
+    final row = _rowOf(job);
+    if (row == null) return null;
+    final makers = await (db.select(db.syncMutations)
+          ..where((t) =>
+              (t.rpcName.isIn(const ['process_sale', 'settle_client_payment']) | t.action.equals('upsert')) &
+              t.payload.contains(row.$2)))
+        .get();
+    return makers.where((m) => m.id != job.id && _rowOf(m) == row).map(_shopIn).nonNulls.firstOrNull;
+  }
+
   /// Payments still here that are for bill [saleId] and no other.
   Future<List<SyncMutation>> _ownPayments(String saleId) async {
     final rows = await (db.select(db.syncMutations)
@@ -235,6 +266,10 @@ class AskingSyncService extends SyncService {
         if (jobPayload(r)['p_bills'] case final List b when b.isNotEmpty && b.every(names.contains)) r
     ];
   }
+
+  Future<void> _again(SyncMutation r) => (db.update(db.syncMutations)..where((t) => t.id.equals(r.id))).write(
+      SyncMutationsCompanion(
+          status: const Value(JobStatus.pending), attempts: const Value(0), nextAttemptAt: Value(DateTime.now())));
 
   /// The server has it: the job is done, as if its answer had come.
   Future<DiscardOutcome> _saved(SyncMutation job, String what, String id, Map<String, dynamic> row) async {
@@ -249,8 +284,7 @@ class AskingSyncService extends SyncService {
         final change = (r.action == 'update' && r.targetTable == 'sales' && jobPayload(r)['id'] == id) ||
             (r.rpcName == 'void_sale' && jobPayload(r)['p_id'] == id);
         if (!change && !own.contains(r.id)) continue;
-        await (db.update(db.syncMutations)..where((t) => t.id.equals(r.id))).write(SyncMutationsCompanion(
-            status: const Value(JobStatus.pending), attempts: const Value(0), nextAttemptAt: Value(DateTime.now())));
+        await _again(r);
       }
     }
     // Not waited for: what it has to send can take minutes, and the answer is known.

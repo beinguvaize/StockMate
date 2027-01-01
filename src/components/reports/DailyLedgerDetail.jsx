@@ -98,6 +98,8 @@ const DailyLedgerDetail = ({
               ['Credit given (not received)', creditSales],
               ['Expenses (all methods)', L.totalExpenses],
               ['Purchase & supplier payments', L.totalPurchPaid],
+              ...(Number(L.otherCashIn) > 0 ? [['Other cash in', L.otherCashIn]] : []),
+              ...(Number(L.otherCashOut) > 0 ? [['Other cash out', L.otherCashOut]] : []),
               ...(Number(L.cashReversed) > 0 ? [['Collections reversed (cash)', L.cashReversed]] : []),
               ...(Number(L.bankReversed) > 0 ? [['Bank / UPI collections reversed', L.bankReversed]] : []),
             ].map(([label, v]) => (
