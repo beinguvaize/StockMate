@@ -75,7 +75,12 @@ double _cashMoved(String kind, Map<String, dynamic> p) {
     case 'settle_client_payment':
       return upper('p_method') == 'CASH' ? n('p_amount') : 0;
     case 'process_purchase':
-      return upper('p_payment_type') == 'CASH' ? -n('p_total_amount') : 0;
+      // As the server posts it: on a credit purchase, the part paid now.
+      final credit = upper('p_payment_type') == 'CREDIT';
+      if (!credit && upper('p_payment_type') != 'CASH') return 0;
+      final total = n('p_total_amount');
+      final paid = p['p_paid_amount'] == null ? (credit ? 0.0 : total) : n('p_paid_amount');
+      return -paid.clamp(0, total).toDouble();
     case 'settle_purchase_payment':
       return upper('p_method') == 'CASH' ? -n('p_amount') : 0;
     case 'expenses':
