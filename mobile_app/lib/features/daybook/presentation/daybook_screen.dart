@@ -516,6 +516,29 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ),
           ),
         ],
+        if (ledger.carriedWaits case final waits?)
+          Container(
+            margin: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+                color: const Color(0xFFFFF8EC), borderRadius: BorderRadius.circular(16)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    'The cash carried forward is not shown. Of the days before, not on the server yet: $waits. '
+                    'Check your internet and try again, or count the drawer and enter it.',
+                    style: Bl.inter(13, w: FontWeight.w500, c: _amberText, h: 1.45)),
+                BlTap(
+                  onTap: () => ref.invalidate(dayLedgerProvider(date)),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 2),
+                    child: Text('Try again', style: Bl.tight(14, w: FontWeight.w600)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
           child: BlField(
@@ -658,6 +681,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           children: [
             _kv('Cash sales', dayBookMoney(ledger.cashSales)),
             _kv('Cash collections', dayBookMoney(ledger.cashCollect)),
+            _OtherCash('Other cash in', ledger.otherCashIn, ledger.otherIn),
             _kv('Bank / UPI sales · not in the drawer',
                 dayBookMoney(ledger.bankSales),
                 muted: true),
@@ -692,6 +716,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                 muted: true),
             if (ledger.cashReversed > 0)
               _kv('Collections taken back', dayBookMoney(ledger.cashReversed)),
+            _OtherCash('Other cash out', ledger.otherCashOut, ledger.otherOut),
             if (ledger.bankReversed > 0)
               _kv('UPI / bank collections taken back · not from the drawer',
                   dayBookMoney(ledger.bankReversed),
@@ -883,6 +908,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       MethodKind.cash => 'Cash',
       MethodKind.bank => 'Bank',
       MethodKind.credit => 'Credit · not cash',
+      MethodKind.other when e.methodLabel == 'LOAN_EMI' => 'Loan payment',
       MethodKind.other => e.methodLabel.isEmpty
           ? 'Other'
           : '${e.methodLabel[0]}${e.methodLabel.substring(1).toLowerCase()}',
@@ -1021,6 +1047,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                         onTap: () => _pickDate(selectedDate),
                         child: Container(
                           height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           decoration: BoxDecoration(
                               color: Bl.well,
                               borderRadius: BorderRadius.circular(999)),
@@ -1030,9 +1057,15 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                               const BlIcon(_calendarIcon,
                                   size: 18, color: _grey),
                               const SizedBox(width: 8),
-                              Text(dayBookDateLabel(selectedDate),
-                                  style:
-                                      Bl.tight(13.5, w: FontWeight.w600)),
+                              // Large text shrinks to the bar, never runs over it.
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(dayBookDateLabel(selectedDate),
+                                      style:
+                                          Bl.tight(13.5, w: FontWeight.w600)),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -1154,4 +1187,76 @@ class _DashedBorder extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// A line that opens to the entries it adds up, by name. Nothing without any.
+class _OtherCash extends StatefulWidget {
+  final String label;
+  final double total;
+  final List<DayBookEntry> lines;
+  const _OtherCash(this.label, this.total, this.lines);
+
+  @override
+  State<_OtherCash> createState() => _OtherCashState();
+}
+
+class _OtherCashState extends State<_OtherCash> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.lines.isEmpty) return const SizedBox.shrink();
+    return Column(
+      children: [
+        Semantics(
+          button: true,
+          expanded: _open,
+          child: BlTap(
+            onTap: () => setState(() => _open = !_open),
+            child: Row(
+              children: [
+                Expanded(
+                    child: _DayBookScreenState._kv(
+                        '${widget.label} (${widget.lines.length})', dayBookMoney(widget.total))),
+                const SizedBox(width: 6),
+                RotatedBox(
+                    quarterTurns: _open ? 2 : 0,
+                    child: const BlIcon(BlIcons.chevronDown, size: 13, color: _grey)),
+              ],
+            ),
+          ),
+        ),
+        if (_open)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.only(left: 12),
+            decoration: const BoxDecoration(border: Border(left: BorderSide(color: _rule, width: 2))),
+            child: Column(
+              children: [
+                for (final e in widget.lines)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(e.title, style: Bl.inter(13, c: Bl.body)),
+                              if (e.note != null) Text(e.note!, style: Bl.inter(12, c: _grey)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(dayBookMoney(e.amount), style: Bl.tight(13.5, w: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 }

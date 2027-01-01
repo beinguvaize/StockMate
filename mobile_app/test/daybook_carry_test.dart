@@ -30,7 +30,7 @@ String? down;
 String downCode = 'XX000';
 int reads = 0;
 
-Future<DayBookLedger> day(String date, Rows rows, {AppDatabase? db}) async {
+Future<DayBookLedger> day(String date, Rows rows, {AppDatabase? db, Future<void> Function()? send}) async {
   reads = 0;
   final client = SupabaseClient('http://standin.localhost', 'standin-key',
       httpClient: MockClient((r) async {
@@ -45,7 +45,7 @@ Future<DayBookLedger> day(String date, Rows rows, {AppDatabase? db}) async {
   }));
   addTearDown(client.dispose);
   final repo = DaybookRepository(client, db);
-  return repo.buildLedger(tenantId: 'T1', date: date, dayBookList: await repo.fetchDayBookList('T1'));
+  return repo.buildLedger(tenantId: 'T1', date: date, dayBookList: await repo.fetchDayBookList('T1'), send: send);
 }
 
 void main() {
@@ -97,7 +97,7 @@ void main() {
       final open = reads;
       rows['day_book']!.removeLast();
       await day(date, rows);
-      expect(reads, open + 6);
+      expect(reads, open + 7);
     });
 
     group('with this phone\'s own entries of the day between', () {
@@ -118,6 +118,39 @@ void main() {
         await queue('process_sale', bill('SAL-R', 70), status: 'FAILED');
         await queue('settle_client_payment', {'p_id': 'CP-W', 'p_amount': 20, 'p_method': 'CASH'});
         expect((await day(date, rowsOf(first), db: db)).carried!.opening, 1700);
+      });
+
+      final waits = <(String, Map<String, dynamic>, String)>[
+        ('process_purchase', {'p_id': 'PUR-1', 'p_total_amount': 100, 'p_payment_type': 'CASH'}, '1 purchase'),
+        ('expenses', {'id': 'EXP-1', 'amount': 100, 'date': '2026-12-02'}, '1 expense'),
+        ('settle_purchase_payment', {'p_id': 'SP-1', 'p_amount': 100}, '1 supplier payment'),
+        ('void_sale', {'p_id': 'SAL-1', 'p_date': null}, '1 voided bill'),
+      ];
+      for (final (kind, payload, words) in waits) {
+        test('$kind waiting: sent first, and in it', () async {
+          await queue(kind, payload);
+          final rows = rowsOf(first);
+          var sent = 0;
+          final l = await day(date, rows, db: db, send: () async {
+            sent++;
+            await db.delete(db.syncMutations).go();
+            (rows['expenses'] ??= []).add({'id': 'X', 'date': '2026-12-02', 'amount': 100, 'payment_method': 'CASH'});
+          });
+          expect([sent, l.carried!.opening, l.carriedWaits], [1, 1400, null]);
+        });
+        test('$kind waiting and not sent: nothing is offered, and it says what', () async {
+          await queue(kind, payload);
+          final l = await day(date, rowsOf(first), db: db, send: () async {});
+          expect([l.carried, l.carriedWaits], [null, words]);
+        });
+      }
+
+      test('waiting on the closed day, on the day itself, or a bill: nothing is sent for it', () async {
+        await queue('process_purchase', {'p_id': 'P1', 'p_total_amount': 100, 'p_payment_type': 'CASH', 'p_date': '2026-12-01'});
+        await queue('expenses', {'id': 'E1', 'amount': 100, 'p_date': null, 'date': date});
+        await queue('process_sale', bill('SAL-W', 150));
+        final l = await day(date, rowsOf(first), db: db, send: () async => fail('sent'));
+        expect([l.carried!.opening, l.carriedWaits], [1650, null]);
       });
 
       test('one the server has already is counted once', () async {

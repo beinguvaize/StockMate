@@ -34,6 +34,9 @@ final dayLedgerProvider = FutureProvider.autoDispose
   final list = await ref.watch(dayBookListProvider.future);
   return ref.read(daybookRepositoryProvider).buildLedger(
     tenantId: ctx.tenantId, date: date, dayBookList: list,
+    // A slow network is not waited for longer: the page then says what waits.
+    send: () => ref.read(syncServiceProvider).sync(force: true)
+        .timeout(const Duration(seconds: 20), onTimeout: () {}),
   );
 });
 
@@ -176,7 +179,7 @@ class DaybookMutations extends AsyncNotifier<void> {
       throw StateError('$date was not read in full');
     }
     if (ledger.isLocked) throw _alreadyClosed;
-    return (ledger: ledger, refused: await _repo.refusedEntries(ctx.tenantId, date));
+    return (ledger: ledger, refused: await _repo.refusedEntries(ctx.tenantId, date, opening: ledger.openingBal));
   }
 
   /// Closes the day with the figures of [ledger]. The server refuses it when
