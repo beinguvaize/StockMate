@@ -1,4 +1,5 @@
-// Discarding a bill, a payment, a purchase or an expense the server refused.
+// Discarding a bill, a payment, a purchase, an expense or a new product the
+// server refused.
 //
 // Never one that is saved, or may still be on its way. The answer to an
 // earlier try can have been lost, and the refusal can be of a later one. So
@@ -86,13 +87,14 @@ class DiscardOutcome {
       ('rpc', 'process_purchase') => (what: 'purchase', table: 'purchases', id: 'p_id', done: null),
       // The phone queues an expense only when it is new; a change goes at once.
       ('upsert', 'expenses') => (what: 'expense', table: 'expenses', id: 'id', done: null),
+      ('upsert', 'products') => (what: 'product', table: 'products', id: 'id', done: null),
       ('rpc', 'void_sale') => (what: 'void', table: 'sales', id: 'p_id', done: 'voided_at'),
       ('rpc', 'delete_client_payment') =>
         (what: 'removal', table: 'client_payments', id: 'p_payment_id', done: 'deleted_at'),
       _ => null,
     };
 
-const _rows = {'sales': 'bill', 'client_payments': 'payment', 'purchases': 'purchase', 'expenses': 'expense'};
+const _rows = {'sales': 'bill', 'client_payments': 'payment', 'purchases': 'purchase', 'expenses': 'expense', 'products': 'product'};
 
 Map<String, dynamic> jobPayload(SyncMutation j) {
   try {
@@ -102,9 +104,24 @@ Map<String, dynamic> jobPayload(SyncMutation j) {
   }
 }
 
-/// A cancelling or a change of a bill names no shop. Only its row says whose it is.
-const _otherShop = 'the server does not show it in this shop, and it does not say which shop it is from. '
-    'Sign in to the shop it was made in';
+/// The row a job makes or changes: its table and id.
+(String, String)? _rowOf(SyncMutation j) {
+  final p = jobPayload(j);
+  final (table, id) = switch (j.rpcName) {
+    _ when j.action != 'rpc' => (j.targetTable, p['id']),
+    'process_sale' || 'void_sale' => ('sales', p['p_id']),
+    'settle_client_payment' => ('client_payments', p['p_id']),
+    'delete_client_payment' => ('client_payments', p['p_payment_id']),
+    'adjust_inventory_atomic' => ('products', p['p_product_id']),
+    _ => ('', null),
+  };
+  return id == null || table.isEmpty ? null : (table, '$id');
+}
+
+/// It names no shop, and neither this phone nor the server knows whose it is.
+String _whose(SyncMutation j) =>
+    'the server does not have this ${_rows[_rowOf(j)?.$1] ?? 'record'}. If you have another shop, sign in there. '
+    'If not, share the export with support';
 
 class _Kept implements Exception {
   const _Kept(this.why);
@@ -152,18 +169,20 @@ class AskingSyncService extends SyncService {
       what = asked?.what ?? what;
       id = payload[asked?.id ?? 'p_id']?.toString();
       if (job?.status == JobStatus.discarded) return DiscardOutcome(DiscardKind.discarded, what: what, id: id);
+      if (job?.status == JobStatus.success) return DiscardOutcome(DiscardKind.saved, what: what, id: id);
       if (job == null || job.status != JobStatus.failed) {
         throw const _Kept('it is not refused any more, so it may still be sent');
       }
       if (!await transport.isOnline()) throw const _Kept('there is no internet');
-      final of = payload['p_tenant_id'] ?? payload['tenant_id'];
+      final of = _shopIn(job) ?? await _shopOfMaker(job);
       final shop = await _signedIn(of);
       final own = job.rpcName == 'process_sale' && id != null ? await _ownPayments(id) : const <SyncMutation>[];
+      final changes = asked?.what == 'product' ? await _changesOf(job) : const <SyncMutation>[];
 
       if (asked != null) {
         if (id == null || id.isEmpty) throw const _Kept('it has no id to ask the server about');
         final row = await look.row(asked.table, shop, id);
-        if (row == null && of == null) throw const _Kept(_otherShop);
+        if (row == null && of == null) throw _Kept(_whose(job));
         if (row != null && (asked.done == null || row[asked.done] != null)) return await _saved(job, asked.what, id, row);
         for (final p in own) {
           if (await look.row('client_payments', shop, jobPayload(p)['p_id'].toString()) != null) {
@@ -181,7 +200,7 @@ class AskingSyncService extends SyncService {
         }
       } else if (of == null) {
         final row = job.action == 'rpc' ? null : await look.row(job.targetTable, shop, '${payload['id']}');
-        if (row == null) throw const _Kept(_otherShop);
+        if (row == null) throw _Kept(_whose(job));
       }
 
       await db.transaction(() async {
@@ -192,14 +211,16 @@ class AskingSyncService extends SyncService {
           throw const _Kept('it was tried again meanwhile. Look at it again');
         }
         await super.discardJob(jobId);
-        for (final p in own) {
+        for (final p in [...own, ...changes]) {
           await (db.update(db.syncMutations)
                 ..where((t) => t.id.equals(p.id) & t.status.isIn(const [JobStatus.pending, JobStatus.failed])))
-              .write(const SyncMutationsCompanion(
-            status: Value(JobStatus.discarded),
-            lastError: Value('Its sale was discarded (discarded by owner)'),
+              .write(SyncMutationsCompanion(
+            status: const Value(JobStatus.discarded),
+            lastError: Value('Its ${asked?.what == 'product' ? 'product' : 'sale'} was discarded (discarded by owner)'),
           ));
         }
+        // It is nowhere but on this phone: a bill with it would be refused too.
+        if (asked?.what == 'product') await (db.delete(db.products)..where((t) => t.id.equals(id!))).go();
       });
       return DiscardOutcome(DiscardKind.discarded, what: what, id: id);
     } on _Kept catch (k) {
@@ -223,6 +244,28 @@ class AskingSyncService extends SyncService {
     return shop;
   }
 
+  String? _shopIn(SyncMutation j) => (jobPayload(j)['p_tenant_id'] ?? jobPayload(j)['tenant_id'])?.toString();
+
+  /// The shop of the job, sent or discarded ones included, that made the row [job] changes.
+  Future<String?> _shopOfMaker(SyncMutation job) async {
+    final row = _rowOf(job);
+    if (row == null) return null;
+    final makers = await (db.select(db.syncMutations)
+          ..where((t) =>
+              (t.rpcName.isIn(const ['process_sale', 'settle_client_payment']) | t.action.equals('upsert')) &
+              t.payload.contains(row.$2)))
+        .get();
+    return makers.where((m) => m.id != job.id && _rowOf(m) == row).map(_shopIn).nonNulls.firstOrNull;
+  }
+
+  /// Changes of the new product [job] makes that are still here.
+  Future<List<SyncMutation>> _changesOf(SyncMutation job) async {
+    final rows = await (db.select(db.syncMutations)
+          ..where((t) => t.status.isIn([...JobStatus.owed, JobStatus.failed])))
+        .get();
+    return [for (final r in rows) if (r.id != job.id && _rowOf(r) == _rowOf(job)) r];
+  }
+
   /// Payments still here that are for bill [saleId] and no other.
   Future<List<SyncMutation>> _ownPayments(String saleId) async {
     final rows = await (db.select(db.syncMutations)
@@ -236,12 +279,23 @@ class AskingSyncService extends SyncService {
     ];
   }
 
+  Future<void> _again(SyncMutation r) => (db.update(db.syncMutations)..where((t) => t.id.equals(r.id))).write(
+      SyncMutationsCompanion(
+          status: const Value(JobStatus.pending), attempts: const Value(0), nextAttemptAt: Value(DateTime.now())));
+
   /// The server has it: the job is done, as if its answer had come.
   Future<DiscardOutcome> _saved(SyncMutation job, String what, String id, Map<String, dynamic> row) async {
     await (db.update(db.syncMutations)..where((t) => t.id.equals(job.id) & t.status.equals(JobStatus.failed))).write(
         const SyncMutationsCompanion(
             status: Value(JobStatus.success), isSynced: Value(true), lastError: Value(null)));
-    // A change or a payment that was refused because the bill "was not there" goes again.
+    // A change or a payment that was refused because the bill or the product "was not there" goes again.
+    if (what == 'product') {
+      for (final r in await _changesOf(job)) {
+        // One whose outcome is not known is never sent again by itself.
+        if (r.status != JobStatus.failed || (r.lastError ?? '').startsWith(SyncService.kUnconfirmed)) continue;
+        await _again(r);
+      }
+    }
     if (what == 'bill') {
       final failed = await (db.select(db.syncMutations)..where((t) => t.status.equals(JobStatus.failed))).get();
       final own = {for (final p in await _ownPayments(id)) p.id};
@@ -249,8 +303,7 @@ class AskingSyncService extends SyncService {
         final change = (r.action == 'update' && r.targetTable == 'sales' && jobPayload(r)['id'] == id) ||
             (r.rpcName == 'void_sale' && jobPayload(r)['p_id'] == id);
         if (!change && !own.contains(r.id)) continue;
-        await (db.update(db.syncMutations)..where((t) => t.id.equals(r.id))).write(SyncMutationsCompanion(
-            status: const Value(JobStatus.pending), attempts: const Value(0), nextAttemptAt: Value(DateTime.now())));
+        await _again(r);
       }
     }
     // Not waited for: what it has to send can take minutes, and the answer is known.

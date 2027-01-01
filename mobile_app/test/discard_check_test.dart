@@ -119,6 +119,15 @@ void main() {
       expect(await states(), {'B1': 'DISCARDED'});
     });
 
+    test('once more on one that is saved: "already saved" again', () async {
+      look.tables['sales']!.add({'id': 'B1', 'tenant_id': 'T1', 'totalAmount': 340});
+      final id = await bill('B1');
+      await svc.discardJob(id);
+      await svc.discardJob(id);
+      expect(said.map((o) => o.kind), [DiscardKind.saved, DiscardKind.saved]);
+      expect(discardWords(said.last)!.message, startsWith('Bill B1 is already saved.'));
+    });
+
     test('once more after it is gone: still "discarded"', () async {
       final id = await bill('B1');
       await svc.discardJob(id);
@@ -154,9 +163,47 @@ void main() {
       test('$name of another shop, which it does not name: kept', () async {
         look.tables['sales']!.add({'id': 'X9', 'tenant_id': 'T2'});
         expect(await after(table, action, p, rpc: rpc), 'FAILED');
-        expect(said.single.why, contains('does not say which shop'));
+        expect(said.single.why, contains('If you have another shop, sign in there. If not, share the export with support'));
       });
     }
+    test('nothing known of it: it says what the server does not have', () async {
+      await after('products', 'update', {'id': 'GONE', 'fields': <String, dynamic>{}});
+      expect(said.single.why, startsWith('the server does not have this product.'));
+      await after('rpc:void_sale', 'rpc', {'p_id': 'GONE'}, rpc: 'void_sale');
+      expect(said.last.why, startsWith('the server does not have this bill.'));
+    });
+    test('its bill was discarded on this phone: a later change and a cancelling go too', () async {
+      await svc.discardJob(await bill('B1'));
+      expect(await after('sales', 'update', {'id': 'B1', 'fields': <String, dynamic>{}}), 'DISCARDED');
+      expect(await after('rpc:void_sale', 'rpc', {'p_id': 'B1'}, rpc: 'void_sale'), 'DISCARDED');
+    });
+    test('its bill was made on this phone in another shop: kept, and it says so', () async {
+      await bill('B7', shop: 'T2', status: 'DISCARDED');
+      expect(await after('sales', 'update', {'id': 'B7', 'fields': <String, dynamic>{}}), 'FAILED');
+      expect(said.single.why, contains('another shop than the one signed in'));
+    });
+    test('a refused new product takes its changes along, the others stay', () async {
+      Future<void> put(String table, String action, Map<String, dynamic> p, {String? rpc, String status = 'FAILED'}) =>
+          db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+              targetTable: table, action: action, payload: _json(p), rpcName: Value(rpc), status: Value(status)));
+      await put('products', 'update', {'id': 'NEW', 'fields': {'name': 'y'}});
+      await put('rpc:adjust_inventory_atomic', 'rpc', {'p_product_id': 'NEW', 'p_tenant_id': 'T1', 'p_amount': 5},
+          rpc: 'adjust_inventory_atomic', status: 'PENDING');
+      await put('products', 'update', {'id': 'OLD', 'fields': {'name': 'z'}});
+      await db.into(db.products).insert(ProductsCompanion.insert(id: 'NEW', tenantId: 'T1', name: 'y'));
+      expect(await after('products', 'upsert', {'id': 'NEW', 'tenant_id': 'T1', 'name': 'x'}), 'DISCARDED');
+      expect([for (final j in await db.select(db.syncMutations).get()) j.status],
+          ['DISCARDED', 'DISCARDED', 'FAILED', 'DISCARDED']);
+      expect(await db.select(db.products).get(), isEmpty);
+      // One made after that.
+      expect(await after('products', 'update', {'id': 'NEW', 'fields': <String, dynamic>{}}), 'DISCARDED');
+    });
+    test('a new product the server has: nothing is discarded', () async {
+      look.tables['products']!.add({'id': 'NEW', 'tenant_id': 'T1'});
+      expect(await after('products', 'upsert', {'id': 'NEW', 'tenant_id': 'T1', 'name': 'x'}), 'SUCCESS');
+      expect(discardWords(said.single)!.message, contains('This product is already saved. The server has it. It is in your list.'));
+    });
+
     test('a change of a bill of this shop goes', () async {
       expect(await after('sales', 'update', {'id': 'OLD', 'fields': <String, dynamic>{}}), 'DISCARDED');
     });
