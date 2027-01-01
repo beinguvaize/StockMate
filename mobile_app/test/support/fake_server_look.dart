@@ -7,7 +7,7 @@ class FakeServerLook implements ServerLook {
   String? signedInTo;
   Object? fail;
   final tables = <String, List<Map<String, dynamic>>>{
-    for (final t in ['sales', 'client_payments', 'purchases']) t: [{'id': 'OLD', 'tenant_id': 'T1'}],
+    for (final t in ['sales', 'client_payments', 'purchases', 'expenses']) t: [{'id': 'OLD', 'tenant_id': 'T1'}],
   };
   final asked = <String>[];
 

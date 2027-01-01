@@ -1,4 +1,4 @@
-// Discarding a bill, a payment or a purchase the server refused.
+// Discarding a bill, a payment, a purchase or an expense the server refused.
 //
 // Never one that is saved, or may still be on its way. The answer to an
 // earlier try can have been lost, and the refusal can be of a later one. So
@@ -7,6 +7,7 @@
 //   it has it      nothing is discarded; the job is done, and what follows it
 //                  is sent
 //   it does not    the job goes, with its own payments and changes
+//   (a cancelled bill or a removed payment: whether that is done already)
 //   any doubt      nothing is discarded, and the phone says why: no internet,
 //                  no answer, a lost sign-in, a read the rights cut short
 //
@@ -56,7 +57,7 @@ class DiscardOutcome {
   const DiscardOutcome(this.kind, {this.what = 'change', this.id, this.why, this.amount, this.gone});
   final DiscardKind kind;
 
-  /// bill, payment, purchase or change.
+  /// What [askedIn] calls it, or 'change' for one the server is not asked about.
   final String what;
   final String? id;
 
@@ -71,14 +72,26 @@ class DiscardOutcome {
 }
 
 /// Where the server keeps what a job makes, for the jobs it can be asked about.
-({String what, String table, String many})? askedIn(SyncMutation j) => j.action != 'rpc'
-    ? null
-    : switch (j.rpcName) {
-        'process_sale' => (what: 'bill', table: 'sales', many: 'bills'),
-        'settle_client_payment' => (what: 'payment', table: 'client_payments', many: 'payments'),
-        'process_purchase' => (what: 'purchase', table: 'purchases', many: 'purchases'),
-        _ => null,
-      };
+/// [id]: the key of the row's id in the job. [done]: for a job that changes a
+/// row, the field that says it is done; null when the row itself says it.
+///
+/// Not among them: a stock change (the server lets no one read the ids it has
+/// taken) and a change of a client, a supplier or the like, which leaves no
+/// mark of its own.
+({String what, String table, String id, String? done})? askedIn(SyncMutation j) =>
+    switch ((j.action, j.rpcName ?? j.targetTable)) {
+      ('rpc', 'process_sale') => (what: 'bill', table: 'sales', id: 'p_id', done: null),
+      ('rpc', 'settle_client_payment') => (what: 'payment', table: 'client_payments', id: 'p_id', done: null),
+      ('rpc', 'process_purchase') => (what: 'purchase', table: 'purchases', id: 'p_id', done: null),
+      // The phone queues an expense only when it is new; a change goes at once.
+      ('upsert', 'expenses') => (what: 'expense', table: 'expenses', id: 'id', done: null),
+      ('rpc', 'void_sale') => (what: 'void', table: 'sales', id: 'p_id', done: 'voided_at'),
+      ('rpc', 'delete_client_payment') =>
+        (what: 'removal', table: 'client_payments', id: 'p_payment_id', done: 'deleted_at'),
+      _ => null,
+    };
+
+const _rows = {'sales': 'bill', 'client_payments': 'payment', 'purchases': 'purchase', 'expenses': 'expense'};
 
 Map<String, dynamic> jobPayload(SyncMutation j) {
   try {
@@ -97,16 +110,27 @@ class _Kept implements Exception {
 /// pressed (Sync Diagnostics, Sales on this phone). Everything else is
 /// [SyncService] as it is.
 class AskingSyncService extends SyncService {
-  AskingSyncService(super.db, {required this.look, this.onOutcome, super.transport, super.autoStart});
+  AskingSyncService(super.db, {required this.look, this.onAsking, this.onOutcome, super.transport, super.autoStart});
 
   final ServerLook look;
+
+  /// Told when a Discard starts, with its end, to show that the server is being asked.
+  final void Function(Future<void> end)? onAsking;
 
   /// Told what came of each Discard, to say it on the screen.
   final void Function(DiscardOutcome)? onOutcome;
 
   @override
-  Future<void> discardJob(int jobId) async {
-    final outcome = await _discard(jobId);
+  Future<void> discardJob(int jobId) => _running[jobId] ??= _askAndTell(jobId);
+
+  /// A second press on the same job joins the first.
+  final _running = <int, Future<void>>{};
+
+  Future<void> _askAndTell(int jobId) async {
+    final asking = _discard(jobId);
+    onAsking?.call(asking);
+    final outcome = await asking;
+    _running.remove(jobId);
     onOutcome?.call(outcome);
   }
 
@@ -118,13 +142,14 @@ class AskingSyncService extends SyncService {
     String? id;
     try {
       final job = await _job(jobId);
+      final asked = job == null ? null : askedIn(job);
+      final payload = job == null ? const <String, dynamic>{} : jobPayload(job);
+      what = asked?.what ?? what;
+      id = payload[asked?.id ?? 'p_id']?.toString();
+      if (job?.status == JobStatus.discarded) return DiscardOutcome(DiscardKind.discarded, what: what, id: id);
       if (job == null || job.status != JobStatus.failed) {
         throw const _Kept('it is not refused any more, so it may still be sent');
       }
-      final asked = askedIn(job);
-      final payload = jobPayload(job);
-      what = asked?.what ?? what;
-      id = payload['p_id']?.toString();
       if (!await transport.isOnline()) throw const _Kept('there is no internet');
       final shop = await _signedIn(payload['p_tenant_id'] ?? payload['tenant_id']);
       final own = job.rpcName == 'process_sale' && id != null ? await _ownPayments(id) : const <SyncMutation>[];
@@ -132,16 +157,19 @@ class AskingSyncService extends SyncService {
       if (asked != null) {
         if (id == null || id.isEmpty) throw const _Kept('it has no id to ask the server about');
         final row = await look.row(asked.table, shop, id);
-        if (row != null) return await _saved(job, asked.what, id, row);
+        if (row != null && (asked.done == null || row[asked.done] != null)) return await _saved(job, asked.what, id, row);
         for (final p in own) {
           if (await look.row('client_payments', shop, jobPayload(p)['p_id'].toString()) != null) {
             throw const _Kept('the server has its payment already, but not the bill. Share the export with support');
           }
         }
         await _signedIn(shop);
-        for (final (table, many) in [(asked.table, asked.many), if (own.isNotEmpty) ('client_payments', 'payments')]) {
+        for (final table in [if (row == null) asked.table, if (own.isNotEmpty) 'client_payments']) {
           if (await look.row(table, shop) == null) {
-            throw _Kept('the server shows no $many of this shop at all to this sign-in, so it cannot be sure');
+            final one = _rows[table];
+            throw _Kept('the server shows no ${one}s of this shop at all to this sign-in, so it cannot be sure. '
+                'Is this the first $one of the shop? Save another $one, then discard this one. '
+                'Or correct the reason and press Retry');
           }
         }
       }
@@ -149,6 +177,7 @@ class AskingSyncService extends SyncService {
       await db.transaction(() async {
         // Tried again meanwhile: what the server said is about an older try.
         final now = await _job(jobId);
+        if (now?.status == JobStatus.discarded) return;
         if (now?.status != JobStatus.failed || now?.attempts != job.attempts || now?.lastAttemptAt != job.lastAttemptAt) {
           throw const _Kept('it was tried again meanwhile. Look at it again');
         }
@@ -215,11 +244,12 @@ class AskingSyncService extends SyncService {
       }
     }
     await sync(force: true);
+    final done = askedIn(job)?.done != null;
     final amount = row['totalAmount'] ?? row['total_amount'] ?? row['amount'];
     return DiscardOutcome(DiscardKind.saved,
         what: what,
         id: id,
         amount: amount is num ? amount.toDouble() : null,
-        gone: row['deleted_at'] != null ? 'deleted' : row['voided_at'] != null ? 'cancelled' : null);
+        gone: done ? null : row['deleted_at'] != null ? 'deleted' : row['voided_at'] != null ? 'cancelled' : null);
   }
 }

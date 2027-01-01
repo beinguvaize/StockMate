@@ -49,14 +49,58 @@ String syncJobTitle(String action, String targetTable, String? rpcName) {
 }
 
 /// "Bill SAL-9", "Payment", ...
-String _nameOf(SyncMutation j) => j.rpcName == 'process_sale'
-    ? 'Bill ${jobPayload(j)['p_id'] ?? ''}'
-    : syncJobTitle(j.action, j.targetTable, j.rpcName);
+String _nameOf(SyncMutation j) => switch (askedIn(j)?.what) {
+      'bill' => 'Bill ${jobPayload(j)['p_id'] ?? ''}',
+      'void' => 'Cancelling bill ${jobPayload(j)['p_id'] ?? ''}',
+      'removal' => 'Removing a payment',
+      _ => syncJobTitle(j.action, j.targetTable, j.rpcName),
+    };
 
 double _amountOf(SyncMutation j) {
   final p = jobPayload(j);
-  final n = p['p_total_amount'] ?? p['p_amount'];
+  // p_amount of a stock change is a quantity.
+  final n = j.rpcName == 'adjust_inventory_atomic' ? null : p['p_total_amount'] ?? p['p_amount'] ?? p['amount'];
   return n is num ? n.toDouble() : 0;
+}
+
+/// What the owner is told before [j] is discarded.
+({String title, String message}) discardQuestion(SyncMutation j) {
+  final what = askedIn(j)?.what;
+  final amount = _amountOf(j);
+  final head = amount > 0 ? '${Money.inrExact(amount)} · ${_when(j.createdAt)}\n\n' : '';
+  const ask = 'We check with the server first.';
+  switch (what) {
+    case null:
+      final name = syncJobTitle(j.action, j.targetTable, j.rpcName).toLowerCase();
+      return (
+        title: 'Discard this $name?',
+        message: '${head}It will not be sent again. This cannot be undone.\n\n'
+            'We cannot check this one with the server: it may already have been saved. '
+            'Look at ${j.rpcName == 'adjust_inventory_atomic' ? 'the product\'s stock history' : 'the record'} before you enter it again.',
+      );
+    case 'void':
+      return (
+        title: 'Discard this cancelling?',
+        message: 'Bill ${jobPayload(j)['p_id']} stays in your books as it is. If it must be cancelled, cancel it again.\n\n'
+            '$ask If the bill is already cancelled, it stays cancelled.',
+      );
+    case 'removal':
+      return (
+        title: 'Discard this removal?',
+        message: 'The payment stays in your books. If it must be removed, remove it again.\n\n'
+            '$ask If the payment is already removed, it stays removed.',
+      );
+    default:
+      final bill = what == 'bill';
+      final thing = bill ? 'sale' : what;
+      return (
+        title: bill ? 'Discard bill ${jobPayload(j)['p_id']}?' : 'Discard this $what?',
+        message: '${head}This $thing is not in your books. If you discard it, it will not be recorded'
+            '${bill ? ': no stock moves and the customer\'s account is not changed' : ''}.\n\n'
+            'If the $thing was real, enter it again. This cannot be undone.\n\n'
+            '$ask If it already has the $what, nothing is discarded.',
+      );
+  }
 }
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -157,20 +201,11 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
   }
 
   Future<void> _discard(SyncMutation j) async {
-    final bill = j.rpcName == 'process_sale';
-    final what = syncJobTitle(j.action, j.targetTable, j.rpcName).toLowerCase();
-    final asked = askedIn(j)?.what;
-    final amount = _amountOf(j);
+    final words = discardQuestion(j);
     final ok = await showBlDialog<bool>(
       context: context,
-      title: bill ? 'Discard bill ${jobPayload(j)['p_id']}?' : 'Discard this $what?',
-      message: asked == null
-          ? 'It will not be sent to the server and will not appear in your books. If it may already have been saved, tap Retry instead to check. This cannot be undone.'
-          : '${amount > 0 ? '${Money.inrExact(amount)} · ${_when(j.createdAt)}\n\n' : ''}'
-              'This ${bill ? 'sale' : asked} is not in your books. If you discard it, it will not be recorded'
-              '${bill ? ': no stock moves and the customer\'s account is not changed' : ''}.\n\n'
-              'If the ${bill ? 'sale' : asked} was real, enter it again. This cannot be undone.\n\n'
-              'We check with the server first. If it already has the $asked, nothing is discarded.',
+      title: words.title,
+      message: words.message,
       actions: (ctx) => [
         Row(
           children: [
@@ -393,6 +428,8 @@ class _SyncDiagnosticsScreenState extends ConsumerState<SyncDiagnosticsScreen> {
   @override
   Widget build(BuildContext context) {
     final online = ref.watch(syncOnlineProvider).valueOrNull ?? true;
+    // The list of discarded ones is this shop's: read again when the shop is known.
+    ref.listen(tenantContextProvider.select((t) => t.valueOrNull?.tenantId), (_, _) => _reload());
     return Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(

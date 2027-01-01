@@ -46,6 +46,7 @@ final syncServiceProvider = Provider<SyncService>((ref) {
   final svc = AskingSyncService(
     ref.watch(databaseProvider),
     look: SupabaseServerLook(),
+    onAsking: (end) => unawaited(showDiscardAsking(appNavigatorKey.currentContext, end)),
     onOutcome: (o) => unawaited(showDiscardOutcome(appNavigatorKey.currentContext, o)),
     // A purchase's expiry date goes on the batch the purchase made.
     transport: PurchaseExpiryTransport(
