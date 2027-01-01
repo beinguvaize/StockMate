@@ -1,6 +1,10 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom } from '../test/miniDom';
+import { pinClock } from '../test/pinClock.js';
+
+// The rows below are dated December 2026; the ledger opens on "this month".
+pinClock();
 
 /**
  * A pay dialog belongs to the supplier it was opened for. The header search goes from one
