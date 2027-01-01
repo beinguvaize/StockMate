@@ -231,6 +231,16 @@ describe('an opening and a first count say what the page read', () => {
     await press(/Save Opening Balance/);
     expect(day().opening_balance).toBe(120);
   });
+  it('the last count used from an old page: refused in the same words as a typed opening', async () => {
+    pg.db.day_book.splice(0, 1, { id: 'D0', tenant_id: 't1', location_id: ALL, date: '2020-01-02', deleted_at: null, opening_balance: 900, closing_balance: 1000, physical_cash: 1000, is_closed: true });
+    await reopen();
+    pg.db.sales.push({ id: 'B1', tenant_id: 't1', date: today, totalAmount: 50, paidAmount: 0, paymentMethod: 'CREDIT', deleted_at: null });
+    await press(/Use the last count/); await settle(60);
+    expect(said.at(-1)).toBe(`Could not save opening balance: ${OLD_PAGE}`);
+    await press(/Use the last count/);
+    expect(calls().map((c) => c.p_opening)).toEqual([1000]); // the stand-in keeps no refused one
+    expect(pg.db.day_book.find((d) => d.date === today).opening_balance).toBe(1000);
+  });
   it('the count that makes the day\'s row sends it, a later one does not', async () => {
     pg.db.day_book.length = 0; await reopen();
     await type(FIELD, '5'); await press(/Save Count/); await settle(60);

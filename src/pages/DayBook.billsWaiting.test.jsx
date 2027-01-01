@@ -310,7 +310,7 @@ describe('a server that keeps late cash for the next day (20270316)', () => {
   });
   it.each([['none', 0], ['an older server', 'old']])('%s: no line, and the closing as before', async (_, late) => {
     S.late = late; await reload();
-    expect(text()).not.toContain('after the close'); expect(text()).not.toContain('after close');
+    expect(text()).not.toMatch(/after (the )?close/);
     await press(CLOSE); await press(LOCK);
     expect(saved()[0]).toMatchObject({ p_opening: 1000, p_closing: 1000 });
   });
@@ -329,6 +329,12 @@ describe('the server does not say what came late, and the rest of the day is rea
     await press(CLOSE); await type('Count cash in drawer', '1200'); await press(LOCK);
     expect(saved()).toHaveLength(1);
     expect(saved()[0]).toMatchObject({ p_action: 'CLOSE', p_closing: 1200, p_physical: 1200 });
+  });
+  const MISSING = 'Cash that arrived after the close could not be read. The closing below may be without it, so the day cannot be closed yet.';
+  it('the page says the figure is missing, until it is read', async () => {
+    expect(text()).toContain(MISSING);
+    S.late = 200; await press(/^Try again$/); await settle();
+    expect(text()).not.toContain('could not be read'); expect(text()).toContain('Arrived after the close');
   });
   it('still no answer: still refused', async () => {
     for (let i = 0; i < 2; i += 1) { await press(CLOSE); await press(LOCK); await settle(); }

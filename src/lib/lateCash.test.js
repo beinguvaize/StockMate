@@ -26,9 +26,9 @@ describe('late cash in the day\'s figures', () => {
 });
 
 describe('the words', () => {
-  it.each(fixture.words.map((c) => [c.name, c]))('%s', (_, { late, last: [variance, physical_cash], opening, carried, locked, diff, line, count }) => {
+  it.each(fixture.words.map((c) => [c.name, c]))('%s', (_, { late, last: [variance, physical_cash], lastLate, opening, carried, locked, diff, line, count }) => {
     const typed = opening !== null && opening !== carried;
-    const e = explainedBy(late, { date: 'D1', variance, physical_cash }, typed);
+    const e = explainedBy(late, { date: 'D1', variance, physical_cash, late_cash: lastLate }, typed);
     expect([lateWords(late, e, { ...says, typed, locked }), countWords(diff, late, e, says)]).toEqual([line, count]);
   });
   it('no closed day before', () => { expect(explainedBy(200, undefined)).toBeNull(); });

@@ -11,7 +11,8 @@ const WHAT = 'Bills, payments or changes of earlier days, saved later.';
 /**
  * What of the last count's difference the late cash explains; null for none.
  *   late    the day's late cash (below 0: paid out)
- *   last    the last closed day { date, physical_cash, variance }
+ *   last    the last closed day { date, physical_cash, variance, late_cash }. Late cash
+ *           of its own, the other way, was its difference before: only the rest counts.
  *   typed   the day's opening is somebody's own count, not the cash carried into it
  * { date, was, amount, whole }: `was` the difference posted then, `amount` how
  * much of it is this cash, `whole` when that is all of both.
@@ -20,7 +21,11 @@ export function explainedBy(late, last, typed = false) {
   const was = Number(last?.variance) || 0;
   if (!late || !was || (was > 0) !== (late > 0) || last.physical_cash == null) return null;
   if (typed) return null; // counted again since
-  return { date: last.date, was, amount: Math.min(Math.abs(was), Math.abs(late)), whole: addUp(was) === addUp(late) };
+  const own = Number(last.late_cash) || 0;
+  const rest = (own > 0) === (was > 0) ? Math.abs(was) : addUp(Math.abs(was), -Math.abs(own));
+  if (rest <= 0) return null;
+  const amount = Math.min(rest, Math.abs(late));
+  return { date: last.date, was, amount, whole: amount === addUp(Math.abs(was)) && amount === addUp(Math.abs(late)) };
 }
 
 /**

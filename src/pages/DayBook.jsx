@@ -131,6 +131,8 @@ const DayBook = () => {
   // The server too takes a saved opening for the carried cash when it is the same figure.
   const lateTyped = !!ledger.lateCash && ledger.hasOpening
     && carriedOpeningFor({ selectedDate, dayBook, storeFilter, ...gap })?.opening !== ledger.openingBal;
+  // The server did not say: the closing may lack it, and the day is not closed on that.
+  const lateUnread = !dbLoading && !unread && lateKept === null;
   const lateBy = explainedBy(ledger.lateCash, carryAnchor(selectedDate, (dayBook || []).filter(r => (r.location_id || ALL_STORES) === storeFilter)), lateTyped);
   const lateSays = { money: (n) => money(n, cy), day: (d) => dayLabel(d, { year: false }) };
   const lateCountWords = (diff) => countWords(diff, ledger.lateCash, lateBy, lateSays);
@@ -195,19 +197,19 @@ const DayBook = () => {
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
 
   // ── Actions (the same writes as before the redesign) ──────────────────────
+  const failOpening = (error) => {
+    fail('opening balance', error);
+    addNotification?.(mayHaveCommitted(error)
+      ? `Couldn't confirm the opening balance: ${error.message || 'no answer'}. It may have been saved; check again before changing it.`
+      : `Could not save opening balance: ${error.message || 'error'}`, 'error');
+  };
   const handleSaveOpening = async () => {
     if (!canEdit || isSaving || !openingInput) return;
     setIsSaving(true);
     setFailure(null);
     const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: parseFloat(openingInput) });
     setIsSaving(false);
-    if (error) {
-      fail('opening balance', error);
-      addNotification?.(mayHaveCommitted(error)
-        ? `Couldn't confirm the opening balance: ${error.message || 'no answer'}. It may have been saved; check again before changing it.`
-        : `Could not save opening balance: ${error.message || 'error'}`, 'error');
-      return; // keep the input so the user can retry
-    }
+    if (error) { failOpening(error); return; } // keep the input so the user can retry
     addNotification?.('Opening balance saved', 'success');
     setOpeningInput('');
   };
@@ -217,7 +219,7 @@ const DayBook = () => {
     setIsSaving(true);
     setFailure(null);
     const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.carried.opening });
-    if (error) fail('opening balance', error);
+    if (error) failOpening(error);
     setIsSaving(false);
   };
 
@@ -400,7 +402,7 @@ const DayBook = () => {
             onClick={() => setSelectedDate(d => shiftDay(d, 1))}><ChevronRight /></Button>
           {selectedDate !== today && <Button variant="outline" size="sm" onClick={() => setSelectedDate(today)}>Today</Button>}
           <Button variant="outline" size="sm" onClick={() => setShowHistory(true)}><History /> History</Button>
-          <Button variant="dark" size="sm" disabled={unread || dbLoading} onClick={() => setShowReport(true)}><FileText /> Report</Button>
+          <Button variant="dark" size="sm" disabled={unread || lateUnread || dbLoading} onClick={() => setShowReport(true)}><FileText /> Report</Button>
         </div>
       </div>
 
@@ -423,6 +425,15 @@ const DayBook = () => {
           <div role="alert">
             <Banner tone="amber" className="mb-3.5">
               <b className="font-semibold">Could not read this day.</b> The figures below may not be complete, so it cannot be closed or changed.{' '}
+              <button type="button" className="font-semibold underline" onClick={() => refetch?.()}>Try again</button>
+            </Banner>
+          </div>
+        )}
+
+        {lateUnread && (
+          <div role="alert">
+            <Banner tone="amber" className="mb-3.5">
+              <b className="font-semibold">Cash that arrived after the close could not be read.</b> The closing below may be without it{ledger.isLocked ? '.' : ', so the day cannot be closed yet.'}{' '}
               <button type="button" className="font-semibold underline" onClick={() => refetch?.()}>Try again</button>
             </Banner>
           </div>
