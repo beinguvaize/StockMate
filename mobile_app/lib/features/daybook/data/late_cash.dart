@@ -4,7 +4,8 @@ import 'day_book_rules.dart';
 /// The words for cash that reached the books after a day was settled: the web's
 /// lib/lateCash.js, the same sentences. The usual case is bills made offline whose
 /// cash was in the drawer at the last count: that count came out over by it, the
-/// next one comes out short by it, and nobody took anything.
+/// next one comes out short by it. The app sees the amounts, not the drawer: so
+/// "probably", and never that nothing is missing.
 const _what = 'Bills, payments or changes of earlier days, saved later.';
 
 /// What of the last count's difference the late cash explains.
@@ -29,11 +30,9 @@ String lateWords(DayBookLedger l, {required String Function(double) money, requi
   final e = explainedBy(l), more = l.lateCash > 0;
   if (e != null) {
     final (over, short) = more ? ('over', 'short') : ('short', 'over');
-    final end = "Today's count will${e.whole ? '' : ' then'} be ${money(e.amount)} $short, which cancels that.${more ? ' No cash is missing.' : ''}";
-    final why = more ? 'this cash was already in the drawer' : 'this cash was already paid out';
-    return e.whole
-        ? 'Your count of ${day(e.date)} was right. It was ${money(e.was.abs())} $over because $why, and was entered here later. $end'
-        : 'Your count of ${day(e.date)} was ${money(e.was.abs())} $over. If $why, that count was right. $end';
+    final then = '${e.whole ? 'was probably' : 'may have been'} ${more ? 'in the drawer then' : 'paid out by then'}';
+    return '${day(e.date)} was counted ${money(e.was.abs())} $over. This cash $then and entered here later. '
+        "If so, today's count will be ${money(e.amount)} $short, and ${e.whole ? 'the two cancel out' : 'that much cancels out'}.";
   }
   if (!l.hasOpening || l.isLocked) return _what;
   return '$_what If your opening count already ${more ? 'had' : 'was without'} this cash, save the opening again.';
@@ -45,8 +44,8 @@ String? lateCountWords(double diff, DayBookLedger l, {required String Function(d
   if (e == null || diff == 0 || (diff > 0) == (l.lateCash > 0)) return null;
   final rest = addUp([diff.abs(), -e.amount]);
   if (rest < 0) return null;
-  final then = 'the ${money(e.was.abs())} ${e.was > 0 ? 'over' : 'short'} of ${day(e.date)}';
-  return rest == 0
-      ? '${l.lateCash > 0 ? 'No cash is missing. ' : ''}This cancels $then.'
-      : "${money(e.amount)} of this cancels $then. The other ${money(rest)} is today's.";
+  final then = 'the ${money(e.was.abs())} ${e.was > 0 ? 'over' : 'short'} on ${day(e.date)}';
+  final all = e.was.abs() == e.amount;
+  if (rest > 0) return "${money(e.amount)} of this is probably ${all ? '' : 'part of '}$then. The other ${money(rest)} is today's.";
+  return '${all ? 'Same amount as $then. The two probably cancel out.' : 'Probably part of $then.'} If not, check the cash.';
 }
