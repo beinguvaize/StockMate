@@ -36,7 +36,8 @@ BEGIN IF got IS DISTINCT FROM want THEN RAISE EXCEPTION 'FAIL %: got [%], wanted
 CREATE FUNCTION t.account(p date, p_acc text DEFAULT 'CASH1') RETURNS numeric LANGUAGE sql AS $$
   SELECT COALESCE(sum(CASE direction WHEN 'IN' THEN amount ELSE -amount END), 0) FROM account_transactions
    WHERE tenant_id = t.x() AND account_id = p_acc AND date <= p $$;
--- a day as the app adds it up: [opening, late, own cash, expected]. late off = an app of today
+-- a day as the apps add it up: [opening, late, own cash, expected]. A day with a row keeps its
+-- saved opening; any other carries one over from the last closed day. late off = an app of today
 CREATE FUNCTION t.page(p date, p_late boolean DEFAULT true, p_loc uuid DEFAULT t.alls()) RETURNS numeric[] LANGUAGE plpgsql AS $$
 DECLARE a day_book; o numeric; l numeric; n numeric; g numeric;
 BEGIN
@@ -47,14 +48,20 @@ BEGIN
          COALESCE(sum(CASE direction WHEN 'IN' THEN amount ELSE -amount END) FILTER (WHERE date < p), 0) INTO n, g
     FROM account_transactions WHERE tenant_id = t.x() AND account_id = 'CASH1' AND ref_type <> 'DAY_CLOSE_VARIANCE'
      AND date <= p AND date > COALESCE(a.date::date, '-infinity');
+  SELECT opening_balance, 0 INTO o, g FROM day_book WHERE tenant_id = t.x() AND location_id = p_loc AND deleted_at IS NULL AND date = p::text
+   UNION ALL SELECT o, g LIMIT 1;
   RETURN ARRAY[o + g, l, n, o + g + l + n];
 END $$;
+CREATE FUNCTION t.open(p date, p_amount numeric, p_seen text DEFAULT NULL) RETURNS void LANGUAGE sql AS $$
+  SELECT save_day_book(t.x(), 'OPENING', p, gen_random_uuid()::text, p_opening => p_amount, p_seen => p_seen) $$;
+-- a count, as both apps send it: with the opening and the expected cash on the page
+CREATE FUNCTION t.count(p date, p_amount numeric) RETURNS void LANGUAGE sql AS $$
+  SELECT save_day_book(t.x(), 'COUNT', p, gen_random_uuid()::text, p_opening => v[1], p_closing => v[4], p_physical => p_amount) FROM t.page(p) v $$;
 CREATE FUNCTION t.close(p date, p_count numeric DEFAULT NULL, p_late boolean DEFAULT true, p_loc uuid DEFAULT t.alls()) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE s text; v numeric[];
 BEGIN
   s := day_book_stamp(t.x(), p, p_loc);  v := t.page(p, p_late, p_loc);
-  PERFORM save_day_book(t.x(), 'CLOSE', p, gen_random_uuid()::text, p_loc, p_opening => COALESCE((SELECT opening_balance FROM day_book WHERE tenant_id = t.x() AND date = p::text AND location_id = p_loc AND deleted_at IS NULL), v[1]),
-    p_closing => v[4], p_physical => p_count, p_seen => s);
+  PERFORM save_day_book(t.x(), 'CLOSE', p, gen_random_uuid()::text, p_loc, p_opening => v[1], p_closing => v[4], p_physical => p_count, p_seen => s);
 END $$;
 CREATE FUNCTION t.total(p date, p_loc uuid DEFAULT t.alls()) RETURNS numeric LANGUAGE sql AS $$
   SELECT cash_book_total FROM day_book WHERE tenant_id = t.x() AND date = p::text AND location_id = p_loc $$;
@@ -187,11 +194,11 @@ DO $$ DECLARE c numeric; BEGIN
   UPDATE day_book SET deleted_at = now() WHERE tenant_id = t.x() AND date = t.d(12)::text;
   DELETE FROM account_transactions WHERE tenant_id = t.x() AND ref_type = 'DAY_CLOSE_VARIANCE' AND date = t.d(12);
   PERFORM t.bill('R1', t.d(12), 21);
-  PERFORM save_day_book(t.x(), 'OPENING', t.d(12), 'again', p_opening => (t.page(t.d(12)))[1]);
-  PERFORM t.is('4. an open day again: empty', (SELECT cash_book_total IS NULL AND cash_book_account_id IS NULL AND late_cash IS NULL FROM day_book WHERE tenant_id = t.x() AND date = t.d(12)::text), true);
+  PERFORM t.open(t.d(12), (t.page(t.d(12)))[1]);
+  PERFORM t.is('4. an open day again: no total', (SELECT cash_book_total IS NULL AND late_cash IS NULL FROM day_book WHERE tenant_id = t.x() AND date = t.d(12)::text), true);
   PERFORM t.close(t.d(12), 1510);
   PERFORM t.shows('4. closed a second time', t.d(13), 0);
-  UPDATE day_book SET is_closed = false, cash_book_total = NULL, cash_book_account_id = NULL, late_cash = NULL WHERE tenant_id = t.x() AND date = t.d(12)::text;
+  UPDATE day_book SET is_closed = false WHERE tenant_id = t.x() AND date = t.d(12)::text;
   DELETE FROM account_transactions WHERE tenant_id = t.x() AND ref_type = 'DAY_CLOSE_VARIANCE' AND date = t.d(12);
   PERFORM t.bill('R2', t.d(12), 4);
   PERFORM t.close(t.d(12), 1520);
@@ -270,17 +277,20 @@ END $$;
 -- ── 8. who may ask
 DO $$ BEGIN
   PERFORM t.is('8. rights', (SELECT string_agg(f || ' ' || has_function_privilege('anon', f, 'EXECUTE')::text || ' ' || has_function_privilege('authenticated', f, 'EXECUTE')::text, ', ' ORDER BY f)
-    FROM unnest(ARRAY['day_book_drawer(uuid)', 'day_book_cash_total(uuid,date,uuid,text)', 'day_book_late_cash(uuid,date,uuid)', 'day_book_stamp(uuid,date,uuid,boolean)']) f),
-    'day_book_cash_total(uuid,date,uuid,text) false false, day_book_drawer(uuid) false false, day_book_late_cash(uuid,date,uuid) false true, day_book_stamp(uuid,date,uuid,boolean) false true');
+    FROM unnest(ARRAY['day_book_drawer(uuid)', 'day_book_cash_total(uuid,date,date,uuid,text)', 'day_book_late_cash(uuid,date,uuid,boolean)', 'day_book_stamp(uuid,date,uuid,boolean)']) f),
+    'day_book_cash_total(uuid,date,date,uuid,text) false false, day_book_drawer(uuid) false false, day_book_late_cash(uuid,date,uuid,boolean) false true, day_book_stamp(uuid,date,uuid,boolean) false true');
   BEGIN
     PERFORM day_book_late_cash('00000000-0000-4000-8000-0000000000b2', CURRENT_DATE);
     RAISE EXCEPTION 'FAIL 8: another shop''s late money was given';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 'ok 8  the two inner functions are closed to apps; another shop is refused';
 END $$;
--- ── 9. by chance: 40 shops of 25 days, late entries of every kind, counts or none
+-- ── 9. by chance: 40 shops of 25 days, late entries of every kind, counts or none; the day opened with the
+-- cash carried over, with an amount typed in (also twice), or by a count alone, in between the entries.
+-- An amount typed in is not posted anywhere, so from then on the drawer is off the account by what it
+-- was off at that moment (off), and by nothing else.
 DO $$
-DECLARE i int; d int; n int; k int; w date; amt numeric; id text; late int := 0; checked int := 0; v numeric[]; seen numeric; anyid text;
+DECLARE i int; d int; n int; k int; w date; amt numeric; id text; late int := 0; checked int := 0; v numeric[]; seen numeric; anyid text; off numeric; g numeric; typed int := 0; offered int := 0; counted int := 0;
 BEGIN
   PERFORM setseed(0.316);
   FOR i IN 1..40 LOOP
@@ -288,7 +298,9 @@ BEGIN
     SET LOCAL session_replication_role = replica;
     DELETE FROM day_book WHERE tenant_id = t.x();  DELETE FROM sales WHERE tenant_id = t.x();  DELETE FROM purchases WHERE tenant_id = t.x();  DELETE FROM expenses WHERE tenant_id = t.x();
     SET LOCAL session_replication_role = origin;
+    off := 0;
     FOR d IN 31..55 LOOP
+      g := off;       -- a day nobody opens goes on from the last closed one
       FOR n IN 1..1 + floor(random() * 5)::int LOOP
         w := t.d(d - CASE WHEN random() < 0.5 THEN floor(random() * 5)::int ELSE 0 END);
         amt := 1 + round((random() * 500)::numeric, 2);  id := format('X%s-%s-%s', i, d, n);
@@ -309,43 +321,173 @@ BEGIN
         ELSIF k = 6 THEN UPDATE expenses SET deleted_at = now() WHERE expenses.id = (SELECT e.id FROM expenses e WHERE tenant_id = t.x() AND deleted_at IS NULL ORDER BY random() LIMIT 1);
         ELSE UPDATE purchases SET total_amount = amt, paid_amount = amt WHERE purchases.id = (SELECT p.id FROM purchases p WHERE tenant_id = t.x() ORDER BY random() LIMIT 1);
         END IF;
+        k := floor(random() * 14)::int;
+        IF k < 2 THEN         -- twice on one day as well
+          seen := round((random() * 3000 - 500)::numeric, 2);
+          PERFORM t.open(t.d(d), seen);
+          g := seen - t.account(t.d(d - 1));  typed := typed + 1;
+        ELSIF k = 2 AND NOT EXISTS (SELECT 1 FROM day_book WHERE tenant_id = t.x() AND date = t.d(d)::text) THEN
+          PERFORM t.open(t.d(d), (t.page(t.d(d)))[1], CASE WHEN random() < 0.5 THEN day_book_stamp(t.x(), t.d(d)) END);  offered := offered + 1;
+        ELSIF k = 3 THEN
+          PERFORM t.count(t.d(d), 5);  counted := counted + 1;
+        END IF;
       END LOOP;
       v := t.page(t.d(d));
-      PERFORM t.is(format('9. shop %s day %s', i, d), v[4], t.account(t.d(d)));
+      PERFORM t.is(format('9. shop %s day %s', i, d), v[4], t.account(t.d(d)) + g);
       checked := checked + 1;  IF v[2] <> 0 THEN late := late + 1; END IF;
       IF random() < 0.8 THEN
         PERFORM t.close(t.d(d), CASE WHEN random() < 0.5 THEN round(v[4] + (random() * 40 - 20)::numeric, 2) END);
+        off := g;
         PERFORM t.is(format('9. shop %s, after day %s', i, d), COALESCE(day_book_late_cash(t.x(), t.d(d + 1)), 0), 0::numeric);
       END IF;
     END LOOP;
   END LOOP;
-  IF late < 200 THEN RAISE EXCEPTION 'FAIL 9: only % of % days had late money', late, checked; END IF;
-  RAISE NOTICE 'ok 9  % days by chance, % of them with late money: each expects what the cash account says', checked, late;
+  IF late < 200 OR least(typed, offered, counted) < 100 THEN RAISE EXCEPTION 'FAIL 9: only % of % days had late money, % % %', late, checked, typed, offered, counted; END IF;
+  RAISE NOTICE 'ok 9  % days by chance, % of them with late money, % openings typed, % carried over, % counts: each expects what the cash account says', checked, late, typed, offered, counted;
   RAISE EXCEPTION 'taken back';
 EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'taken back' THEN RAISE; END IF;
 END $$;
--- ── 10. a backup restored: with the columns, and one from before them. Last, for the restore
+-- ── 10. a day that has its opening saved. Day 61 is closed at 1,000 in an empty shop
+DO $$
+DECLARE c text; s text; n int := 0; o numeric;
+BEGIN
+  FOREACH c IN ARRAY ARRAY['typed after', 'typed before', 'typed twice', 'offered', 'offered, then typed', 'count alone', 'count after typed', 'not closed between, opened', 'not closed between, counted',
+      'offline cash counted', 'two late', 'phone 1.7.53 opens', 'phone 1.7.53 changes the opening', 'phone 1.7.53 closes', 'opened before the day before is closed', 'page is old', 'opened again by support', 'a year'] LOOP
+    n := n + 1;
+    BEGIN
+      SET LOCAL session_replication_role = replica;
+      DELETE FROM day_book WHERE tenant_id = t.x();  DELETE FROM account_transactions WHERE tenant_id = t.x();
+      SET LOCAL session_replication_role = origin;
+      PERFORM t.bill('O', t.d(61), 1000), t.close(t.d(61), 1000);
+      CASE c
+        WHEN 'typed after' THEN                      -- the Tester's first: 200 came late, and the 1,200 is counted
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1200);
+          PERFORM t.is(c, t.page(t.d(62)), ARRAY[1200, 0, 0, 1200]::numeric[]);
+          PERFORM t.close(t.d(62), 1200);
+          PERFORM t.is(c || ': nothing posted', (SELECT count(*) FROM account_transactions WHERE tenant_id = t.x() AND ref_type = 'DAY_CLOSE_VARIANCE'), 0::bigint);
+          PERFORM t.shows(c || ', next day', t.d(63), 0);
+        WHEN 'typed before' THEN
+          PERFORM t.open(t.d(62), 990), t.bill('L', t.d(61), 200);
+          PERFORM t.is(c, t.page(t.d(62)), ARRAY[990, 200, 0, 1190]::numeric[]);
+          PERFORM t.close(t.d(62));
+          PERFORM t.is(c || ', next day', t.page(t.d(63)), ARRAY[1190, 0, 0, 1190]::numeric[]);
+        WHEN 'typed twice' THEN
+          PERFORM t.open(t.d(62), 990), t.bill('L', t.d(61), 200), t.open(t.d(62), 1190);
+          PERFORM t.is(c, t.page(t.d(62)), ARRAY[1190, 0, 0, 1190]::numeric[]);
+          PERFORM t.bill('M', t.d(61), 5);
+          PERFORM t.is(c || ', and more', t.page(t.d(62)), ARRAY[1190, 5, 0, 1195]::numeric[]);
+          PERFORM t.open(t.d(62), 1190);
+          PERFORM t.is(c || ', the same again: it has it now', t.page(t.d(62)), ARRAY[1190, 0, 0, 1190]::numeric[]);
+        WHEN 'offered' THEN                          -- the cash carried over has not got it: its own line stays
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1000);
+          PERFORM t.shows(c, t.d(62), 200);
+          PERFORM t.open(t.d(62), 1000);
+          PERFORM t.shows(c || ' twice', t.d(62), 200);
+          PERFORM t.close(t.d(62));
+          PERFORM t.shows(c || ', next day', t.d(63), 0);
+        WHEN 'offered, then typed' THEN
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1000), t.open(t.d(62), 1200);
+          PERFORM t.shows(c, t.d(62), 0);
+        WHEN 'count alone' THEN
+          PERFORM t.bill('L', t.d(61), 200), t.count(t.d(62), 1200);
+          PERFORM t.shows(c, t.d(62), 200);
+          PERFORM t.is(c || ': no difference', (SELECT variance FROM day_book WHERE tenant_id = t.x() AND date = t.d(62)::text), 0::numeric);
+          PERFORM t.bill('M', t.d(61), 7), t.count(t.d(62), 1207);
+          PERFORM t.shows(c || ' twice', t.d(62), 207);
+          PERFORM t.close(t.d(62), 1207);
+          PERFORM t.shows(c || ', next day', t.d(63), 0);
+        WHEN 'count after typed' THEN                -- a count does not touch what the opening has
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1200), t.bill('M', t.d(61), 7), t.count(t.d(62), 1207);
+          PERFORM t.shows(c, t.d(62), 7);
+        WHEN 'not closed between, opened' THEN       -- the Tester's second
+          PERFORM t.bill('B', t.d(62), 100), t.open(t.d(63), (t.page(t.d(63)))[1]), t.bill('L', t.d(62), 200);
+          PERFORM t.is(c, t.page(t.d(63)), ARRAY[1100, 200, 0, 1300]::numeric[]);
+          PERFORM t.close(t.d(63));
+          PERFORM t.shows(c || ', next day', t.d(64), 0);
+        WHEN 'not closed between, counted' THEN
+          PERFORM t.bill('B', t.d(62), 100), t.count(t.d(63), 1100), t.bill('L', t.d(62), 200);
+          PERFORM t.is(c, t.page(t.d(63)), ARRAY[1100, 200, 0, 1300]::numeric[]);
+          PERFORM t.close(t.d(63), 1300);
+          PERFORM t.shows(c || ', next day', t.d(64), 0);
+        WHEN 'offline cash counted' THEN             -- + 200 is posted, then the bill: the next count takes the + 200 back
+          PERFORM t.close(t.d(62), 1200), t.bill('L', t.d(62), 200), t.open(t.d(63), 1200);
+          PERFORM t.shows(c, t.d(63), 200);
+          PERFORM t.close(t.d(63), 1200);
+          PERFORM t.is(c || ': the two differences', (SELECT string_agg(direction || ' ' || amount::float8, ', ' ORDER BY date) FROM account_transactions WHERE tenant_id = t.x() AND ref_type = 'DAY_CLOSE_VARIANCE'), 'IN 200, OUT 200');
+          PERFORM t.is(c || ': drawer and account', t.account(t.d(63)), 1200::numeric);
+          PERFORM t.shows(c || ', next day', t.d(64), 0);
+        WHEN 'two late' THEN                         -- one before and one after the opening
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1000), t.bill('M', t.d(61), 30), t.spend('N', t.d(60), 10);
+          PERFORM t.shows(c, t.d(62), 220);
+        WHEN 'phone 1.7.53 opens' THEN               -- it writes the table: no late figure, as today
+          INSERT INTO day_book (id, tenant_id, date, location_id, opening_balance) VALUES ('P', t.x(), t.d(62)::text, t.alls(), 1000);
+          PERFORM t.bill('L', t.d(61), 200);
+          PERFORM t.is(c, day_book_late_cash(t.x(), t.d(62)), NULL::numeric);
+          PERFORM t.close(t.d(62));
+          PERFORM t.is(c || ', closed on the web', t.page(t.d(63)), ARRAY[1000, 0, 0, 1000]::numeric[]);
+          PERFORM t.bill('M', t.d(62), 3);
+          PERFORM t.is(c || ', and late after that', t.page(t.d(63)), ARRAY[1000, 3, 0, 1003]::numeric[]);
+        WHEN 'phone 1.7.53 changes the opening' THEN -- 1,200 with the late 200 in it, which nobody can tell: no line
+          PERFORM t.bill('L', t.d(61), 200), t.open(t.d(62), 1000);
+          UPDATE day_book SET opening_balance = 1200 WHERE tenant_id = t.x() AND date = t.d(62)::text;
+          PERFORM t.is(c, t.page(t.d(62)), ARRAY[1200, 0, 0, 1200]::numeric[]);
+          PERFORM t.is(c || ': none', day_book_late_cash(t.x(), t.d(62)), NULL::numeric);
+        WHEN 'phone 1.7.53 closes' THEN
+          PERFORM t.open(t.d(62), 1000);
+          UPDATE day_book SET is_closed = true, closing_balance = 1000, closed_at = now() WHERE tenant_id = t.x() AND date = t.d(62)::text;
+          PERFORM t.bill('L', t.d(61), 200);
+          PERFORM t.is(c, day_book_late_cash(t.x(), t.d(63)), NULL::numeric);
+        WHEN 'opened before the day before is closed' THEN   -- both days have it: each is right at its own end
+          PERFORM t.open(t.d(63), 1000), t.bill('L', t.d(62), 200), t.close(t.d(62));
+          PERFORM t.shows(c, t.d(63), 200);
+          PERFORM t.close(t.d(63));
+          PERFORM t.shows(c || ', next day', t.d(64), 0);
+        WHEN 'page is old' THEN                      -- the offered cash is from before another entry
+          PERFORM t.bill('B', t.d(62), 100);  s := day_book_stamp(t.x(), t.d(63));  o := (t.page(t.d(63)))[1];  PERFORM t.bill('L', t.d(62), 200);
+          BEGIN PERFORM t.open(t.d(63), o, s);  RAISE EXCEPTION 'FAIL %: saved', c;
+          EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'The day changed since%' THEN RAISE; END IF; END;
+          PERFORM t.is(c || ': no row', (SELECT count(*) FROM day_book WHERE tenant_id = t.x() AND date = t.d(63)::text), 0::bigint);
+          PERFORM t.open(t.d(63), (t.page(t.d(63)))[1], day_book_stamp(t.x(), t.d(63)));
+          PERFORM t.shows(c || ', read again', t.d(63), 0);
+        WHEN 'opened again by support' THEN
+          PERFORM t.bill('L', t.d(61), 200), t.close(t.d(62));
+          UPDATE day_book SET is_closed = false WHERE tenant_id = t.x() AND date = t.d(62)::text;
+          PERFORM t.bill('M', t.d(61), 4);
+          PERFORM t.shows(c, t.d(62), 204);
+          PERFORM t.close(t.d(62));
+          PERFORM t.shows(c || ', next day', t.d(63), 0);
+        WHEN 'a year' THEN
+          PERFORM t.spend('L', t.d(61) - 366, 10), t.spend('M', t.d(61) - 367, 1000);
+          PERFORM t.is(c, day_book_late_cash(t.x(), t.d(62)), -10::numeric);
+      END CASE;
+      RAISE EXCEPTION 'taken back';
+    EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'taken back' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  RAISE NOTICE 'ok 10  % ways a day gets its opening: late cash a counted opening has is not added again, any other is never lost', n;
+END $$;
+-- ── 11. a backup restored: with the columns, and one from before them. Last, for the restore
 -- switches the cash-book triggers off until the transaction ends
 DO $$ DECLARE f jsonb := '{}'; r record; j uuid; was text; l numeric; k int; BEGIN
-  PERFORM t.close(t.d(61)), t.bill('Q1', t.d(61), 17);
+  PERFORM t.close(t.d(61)), t.open(t.d(62), 5000), t.bill('Q1', t.d(61), 17);
   l := day_book_late_cash(t.x(), t.d(62));
-  PERFORM t.is('10. late before', l, 17::numeric);
+  PERFORM t.is('11. late before', l, 17::numeric);
   SELECT md5(string_agg(d::text, '|' ORDER BY id)) INTO was FROM day_book d WHERE tenant_id = t.x();
   FOR r IN SELECT * FROM shop_backup_tables() LOOP f := f || jsonb_build_object(r.table_name, export_shop_table(t.x(), r.table_name, 0, 5000)); END LOOP;
   FOR k IN 1..2 LOOP
     PERFORM t.bill('Q2' || k, t.d(61), 1000);
-    IF k = 2 THEN f := jsonb_set(f, '{day_book}', (SELECT jsonb_agg(e - 'cash_book_total' - 'cash_book_account_id' - 'late_cash') FROM jsonb_array_elements(f -> 'day_book') e)); END IF;
+    IF k = 2 THEN f := jsonb_set(f, '{day_book}', (SELECT jsonb_agg(e - 'cash_book_total' - 'cash_book_before' - 'cash_book_opening' - 'cash_book_account_id' - 'late_cash') FROM jsonb_array_elements(f -> 'day_book') e)); END IF;
     j := restore_begin(t.x());
     PERFORM restore_stage(j, key, 0, value) FROM jsonb_each(f);
     PERFORM restore_apply(j);
     IF k = 1 THEN
-      PERFORM t.is('10. every day as it was', (SELECT md5(string_agg(d::text, '|' ORDER BY id)) FROM day_book d WHERE tenant_id = t.x()), was);
-      PERFORM t.is('10. the same late money', day_book_late_cash(t.x(), t.d(62)), l);
+      PERFORM t.is('11. every day as it was', (SELECT md5(string_agg(d::text, '|' ORDER BY id)) FROM day_book d WHERE tenant_id = t.x()), was);
+      PERFORM t.is('11. the same late money', day_book_late_cash(t.x(), t.d(62)), l);
     ELSE
-      PERFORM t.is('10. an older backup: empty', (SELECT count(*) FROM day_book WHERE tenant_id = t.x() AND (cash_book_total IS NOT NULL OR cash_book_account_id IS NOT NULL OR late_cash IS NOT NULL)), 0::bigint);
-      PERFORM t.is('10. and no late figure', day_book_late_cash(t.x(), t.d(62)), NULL::numeric);
+      PERFORM t.is('11. an older backup: empty', (SELECT count(*) FROM day_book WHERE tenant_id = t.x() AND (cash_book_total IS NOT NULL OR cash_book_before IS NOT NULL OR cash_book_opening IS NOT NULL OR cash_book_account_id IS NOT NULL OR late_cash IS NOT NULL)), 0::bigint);
+      PERFORM t.is('11. and no late figure', day_book_late_cash(t.x(), t.d(62)), NULL::numeric);
     END IF;
   END LOOP;
-  RAISE NOTICE 'ok 10  a restore brings the totals and the late money back as they were; a backup from before the columns leaves them empty';
+  RAISE NOTICE 'ok 11  a restore brings the totals and the late money back as they were; a backup from before the columns leaves them empty';
 END $$;
 ROLLBACK;

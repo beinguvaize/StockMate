@@ -36,8 +36,10 @@ const NOT_KEPT: &[(&str, &str)] = &[
     ("products", "taxSlab"),
     // nothing uses it: `vehicleId` is the one
     ("sales", "vehicleid"),
-    // what a close remembers of the cash book; the server works out the late cash (20270316)
+    // what the Day Book remembers of the cash book; the server works out the late cash (20270316)
     ("day_book", "cash_book_total"),
+    ("day_book", "cash_book_before"),
+    ("day_book", "cash_book_opening"),
     ("day_book", "cash_book_account_id"),
     ("day_book", "late_cash"),
 ];

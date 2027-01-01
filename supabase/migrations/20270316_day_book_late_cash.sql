@@ -10,15 +10,27 @@
 -- "Created after the close" cannot tell it: an edit posts an old bill's rows again
 -- with a new time. So a close now remembers what the cash book said:
 --
--- 1. day_book.cash_book_total: the drawer's cash-book total up to and including the
---    day, at the moment of the close. Late cash = the same total now, less this one.
---    Empty on every day closed before this, and on a day an older app closes by
---    writing the table itself: no late figure there, as today. Nothing is filled in
---    for old days.
---    day_book.cash_book_account_id: the cash account it was taken from. Another
---    default cash account later must not look like late money.
---    day_book.late_cash: the late cash this day was closed with. What arrives after that
---    belongs to the next open day, and must not show on this one as well.
+-- What a day expects in its drawer starts from one figure, taken at one moment:
+--   nobody opened the day   the count or closing of the last closed day, and the days since
+--   the day has a row       its saved opening
+-- Late cash is what the cash book says now of the days before, less what it said at that
+-- moment. So that moment is remembered:
+--
+-- 1. On a closed day, cash_book_total: the drawer's cash-book total up to and including
+--    the day, at the close.
+--    On every day save_day_book writes, cash_book_before: the total of the days before it
+--    that its opening already has. An opening somebody counted has all of it (cash that came
+--    late and was counted is not added a second time). The cash carried over, offered by the
+--    page or sent with a count, has not got the late cash: that stays late, on its own line.
+--    Saving the opening again starts again from that moment.
+--    cash_book_opening: the opening that figure belongs to. The released phone writes the
+--    table itself; when the opening is another one, there is no late figure.
+--    cash_book_account_id: the cash account they were taken from. Another default cash
+--    account later must not look like late money.
+--    late_cash: what a closed day was closed with. What arrives after that belongs to the
+--    next open day, and must not show on this one as well.
+--    All empty on days from before this, and on days an older app makes or closes by writing
+--    the table: no late figure there, as today. Nothing is filled in for old days.
 -- 2. day_book_cash_total(...) is that total. It counts what the Day Book counts as
 --    drawer cash: money of a sale, a customer, a refund, a purchase, a supplier or an
 --    expense paid in CASH; and a transfer, a loan payment, an entry by hand or a staff
@@ -26,24 +38,22 @@
 --    expenses, and the rest of the shop, as its page has. The difference a close posts
 --    (DAY_CLOSE_VARIANCE) is left out: it is no money that moved, and the close of an
 --    earlier day must not look late on a later one.
--- 3. day_book_late_cash(shop, day, store): what arrived for the last closed day before
---    this one, and all before it, since that close. NULL when that day has no total.
---    Once the next day is closed, its own total has the money, so it shows once. Asked
---    for a day that is closed itself, it answers what that day was closed with.
--- 4. save_day_book fills the three columns on a CLOSE. The total is taken in the same
---    statement as the check of what the page read: an entry saved a moment later is in
---    neither, and so is late. Its difference, its answer and its refusals are as before.
+--    It goes back a year and a day, not to the shop's first entry, so a read does not get
+--    slower every year. A change to an entry older than that shows as no late cash.
+-- 3. day_book_late_cash(shop, day, store) is the late cash of a day. NULL when nothing was
+--    remembered to compare with. For a closed day, what it was closed with.
+-- 4. save_day_book takes each total in the same statement as the check of what the page
+--    read: an entry saved a moment later is in neither, and so is late. Its difference, its
+--    answer and its refusals are as before. New and optional: p_seen with an opening or a
+--    first count is checked as it is with a close.
 -- 5. day_book_stamp also has the money paid for purchases, the other cash of the
 --    drawer and the late cash, so a close is refused when one of them changed since the
 --    page read the day. An app passes the stamp back as it got it: no app needs a change.
 --    A page that read the day before this was applied is told once to check and close again.
 --
 -- The two bodies are those of 20270269 with these additions; anything else on the
--- database stops this file. Three nullable columns, no row changed. The columns must stay
+-- database stops this file. Five nullable columns, no row changed. The columns must stay
 -- nullable: a restore of an older backup leaves them empty.
---
--- Support: a day opened again by hand (is_closed = false) needs the three emptied.
--- Removed by hand (deleted_at), save_day_book empties them.
 --
 -- Undo:  supabase/tests/day_book_late_cash_undo.sql
 -- Test:  supabase/tests/day_book_late_cash_local.sh
@@ -57,8 +67,8 @@ DO $guard$
 DECLARE r record;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-      ('public.day_book_stamp(uuid,date,uuid,boolean)', 'fa7ecbf87561cce6f89b1acd49fcbe99', 'c020e76c7e5837e9b50cdafdfcb44ffe'),
-      ('public.save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text,text,boolean)', '803e1fe6307dbdc7efa02379c40d56b4', '98555c57df616171f3e8d811796b1f23')
+      ('public.day_book_stamp(uuid,date,uuid,boolean)', 'fa7ecbf87561cce6f89b1acd49fcbe99', '30a189dc8a4df20f49e2f7c1ad82dc4d'),
+      ('public.save_day_book(uuid,text,date,text,uuid,numeric,numeric,numeric,numeric,numeric,text,text,boolean)', '803e1fe6307dbdc7efa02379c40d56b4', 'e133029684e1582535509bfe8f9fa085')
     ) x(fn, was, is_now) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(r.fn) AND md5(prosrc) IN (r.was, r.is_now)) THEN
       RAISE EXCEPTION '20270316: % is not the body this was written against (20270269); nothing changed', r.fn;
@@ -69,15 +79,21 @@ $guard$;
 
 ALTER TABLE public.day_book
   ADD COLUMN IF NOT EXISTS cash_book_total      numeric,
+  ADD COLUMN IF NOT EXISTS cash_book_before     numeric,
+  ADD COLUMN IF NOT EXISTS cash_book_opening    numeric,
   ADD COLUMN IF NOT EXISTS cash_book_account_id text,
   ADD COLUMN IF NOT EXISTS late_cash            numeric;
 
 COMMENT ON COLUMN public.day_book.cash_book_total IS
   'Drawer cash in the cash book up to and including this day, when it was closed (day_book_cash_total). Empty: not closed, or closed before 20270316 or by an older app.';
 COMMENT ON COLUMN public.day_book.cash_book_account_id IS
-  'The cash account cash_book_total was taken from.';
+  'The cash account cash_book_total and cash_book_before were taken from.';
+COMMENT ON COLUMN public.day_book.cash_book_before IS
+  'Drawer cash in the cash book of the days before this one, as far as this day''s opening has it. Empty: made before 20270316 or by an older app.';
+COMMENT ON COLUMN public.day_book.cash_book_opening IS
+  'The opening balance cash_book_before belongs to.';
 COMMENT ON COLUMN public.day_book.late_cash IS
-  'Drawer cash that reached the cash book for days closed before this one, as this day was closed with it. Empty: not closed, or no total to compare with.';
+  'Drawer cash that reached the cash book for days before this one after its opening was settled, as this day was closed with it. Empty: not closed, or no total to compare with.';
 
 -- The drawer's account, as both apps pick it (cashAccountId); NULL in a shop with no cash account.
 CREATE OR REPLACE FUNCTION public.day_book_drawer(p_tenant_id uuid)
@@ -93,7 +109,8 @@ $function$;
 
 CREATE OR REPLACE FUNCTION public.day_book_cash_total(
   p_tenant_id   uuid,
-  p_date        date,
+  p_from        date,     -- NULL: a year and a day back
+  p_to          date,
   p_location_id uuid,
   p_account_id  text
 )
@@ -104,7 +121,7 @@ CREATE OR REPLACE FUNCTION public.day_book_cash_total(
 AS $function$
   SELECT COALESCE(sum(CASE WHEN upper(t.direction) = 'IN' THEN t.amount ELSE -t.amount END), 0)
     FROM public.account_transactions t
-   WHERE t.tenant_id = p_tenant_id AND t.date <= p_date
+   WHERE t.tenant_id = p_tenant_id AND t.date BETWEEN COALESCE(p_from, p_to - 366) AND p_to
      AND CASE
            WHEN t.ref_type IN ('TRANSFER', 'LOAN_EMI', 'MANUAL') THEN t.account_id = p_account_id
            WHEN t.ref_type = 'STAFF_ADVANCE' THEN t.account_id = p_account_id
@@ -125,7 +142,8 @@ $function$;
 CREATE OR REPLACE FUNCTION public.day_book_late_cash(
   p_tenant_id   uuid,
   p_date        date,
-  p_location_id uuid DEFAULT '00000000-0000-0000-0000-000000000000'::uuid
+  p_location_id uuid DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
+  p_opened      boolean DEFAULT NULL   -- count from the day's own row; looked up when not given
 )
  RETURNS numeric
  LANGUAGE plpgsql
@@ -133,32 +151,35 @@ CREATE OR REPLACE FUNCTION public.day_book_late_cash(
  SET search_path TO 'public'
 AS $function$
 DECLARE
-  v_last public.day_book;
+  v_loc uuid := COALESCE(p_location_id, '00000000-0000-0000-0000-000000000000');
+  v_day public.day_book;
 BEGIN
   IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied' USING ERRCODE = '42501';
   END IF;
-  -- the newest closed day up to this one: this one itself, or the one it starts from
-  SELECT * INTO v_last FROM public.day_book
-   WHERE tenant_id = p_tenant_id AND location_id = COALESCE(p_location_id, '00000000-0000-0000-0000-000000000000')
-     AND date <= to_char(p_date, 'YYYY-MM-DD') AND is_closed AND deleted_at IS NULL
+  SELECT * INTO v_day FROM public.day_book
+   WHERE tenant_id = p_tenant_id AND location_id = v_loc AND date = to_char(p_date, 'YYYY-MM-DD') AND deleted_at IS NULL;
+  IF v_day.is_closed THEN
+    RETURN v_day.late_cash;
+  END IF;
+  IF COALESCE(p_opened, v_day.id IS NOT NULL) THEN
+    RETURN CASE WHEN v_day.cash_book_opening = v_day.opening_balance THEN
+      round(public.day_book_cash_total(p_tenant_id, NULL, p_date - 1, v_loc, v_day.cash_book_account_id) - v_day.cash_book_before, 2) END;
+  END IF;
+  -- nobody opened it: it starts from the last closed day
+  SELECT * INTO v_day FROM public.day_book
+   WHERE tenant_id = p_tenant_id AND location_id = v_loc AND date < to_char(p_date, 'YYYY-MM-DD') AND is_closed AND deleted_at IS NULL
    ORDER BY date DESC LIMIT 1;
-  IF v_last.date = to_char(p_date, 'YYYY-MM-DD') THEN
-    RETURN v_last.late_cash;
-  END IF;
-  IF v_last.cash_book_total IS NULL THEN
-    RETURN NULL;
-  END IF;
-  RETURN round(public.day_book_cash_total(p_tenant_id, v_last.date::date, v_last.location_id, v_last.cash_book_account_id)
-               - v_last.cash_book_total, 2);
+  RETURN CASE WHEN v_day.cash_book_total IS NOT NULL THEN
+    round(public.day_book_cash_total(p_tenant_id, NULL, v_day.date::date, v_loc, v_day.cash_book_account_id) - v_day.cash_book_total, 2) END;
 END;
 $function$;
 
 -- The first two take any shop's id and do not ask who calls: for the functions here only.
 REVOKE ALL ON FUNCTION public.day_book_drawer(uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.day_book_cash_total(uuid, date, uuid, text) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.day_book_late_cash(uuid, date, uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.day_book_late_cash(uuid, date, uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.day_book_cash_total(uuid, date, date, uuid, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.day_book_late_cash(uuid, date, uuid, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.day_book_late_cash(uuid, date, uuid, boolean) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.day_book_stamp(
   p_tenant_id   uuid,
@@ -221,7 +242,7 @@ BEGIN
       FROM public.account_transactions WHERE tenant_id = p_tenant_id AND date BETWEEN v_from::date AND p_date
        AND ref_type IN ('TRANSFER', 'LOAN_EMI', 'MANUAL', 'STAFF_ADVANCE') AND account_id = public.day_book_drawer(p_tenant_id)
     UNION ALL
-    SELECT jsonb_build_array('late', trim_scale(COALESCE(public.day_book_late_cash(p_tenant_id, p_date, v_loc), 0)))::text
+    SELECT jsonb_build_array('late', trim_scale(COALESCE(public.day_book_late_cash(p_tenant_id, p_date, v_loc, v_open), 0)))::text
   ) y(x));
 END;
 $function$;
@@ -262,6 +283,8 @@ DECLARE
   v_seen   text;
   v_total  numeric;
   v_late   numeric;
+  v_before numeric;
+  v_carry  numeric;
   v_drawer text;
 BEGIN
   IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
@@ -323,6 +346,35 @@ BEGIN
     RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
   END IF;
 
+  -- What the cash book says, all in one statement, so one moment: an entry saved after it is
+  -- in none of these, and so is late. A count on a day that is there leaves its opening alone.
+  IF p_action <> 'COUNT' OR v_new THEN
+    v_drawer := public.day_book_drawer(p_tenant_id);
+    SELECT CASE WHEN p_action = 'CLOSE' OR (v_new AND p_seen IS NOT NULL) THEN public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) END,
+           CASE WHEN p_action = 'CLOSE' THEN public.day_book_cash_total(p_tenant_id, NULL, p_date, v_loc, v_drawer) END,
+           public.day_book_cash_total(p_tenant_id, NULL, p_date - 1, v_loc, v_drawer),
+           -- an opening is set against the last closed day, also when it is saved again
+           public.day_book_late_cash(p_tenant_id, p_date, v_loc, p_action <> 'OPENING' AND NOT v_new),
+           -- the cash carried into the day, as the apps offer it: without what is late
+           CASE WHEN p_action = 'OPENING' THEN (
+             SELECT round(COALESCE(d.physical_cash, d.closing_balance) + public.day_book_cash_total(p_tenant_id, d.date::date + 1, p_date - 1, v_loc, v_drawer), 2)
+               FROM public.day_book d
+              WHERE d.tenant_id = p_tenant_id AND d.location_id = v_loc AND d.date < v_date AND d.is_closed AND d.deleted_at IS NULL
+              ORDER BY d.date DESC LIMIT 1) END
+      INTO v_seen, v_total, v_before, v_late, v_carry;
+    -- Any other opening was counted, and has what came late in it.
+    IF p_action <> 'OPENING' OR round(p_opening, 2) = v_carry THEN
+      v_before := v_before - COALESCE(v_late, 0);
+    END IF;
+    IF p_action <> 'CLOSE' THEN
+      v_late := NULL;
+      IF p_seen <> v_seen THEN
+        RAISE EXCEPTION 'The day changed since this page read it, so nothing was saved. Check the figures and save again.'
+          USING HINT = 'DAY_CHANGED';
+      END IF;
+    END IF;
+  END IF;
+
   -- A close is made of what its page read. An old page is told so; it would put its old
   -- opening back, or post a difference that is not there.
   IF p_action = 'CLOSE' THEN
@@ -330,11 +382,6 @@ BEGIN
       RAISE EXCEPTION 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.'
         USING HINT = 'OPENING_CHANGED';
     END IF;
-    -- One statement, so one moment: an entry saved after it is not in the total, and so is late.
-    v_drawer := public.day_book_drawer(p_tenant_id);
-    SELECT public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new), public.day_book_cash_total(p_tenant_id, p_date, v_loc, v_drawer),
-           public.day_book_late_cash(p_tenant_id, p_date, v_loc)
-      INTO v_seen, v_total, v_late;
     IF p_seen <> v_seen THEN
       RAISE EXCEPTION 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.'
         USING HINT = 'DAY_CHANGED';
@@ -366,9 +413,11 @@ BEGIN
          is_closed       = CASE WHEN p_action = 'CLOSE' THEN true ELSE is_closed END,
          closed_at       = CASE WHEN p_action = 'CLOSE' THEN now() ELSE closed_at END,
          closed_by       = CASE WHEN p_action = 'CLOSE' THEN auth.uid() ELSE closed_by END,
-         cash_book_total      = v_total,   -- these three are empty on a day that is not closed
-         cash_book_account_id = v_drawer,
-         late_cash            = v_late
+         cash_book_total      = v_total,   -- this and late_cash are empty on a day that is not closed
+         late_cash            = v_late,
+         cash_book_before     = COALESCE(v_before, cash_book_before),
+         cash_book_opening    = CASE WHEN v_before IS NULL THEN cash_book_opening ELSE COALESCE(round(p_opening, 2), opening_balance) END,
+         cash_book_account_id = CASE WHEN v_before IS NULL THEN cash_book_account_id ELSE v_drawer END
    WHERE id = v_day.id RETURNING * INTO v_day;
 
   IF p_action <> 'CLOSE' OR COALESCE(v_diff, 0) = 0 THEN

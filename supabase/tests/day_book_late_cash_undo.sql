@@ -220,8 +220,8 @@ BEGIN
 END;
 $function$;
 
-DROP FUNCTION IF EXISTS public.day_book_late_cash(uuid, date, uuid);
-DROP FUNCTION IF EXISTS public.day_book_cash_total(uuid, date, uuid, text);
+DROP FUNCTION IF EXISTS public.day_book_late_cash(uuid, date, uuid, boolean);
+DROP FUNCTION IF EXISTS public.day_book_cash_total(uuid, date, date, uuid, text);
 DROP FUNCTION IF EXISTS public.day_book_drawer(uuid);
 
--- ALTER TABLE public.day_book DROP COLUMN IF EXISTS cash_book_total, DROP COLUMN IF EXISTS cash_book_account_id, DROP COLUMN IF EXISTS late_cash;
+-- ALTER TABLE public.day_book DROP COLUMN IF EXISTS cash_book_total, DROP COLUMN IF EXISTS cash_book_before, DROP COLUMN IF EXISTS cash_book_opening, DROP COLUMN IF EXISTS cash_book_account_id, DROP COLUMN IF EXISTS late_cash;

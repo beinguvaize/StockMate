@@ -89,11 +89,11 @@ is "2. nothing changed" "$(bodies) $(q "SELECT count(*) FROM information_schema.
 echo "ok 2  another body is refused, and behind a long reader it gives up after 3 s, nothing changed"
 
 # ── 3. the cases
-is "3. the check before" "$($PSQL -f "$HERE/day_book_late_cash_check.sql" | grep -c '20270269\|missing')" 5
+is "3. the check before" "$($PSQL -f "$HERE/day_book_late_cash_check.sql" | grep -c '20270269\|missing')" 7
 $PSQL -1 -f "$M" 2>/dev/null;  $PSQL -1 -f "$M" 2>/dev/null;  NOW=$(bodies)
-is "3. the check after" "$($PSQL -f "$HERE/day_book_late_cash_check.sql" | grep -cE '[|](20270316|there)$')" 5
+is "3. the check after" "$($PSQL -f "$HERE/day_book_late_cash_check.sql" | grep -cE '[|](20270316|there)$')" 7
 $PSQL -f "$HERE/day_book_late_cash_test.sql" > "$DIR/out" 2>&1 || die "3. $(grep -m3 'ERROR\|CONTEXT' "$DIR/out")"
-is "3. all ten" "$(grep -c 'NOTICE:  ok ' "$DIR/out")" 10
+is "3. all eleven" "$(grep -c 'NOTICE:  ok ' "$DIR/out")" 11
 sed -n 's/^.*NOTICE:  ok /   ok 3./p' "$DIR/out"
 
 # ── 4. while days are closed
@@ -109,23 +109,28 @@ BEGIN
   s := day_book_stamp(r.x(), d);      -- the page: stamp first, then the figures, each read on its own
   SELECT * INTO a FROM day_book WHERE tenant_id = r.x() AND is_closed AND date < d::text ORDER BY date DESC LIMIT 1;
   o := COALESCE(a.closing_balance, 0) + r.net(COALESCE(a.date::date + 1, '2000-01-01'), d - 1);
+  IF random() < 0.3 THEN     -- the day is opened with that cash first, by a page that may be old by now
+    PERFORM save_day_book(r.x(), 'OPENING', d, gen_random_uuid()::text, p_opening => o, p_seen => s);
+    INSERT INTO r.seen VALUES ('opened');  RETURN;
+  END IF;
+  o := COALESCE((SELECT opening_balance FROM day_book WHERE tenant_id = r.x() AND date = d::text), o);
   v_late := COALESCE(day_book_late_cash(r.x(), d), 0);
   c := o + v_late + r.net(d, d);
   PERFORM save_day_book(r.x(), 'CLOSE', d, gen_random_uuid()::text, p_opening => o, p_closing => c, p_seen => s);
   INSERT INTO r.seen VALUES ('closed');
 EXCEPTION WHEN raise_exception THEN
-  INSERT INTO r.seen VALUES (CASE WHEN SQLERRM LIKE 'This day is already closed%' THEN 'already closed' WHEN SQLERRM LIKE 'A bill, a payment%' THEN 'read again' ELSE SQLERRM END);
+  INSERT INTO r.seen VALUES (CASE WHEN SQLERRM LIKE 'This day is already closed%' THEN 'already closed' WHEN SQLERRM LIKE 'A bill, a payment%' OR SQLERRM LIKE 'The opening balance changed%' OR SQLERRM LIKE 'The day changed%' THEN 'read again' ELSE SQLERRM END);
 END $$;
 SQL
 # a shop that never closed a day starts at 0, whatever its cash book holds: one close first
 { echo "$ME;"; echo "SELECT save_day_book(r.x(), 'CLOSE', CURRENT_DATE - 70, 'first', p_opening => 0, p_closing => 0, p_seen => day_book_stamp(r.x(), CURRENT_DATE - 70));"; } | $PSQL > /dev/null
 printf '%s\n' '\set n :i / 22' '\set i :i + 1' "$ME;" 'SELECT r.step(:n, :client_id % 8);' > "$DIR/step.sql"
 "$BIN/pgbench" $CONN -n -c 8 -j 4 -t 1200 -D i=0 -f "$DIR/step.sql" rules > "$DIR/bench" 2>&1 || die "4. $(tail -3 "$DIR/bench")"
-is "4. only these answers" "$(q "SELECT string_agg(DISTINCT what, ', ' ORDER BY what) FROM r.seen")" "already closed, closed, read again"
+is "4. only these answers" "$(q "SELECT string_agg(DISTINCT what, ', ' ORDER BY what) FROM r.seen")" "already closed, closed, opened, read again"
 # a day no close got through on is carried; the last closed day and what is late after it are the account
 is "4. closed + late = the cash account" "$( { echo "$ME;"; echo "SELECT (d.closing_balance + day_book_late_cash(r.x(), d.date::date + 1) - r.net('2000-01-01', d.date::date))::float8 FROM day_book d WHERE tenant_id = r.x() AND is_closed ORDER BY date DESC LIMIT 1;"; } | $PSQL | tail -1)" 0
 L=$( { echo "$ME;"; cat <<'SQL'
-SELECT count(*) || ' days closed, ' || (SELECT count(*) FROM r.seen WHERE what = 'read again') || ' closes told to read again, ' || (SELECT count(*) FROM expenses WHERE tenant_id = r.x()) || ' entries'
+SELECT count(*) || ' days closed, ' || (SELECT count(*) FROM r.seen WHERE what = 'opened') || ' openings saved first, ' || (SELECT count(*) FROM r.seen WHERE what = 'read again') || ' closes told to read again, ' || (SELECT count(*) FROM expenses WHERE tenant_id = r.x()) || ' entries'
   FROM day_book WHERE tenant_id = r.x() AND is_closed AND cash_book_total IS NOT NULL;
 SQL
 } | $PSQL | tail -1)
@@ -148,7 +153,7 @@ is "6. no day changed" "$(q "SELECT count(*) FROM (SELECT * FROM day_book EXCEPT
 is "6. a close still works" "$( { echo "$ME;"; echo "SELECT save_day_book(r.x(), 'CLOSE', CURRENT_DATE, 'u', p_opening => 1, p_closing => 1, p_seen => day_book_stamp(r.x(), CURRENT_DATE)) -> 'day' ->> 'cash_book_total' IS NULL;"; } | $PSQL | tail -1)" t
 $PSQL -1 -f "$M" 2>/dev/null
 is "6. put on again" "$(bodies) $( { echo "$ME;"; echo "SELECT day_book_late_cash(r.x(), CURRENT_DATE + 1) IS NULL;"; } | $PSQL | tail -1)" "$NOW t"
-q "ALTER TABLE day_book DROP COLUMN cash_book_total, DROP COLUMN cash_book_account_id, DROP COLUMN late_cash"
+q "ALTER TABLE day_book DROP COLUMN cash_book_total, DROP COLUMN cash_book_before, DROP COLUMN cash_book_opening, DROP COLUMN cash_book_account_id, DROP COLUMN late_cash"
 $PSQL -1 -f "$HERE/day_book_late_cash_undo.sql"
 is "6. undone with the columns dropped" "$(bodies)" "$LIVE"
 echo "ok 6  undone: the recorded bodies, no day changed, a close works; put on again; the columns can be dropped"
