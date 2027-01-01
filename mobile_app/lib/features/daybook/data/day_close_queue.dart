@@ -194,6 +194,11 @@ Future<bool> refusedBefore(AppDatabase db, String tenantId, String date) async =
 /// turns on whether that opening has its cash: not when it is the figure
 /// [carried] into the day, which cannot have it; it has when it is that figure
 /// and the entries' cash. Any other opening was typed, and only the person knows.
+///
+/// An opening that has it: the server takes the entry sent later for cash that came
+/// after that opening (20270316) and adds it once more, until the opening is saved
+/// again. After the close that cannot be done, so it is for before. On an older
+/// server saving it again changes nothing.
 Future<String?> refusedEarlierLine(AppDatabase db, String tenantId, bool Function(String date) on,
     {required double opening, required Future<double?> Function() carried}) async {
   final entries = await _refused(db, tenantId, on);
@@ -215,8 +220,8 @@ Future<String?> refusedEarlierLine(AppDatabase db, String tenantId, bool Functio
         'do not retry $it. If you close now, $count; the next day, discard $it and enter $it again.';
   }
   if (without != null && addUp([without, for (final e in entries) e.cash]) == opening) {
-    return "$start This day's opening has $its cash already: count the drawer as it is, and retry $it.";
+    return "$start This day's opening has $its cash already: retry $it before you close, save the opening again, and count the drawer as it is.";
   }
-  return "$start If this day's opening was counted with $its cash, count the drawer as it is and retry $it. "
+  return "$start If this day's opening was counted with $its cash, retry $it before you close, save the opening again, and count the drawer as it is. "
       'If it was not, discard $it and enter $it again today, before you close.';
 }

@@ -337,6 +337,56 @@ void main() {
     });
   }
 
+  testWidgets('an opening says what the page read; from an old page it is refused in plain words', (t) async {
+    final s = _Saves()..refuse = 'DAY_CHANGED';
+    await show(t, s, () => computeDayBookLedger(
+        date: day, openingBal: 0, isLocked: false, rec: null, hasOpening: false,
+        purchaseLedger: const [], sales: const [], expenses: const [], collections: const [],
+        purchases: const [], saleLedger: const [], refunds: const [], stamp: 'S${s.requests.length + 1}'));
+    Future<void> save() async {
+      await t.tap(find.text('Save opening'));
+      await settle(t);
+    }
+    await t.enterText(find.byType(TextField).first, '120');
+    await save();
+    expect(find.text('The day changed since this page read it, so nothing was saved. Check the figures and save again.'), findsOneWidget);
+    s.refuse = null;
+    await save(); // the amount is still there, and the day was read again
+    expect([for (final r in s.requests) [r['p_action'], r['p_opening'], r['p_seen']]],
+        [['OPENING', 120, 'S1'], ['OPENING', 120, 'S2']]);
+  });
+
+  testWidgets('a count on a day with a row does not', (t) async {
+    final s = _Saves();
+    await show(t, s, () => at(1000));
+    await t.enterText(find.byType(TextField).last, '990');
+    await t.pump();
+    await t.tap(find.text('Save count'));
+    await settle(t);
+    expect([s.requests.single['p_action'], s.requests.single.containsKey('p_seen')], ['COUNT', false]);
+  });
+
+  testWidgets('cash that arrived after the close: its line, and its words under the count; none, no line', (t) async {
+    DayBookLedger late(double cash) => computeDayBookLedger(
+          date: day, openingBal: 1200, lateCash: cash, isLocked: false, rec: null, hasOpening: true,
+          lastClosed: DayBookRecord(
+              id: 'D', tenantId: 'T1', date: '2026-12-16', openingBalance: 0, closingBalance: 1000, totalSales: 0,
+              totalExpenses: 0, physicalCash: 1200, variance: 200, isClosed: true),
+          purchaseLedger: const [], sales: const [], expenses: const [], collections: const [],
+          purchases: const [], saleLedger: const [], refunds: const [], stamp: 'S1',
+        );
+    await show(t, _Saves(), () => late(200));
+    expect(find.text('Arrived after the close'), findsOneWidget);
+    expect(find.text('+ ₹200'), findsOneWidget);
+    expect(find.textContaining('Wed, 16 Dec was counted ₹200 over. This cash was probably in the drawer then'), findsOneWidget);
+    await t.enterText(find.byType(TextField).last, '1200');
+    await t.pump();
+    expect(find.text('Same amount as the ₹200 over on Wed, 16 Dec. The two probably cancel out. If not, check the cash.'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await show(t, _Saves(), () => late(0));
+    expect(find.text('Arrived after the close'), findsNothing);
+  });
+
   const posts = 'This difference will also be posted to the cash account.';
   Future<void> lock(WidgetTester t) async {
     t.widget<BlSlide>(find.byType(BlSlide)).onConfirmed();

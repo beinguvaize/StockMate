@@ -391,7 +391,9 @@ class DaybookRepository {
         : await _readVoidedBillIds(tenantId, billIdsToCheck(saleLedger, sales));
 
     final carried = await carrying;
-    final late = await lateAsked ?? 0;
+    // Without an opening to stand beside, it is no figure of the day.
+    final asked = await lateAsked ?? 0;
+    final late = dayUnknown || carriedWaits != null ? 0.0 : asked;
     return computeDayBookLedger(
       voidedBillIds: voidedBillIds,
       date: date,

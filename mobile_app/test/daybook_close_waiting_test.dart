@@ -679,9 +679,9 @@ void main() {
         " Its cash is not in this day's opening. Discard it and enter it again today; do not retry it. "
             'If you close now, do not count the ₹500 taken in cash; the next day, discard it and enter it again.'),
     ('the opening is that and its cash', 1200,
-        " This day's opening has its cash already: count the drawer as it is, and retry it."),
+        " This day's opening has its cash already: retry it before you close, save the opening again, and count the drawer as it is."),
     ('any other opening', 900,
-        " If this day's opening was counted with its cash, count the drawer as it is and retry it. "
+        " If this day's opening was counted with its cash, retry it before you close, save the opening again, and count the drawer as it is. "
             'If it was not, discard it and enter it again today, before you close.'),
   ]) {
     check('refused on a day before that nobody closed, $what', (t) async {

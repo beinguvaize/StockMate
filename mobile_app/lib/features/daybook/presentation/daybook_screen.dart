@@ -199,11 +199,18 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   Future<void> _saveOpening(String date, double amount) async {
     final ok = await _write(() => ref
         .read(daybookMutationsProvider.notifier)
-        .saveOpening(date: date, amount: amount));
+        .saveOpening(date: date, amount: amount, seen: _seen(date)));
     if (ok && mounted) {
       _openingController.clear();
       setState(() => _editingOpening = false);
     }
+  }
+
+  /// What the server said the day on screen held; null while it is read again:
+  /// this page's own last save would make it old.
+  String? _seen(String date) {
+    final day = ref.read(dayLedgerProvider(date));
+    return day.isLoading ? null : day.valueOrNull?.stamp;
   }
 
   double? get _counted =>
@@ -897,6 +904,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                           physical: counted,
                           closingBal: ledger.closingBal,
                           openingBal: ledger.openingBal,
+                          seen: ledger.hasOpening ? null : _seen(date),
                         )),
                 child: Padding(
                   padding:

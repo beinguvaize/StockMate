@@ -61,6 +61,10 @@ const _alreadyClosed = DayNotSaved('This day is already closed. Nothing was chan
 const _closedElsewhere =
     DayNotSaved('This day was already closed on another device. Nothing was changed.');
 
+/// The server refused an opening or a first count made from an old page.
+const _changedSince = DayNotSaved('The day changed since this page read it, so nothing was saved. '
+    'Check the figures and save again.');
+
 /// A close got no answer, and asking again got none either.
 const _notConfirmed = DayNotSaved('Could not confirm that the day was closed. '
     'Check your internet and close it again: it is closed only once.');
@@ -109,6 +113,13 @@ class DaybookMutations extends AsyncNotifier<void> {
     } catch (e) {
       // Closed or changed on another device: the page must show it.
       if (dayAlreadyClosed(e) || dayReadIsOld(e)) _readAgain(date);
+      if (dayReadIsOld(e) && request['p_action'] != 'CLOSE') {
+        // Saved again before it is read, it would be of the same old page.
+        if (ref.exists(dayLedgerProvider(date))) {
+          await ref.read(dayLedgerProvider(date).future).then<void>((_) {}, onError: (_) {});
+        }
+        throw _changedSince;
+      }
       if (request['p_action'] == 'CLOSE' && classifyError(e).outcome == ErrorOutcome.mayHaveSaved) {
         _lostClose = now;
       }
@@ -123,16 +134,20 @@ class DaybookMutations extends AsyncNotifier<void> {
     ref.invalidate(dayLedgerProvider(date));
   }
 
-  Future<void> saveOpening({required String date, required double amount}) =>
-      _save({'p_action': 'OPENING', 'p_date': date, 'p_opening': amount});
+  /// [seen]: the stamp of the day as the page shows it, null when that is not
+  /// known or is being read again. With it the server knows which late cash the
+  /// opening was made without (20270316), and refuses one from an old page.
+  Future<void> saveOpening({required String date, required double amount, String? seen}) =>
+      _save({'p_action': 'OPENING', 'p_date': date, 'p_opening': amount, 'p_seen': ?seen});
 
+  /// [seen] as with an opening, for a count that makes the day's row.
   Future<void> savePhysicalCash({
     required String date, required double physical,
-    required double closingBal, required double openingBal,
+    required double closingBal, required double openingBal, String? seen,
   }) =>
       _save({
         'p_action': 'COUNT', 'p_date': date, 'p_opening': openingBal,
-        'p_closing': closingBal, 'p_physical': physical,
+        'p_closing': closingBal, 'p_physical': physical, 'p_seen': ?seen,
       });
 
   /// Whether the close whose answer was lost closed [date]. The day is closed
