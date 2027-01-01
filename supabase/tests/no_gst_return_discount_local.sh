@@ -13,6 +13,8 @@ defs() { q -c "SELECT oid::regprocedure || ' ' || md5(prosrc) || ' ' || proowner
 M="$HERE/../migrations/20270294_no_gst_return_discount.sql"; U="$HERE/no_gst_return_discount_undo.sql"; T="$HERE/no_gst_return_discount_test.sql"
 out="$RULES_DB_DIR/out"
 
+# the test shop places its own warehouse: without the one sign-up makes since 20270309
+q -c "ALTER TABLE public.tenants DISABLE TRIGGER trg_make_main_warehouse"
 defs > "$RULES_DB_DIR/with"
 q -f "$M" > "$out" 2>&1 && die "it ran twice"
 grep -q 'is not the body this was written against' "$out" || die "$(cat "$out")"
